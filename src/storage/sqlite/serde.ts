@@ -13,7 +13,13 @@ export function parseJsonObject(value: string | null | undefined): Record<string
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
-    logger.warn('DB', 'Failed to parse stored JSON object column; using empty object', { value }, err);
+    // Only the error's name is logged: JSON.parse messages can quote a token
+    // of the input (`Unexpected identifier "..."`), and the column holds
+    // captured tool input or memory text.
+    logger.warn('DB', 'Failed to parse stored JSON object column; using empty object', {
+      length: value.length,
+      errorName: err.name,
+    });
     return {};
   }
 }
@@ -25,7 +31,11 @@ export function parseJsonArray(value: string | null | undefined): string[] {
     return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
-    logger.warn('DB', 'Failed to parse stored JSON array column; using empty array', { value }, err);
+    // Same rule as parseJsonObject: the parse error can quote the input.
+    logger.warn('DB', 'Failed to parse stored JSON array column; using empty array', {
+      length: value.length,
+      errorName: err.name,
+    });
     return [];
   }
 }
