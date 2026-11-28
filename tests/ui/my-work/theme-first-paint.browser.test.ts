@@ -106,7 +106,7 @@ function storeTheme(saved: string | null, query: string, systemDark: boolean): '
         }
       })(), 10_000, `no first frame for ${query} saved=${saved} system=${system}`);
     };
-    const preferences = (theme: unknown, version = PREFERENCES_VERSION) => JSON.stringify({ state: { listView: 'cards', theme }, version });
+    const preferences = (theme: unknown, version = PREFERENCES_VERSION) => JSON.stringify({ state: { sort: 'attention', theme }, version });
     const cases: { query: string; saved: string | null; system: 'dark' | 'light'; expected: 'dark' | 'light' }[] = [];
     for (const system of ['dark', 'light'] as const) {
       const other = system === 'dark' ? 'light' : 'dark';

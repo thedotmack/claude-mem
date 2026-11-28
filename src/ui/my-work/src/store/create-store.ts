@@ -25,19 +25,18 @@ export type SliceCreator<Slice> = StateCreator<BoundStore, Mutators, [], Slice>
 
 // The theme is saved since 16.0.0 (G8): before that it always followed the system preference or `?theme=`. Only the
 // person's own choice is saved; `?theme=` lasts the visit (view.themeForThisVisit, never saved).
-type Preferences = Pick<ViewState, 'listView' | 'filter' | 'sort' | 'focusArtwork' | 'theme'>
+type Preferences = Pick<ViewState, 'sort' | 'focusArtwork' | 'theme'>
 
-const LIST_VIEWS: readonly ViewState['listView'][] = ['cards', 'list', 'agents', 'team']
-const FILTERS: readonly ViewState['filter'][] = ['all', 'needs-you', 'working', 'shipped', 'closed']
 const SORTS: readonly ViewState['sort'][] = ['attention', 'started', 'progress']
 const FOCUS_ARTWORK: readonly ViewState['focusArtwork'][] = ['full', 'compact', 'off']
 
-/** Saved preferences are read back field by field; a value this version doesn't know is left at its default. */
+/**
+ * Saved preferences are read back field by field; a value this version doesn't know is left at its default, and a field
+ * it no longer has is dropped: the old board's view and filter (`listView`, `filter`) left with it (design pass Phase 8).
+ */
 function validPreferences(saved: unknown): Partial<Preferences> {
   const value = (saved ?? {}) as Record<string, unknown>
   const preferences: Partial<Preferences> = {}
-  if (LIST_VIEWS.includes(value.listView as ViewState['listView'])) preferences.listView = value.listView as ViewState['listView']
-  if (FILTERS.includes(value.filter as ViewState['filter'])) preferences.filter = value.filter as ViewState['filter']
   if (SORTS.includes(value.sort as ViewState['sort'])) preferences.sort = value.sort as ViewState['sort']
   if (FOCUS_ARTWORK.includes(value.focusArtwork as ViewState['focusArtwork'])) preferences.focusArtwork = value.focusArtwork as ViewState['focusArtwork']
   if (isThemeChoice(value.theme)) preferences.theme = value.theme
@@ -79,13 +78,8 @@ export function createBoundStore(environment: StoreEnvironment) {
         migrate: migratePreferences,
         ...(environment.storage ? { storage: createJSONStorage(() => environment.storage!) } : {}),
         // Only how the person likes to see My Work is saved. Server records stay in memory.
-        partialize: ({ view: { listView, filter, sort, focusArtwork, theme } }): Preferences => ({ listView, filter, sort, focusArtwork, theme }),
-        merge: (saved, current) => {
-          const view = { ...current.view, ...validPreferences(saved) }
-          // The team view needs the team switch, which is not saved.
-          if (view.listView === 'team') view.listView = 'cards'
-          return { ...current, view }
-        },
+        partialize: ({ view: { sort, focusArtwork, theme } }): Preferences => ({ sort, focusArtwork, theme }),
+        merge: (saved, current) => ({ ...current, view: { ...current.view, ...validPreferences(saved) } }),
       },
     ),
   )

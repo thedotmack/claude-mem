@@ -21,8 +21,8 @@ export const FOCUS_FROM_CODE_CLASS_NAME = cn('outline-none', TRIGGER_FOCUS_RING_
 
 /** What the keyboard can land on in a row: the row itself, or else a control inside it. */
 const FOCUSABLE_IN_ROW = 'button:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
-/** A row's own button where it has one (RequestRow, RequestLine), which comes after the agent's mark in the row. */
-const ROW_TARGET = '[data-row-target], [data-request-line]'
+/** A row's own button where it has one (RequestRow), which comes after the agent's mark in the row. */
+const ROW_TARGET = '[data-row-target]'
 
 /** Where focus goes in a row: the row when it takes focus itself (a table row, a card), else its own button. */
 function rowFocusTarget(row: HTMLElement): HTMLElement | null {

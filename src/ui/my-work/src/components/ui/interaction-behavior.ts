@@ -172,7 +172,9 @@ export function focusReturnFallback(gone: { requestId: string | null; inBoard: b
  * Puts focus back on whatever opened a dialog or sheet when it closes (D b8, b17: focus landed on the page body).
  * Radix returns focus only to its own Dialog.Trigger, and the app opens its dialogs from plain buttons, cards and menu
  * items. The opener is read when the dialog moves focus in, before anything inside takes it; for a menu item it is
- * the menu's trigger. The caller's own handlers run too.
+ * the menu's trigger. When the opener left the page while the dialog was open (a row's "…" whose request the dialog
+ * moved away, a sub focus page a merge took away: design pass Phase 8 quality finding 2, WCAG 2.4.3), focus goes to the
+ * view's heading (focusReturnFallback), never the page body. The caller's own handlers run too.
  */
 export function useReturnFocusToOpener(handlers: {
   onOpenAutoFocus?: (event: Event) => void
@@ -189,10 +191,12 @@ export function useReturnFocusToOpener(handlers: {
       onCloseAutoFocus?.(event)
       const opener = openerRef.current
       openerRef.current = null
-      // Gone from the page: Radix's own handler then focuses a Dialog.Trigger when there is one.
-      if (event.defaultPrevented || !opener?.isConnected) return
+      // None read (the dialog opened with focus on the page body): Radix's own handler focuses a Dialog.Trigger if any.
+      if (event.defaultPrevented || !opener) return
+      const target = opener.isConnected ? opener : focusReturnFallback({ requestId: null, inBoard: false })
+      if (!target) return
       event.preventDefault()
-      opener.focus()
+      target.focus()
     },
   }
 }

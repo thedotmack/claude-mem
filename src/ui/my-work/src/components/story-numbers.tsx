@@ -1,6 +1,6 @@
 // The build story's two numbers (c-work-today-panel, design pass Phase 7's Build story page): how many requests wait on
 // the owner and how many are still open, counted from the requests the screen shows (live/build-story.ts storyNumbers).
-// A focus area's recap (pages/focus-area.tsx TodayPanel) and the Build story page (pages/build-story.tsx) lead with them.
+// The Build story page (pages/build-story.tsx) leads with them (a focus area's recap did until design pass Phase 8).
 import { t } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import { type Request } from '@/data'

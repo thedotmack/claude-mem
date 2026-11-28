@@ -21,8 +21,14 @@ test('a move to a sub focus stays inside the request\'s own area, and a move to 
   // r5 is in Other, which has no sub focuses.
   assert.equal(await refusal({ action: 'move-to-sub-focus', requestId: 'r5', subFocusId: null }), 'Put this request in a focus area before choosing its sub focus.')
   assert.equal(await refusal({ action: 'move-to-sub-focus', requestId: 'r1', subFocusId: 'sf_elsewhere' }), 'Move it to a sub focus of the area it is in.')
+  // r1 sits in a sub focus of Viewer since design pass Phase 8 (data-sub-focuses.ts); the move takes it out, and moving it
+  // back puts the shared sample as it was for the test files that run after this one in the same process.
+  const before = (await sampleSource.loadWorkModel()).requests.find((entry) => entry.id === 'r1')!.subFocusId
+  assert.ok(before)
   const model = await sampleSource.saveFocusChange({ action: 'move-to-sub-focus', requestId: 'r1', subFocusId: null })
   const request = model.requests.find((entry) => entry.id === 'r1')!
   assert.equal(request.focusAreaId, 'fa-viewer')
   assert.equal('subFocusId' in request, false)
+  const back = await sampleSource.saveFocusChange({ action: 'move-to-sub-focus', requestId: 'r1', subFocusId: before })
+  assert.equal(back.requests.find((entry) => entry.id === 'r1')!.subFocusId, before)
 })

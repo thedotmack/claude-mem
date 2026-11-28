@@ -1,30 +1,12 @@
-// Run with `npm test`. The Cards view's sections (pages/focus-area.tsx CardsView): card sections as one flat keyed list,
-// one-line sections apart, sizes by state, and one-line rows 50 at a time (G4).
+// Run with `npm test`. The request groups by state (G4): every request in its group, which groups fold, the status rule,
+// and one-line rows 50 at a time.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 import type { LiveState, Request } from '../data.ts'
-import { CARD_GROUPS, CARD_SIZE, LINE_ROWS_PER_PAGE, cardGridEntries, linePage, requestSections } from './card-groups.ts'
+import { CARD_GROUPS, LINE_ROWS_PER_PAGE, STATE_FOLDS, linePage, requestSections, underStatus } from './card-groups.ts'
 
 const request = (id: string, state: Request['state']) => ({ id, state }) as Request
-
-describe('cardGridEntries', () => {
-  it('keeps a card the same keyed entry in one flat list when its request moves from Working to Needs you', () => {
-    const before = cardGridEntries([request('a', 'working'), request('b', 'working')])
-    const after = cardGridEntries([request('a', 'your-move'), request('b', 'working')])
-    // One flat list: no entry is itself a list, so React keys are not scoped per section.
-    for (const entries of [before, after]) assert.ok(entries.every((entry) => !Array.isArray(entry)))
-    assert.deepEqual(before.map((entry) => entry.key), ['heading-working', 'a', 'b'])
-    assert.deepEqual(after.map((entry) => entry.key), ['heading-needs-you', 'a', 'heading-working', 'b'])
-    const keys = after.map((entry) => entry.key)
-    assert.equal(new Set(keys).size, keys.length, 'keys are unique across sections')
-  })
-
-  it('draws no card for an idle or shipped request: those sections fold to one line each (G4)', () => {
-    const requests = [request('n', 'your-move'), request('w', 'working'), request('i', 'idle'), request('s', 'shipped')]
-    assert.deepEqual(cardGridEntries(requests).filter((entry) => entry.kind === 'card').map((entry) => entry.key), ['n', 'w'])
-  })
-})
 
 describe('requestSections', () => {
   it('puts every request in its state group, in board order, each once, with empty groups left out', () => {
@@ -33,25 +15,32 @@ describe('requestSections', () => {
     assert.deepEqual(sections.map(({ group, members }) => [group.id, members.map((member) => member.id)]),
       [['needs-you', ['c', 'm']], ['working', ['w']], ['idle', ['i']], ['shipped', ['s']]])
     assert.equal(sections.flatMap((section) => section.members).length, requests.length)
-    // The groups that fold are the ones whose states are one line each (CARD_SIZE), and only those.
-    assert.deepEqual(sections.filter((section) => section.group.size === 'line').map((section) => section.group.id),
-      CARD_GROUPS.filter((cardGroup) => cardGroup.states.every((state) => CARD_SIZE[state] === 'line')).map((cardGroup) => cardGroup.id))
+    // The groups that fold are the ones whose states fold (STATE_FOLDS), and only those.
+    assert.deepEqual(sections.filter((section) => section.group.folds).map((section) => section.group.id),
+      CARD_GROUPS.filter((cardGroup) => cardGroup.states.every((state) => STATE_FOLDS[state])).map((cardGroup) => cardGroup.id))
     assert.deepEqual(requestSections([request('w', 'working')]).map((section) => section.group.id), ['working'])
   })
 })
 
-describe('card size by state', () => {
-  it('draws each state at its CARD_SIZE: a card in the grid at that size, a line-sized state only as a folded row', () => {
-    // Every state belongs to exactly one section, and each section has that state's size.
+describe('folding by state', () => {
+  it('folds each state as STATE_FOLDS says: each group folds as its states do, and a folding state only in a group that folds', () => {
+    // Every state belongs to exactly one section, and each section folds as that state does.
     const states = CARD_GROUPS.flatMap((group) => group.states)
-    assert.deepEqual([...states].sort(), (Object.keys(CARD_SIZE) as LiveState[]).sort())
-    for (const group of CARD_GROUPS) for (const state of group.states) assert.equal(group.size, CARD_SIZE[state])
-    // The grid's card entries carry their state's size, so the board never restates the rule (L7).
-    for (const state of Object.keys(CARD_SIZE) as LiveState[]) {
-      const cards = cardGridEntries([request(state, state)]).filter((entry) => entry.kind === 'card')
-      const sizes = requestSections([request(state, state)]).map((section) => section.group.size)
-      if (CARD_SIZE[state] === 'line') assert.deepEqual([cards.length, sizes], [0, ['line']], state)
-      else assert.deepEqual(cards.map((entry) => entry.kind === 'card' && entry.size), [CARD_SIZE[state]], state)
+    assert.deepEqual([...states].sort(), (Object.keys(STATE_FOLDS) as LiveState[]).sort())
+    for (const group of CARD_GROUPS) for (const state of group.states) assert.equal(group.folds, STATE_FOLDS[state])
+    for (const state of Object.keys(STATE_FOLDS) as LiveState[]) {
+      assert.deepEqual(requestSections([request(state, state)]).map((section) => section.group.folds), [STATE_FOLDS[state]], state)
+    }
+  })
+})
+
+describe('underStatus', () => {
+  it('holds every request under none, and under a group only its states, each state under exactly one group', () => {
+    for (const state of Object.keys(STATE_FOLDS) as LiveState[]) {
+      assert.equal(underStatus(null)(request(state, state)), true, state)
+      const groups = CARD_GROUPS.filter((group) => underStatus(group.id)(request(state, state))).map((group) => group.id)
+      assert.deepEqual(groups, CARD_GROUPS.filter((group) => group.states.includes(state)).map((group) => group.id), state)
+      assert.equal(groups.length, 1, state)
     }
   })
 })

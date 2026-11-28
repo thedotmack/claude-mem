@@ -19,16 +19,18 @@ npm run coverage   # checks every UI requirement is on screen, writes COVERAGE.m
 | Screen | File | AI Elements used |
 | --- | --- | --- |
 | My Work (home): what waits on you, the lead request, the others beside it, the first three focus areas | `src/pages/my-work.tsx`, lead choice in `src/live/home-lead.ts` | — |
-| A focus area's page: its header, main card, Cards, List, By agent, Team, then the build story's recap | `src/pages/focus-area.tsx` | — |
+| A focus area's page: its head (crumb, name, goal, picture), its sub focus cards with More and All requests (or its list), Not started, About this area and Area options; a sub focus page with Rename, Merge into and each row's Move to another sub focus | `src/pages/focus-area.tsx`, `src/components/focus-header.tsx`, `src/components/sub-focus-dialog.tsx`, the card rule in `src/live/area-page.ts` | — |
 | Focus areas, with the last focus change and its Undo above its tabs: Current (the kept areas in the owner's order, a find box and a sort) | `src/pages/focus-areas.tsx` | — |
 | Focus areas' Suggested tab: one suggestion at a time, Keep area, Dismiss, Rename, Merge, Undo | `src/pages/focus-areas-suggested.tsx` | Confirmation |
 | Focus areas' Past focus tab: the saved months, newest or busiest first, then the areas marked done | `src/pages/focus-areas-past.tsx`, orders in `src/live/past-focus.ts` | — |
 | Build story: the saved narrative, reached from Past focus | `src/pages/build-story.tsx` | — |
 | Requests: status tabs, one line per request, By agent, Team | `src/pages/requests.tsx` | — |
-| Request card, including the terminal-to-human transform | `src/components/request-card.tsx` | Terminal, Shimmer |
+| A shipped request's open follow-ups, in the request page | `src/components/open-follow-ups.tsx` | — |
 | Request page: next move first, layers collapsed | `src/components/request-detail.tsx` | Chain of Thought, Task, Queue |
 | My Goals | `src/pages/my-goals.tsx` | Inline Citation |
 | My Rules: decision queue, scopes, replaced history | `src/pages/my-rules.tsx`, sample rules in `src/data-rules.ts` | Confirmation, Inline Citation, Artifact |
+
+The sample's sub focuses (`src/data-sub-focuses.ts`) are made by the worker's own row builders and reducer from a router answer written in `scripts/sample-sub-focuses.ts` (`bun scripts/sample-sub-focuses.ts --write`); a test holds the file to what the script makes.
 
 The top bar switches between **At home** (localhost) and **On the go** (cmem.ai), which changes the live source, Refresh behavior and where edits are saved from.
 

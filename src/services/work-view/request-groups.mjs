@@ -37,6 +37,7 @@ import { conversationKey, copiesOpeningAsk, FOCUS_ASK_CHARS, isConversationKey, 
 import { GOAL_KINDS, goalKindOf, OWNER_GOALS_LIST } from './owner-goals.mjs';
 import { NO_PROJECT, projectRoot, upgradedGroupRoot, withDerivedProjects } from './session-project.mjs';
 import { isOwnerDismissedArea, isPlaceableArea, OTHER_FOCUS_AREA_ID, PROPOSAL_KINDS, readFocus, SUB_FOCUS_MIN_REQUESTS } from './my-focus.mjs';
+import { SUB_FOCUS_MIN_CARDS } from './sub-focus-rules.mjs';
 import { beforeSharedFileWrite } from './shared-file-hooks.mjs';
 import { isClosedWorkStateStatus } from './work-state-status.mjs';
 import { PROGRESS_STATES } from './progress-states.mjs';
@@ -1010,10 +1011,11 @@ export function validateFocusAnswer(answer, input, ledger, { other = false } = {
   };
 }
 
-/** An area is grouped into sub focuses only once it holds enough placed requests for two of them: a sub focus holds
- * SUB_FOCUS_MIN_REQUESTS or more, and an area shows sub focus cards only with two (docs/design/focus-areas.md), so fewer
- * than two groups' worth cannot make cards and is never asked about. */
-const SUB_FOCUS_AREA_MIN_REQUESTS = 2 * SUB_FOCUS_MIN_REQUESTS;
+/** An area is grouped into sub focuses only once it holds enough placed requests for the cards: a sub focus holds
+ * SUB_FOCUS_MIN_REQUESTS or more, and an area shows sub focus cards only with SUB_FOCUS_MIN_CARDS of them
+ * (sub-focus-rules.mjs, docs/design/focus-areas.md), so fewer than that many groups' worth cannot make cards and is never
+ * asked about. */
+const SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
 
 /** The ledger requests placed in each kept area (not merged) that My Work shows as cards (shownGroupIds): the areas the
  * sub focus step groups. A sub focus card counts the served requests that name it (docs/design/focus-areas.md), so a

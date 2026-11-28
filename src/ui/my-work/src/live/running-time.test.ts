@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DURATION_WORD, durationIn, durationWords, isFinishedRun } from './running-time.ts'
-
-test('an idle request is never "running"; a shipped one says how long it took', () => {
-  assert.equal(DURATION_WORD.idle, 'Open for')
-  assert.equal(DURATION_WORD.shipped, 'Took')
-  assert.equal(DURATION_WORD.working, 'Running')
-})
+import { durationIn, durationWords, isFinishedRun } from './running-time.ts'
 
 test('a duration is a value in whole units, for each screen to word (never English text in the model)', () => {
   const minute = 60_000

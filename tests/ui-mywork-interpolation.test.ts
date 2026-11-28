@@ -264,7 +264,7 @@ function pageMessage(file: URL, template: string, values: Record<string, unknown
 for (const language of ['en', 'zh-CN']) {
   test(`request metadata and conditional rules use complete sentences (${language})`, () => {
     const request = { askedBy: '$& {time}', startedAt: 'Nov 3', runningFor: '2 min', stage: 'Building' };
-    // The duration is worded by live-motion.tsx durationWords; an older worker's text shows as it is, as here.
+    // The duration is worded by live/running-time.ts durationWords; an older worker's text shows as it is, as here.
     const durationWords = (milliseconds: number | undefined, olderWorkerText: string) => milliseconds === undefined ? olderWorkerText : String(milliseconds);
     // `started` is the recorded start (live/to-work-model.ts recordedStart); a run's finish is live/running-time.ts's.
     const scope = { request, durationWords, started: request.startedAt, isFinishedRun: () => false };

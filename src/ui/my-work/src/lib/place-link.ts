@@ -5,7 +5,8 @@ import type { MouseEvent } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore, type Section } from '@/store'
 import type { ViewState } from '@/store/store-types'
-import { NO_PAGE_DETAILS, requestsPlace, writeRoute, type RequestsMove } from '@/store/slices/view-slice'
+import { NO_PAGE_DETAILS, NO_REQUESTS_LIST_DETAILS, areaListChoices, requestsPlace, writeRoute, type AreaListMove, type RequestsMove } from '@/store/slices/view-slice'
+import type { AreaTab } from '@/live/area-page'
 
 /** A press handler that moves in the page on a plain left click and leaves every other click to the browser. */
 export function placeLinkPress(go: () => void) {
@@ -37,7 +38,8 @@ export function useFocusHref(focusAreaId: string): string {
 const placeShown = ({ view }: { view: ViewState }) => ({
   section: view.section, focusChoice: view.focusChoice, findQuery: view.findQuery, requestsStatus: view.requestsStatus, requestsBy: view.requestsBy,
   requestsArea: view.requestsArea, requestsClosed: view.requestsClosed, requestsWords: view.requestsWords,
-  focusAreasWords: view.focusAreasWords, focusAreasOrder: view.focusAreasOrder, monthsOrder: view.monthsOrder, themeForThisVisit: view.themeForThisVisit,
+  focusAreasWords: view.focusAreasWords, focusAreasOrder: view.focusAreasOrder, monthsOrder: view.monthsOrder, areaTab: view.areaTab, areaSub: view.areaSub,
+  themeForThisVisit: view.themeForThisVisit,
 })
 
 /**
@@ -47,6 +49,25 @@ const placeShown = ({ view }: { view: ViewState }) => ({
 export function useRequestsHref(move: RequestsMove): string {
   const place = useStore(useShallow(placeShown))
   return writeRoute(new URL(window.location.href), { ...requestsPlace({ ...place, openRequest: null }, move), openRequest: null }).href
+}
+
+/**
+ * The address of a place on the focus area page shown (pages/focus-area.tsx): its tab (null: Sub focus) or a sub focus
+ * page (an id, or MORE_IN_AREA; null: the area). Left out, a detail is none, and its list opens with no choices, as the
+ * store's move there does (store/slices/view-slice.ts showAreaTab, showSubFocus).
+ */
+export function useAreaHref(): (move: { tab?: AreaTab | null; sub?: string | null }) => string {
+  const place = useStore(useShallow(placeShown))
+  return ({ tab = null, sub = null }) => writeRoute(new URL(window.location.href), { ...place, ...NO_REQUESTS_LIST_DETAILS, openRequest: null, areaTab: tab, areaSub: sub }).href
+}
+
+/**
+ * The address a move on the focus area's list shown goes to (pages/focus-area.tsx: a status tab on All requests): the
+ * list's other choices and its words as shown (store/slices/view-slice.ts areaListChoices).
+ */
+export function useAreaListHref(): (move: AreaListMove) => string {
+  const place = useStore(useShallow(placeShown))
+  return (move) => writeRoute(new URL(window.location.href), { ...place, openRequest: null, ...areaListChoices(place, move) }).href
 }
 
 /**

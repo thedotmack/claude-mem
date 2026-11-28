@@ -9,12 +9,12 @@ import {
 } from '../../helpers/chrome-devtools';
 import { THEME_PRE_PAINT_SCRIPT } from '../../../src/ui/my-work/src/lib/theme-pre-paint';
 import { SAMPLE_STATES } from '../../../src/ui/my-work/src/live/sample-source';
-import { CARD_GROUPS, LINE_ROWS_PER_PAGE, LIST_TITLE_MIN_PX } from '../../../src/ui/my-work/src/live/card-groups';
+import { CARD_GROUPS, LINE_ROWS_PER_PAGE } from '../../../src/ui/my-work/src/live/card-groups';
 import { UNRECORDED_AGENT } from '../../../src/ui/my-work/src/live/to-work-model';
 import type { LiveState } from '../../../src/ui/my-work/src/data';
 import { myWorkPlace } from '../../../src/ui/app-places';
 
-failOnCiWithoutChrome('CI requires Chrome for the My Work Requests page, List, By agent, Team and read-error regressions.');
+failOnCiWithoutChrome('CI requires Chrome for the My Work Requests page, an area\'s list, By agent, Team and read-error regressions.');
 
 /**
  * Requests (design pass Phase 5, Codex D06) on the real App, its compiled stylesheet and its Geist font: its title and
@@ -26,18 +26,18 @@ failOnCiWithoutChrome('CI requires Chrome for the My Work Requests page, List, B
  * for an agent or session, the read-error card, what it says with nothing to show, Mark finished behind a confirm);
  * focus on the h1 when the list and By agent change places; and the Team board in its place when Team view is on.
  *
- * Phase 4 of the pro-max-v16 plan, on the old board Home keeps until design pass Phase 6:
- * - the List (c-work-list-view, c-ui-table): 50 rows at a time (G4) and "Show 50 more", rows that are Tab stops Enter
- *   opens, a status cell a screen reader hears as one word (also while its split-flap tiles riffle after a live
- *   change, and only the newest change riffles), 44px rows on a touch phone;
+ * Earlier phases, kept where their subject still is:
+ * - a focus area's list (design pass Phase 8): 50 rows at a time (G4) and "Show 50 more", which puts focus on the first
+ *   new row; another area starts it over. (The List table, its split-flap status cells and the Cards board left with the
+ *   area's old board.)
  * - Team (c-work-team-board): the note for one person, Sort, G4 columns and the dashed places for teammates; each
  *   row's whole title on a line of its own, from 768px to a phone, and status badges that never break inside a word
  *   (StateBadge), in English and Korean; By agent's rows show each whole title the same way;
  * - the read-error card (sample case): plain words, the raw reason folded, Try again with its outcome, and a Dismiss
  *   per request that holds for that error and moves focus on;
  * - after a failed refresh, My Rules, Past focus and Suggested areas each offer one control, Try again;
- * - rule 8: one live model that changes several requests moves two things at most: Home's List (the ticker and the
- *   newest riffle), and on Requests, By agent (nothing) and Team (the newest riffle).
+ * - rule 8: one live model that changes several requests moves two things at most: on Requests, By agent (nothing) and
+ *   Team (the newest riffle).
  * Nothing here reaches a worker: the data is the sample, reshaped in the page where a test needs more of it.
  */
 /** The bar's Requests, and the crumb back to it from By agent: the place's own words. */
@@ -104,8 +104,7 @@ beforeAll(async () => {
     const idleCards = ${IDLE_CARDS};
     const subTask = ${JSON.stringify(SUB_TASK)};
     const scenario = new URLSearchParams(location.search).get('scenario');
-    // Every generated request placed in this focus area (\`&placed=fa-viewer\`), so that area's page shows the old board
-    // with all of them (Home gave its board up in design pass Phase 6; an area's page keeps it until Phase 8).
+    // Every generated request placed in this focus area (\`&placed=fa-viewer\`), so that area's page lists all of them.
     const placed = new URLSearchParams(location.search).get('placed');
     // Every read the page makes, and every refresh it starts, counted (Try again must read or start exactly once).
     window.loads = 0;
@@ -118,7 +117,8 @@ beforeAll(async () => {
     // the lifecycle rules; each starts an hour after the one before, so Newest puts the last made first.
     const made = (index, state, agentId) => {
       const from = { 'your-move': byId('r5'), working: byId('r1'), idle: { ...byId('r1'), state: 'idle', runningLive: false }, shipped: byId('r4') }[state];
-      return { ...from, ...(placed ? { focusAreaId: placed } : {}), id: 'g' + index, title: 'Generated request ' + index, contentFingerprint: 'g' + index, agentId, askedBy: 'You',
+      // In no sub focus (the sample requests they copy are in Viewer's), so a placed area lists them all.
+      return { ...from, subFocusId: undefined, ...(placed ? { focusAreaId: placed } : {}), id: 'g' + index, title: 'Generated request ' + index, contentFingerprint: 'g' + index, agentId, askedBy: 'You',
         startedAtIso: new Date(Date.UTC(2026, 9, 1, 12) + index * 3_600_000).toISOString(), startedAt: 'Oct ' + (1 + Math.floor(index / 24)) + ', 12:00 pm' };
     };
     // Empty agents and subagents of the work viewer's Claude Code: three linked to it, one whose parent is not recorded.
@@ -167,8 +167,6 @@ beforeAll(async () => {
     window.clickNamed = (pattern) => { const button = window.buttonsNamed(pattern)[0]; if (!button) throw new Error('no button ' + pattern); button.click(); };
     // Types into a field React controls, as the person's typing would (the value setter React tracks, then the event).
     window.typeInto = (selector, words) => { const field = document.querySelector(selector); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, words); field.dispatchEvent(new Event('input', { bubbles: true })); };
-    window.tableRows = () => document.querySelectorAll('table[aria-label] tbody tr[data-list-row]');
-    window.footerText = () => document.querySelector('[data-slot=table-page-footer]')?.innerText.replace(/\\s+/g, ' ').trim() ?? null;
     // A model from the live feed, as the store receives one (the change ticker and the List's flip read its changes).
     window.receive = (change) => { const state = useStore.getState(); state.receiveWorkModel(change(state.work.load.model)); };
     // Reads \`measure\` once a frame for \`ms\` and answers every reading (a riffle lasts about 1.3s, a row's glow 3.2s).
@@ -192,7 +190,7 @@ beforeAll(async () => {
       let elementsNumbered = 0;
       const numberedName = (element) => { if (!elementNumbers.has(element)) elementNumbers.set(element, ++elementsNumbered); return element.tagName + '#' + elementNumbers.get(element); };
       // One thing's own block: an agent's group, a request's card, its List row or table row, its one-line row.
-      const ownBlock = (element) => element.closest('[data-agent-group], [data-slot="card"], [data-list-row], [data-request-row], [data-request-line]') ?? element;
+      const ownBlock = (element) => element.closest('[data-agent-group], [data-slot="card"], [data-list-row], [data-request-row]') ?? element;
       const requestIdsIn = (element) => new Set([...(element.matches('[data-request-opener]') ? [element] : []), ...element.querySelectorAll('[data-request-opener]')].map((opener) => opener.dataset.requestOpener));
       const thing = (element) => {
         if (element.closest('[data-ticker]')) return 'ticker';
@@ -332,11 +330,6 @@ async function press(key: keyof typeof KEYS) {
   await page!.settle();
 }
 
-/** Picks a board view with its toggle, as a person would. */
-async function chooseView(label: string) {
-  await page!.evaluate(`[...document.querySelectorAll('[role=radio]')].find((item) => window.nameOf(item) === ${JSON.stringify(label)}).click()`);
-  await page!.settle();
-}
 
 /** The name a screen reader gets for the element `selector` finds (the accessibility tree, not the DOM text). */
 async function accessibleName(selector: string): Promise<{ role: string; name: string }> {
@@ -351,152 +344,34 @@ async function accessibleName(selector: string): Promise<{ role: string; name: s
 // Each test opens Chrome and the whole App (1–2s locally); 60s leaves room for a cold CI runner and the waits inside.
 const TEST_LIMIT_MS = 60_000;
 
-/** The many scenario on a focus area's page, every generated request placed in it: the old board's Cards, List, By agent and Team until design pass Phase 8. */
+/** The many scenario on a focus area's page, every generated request placed in it: the area's own list (design pass Phase 8). */
 const AREA_BOARD = '&scenario=many&placed=fa-viewer&focus=fa-viewer';
 
-it.skipIf(!chromeExecutablePath)('the List draws 50 rows; "Show 50 more" adds 50, says how many are left and moves focus to the first new row', async () => {
+it.skipIf(!chromeExecutablePath)('a focus area\'s list draws 50 rows; "Show 50 more" adds 50, says how many are left and moves focus to the first new row; another area and back starts it over', async () => {
   try {
     await openPage(AREA_BOARD);
-    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request board');
-    await chooseView('List');
-    // Sorted by Newest the List is one list in that order (G4: grouped only attention-first with every request).
-    await page!.evaluate(`window.store.getState().setSort('started')`);
-    await waitFor(`window.tableRows().length === ${LINE_ROWS_PER_PAGE}`, 'the first 50 rows');
-    expect(await page!.evaluate('window.footerText()')).toBe(`Showing 50 of ${MANY_TOTAL} Show 50 more · ${MANY_TOTAL - 50} left`);
-    const firstPage = await page!.evaluate(`[...window.tableRows()].map((row) => row.textContent)`);
+    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request area');
+    // None of the generated requests is in a sub focus, so the area opens straight to its list (live/area-page.ts).
+    const rows = `[...document.querySelectorAll('[data-area-list] [data-requests-row]')]`;
+    await waitFor(`${rows}.length === ${LINE_ROWS_PER_PAGE}`, 'the first 50 rows');
+    expect(await page!.evaluate(`document.querySelector('[data-sub-focus-card]')`)).toBe(null);
+    const firstPage = await page!.evaluate(`${rows}.map((row) => row.textContent)`);
+    expect(await page!.evaluate(`window.nameOf(window.buttonsNamed('^Show 50 more')[0])`)).toBe(`Show 50 more · ${MANY_TOTAL - 50} left`);
     await page!.evaluate(`window.clickNamed('^Show 50 more')`);
-    await waitFor(`window.tableRows().length === 100`, 'the next 50 rows');
+    await waitFor(`${rows}.length === 100`, 'the next 50 rows');
     // The keyboard carries on from the first row added (row 51), and no row shows twice.
-    expect(await page!.evaluate(`document.activeElement === window.tableRows()[50]`)).toBe(true);
-    const twoPages = await page!.evaluate(`[...window.tableRows()].map((row) => row.textContent)`);
+    expect(await page!.evaluate(`document.activeElement === document.querySelectorAll('[data-area-list] [data-requests-row]')[50]`)).toBe(true);
+    const twoPages = await page!.evaluate(`${rows}.map((row) => row.textContent)`);
     expect(twoPages.slice(0, 50)).toEqual(firstPage);
     expect(new Set(twoPages).size).toBe(100);
     await page!.evaluate(`window.clickNamed('^Show ${MANY_TOTAL - 100} more')`);
-    await waitFor(`window.tableRows().length === ${MANY_TOTAL}`, 'the last rows');
-    expect(await page!.evaluate('window.footerText()')).toBe(`Showing ${MANY_TOTAL} of ${MANY_TOTAL}`);
-    // Attention-first: Needs you and Working are open, Idle and Shipped one fold row each; a new sort starts over.
-    await page!.evaluate(`window.store.getState().setSort('attention')`);
-    await waitFor(`window.tableRows().length === ${MANY.yourMove + MANY.working}`, 'the open groups');
-    expect(await page!.evaluate(`[...document.querySelectorAll('table[aria-label] tbody[data-list-group]')].map((group) => group.dataset.listGroup + ':' + group.dataset.state)`))
-      .toEqual(['needs-you:undefined', 'working:undefined', 'idle:closed', 'shipped:closed']);
-    // A folded group is its one line: no "Show 50 more" under it until it opens (one showed under each closed fold).
-    expect(await page!.evaluate(`window.buttonsNamed('^Show [0-9]+ more').map((button) => window.nameOf(button))`)).toEqual([]);
-    await page!.evaluate(`document.querySelector('tbody[data-list-group=idle] [data-slot=collapsible-fold-trigger]').click()`);
-    await waitFor(`document.querySelectorAll('tbody[data-list-group=idle] tr[data-list-row]').length === 50`, 'the first 50 idle rows');
-    expect(await page!.evaluate(`window.nameOf(window.buttonsNamed('^Show 30 more')[0])`)).toBe(`Show 30 more · 30 left`);
-    await page!.evaluate(`window.clickNamed('^Show 30 more')`);
-    await waitFor(`document.querySelectorAll('tbody[data-list-group=idle] tr[data-list-row]').length === ${MANY.idle}`, 'every idle row');
-    // Back to Newest: the list starts on its first page again.
-    await page!.evaluate(`window.store.getState().setSort('started')`);
-    await waitFor(`window.tableRows().length === ${LINE_ROWS_PER_PAGE}`, 'the first page again');
-    // A new filter starts it over too: two pages shown, another filter and back, one page.
-    await page!.evaluate(`window.clickNamed('^Show 50 more')`);
-    await waitFor(`window.tableRows().length === 100`, 'two pages before the filter');
-    await page!.evaluate(`window.store.getState().setFilter('working')`);
-    await waitFor(`window.tableRows().length === ${MANY.working}`, 'the working filter');
-    await page!.evaluate(`window.store.getState().setFilter('all')`);
-    await waitFor(`window.tableRows().length === ${LINE_ROWS_PER_PAGE}`, 'the first page after the filter');
-    // And a new area: two pages in the work viewer's area, then another area and back, one page.
-    await page!.evaluate(`window.clickNamed('^Show 50 more')`);
-    await waitFor(`window.tableRows().length === 100`, 'two pages in the area');
+    await waitFor(`${rows}.length === ${MANY_TOTAL}`, 'the last rows');
+    expect(await page!.evaluate(`window.buttonsNamed('^Show [0-9]+ more').length`)).toBe(0);
+    // Another area and back: the list starts on its first page again.
     await page!.evaluate(`window.store.getState().goToFocus('fa-sync')`);
-    await waitFor(`window.tableRows().length === 0 && document.querySelector('[data-focus-header]')`, 'the Cloud sync area, which holds none of them');
+    await waitFor(`${rows}.length === 0 && document.querySelector('[data-focus-header]')`, 'the Cloud sync area, which holds none of them');
     await page!.evaluate(`window.store.getState().goToFocus('fa-viewer')`);
-    await waitFor(`window.tableRows().length === ${LINE_ROWS_PER_PAGE}`, "the work viewer's area on its first page");
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-it.skipIf(!chromeExecutablePath)('Tab reaches a List row, Enter opens its drawer, and the table has a name; non-sortable headings look plain', async () => {
-  try {
-    await openPage(AREA_BOARD);
-    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request board');
-    await chooseView('List');
-    await waitFor(`window.tableRows().length > 0`, 'the List');
-    expect(await accessibleName('table[aria-label]')).toEqual({ role: 'table', name: 'Requests' });
-    // Only Status, Progress and Started sort: each has its button and arrows; the sorted one says so.
-    expect(await page!.evaluate(`[...document.querySelectorAll('table[aria-label] thead th')].map((th) => [window.nameOf(th), !!th.querySelector('button'), th.getAttribute('aria-sort')])`))
-      .toEqual([['Agent', false, null], ['Request', false, null], ['Status', true, 'descending'], ['Next step', false, null], ['Progress', true, null], ['Started', true, null], ['Running', false, null]]);
-    // From the last heading button, Tab lands on the first row (a row of the open Needs you group).
-    await page!.evaluate(`[...document.querySelectorAll('table[aria-label] thead button')].at(-1).focus()`);
-    await press('Tab');
-    const focused = await page!.evaluate(`(() => { const row = document.activeElement; return { row: row.matches('tr[data-list-row]'), title: row.querySelector('td:nth-child(2) span')?.textContent } })()`);
-    expect(focused.row).toBe(true);
-    await press('Enter');
-    await waitFor(`document.querySelector('[role=dialog]')`, 'the request drawer');
-    expect(await page!.evaluate(`document.querySelector('[role=dialog]').textContent.includes(${JSON.stringify(focused.title)})`)).toBe(true);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-it.skipIf(!chromeExecutablePath)('the status cell reads as one word, also while its tiles riffle after a live change, and only the newest change riffles', async () => {
-  try {
-    await openPage(AREA_BOARD);
-    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request board');
-    await chooseView('List');
-    await waitFor(`window.tableRows().length > 0`, 'the List');
-    // At rest: the state badge, its word read once (the mark is hidden from readers), no tiles on the first draw.
-    expect(await page!.evaluate(`document.querySelectorAll('table[aria-label] .split-flap-tile').length`)).toBe(0);
-    expect((await accessibleName('table[aria-label] tbody tr[data-list-row] td:nth-child(3)')).name).toBe('Your move');
-    // Two working requests change state in one live model: only the newest change (the first of the model's changes)
-    // riffles, so with the change ticker the view has two moving things at most (rule 8).
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'g2' || request.id === 'g3' ? { ...request, state: 'your-move', next: { who: 'human', text: 'Look at this' } } : request) }))`);
-    await waitFor(`document.querySelectorAll('table[aria-label] [data-state-badge] .split-flap-tile').length > 0`, 'the riffle');
-    const flipping = await page!.evaluate(`[...document.querySelectorAll('table[aria-label] [data-state-badge]')].filter((badge) => badge.querySelector('.split-flap-tile')).map((badge) => badge.closest('tr').querySelector('td:nth-child(2) span').textContent)`);
-    expect(flipping).toEqual(['Generated request 2']);
-    // The riffling cell still reads as its one word.
-    await page!.evaluate(`document.querySelector('table[aria-label] .split-flap-tile').closest('td').setAttribute('data-flipping-cell', '')`);
-    expect((await accessibleName('[data-flipping-cell]')).name).toBe('Your move');
-    // The longest label riffles inside its column: "Done, not checked", its mark and every tile stay within the
-    // Status cell's padding (c-split-flap F; framed tiles ran about 100px into the next columns).
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'g4' ? { ...request, state: 'needs-check', next: { who: 'human', text: 'Check it' } } : request) }))`);
-    await waitFor(`[...document.querySelectorAll('table[aria-label] [data-state-badge]')].some((badge) => badge.querySelector('.split-flap-tile') && badge.querySelector('.sr-only').textContent === 'Done, not checked')`, 'the longest label riffling');
-    const fit = await page!.evaluate(`(() => {
-      const badge = [...document.querySelectorAll('table[aria-label] [data-state-badge]')].find((each) => each.querySelector('.split-flap-tile') && each.querySelector('.sr-only').textContent === 'Done, not checked');
-      const cell = badge.closest('td'); const style = getComputedStyle(cell); const box = cell.getBoundingClientRect();
-      const inner = { left: box.left + parseFloat(style.paddingLeft) - 0.5, right: box.right - parseFloat(style.paddingRight) + 0.5 };
-      const parts = [badge, ...badge.querySelectorAll('.split-flap-tile')].map((element) => element.getBoundingClientRect());
-      return { inside: parts.every((part) => part.left >= inner.left && part.right <= inner.right), oneLine: new Set([...badge.querySelectorAll('.split-flap-tile')].map((tile) => Math.round(tile.getBoundingClientRect().top))).size };
-    })()`);
-    expect(fit).toEqual({ inside: true, oneLine: 1 });
-    // Reduced motion turned on while the List is open, before the next live change: the badge simply changes its word,
-    // and no frame draws a tile (the List read the setting once, at mount, and riffled anyway).
-    await page!.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-    await waitFor(`document.querySelectorAll('table[aria-label] .split-flap-tile').length === 0`, 'the last riffle to go');
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'g4' ? { ...request, state: 'your-move', next: { who: 'human', text: 'Look at this too' } } : request) }))`);
-    const tilesEachFrame: number[] = await page!.evaluate(`window.sampleFrames(1500, () => document.querySelectorAll('table[aria-label] .split-flap-tile').length)`);
-    expect(Math.max(...tilesEachFrame)).toBe(0);
-    expect(await page!.evaluate(`[...window.tableRows()].find((row) => row.querySelector('td:nth-child(2) span').textContent === 'Generated request 4').querySelector('[data-state-badge]').textContent`)).toBe('Your move');
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-it.skipIf(!chromeExecutablePath)('on a touch phone every List row is at least 44px tall and the page is as wide as the window', async () => {
-  try {
-    await openPage(AREA_BOARD, { width: 390, height: 844, touch: true });
-    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request board');
-    await chooseView('List');
-    await page!.evaluate(`window.store.getState().setSort('started')`);
-    await waitFor(`document.querySelectorAll('[data-request-row]').length === ${LINE_ROWS_PER_PAGE}`, 'the first 50 rows');
-    const heights = await page!.evaluate(`[...document.querySelectorAll('[data-request-row]')].map((row) => row.getBoundingClientRect().height)`);
-    expect(Math.min(...heights)).toBeGreaterThanOrEqual(44);
-    // Nothing scrolls sideways, at the width named: the window is that wide, the page that wide or a classic scrollbar
-    // narrower (Linux CI draws a 15px one; a touch phone none), and nothing runs past it.
-    expect(pageFitsTheWindow(await page!.evaluate(PAGE_WIDTHS), 390, { touch: true })).toMatchObject(FITS_THE_WINDOW);
-    // Two Tab stops per phone row: the agent's mark (a tooltip trigger, G10) and the row's own button; the facts line
-    // of wider screens is not drawn here.
-    expect(await page!.evaluate(`[...document.querySelectorAll('[data-request-row]')].map((row) => [...row.querySelectorAll('button, a[href], [tabindex="0"]')].filter((stop) => stop.getClientRects().length > 0).length)`))
-      .toEqual(Array(LINE_ROWS_PER_PAGE).fill(2));
-    // "Show 50 more" puts focus on the first new row's own button, not on the agent's mark before it.
-    await page!.evaluate(`window.clickNamed('^Show 50 more')`);
-    await waitFor(`document.querySelectorAll('[data-request-row]').length === 100`, 'the next 50 rows');
-    expect(await page!.evaluate(`document.activeElement === document.querySelectorAll('[data-request-row]')[50].querySelector('[data-row-target]')`)).toBe(true);
+    await waitFor(`${rows}.length === ${LINE_ROWS_PER_PAGE}`, "the work viewer's area on its first page");
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();
@@ -532,7 +407,7 @@ it.skipIf(!chromeExecutablePath)('Requests: its title and line, the find box, Fi
     ]);
     expect(tabs.slice(1).reduce((sum, tab) => sum + tab.count, 0)).toBe(tabs[0].count);
     // One line per request: its name, its area under it, its state at the right, the whole row a link to it.
-    expect(await page!.evaluate(`(() => { const row = ${LIST_ROWS}[0]; return { tag: row.tagName, request: new URL(row.href).searchParams.get('request'), view: new URL(row.href).searchParams.get('view'), title: row.querySelector('[data-row-title]').textContent, area: row.querySelector('[data-row-area]').textContent, state: row.querySelector('[data-state-words]').textContent } })()`))
+    expect(await page!.evaluate(`(() => { const row = ${LIST_ROWS}[0]; return { tag: row.tagName, request: new URL(row.href).searchParams.get('request'), view: new URL(row.href).searchParams.get('view'), title: row.querySelector('[data-row-title]').textContent, area: row.querySelector('[data-row-under="area"]').textContent, state: row.querySelector('[data-state-words]').textContent } })()`))
       .toEqual({ tag: 'A', request: 'g1', view: 'requests', title: 'Generated request 1', area: 'Other', state: 'Your move' });
     // Idle: its own title and line, its rows 50 at a time, and "Show 30 more" puts focus on the first row it added.
     await page!.evaluate(`document.querySelector('[data-status-tab=idle]').click()`);
@@ -1145,8 +1020,8 @@ it.skipIf(!chromeExecutablePath)(`By agent rows at 768, 1024, 1280 and on a touc
         return { title: title.textContent, whole: style.whiteSpace !== 'nowrap' && style.textOverflow !== 'ellipsis' && title.scrollWidth <= title.clientWidth + 1,
           stateLines: Math.round(words.getBoundingClientRect().height / parseFloat(getComputedStyle(words).lineHeight)), height: row.getBoundingClientRect().height };
       })`);
-      // Every sample request has an agent: five rows under four agents, every group open.
-      expect(rows.length).toBe(5);
+      // Every open sample request has an agent: one row each under its agent, every group open.
+      expect(rows.length).toBe(await page!.evaluate(`window.store.getState().work.load.model.requests.filter((request) => !request.closed).length`));
       for (const row of rows) {
         expect({ width, title: row.title, whole: row.whole, stateLines: row.stateLines, target: row.height >= 44 }).toEqual({ width, title: row.title, whole: true, stateLines: 1, target: true });
       }
@@ -1159,18 +1034,14 @@ it.skipIf(!chromeExecutablePath)(`By agent rows at 768, 1024, 1280 and on a touc
 }, TEST_LIMIT_MS);
 }
 
-it.skipIf(!chromeExecutablePath)('one live model that changes two requests moves two things at most: the List on a focus area\'s page (the ticker and the newest riffle), By agent (nothing) and Team (the newest riffle) on Requests (rule 8)', async () => {
+it.skipIf(!chromeExecutablePath)('one live model that changes two requests moves two things at most: By agent (nothing) and Team (the newest riffle) on Requests (rule 8)', async () => {
   try {
-    await openPage(AREA_BOARD);
-    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request board');
-    // Each round flips the same two working requests in one model: on the area's List table, on By agent (where two agents'
-    // groups change places), and on the Team board.
-    const rounds: [string, string][] = [['List', 'your-move'], ['By agent', 'working'], ['Team', 'your-move']];
+    await openPage('&scenario=many&view=requests');
+    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request list');
+    // Each round flips the same two working requests in one model: on By agent (where two agents' groups change places)
+    // and on the Team board. (The List table on an area's page, its third round, left with the old board in Phase 8.)
+    const rounds: [string, string][] = [['By agent', 'your-move'], ['Team', 'working']];
     for (const [view, state] of rounds) {
-      if (view === 'List') {
-        await chooseView('List');
-        await waitFor(`window.tableRows().length > 0`, 'the table');
-      }
       if (view === 'By agent') {
         await page!.evaluate(`window.store.getState().showRequests({ by: 'agent' })`);
         await waitFor(`document.querySelector('[data-board-view=agents] [data-agent-group]')`, 'By agent');
@@ -1195,116 +1066,6 @@ it.skipIf(!chromeExecutablePath)('one live model that changes two requests moves
       expect(everything.some((thing) => thing.startsWith('riffle: '))).toBe(true);
       expect(await page!.evaluate(`document.querySelectorAll('[data-board-view] [data-just-updated]').length`)).toBe(2);
     }
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-for (const scrollbar of SCROLLBAR_MODES) {
-it.skipIf(!chromeExecutablePath)(`from 768px up to the table a List row keeps its progress, start, area and running time; with Team on the List is rows that say who asked, the title kept readable; the table only where its title column keeps ${LIST_TITLE_MIN_PX}px, with ${scrollbar.label}`, async () => {
-  try {
-    await openPage(`${AREA_BOARD}${scrollbar.query}`, { width: 1024, height: 900 });
-    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request board');
-    await chooseView('List');
-    await waitFor(`document.querySelector('[data-request-row] [data-row-facts]')`, 'the List rows');
-    // The facts of a working request from the work viewer's area: its 70% bar, its start as a time in the reader's clock
-    // (the shared LocalTime: a Tab stop with the full time in its tooltip), its area link, and how long it has run.
-    const facts = (title: string) => page!.evaluate(`(() => {
-      const row = [...document.querySelectorAll('[data-request-row]')].find((each) => each.querySelector('[data-row-target] .truncate').textContent === ${JSON.stringify(title)});
-      const line = row.querySelector('[data-row-facts]');
-      return { shown: getComputedStyle(line).display !== 'none', progress: line.querySelector('[role=progressbar]')?.getAttribute('aria-valuenow') ?? null, start: line.querySelector('time[datetime]')?.getAttribute('tabindex') ?? null,
-        area: [...line.querySelectorAll('button')].map((button) => button.textContent.trim()), text: line.innerText.replace(/\\s+/g, ' ') };
-    })()`);
-    const working = await facts('Generated request 2');
-    expect({ ...working, text: undefined }).toEqual({ shown: true, progress: '70', start: '0', area: [expect.any(String)], text: undefined });
-    expect(working.text).toMatch(/70%.*Started .*Running /);
-    expect(working.text).not.toContain('asked by');
-    // Team on: the same line says who asked; at 1024 the List was rows already.
-    await page!.evaluate(`window.store.getState().setWorkspace({ team: true })`);
-    await waitFor(`document.querySelector('[data-request-row] [data-row-facts]')?.innerText.includes('asked by You')`, 'who asked on the row');
-    // At 1366 with Team on, the table's title column would be about 70px, so the List stays rows, with a whole-width title.
-    await page!.send('Emulation.setDeviceMetricsOverride', { width: 1366, height: 900, deviceScaleFactor: 1, mobile: false });
-    await page!.settle();
-    expect(await page!.evaluate(`document.querySelector('table[aria-label]')`)).toBe(null);
-    const rowTitle = await page!.evaluate(`document.querySelector('[data-request-row] [data-row-target] .truncate').getBoundingClientRect().width`);
-    expect(rowTitle).toBeGreaterThanOrEqual(LIST_TITLE_MIN_PX);
-    // Team off: across the widths where the table starts (1355 to 1390px, and the owner's 1366), the List is the table
-    // exactly where its title column keeps LIST_TITLE_MIN_PX, and rows elsewhere. A classic scrollbar takes 12px from
-    // that column (it was 175.5px at 1366 on PR #6210's Linux CI under a window-width rule), so it moves the start.
-    await page!.evaluate(`window.store.getState().setWorkspace({ team: false })`);
-    const sweep: { width: number; table: boolean; titleColumn: number | null; rows: number }[] = [];
-    for (const width of [1355, 1360, 1365, 1366, 1370, 1375, 1380, 1385, 1390]) {
-      await page!.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-      await page!.settle();
-      sweep.push(await page!.evaluate(`(() => { const head = document.querySelector('table[aria-label] thead th:nth-child(2)');
-        return { width: ${width}, table: !!head, titleColumn: head ? Math.round(head.getBoundingClientRect().width * 100) / 100 : null, rows: document.querySelectorAll('[data-request-row]').length }; })()`));
-    }
-    console.log(`[board-views] List at 1355-1390px with ${scrollbar.label}: ${JSON.stringify(sweep)}`);
-    for (const step of sweep) {
-      expect({ width: step.width, kept: step.table ? step.titleColumn! >= LIST_TITLE_MIN_PX : step.rows > 0 }).toEqual({ width: step.width, kept: true });
-    }
-    // The table comes within the sweep either way, and with no scrollbar it is the table at 1366, as before.
-    expect(sweep.at(-1)!.table).toBe(true);
-    if (!scrollbar.classic) expect(sweep.find((step) => step.width === 1366)!.table).toBe(true);
-    // At 1440 the table, its title column at least as wide; its start time opens its full stamp on keyboard focus too
-    // (G10; it was a mouse-only title): Tab from the row's area link lands on it.
-    await page!.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-    await page!.settle();
-    await waitFor(`document.querySelector('table[aria-label]')`, 'the table');
-    expect(await page!.evaluate(`document.querySelector('table[aria-label] thead th:nth-child(2)').getBoundingClientRect().width`)).toBeGreaterThanOrEqual(LIST_TITLE_MIN_PX);
-    await page!.evaluate(`[...window.tableRows()][0].querySelector('td:nth-child(2) button').focus()`);
-    await press('Tab');
-    expect(await page!.evaluate(`document.activeElement.matches('td:nth-child(6) time[datetime]') && !document.activeElement.hasAttribute('title')`)).toBe(true);
-    await waitFor(`[...document.querySelectorAll('[data-slot=tooltip-content]')].some((tip) => /2026/.test(tip.textContent))`, 'the full start time in its tooltip');
-    // Below 768px the row is the phone's row again: no facts line.
-    await page!.send('Emulation.setDeviceMetricsOverride', { width: 760, height: 900, deviceScaleFactor: 1, mobile: false });
-    await page!.settle();
-    expect(await page!.evaluate(`[...document.querySelectorAll('[data-request-row] [data-row-facts]')].every((line) => getComputedStyle(line).display === 'none')`)).toBe(true);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-}
-
-it.skipIf(!chromeExecutablePath)('the Progress cell reads its percent once, and a shipped request that took under a minute says so', async () => {
-  try {
-    await openPage(AREA_BOARD);
-    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request board');
-    await chooseView('List');
-    await page!.evaluate(`window.store.getState().setSort('started')`);
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'g129' ? { ...request, runningForMs: 30_000 } : request) }))`);
-    await waitFor(`window.tableRows()[0]?.querySelector('td:nth-child(2) span').textContent === 'Generated request 129'`, 'the newest row first');
-    // The bar's name carries the percent; the number beside it is not read again (it was "100% 100%").
-    const progress = await accessibleName('table[aria-label] tbody tr[data-list-row] td:nth-child(5)');
-    expect(progress.name.match(/\d+%/g)).toEqual(['100%']);
-    // It shipped: its run took under a minute, never "Just started".
-    expect((await accessibleName('table[aria-label] tbody tr[data-list-row] td:nth-child(7)')).name).toBe('Took under a minute');
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-it.skipIf(!chromeExecutablePath)('the sorted Cards board pages through the shared paging: a new sort starts over, and "Show more" puts focus on the first card it added, shown', async () => {
-  try {
-    await openPage(AREA_BOARD);
-    await waitFor(`window.store.getState().work.load.state === 'loaded'`, 'the many-request board');
-    // Every idle request working again: 83 working cards, a page and a half under the Working filter.
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.state === 'idle' ? { ...request, state: 'working' } : request) }))`);
-    await page!.evaluate(`window.store.getState().setFilter('working'); window.store.getState().setSort('started')`);
-    const cards = `document.querySelectorAll('[data-board-view] [data-list-row]')`;
-    await waitFor(`${cards}.length === ${LINE_ROWS_PER_PAGE}`, 'the first page of cards');
-    const working = MANY.working + MANY.idle;
-    // By keyboard: focus lands on the first card added, and it shows (it had none of its own).
-    await page!.evaluate(`window.buttonsNamed('^Show ${working - LINE_ROWS_PER_PAGE} more')[0].focus()`);
-    await press('Enter');
-    await waitFor(`${cards}.length === ${working}`, 'every card');
-    expect(await page!.evaluate(`document.activeElement === ${cards}[${LINE_ROWS_PER_PAGE}] && window.focusShows()`)).toBe(true);
-    // A new sort starts the board on its first page again.
-    await page!.evaluate(`window.store.getState().setSort('progress')`);
-    await waitFor(`${cards}.length === ${LINE_ROWS_PER_PAGE}`, 'the first page again');
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();

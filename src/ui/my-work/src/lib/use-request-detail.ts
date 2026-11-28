@@ -1,5 +1,5 @@
-// The one read of a request's detail, for every screen that shows it: the request drawer (components/request-detail.tsx)
-// and the focus page's main card (components/focus-main-card.tsx). The compact overview leaves each request's evidence
+// The one read of a request's detail, for every screen that shows it: the request drawer (components/request-detail.tsx;
+// the focus page's main card read it too until design pass Phase 8 took the card away). The compact overview leaves each request's evidence
 // out (conversations, records, deliverables), so a screen that shows them reads the detail of the version it has.
 import { useEffect, useRef, useState } from 'react'
 import type { Request } from '@/data'

@@ -8,29 +8,34 @@ import {
   type DevToolsPage, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
 import { THEME_PRE_PAINT_SCRIPT } from '../../../src/ui/my-work/src/lib/theme-pre-paint';
-import { SAMPLE_STATES, type SampleState } from '../../../src/ui/my-work/src/live/sample-source';
+import { SAMPLE_STATES, sampleSource, type SampleState } from '../../../src/ui/my-work/src/live/sample-source';
+import { AREA_TABS, MORE_IN_AREA, areaShown } from '../../../src/ui/my-work/src/live/area-page';
+import { CARD_GROUPS, underStatus } from '../../../src/ui/my-work/src/live/card-groups';
+import { requestTitle } from '../../../src/ui/my-work/src/data';
 import { myWorkPlace } from '../../../src/ui/app-places';
 
 failOnCiWithoutChrome('CI requires Chrome for the My Work focus area page regressions.');
 
 /**
- * Phase 6 of the pro-max-v16 plan (a focus area page, page-03, and Other, page-04) on the real App, its compiled
- * stylesheet and its Geist font, with the sample data:
- * - the request that needs you is the main card, the first block under the header, with its reply card inside, and the
- *   first screen has one solid orange button (G1, G2);
- * - the area menu: a 44px "…", rows under small labels, Move up and Move down saying "N of M" in the saved order, Mark
- *   done last with where it goes and its Undo; the change bar's saved row (outlined Undo) and failed row (Try again);
- * - the area dialogs: Save says what it saves, beside Cancel, and waits with a reason (Merge until an area is chosen);
- * - sharing: the dialog's two columns, the comment count on the shared mark, the labelled comment box in the dialog's
- *   one scroll, and a failed comments read in plain words with Try again;
- * - Other shows every ask nobody has started, each with "Copy as prompt"; both pages fit a 390px phone;
- * - handed over by earlier phases: Past focus's done date (the moment it was marked done), the mapper's placeholders and
- *   a rule's missing time in another language, card heights in one row, the drawer's focus return to a row that moved
- *   group, at most two moving things on an area's board after a live change (and nothing moving on home, which has no
- *   board since design pass Phase 6), the List title's room before its area link, By agent's next step on as many
- *   lines as it needs, read errors' Try again focus, and My Rules' copy with no clipboard.
- * Each width-sensitive check runs with no scrollbar and with a classic 15px one (SCROLLBAR_MODES). A check of
- * fixed instants' words pins the page's clock (PINNED_NOW), so it reads the same on any run date.
+ * A focus area's page and its sub focus pages (design pass Phase 8; Codex D04, D05 and D14, Claude D07 to D10) on the
+ * real App, its compiled stylesheet and its Geist font, with the sample data (its Viewer area's sub focuses are made by
+ * the worker's own code, src/ui/my-work/scripts/sample-sub-focuses.ts):
+ * - an area with two or more sub focuses of two or more open requests opens into a card per sub focus and "More in
+ *   <area>", with All requests beside them (status tabs whose counts add up); every open request once across them; no
+ *   percent, view switch, filter chips, ticker, main card or recap;
+ * - a sub focus page: the three-level crumb, its name and count, its rows with their start dates, the find box and the
+ *   status filter, and Back from a request to the same sub focus where it was scrolled; its "…" renames it (with Undo)
+ *   and merges it, a row's "…" moves a request to another sub focus (each a sample save, said on the change bar);
+ * - an area with fewer sub focuses lists its requests straight away; Other lists its own with the way to the suggested
+ *   areas; a link to a sub focus with no card opens its area; an empty area is one box with one action;
+ * - Not started: each ask with the day asked and Copy prompt, which copies the ask's newest quote; "About this area" and
+ *   "Area options" on the foot: the menu, the change bar's saved and failed rows, the area dialogs, sharing;
+ * - both fit a 390px phone; a live change moves nothing on an area's page (rule 8); no time on a row or in the drawer
+ *   carries an English word in French or Korean;
+ * - handed over by earlier phases: Past focus's done date, the drawer's words for what the mapper left unrecorded, By
+ *   agent's long names, read errors' Try again focus, My Rules' copy with no clipboard, no sideways scroll on sample pages.
+ * Each width-sensitive check runs with no scrollbar and with a classic 15px one (SCROLLBAR_MODES). A check of fixed
+ * instants' words pins the page's clock (PINNED_NOW), so it reads the same on any run date.
  * Nothing here reaches a worker: every change is the sample's, kept in the page (plan rule: write only in sample mode).
  */
 const sampleState = (name: SampleState) => {
@@ -40,6 +45,7 @@ const sampleState = (name: SampleState) => {
 
 const KEYS = {
   Enter: { code: 'Enter', keyCode: 13, text: '\r' }, Escape: { code: 'Escape', keyCode: 27, text: undefined },
+  ArrowDown: { code: 'ArrowDown', keyCode: 40, text: undefined },
 } as const;
 
 let server: ReturnType<typeof Bun.serve> | undefined;
@@ -145,7 +151,7 @@ beforeAll(async () => {
       let elementsNumbered = 0;
       const numberedName = (element) => { if (!elementNumbers.has(element)) elementNumbers.set(element, ++elementsNumbered); return element.tagName + '#' + elementNumbers.get(element); };
       // A request's own block: its card, the area page's main card, its List or board row, its one-line row.
-      const ownBlock = (element) => element.closest('[data-slot="card"], [data-main-card], [data-list-row], [data-request-row], [data-request-line]') ?? element;
+      const ownBlock = (element) => element.closest('[data-slot="card"], [data-main-card], [data-list-row], [data-request-row]') ?? element;
       const requestIdsIn = (element) => new Set([...(element.matches('[data-request-opener]') ? [element] : []), ...element.querySelectorAll('[data-request-opener]')].map((opener) => opener.dataset.requestOpener));
       const thing = (element, how) => {
         if (element.closest('[data-ticker]')) return 'ticker';
@@ -306,11 +312,13 @@ async function readMenu(): Promise<{ labels: string[]; items: { name: string; hi
   })()`);
 }
 
+/** Opens the area's options (the foot's "Area options"), on the page of the area named `areaName`. */
 async function openAreaMenu(areaName: string) {
   // A menu that just closed blocks the page's pointer until its fade ends (Radix's modal menu sets the body's
   // pointer-events to none while it is open), and a save from it may still be on its way (the trigger waits then).
   await waitFor(`!document.querySelector('[role="menu"]') && getComputedStyle(document.body).pointerEvents !== 'none' && !window.store.getState().focus.saving`, 'the page to take presses again');
-  await pressAt(`[data-focus-header] button[aria-label=${JSON.stringify(`Change ${areaName}`)}]`);
+  await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === ${JSON.stringify(areaName)} && document.querySelector('[data-area-options]')`, `the ${areaName} page`);
+  await pressAt('[data-area-options]');
   await waitFor(`document.querySelector('[role="menu"]')`, 'the area menu');
   // The menu zooms in from 95% (ui/dropdown-menu.tsx); its rows are measured at their size, once that has finished.
   await page!.evaluate(`Promise.all(document.querySelector('[role="menu"]').getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {})))`);
@@ -330,55 +338,696 @@ async function settleAnimations() {
 /** The kept areas in the owner's saved order. */
 const savedOrder = () => page!.evaluate(`window.model().focusAreas.filter((area) => area.status === 'kept' && !area.mergedInto).map((area) => area.id)`);
 
-it.skipIf(!chromeExecutablePath)('on Other the request that needs you is the main card, the first block under the header, with its reply card in it, and the first screen has one solid orange button: Send; on an area it is Open request', async () => {
+/** The sample as the page reads it, and its Viewer area as the area page shows it (live/area-page.ts, the one rule). */
+const SAMPLE_MODEL = await sampleSource.loadWorkModel();
+const VIEWER = areaShown('fa-viewer', SAMPLE_MODEL.focusAreas, SAMPLE_MODEL.requests, null, null);
+const [FIRST_CARD, SECOND_CARD] = VIEWER.requests.cards;
+/** Viewer's served sub focus that holds too few open requests for a card (its one request sits under More). */
+const SMALL_SUB_FOCUS = SAMPLE_MODEL.focusAreas.find((area) => area.id === 'fa-viewer')!.subFocuses!.find((subFocus) => !VIEWER.requests.cards.some((card) => card.subFocus.id === subFocus.id))!;
+/** How many of Viewer's open requests a sub focus holds, and a count of requests as the page words it in English. */
+const openIn = (subFocusId: string) => VIEWER.requests.open.filter((request) => request.subFocusId === subFocusId).length;
+const countWords = (count: number) => `${count} ${count === 1 ? 'request' : 'requests'}`;
+/** The area page's All requests tab (live/area-page.ts AREA_TABS: its tabs besides Sub focus). */
+const [ALL_REQUESTS] = AREA_TABS;
+/** The Viewer's open shipped requests, by the one status rule (live/card-groups.ts underStatus). */
+const VIEWER_SHIPPED = VIEWER.requests.open.filter(underStatus('shipped'));
+const titleOf = (id: string) => requestTitle(SAMPLE_MODEL.requests.find((request) => request.id === id)!, (english) => english);
+
+/**
+ * The page's clock for a test of fixed instants' words (`clock=`, pinnedClockFor), the instant the bun process's clock
+ * reads in tests/ui-display-time.test.ts: a day of 2026 that is none of the instants' own days, so a fixed 2026 instant
+ * reads as another day of this year, with no year, on any run date.
+ */
+const PINNED_NOW = '2026-11-17T10:00:00-08:00';
+
+/** English words a time must never carry in another language (Phase 6 verify V3: "lancée 14 nov. at 11:06"). */
+const ENGLISH_TIME_WORDS = /\b(at|am|pm|AM|PM|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/;
+
+
+/** Each sub focus card as drawn: its sub focus, name, the request it names, its counts line, its tint and its address. */
+const CARDS = `[...document.querySelectorAll('[data-sub-focus-card]')].map((card) => ({ id: card.dataset.subFocusCard, name: card.querySelector('[data-sub-focus-name]').textContent,
+  lead: card.querySelector('[data-sub-focus-lead]').textContent, counts: card.querySelector('[data-sub-focus-counts]').innerText.replace(/\\s+/g, ' ').trim(),
+  highlighted: card.className.includes('bg-sub-card-highlight'), sub: new URL(card.href).searchParams.get('sub') }))`;
+/** The rows of the list on the page, as drawn: each request's id, its name and what its row says under the name. */
+const AREA_ROWS = `[...document.querySelectorAll('[data-area-list] [data-requests-row]')].map((row) => ({ id: row.dataset.requestOpener, title: row.querySelector('[data-row-title]').textContent, under: row.querySelector('[data-row-under]').textContent }))`;
+/** The page's column (components/app-shell.tsx COLUMN_WIDTH): the whole page, or the compact one. */
+const COLUMN = `(() => { const box = document.querySelector('[data-slot="work-shell"] main').parentElement.className; return box.includes('max-w-page') ? 'page' : box.includes('max-w-compact') ? 'compact' : box; })()`;
+
+it.skipIf(!chromeExecutablePath)('an area with two or more sub focuses of two or more open requests opens into a card per sub focus and "More in <area>", with All requests beside them: every open request once, the counts adding up to All requests, and no percent, view switch, filter chips or ticker', async () => {
   try {
-    await openPage(`${sampleState('reply-card')}&focus=other`);
-    await waitFor(`document.querySelector('section[data-main-card] [data-slot="reply-card"]')`, 'the main card with its reply card');
-    const lead = () => page!.evaluate(`(() => {
-      const header = document.querySelector('[data-focus-header]').getBoundingClientRect();
-      const card = document.querySelector('section[data-main-card]');
-      const following = (selector) => { const other = document.querySelector(selector); return other ? !!(card.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING) : null; };
-      return { gap: window.round(card.getBoundingClientRect().top - header.bottom), state: card.dataset.mainCard, heading: card.querySelector('h2').textContent,
-        request: card.querySelector('[data-request-opener]').dataset.requestOpener, replyCard: !!card.querySelector('[data-slot="reply-card"]'),
-        typingBox: !!card.querySelector('[data-slot="reply-card"] textarea'), beforeAsks: following('[data-not-started-asks]'), beforeBoard: following('[data-board-view]') };
-    })()`);
-    const other = await lead();
-    console.log(`[focus-area-page] Other's lead at 1440: ${JSON.stringify(other)}`);
-    // Only the page stack's gap (space-y-5 at the 16px root: 20px) is between the header and the card: nothing else.
-    expect(other.gap).toBeGreaterThanOrEqual(0);
-    expect(other.gap).toBeLessThanOrEqual(22);
-    expect({ ...other, gap: 0 }).toEqual({ gap: 0, state: 'your-move', heading: 'One thing needs you', request: 'r5', replyCard: true, typingBox: true, beforeAsks: true, beforeBoard: true });
-    // Phase 6 fix AP-L8: two lines drawn, the whole summary in the page (a screen reader reads it all; the drawer shows it).
-    expect(await page!.evaluate(`document.querySelector('section[data-main-card] p.line-clamp-2').textContent === window.model().requests.find((request) => request.id === 'r5').summary`)).toBe(true);
-    // The decision unit is the main card: its Send is the page's one solid orange button. At 1440×900 it sits below the
-    // first screen (the reply card shows the exchange before it), so the whole page is counted, and the card starts
-    // on the first screen.
-    const orange: { name: string; top: number; inMainCard: boolean }[] = await page!.evaluate('window.orangeOnPage()');
-    console.log(`[focus-area-page] Other's solid orange buttons at 1440×900: ${JSON.stringify(orange)}`);
-    expect(orange.map(({ name, inMainCard }) => ({ send: name.startsWith('Send'), inMainCard }))).toEqual([{ send: true, inMainCard: true }]);
-    expect(await page!.evaluate(`document.querySelector('section[data-main-card]').getBoundingClientRect().top < innerHeight`)).toBe(true);
-    // An area whose request is done and not checked: the card leads too, and its one orange is Open request (Mark
-    // checked waits in the drawer).
-    await page!.evaluate(`window.store.getState().goToFocus('fa-sync')`);
-    await waitFor(`document.querySelector('section[data-main-card="needs-check"]')`, 'the Cloud sync main card');
-    const area = await lead();
-    expect(area.gap).toBeLessThanOrEqual(22);
-    expect({ state: area.state, heading: area.heading, request: area.request, replyCard: area.replyCard, beforeAsks: area.beforeAsks, beforeBoard: area.beforeBoard })
-      .toEqual({ state: 'needs-check', heading: 'One thing needs you', request: 'r3', replyCard: false, beforeAsks: true, beforeBoard: true });
-    expect(await page!.evaluate('window.orangeOnFirstScreen()')).toEqual(['Open request']);
-    expect((await page!.evaluate('window.orangeOnPage()')).map(({ name, inMainCard }: { name: string; inMainCard: boolean }) => ({ name, inMainCard }))).toEqual([{ name: 'Open request', inMainCard: true }]);
+    await openPage('&focus=fa-viewer');
+    await waitFor(`document.querySelectorAll('[data-sub-focus-card]').length === ${VIEWER.requests.cards.length}`, 'the sub focus cards');
+    // The sample's Viewer: two sub focuses of two, and a third the owner took one request out of (one request: no card).
+    expect(VIEWER.requests.cards.length).toBe(2);
+    expect(await page!.evaluate(CARDS)).toEqual(VIEWER.requests.cards.map((card) => ({
+      id: card.subFocus.id, name: card.subFocus.name, lead: titleOf(card.lead.id), highlighted: card.working > 0, sub: card.subFocus.id,
+      counts: [`${card.members.length} requests`, ...(card.working ? [`${card.working} working`] : []), ...(card.needYou ? [`${card.needYou} ${card.needYou === 1 ? 'needs' : 'need'} you`] : [])].join(' '),
+    })));
+    // The first card names its working request, the second the one started most recently.
+    expect([FIRST_CARD.lead.state, titleOf(SECOND_CARD.lead.id)]).toEqual(['working', titleOf('r4')]);
+    const more = await page!.evaluate(`(() => { const row = document.querySelector('[data-more-in-area]'); return { text: row.innerText.replace(/\\s+/g, ' ').trim(), sub: new URL(row.href).searchParams.get('sub') }; })()`);
+    expect(more).toEqual({ text: `More in Viewer ${VIEWER.requests.more.length} requests`, sub: MORE_IN_AREA });
+    // Every open request once across the cards and More, and the counts add up to the All requests tab's.
+    const listed = [...VIEWER.requests.cards.flatMap((card) => card.members), ...VIEWER.requests.more].map((request) => request.id);
+    expect(new Set(listed).size).toBe(listed.length);
+    expect([...listed].sort()).toEqual(VIEWER.requests.open.map((request) => request.id).sort());
+    const tabs = await page!.evaluate(`[...document.querySelectorAll('[data-area-tab]')].map((tab) => ({ tab: tab.dataset.areaTab, words: tab.firstChild.textContent, count: tab.querySelector('span')?.textContent ?? null, current: tab.getAttribute('aria-current') }))`);
+    expect(tabs).toEqual([{ tab: 'sub-focus', words: 'Sub focus', count: null, current: 'true' }, { tab: ALL_REQUESTS, words: 'All requests', count: String(listed.length), current: null }]);
+    // The head: the crumb, the name, the goal and the picture; the whole page's column for the cards (Codex's `main`).
+    expect(await page!.evaluate(`({ h1: document.querySelector('[data-focus-header] h1').textContent, goal: document.querySelector('[data-area-goal]').textContent, picture: !!document.querySelector('[data-area-figure] img'),
+      crumb: document.querySelector('[data-focus-header] nav a').textContent })`)).toEqual({ h1: 'Viewer', goal: SAMPLE_MODEL.focusAreas.find((area) => area.id === 'fa-viewer')!.goal, picture: true, crumb: myWorkPlace('focus').label });
+    expect(await page!.evaluate(COLUMN)).toBe('page');
+    // Gone from the area's page (Claude D10, D07): the average percent and "N of N reviewed", the view switch, the filter
+    // chips, Sort, the ticker, the main card and the build story's recap.
+    expect(await page!.evaluate(`({ percent: /\\d+%/.test(document.querySelector('main').innerText), reviewed: document.querySelector('main').innerText.includes('reviewed'),
+      gone: ['[data-rollup]', '[data-ticker]', '[data-board-view]', 'main [role="radio"]', 'section[data-main-card]', '[data-story-latest]'].filter((selector) => document.querySelector(selector)) })`))
+      .toEqual({ percent: false, reviewed: false, gone: [] });
+    // All requests: the status tabs with their counts (they add up to All) and every open request, its start under its name.
+    await pressAt(`[data-area-tab="${ALL_REQUESTS}"]`);
+    await waitFor(`new URLSearchParams(location.search).get('tab') === ${JSON.stringify(ALL_REQUESTS)} && document.querySelector('[data-area-list]')`, 'All requests');
+    const statuses = await page!.evaluate(`[...document.querySelectorAll('[data-status-tab]')].map((tab) => ({ id: tab.dataset.statusTab, count: Number(tab.querySelector('span').textContent), current: tab.getAttribute('aria-current'), status: new URL(tab.href).searchParams.get('status') }))`);
+    expect(statuses.map((tab: { id: string }) => tab.id)).toEqual(['all', ...CARD_GROUPS.map((group) => group.id)]);
+    expect(statuses[0]).toEqual({ id: 'all', count: listed.length, current: 'true', status: null });
+    // Each status tab is a link to its address (a new tab, a copied link), as Requests' are.
+    expect(statuses.slice(1).map((tab: { status: string | null }) => tab.status)).toEqual(CARD_GROUPS.map((group) => group.id));
+    expect(statuses.slice(1).reduce((sum: number, tab: { count: number }) => sum + tab.count, 0)).toBe(listed.length);
+    expect((await page!.evaluate(AREA_ROWS)).map((row: { id: string }) => row.id).sort()).toEqual([...listed].sort());
+    expect(await page!.evaluate(COLUMN)).toBe('compact');
+    // A status tab filters the list in place and is a history entry: Shipped, then Back to All, then Back to the cards.
+    await pressNamed('[data-status-tab]', '^Shipped');
+    await waitFor(`document.querySelector('[data-status-tab="shipped"]').getAttribute('aria-current') === 'true' && new URLSearchParams(location.search).get('status') === 'shipped'`, 'the Shipped tab');
+    expect((await page!.evaluate(AREA_ROWS)).map((row: { id: string }) => row.id).sort()).toEqual(VIEWER_SHIPPED.map((request) => request.id).sort());
+    await page!.evaluate('history.back()');
+    await waitFor(`!new URLSearchParams(location.search).get('status') && document.querySelector('[data-status-tab="all"]')?.getAttribute('aria-current') === 'true'`, 'All again');
+    await page!.evaluate('history.back()');
+    await waitFor(`!new URLSearchParams(location.search).get('tab') && document.querySelector('[data-sub-focus-card]')`, 'the cards again');
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();
   }
 }, 60_000);
 
-it.skipIf(!chromeExecutablePath)('the area menu: a "…" of 44px or more, rows under small labels, Move up and Move down saying where the area sits in the saved order, Mark done last with where it goes and its Undo; the change bar shows each saved change on one row with an outlined Undo', async () => {
+it.skipIf(!chromeExecutablePath)('a sub focus page: the crumb Focus areas › <area>, its name and how many requests it holds, its rows with their start dates, a find box and a status filter; Back from a request returns to the same sub focus where it was scrolled', async () => {
+  try {
+    await openPage(`&clock=${encodeURIComponent(PINNED_NOW)}&focus=fa-viewer`, { width: 1440, height: 460 });
+    await pressAt(`[data-sub-focus-card="${FIRST_CARD.subFocus.id}"]`);
+    await waitFor(`new URLSearchParams(location.search).get('sub') === ${JSON.stringify(FIRST_CARD.subFocus.id)} && document.querySelector('[data-sub-focus-page]')`, 'the sub focus page');
+    const head = await page!.evaluate(`({ h1: document.querySelector('main h1').textContent, lead: document.querySelector('[data-sub-focus-lead-line]').textContent,
+      crumbs: [...document.querySelectorAll('[data-focus-crumb] a')].map((link) => ({ words: link.textContent, view: new URL(link.href).searchParams.get('view'), focus: new URL(link.href).searchParams.get('focus') })),
+      menu: document.querySelector('[data-sub-focus-menu]')?.getAttribute('aria-label') ?? null })`);
+    expect(head).toEqual({ h1: FIRST_CARD.subFocus.name, lead: `${FIRST_CARD.members.length} requests in Viewer.`, menu: `Change ${FIRST_CARD.subFocus.name}`,
+      crumbs: [{ words: myWorkPlace('focus').label, view: 'focus', focus: null }, { words: 'Viewer', view: null, focus: 'fa-viewer' }] });
+    expect(await page!.evaluate(COLUMN)).toBe('compact');
+    // Needs you first: the working request, then the idle one; each row's start in the reader's clock (Los Angeles here).
+    expect(await page!.evaluate(AREA_ROWS)).toEqual([
+      { id: 'r1', title: titleOf('r1'), under: 'Oct 20, 1:16 pm' },
+      { id: 'r6', title: titleOf('r6'), under: 'Oct 18, 6:40 am' },
+    ]);
+    // Find in this sub focus: the words narrow the rows, in the page, and a screen reader hears how many match.
+    await page!.evaluate(`window.typeInto(document.querySelector('main input[type="search"]'), 'live')`);
+    await waitFor(`document.querySelectorAll('[data-area-list] [data-requests-row]').length === 1`, 'the one match');
+    expect([(await page!.evaluate(AREA_ROWS))[0].id, await page!.evaluate(`document.querySelector('[data-area-list-heard]').textContent`), await page!.evaluate(`document.querySelector('main input[type="search"]').getAttribute('aria-label')`)])
+      .toEqual(['r6', '1 result', 'Find in this sub focus']);
+    await page!.evaluate(`window.typeInto(document.querySelector('main input[type="search"]'), '')`);
+    await waitFor(`document.querySelectorAll('[data-area-list] [data-requests-row]').length === 2`, 'both rows again');
+    // Back from a request: opened over the sub focus, it keeps the sub focus in the address; Back closes it, on the same
+    // sub focus, scrolled where it was.
+    await page!.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)');
+    await page!.settle();
+    const scrolled = await page!.evaluate('window.scrollY');
+    expect(scrolled).toBeGreaterThan(0);
+    await page!.evaluate(`document.querySelector('[data-area-list] [data-request-opener="r6"]').click()`);
+    await waitFor(`document.querySelector('[role="dialog"]') && new URLSearchParams(location.search).get('request') === 'r6'`, 'r6’s drawer');
+    expect(await page!.evaluate(`new URLSearchParams(location.search).get('sub')`)).toBe(FIRST_CARD.subFocus.id);
+    await page!.evaluate('history.back()');
+    await waitFor(`!document.querySelector('[role="dialog"]') && !new URLSearchParams(location.search).get('request')`, 'the drawer to close');
+    await page!.settle();
+    expect(await page!.evaluate(`({ sub: new URLSearchParams(location.search).get('sub'), h1: document.querySelector('main h1').textContent, scrolled: Math.abs(window.scrollY - ${scrolled}) <= 1 })`))
+      .toEqual({ sub: FIRST_CARD.subFocus.id, h1: FIRST_CARD.subFocus.name, scrolled: true });
+    // The status filter, inside Filter: Working leaves the working request alone.
+    await pressAt('[data-area-filter]');
+    await waitFor(`document.querySelector('[data-slot="popover-content"] [data-slot="select-trigger"]')`, 'Filter');
+    await pressAt('[data-slot="popover-content"] [data-slot="select-trigger"]');
+    await waitFor(`document.querySelector('[role="option"]')`, 'the statuses');
+    await pressNamed('[role="option"]', '^Working$');
+    await waitFor(`document.querySelectorAll('[data-area-list] [data-requests-row]').length === 1`, 'the working request alone');
+    expect((await page!.evaluate(AREA_ROWS))[0].id).toBe('r1');
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+it.skipIf(!chromeExecutablePath)('the owner\'s sub focus edits (sample saves only): its "…" renames it (with Undo) and merges it into another, and a row\'s "Move to another sub focus" moves a request out of More; each says so on the change bar', async () => {
+  try {
+    await openPage(`&focus=fa-viewer&sub=${FIRST_CARD.subFocus.id}`);
+    await page!.evaluate('window.countSaves()');
+    await waitFor(`document.querySelector('[data-sub-focus-menu]')`, 'the sub focus page');
+    await pressAt('[data-sub-focus-menu]');
+    await waitFor(`document.querySelector('[role="menu"]')`, 'the sub focus menu');
+    await page!.evaluate(`Promise.all(document.querySelector('[role="menu"]').getAnimations({ subtree: true }).map((animation) => animation.finished.catch(() => {})))`);
+    const menu = await readMenu();
+    expect(menu.items.map((item) => item.name)).toEqual(['Rename', 'Merge into…']);
+    expect(Math.min(...menu.items.map((item) => item.height))).toBeGreaterThanOrEqual(44);
+    // Rename: the dialog says what it saves and the worker's limit; Save name saves, and the bar offers Undo.
+    await pressNamed('[role="menuitem"]', '^Rename$');
+    await waitFor(`document.querySelector('[role="dialog"] input')`, 'the Rename dialog');
+    expect(await page!.evaluate(`({ footer: [...document.querySelectorAll('[role="dialog"] [data-slot="dialog-footer"] button')].map((button) => window.nameOf(button)),
+      helper: document.querySelector('[role="dialog"] [data-slot="field-helper-text"]').textContent, value: document.querySelector('[role="dialog"] input').value })`))
+      .toEqual({ footer: ['Cancel', 'Save name'], helper: 'Shown on its card and over its requests.', value: FIRST_CARD.subFocus.name });
+    // The same name: Save waits, says for what, and Enter saves nothing (it would only make the name the owner's).
+    expect(await page!.evaluate(`({ waits: document.querySelector('[role="dialog"] [data-save-waits]')?.textContent ?? null, disabled: [...document.querySelectorAll('[role="dialog"] [data-slot="dialog-footer"] button')].at(-1).getAttribute('aria-disabled') })`))
+      .toEqual({ waits: 'Save waits for a new name.', disabled: 'true' });
+    await page!.evaluate(`document.querySelector('[role="dialog"] input').focus()`);
+    await press('Enter');
+    expect(await page!.evaluate(`({ saves: window.saves, open: !!document.querySelector('[role="dialog"] input') })`)).toEqual({ saves: [], open: true });
+    await page!.evaluate(`window.typeInto(document.querySelector('[role="dialog"] input'), 'Live cards')`);
+    await pressNamed('[role="dialog"] [data-slot="dialog-footer"] button', '^Save name$');
+    await waitFor(`!document.querySelector('[role="dialog"]') && document.querySelector('[data-change-bar="saved"]')`, 'the name saved');
+    expect(await page!.evaluate(`({ bar: document.querySelector('[data-change-bar="saved"] p').textContent, h1: document.querySelector('main h1').textContent,
+      saved: window.model().focusAreas.find((area) => area.id === 'fa-viewer').subFocuses.find((subFocus) => subFocus.id === ${JSON.stringify(FIRST_CARD.subFocus.id)}) })`))
+      .toEqual({ bar: `Renamed “${FIRST_CARD.subFocus.name}” to “Live cards”.`, h1: 'Live cards', saved: { id: FIRST_CARD.subFocus.id, name: 'Live cards', decidedBy: 'owner' } });
+    await pressNamed('[data-change-bar="saved"] button', '^Undo$');
+    await waitFor(`document.querySelector('main h1').textContent === ${JSON.stringify(FIRST_CARD.subFocus.name)}`, 'the old name back');
+    // More: the requests in no card, each row with its "…": move one into the first card's sub focus.
+    await page!.evaluate(`window.store.getState().showSubFocus(${JSON.stringify(MORE_IN_AREA)})`);
+    await waitFor(`document.querySelector('[data-sub-focus-page="${MORE_IN_AREA}"]')`, 'More in Viewer');
+    expect(await page!.evaluate(`({ h1: document.querySelector('main h1').textContent, rows: [...document.querySelectorAll('[data-area-list] [data-requests-row]')].map((row) => row.dataset.requestOpener).sort(),
+      menus: document.querySelectorAll('[data-area-list] [data-row-menu]').length })`)).toEqual({ h1: 'More in Viewer', rows: VIEWER.requests.more.map((request) => request.id).sort(), menus: VIEWER.requests.more.length });
+    const moved = VIEWER.requests.more.find((request) => !request.subFocusId)!;
+    await pressAt(`[data-row-menu="${moved.id}"]`);
+    await waitFor(`document.querySelector('[role="menu"]')`, 'the row menu');
+    await pressNamed('[role="menuitem"]', '^Move to another sub focus$');
+    await waitFor(`document.querySelector('[role="dialog"] [data-slot="select-trigger"]')`, 'the move dialog');
+    expect(await page!.evaluate(`document.querySelector('[role="dialog"] [data-save-waits]').textContent`)).toBe('Save waits until you choose where it goes.');
+    await pressAt('[role="dialog"] [data-slot="select-trigger"]');
+    await waitFor(`document.querySelector('[role="option"]')`, 'the sub focuses');
+    await pressNamed('[role="option"]', `^${FIRST_CARD.subFocus.name} · `);
+    await pressNamed('[role="dialog"] [data-slot="dialog-footer"] button', '^Move$');
+    await waitFor(`!document.querySelector('[role="dialog"]') && !document.querySelector('[data-area-list] [data-request-opener="${moved.id}"]')`, 'the request moved out of More');
+    expect(await page!.evaluate(`({ bar: document.querySelector('[data-change-bar="saved"] p').textContent, placed: window.model().requests.find((request) => request.id === ${JSON.stringify(moved.id)}).subFocusId })`))
+      .toEqual({ bar: `Moved “${titleOf(moved.id)}” to ${FIRST_CARD.subFocus.name}.`, placed: FIRST_CARD.subFocus.id });
+    // Merge the second card's sub focus into the first: one card would be left, so the area opens to its list.
+    await page!.evaluate(`window.store.getState().showSubFocus(${JSON.stringify(SECOND_CARD.subFocus.id)})`);
+    await waitFor(`document.querySelector('[data-sub-focus-page="${SECOND_CARD.subFocus.id}"]')`, 'the second sub focus');
+    await pressAt('[data-sub-focus-menu]');
+    await waitFor(`document.querySelector('[role="menu"]')`, 'the sub focus menu');
+    await pressNamed('[role="menuitem"]', '^Merge into');
+    await waitFor(`document.querySelector('[role="dialog"] [data-slot="select-trigger"]')`, 'the merge dialog');
+    expect(await page!.evaluate(`[...document.querySelectorAll('[role="dialog"] [data-slot="dialog-footer"] button')].map((button) => window.nameOf(button))`)).toEqual(['Cancel', 'Merge']);
+    await pressAt('[role="dialog"] [data-slot="select-trigger"]');
+    await waitFor(`document.querySelector('[role="option"]')`, 'the sub focuses');
+    // Every other sub focus of Viewer, never itself, each with its open count (the first holds the request just moved),
+    // the cards' first; the one with no card (its request under More) after them.
+    expect(await page!.evaluate(`[...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)`))
+      .toEqual([`${FIRST_CARD.subFocus.name} · ${countWords(FIRST_CARD.members.length + 1)}`, `${SMALL_SUB_FOCUS.name} · ${countWords(openIn(SMALL_SUB_FOCUS.id))}`]);
+    await pressNamed('[role="option"]', `^${FIRST_CARD.subFocus.name} · `);
+    // The merge adds no history entry: the merged sub focus's entry becomes the page it lands on (quality finding 1).
+    const entries = await page!.evaluate('history.length');
+    await pressNamed('[role="dialog"] [data-slot="dialog-footer"] button', '^Merge$');
+    await waitFor(`!document.querySelector('[role="dialog"]') && !new URLSearchParams(location.search).get('sub') && document.querySelector('[data-area-content="list"]')`, 'the area’s list');
+    expect(await page!.evaluate('history.length')).toBe(entries);
+    // The sub focus page and the dialog left together: the area's heading has focus, not the page body (finding 2).
+    await waitFor(`document.activeElement?.matches('[data-view-heading]')`, 'focus on the area’s heading');
+    expect(await page!.evaluate(FOCUSED)).toBe('heading: Viewer');
+    expect(await page!.evaluate(`({ bar: document.querySelector('[data-change-bar="saved"]').innerText.replace(/\\s+/g, ' '), cards: document.querySelectorAll('[data-sub-focus-card]').length,
+      merged: window.model().focusAreas.find((area) => area.id === 'fa-viewer').subFocuses.some((subFocus) => subFocus.id === ${JSON.stringify(SECOND_CARD.subFocus.id)}) })`))
+      .toEqual({ bar: expect.stringContaining(`Merged “${SECOND_CARD.subFocus.name}” into “${FIRST_CARD.subFocus.name}”.`), cards: 0, merged: false });
+    expect(await page!.evaluate('window.saves')).toEqual(['rename-sub-focus', 'rename-sub-focus', 'move-to-sub-focus', 'merge-sub-focus']);
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+/** What has focus: the view's heading (with its words), the page body, or another element (its tag and name). */
+const FOCUSED = `(() => { const element = document.activeElement; if (!element || element === document.body) return 'body';
+  return element.matches('[data-view-heading]') ? 'heading: ' + element.textContent : element.tagName.toLowerCase() + ': ' + window.nameOf(element); })()`;
+
+// Phase 8 quality finding 2: a move, a merge or a sub focus page swap took focus to the page body (WCAG 2.4.3).
+it.skipIf(!chromeExecutablePath)('by keyboard: a card, More and the crumb swap the page and its heading takes focus; a Move whose row leaves the list gives focus to the heading, never the page body', async () => {
+  try {
+    await openPage('&focus=fa-viewer');
+    await waitFor(`document.querySelector('[data-sub-focus-card="${FIRST_CARD.subFocus.id}"]')`, 'the cards');
+    await page!.evaluate(`document.querySelector('[data-sub-focus-card="${FIRST_CARD.subFocus.id}"]').focus()`);
+    await press('Enter');
+    await waitFor(`document.querySelector('[data-sub-focus-page="${FIRST_CARD.subFocus.id}"]') && document.activeElement !== document.querySelector('[data-sub-focus-card]')`, 'the sub focus page');
+    expect(await page!.evaluate(FOCUSED)).toBe(`heading: ${FIRST_CARD.subFocus.name}`);
+    // The crumb back to the area: the area's heading.
+    await page!.evaluate(`[...document.querySelectorAll('[data-focus-crumb] a')].at(-1).focus()`);
+    await press('Enter');
+    await waitFor(`document.querySelector('[data-more-in-area]')`, 'the area again');
+    expect(await page!.evaluate(FOCUSED)).toBe('heading: Viewer');
+    // More by keyboard, then a row's "…" and "Move to another sub focus", all by keys.
+    await page!.evaluate(`document.querySelector('[data-more-in-area]').focus()`);
+    await press('Enter');
+    await waitFor(`document.querySelector('[data-sub-focus-page="${MORE_IN_AREA}"]')`, 'More in Viewer');
+    expect(await page!.evaluate(FOCUSED)).toBe('heading: More in Viewer');
+    const moved = VIEWER.requests.more.find((request) => !request.subFocusId)!;
+    await page!.evaluate(`document.querySelector('[data-row-menu="${moved.id}"]').focus()`);
+    await press('Enter');
+    await waitFor(`document.activeElement?.getAttribute('role') === 'menuitem'`, 'the row menu, its first row focused');
+    await press('Enter');
+    await waitFor(`document.querySelector('[role="dialog"] [data-slot="select-trigger"]')`, 'the move dialog');
+    await page!.evaluate(`document.querySelector('[role="dialog"] [data-slot="select-trigger"]').focus()`);
+    await press('ArrowDown');
+    await waitFor(`document.activeElement?.getAttribute('role') === 'option'`, 'the sub focuses, the first focused');
+    await press('Enter');
+    await waitFor(`document.querySelector('[role="dialog"] [data-slot="select-trigger"]')?.textContent.startsWith(${JSON.stringify(FIRST_CARD.subFocus.name)})`, 'the first sub focus chosen');
+    await page!.evaluate(`[...document.querySelectorAll('[role="dialog"] [data-slot="dialog-footer"] button')].at(-1).focus()`);
+    await press('Enter');
+    await waitFor(`!document.querySelector('[role="dialog"]') && !document.querySelector('[data-row-menu="${moved.id}"]')`, 'the request moved out of More');
+    await waitFor(`document.activeElement?.matches('[data-view-heading]')`, 'focus on the heading');
+    expect(await page!.evaluate(FOCUSED)).toBe('heading: More in Viewer');
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+// Phase 8 quality findings 6 and 9: what the Select offers, a move's Undo, and a failed sub focus save.
+it.skipIf(!chromeExecutablePath)('Move offers every other sub focus of the area with its count and "No sub focus" only for a request in one; a move out of a sub focus has Undo, which moves it back', async () => {
+  try {
+    await openPage(`&focus=fa-viewer&sub=${MORE_IN_AREA}`);
+    await page!.evaluate('window.countSaves()');
+    const options = async (requestId: string) => {
+      await waitFor(`!document.querySelector('[role="menu"]') && getComputedStyle(document.body).pointerEvents !== 'none'`, 'the page to take presses');
+      await pressAt(`[data-row-menu="${requestId}"]`);
+      await waitFor(`document.querySelector('[role="menu"]')`, 'the row menu');
+      await pressNamed('[role="menuitem"]', '^Move to another sub focus$');
+      await waitFor(`document.querySelector('[role="dialog"] [data-slot="select-trigger"]')`, 'the move dialog');
+      await pressAt('[role="dialog"] [data-slot="select-trigger"]');
+      await waitFor(`document.querySelector('[role="option"]')`, 'the sub focuses');
+      return page!.evaluate(`[...document.querySelectorAll('[role="option"]')].map((option) => option.textContent)`);
+    };
+    const cardOptions = VIEWER.requests.cards.map((card) => `${card.subFocus.name} · ${countWords(card.members.length)}`);
+    // In no sub focus: every one of Viewer's, the cards' first, and no "No sub focus".
+    const loose = VIEWER.requests.more.find((request) => !request.subFocusId)!;
+    expect(await options(loose.id)).toEqual([...cardOptions, `${SMALL_SUB_FOCUS.name} · ${countWords(openIn(SMALL_SUB_FOCUS.id))}`]);
+    await press('Escape');
+    await press('Escape');
+    await waitFor(`!document.querySelector('[role="dialog"]')`, 'the dialog to close');
+    // In the small sub focus: every other one, and "No sub focus (More in Viewer)".
+    const inSmall = VIEWER.requests.more.find((request) => request.subFocusId === SMALL_SUB_FOCUS.id)!;
+    expect(await options(inSmall.id)).toEqual([...cardOptions, 'No sub focus (More in Viewer)']);
+    await pressNamed('[role="option"]', `^${FIRST_CARD.subFocus.name} · `);
+    await pressNamed('[role="dialog"] [data-slot="dialog-footer"] button', '^Move$');
+    await waitFor(`!document.querySelector('[role="dialog"]') && document.querySelector('[data-change-bar="saved"]')`, 'the move saved');
+    expect(await page!.evaluate(`({ bar: document.querySelector('[data-change-bar="saved"] p').textContent, placed: window.model().requests.find((request) => request.id === ${JSON.stringify(inSmall.id)}).subFocusId })`))
+      .toEqual({ bar: `Moved “${titleOf(inSmall.id)}” to ${FIRST_CARD.subFocus.name}.`, placed: FIRST_CARD.subFocus.id });
+    // It sat in a sub focus before: Undo moves it back there.
+    await pressNamed('[data-change-bar="saved"] button', '^Undo$');
+    await waitFor(`window.model().requests.find((request) => request.id === ${JSON.stringify(inSmall.id)}).subFocusId === ${JSON.stringify(SMALL_SUB_FOCUS.id)}`, 'the request back in its sub focus');
+    expect(await page!.evaluate('window.saves')).toEqual(['move-to-sub-focus', 'move-to-sub-focus']);
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+it.skipIf(!chromeExecutablePath)('a sub focus save that fails says so in the dialog, which stays open, and the page offers nothing to try again', async () => {
+  try {
+    await openPage(`${sampleState('focus-saves-fail')}&focus=fa-viewer&sub=${FIRST_CARD.subFocus.id}`);
+    await waitFor(`document.querySelector('[data-sub-focus-menu]')`, 'the sub focus page');
+    await pressAt('[data-sub-focus-menu]');
+    await waitFor(`document.querySelector('[role="menu"]')`, 'the sub focus menu');
+    await pressNamed('[role="menuitem"]', '^Rename$');
+    await waitFor(`document.querySelector('[role="dialog"] input')`, 'the Rename dialog');
+    await page!.evaluate(`window.typeInto(document.querySelector('[role="dialog"] input'), 'Live cards')`);
+    await pressNamed('[role="dialog"] [data-slot="dialog-footer"] button', '^Save name$');
+    await waitFor(`document.querySelector('[role="dialog"] [data-dialog-save-failure]')`, 'the dialog’s failure line');
+    expect(await page!.evaluate(`({ line: document.querySelector('[role="dialog"] [data-dialog-save-failure] p').textContent, open: !!document.querySelector('[role="dialog"] input'),
+      bar: !!document.querySelector('[data-change-bar]'), name: window.model().focusAreas.find((area) => area.id === 'fa-viewer').subFocuses.find((subFocus) => subFocus.id === ${JSON.stringify(FIRST_CARD.subFocus.id)}).name })`))
+      .toEqual({ line: 'This change was not saved.', open: true, bar: false, name: FIRST_CARD.subFocus.name });
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+// Phase 8 quality finding 5: a sub focus change's bar (and its Undo) showed on every area's page and in every drawer.
+it.skipIf(!chromeExecutablePath)('a sub focus change and its Undo show on its area\'s pages only: not on another area\'s page, Focus areas or in a request\'s drawer', async () => {
+  try {
+    await openPage(`&focus=fa-viewer&sub=${FIRST_CARD.subFocus.id}`);
+    await waitFor(`document.querySelector('[data-sub-focus-menu]')`, 'the sub focus page');
+    await pressAt('[data-sub-focus-menu]');
+    await waitFor(`document.querySelector('[role="menu"]')`, 'the sub focus menu');
+    await pressNamed('[role="menuitem"]', '^Rename$');
+    await waitFor(`document.querySelector('[role="dialog"] input')`, 'the Rename dialog');
+    await page!.evaluate(`window.typeInto(document.querySelector('[role="dialog"] input'), 'Live cards')`);
+    await pressNamed('[role="dialog"] [data-slot="dialog-footer"] button', '^Save name$');
+    await waitFor(`!document.querySelector('[role="dialog"]') && document.querySelector('[data-change-bar="saved"]')`, 'the name saved');
+    const bar = `document.querySelector('[data-change-bar="saved"] p')?.textContent ?? null`;
+    const renamed = `Renamed “${FIRST_CARD.subFocus.name}” to “Live cards”.`;
+    // The area's own page shows it.
+    await page!.evaluate(`window.store.getState().showSubFocus(null)`);
+    await waitFor(`document.querySelector('[data-more-in-area]')`, 'the area');
+    expect(await page!.evaluate(bar)).toBe(renamed);
+    // A request's drawer over it, another area's page and Focus areas do not.
+    await page!.evaluate(`window.store.getState().openRequestDrawer(window.model().requests.find((request) => request.id === 'r1'))`);
+    await waitFor(`document.querySelector('[role="dialog"]')`, 'r1’s drawer');
+    expect(await page!.evaluate(`!!document.querySelector('[role="dialog"] [data-change-bar]')`)).toBe(false);
+    await page!.evaluate(`window.store.getState().closeRequestDrawer()`);
+    await page!.evaluate(`window.store.getState().goToFocus('fa-sync')`);
+    await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === 'Cloud sync'`, 'Cloud sync');
+    expect(await page!.evaluate(bar)).toBeNull();
+    await page!.evaluate(`window.store.getState().goToPage('focus')`);
+    await waitFor(`new URLSearchParams(location.search).get('view') === 'focus' && document.querySelector('main h1')`, 'Focus areas');
+    expect(await page!.evaluate(bar)).toBeNull();
+    // Back on Viewer it is there again, with its Undo.
+    await page!.evaluate(`window.store.getState().goToFocus('fa-viewer')`);
+    await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === 'Viewer'`, 'Viewer');
+    expect(await page!.evaluate(`({ bar: ${bar}, undo: [...document.querySelectorAll('[data-change-bar="saved"] button')].map((button) => window.nameOf(button)) })`)).toEqual({ bar: renamed, undo: ['Undo'] });
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+// Verify report: an area's list kept its status, words and closed choice in page state only, so a reload lost them.
+it.skipIf(!chromeExecutablePath)('an area\'s list keeps its status tab and find words in the address: Back from a request brings them back, and so does opening that address again', async () => {
+  try {
+    await openPage(`&focus=fa-viewer&tab=${ALL_REQUESTS}`);
+    await waitFor(`document.querySelector('[data-status-tab="idle"]')`, 'the status tabs');
+    await pressNamed('[data-status-tab]', '^Idle');
+    await waitFor(`new URLSearchParams(location.search).get('status') === 'idle'`, 'the Idle tab');
+    const idle = VIEWER.requests.open.filter(underStatus('idle'));
+    const word = titleOf(idle[0].id).split(' ')[0];
+    await page!.evaluate(`window.typeInto(document.querySelector('main input[type="search"]'), ${JSON.stringify(word)})`);
+    await waitFor(`new URLSearchParams(location.search).get('q') === ${JSON.stringify(word)}`, 'the words in the address');
+    const listed = await page!.evaluate(AREA_ROWS);
+    expect(listed.length).toBeGreaterThan(0);
+    const shown = `({ status: new URLSearchParams(location.search).get('status'), q: new URLSearchParams(location.search).get('q'), tab: document.querySelector('[data-status-tab][aria-current="true"]')?.dataset.statusTab ?? null,
+      words: document.querySelector('main input[type="search"]').value, rows: [...document.querySelectorAll('[data-area-list] [data-requests-row]')].map((row) => row.dataset.requestOpener) })`;
+    const before = await page!.evaluate(shown);
+    expect(before).toEqual({ status: 'idle', q: word, tab: 'idle', words: word, rows: listed.map((row: { id: string }) => row.id) });
+    // A request opened over the list keeps them in its address; Back closes it to the same list.
+    await page!.evaluate(`document.querySelector('[data-area-list] [data-request-opener]').click()`);
+    await waitFor(`document.querySelector('[role="dialog"]') && new URLSearchParams(location.search).get('request')`, 'the drawer');
+    expect(await page!.evaluate(`[new URLSearchParams(location.search).get('status'), new URLSearchParams(location.search).get('q')]`)).toEqual(['idle', word]);
+    await page!.evaluate('history.back()');
+    await waitFor(`!document.querySelector('[role="dialog"]') && !new URLSearchParams(location.search).get('request')`, 'the drawer to close');
+    expect(await page!.evaluate(shown)).toEqual(before);
+    // The same address opened again (a reload, a copied link) draws the same list.
+    const query = await page!.evaluate('location.search');
+    await closePage();
+    await openPage(String(query).replace(/^\?source=sample/, ''));
+    await waitFor(`document.querySelector('[data-area-list]')`, 'the list');
+    expect(await page!.evaluate(shown)).toEqual(before);
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+it.skipIf(!chromeExecutablePath)('an area with fewer sub focuses opens straight to its list, with no tabs; Other lists its requests with its line and the way to the suggested areas; a link to a sub focus with no card opens its area', async () => {
+  try {
+    await openPage(`&clock=${encodeURIComponent(PINNED_NOW)}&focus=fa-sync`);
+    await waitFor(`document.querySelector('[data-area-content="list"] [data-requests-row]')`, 'Cloud sync’s list');
+    expect(await page!.evaluate(`({ tabs: document.querySelectorAll('[data-area-tab]').length, cards: document.querySelectorAll('[data-sub-focus-card]').length, more: !!document.querySelector('[data-more-in-area]'),
+      find: document.querySelector('main input[type="search"]').getAttribute('aria-label'), filter: !!document.querySelector('[data-area-filter]') })`))
+      .toEqual({ tabs: 0, cards: 0, more: false, find: 'Find a request in Cloud sync', filter: true });
+    expect(await page!.evaluate(AREA_ROWS)).toEqual([{ id: 'r3', title: titleOf('r3'), under: 'Oct 17, 7:55 am' }]);
+    expect(await page!.evaluate(COLUMN)).toBe('compact');
+    // Other: its requests listed directly, its line, and Review suggested areas beside the find box.
+    await page!.evaluate(`window.store.getState().goToFocus('other')`);
+    await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === 'Other'`, 'Other');
+    const other = SAMPLE_MODEL.requests.filter((request) => request.focusAreaId === 'other' && !request.closed);
+    expect(await page!.evaluate(`({ line: document.querySelector('[data-area-goal]').textContent, find: document.querySelector('main input[type="search"]').getAttribute('aria-label'),
+      rows: [...document.querySelectorAll('[data-area-list] [data-requests-row]')].map((row) => row.dataset.requestOpener), foot: !!document.querySelector('[data-area-foot]') })`))
+      .toEqual({ line: `${other.length} request that fits none of your focus areas.`, find: 'Find in Other', rows: other.map((request) => request.id), foot: false });
+    await pressNamed('main a', '^Review suggested areas');
+    await waitFor(`new URLSearchParams(location.search).get('view') === 'suggested'`, 'Suggested');
+    // An address that names a sub focus the area shows no card for (one request, under More) opens the area, rewritten.
+    const small = SAMPLE_MODEL.focusAreas.find((area) => area.id === 'fa-viewer')!.subFocuses!.find((subFocus) => !VIEWER.requests.cards.some((card) => card.subFocus.id === subFocus.id))!;
+    await page!.evaluate(`history.pushState(null, '', location.pathname + '?source=sample&focus=fa-viewer&sub=${small.id}'); dispatchEvent(new PopStateEvent('popstate'))`);
+    await waitFor(`!new URLSearchParams(location.search).get('sub') && document.querySelector('[data-sub-focus-card]')`, 'Viewer’s cards');
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+it.skipIf(!chromeExecutablePath)('an area with no requests is one box with one line and one action, which goes to Requests; no tabs, find box, filter or "About this area" around it', async () => {
+  try {
+    await openPage('&focus=fa-search');
+    await waitFor(`document.querySelector('[data-empty-area]')`, 'the empty area box');
+    const box = await page!.evaluate(`(() => {
+      const empty = document.querySelector('[data-empty-area]');
+      return { title: empty.querySelector('[data-slot="empty-title"]').textContent, actions: [...empty.querySelectorAll('a, button')].map((action) => window.nameOf(action)),
+        around: ['[data-area-tab]', 'main input[type="search"]', '[data-area-filter]', '[data-about-trigger]', '[data-ticker]', '[data-story-latest]'].filter((selector) => document.querySelector(selector)),
+        options: !!document.querySelector('[data-area-options]') };
+    })()`);
+    expect(box).toEqual({ title: 'No requests in this area yet.', actions: ['Find a request to move here'], around: [], options: true });
+    expect(await page!.evaluate(COLUMN)).toBe('compact');
+    await pressNamed('[data-empty-area] a', '^Find a request to move here');
+    await waitFor(`!new URLSearchParams(location.search).get('focus') && new URLSearchParams(location.search).get('view') === 'requests'`, 'Requests');
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+/** Asks for Other beyond the old three-row limit, the first with two quotes (the older first) and asked twice. */
+const OTHER_ASKS = Array.from({ length: 6 }, (_, index) => ({
+  id: `other-ask-${index}`, title: `Other ask number ${index + 1} that no request covers`, timesAsked: index === 0 ? 2 : 1, latestAt: `11-0${index + 1} 09:3${index}`,
+  quotes: [...(index === 0 ? [{ at: '10-28 08:00', quote: 'An older way of asking for it' }] : []), { at: `11-0${index + 1} 09:3${index}`, quote: `Please look at ask ${index + 1} when there is time` }],
+}));
+
+it.skipIf(!chromeExecutablePath)('Not started: every ask nobody has started, in its own section under the list, each with the day asked and Copy prompt, which copies the ask\'s newest quote or says how to copy it', async () => {
+  try {
+    await openPage('&focus=other');
+    await page!.evaluate(`window.receive((model) => ({ ...model, otherAsks: ${JSON.stringify(OTHER_ASKS)} }))`);
+    await waitFor(`document.querySelectorAll('[data-not-started-ask]').length === ${OTHER_ASKS.length}`, 'every ask');
+    const asks = await page!.evaluate(`(() => {
+      const section = document.querySelector('[data-not-started-asks]');
+      const rows = [...section.querySelectorAll('[data-not-started-ask]')];
+      return { heading: section.querySelector('h2').textContent, afterList: !!(document.querySelector('[data-area-content]').compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING),
+        first: rows[0].querySelector('h3').textContent, meta: rows[0].querySelector('p').innerText.replace(/\\s+/g, ' ').trim(),
+        showMore: [...section.querySelectorAll('button')].some((button) => /^Show \\d+ more/.test(window.nameOf(button))),
+        copies: rows.every((row) => [...row.querySelectorAll('button')].some((button) => window.nameOf(button).startsWith('Copy prompt'))) };
+    })()`);
+    expect(asks).toEqual({ heading: 'Not started', afterList: true, first: OTHER_ASKS[0].title, meta: 'Asked Nov 1 · asked 2× · No request covers it yet', showMore: false, copies: true });
+    // Copy prompt copies the owner's own words: the ask's newest quote, not its title or an older quote.
+    await pressNamed(`[data-not-started-ask="${OTHER_ASKS[0].id}"] button`, '^Copy prompt');
+    await waitFor(`window.copies.length === 1`, 'the copy');
+    expect(await page!.evaluate('window.copies')).toEqual([OTHER_ASKS[0].quotes.at(-1)!.quote]);
+    // A browser that refuses the clipboard: the row says how to copy it instead, with the reason under Details, heard once.
+    await page!.evaluate(`window.clipboardRefuses = 'Write permission denied.'`);
+    await pressNamed(`[data-not-started-ask="${OTHER_ASKS[1].id}"] button`, '^Copy prompt');
+    const refused = `[...document.querySelectorAll('[data-not-started-ask="${OTHER_ASKS[1].id}"] [role="alert"]')].map((alert) => alert.textContent)`;
+    await waitFor(`${refused}.includes('Could not copy. Select the ask to copy it.')`, 'the refused copy’s words');
+    expect(await page!.evaluate(refused)).toEqual(['Could not copy. Select the ask to copy it.']);
+    expect(await page!.evaluate(`[...document.querySelectorAll('[data-not-started-ask="${OTHER_ASKS[1].id}"] [data-slot="collapsible-fold-trigger"]')].map((trigger) => trigger.textContent)`)).toContain('Details');
+    // On an area with cards the section follows the cards and More.
+    await page!.evaluate(`window.store.getState().goToFocus('fa-viewer')`);
+    await waitFor(`document.querySelector('[data-sub-focus-card]') && document.querySelector('[data-not-started-asks]')`, 'Viewer');
+    expect(await page!.evaluate(`!!(document.querySelector('[data-more-in-area]').compareDocumentPosition(document.querySelector('[data-not-started-asks]')) & Node.DOCUMENT_POSITION_FOLLOWING)`)).toBe(true);
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+it.skipIf(!chromeExecutablePath)('"About this area" opens in place: why it is here (quotes with their times in one right-hand column, or the router\'s evidence a line each), how often and when it was asked, and how many of its requests shipped', async () => {
+  try {
+    await openPage('&focus=fa-viewer');
+    await waitFor(`document.querySelector('[data-about-trigger]')`, 'About this area');
+    expect(await page!.evaluate(`[...document.querySelectorAll('[data-area-foot] button')].map((button) => window.nameOf(button))`)).toEqual(['About this area', 'Area options']);
+    expect(await page!.evaluate(`!!document.querySelector('[data-about-area]')`)).toBe(false);
+    await pressAt('[data-about-trigger]');
+    await waitFor(`document.querySelector('[data-about-area]')`, 'the opened part');
+    const about = await page!.evaluate(`(() => {
+      const part = document.querySelector('[data-about-area]');
+      return { headings: [...part.querySelectorAll('h3')].map((heading) => heading.textContent), facts: part.querySelector('[data-about-facts]').innerText.replace(/\\s+/g, ' '),
+        times: [...part.querySelectorAll('time[data-slot="quote-time"]')].map((time) => ({ right: Math.round(time.getBoundingClientRect().right), font: getComputedStyle(time).fontFamily.split(',')[0] })) };
+    })()`);
+    const viewer = SAMPLE_MODEL.focusAreas.find((area) => area.id === 'fa-viewer')!;
+    expect({ headings: about.headings, facts: about.facts }).toEqual({ headings: ['Why it’s here'],
+      facts: `asked ${viewer.timesAsked}×, last Oct 18 ${VIEWER_SHIPPED.length} shipped` });
+    expect({ times: about.times.length, rights: new Set(about.times.map((time: { right: number }) => time.right)).size, font: about.times[0].font }).toEqual({ times: viewer.quotes.length, rights: 1, font: 'ui-monospace' });
+    // An area with no quotes and the router's list of quoted prompts: a prompt a line, and what belongs in it.
+    await page!.evaluate(`window.receive((model) => ({ ...model, focusAreas: model.focusAreas.map((area) => area.id === 'fa-sync'
+      ? { ...area, quotes: [], about: 'Uploads, downloads and the sync health page.', evidence: "'make the sync dependable'; 'stop losing records on restart'; 'show what is still uploading'" } : area) }))`);
+    await page!.evaluate(`window.store.getState().goToFocus('fa-sync')`);
+    await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === 'Cloud sync'`, 'Cloud sync');
+    await pressAt('[data-about-trigger]');
+    await waitFor(`document.querySelector('[data-slot="evidence-lines"]')`, 'the evidence lines');
+    expect(await page!.evaluate(`({ lines: [...document.querySelectorAll('[data-slot="evidence-lines"] li')].map((line) => line.textContent), headings: [...document.querySelectorAll('[data-about-area] h3')].map((heading) => heading.textContent) })`))
+      .toEqual({ lines: ["'make the sync dependable'", "'stop losing records on restart'", "'show what is still uploading'"], headings: ['Why it’s here', 'What belongs here'] });
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+// A phone draws overlay scrollbars, so the classic scrollbar's run is a 390px desktop window (Windows, Linux), where
+// Chrome draws it: the page then has 375px. Below 48rem every control is 44px there too (touch-target-size).
+for (const scrollbar of SCROLLBAR_MODES) {
+  const where = scrollbar.classic ? 'a 390px desktop window with a classic 15px scrollbar' : 'a 390px touch phone';
+  it.skipIf(!chromeExecutablePath)(`an area with cards, a sub focus page and Other fit ${where}: nothing runs past the page's width, the cards stack, and Area options and its rows are 44px or more`, async () => {
+    try {
+      await openPage(`&focus=fa-viewer${scrollbar.query}`, { width: 390, height: 844, touch: !scrollbar.classic });
+      if (scrollbar.classic) expect(await page!.evaluate('document.documentElement.clientWidth')).toBe(375);
+      const fits = () => page!.evaluate(`(() => {
+        const width = document.documentElement.clientWidth;
+        const past = [...document.querySelectorAll('[data-slot="work-shell"] main *')].filter((element) => window.visible(element) && element.getBoundingClientRect().right > width + 0.5)
+          .map((element) => element.tagName + ' ' + (element.textContent ?? '').slice(0, 30));
+        // Nothing sideways: the content is no wider than the page (a classic scrollbar may come or go as the page grows).
+        return { width, fits: document.documentElement.scrollWidth <= width, past: past.slice(0, 5) };
+      })()`);
+      await waitFor(`document.querySelectorAll('[data-sub-focus-card]').length > 1`, 'the cards');
+      const area = await fits();
+      console.log(`[focus-area-page] Viewer at 390 with ${scrollbar.label}: ${JSON.stringify(area)}`);
+      expect({ fits: area.fits, past: area.past }).toEqual({ fits: true, past: [] });
+      // One card a row, as wide as the page's column.
+      expect(await page!.evaluate(`new Set([...document.querySelectorAll('[data-sub-focus-card]')].map((card) => Math.round(card.getBoundingClientRect().left))).size`)).toBe(1);
+      if (!scrollbar.classic) {
+        const small = await page!.evaluate(`[...document.querySelectorAll('[data-slot="work-shell"] main a[href], [data-slot="work-shell"] main button')].filter((element) => window.visible(element) && element.getBoundingClientRect().height < 44).map((element) => window.nameOf(element))`);
+        expect(small).toEqual([]);
+      }
+      await openAreaMenu('Viewer');
+      expect(Math.min(...(await readMenu()).items.map((item) => item.height))).toBeGreaterThanOrEqual(44);
+      await closeMenu();
+      await page!.evaluate(`window.store.getState().showSubFocus(${JSON.stringify(FIRST_CARD.subFocus.id)})`);
+      await waitFor(`document.querySelector('[data-sub-focus-page]')`, 'the sub focus page');
+      const sub = await fits();
+      expect({ fits: sub.fits, past: sub.past }).toEqual({ fits: true, past: [] });
+      await page!.evaluate(`window.store.getState().goToFocus('other')`);
+      await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === 'Other'`, 'Other');
+      await page!.evaluate(`window.receive((model) => ({ ...model, otherAsks: ${JSON.stringify(OTHER_ASKS)} }))`);
+      await waitFor(`document.querySelectorAll('[data-not-started-ask]').length === ${OTHER_ASKS.length}`, 'every ask');
+      const other = await fits();
+      console.log(`[focus-area-page] Other at 390 with ${scrollbar.label}: ${JSON.stringify(other)}`);
+      expect({ fits: other.fits, past: other.past }).toEqual({ fits: true, past: [] });
+      expect(fixtureErrors).toEqual([]);
+    } finally {
+      await closePage();
+    }
+  }, 60_000);
+}
+
+it.skipIf(!chromeExecutablePath)('the drawer opened from an area\'s row gives focus back to that request\'s row when the request finished while it was open', async () => {
+  try {
+    await openPage(`&focus=fa-viewer&tab=${ALL_REQUESTS}`);
+    await waitFor(`document.querySelector('[data-area-list] [data-request-opener="r1"]')`, 'r1 on All requests');
+    await page!.evaluate(`document.querySelector('[data-area-list] [data-request-opener="r1"]').focus()`);
+    await press('Enter');
+    await waitFor(`document.querySelector('[role="dialog"]')`, 'the drawer');
+    // The sample's own demo change: the wireframe agent finishes, and the request waits for your check.
+    await page!.evaluate(`window.store.getState().updateSampleRequest('r1', (request) => ({ ...request, state: 'needs-check', stage: 'Reviewing',
+      progress: { ...request.progress, percent: 100, readings: 4, reviewedAt: '2:04 pm', history: [30, 55, 70, 100] }, estimate: null,
+      next: { who: 'human', text: 'Check the wireframe against the spec' }, activityWord: '' }))`);
+    await waitFor(`document.querySelector('[data-area-list] [data-request-opener="r1"][data-requests-row="needs-check"]')`, 'r1 drawn as done, not checked');
+    await press('Escape');
+    await waitFor(`!document.querySelector('[role="dialog"]')`, 'the drawer to close');
+    expect(await page!.evaluate(`({ opener: document.activeElement?.dataset.requestOpener ?? null, inList: !!document.activeElement?.closest('[data-area-list]'), body: document.activeElement === document.body })`))
+      .toEqual({ opener: 'r1', inList: true, body: false });
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+/**
+ * A live state change, as the feed sends one: r1, working, finishes and waits for your check (its record changed, the
+ * model's first change), and two requests that need you arrive in Viewer, in no sub focus: r10 (your move, the newest
+ * start) and r11 (to check). On home r10 takes the lead card from r5; on Viewer's page r1's card stops working and the two
+ * arrivals join More.
+ */
+const R1_FINISHES_AND_TWO_ARRIVE = `window.receive((model) => {
+  const like = (id) => model.requests.find((request) => request.id === id);
+  return { ...model, requests: [...model.requests.map((request) => request.id === 'r1'
+    ? { ...request, contentFingerprint: request.contentFingerprint + '-finished', state: 'needs-check', stage: 'Reviewing', runningLive: undefined,
+        progress: { ...request.progress, percent: 100, readings: request.progress.readings + 1, history: [...(request.progress.history ?? []), 100] }, estimate: null,
+        next: { who: 'human', text: 'Check the wireframe against the spec' }, activityWord: '' } : request),
+    { ...like('r5'), id: 'r10', contentFingerprint: 'r10-arrived', title: 'Choose the viewer’s first-run layout', focusAreaId: 'fa-viewer', startedAt: 'Oct 20, 2:05 pm', startedAtIso: '2026-10-20T14:05:00-07:00' },
+    { ...like('r3'), id: 'r11', contentFingerprint: 'r11-arrived', title: 'Check the viewer’s empty states', focusAreaId: 'fa-viewer', startedAt: 'Oct 20, 1:40 pm', startedAtIso: '2026-10-20T13:40:00-07:00' }] };
+})`;
+/** The visible solid orange buttons in the main column. */
+const ORANGE_BUTTONS = `[...document.querySelectorAll('[data-slot="work-shell"] main [data-slot="button"][data-variant="default"]')].filter(window.visible).map((button) => window.nameOf(button))`;
+
+// Rule 8 (at most two moving things per view): home and an area's page take a live state change at once. Neither has a
+// ticker or a riffle since design pass Phase 8 (an area's rows say their state in still words), so nothing moves at all.
+for (const motion of ['allowed', 'reduced'] as const) {
+  for (const where of [{ name: 'home', query: '' }, { name: 'the Viewer area’s page', query: '&focus=fa-viewer' }]) {
+    it.skipIf(!chromeExecutablePath)(`on ${where.name} a live state change moves nothing (rule 8), with motion ${motion}`, async () => {
+      try {
+        await openPage(where.query, { width: 1440, height: 900 }, { reducedMotion: motion === 'reduced' });
+        expect(await page!.evaluate(`matchMedia('(prefers-reduced-motion: reduce)').matches`)).toBe(motion === 'reduced');
+        await waitFor(where.query ? `document.querySelector('[data-sub-focus-card]')` : `document.querySelector('[data-request-opener="r1"]')`, 'the page');
+        await settleAnimations();
+        const leadOpens = `document.querySelector('[data-lead-card] a[data-request-opener]')?.dataset.requestOpener ?? null`;
+        if (!where.query) expect([await page!.evaluate(ORANGE_BUTTONS), await page!.evaluate(leadOpens)]).toEqual([['Open request'], 'r5']);
+        await page!.evaluate(R1_FINISHES_AND_TWO_ARRIVE);
+        // Each moving thing; past the 4 s the "just updated" mark lasts (the store's FRESHLY_UPDATED_FOR_MS), so its end is counted too.
+        const seen: string[][] = await page!.evaluate('window.movingThingsOver(4500)');
+        const everything = [...new Set(seen.flat())];
+        console.log(`[focus-area-page] ${where.name} during a state change, motion ${motion}: ${JSON.stringify(everything)}`);
+        expect({ where: where.name, moving: everything }).toEqual({ where: where.name, moving: [] });
+        if (!where.query) expect([await page!.evaluate(ORANGE_BUTTONS), await page!.evaluate(leadOpens)]).toEqual([['Open request'], 'r10']);
+        // The change happened: on Viewer's page the first card is no longer working, and More counts the two arrivals.
+        if (where.query) {
+          expect(await page!.evaluate(`document.querySelector('[data-sub-focus-card="${FIRST_CARD.subFocus.id}"] [data-sub-focus-working]')`)).toBe(null);
+          await waitFor(`document.querySelector('[data-more-in-area]').innerText.includes('${VIEWER.requests.more.length + 2} requests')`, 'More with the two arrivals');
+        }
+        expect(fixtureErrors).toEqual([]);
+      } finally {
+        await closePage();
+      }
+    }, 60_000);
+  }
+}
+
+// Phase 6 fix V3: every time from the one formatter, from the recorded instant, the date-and-time join in the reader's words.
+it.skipIf(!chromeExecutablePath)('in French and in Korean no time on an area\'s rows or in the drawer carries an English word, whether the model has its instant or only English words', async () => {
+  try {
+    await openPage(`&clock=${encodeURIComponent(PINNED_NOW)}&focus=fa-viewer&tab=${ALL_REQUESTS}`);
+    expect(await page!.evaluate('new Date().toISOString()')).toBe(new Date(PINNED_NOW).toISOString());
+    // r1 as this build's mapper writes it in a browser that joins en-US with "at": English words beside each instant. The
+    // words are a minute behind the instant here, so a screen that printed the words instead would show the wrong minute.
+    // r3 as a fixture or an older model carries it: English words only, which the one formatter says in the reader's words.
+    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r1' ? { ...request,
+        startedAt: 'Oct 20 at 1:16 pm', startedAtIso: '2026-10-20T13:17:00-07:00',
+        conversations: request.conversations.map((conversation, index) => ({ ...conversation, at: 'Oct 20 at 1:' + (16 + index * 8) + ' pm', atIso: '2026-10-20T13:' + (17 + index * 8) + ':00-07:00' })) }
+      : request.id === 'r3' ? { ...request, focusAreaId: 'fa-viewer', startedAt: 'Oct 17 at 7:55 am', startedAtIso: undefined } : request) }))`);
+    await waitFor(`document.querySelector('[data-area-list] [data-request-opener="r1"]') && document.querySelector('[data-area-list] [data-request-opener="r3"]')`, 'both rows');
+    // French reads a 24-hour clock with two-digit hours ("07:55"), as tests/ui-display-time.test.ts holds it.
+    const expected = { fr: { start: '20 oct., 13:17', words: '17 oct., 07:55', conversations: ['20 oct., 13:17', '20 oct., 13:25'] },
+      ko: { start: '10월 20일 오후 1:17', words: '10월 17일 오전 7:55', conversations: ['10월 20일 오후 1:17', '10월 20일 오후 1:25'] } } as const;
+    for (const locale of ['fr', 'ko'] as const) {
+      await page!.evaluate(`window.setLocale(${JSON.stringify(locale)})`);
+      await page!.settle();
+      const rows = await page!.evaluate(`(() => { const under = (id) => document.querySelector('[data-area-list] [data-request-opener="' + id + '"] [data-row-under]').textContent;
+        return { start: under('r1'), words: under('r3') }; })()`);
+      await page!.evaluate(`window.store.getState().openRequestDrawer(window.model().requests.find((request) => request.id === 'r1'))`);
+      await waitFor(`document.querySelector('[role="dialog"] p.tabular')`, 'r1’s drawer');
+      await pressNamed('[role="dialog"] [data-slot="collapsible-fold-trigger"]', locale === 'fr' ? '^Origine' : '^출처');
+      await waitFor(`document.querySelectorAll('[role="dialog"] time').length >= 2`, 'the conversations’ times');
+      const drawer = await page!.evaluate(`({ facts: [...document.querySelectorAll('[role="dialog"] p.tabular')].map((line) => line.textContent).find((text) => text.includes('Alex')) ?? null,
+        times: [...document.querySelectorAll('[role="dialog"] time')].map((time) => time.textContent) })`);
+      await press('Escape');
+      await waitFor(`!document.querySelector('[role="dialog"]')`, 'the drawer to close');
+      console.log(`[focus-area-page] times in ${locale}: ${JSON.stringify({ rows, drawer })}`);
+      expect({ start: rows.start, words: rows.words, conversations: drawer.times }).toEqual({ start: expected[locale].start, words: expected[locale].words, conversations: expected[locale].conversations });
+      expect(drawer.facts).toContain(expected[locale].start);
+      for (const text of [rows.start, rows.words, drawer.facts ?? '', ...drawer.times]) expect({ text, english: ENGLISH_TIME_WORDS.test(text) }).toEqual({ text, english: false });
+    }
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, 60_000);
+
+it.skipIf(!chromeExecutablePath)('Area options: the foot\'s text button of 36px or more (44px on touch), rows under small labels, Move up and Move down saying where the area sits in the saved order, Mark done last with where it goes and its Undo; the change bar shows each saved change on one row with an outlined Undo', async () => {
   try {
     await openPage('&focus=fa-sync');
-    const trigger = await page!.evaluate(`window.boxOf(document.querySelector('[data-focus-header] button[aria-label="Change Cloud sync"]'))`);
-    console.log(`[focus-area-page] the "…" at 1440: ${trigger.width}×${trigger.height}px`);
-    expect(Math.min(trigger.width, trigger.height)).toBeGreaterThanOrEqual(44);
+    await waitFor(`document.querySelector('[data-area-options]')`, 'Area options');
+    const trigger = await page!.evaluate(`window.boxOf(document.querySelector('[data-area-options]'))`);
+    console.log(`[focus-area-page] Area options at 1440: ${trigger.width}×${trigger.height}px`);
+    // Codex's text button (\`.textbtn\`), the link button's 36px at desktop; the phone test below holds it to 44px.
+    expect(trigger.height).toBeGreaterThanOrEqual(36);
+    expect(await page!.evaluate(`window.nameOf(document.querySelector('[data-area-options]'))`)).toBe('Area options');
     expect(await savedOrder()).toEqual(['fa-viewer', 'fa-sync', 'fa-search', 'fa-behavior']);
     await openAreaMenu('Cloud sync');
     const menu = await readMenu();
@@ -545,13 +1194,13 @@ it.skipIf(!chromeExecutablePath)('a change not saved on one area’s page is not
     expect(await failedRow()).toEqual({ rows: 1, role: 'alert', words: 'Not saved: Marked “Cloud sync” done.', details: true, tryAgain: 'outline' });
     // Another area's page: nothing to try again there.
     await page!.evaluate(`window.store.getState().goToFocus('fa-viewer')`);
-    await waitFor(`document.querySelector('[data-focus-header] h2')?.textContent === 'Viewer'`, 'the Viewer page');
+    await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === 'Viewer'`, 'the Viewer page');
     expect(await failedRow()).toBeNull();
     expect(await page!.evaluate(`[...document.querySelectorAll('button')].some((button) => window.nameOf(button) === 'Try again')`)).toBe(false);
     // Back on Cloud sync, with saves taken again: the failure was left behind with the page, and nothing was sent.
     await savesRefused(false, 'fa-viewer');
     await page!.evaluate(`window.store.getState().goToFocus('fa-sync')`);
-    await waitFor(`document.querySelector('[data-focus-header] h2')?.textContent === 'Cloud sync'`, 'the Cloud sync page');
+    await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === 'Cloud sync'`, 'the Cloud sync page');
     expect(await failedRow()).toBeNull();
     expect(await page!.evaluate('window.saves')).toEqual(['done']);
     expect(await page!.evaluate(`window.model().focusAreas.find((area) => area.id === 'fa-sync').status`)).toBe('kept');
@@ -561,9 +1210,10 @@ it.skipIf(!chromeExecutablePath)('a change not saved on one area’s page is not
   }
 }, 60_000);
 
-it.skipIf(!chromeExecutablePath)('the area dialogs: Save says what it saves, beside Cancel, with a helper line and the worker’s limit; Save waits with its reason said (a name; Merge until an area is chosen) and a press then saves nothing', async () => {
+it.skipIf(!chromeExecutablePath)('the area dialogs: Save says what it saves, beside Cancel, with a helper line and the worker’s limit; Save waits with its reason said (a new name; a name; Merge until an area is chosen) and a press then saves nothing', async () => {
   try {
     await openPage('&focus=fa-sync');
+    await page!.evaluate('window.countSaves()');
     await openAreaMenu('Cloud sync');
     await pressNamed('[role="menuitem"]', '^Rename$');
     await waitFor(`document.querySelector('[role="dialog"] input')`, 'the Rename dialog');
@@ -581,10 +1231,17 @@ it.skipIf(!chromeExecutablePath)('the area dialogs: Save says what it saves, bes
     })()`);
     const rename = await dialog();
     console.log(`[focus-area-page] Rename: ${JSON.stringify(rename)}`);
+    // It opens on the area's own name: Save waits for a new one (the same name would only make it the owner's).
     expect({ footer: rename.footer, waits: rename.waits, reason: rename.reason, helper: rename.helper })
-      .toEqual({ footer: ['Cancel', 'Save name'], waits: null, reason: null, helper: 'Shown in Focus areas and on every request in this area.' });
+      .toEqual({ footer: ['Cancel', 'Save name'], waits: 'true', reason: 'Save waits for a new name.', helper: 'Shown in Focus areas and on every request in this area.' });
     expect(rename.count).toContain('80');
     expect(Math.min(rename.field, rename.close)).toBeGreaterThanOrEqual(44);
+    await pressNamed('[role="dialog"] [data-slot="dialog-footer"] button', '^Save name$');
+    expect(await page!.evaluate(`({ saves: window.saves, bar: !!document.querySelector('[data-change-bar]'), open: !!document.querySelector('[role="dialog"] input') })`)).toEqual({ saves: [], bar: false, open: true });
+    // A new name: Save no longer waits.
+    await page!.evaluate(`window.typeInto(document.querySelector('[role="dialog"] input'), 'Cloud sync everywhere')`);
+    await page!.settle();
+    expect(await dialog()).toMatchObject({ waits: null, reason: null });
     // An empty name: Save waits, and says for what beside it (G16); pressing it saves nothing.
     await page!.evaluate(`window.typeInto(document.querySelector('[role="dialog"] input'), '')`);
     await page!.settle();
@@ -667,9 +1324,11 @@ it.skipIf(!chromeExecutablePath)('sharing: the dialog says what goes on the page
     });
     await pressNamed('[role="dialog"] [data-slot="dialog-footer"] button', '^Cancel$');
     await waitFor(`!document.querySelector('[role="dialog"]')`, 'the share dialog to close');
-    // The shared area: its mark counts the comments on its page, as does the header's Sharing row.
+    // The shared area: its mark counts the comments on its page, as does the Sharing row under About this area.
     await page!.evaluate(`window.store.getState().goToFocus('fa-viewer')`);
     await waitFor(`document.querySelector('[data-shared-mark]')?.textContent.includes('2 comments')`, 'the comment count on the shared mark');
+    await pressAt('[data-about-trigger]');
+    await waitFor(`document.querySelector('[data-sharing-fold] [data-slot="fold-trigger-count"]')`, 'the Sharing row');
     expect(await page!.evaluate(`({ mark: document.querySelector('[data-shared-mark]').textContent, name: document.querySelector('[data-shared-mark]').getAttribute('aria-label'),
       fold: document.querySelector('[data-sharing-fold] [data-slot="fold-trigger-count"]')?.textContent ?? null })`))
       // One sentence in both places, "Shared · {comments}" (Phase 6 fix AP-L10: the mark and the row joined two words).
@@ -744,143 +1403,15 @@ it.skipIf(!chromeExecutablePath)('a comments read that fails says so in plain wo
 it.skipIf(!chromeExecutablePath)('where sharing does not work (plain sample data, as the cloud copy), the Sharing row says nothing about whether the area is shared', async () => {
   try {
     await openPage('&focus=fa-viewer');
+    await pressAt('[data-about-trigger]');
     await waitFor(`document.querySelector('[data-sharing-fold]')`, 'the Sharing row');
     expect(await page!.evaluate(`({ count: document.querySelector('[data-sharing-fold] [data-slot="fold-trigger-count"]')?.textContent ?? null,
-      words: document.querySelector('[data-focus-header]').innerText.includes('Not shared') })`)).toEqual({ count: null, words: false });
+      words: document.querySelector('main').innerText.includes('Not shared') })`)).toEqual({ count: null, words: false });
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();
   }
 }, 60_000);
-
-it.skipIf(!chromeExecutablePath)('"Why it’s here" is one fold row on every area: quotes with their times in one right-hand column, or the router’s evidence, a list of quoted prompts a line each', async () => {
-  try {
-    await openPage('&focus=fa-viewer');
-    const why = () => page!.evaluate(`(() => {
-      const fold = document.querySelector('[data-why-its-here]');
-      const trigger = fold.querySelector('[data-slot="collapsible-fold-trigger"]');
-      return { preview: trigger.textContent, count: fold.querySelector('[data-slot="fold-trigger-count"]')?.textContent ?? null, height: window.round(trigger.getBoundingClientRect().height),
-        times: [...fold.querySelectorAll('time[data-slot="quote-time"]')].map((time) => ({ right: Math.round(time.getBoundingClientRect().right), font: getComputedStyle(time).fontFamily.split(',')[0] })),
-        lines: [...fold.querySelectorAll('[data-slot="evidence-lines"] li')].map((line) => line.textContent) };
-    })()`);
-    const closed = await why();
-    expect(closed.preview).toContain('Why it’s here');
-    expect(closed.count).toBe('3 quotes');
-    expect(closed.height).toBeGreaterThanOrEqual(44);
-    await pressAt('[data-why-its-here] [data-slot="collapsible-fold-trigger"]');
-    const quotes = await why();
-    // One column: every time ends at the same x, in the monospace face.
-    expect({ times: quotes.times.length, rights: new Set(quotes.times.map((time: { right: number }) => time.right)).size, font: quotes.times[0].font }).toEqual({ times: 3, rights: 1, font: 'ui-monospace' });
-    // An area with no quotes and the router's list of quoted prompts: the same row, a prompt a line.
-    await page!.evaluate(`window.receive((model) => ({ ...model, focusAreas: model.focusAreas.map((area) => area.id === 'fa-sync'
-      ? { ...area, quotes: [], evidence: "'make the sync dependable'; 'stop losing records on restart'; 'show what is still uploading'" } : area) }))`);
-    await page!.evaluate(`window.store.getState().goToFocus('fa-sync')`);
-    await waitFor(`document.querySelector('[data-focus-header] h2')?.textContent === 'Cloud sync'`, 'Cloud sync');
-    await pressAt('[data-why-its-here] [data-slot="collapsible-fold-trigger"]');
-    await waitFor(`document.querySelector('[data-slot="evidence-lines"]')`, 'the evidence lines');
-    expect((await why()).lines).toEqual(["'make the sync dependable'", "'stop losing records on restart'", "'show what is still uploading'"]);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-it.skipIf(!chromeExecutablePath)('an area with no requests is a compact box around its one next step, which goes to All requests', async () => {
-  try {
-    await openPage('&focus=fa-search');
-    await waitFor(`document.querySelector('[data-slot="work-shell"] main [data-slot="empty"]')`, 'the empty area box');
-    const box = await page!.evaluate(`(() => {
-      const empty = document.querySelector('[data-slot="work-shell"] main [data-slot="empty"]');
-      return { ...window.boxOf(empty), buttons: [...empty.querySelectorAll('button')].map((button) => window.nameOf(button)) };
-    })()`);
-    console.log(`[focus-area-page] the empty area box at 1440: ${JSON.stringify(box)}`);
-    // max-w-md: 28rem at the 17px root is 476px (it was the page's full 1171px for two lines and no button).
-    expect({ narrow: box.width <= 476.5, buttons: box.buttons }).toEqual({ narrow: true, buttons: ['Find a request to move here'] });
-    await pressNamed('[data-slot="work-shell"] main [data-slot="empty"] button', '^Find a request to move here');
-    await waitFor(`!new URLSearchParams(location.search).get('focus') && new URLSearchParams(location.search).get('view') === 'requests'`, 'All requests');
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-/** Asks for Other beyond the old three-row limit: each with a quote, one asked twice. */
-const OTHER_ASKS = Array.from({ length: 6 }, (_, index) => ({
-  id: `other-ask-${index}`, title: `Other ask number ${index + 1} that no request covers`, timesAsked: index === 0 ? 2 : 1, latestAt: `11-0${index + 1} 09:3${index}`,
-  quotes: [{ at: `11-0${index + 1} 09:3${index}`, quote: `Please look at ask ${index + 1} when there is time` }],
-}));
-
-it.skipIf(!chromeExecutablePath)('Other shows every ask nobody has started, each a 56px row with its quotes toggle at 24px or more and Copy as prompt, which copies the ask or says how to copy it', async () => {
-  try {
-    await openPage('&focus=other');
-    await page!.evaluate(`window.receive((model) => ({ ...model, otherAsks: ${JSON.stringify(OTHER_ASKS)} }))`);
-    await waitFor(`document.querySelectorAll('[data-not-started-ask]').length === ${OTHER_ASKS.length}`, 'every ask');
-    const asks = await page!.evaluate(`(() => {
-      const list = document.querySelector('[data-not-started-asks]');
-      const rows = [...list.querySelectorAll('[data-not-started-ask]')];
-      return { rows: rows.length, shorter: Math.min(...rows.map((row) => row.getBoundingClientRect().height)), toggles: Math.min(...[...list.querySelectorAll('[data-ask-quotes]')].map((toggle) => toggle.getBoundingClientRect().height)),
-        showMore: [...list.querySelectorAll('button')].some((button) => /^Show \\d+ more/.test(window.nameOf(button))), count: list.querySelector('[data-slot="fold-trigger-count"]')?.textContent ?? null,
-        // SaveButton keeps its other words in the button, unseen, so its width never jumps: the name starts with the shown one.
-        copies: rows.map((row) => [...row.querySelectorAll('button')].some((button) => window.nameOf(button).startsWith('Copy as prompt'))).every(Boolean) };
-    })()`);
-    console.log(`[focus-area-page] Other's asks: ${JSON.stringify(asks)}`);
-    expect({ rows: asks.rows, showMore: asks.showMore, count: asks.count, copies: asks.copies }).toEqual({ rows: OTHER_ASKS.length, showMore: false, count: `${OTHER_ASKS.length} asks`, copies: true });
-    expect(asks.shorter).toBeGreaterThanOrEqual(56);
-    expect(asks.toggles).toBeGreaterThanOrEqual(24);
-    await pressNamed(`[data-not-started-ask="${OTHER_ASKS[0].id}"] button`, '^Copy as prompt');
-    await waitFor(`window.copies.length === 1`, 'the copy');
-    expect(await page!.evaluate('window.copies')).toEqual([OTHER_ASKS[0].title]);
-    // A browser that refuses the clipboard: the row says how to copy it instead, with the reason under Details.
-    await page!.evaluate(`window.clipboardRefuses = 'Write permission denied.'`);
-    await pressNamed(`[data-not-started-ask="${OTHER_ASKS[1].id}"] button`, '^Copy as prompt');
-    const refused = `[...document.querySelectorAll('[data-not-started-ask="${OTHER_ASKS[1].id}"] [role="alert"]')].map((alert) => alert.textContent)`;
-    await waitFor(`${refused}.includes('Could not copy. Select the ask to copy it.')`, 'the refused copy’s words');
-    // Heard once (Phase 6 fix V6: the button's own "Not copied" was a second alert), and the browser's reason is under Details.
-    expect(await page!.evaluate(refused)).toEqual(['Could not copy. Select the ask to copy it.']);
-    expect(await page!.evaluate(`[...document.querySelectorAll('[data-not-started-ask="${OTHER_ASKS[1].id}"] [role="alert"], [data-not-started-ask="${OTHER_ASKS[1].id}"] [aria-live="assertive"]')].length`)).toBe(1);
-    expect(await page!.evaluate(`[...document.querySelectorAll('[data-not-started-ask="${OTHER_ASKS[1].id}"] [data-slot="collapsible-fold-trigger"]')].map((trigger) => trigger.textContent)`)).toContain('Details');
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-// A phone draws overlay scrollbars, so the classic scrollbar's run is a 390px desktop window (Windows, Linux), where
-// Chrome draws it: the page then has 375px. Below 48rem every control is 44px there too (touch-target-size).
-for (const scrollbar of SCROLLBAR_MODES) {
-  const where = scrollbar.classic ? 'a 390px desktop window with a classic 15px scrollbar' : 'a 390px touch phone';
-  it.skipIf(!chromeExecutablePath)(`a focus area page and Other fit ${where}: nothing runs past the page's width, the "…" and the menu rows are 44px or more`, async () => {
-    try {
-      await openPage(`&focus=fa-sync${scrollbar.query}`, { width: 390, height: 844, touch: !scrollbar.classic });
-      if (scrollbar.classic) expect(await page!.evaluate('document.documentElement.clientWidth')).toBe(375);
-      const fits = () => page!.evaluate(`(() => {
-        const width = document.documentElement.clientWidth;
-        const parts = [...document.querySelectorAll('[data-focus-header], section[data-main-card], [data-not-started-asks], [data-board-view]')];
-        const past = parts.flatMap((part) => [part, ...part.querySelectorAll('*')]).filter((element) => window.visible(element) && element.getBoundingClientRect().right > width + 0.5)
-          .map((element) => element.tagName + ' ' + (element.textContent ?? '').slice(0, 30));
-        return { width, scrollWidth: document.documentElement.scrollWidth, past: past.slice(0, 5), parts: parts.length };
-      })()`);
-      const area = await fits();
-      console.log(`[focus-area-page] Cloud sync at 390 with ${scrollbar.label}: ${JSON.stringify(area)}`);
-      expect({ scrollWidth: area.scrollWidth, past: area.past }).toEqual({ scrollWidth: area.width, past: [] });
-      const trigger = await page!.evaluate(`window.boxOf(document.querySelector('[data-focus-header] button[aria-label="Change Cloud sync"]'))`);
-      expect(Math.min(trigger.width, trigger.height)).toBeGreaterThanOrEqual(44);
-      await openAreaMenu('Cloud sync');
-      expect(Math.min(...(await readMenu()).items.map((item) => item.height))).toBeGreaterThanOrEqual(44);
-      await closeMenu();
-      await page!.evaluate(`window.store.getState().goToFocus('other')`);
-      await waitFor(`document.querySelector('[data-suggested-notice]')`, 'Other');
-      await page!.evaluate(`window.receive((model) => ({ ...model, otherAsks: ${JSON.stringify(OTHER_ASKS)} }))`);
-      await waitFor(`document.querySelectorAll('[data-not-started-ask]').length === ${OTHER_ASKS.length}`, 'every ask');
-      const other = await fits();
-      console.log(`[focus-area-page] Other at 390 with ${scrollbar.label}: ${JSON.stringify(other)}`);
-      expect({ scrollWidth: other.scrollWidth, past: other.past }).toEqual({ scrollWidth: other.width, past: [] });
-      expect(fixtureErrors).toEqual([]);
-    } finally {
-      await closePage();
-    }
-  }, 60_000);
-}
 
 it.skipIf(!chromeExecutablePath)('Past focus dates a done area by the moment it was marked done: a later rename or goal edit does not move it', async () => {
   try {
@@ -960,239 +1491,6 @@ it.skipIf(!chromeExecutablePath)('the drawer of a shipped request that ran under
   }
 }, 60_000);
 
-for (const scrollbar of SCROLLBAR_MODES) {
-  it.skipIf(!chromeExecutablePath)(`request cards in one row are as tall as the row, their footers on one line, at 1440 and 768 on a focus area's Cards board, with ${scrollbar.label}`, async () => {
-    try {
-      await openPage(`&focus=fa-viewer${scrollbar.query}`);
-      // Three that need you in Viewer (the home page has no cards since design pass Phase 6): the main card leads with
-      // r6, and the board draws r7 and r1 as one row of cards.
-      await page!.evaluate(R1_FINISHES_AND_TWO_ARRIVE);
-      await waitFor(`document.querySelectorAll('[data-board-view] [data-slot="card"] [data-request-opener]').length === 2`, 'two cards on the board');
-      const rows = () => page!.evaluate(`(() => {
-        const cards = [...document.querySelectorAll('[data-slot="work-shell"] main [data-slot="card"]')].filter((card) => card.querySelector('[data-request-opener]') && window.visible(card));
-        const byRow = new Map();
-        for (const card of cards) {
-          const grid = card.closest('.grid');
-          const key = (grid ? [...document.querySelectorAll('.grid')].indexOf(grid) : -1) + ':' + Math.round(card.getBoundingClientRect().top);
-          byRow.set(key, [...(byRow.get(key) ?? []), card]);
-        }
-        return [...byRow.values()].filter((row) => row.length > 1).map((row) => ({
-          cards: row.map((card) => card.querySelector('[data-request-opener]').dataset.requestOpener),
-          heights: row.map((card) => window.round(card.getBoundingClientRect().height)),
-          footers: row.map((card) => { const footer = card.querySelector('[data-slot="card-footer"]'); return footer ? window.round(card.getBoundingClientRect().bottom - footer.getBoundingClientRect().bottom) : null; }),
-        }));
-      })()`);
-      const seen: Record<string, unknown> = {};
-      for (const width of [1440, 768]) {
-        await resize(width);
-        const found = await rows();
-        seen[width] = found;
-        for (const row of found) {
-          expect({ width, cards: row.cards, spread: Math.max(...row.heights) - Math.min(...row.heights) <= 1, footers: new Set(row.footers.map((gap: number | null) => gap === null ? null : Math.round(gap))).size })
-            .toEqual({ width, cards: row.cards, spread: true, footers: 1 });
-        }
-      }
-      console.log(`[focus-area-page] card rows with ${scrollbar.label}: ${JSON.stringify(seen)}`);
-      // The board at 1440 has a row of two (r7 and r1), so the check above is not empty.
-      expect((seen[1440] as unknown[]).length).toBeGreaterThan(0);
-      expect(fixtureErrors).toEqual([]);
-    } finally {
-      await closePage();
-    }
-  }, 60_000);
-}
-
-it.skipIf(!chromeExecutablePath)('the drawer opened from a List row gives focus back to that request’s row in its new group when the request finished while it was open', async () => {
-  try {
-    await openPage('&focus=fa-viewer');
-    await page!.evaluate(`[...document.querySelectorAll('[role=radio]')].find((item) => window.nameOf(item) === 'List').click()`);
-    await waitFor(`document.querySelector('[data-list-group="working"] [data-request-opener="r1"]')`, 'r1 in the List’s Working group');
-    await page!.evaluate(`document.querySelector('[data-list-group="working"] [data-request-opener="r1"]').focus()`);
-    await press('Enter');
-    await waitFor(`document.querySelector('[role="dialog"]')`, 'the drawer');
-    // The sample's own demo change: the wireframe agent finishes, and the request waits for your check.
-    await page!.evaluate(`window.store.getState().updateSampleRequest('r1', (request) => ({ ...request, state: 'needs-check', stage: 'Reviewing',
-      progress: { ...request.progress, percent: 100, readings: 4, reviewedAt: '2:04 pm', history: [30, 55, 70, 100] }, estimate: null,
-      next: { who: 'human', text: 'Check the wireframe against the spec' }, activityWord: '' }))`);
-    await waitFor(`!document.querySelector('[data-list-group="working"] [data-request-opener="r1"]') && document.querySelector('[data-request-opener="r1"]')`, 'r1 drawn in its new group');
-    await press('Escape');
-    await waitFor(`!document.querySelector('[role="dialog"]')`, 'the drawer to close');
-    expect(await page!.evaluate(`({ opener: document.activeElement?.dataset.requestOpener ?? null, group: document.activeElement?.closest('[data-list-group]')?.dataset.listGroup ?? null, body: document.activeElement === document.body })`))
-      .toEqual({ opener: 'r1', group: expect.any(String), body: false });
-    expect(await page!.evaluate(`document.activeElement.closest('[data-list-group]').dataset.listGroup`)).not.toBe('working');
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-it.skipIf(!chromeExecutablePath)('on a focus area\'s board a live change moves two things at most (rule 8): the changed cards, both needing you, are marked "just updated" still, with no glow or fade', async () => {
-  try {
-    await openPage('&focus=fa-viewer');
-    // Two cards on Viewer's board (the home page has no cards since design pass Phase 6): r7 and r1, which need you.
-    await page!.evaluate(R1_FINISHES_AND_TWO_ARRIVE);
-    await waitFor(`document.querySelector('[data-board-view] [data-slot="card"] [data-request-opener="r7"]') && document.querySelector('[data-board-view] [data-slot="card"] [data-request-opener="r1"]')`, 'the two cards');
-    // From a still page: that change's marks end (the store's FRESHLY_UPDATED_FOR_MS, 4 s) and every entrance ends first.
-    await waitFor(`!document.querySelector('[data-just-updated]')`, 'the first change\'s marks to end', 10_000);
-    await settleAnimations();
-    // A live change as the feed sends one: two records changed (a new reading each; their cards' words as they were).
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r7' || request.id === 'r1'
-      ? { ...request, contentFingerprint: request.contentFingerprint + '-changed', progress: { ...request.progress, readings: request.progress.readings + 1 } } : request) }))`);
-    const seen: string[][] = await page!.evaluate('window.movingThingsOver(1500)');
-    const most = Math.max(...seen.map((things) => things.length));
-    console.log(`[focus-area-page] Viewer's board after a live change: ${most} moving at most, ${JSON.stringify([...new Set(seen.flat())])}`);
-    expect(most).toBeLessThanOrEqual(2);
-    const marked = await page!.evaluate(`['r7', 'r1'].map((id) => {
-      const card = document.querySelector('[data-slot="card"] [data-request-opener="' + id + '"]').closest('[data-slot="card"]');
-      return { id, marked: card.hasAttribute('data-just-updated'), animations: card.getAnimations().map((animation) => animation.transitionProperty ?? animation.animationName) };
-    })`);
-    expect(marked).toEqual([{ id: 'r7', marked: true, animations: [] }, { id: 'r1', marked: true, animations: [] }]);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-/**
- * A live state change, as the feed sends one, that re-places and adds several cards: r1, working, finishes and waits for
- * your check (its record changed, the model's first change, so the newest), and two requests that need you arrive in its
- * area, Viewer: r6 (your move, the newest start) and r7 (to check, started after r1). On the Viewer area's page the main
- * card leads with r6 and the board, which drew no card before, draws r7 and r1 (Phase 6 re-verify V2: with r1 alone, a
- * card entrance put back never played, r1 re-placed in the same keyed grid, and the area's page drew no card at all).
- * On home (design pass Phase 6) r6 takes the lead card from r5, and r5, r7 and r1 are the rows waiting beside it.
- */
-const R1_FINISHES_AND_TWO_ARRIVE = `window.receive((model) => {
-  const like = (id) => model.requests.find((request) => request.id === id);
-  return { ...model, requests: [...model.requests.map((request) => request.id === 'r1'
-    ? { ...request, contentFingerprint: request.contentFingerprint + '-finished', state: 'needs-check', stage: 'Reviewing', runningLive: undefined,
-        progress: { ...request.progress, percent: 100, readings: request.progress.readings + 1, history: [...(request.progress.history ?? []), 100] }, estimate: null,
-        next: { who: 'human', text: 'Check the wireframe against the spec' }, activityWord: '' } : request),
-    { ...like('r5'), id: 'r6', contentFingerprint: 'r6-arrived', title: 'Choose the viewer’s first-run layout', focusAreaId: 'fa-viewer', startedAt: 'Oct 20, 2:05 pm', startedAtIso: '2026-10-20T14:05:00-07:00' },
-    { ...like('r3'), id: 'r7', contentFingerprint: 'r7-arrived', title: 'Check the viewer’s empty states', focusAreaId: 'fa-viewer', startedAt: 'Oct 20, 1:40 pm', startedAtIso: '2026-10-20T13:40:00-07:00' }] };
-})`;
-
-/**
- * The answer buttons a page draws (components/focus-main-card.tsx ReplyActions): the sample page cannot continue a
- * conversation, so it draws "Open request"; under `reply-card` it can, as the page this computer's worker serves (the
- * owner's own) can, so it draws Reply. Each run below draws one kind. Home's lead card always says Open request (it
- * opens the request, where the reply is), so home runs once per motion setting.
- */
-const ANSWER_BUTTONS = [
-  { label: '"Open request"', query: '', button: 'Open request' },
-  { label: 'Reply, as a page that can reply draws them', query: sampleState('reply-card'), button: 'Reply' },
-] as const;
-/** The visible orange buttons in the main column, each with the request whose card holds it ('' outside a card). */
-const ORANGE_BUTTONS = `[...document.querySelectorAll('[data-slot="work-shell"] main [data-slot="button"][data-variant="default"]')].filter(window.visible)
-  .map((button) => window.nameOf(button) + ' ' + (button.closest('[data-slot="card"]')?.querySelector('[data-request-opener]')?.dataset.requestOpener ?? ''))`;
-
-// Phase 6 fix V2 and the anti-pattern review's gap (page-03 had no count): a live state change, on home and on a focus
-// area's page. What may move is the change ticker's slide to the newest change; the board takes the change at once.
-// Home (design pass Phase 6) has no ticker and no board: nothing on it moves.
-for (const motion of ['allowed', 'reduced'] as const) {
-  for (const answers of ANSWER_BUTTONS) for (const where of [
-    ...(answers.query ? [] : [{ name: 'home', query: '', view: null }]),
-    { name: 'the Viewer area’s page', query: '&focus=fa-viewer', view: 'Cards' }, { name: 'the Viewer area’s page in the List', query: '&focus=fa-viewer', view: 'List' },
-  ]) {
-    it.skipIf(!chromeExecutablePath)(`on ${where.name} a live state change moves two things at most (rule 8), the change ticker included, with motion ${motion} and the answer buttons ${answers.label}`, async () => {
-      try {
-        await openPage(where.query + answers.query, { width: 1440, height: 900 }, { reducedMotion: motion === 'reduced' });
-        expect(await page!.evaluate(`matchMedia('(prefers-reduced-motion: reduce)').matches`)).toBe(motion === 'reduced');
-        if (where.view === 'List') await page!.evaluate(`[...document.querySelectorAll('[role=radio]')].find((item) => window.nameOf(item) === ${JSON.stringify(where.view)}).click()`);
-        await waitFor(`document.querySelector('[data-request-opener="r1"]')`, 'r1 on the page');
-        await settleAnimations();
-        const leadOpens = `document.querySelector('[data-lead-card] a[data-request-opener]')?.dataset.requestOpener ?? null`;
-        // On home the lead card holds the one orange button, Open request, for r5, the first that needs you.
-        if (!where.view) expect([await page!.evaluate(ORANGE_BUTTONS), await page!.evaluate(leadOpens)]).toEqual([['Open request '], 'r5']);
-        // A first change the ticker shows (r2's first review), so the state change after it slides in: the first change
-        // a ticker shows has nothing to slide from. Home has no ticker.
-        await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r2'
-          ? { ...request, contentFingerprint: 'r2-reviewed', progress: { ...request.progress, percent: 20, readings: 1, reviewedAt: '2:01 pm', history: [20] } } : request) }))`);
-        if (where.view) await waitFor(`document.querySelector('[data-ticker="changes"]')`, 'the ticker showing the first change');
-        await settleAnimations();
-        await page!.evaluate(R1_FINISHES_AND_TWO_ARRIVE);
-        // Each moving thing with what moves on it; a thing is counted once a frame however many of its parts move. Past the
-        // 4 s the "just updated" mark lasts (the store's FRESHLY_UPDATED_FOR_MS), so its ending is counted too.
-        const detail: string[][] = await page!.evaluate('window.movingThingsOver(4500, true)');
-        const seen = detail.map((frame) => [...new Set(frame.map((entry) => entry.replace(/ \(.*\)$/, '')))]);
-        const most = Math.max(...seen.map((things) => things.length));
-        const everything = [...new Set(seen.flat())];
-        console.log(`[focus-area-page] ${where.name} with ${answers.button} during a state change, motion ${motion}: ${most} moving at most, ${JSON.stringify(everything)} ${JSON.stringify([...new Set(detail.flat())])}`);
-        expect(most).toBeLessThanOrEqual(motion === 'reduced' || !where.view ? 0 : 2);
-        // The two are the change ticker and, where rows show their status, the newest change's riffle (r1's, the model's
-        // first change); nothing else moves: no card, row or button (an answer button's fade from orange is a third thing).
-        expect({ where: where.name, alsoMoving: everything.filter((thing) => thing !== 'ticker' && thing !== 'riffle: r1') }).toEqual({ where: where.name, alsoMoving: [] });
-        // On home the lead card, its orange Open request with it, went to the newer request that needs you, r6.
-        if (!where.view) expect([await page!.evaluate(ORANGE_BUTTONS), await page!.evaluate(leadOpens)]).toEqual([['Open request '], 'r6']);
-        // The change happened: r1 is drawn as one that needs you (a card, the area's main card, the List's row, or a row
-        // beside home's lead card), and both arrivals are drawn.
-        expect(await page!.evaluate(`[...document.querySelectorAll('[data-request-opener="r1"]')].some((opener) => opener.closest('[data-request-card="needs-check"], section[data-main-card="needs-check"], [data-list-group="needs-you"], [data-beside-lead="waiting"]'))`)).toBe(true);
-        expect(await page!.evaluate(`['r6', 'r7'].filter((id) => document.querySelector('[data-request-opener="' + id + '"]'))`)).toEqual(['r6', 'r7']);
-        // In Cards the change re-placed and added board cards, where a glide or an entrance would show: the area's page
-        // leads with r6 in its main card and its board draws r7 and r1.
-        if (where.view === 'Cards') {
-          const cards = await page!.evaluate(`({ board: [...document.querySelectorAll('[data-board-view] [data-request-card] [data-request-opener]')].map((opener) => opener.dataset.requestOpener),
-            main: document.querySelector('section[data-main-card] [data-request-opener]')?.dataset.requestOpener ?? null })`);
-          expect(cards).toEqual({ board: ['r7', 'r1'], main: 'r6' });
-        }
-        expect(fixtureErrors).toEqual([]);
-      } finally {
-        await closePage();
-      }
-    }, 60_000);
-  }
-}
-
-/** A long title and a long area name for r1, so the List's Request cell has to share its room. */
-const LONG_TITLE = 'Spec and wireframe the new work viewer, then check every page of it against the design review';
-const LONG_AREA = 'Viewer, the live request monitor and every page around it';
-/** The same name in Chinese: a cut name keeps its first letter, and a Chinese one is the widest of the UI's languages. */
-const LONG_AREA_ZH = '查看器、实时请求监视器及其周围的每个页面';
-
-for (const [scrollbar, areaName] of SCROLLBAR_MODES.flatMap((mode) => [LONG_AREA, LONG_AREA_ZH].map((name) => [mode, name] as const))) {
-  it.skipIf(!chromeExecutablePath)(`in the List's table a request's title has its room before its area link: the link is cut first, at 1366 and 1440 with ${scrollbar.label}${areaName === LONG_AREA_ZH ? ', its area named in Chinese' : ''}`, async () => {
-    try {
-      // Viewer's page, where r1 sits: the List's table is on a focus area's page only since design pass Phase 6.
-      await openPage(`&focus=fa-viewer${scrollbar.query}`, { width: 1440, height: 900 });
-      await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r1' ? { ...request, title: ${JSON.stringify(LONG_TITLE)} } : request),
-        focusAreas: model.focusAreas.map((area) => area.id === 'fa-viewer' ? { ...area, name: ${JSON.stringify(areaName)} } : area) }))`);
-      await page!.evaluate(`[...document.querySelectorAll('[role=radio]')].find((item) => window.nameOf(item) === 'List').click()`);
-      type AreaRow = { titleWidth: number; titleCut: boolean; areaWidth: number; areaFloor: number; areaCut: boolean; areaEllipsis: { whole: boolean } | null; areaTitle: string | null };
-      const seen: Record<number, AreaRow | null> = {};
-      for (const width of [1440, 1366]) {
-        await resize(width);
-        const row: AreaRow | null = await page!.evaluate(`(() => {
-          const table = document.querySelector('table[aria-label]');
-          if (!table) return null;
-          const row = table.querySelector('[data-request-opener="r1"]').closest('tr');
-          const title = row.querySelector('[data-row-title]');
-          const area = row.querySelector('[data-row-area]');
-          const areaText = area.querySelector('.truncate');
-          const areaCut = !!areaText && areaText.scrollWidth > areaText.clientWidth + 1;
-          return { titleWidth: window.round(title.getBoundingClientRect().width), titleCut: title.scrollWidth > title.clientWidth + 1,
-            areaWidth: window.round(area.getBoundingClientRect().width), areaFloor: parseFloat(getComputedStyle(area).minWidth) || 0,
-            areaCut, areaEllipsis: areaCut ? window.ellipsisRoom(areaText) : null, areaTitle: area.getAttribute('title') };
-        })()`);
-        seen[width] = row;
-        console.log(`[focus-area-page] the List's r1 row at ${width} with ${scrollbar.label}: ${JSON.stringify(row)}`);
-      }
-      // Each width the table drew (with a classic scrollbar, 1366 is rows: LIST_TITLE_MIN_PX). The title yields only once
-      // the link is down to its floor (its shrink is 100 times the title's; it kept up to 40% of the cell before, cutting
-      // the title first: Phase 6 fix Q-M3); the cut link ends in a whole ellipsis after its mark and a letter, so it says
-      // it is cut (at a 2rem floor the ellipsis showed one dot, "V.": Phase 6 fix 2); and it keeps its whole words as its
-      // hover text. Every width is read before any is checked, so a failure names each one that fails.
-      const checks = Object.entries(seen).filter((entry): entry is [string, AreaRow] => entry[1] !== null).map(([width, row]) => ({ width: Number(width),
-        titleCutOnlyWithTheLinkAtItsFloor: !row.titleCut || (row.areaFloor > 0 && row.areaWidth <= row.areaFloor + 0.5), linkCutFirst: !row.titleCut || row.areaCut,
-        cutLinkEndsInAWholeEllipsis: !row.areaCut || row.areaEllipsis!.whole, areaTitle: row.areaTitle }));
-      expect(checks).toEqual(checks.map(({ width }) => ({ width, titleCutOnlyWithTheLinkAtItsFloor: true, linkCutFirst: true, cutLinkEndsInAWholeEllipsis: true, areaTitle: areaName })));
-      expect(seen[1440]).not.toBeNull();
-      expect(fixtureErrors).toEqual([]);
-    } finally {
-      await closePage();
-    }
-  }, 60_000);
-}
-
-
 it.skipIf(!chromeExecutablePath)('By agent rows on Requests give a long name as many lines as it needs, whole', async () => {
   try {
     await openPage('&view=requests&by=agent');
@@ -1254,165 +1552,16 @@ it.skipIf(!chromeExecutablePath)('My Rules’ two Copy buttons say "Could not co
   }
 }, 60_000);
 
-/**
- * The page reads `id`'s detail through a stand-in for the worker (the store's loadRequestDetail) whose every read waits
- * for the test: window.detailReads lists the versions asked for, window.answerDetail(version) brings back the request's
- * full record (its conversations too), window.failDetail(version, reason) fails that read.
- */
-const installDetailReads = (id: string) => page!.evaluate(`(() => {
-  const full = window.model().requests.find((request) => request.id === ${JSON.stringify(id)});
-  const waiting = {};
-  window.detailReads = [];
-  window.answerDetail = (version) => waiting[version].resolve({ ...full, detailRevision: version });
-  window.failDetail = (version, reason) => waiting[version].reject(new Error(reason));
-  window.store.setState({ loadRequestDetail: (request) => {
-    window.detailReads.push(request.detailRevision);
-    return new Promise((resolve, reject) => { waiting[request.detailRevision] = { resolve, reject }; });
-  } });
-})()`);
-/** `id` as the live overview sends it at `version`: its conversations left out, its detail to be read. */
-const compactVersion = (id: string, version: string) => page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === ${JSON.stringify(id)}
-  ? { ...request, detailLoaded: false, detailRevision: ${JSON.stringify(version)}, conversations: [] } : request) }))`);
-const MAIN_CARD_BOX = 'section[data-main-card] [data-slot="reply-card"] textarea';
-
-// Phase 6 fix Q-H1: a newer version of the main card's own request kept nothing of what was typed.
-it.skipIf(!chromeExecutablePath)('the main card keeps its reply box, the words typed in it and its focus while a newer version of its request is read, and when that read fails', async () => {
-  try {
-    await openPage(`${sampleState('reply-card')}&focus=other`);
-    await waitFor(`document.querySelector('${MAIN_CARD_BOX}')`, 'the main card’s reply box');
-    await installDetailReads('r5');
-    await compactVersion('r5', 'v1');
-    await waitFor(`window.detailReads.length === 1`, 'the first read');
-    await page!.evaluate(`window.answerDetail('v1')`);
-    await waitFor(`document.querySelector('${MAIN_CARD_BOX}')`, 'the reply box from the first read');
-    // The owner types a reply, in the box that has focus.
-    await page!.evaluate(`(() => { const box = document.querySelector('${MAIN_CARD_BOX}'); box.dataset.testBox = 'typed-in'; box.focus(); window.typeInto(box, 'Keep the usage forecast.'); })()`);
-    const box = () => page!.evaluate(`(() => { const box = document.querySelector('${MAIN_CARD_BOX}'); return { same: box?.dataset.testBox === 'typed-in', value: box?.value ?? null, focused: !!box && document.activeElement === box,
-      read: document.querySelector('section[data-main-card] [data-main-card-read]')?.dataset.mainCardRead ?? null }; })()`);
-    expect(await box()).toEqual({ same: true, value: 'Keep the usage forecast.', focused: true, read: null });
-    // A newer version arrives while the owner types (the review or the title writer landed on it): its read runs.
-    await compactVersion('r5', 'v2');
-    await waitFor(`window.detailReads.length === 2`, 'the newer version’s read');
-    expect(await box()).toEqual({ same: true, value: 'Keep the usage forecast.', focused: true, read: null });
-    await page!.evaluate(`window.answerDetail('v2')`);
-    await page!.settle();
-    expect(await box()).toEqual({ same: true, value: 'Keep the usage forecast.', focused: true, read: null });
-    // A newer version whose read fails: the box stays, with the failure beside it and Try again.
-    await compactVersion('r5', 'v3');
-    await waitFor(`window.detailReads.length === 3`, 'the third version’s read');
-    await page!.evaluate(`window.failDetail('v3', 'The worker answered 503 Service Unavailable.')`);
-    await waitFor(`document.querySelector('section[data-main-card] [data-main-card-read="newer-version-failed"]')`, 'the newer version’s failure');
-    expect(await box()).toEqual({ same: true, value: 'Keep the usage forecast.', focused: true, read: 'newer-version-failed' });
-    expect(await page!.evaluate(`document.querySelector('[data-main-card-read="newer-version-failed"] p').textContent`)).toBe('Could not load the newest version of this request. This is the version read before it.');
-    await pressNamed('[data-main-card-read="newer-version-failed"] button', '^Try again$');
-    await waitFor(`window.detailReads.length === 4`, 'the read again');
-    await page!.evaluate(`window.answerDetail('v3')`);
-    await waitFor(`!document.querySelector('[data-main-card-read="newer-version-failed"]')`, 'the failure to go');
-    expect((await box()).value).toBe('Keep the usage forecast.');
-    expect(await page!.evaluate('window.detailReads')).toEqual(['v1', 'v2', 'v3', 'v3']);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-// Phase 6 fix Q-M3: the main card's reading and failed states, and its Try again, had no test.
-it.skipIf(!chromeExecutablePath)('the main card says it is reading its request’s conversations, then why they could not be read, and Try again reads them again', async () => {
-  try {
-    await openPage(`${sampleState('reply-card')}&focus=other`);
-    await waitFor(`document.querySelector('${MAIN_CARD_BOX}')`, 'the main card’s reply box');
-    await installDetailReads('r5');
-    await compactVersion('r5', 'v1');
-    const read = () => page!.evaluate(`(() => {
-      const part = document.querySelector('section[data-main-card] [data-main-card-read]');
-      return part ? { state: part.dataset.mainCardRead, role: part.querySelector('p').getAttribute('role'), words: part.querySelector('p').textContent,
-        skeleton: !!part.querySelector('[data-slot="skeleton"]'), details: !!part.querySelector('[data-slot="collapsible-fold-trigger"]'),
-        tryAgain: [...part.querySelectorAll('button')].some((button) => window.nameOf(button) === 'Try again'), box: !!document.querySelector('${MAIN_CARD_BOX}') } : null;
-    })()`);
-    await waitFor(`window.detailReads.length === 1`, 'the read');
-    expect(await read()).toEqual({ state: 'reading', role: 'status', words: 'Reading this request’s conversations…', skeleton: true, details: false, tryAgain: false, box: false });
-    await page!.evaluate(`window.failDetail('v1', 'The worker answered 503 Service Unavailable.')`);
-    await waitFor(`document.querySelector('[data-main-card-read="failed"]')`, 'the failure');
-    expect(await read()).toEqual({ state: 'failed', role: 'alert', words: 'This request’s conversations could not be read here. Reply opens them in the request.', skeleton: false, details: true, tryAgain: true, box: false });
-    await pressNamed('[data-main-card-read="failed"] button', '^Try again$');
-    await waitFor(`window.detailReads.length === 2`, 'the read again');
-    expect((await read())?.state).toBe('reading');
-    await page!.evaluate(`window.answerDetail('v1')`);
-    await waitFor(`document.querySelector('${MAIN_CARD_BOX}')`, 'the reply box');
-    expect(await read()).toBeNull();
-    // Phase 6 fix AP-L9: the card's start by the card's and the drawer's rule (recordedStart): a start recorded only as
-    // words (a fixture, an older model) is a start, said in the reader's words; the legacy words for none say none.
-    // The start's own span: the shortest that starts with "Started" (the one around it also holds how long it has run).
-    const started = () => page!.evaluate(`[...document.querySelectorAll('section[data-main-card] span')].map((span) => span.textContent).filter((text) => text.startsWith('Started')).sort((a, b) => a.length - b.length)[0] ?? null`);
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r5' ? { ...request, startedAt: 'Oct 20, 12:40 pm', startedAtIso: undefined } : request) }))`);
-    await waitFor(`document.querySelector('section[data-main-card]').textContent.includes('Oct 20, 12:40 pm')`, 'the start from its words');
-    expect(await started()).toBe('StartedOct 20, 12:40 pm');
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r5' ? { ...request, startedAt: 'Start not recorded', startedAtIso: undefined } : request) }))`);
-    await waitFor(`!document.querySelector('section[data-main-card]').textContent.includes('Oct 20, 12:40 pm')`, 'the start gone');
-    expect(await started()).toBe('StartedStart not recorded');
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-// Phase 6 fix Q-M2: the main card's request part was not keyed by its request.
-it.skipIf(!chromeExecutablePath)('when the next request that needs you takes the main card, it has its own reply box, and the drawer gives focus back by the one rule, never to the next request’s title', async () => {
-  try {
-    await openPage(`${sampleState('reply-card')}&focus=other`);
-    await waitFor(`document.querySelector('${MAIN_CARD_BOX}')`, 'the main card’s reply box');
-    // A second request waits on you in Other, newer than r5, with conversations to answer: it leads the card.
-    await page!.evaluate(`window.receive((model) => { const conversations = model.requests.find((request) => request.id === 'r5').conversations;
-      return { ...model, requests: model.requests.map((request) => request.id === 'r2' ? { ...request, focusAreaId: 'other', state: 'your-move', next: { who: 'human', text: 'Pick a forecast' }, conversations } : request) }; })`);
-    await waitFor(`document.querySelector('section[data-main-card] [data-request-opener="r2"]') && document.querySelector('${MAIN_CARD_BOX}')`, 'r2 leading with its reply box');
-    await page!.evaluate(`window.typeInto(document.querySelector('${MAIN_CARD_BOX}'), 'A reply meant for this request only')`);
-    // Open r2 from its title; it is answered while its drawer is open, and r5 takes the card.
-    await page!.evaluate(`document.querySelector('section[data-main-card] [data-request-opener="r2"]').focus()`);
-    await press('Enter');
-    await waitFor(`document.querySelector('[role="dialog"]')`, 'r2’s drawer');
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r2' ? { ...request, state: 'working', stage: 'Building', next: { who: 'bot', text: 'Answer the reply' } } : request) }))`);
-    await waitFor(`document.querySelector('section[data-main-card] [data-request-opener="r5"]')`, 'r5 leading');
-    expect(await page!.evaluate(`document.querySelector('${MAIN_CARD_BOX}')?.value ?? null`)).toBe('');
-    await press('Escape');
-    await waitFor(`!document.querySelector('[role="dialog"]')`, 'the drawer to close');
-    expect(await page!.evaluate(`({ opener: document.activeElement?.dataset.requestOpener ?? null, inMainCard: !!document.activeElement?.closest('section[data-main-card]'), body: document.activeElement === document.body })`))
-      .toEqual({ opener: 'r2', inMainCard: false, body: false });
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-// Phase 6 fix Q-M3: Other's "not counted" row had no test.
-it.skipIf(!chromeExecutablePath)('Other says which requests its percent leaves out, and "Show them" names each as a way into its request', async () => {
-  try {
-    await openPage('&focus=other');
-    // r2 joins Other with no review yet; r5 is reviewed at 30%.
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r2' ? { ...request, focusAreaId: 'other' } : request) }))`);
-    await waitFor(`document.querySelector('[data-not-counted]')`, 'the not-counted row');
-    const row = () => page!.evaluate(`(() => { const row = document.querySelector('[data-not-counted]'); return { words: row.querySelector('p span').textContent,
-      toggle: [...row.querySelectorAll('button')].map((button) => window.nameOf(button)).find((name) => /them$/.test(name)), names: [...row.querySelectorAll('li')].filter(window.visible).map((item) => item.textContent) }; })()`);
-    expect(await row()).toEqual({ words: 'Not counted in the 30%: 1 request with no review yet', toggle: 'Show them', names: [] });
-    await pressNamed('[data-not-counted] button', '^Show them$');
-    await waitFor(`[...document.querySelectorAll('[data-not-counted] li')].some(window.visible)`, 'the names');
-    expect(await row()).toEqual({ words: 'Not counted in the 30%: 1 request with no review yet', toggle: 'Hide them', names: ['Show real usage on the price forecast page'] });
-    await pressNamed('[data-not-counted] li button', '^Show real usage on the price forecast page$');
-    await waitFor(`document.querySelector('[role="dialog"]') && window.store.getState().view.openRequest?.id === 'r2'`, 'r2’s drawer');
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
 // Phase 6 fix Q-M3: the breadcrumb had no test.
 // The crumb names Focus areas as the bar does (src/ui/app-places.ts); it said "Focus overview" before the design pass Phase 3 fixes.
-it.skipIf(!chromeExecutablePath)('the breadcrumb is a real link to Focus areas, named as the bar names it, and a plain press moves there in the page, without a reload', async () => {
+it.skipIf(!chromeExecutablePath)('the crumb over an area\'s name is a real link to Focus areas, named as the bar names it, and a plain press moves there in the page, without a reload', async () => {
   try {
     await openPage('&focus=fa-sync');
     const crumbs = await page!.evaluate(`(() => { const nav = document.querySelector('nav[aria-label="breadcrumb"], nav[aria-label="Breadcrumb"]');
       const link = nav.querySelector('a[href]'); const url = new URL(link.href);
-      return { link: link.textContent, source: url.searchParams.get('source'), focus: url.searchParams.get('focus'), view: url.searchParams.get('view'), hash: url.hash, current: nav.querySelector('[aria-current="page"]')?.textContent ?? null }; })()`);
-    expect(crumbs).toEqual({ link: myWorkPlace('focus').label, source: 'sample', focus: null, view: 'focus', hash: '', current: 'Cloud sync' });
+      return { link: link.textContent, source: url.searchParams.get('source'), focus: url.searchParams.get('focus'), view: url.searchParams.get('view'), hash: url.hash, links: nav.querySelectorAll('a[href]').length }; })()`);
+    // One step back (Codex's "‹ Focus areas"): the area's name is the h1 under it.
+    expect(crumbs).toEqual({ link: myWorkPlace('focus').label, source: 'sample', focus: null, view: 'focus', hash: '', links: 1 });
     // A plain press is the page's to handle: it moves in place and stops the browser's own navigation (whose address is
     // the one the press already moved to, so only the press itself shows it).
     // The bar's Focus areas has the same words, so the press is aimed at the crumb's own nav.
@@ -1421,65 +1570,6 @@ it.skipIf(!chromeExecutablePath)('the breadcrumb is a real link to Focus areas, 
     await pressNamed(crumbLink, `^${myWorkPlace('focus').label}$`);
     await waitFor(`!new URLSearchParams(location.search).get('focus') && new URLSearchParams(location.search).get('view') === 'focus' && document.getElementById('focus-areas')`, 'Focus areas');
     expect(await page!.evaluate('({ notReloaded: window.notReloaded === true, handledInThePage: window.pressHandledInThePage === true })')).toEqual({ notReloaded: true, handledInThePage: true });
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-/** English words a time must never carry in another language (Phase 6 verify V3: "lancée 14 nov. at 11:06"). */
-const ENGLISH_TIME_WORDS = /\b(at|am|pm|AM|PM|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/;
-
-/**
- * The page's clock for a test of fixed instants' words (`clock=`, pinnedClockFor), the instant the bun process's clock
- * reads in tests/ui-display-time.test.ts: a day of 2026 that is none of the instants' own days, so a fixed 2026 instant
- * reads as another day of this year, with no year, on any run date. On the real clock this test passed only in 2026: from
- * 2027-01-01 it read "20 oct. 2026, 13:17", and on an instant's own day it would read the clock alone (Phase 6 re-verify).
- */
-const PINNED_NOW = '2026-11-17T10:00:00-08:00';
-
-// Phase 6 fix V3: every time from the one formatter, from the recorded instant, the date-and-time join in the reader's words.
-it.skipIf(!chromeExecutablePath)('in French and in Korean no time on the cards or in the drawer carries an English word, whether the model has its instant or only English words', async () => {
-  try {
-    // Viewer's page sorted by Newest, so r1 (working) and r3 (moved here, to check) are both cards on its board (the home
-    // page has no cards since design pass Phase 6).
-    await openPage(`&clock=${encodeURIComponent(PINNED_NOW)}&focus=fa-viewer`);
-    await page!.evaluate(`window.store.getState().setSort('started')`);
-    expect(await page!.evaluate('new Date().toISOString()')).toBe(new Date(PINNED_NOW).toISOString());
-    // r1 as this build's mapper writes it in a browser that joins en-US with "at": English words beside each instant. The
-    // words are a minute behind the instant here, so a screen that printed the words instead would show the wrong minute.
-    // r3 as a fixture or an older model carries it: English words only, which the one formatter says in the reader's words.
-    await page!.evaluate(`window.receive((model) => ({ ...model, requests: model.requests.map((request) => request.id === 'r1' ? { ...request,
-        startedAt: 'Oct 20 at 1:16 pm', startedAtIso: '2026-10-20T13:17:00-07:00',
-        progress: { ...request.progress, reviewedAt: 'Oct 19', reviewedAtIso: '2026-10-20T13:50:00-07:00' },
-        conversations: request.conversations.map((conversation, index) => ({ ...conversation, at: 'Oct 20 at 1:' + (16 + index * 8) + ' pm', atIso: '2026-10-20T13:' + (17 + index * 8) + ':00-07:00' })) }
-      : request.id === 'r3' ? { ...request, focusAreaId: 'fa-viewer', startedAt: 'Oct 17 at 7:55 am', startedAtIso: undefined } : request) }))`);
-    await waitFor(`document.querySelector('[data-slot="card"] [data-request-opener="r1"]') && document.querySelector('[data-slot="card"] [data-request-opener="r3"]')`, 'both cards');
-    // French reads a 24-hour clock with two-digit hours ("07:55"), as tests/ui-display-time.test.ts holds it.
-    const expected = { fr: { start: '20 oct., 13:17', words: '17 oct., 07:55', conversations: ['20 oct., 13:17', '20 oct., 13:25'], reviewed: '20 oct.' },
-      ko: { start: '10월 20일 오후 1:17', words: '10월 17일 오전 7:55', conversations: ['10월 20일 오후 1:17', '10월 20일 오후 1:25'], reviewed: '10월 20일' } } as const;
-    for (const locale of ['fr', 'ko'] as const) {
-      await page!.evaluate(`window.setLocale(${JSON.stringify(locale)})`);
-      await page!.settle();
-      const cards = await page!.evaluate(`(() => {
-        const card = (id) => document.querySelector('[data-slot="card"] [data-request-opener="' + id + '"]').closest('[data-slot="card"]');
-        return { start: [...card('r1').querySelectorAll('dd')][1].textContent, words: [...card('r3').querySelectorAll('dd')][1].textContent,
-          review: card('r1').querySelector('[data-slot="progress"]')?.parentElement?.parentElement?.innerText ?? '' };
-      })()`);
-      await page!.evaluate(`window.store.getState().openRequestDrawer(window.model().requests.find((request) => request.id === 'r1'))`);
-      await waitFor(`document.querySelector('[role="dialog"] p.tabular')`, 'r1’s drawer');
-      await pressNamed('[role="dialog"] [data-slot="collapsible-fold-trigger"]', locale === 'fr' ? '^Origine' : '^출처');
-      await waitFor(`document.querySelectorAll('[role="dialog"] time').length >= 2`, 'the conversations’ times');
-      const drawer = await page!.evaluate(`({ facts: [...document.querySelectorAll('[role="dialog"] p.tabular')].map((line) => line.textContent).find((text) => text.includes('Alex')) ?? null,
-        times: [...document.querySelectorAll('[role="dialog"] time')].map((time) => time.textContent) })`);
-      await press('Escape');
-      await waitFor(`!document.querySelector('[role="dialog"]')`, 'the drawer to close');
-      console.log(`[focus-area-page] times in ${locale}: ${JSON.stringify({ cards, drawer })}`);
-      expect({ start: cards.start, words: cards.words, conversations: drawer.times, reviewed: cards.review.includes(expected[locale].reviewed) })
-        .toEqual({ start: expected[locale].start, words: expected[locale].words, conversations: expected[locale].conversations, reviewed: true });
-      expect(drawer.facts).toContain(expected[locale].start);
-      for (const text of [cards.start, cards.words, cards.review, drawer.facts ?? '', ...drawer.times]) expect({ text, english: ENGLISH_TIME_WORDS.test(text) }).toEqual({ text, english: false });
-    }
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();
@@ -1512,28 +1602,3 @@ for (const scrollbar of SCROLLBAR_MODES) {
     }
   }, 60_000);
 }
-
-// Phase 6 fix V7: the ticker counted every area's working requests while the Working filter beside it counted the page's.
-it.skipIf(!chromeExecutablePath)('the change ticker watches the working requests the Working filter counts on an area’s page; home has no ticker', async () => {
-  try {
-    await openPage('&focus=fa-sync');
-    const counts = () => page!.evaluate(`(() => {
-      const watching = /Watching (\\d+) working/.exec(document.querySelector('[data-ticker="quiet"]')?.textContent ?? '')?.[1];
-      const chip = [...document.querySelectorAll('[role="radio"]')].find((item) => window.nameOf(item).startsWith('Working'));
-      return { watching: watching === undefined ? null : Number(watching), filter: chip ? Number(chip.querySelector('.mono-number').textContent) : null };
-    })()`);
-    await waitFor(`document.querySelector('[data-ticker="quiet"]')`, 'the ticker at rest');
-    // Cloud sync has nothing working; r1 (Viewer) and r2 (no area) work elsewhere.
-    expect(await counts()).toEqual({ watching: 0, filter: 0 });
-    await page!.evaluate(`window.store.getState().goToFocus('fa-viewer')`);
-    await waitFor(`new URLSearchParams(location.search).get('focus') === 'fa-viewer' && document.querySelector('[data-ticker="quiet"]')`, 'Viewer');
-    expect(await counts()).toEqual({ watching: 1, filter: 1 });
-    // The home page lost its ticker with its board (design pass Phase 6).
-    await page!.evaluate(`window.store.getState().goToPage('work')`);
-    await waitFor(`!new URLSearchParams(location.search).get('focus') && document.querySelector('[data-home-first-line]')`, 'home');
-    expect(await page!.evaluate(`document.querySelector('[data-ticker]')`)).toBe(null);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);

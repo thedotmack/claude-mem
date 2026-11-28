@@ -1,4 +1,4 @@
-// The build story as My Work's recap and page draw it (pages/focus-area.tsx TodayPanel, pages/build-story.tsx): its chapters with
+// The build story as its page draws it (pages/build-story.tsx; an area's recap drew it until design pass Phase 8): its chapters with
 // their headings, the date at the front of a heading, and the two numbers both lead with. Pure, with .ts imports, so
 // `node --test` loads it and the worker's mapper can share the types.
 import { needsYou, type Request } from '../data.ts'
@@ -105,16 +105,4 @@ export function storyNumbers(requests: readonly Request[]): { waiting: number; s
     waiting: open.filter(needsYou).length,
     stillOpen: open.filter((request) => request.state === 'working' || request.state === 'idle').length,
   }
-}
-
-/** UI UX Pro Max line-length-control: 60 to 75 characters a line. A recap line longer than 75 ends in an ellipsis. */
-export const RECAP_LINE_MAX_CHARACTERS = 75
-
-/** Cut at the last word boundary that fits, with an ellipsis; the whole line stays on the Build story page. */
-export function fitLine(text: string, max = RECAP_LINE_MAX_CHARACTERS): string {
-  const trimmed = text.trim()
-  if (trimmed.length <= max) return trimmed
-  const cut = trimmed.slice(0, max - 1)
-  const boundary = cut.lastIndexOf(' ')
-  return `${(boundary > 0 ? cut.slice(0, boundary) : cut).replace(/[,:;\-–\s]+$/, '')}…`
 }

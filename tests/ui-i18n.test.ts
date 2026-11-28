@@ -140,8 +140,12 @@ describe('UI language catalogs', () => {
     });
   }
 
-  it('the Turkish My Work catalog covers the same strings as the Chinese catalog', () => {
-    assert.deepEqual(Object.keys(myworkTr).sort(), Object.keys(myworkZh).sort());
+  it('the Turkish My Work catalog covers the same strings as the Chinese catalog, plus the viewer words it alone serves', () => {
+    // Turkish has only My Work's catalog (src/ui/i18n/core.ts), which the viewer reads too: it keeps the viewer's words My
+    // Work no longer uses (design pass Phase 8 removed My Work's last "Open"; SessionCardMenu still shows it).
+    const viewerOnly = ['Open'];
+    for (const words of viewerOnly) assert.ok(words in viewerZh && !(words in myworkZh), words);
+    assert.deepEqual(Object.keys(myworkTr).filter((words) => !viewerOnly.includes(words)).sort(), Object.keys(myworkZh).sort());
   });
 
   it('every literal t() call has a catalog entry', () => {

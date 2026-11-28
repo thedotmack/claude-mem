@@ -7,6 +7,7 @@ import { focusChangeVersion } from '../../../../shared/focus-change-version.ts'
 import type { OwnerRule } from '../data-rules.ts'
 import type { ConnectionStatus } from '../live/connection-status.ts'
 import { sampleSource } from '../live/sample-source.ts'
+import { SAMPLE_SUB_FOCUS_OF_REQUEST } from '../data-sub-focuses.ts'
 import type { UsageReport } from '../live/usage.ts'
 import type { RuleSaveResult, WorkDataSource, WorkModel } from '../live/work-data-source.ts'
 import { createBoundStore } from './create-store.ts'
@@ -15,6 +16,7 @@ import { activePlace, NO_PAGE_DETAILS, readRoute, REQUESTS_GROUPINGS, themeChoic
 import { CARD_GROUPS } from '../live/card-groups.ts'
 import { FOCUS_AREA_ORDERS } from '../live/focus-overview.ts'
 import { MONTH_ORDERS } from '../live/past-focus.ts'
+import { AREA_TABS, MORE_IN_AREA, areaShown } from '../live/area-page.ts'
 import { NOT_SORTED_AREA, requestsAreaChoices } from '../live/requests-areas.ts'
 import { OTHER_FOCUS_AREA_ID } from '../data.ts'
 import type { FocusChangeRecord, StoreEnvironment } from './store-types.ts'
@@ -22,8 +24,18 @@ import { MY_WORK_PLACES } from '../../../app-places.ts'
 import { WORK_VIEW_SECTIONS } from '../../../../shared/work-view-pages.ts'
 
 const SAMPLE_MODEL = await sampleSource.loadWorkModel()
-const LOCAL_MODEL: WorkModel = { ...SAMPLE_MODEL, sourceKind: 'local' }
+/**
+ * The sample as a local source would send it, each request in the sub focus the generator placed it in
+ * (data-sub-focuses.ts): the sample's requests are shared, mutable fixtures, and a test file run before this one in the
+ * same process may have moved one.
+ */
+const LOCAL_MODEL: WorkModel = {
+  ...SAMPLE_MODEL, sourceKind: 'local',
+  requests: SAMPLE_MODEL.requests.map(({ subFocusId: _moved, ...request }) => SAMPLE_SUB_FOCUS_OF_REQUEST[request.id] ? { ...request, subFocusId: SAMPLE_SUB_FOCUS_OF_REQUEST[request.id] } : request),
+}
 const withRequests = (count: number): WorkModel => ({ ...LOCAL_MODEL, requests: LOCAL_MODEL.requests.slice(0, count) })
+/** The sample Viewer area's first sub focus card, as the area page shows it (live/area-page.ts). */
+const VIEWER_CARD = areaShown('fa-viewer', LOCAL_MODEL.focusAreas, LOCAL_MODEL.requests, null, null).requests.cards[0].subFocus.id
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -124,21 +136,21 @@ describe('reading work', () => {
       const request = { ...LOCAL_MODEL.requests[0], closed: false }
       feed.onModel({ ...LOCAL_MODEL, requests: [request] })
       assert.deepEqual([...store.getState().work.freshlyUpdatedIds], [request.id])
-      assert.deepEqual(store.getState().work.recentChanges.map(change => change.kind), ['new'])
+      assert.equal(store.getState().work.latestChange?.kind, 'new')
     } finally { stop() }
   })
 
-  it('drops a recent change once its request is no longer in the model', async () => {
+  it('drops the latest change once its request is no longer in the model', async () => {
     const { store } = testStore()
     const { source, feed } = fakeSource()
     store.getState().startWorkSource(source)
     feed.onModel(withRequests(1))
     feed.onModel(withRequests(2))
     const added = LOCAL_MODEL.requests[1].id
-    assert.deepEqual(store.getState().work.recentChanges.map((change) => change.requestId), [added])
+    assert.equal(store.getState().work.latestChange?.requestId, added)
     // The new request is folded away (say, grouped into an overall request) and nothing else changes.
     feed.onModel(withRequests(1))
-    assert.deepEqual(store.getState().work.recentChanges, [])
+    assert.equal(store.getState().work.latestChange, null)
   })
 
   it('starts a manual refresh through the active source', async () => {
@@ -353,7 +365,7 @@ describe('usage counts', () => {
     const { store, usage } = testStore()
     store.getState().reportOpen()
     store.getState().reportOpen()
-    store.getState().setListView('list')
+    store.getState().setSort('started')
     store.getState().reportOpen()
     assert.deepEqual(usage, [{ event: 'opened', view: 'work' }])
     store.getState().goToPage('rules')
@@ -444,6 +456,10 @@ describe('where the person is', () => {
       ...FOCUS_AREA_ORDERS.map((order) => `http://localhost/?view=focus&order=${order}`),
       `http://localhost/?view=focus&q=sync&order=${FOCUS_AREA_ORDERS[1]}`,
       ...MONTH_ORDERS.map((order) => `http://localhost/?view=past-focus&order=${order}`),
+      ...AREA_TABS.map((tab) => `http://localhost/?focus=fa-viewer&tab=${tab}`),
+      `http://localhost/?focus=fa-viewer&sub=${VIEWER_CARD}`,
+      `http://localhost/?focus=fa-viewer&sub=${MORE_IN_AREA}`,
+      `http://localhost/?focus=fa-viewer&sub=${VIEWER_CARD}&request=r1`,
     ]
     for (const href of hrefs) {
       const route = readRoute(new URL(href))
@@ -451,6 +467,7 @@ describe('where the person is', () => {
         section: route.section, focusChoice: route.focusChoice, openRequest: route.requestId ? { id: route.requestId, fromLiveFeed: null, fallback: null } : null, findQuery: route.findQuery,
         requestsStatus: route.requestsStatus, requestsBy: route.requestsBy, requestsArea: route.requestsArea, requestsClosed: route.requestsClosed, requestsWords: route.requestsWords,
         focusAreasWords: route.focusAreasWords, focusAreasOrder: route.focusAreasOrder, monthsOrder: route.monthsOrder,
+        areaTab: route.areaTab, areaSub: route.areaSub,
       }
       // Only what writeRoute writes can come back: the clean address keeps just the source, which is not the place's.
       const clean = new URL('http://localhost/')
@@ -821,6 +838,193 @@ describe('where the person is', () => {
     assert.deepEqual([store.getState().view.focusChoice, urls], [LOCAL_MODEL.focusAreas[1].id, []])
   })
 
+  it('a focus area\'s tab and sub focus live in the address on its page only: each round-trips onto a clean address; an unknown tab, empty or off an area\'s page, reads as none, and a sub focus has no tab', () => {
+    const on = (details: Partial<typeof NO_PAGE_DETAILS>) => writeRoute(new URL('http://localhost/'), { section: 'work', openRequest: null, ...NO_PAGE_DETAILS, focusChoice: 'fa-viewer', ...details })
+    for (const tab of AREA_TABS) {
+      const written = on({ areaTab: tab })
+      assert.equal(written.href, `http://localhost/?focus=fa-viewer&tab=${tab}`)
+      assert.deepEqual([readRoute(written).areaTab, readRoute(written).areaSub], [tab, null], tab)
+    }
+    for (const sub of [VIEWER_CARD, MORE_IN_AREA]) {
+      const written = on({ areaSub: sub })
+      assert.equal(written.href, `http://localhost/?focus=fa-viewer&sub=${sub}`)
+      assert.deepEqual([readRoute(written).areaSub, readRoute(written).areaTab], [sub, null], sub)
+    }
+    // A tab the list does not name, or none, reads as none; a sub focus beside a tab keeps the sub focus only.
+    for (const tab of ['', 'All', 'sub-focus', 'cards', ...MONTH_ORDERS]) assert.equal(readRoute(new URL(`http://localhost/?focus=fa-viewer&tab=${tab}`)).areaTab, null, tab)
+    assert.deepEqual([readRoute(new URL('http://localhost/?focus=fa-viewer&sub=')).areaSub], [null])
+    const both = readRoute(new URL(`http://localhost/?focus=fa-viewer&tab=all&sub=${VIEWER_CARD}`))
+    assert.deepEqual([both.areaTab, both.areaSub], [null, VIEWER_CARD])
+    assert.equal(on({ areaTab: 'all', areaSub: VIEWER_CARD }).href, `http://localhost/?focus=fa-viewer&sub=${VIEWER_CARD}`)
+    // Off an area's page neither is a detail of the page, nor written.
+    for (const href of ['http://localhost/?tab=all&sub=sf-x', 'http://localhost/?view=requests&tab=all', 'http://localhost/?view=focus&sub=more']) {
+      const route = readRoute(new URL(href))
+      assert.deepEqual([route.areaTab, route.areaSub], [null, null], href)
+    }
+    assert.equal(writeRoute(new URL('http://localhost/'), { section: 'rules', openRequest: null, ...NO_PAGE_DETAILS, areaTab: 'all', areaSub: 'sf-x' }).href, 'http://localhost/?view=rules')
+  })
+
+  it('an area\'s tab is a history entry that leaves the window where it is, a sub focus one that opens from its top; another area drops both, and Back brings each back', () => {
+    const { store, urls, back } = testStore({ href: 'http://localhost/?source=sample&focus=fa-viewer' })
+    const asked = store.getState().view.scrollAsk?.sequence
+    store.getState().showAreaTab('all')
+    assert.deepEqual(urls.at(-1), { href: 'http://localhost/?source=sample&focus=fa-viewer&tab=all', replace: false })
+    assert.equal(store.getState().view.scrollAsk?.sequence, asked, 'a tab asks for no scroll')
+    store.getState().showSubFocus(VIEWER_CARD)
+    assert.deepEqual(urls.at(-1), { href: `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}`, replace: false })
+    assert.deepEqual([store.getState().view.areaTab, store.getState().view.scrollAsk?.target], [null, { to: 'top' }])
+    // A request opened over the sub focus keeps it in the address; closing it goes back to the sub focus.
+    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
+    assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}&request=${LOCAL_MODEL.requests[0].id}`)
+    store.getState().closeRequestDrawer()
+    assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}`)
+    store.getState().goToFocus('fa-sync')
+    assert.deepEqual([store.getState().view.areaTab, store.getState().view.areaSub, urls.at(-1)?.href], [null, null, 'http://localhost/?source=sample&focus=fa-sync'])
+    back(`http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}`, 640)
+    assert.deepEqual([store.getState().view.focusChoice, store.getState().view.areaSub, store.getState().view.scrollAsk?.target], ['fa-viewer', VIEWER_CARD, { to: 'position', y: 640 }])
+    back('http://localhost/?source=sample&focus=fa-viewer&tab=all')
+    assert.deepEqual([store.getState().view.areaTab, store.getState().view.areaSub], ['all', null])
+  })
+
+  it('once the work is read, a sub focus the area shows no card for, an empty More or a tab on an area that opens to its list is rewritten in place to the area', async () => {
+    const small = LOCAL_MODEL.focusAreas.find((area) => area.id === 'fa-viewer')!.subFocuses!.find((subFocus) => subFocus.id !== VIEWER_CARD && !areaShown('fa-viewer', LOCAL_MODEL.focusAreas, LOCAL_MODEL.requests, null, null).requests.cards.some((card) => card.subFocus.id === subFocus.id))!.id
+    const moreEmpty: WorkModel = { ...LOCAL_MODEL, requests: LOCAL_MODEL.requests.filter((request) => !(request.focusAreaId === 'fa-viewer' && areaShown('fa-viewer', LOCAL_MODEL.focusAreas, LOCAL_MODEL.requests, null, null).requests.more.includes(request))) }
+    const cases: [string, WorkModel, string][] = [
+      ['sf-not-in-the-work', LOCAL_MODEL, 'fa-viewer'],
+      [small, LOCAL_MODEL, 'fa-viewer'],
+      [MORE_IN_AREA, moreEmpty, 'fa-viewer'],
+    ]
+    for (const [sub, model, focus] of cases) {
+      const { store, urls } = testStore({ href: `http://localhost/?source=sample&focus=${focus}&sub=${sub}` })
+      const { source, reads } = fakeSource()
+      store.getState().startWorkSource(source)
+      assert.equal(store.getState().view.areaSub, sub, 'kept while the work is read')
+      reads[0].resolve(model)
+      await settle()
+      assert.deepEqual([store.getState().view.areaSub, urls.at(-1)], [null, { href: `http://localhost/?source=sample&focus=${focus}`, replace: true }], sub)
+    }
+    // A tab on an area that opens to its list (Cloud sync holds one request), and on Other, which has no sub focuses.
+    for (const focus of ['fa-sync', OTHER_FOCUS_AREA_ID]) {
+      const { store, urls } = testStore({ href: `http://localhost/?focus=${focus}&tab=all` })
+      const { source, reads } = fakeSource()
+      store.getState().startWorkSource(source)
+      reads[0].resolve(LOCAL_MODEL)
+      await settle()
+      assert.deepEqual([store.getState().view.areaTab, urls.at(-1)], [null, { href: `http://localhost/?focus=${focus}`, replace: true }], focus)
+    }
+    // A card's sub focus, More while it holds requests, and the tab on an area with cards keep their address.
+    for (const detail of [`sub=${VIEWER_CARD}`, `sub=${MORE_IN_AREA}`, 'tab=all']) {
+      const { store, urls } = testStore({ href: `http://localhost/?focus=fa-viewer&${detail}` })
+      const { source, reads } = fakeSource()
+      store.getState().startWorkSource(source)
+      reads[0].resolve(LOCAL_MODEL)
+      await settle()
+      assert.deepEqual(urls, [], detail)
+    }
+  })
+
+  it('a merge whose new home is a card opens it in the same history entry: the merged sub focus\'s entry becomes the area\'s, then the card\'s, and nothing is added', async () => {
+    // Three cards: the sample's Viewer with its third sub focus given a second request (r9, ungrouped in the sample).
+    const viewer = LOCAL_MODEL.focusAreas.find((area) => area.id === 'fa-viewer')!
+    const [first, second, third] = viewer.subFocuses!
+    const threeCards: WorkModel = { ...LOCAL_MODEL, requests: LOCAL_MODEL.requests.map((request) => request.id === 'r9' ? { ...request, subFocusId: third.id } : request) }
+    assert.equal(areaShown('fa-viewer', threeCards.focusAreas, threeCards.requests, null, null).requests.cards.length, 3)
+    // The second merged into the first: its requests are the first's, and it is gone.
+    const merged: WorkModel = {
+      ...threeCards,
+      focusAreas: threeCards.focusAreas.map((area) => area.id === 'fa-viewer' ? { ...area, subFocuses: area.subFocuses!.filter((subFocus) => subFocus.id !== second.id) } : area),
+      requests: threeCards.requests.map((request) => request.subFocusId === second.id ? { ...request, subFocusId: first.id } : request),
+    }
+    const { store, urls } = testStore({ href: `http://localhost/?source=sample&focus=fa-viewer&sub=${second.id}` })
+    const { source, reads, feed } = fakeSource()
+    store.getState().startWorkSource(source)
+    reads[0].resolve(threeCards)
+    await settle()
+    assert.deepEqual(urls, [], 'the second card\'s page is shown')
+    // What the page does once the merge is saved: the model arrives (the merged one has no card), then its new home opens.
+    feed.onModel(merged)
+    store.getState().showSubFocus(first.id, { replace: true })
+    assert.deepEqual(urls, [
+      { href: 'http://localhost/?source=sample&focus=fa-viewer', replace: true },
+      { href: `http://localhost/?source=sample&focus=fa-viewer&sub=${first.id}`, replace: true },
+    ])
+    assert.equal(store.getState().view.areaSub, first.id)
+  })
+
+  it('an area\'s list keeps its status, closed choice and find words in the address, as Requests\' list does: each round-trips onto a clean address, and an unknown or empty value reads as none', () => {
+    const on = (details: Partial<typeof NO_PAGE_DETAILS>) => writeRoute(new URL('http://localhost/'), { section: 'work', openRequest: null, ...NO_PAGE_DETAILS, focusChoice: 'fa-viewer', ...details })
+    for (const group of CARD_GROUPS) {
+      const written = on({ areaSub: VIEWER_CARD, requestsStatus: group.id })
+      assert.equal(written.href, `http://localhost/?focus=fa-viewer&status=${group.id}&sub=${VIEWER_CARD}`)
+      assert.deepEqual([readRoute(written).requestsStatus, readRoute(written).areaSub], [group.id, VIEWER_CARD], group.id)
+    }
+    const [allRequests] = AREA_TABS
+    const chosen = on({ areaTab: allRequests, requestsStatus: 'idle', requestsClosed: true, requestsWords: 'live' })
+    assert.equal(chosen.href, `http://localhost/?focus=fa-viewer&status=idle&closed=1&q=live&tab=${allRequests}`)
+    const read = readRoute(chosen)
+    assert.deepEqual([read.areaTab, read.requestsStatus, read.requestsClosed, read.requestsWords, read.requestsArea, read.requestsBy], [allRequests, 'idle', true, 'live', null, null])
+    // A status no list names, a closed flag that is not 1 and empty words read as none; an area or a grouping is never one.
+    const unknown = readRoute(new URL('http://localhost/?focus=fa-viewer&status=parked&closed=yes&q=&area=fa-sync&by=agent'))
+    assert.deepEqual([unknown.requestsStatus, unknown.requestsClosed, unknown.requestsWords, unknown.requestsArea, unknown.requestsBy], [null, false, null, null, null])
+    assert.equal(on({ requestsArea: 'fa-sync', requestsBy: 'agent', requestsStatus: 'idle' }).href, 'http://localhost/?focus=fa-viewer&status=idle')
+  })
+
+  it('on an area\'s list each word replaces the entry and a status or the closed choice is a history entry that leaves the window where it is; a tab or a sub focus opens its list with none; Back from a request brings them back', () => {
+    const { store, urls, back } = testStore({ href: `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}` })
+    const asked = store.getState().view.scrollAsk?.sequence
+    store.getState().setRequestsWords('li')
+    store.getState().setRequestsWords('live')
+    assert.deepEqual(urls.slice(-2), [
+      { href: `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}&q=li`, replace: true },
+      { href: `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}&q=live`, replace: true },
+    ])
+    store.getState().showAreaList({ status: 'idle' })
+    store.getState().showAreaList({ closed: true })
+    // A detail joins the address after those already in it.
+    const chosen = `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}&q=live&status=idle&closed=1`
+    assert.deepEqual(urls.slice(-2).map((url) => url.replace), [false, false])
+    assert.equal(urls.at(-1)?.href, chosen)
+    assert.equal(store.getState().view.scrollAsk?.sequence, asked, 'a choice asks for no scroll')
+    // A request opened over the list keeps them; Back from it brings the list back with them.
+    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
+    assert.equal(urls.at(-1)?.href, `${chosen}&request=${LOCAL_MODEL.requests[0].id}`)
+    back(chosen)
+    const restored = store.getState().view
+    assert.deepEqual([restored.openRequest, restored.areaSub, restored.requestsStatus, restored.requestsClosed, restored.requestsWords], [null, VIEWER_CARD, 'idle', true, 'live'])
+    // All requests and another sub focus open their own list with none of them.
+    const [allRequests] = AREA_TABS
+    store.getState().showAreaTab(allRequests)
+    assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&focus=fa-viewer&tab=${allRequests}`)
+    store.getState().showAreaList({ status: 'working' })
+    store.getState().showSubFocus(MORE_IN_AREA)
+    assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&focus=fa-viewer&sub=${MORE_IN_AREA}`)
+    assert.deepEqual([store.getState().view.requestsStatus, store.getState().view.requestsWords], [null, null])
+  })
+
+  it('once the work is read, an area\'s list choices where its page shows no list (its cards, an empty area) leave the address, and a sub focus rewritten to the area takes its choices with it', async () => {
+    const read = async (href: string, model: WorkModel = LOCAL_MODEL) => {
+      const { store, urls } = testStore({ href })
+      const { source, reads } = fakeSource()
+      store.getState().startWorkSource(source)
+      reads[0].resolve(model)
+      await settle()
+      return { view: store.getState().view, urls }
+    }
+    const cards = await read('http://localhost/?focus=fa-viewer&status=idle&q=live')
+    assert.deepEqual([cards.view.requestsStatus, cards.view.requestsWords, cards.urls], [null, null, [{ href: 'http://localhost/?focus=fa-viewer', replace: true }]])
+    const gone = await read('http://localhost/?focus=fa-viewer&status=idle&sub=sf-not-in-the-work')
+    assert.deepEqual([gone.view.areaSub, gone.view.requestsStatus, gone.urls], [null, null, [{ href: 'http://localhost/?focus=fa-viewer', replace: true }]])
+    const emptyArea = LOCAL_MODEL.focusAreas.find((area) => !LOCAL_MODEL.requests.some((request) => request.focusAreaId === area.id) && area.status === 'kept')!
+    const empty = await read(`http://localhost/?focus=${emptyArea.id}&closed=1`)
+    assert.deepEqual([empty.view.requestsClosed, empty.urls], [false, [{ href: `http://localhost/?focus=${emptyArea.id}`, replace: true }]])
+    // A list keeps them: a sub focus page, All requests, an area that opens to its list, Other.
+    const [allRequests] = AREA_TABS
+    for (const href of [`http://localhost/?focus=fa-viewer&status=idle&sub=${VIEWER_CARD}`, `http://localhost/?focus=fa-viewer&status=idle&tab=${allRequests}`,
+      'http://localhost/?focus=fa-sync&status=idle&closed=1&q=sync', `http://localhost/?focus=${OTHER_FOCUS_AREA_ID}&q=x`]) {
+      assert.deepEqual((await read(href)).urls, [], href)
+    }
+  })
+
   it('opening a focus area closes the drawer', () => {
     const { store } = testStore()
     store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
@@ -833,29 +1037,29 @@ describe('display preferences', () => {
   it('saves only how the person likes to see My Work, and reads it back next visit', () => {
     const storage = memoryStorage()
     const first = testStore({ storage }).store
-    first.getState().setListView('list')
-    first.getState().setFilter('closed')
-    first.getState().setFocusArtwork('compact')
+    first.getState().setSort('progress')
+    first.getState().setFocusArtwork('off')
     first.getState().goToPage('rules')
     const saved = JSON.parse(storage.items.get('claude-mem:my-work:preferences')!)
-    assert.deepEqual(saved.state, { listView: 'list', filter: 'closed', sort: 'attention', focusArtwork: 'compact', theme: 'system' })
+    assert.deepEqual(saved.state, { sort: 'progress', focusArtwork: 'off', theme: 'system' })
     const next = testStore({ storage }).store.getState().view
-    assert.deepEqual([next.listView, next.filter, next.focusArtwork, next.section], ['list', 'closed', 'compact', 'work'])
+    assert.deepEqual([next.sort, next.focusArtwork, next.section], ['progress', 'off', 'work'])
   })
 
-  it('leaves unknown saved values at their defaults, drops the team view, and starts the theme from ?theme=', () => {
+  it('leaves unknown saved values at their defaults, drops the old board\'s view and filter, and starts the theme from ?theme=', () => {
     const storage = memoryStorage({ 'claude-mem:my-work:preferences': JSON.stringify({ version: 1, state: { dark: false, theme: 'sepia', listView: 'team', filter: 'mine', sort: 7, focusArtwork: 'animated' } }) })
     const view = testStore({ storage, href: 'http://localhost/?theme=dark' }).store.getState().view
-    assert.deepEqual([themeChoiceInUse(view), view.listView, view.filter, view.sort, view.focusArtwork], ['dark', 'cards', 'all', 'attention', 'compact'])
+    assert.deepEqual([themeChoiceInUse(view), view.sort, view.focusArtwork], ['dark', 'attention', 'compact'])
+    assert.deepEqual(['listView', 'filter'].filter((field) => field in view), [], 'fields this version no longer has are dropped')
     assert.equal(themeChoiceInUse(testStore({ storage }).store.getState().view), 'system', 'an unknown saved theme falls back to the system')
     assert.equal(themeChoiceInUse(testStore({ storage, href: 'http://localhost/?theme=sepia' }).store.getState().view), 'system', 'an unknown ?theme= is ignored')
   })
 
   it('drops preferences saved by a version it cannot migrate, as the pre-paint script does', () => {
     for (const version of [OLDEST_MIGRATED_PREFERENCES_VERSION - 1, PREFERENCES_VERSION + 1]) {
-      const storage = memoryStorage({ [PREFERENCES_STORAGE_KEY]: JSON.stringify({ version, state: { theme: 'dark', listView: 'list' } }) })
+      const storage = memoryStorage({ [PREFERENCES_STORAGE_KEY]: JSON.stringify({ version, state: { theme: 'dark', sort: 'started' } }) })
       const view = testStore({ storage }).store.getState().view
-      assert.deepEqual([view.theme, view.listView], ['system', 'cards'], `version ${version}`)
+      assert.deepEqual([view.theme, view.sort], ['system', 'attention'], `version ${version}`)
     }
   })
 
@@ -864,7 +1068,7 @@ describe('display preferences', () => {
     const storage = memoryStorage({ [PREFERENCES_STORAGE_KEY]: JSON.stringify({ version: 1, state: { listView: 'list', filter: 'working', sort: 'started', focusArtwork: 'full', theme: 'dark' } }) })
     const first = testStore({ storage }).store
     const view = first.getState().view
-    assert.deepEqual([view.focusArtwork, view.listView, view.filter, view.sort, view.theme], ['compact', 'list', 'working', 'started', 'dark'])
+    assert.deepEqual([view.focusArtwork, view.sort, view.theme], ['compact', 'started', 'dark'])
     assert.equal(JSON.parse(storage.items.get(PREFERENCES_STORAGE_KEY)!).version, PREFERENCES_VERSION, 'the migrated choices are saved in this version')
     first.getState().setFocusArtwork('full')
     for (const reload of [1, 2]) assert.equal(testStore({ storage }).store.getState().view.focusArtwork, 'full', `a chosen Full survives reload ${reload}`)
@@ -885,11 +1089,11 @@ describe('display preferences', () => {
     const visit = testStore({ storage, href: 'http://localhost/?view=rules&theme=light' })
     assert.equal(themeChoiceInUse(visit.store.getState().view), 'light', 'the address wins over the saved choice')
     // persist saves the preferences on every state change, so the claim holds only if it survives unrelated ones.
-    visit.store.getState().setFilter('working')
+    visit.store.getState().setSort('started')
     visit.store.getState().setShowSpec(true)
     visit.store.getState().goToPage('work')
     assert.equal(saved(), 'dark', 'an address theme is never saved, even after other changes are')
-    assert.equal(JSON.parse(storage.items.get('claude-mem:my-work:preferences')!).state.filter, 'working', 'the other change was saved')
+    assert.equal(JSON.parse(storage.items.get('claude-mem:my-work:preferences')!).state.sort, 'started', 'the other change was saved')
     assert.equal(themeChoiceInUse(visit.store.getState().view), 'light', 'the address still wins for the rest of this visit')
     assert.equal(themeChoiceInUse(testStore({ storage }).store.getState().view), 'dark', 'the next plain visit has the person’s own choice')
     visit.store.getState().setTheme('system')
@@ -901,11 +1105,11 @@ describe('display preferences', () => {
   it('keeps existing preferences when artwork density is absent and remembers turning artwork off', () => {
     const storage = memoryStorage({ 'claude-mem:my-work:preferences': JSON.stringify({ version: 1, state: { listView: 'list', filter: 'working', sort: 'started' } }) })
     const first = testStore({ storage }).store
-    // No saved density: the board's default, compact rows (page-01); the other saved choices stay.
-    assert.deepEqual([first.getState().view.listView, first.getState().view.focusArtwork], ['list', 'compact'])
+    // No saved density: the default, compact (page-01); the other saved choices stay.
+    assert.deepEqual([first.getState().view.sort, first.getState().view.focusArtwork], ['started', 'compact'])
     first.getState().setFocusArtwork('off')
     const next = testStore({ storage }).store.getState().view
-    assert.deepEqual([next.listView, next.filter, next.sort, next.focusArtwork], ['list', 'working', 'started', 'off'])
+    assert.deepEqual([next.sort, next.focusArtwork], ['started', 'off'])
   })
 })
 

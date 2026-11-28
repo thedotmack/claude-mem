@@ -9,6 +9,7 @@
 // prompts, and any title, summary, next step, ask or goal that repeats them), terminal lines, evidence links, work product,
 // conversations and machine names never leave.
 import { OTHER_FOCUS_AREA_ID, type FocusArea, type NextStepKind, type NextStepMissing, type Request } from '../data.ts'
+import { underStatus } from './card-groups.ts'
 import { repeatsOwnerWords } from './prompt-echo.ts'
 import { durationIn, type DurationUnit } from './running-time.ts'
 import { resolveFocusAreaId } from './to-focus-model.ts'
@@ -150,7 +151,7 @@ export function toSharedFocusPage(model: Pick<WorkModel, 'requests' | 'focusArea
       name: clip(area.name, 120),
       goal: area.goal && !repeatsOwnerWords(area.goal, ownWords(area)) ? clip(area.goal, 500) : null,
       done: area.status === 'done',
-      shipped: all.filter((request) => request.state === 'shipped').length,
+      shipped: all.filter(underStatus('shipped')).length,
       progress: { percent, reviewed: reviewed.length, total: all.length },
     },
     requests: open.slice(0, SHARED_REQUESTS_MAX).map((request) => ({

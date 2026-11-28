@@ -1,353 +1,460 @@
-// A focus area's page (`?focus=<id>`, and Other's): its header, what needs you as the main card with its reply card, the
-// asks nobody has started, the change ticker, then the old board of its requests (Cards, List, By agent, Team) and the
-// build story's recap (its "Read the build story" opens the Build story page, design pass Phase 7). Split out of the
-// home page as it was (design pass Phase 6); Phase 8 redesigns it into sub focus cards, and with that takes the board,
-// the ticker and the recap from it.
-import { recordedTimeWords, displayRecordedDate } from '@/lib/display-time'
-import { t, useI18n, interpolate } from '@/lib/i18n'
-import { useMemo, type ReactNode } from 'react'
-import { ArrowRightIcon, ArrowUpDownIcon, ImageIcon, InboxIcon, PlugIcon } from 'lucide-react'
+// A focus area's page (`?focus=<id>`, and Other's; design pass Phase 8, Codex D04, D05 and D14, Claude D07 to D10): the
+// drill-down from area to subject to request. The head is the crumb back to Focus areas, the area's name, its goal and
+// picture, and the one failure line when the last review failed. An area that holds two or more sub focuses of two or
+// more open requests each (live/area-page.ts, the one rule) opens into a card per sub focus and a "More in <area>" row
+// for the rest, with an "All requests" tab beside them (`?tab=all`) that lists every open request with status tabs.
+// Any other area lists its requests straight away; an empty one says so and offers one way to fill it; Other lists its
+// requests with the way to the suggested areas. The asks nobody has started follow in their own section, and the foot
+// holds "About this area" and "Area options". A sub focus (or More) is a page of its own (`?sub=`): the crumb Focus areas
+// › <area>, its name, how many requests it holds, a find box and a filter over its rows, its "…" with Rename and Merge
+// into, and each row's "…" with "Move to another sub focus". The tab, the sub focus and a list's status, closed choice
+// and find words are in the address, so reload and Back bring them back; nothing on the page groups requests itself:
+// the cards are the sub focuses the worker serves.
+import { useMemo, useState, type ReactNode } from 'react'
+import { ArrowRightIcon, ArrowUpRightIcon, ChevronRightIcon, FolderIcon, InboxIcon, MergeIcon, MoreHorizontalIcon, PencilIcon, MoveRightIcon, CheckIcon, XIcon } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { SourceReadAlert } from '@/components/bits'
-import { StoryNumbers } from '@/components/story-numbers'
-import { sentenceWith } from '@/lib/sentence-with'
-import { FocusChangeBar, useFocusChanges } from '@/components/focus-changes'
-import { FocusHeader, NotStartedAsks, OtherHeader } from '@/components/focus-header'
-import { FocusMainCard, ReplyActions } from '@/components/focus-main-card'
-import { ChangeTicker } from '@/components/live-motion'
-import { RequestCard } from '@/components/request-card'
-import { RequestLine } from '@/components/request-line'
+import { useHeadingTakesFocusWhenLayoutChanges } from '@/components/app-shell'
+import { requestCountWords, SourceReadAlert, StateMark } from '@/components/bits'
+import { focusArtworkFor } from '@/components/focus-artwork'
+import { FocusChangeBar, useFocusChanges, type FocusChanges } from '@/components/focus-changes'
+import { AreaFoot, FocusBreadcrumb, NotStartedAsks } from '@/components/focus-header'
+import { FilterChoice, FindBox, LeadLine, PageTab, PageTabs, QuietLink, RequestFilter } from '@/components/page-controls'
+import { PageCrumb } from '@/components/page-crumb'
+import { PagedList, RequestListRow } from '@/components/request-rows'
+import { ReviewFailedLine } from '@/components/review-failed-line'
+import { SharedMark, ShareFocusDialog } from '@/components/share-focus'
+import { SubFocusEditDialog, type SubFocusEdit } from '@/components/sub-focus-dialog'
+import { FOCUS_FROM_CODE_CLASS_NAME, PagingResetContext } from '@/lib/paged-rows'
+import { interpolate, useI18n } from '@/lib/i18n'
+import { placeLinkPress, useAreaHref, useAreaListHref, usePageHref, useRequestHref } from '@/lib/place-link'
 import { cn } from '@/lib/utils'
 import { Req } from '@/spec/req'
-import { firstNeedingYou, isWorkingNow, needsYou, OTHER_FOCUS_AREA_ID, type Request } from '@/data'
-import { type WorkFilter, type WorkListView, type WorkSort, useStore, useWorkModel, useWorkspace } from '@/store'
-import { useShallow } from 'zustand/react/shallow'
-import type { BuildStory } from '@/live/work-data-source'
-import { asksToKeepOrDismiss, createFocusAreaResolver } from '@/live/to-focus-model'
-import { CARD_SIZE, cardGridEntries, requestSections, type CardSize } from '@/live/card-groups'
-import { datedChaptersNewestFirst, datedHeading, fitLine, storyChapters } from '@/live/build-story'
-import { RequestGroup, ShowMoreRows } from '@/components/request-rows'
-import { FOCUS_FROM_CODE_CLASS_NAME, PagingResetContext, usePagedRows } from '@/lib/paged-rows'
-import { placeLinkPress, usePageHref } from '@/lib/place-link'
-import { ByAgentView, ListView, SORTS, TeamBoard, sortRequests } from '@/pages/requests'
+import { requestTitle, type FocusArea, type Request } from '@/data'
+import { AREA_TABS, MORE_IN_AREA, areaShown, areaSubId, requestsAt, type AreaListPlace, type AreaRequests, type AreaShown, type AreaTab, type SubFocusCard } from '@/live/area-page'
+import { CARD_GROUPS, underStatus, type CardGroupId } from '@/live/card-groups'
+import { matchesWords } from '@/live/find-work'
+import { asksToKeepOrDismiss } from '@/live/to-focus-model'
+import { canShareArea } from '@/live/to-shared-focus'
+import { OTHER_FOCUS_AREA_ID } from '@/data'
+import { useStore, useWorkModel } from '@/store'
+import { sortRequests } from '@/pages/requests'
+import { navWordIn } from '../../../../services/work-view/nav-words.mjs'
 
-type View = WorkListView
-const VIEWS: { value: View; label: string }[] = [
-  { value: 'cards', label: 'Cards' },
-  { value: 'list', label: 'List' },
-  { value: 'agents', label: 'By agent' },
-  { value: 'team', label: 'Team' },
-]
-type Filter = WorkFilter
-type SortKey = WorkSort
-// The area board's filter chips (WorkToolbar), until design pass Phase 8 takes the board from the area's page (Requests
-// has its status tabs and its closed choice instead). Closed requests (every item dropped) show only under Closed, and
-// that filter appears only when there are some (or it is selected).
-// Each dot is still (rule 8: a pulsing Working dot here and in two other places put too many moving things on a page).
-const FILTERS: { value: Filter; label: string; matches: (request: Request) => boolean; dot?: string }[] = [
-  { value: 'all', label: 'All', matches: (request) => !request.closed },
-  { value: 'needs-you', label: 'Needs you', matches: (request) => !request.closed && needsYou(request), dot: 'bg-attention-foreground' },
-  { value: 'working', label: 'Working', matches: isWorkingNow, dot: 'bg-working-foreground' },
-  { value: 'shipped', label: 'Shipped', matches: (request) => !request.closed && request.state === 'shipped', dot: 'bg-shipped-foreground' },
-  { value: 'closed', label: 'Closed', matches: (request) => !!request.closed },
-]
+// ---------- The head ----------
 
 /**
- * Dated lines in the recap: the newest three chapters with a date (c-work-today-panel's three lines; the rest are on
- * the Build story page, one press away).
+ * The area's head (Codex's `.area-hero`): the crumb back to Focus areas, the name (the page's h1, where focus goes when
+ * what had it leaves the page) with its Suggested or Done mark and its Shared mark, the goal (or, without one, where to
+ * write it), and the area's picture at the right unless the artwork is off on Workspace (on a phone, small at the top
+ * right). Then a line when the name reuses a page name, the failure line when the last review failed, and a suggested
+ * area's Keep and Dismiss (the screen's one solid button, G1).
  */
-const RECAP_DATED_LINES = 3
-
-/**
- * The build story's recap, after the work (c-work-today-panel): the three numbers, then the newest three dated lines of
- * at most 75 characters (UI UX Pro Max line-length-control; it was one 730-character paragraph 180 characters wide),
- * and the way into the whole story. In the sample, also the hero image slot and the sync funnel (§7, §8).
- */
-function TodayPanel({ story, requests }: { story: BuildStory; requests: Request[] }) {
-  const { mode, connected } = useWorkspace()
-  // The daily recap image is not generated from real records yet, so live mode leaves its slot out.
-  const sample = useWorkModel().sourceKind === 'sample'
-  const storyHref = usePageHref('build-story')
-  const dated = datedChaptersNewestFirst(storyChapters(story))
-  const lines = dated.slice(0, RECAP_DATED_LINES)
-  const moreDated = dated.length - lines.length
+function AreaHero({ area, changes }: { area: FocusArea; changes: FocusChanges }) {
+  const { t } = useI18n()
+  const [sharing, setSharing] = useState(false)
+  const artwork = useStore((state) => state.view.focusArtwork) !== 'off'
+  const navWord = navWordIn(area.name)
   return (
-    <div className={cn('grid gap-4 rounded-xl border bg-card/70 p-4 shadow-panel md:p-5', sample && 'sm:grid-cols-[132px_1fr]')}>
-      {sample && (
-        <Req ids={['R7.4']}>
-          <div className="flex aspect-[3/1] items-center justify-center rounded-lg border border-dashed bg-surface text-muted-foreground sm:aspect-square"><ImageIcon className="size-5" /><span className="sr-only">{t("Today's hero image (not generated in the wireframe)")}</span></div>
-        </Req>
-      )}
-      <div className="min-w-0 space-y-4">
-        <Req ids={['R7.1', 'R7.2']}>
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <h2 className="section-label">{t('Build story')}</h2>
-              {story.writtenAt && <span className="text-xs text-muted-foreground mono-number">{interpolate(t('written {date}'), { date: recordedTimeWords(story.writtenAtIso, story.writtenAt, 'time-or-day') })}</span>}
-              {/* An outlined button, 36px at desktop (rule 6's 24px floor; it was a 23px link) and 44px on touch: a link to
-                  the Build story page (design pass Phase 7). */}
-              <Button asChild variant="outline" size="sm" className="ml-auto">
-                <a href={storyHref} onClick={placeLinkPress(() => useStore.getState().goToPage('build-story'))}>{t('Read the build story')}<ArrowRightIcon aria-hidden="true" /></a>
-              </Button>
+    <Req ids={['R16.2', 'R12.3']}>
+      <header data-focus-header="" className="space-y-4 md:space-y-5">
+        <PageCrumb to="focus" />
+        <div className="relative flex items-start justify-between gap-3 md:items-center md:gap-7.5">
+          <div className={cn('min-w-0 flex-1', artwork && 'max-md:pr-17')}>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <h1 tabIndex={-1} data-view-heading="" className={cn('rounded-sm text-page-title-phone [overflow-wrap:anywhere] md:text-page-title', FOCUS_FROM_CODE_CLASS_NAME)}>{area.name}</h1>
+              {area.status === 'suggested' && <Badge variant="outline" className="font-normal">{t('Suggested')}</Badge>}
+              {area.status === 'done' && <Badge variant="outline" className="border-shipped-border font-normal text-shipped-foreground">{t('Done')}</Badge>}
+              <SharedMark focusAreaId={area.id} onOpen={() => setSharing(true)} />
             </div>
-            <StoryNumbers requests={requests} />
-            {lines.length > 0 ? (
-              <ul className="space-y-1.5 border-t border-border/70 pt-3 text-sm">
-                {lines.map((chapter) => {
-                  const { date, title } = datedHeading(chapter.heading)
-                  return (
-                    <li key={chapter.heading} className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-4">
-                      <span className="text-xs leading-5 text-muted-foreground mono-number">{displayRecordedDate(date!, story.writtenAtIso)}</span>
-                      <span>{fitLine(title)}</span>
-                    </li>
-                  )
-                })}
-                {/* The rest are on the Build story page: said, with how many (plan rule 5). */}
-                {moreDated > 0 && <li className="text-xs text-muted-foreground tabular">{interpolate(moreDated === 1 ? t('{count} more dated entry in the build story') : t('{count} more dated entries in the build story'), { count: moreDated })}</li>}
-              </ul>
-            ) : <p className="line-clamp-3 border-t border-border/70 pt-3 text-sm">{story.recap}</p>}
+            {area.goal
+              ? <LeadLine data-area-goal="" className="mt-2.5 max-w-lead-text">{area.goal}</LeadLine>
+              : <p className="mt-2.5 text-muted-foreground italic">{t('Write one sentence saying what this area is for (Area options, Edit goal).')}</p>}
           </div>
-        </Req>
-        {sample && mode === 'home' && !connected && (
-          <Req ids={['R8.2']}>
-            <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-3 text-sm">
-              <PlugIcon className="size-4 text-muted-foreground" />
-              <span className="mr-auto text-muted-foreground">{t("See this on your phone, and in Claude.ai and ChatGPT.")}</span>
-              <Button size="sm" variant="outline">{t("Connect Claude.ai")}</Button>
-              <Button size="sm" variant="outline">{t("Connect ChatGPT")}</Button>
+          {artwork && (
+            <span aria-hidden="true" data-area-figure="" className="block h-12.25 w-14.25 shrink-0 overflow-hidden rounded-lg bg-muted max-md:absolute max-md:-top-1.5 max-md:right-0 md:h-32.5 md:w-54.5 md:rounded-2xl">
+              <img src={focusArtworkFor(area)} alt="" width={1000} height={667} decoding="async" className="size-full object-cover" onError={(event) => { event.currentTarget.hidden = true }} />
+            </span>
+          )}
+        </div>
+        {navWord && <p className="text-sm text-attention-foreground">{interpolate(t('“{name}” reuses the page name “{navWord}”. Rename it so each word means one thing.'), { name: area.name, navWord })}</p>}
+        <ReviewFailedLine />
+        {asksToKeepOrDismiss(area) && (
+          <Req ids={['R16.4']}>
+            <div className="flex flex-wrap gap-2">
+              <Button aria-disabled={changes.saving || undefined} onClick={() => changes.apply({ action: 'keep', focusAreaId: area.id })}><CheckIcon />{t('Keep')}</Button>
+              <Button variant="ghost" aria-disabled={changes.saving || undefined} onClick={() => changes.apply({ action: 'dismiss', focusAreaId: area.id })}><XIcon />{t('Dismiss')}</Button>
             </div>
           </Req>
         )}
-      </div>
-    </div>
+        {canShareArea(area) && <ShareFocusDialog area={area} open={sharing} onOpenChange={setSharing} />}
+      </header>
+    </Req>
   )
 }
 
-/** card-hover-effect, in place: a soft panel fades in behind the card the pointer is on. It never slides between cards. */
-function HoverCell({ children }: { children: ReactNode }) {
+/** Other's head (Codex's `focus-other`): the crumb, "Other", and how many open requests fit none of the owner's areas. */
+function OtherHero({ open }: { open: number }) {
+  const { t } = useI18n()
   return (
-    // As tall as its grid row, so the card in it can be (D b5 M116: cards in a row end level, footers pinned).
-    <div className="group/hover-cell relative h-full min-w-0">
-      <span aria-hidden="true" className="pointer-events-none absolute -inset-2 block rounded-2xl bg-accent/70 opacity-0 transition-opacity duration-150 group-hover/hover-cell:opacity-100" />
-      <div className="relative h-full">{children}</div>
-    </div>
+    <Req ids={['R16.3', 'R12.3']}>
+      <header data-focus-header="" className="space-y-4 md:space-y-5">
+        <PageCrumb to="focus" />
+        <div className="space-y-2.5">
+          <h1 tabIndex={-1} data-view-heading="" className={cn('rounded-sm text-page-title-phone md:text-page-title', FOCUS_FROM_CODE_CLASS_NAME)}>{t('Other')}</h1>
+          <LeadLine data-area-goal="">{interpolate(t(open === 1 ? '{count} request that fits none of your focus areas.' : '{count} requests that fit none of your focus areas.'), { count: open })}</LeadLine>
+        </div>
+        <ReviewFailedLine />
+      </header>
+    </Req>
   )
 }
+
+// ---------- The cards ----------
+
+/** How many cards a row holds from 1024px (Codex's `.subgrid`, `.group-2`, `.group-4`): two or four as they come, else three. */
+const CARD_COLUMNS: Record<number, string> = { 2: 'lg:grid-cols-2', 4: 'lg:grid-cols-4' }
 
 /**
- * One board card, its size by state (live/card-groups.ts CARD_SIZE); a card that needs you carries its Reply (G2).
- * `pagedRow`: one of the sorted board's paged cards, which "Show 50 more" puts focus on (lib/paged-rows.ts).
- *
- * A live change moves nothing on the board (plan rule 8: at most two moving things per view, the change ticker
- * included; Phase 6 verify V2): a card takes its new place, state and value at once, and the changed one carries the
- * still "just updated" mark (request-card.tsx). A state flip moved up to 6 things a frame for 0.58 s here: every card's
- * glide to its new place, each new or re-placed card's fade-in and the section headings' glide. The ticker's slide to
- * the new change (components/live-motion.tsx) is what moves.
+ * One sub focus card (Codex's `.subcard`): its name with the arrow, the name of one real request in it (the working
+ * one, else the one started most recently), then how many open requests it holds and, only when above 0, how many are
+ * working and how many need the owner. A card with work moving has the lead colour's tint (Codex's `.highlight`), which
+ * a live change sets at once, with no fade (plan rule 8). The whole card is a link to the sub focus page. No icon: none
+ * is recorded for a sub focus (plan Phase 8).
  */
-function CardCell({ request, size, pagedRow = false, onOpen, onReply, onOpenFocus }: { request: Request; size: Exclude<CardSize, 'line'>; pagedRow?: boolean; onOpen: (request: Request) => void; onReply: (request: Request) => void; onOpenFocus: (focusAreaId: string) => void }) {
+function SubFocusCardLink({ card }: { card: SubFocusCard }) {
+  const { t } = useI18n()
+  const href = useAreaHref()({ sub: card.subFocus.id })
   return (
-    <div {...(pagedRow ? { 'data-list-row': '', tabIndex: -1 } : {})} className={cn('min-w-0', pagedRow && cn('rounded-xl', FOCUS_FROM_CODE_CLASS_NAME))}>
-      <HoverCell>
-        <RequestCard request={request} size={size} onOpen={() => onOpen(request)} onOpenFocus={onOpenFocus}
-          actions={needsYou(request) ? <ReplyActions request={request} primary={false} onOpen={onOpen} onReply={onReply} /> : undefined} />
-      </HoverCell>
-    </div>
-  )
-}
-
-/**
- * The Cards view (c-work-cards-view), page-03 and page-04's order. Attention-first with every request: the page's main
- * card above the board already leads with the first request that needs you (`lead`, components/focus-main-card.tsx),
- * so the board leaves it out; any others that need you stay full cards, and Working, Idle and Shipped are one-line
- * rows under their headings, Idle and Shipped folded (G4). Sorted another way or filtered, the requests keep that
- * order, each drawn at its state's size, 50 at a time through the boards' one paging (lib/paged-rows.ts): a new
- * filter, sort or area starts on the first page, and "Show 50 more" puts focus on the first card it added. Cards in a
- * row share its height, each footer on its card's bottom edge (D b5 M116; they ended at heights up to 345px apart in
- * one row on the owner's data at 768, 2026-11-17).
- */
-function CardsView({ requests, grouped, lead, onOpen, onReply, onOpenFocus }: {
-  requests: Request[]; grouped: boolean; lead: string | null
-  onOpen: (request: Request) => void; onReply: (request: Request) => void; onOpenFocus: (focusAreaId: string) => void
-}) {
-  const paged = usePagedRows(requests.length, true)
-  if (!grouped) {
-    return (
-      <div className="space-y-3">
-        <div id={paged.listId} className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {requests.slice(0, paged.shown).map((request) => {
-            const size = CARD_SIZE[request.state]
-            return size === 'line'
-              ? <div key={request.id} data-list-row="" className="col-span-full"><RequestLine request={request} onOpen={onOpen} /></div>
-              : <CardCell key={request.id} request={request} size={size} pagedRow onOpen={onOpen} onReply={onReply} onOpenFocus={onOpenFocus} />
-          })}
-        </div>
-        <ShowMoreRows left={paged.left} onShowMore={paged.showMore} />
-      </div>
-    )
-  }
-  const onBoard = lead ? requests.filter((request) => request.id !== lead) : requests
-  // Only the full cards stay in the grid; Working joins the sections drawn as rows.
-  const cardEntries = cardGridEntries(onBoard.filter((request) => CARD_SIZE[request.state] === 'full'))
-  const rowSections = requestSections(onBoard).filter(({ group }) => group.size !== 'full')
-  return (
-    <div className="space-y-4">
-      {cardEntries.length > 0 && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {cardEntries.map((entry) => entry.kind === 'card'
-            ? <CardCell key={entry.key} request={entry.request} size={entry.size} onOpen={onOpen} onReply={onReply} onOpenFocus={onOpenFocus} />
-            : (
-              <div key={entry.key} className="col-span-full flex items-center gap-2.5 pt-2 first:pt-0">
-                <span aria-hidden="true" className={cn('size-2 rounded-full', entry.group.dot)} />
-                <h3 className="text-sm font-semibold tracking-tight">{t(entry.group.label)}</h3>
-                <span className="text-sm text-muted-foreground mono-number">{entry.count}</span>
-                <span className="h-px flex-1 bg-border/70" />
-              </div>
-            ))}
-        </div>
-      )}
-      {rowSections.map(({ group, members }) => <RequestGroup key={group.id} group={group} members={members} renderRow={(request) => <RequestLine request={request} onOpen={onOpen} />} />)}
-    </div>
-  )
-}
-
-/**
- * The row above the requests (c-work-filters): the view as one joined control and the filters as chips, each with a
- * small visible label; Sort with its word and its choice. Chosen items show the primitive's chosen look (fill, edge,
- * weight, check; no orange) and counts are monospace. On a phone it is two 44px rows: the view, then the filter chips
- * (they scroll sideways inside their row) with Sort. It wraps instead of widening the page at any width (the page
- * measured 807–824px at a 768–820px window). The refresh line that ended it is gone (design pass Phase 4): the review's
- * state is on Machine and sync, with one failure line in the area's header.
- */
-function WorkToolbar({ view, filter, sort, requests, team, onView, onFilter, onSort }: {
-  view: View; filter: Filter; sort: SortKey; requests: Request[]; team: boolean
-  onView: (view: View) => void; onFilter: (filter: Filter) => void; onSort: (sort: SortKey) => void
-}) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-3">
-      <Req ids={['R4.1', 'R4.2', 'R4.3', 'R9.2']}>
-        <div className="flex min-w-0 items-center gap-2 max-md:w-full">
-          {/* The group's name is these same words (aria-label), so the visible label is not read twice. */}
-          <span aria-hidden="true" className="hidden text-xs text-muted-foreground md:inline">{t('View')}</span>
-          <ToggleGroup type="single" variant="outline" size="sm" spacing={0} value={view} onValueChange={(next) => next && onView(next as View)} aria-label={t('View')} className="max-md:w-full max-md:flex-nowrap max-md:*:flex-1">
-            {VIEWS.filter((entry) => entry.value !== 'team' || team).map(({ value, label }) => (
-              <ToggleGroupItem key={value} value={value} className="px-3.5">{t(label)}</ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-        </div>
-      </Req>
-      <div className="flex min-w-0 items-center gap-2 max-md:w-full">
-        <span aria-hidden="true" className="hidden text-xs text-muted-foreground md:inline">{t('Filter')}</span>
-        {/* A phone keeps the chips on one row that scrolls sideways inside itself; the page never does. */}
-        <ToggleGroup type="single" variant="outline" size="sm" spacing={1} value={filter} onValueChange={(next) => next && onFilter(next as Filter)} aria-label={t('Filter')} className="min-w-0 max-md:flex-1 max-md:flex-nowrap max-md:overflow-x-auto max-md:py-0.5">
-          {FILTERS.filter((entry) => entry.value !== 'closed' || filter === 'closed' || requests.some(entry.matches)).map(({ value, label, dot, matches: test }) => (
-            <ToggleGroupItem key={value} value={value} className="gap-1.5 px-3">
-              {dot && <span aria-hidden="true" className={cn('size-1.5 rounded-full', dot)} />}
-              {t(label)}
-              <span className="text-muted-foreground mono-number group-data-[state=on]/toggle:text-foreground">{requests.filter(test).length}</span>
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        {/* Sort orders the List, the Cards and each Team column (c-work-team-board F consistency); By agent orders by agent. */}
-        {view !== 'agents' && (
-          <Select value={sort} onValueChange={(next) => onSort(next as SortKey)}>
-            {/* "Sort: Needs you first" with the primitive's ≥3:1 edge (G12; it had none). A phone shows the word and the icon. */}
-            <SelectTrigger size="sm" aria-label={t('Sort')} className="shrink-0 bg-transparent text-[0.82rem]">
-              <ArrowUpDownIcon aria-hidden="true" className="size-4 md:hidden" />
-              <span className="md:hidden">{t('Sort')}</span>
-              <span className="hidden md:inline">{sentenceWith(t('Sort: {choice}'), 'choice', <span className="text-foreground"><SelectValue /></span>)}</span>
-            </SelectTrigger>
-            <SelectContent>{SORTS.map(({ value, label }) => <SelectItem key={value} value={value}>{t(label)}</SelectItem>)}</SelectContent>
-          </Select>
+    <a href={href} data-sub-focus-card={card.subFocus.id} onClick={placeLinkPress(() => useStore.getState().showSubFocus(card.subFocus.id))}
+      className={cn('flex h-full min-w-0 flex-col gap-1 rounded-xl border border-border bg-card px-3.5 py-3.25 shadow-panel outline-none hover:border-control-edge focus-visible:ring-3 focus-visible:ring-ring/50 md:gap-2.75 md:rounded-2xl md:px-5.25 md:py-5',
+        card.working > 0 && 'border-goal-border bg-sub-card-highlight')}>
+      <span className="flex items-start justify-between gap-3">
+        <span data-sub-focus-name="" className="min-w-0 text-index-title-phone [overflow-wrap:anywhere] md:text-aside-title">{card.subFocus.name}</span>
+        <ArrowUpRightIcon aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      </span>
+      <span data-sub-focus-lead={card.lead.id} className="text-sm text-muted-foreground [overflow-wrap:anywhere] md:flex-1 md:text-base">{requestTitle(card.lead, t)}</span>
+      <span data-sub-focus-counts="" className="mt-0.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-caption text-muted-foreground tabular md:border-t md:border-border/70 md:pt-2.5">
+        <span>{requestCountWords(card.members.length, t)}</span>
+        {(card.working > 0 || card.needYou > 0) && (
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1 font-medium">
+            {card.working > 0 && <span data-sub-focus-working="" className="inline-flex items-center gap-1.5 text-working-foreground"><StateMark state="working" />{interpolate(t('{count} working'), { count: card.working })}</span>}
+            {card.needYou > 0 && <span data-sub-focus-need-you="" className="inline-flex items-center gap-1.5 text-attention-foreground"><StateMark state="your-move" />{interpolate(t(card.needYou === 1 ? '{count} needs you' : '{count} need you'), { count: card.needYou })}</span>}
+          </span>
         )}
+      </span>
+    </a>
+  )
+}
+
+/** "More in <area>" (Codex's `.more-row`): the open requests in no card, one row with how many, to their own page. */
+function MoreRow({ area, count }: { area: FocusArea; count: number }) {
+  const { t } = useI18n()
+  const href = useAreaHref()({ sub: MORE_IN_AREA })
+  return (
+    <a href={href} data-more-in-area="" onClick={placeLinkPress(() => useStore.getState().showSubFocus(MORE_IN_AREA))}
+      className="flex min-h-11 items-center gap-3 rounded-lg border border-border bg-card px-3 py-2.5 shadow-panel outline-none transition-colors hover:border-control-edge focus-visible:ring-3 focus-visible:ring-ring/50 md:px-4.25 md:py-3.25">
+      <FolderIcon aria-hidden="true" className="size-4.5 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1 font-medium">{interpolate(t('More in {area}'), { area: area.name })}</span>
+      <span className="shrink-0 text-sm text-muted-foreground tabular">{requestCountWords(count, t)}</span>
+      <ChevronRightIcon aria-hidden="true" className="size-4.5 shrink-0 text-muted-foreground" />
+    </a>
+  )
+}
+
+/** The Sub focus tab: one card per sub focus, then More when some open requests are in no card. */
+function SubFocusCards({ area, areaRequests }: { area: FocusArea; areaRequests: AreaRequests }) {
+  const { t } = useI18n()
+  return (
+    <Req ids={['R12.2', 'R2.1']}>
+      <div className="space-y-3 md:space-y-3.75">
+        <ul aria-label={t('Sub focuses')} className={cn('grid gap-2.25 md:grid-cols-2 md:gap-3.5', CARD_COLUMNS[areaRequests.cards.length] ?? 'lg:grid-cols-3')}>
+          {areaRequests.cards.map((card) => <li key={card.subFocus.id} className="min-w-0"><SubFocusCardLink card={card} /></li>)}
+        </ul>
+        {areaRequests.more.length > 0 && <MoreRow area={area} count={areaRequests.more.length} />}
       </div>
-    </div>
+    </Req>
+  )
+}
+
+/** Each of the area's tabs besides Sub focus, in words (live/area-page.ts AREA_TABS): a new tab fails the typecheck here. */
+const AREA_TAB_WORDS: Record<AreaTab, (t: (english: string) => string) => string> = { all: (t) => t('All requests') }
+
+/**
+ * The area's tabs (Codex's `.tabs`): Sub focus, the first, then each of AREA_TABS; All requests counts the open requests
+ * the area holds.
+ */
+function AreaTabs({ areaPage, count }: { areaPage: AreaShown; count: number }) {
+  const { t } = useI18n()
+  const hrefOf = useAreaHref()
+  return (
+    <PageTabs label={t('Views')}>
+      <PageTab href={hrefOf({})} onPress={() => useStore.getState().showAreaTab(null)} current={areaPage.tab === null} label={t('Sub focus')} data-area-tab="sub-focus" />
+      {AREA_TABS.map((tab) => (
+        <PageTab key={tab} href={hrefOf({ tab })} onPress={() => useStore.getState().showAreaTab(tab)} current={areaPage.tab === tab} label={AREA_TAB_WORDS[tab](t)} count={count} data-area-tab={tab} />
+      ))}
+    </PageTabs>
+  )
+}
+
+// ---------- The lists ----------
+
+/** Each status as Filter offers it (CARD_GROUPS, the boards' one list), in words. */
+function useStatusChoices() {
+  const { t } = useI18n()
+  return CARD_GROUPS.map((group) => ({ value: group.id, label: t(group.label) }))
+}
+
+/**
+ * Filter on an area's list (components/page-controls.tsx RequestFilter): the status, on a list without status tabs,
+ * then the closed requests instead of the open ones and the boards' sort. A status and the closed choice are history
+ * entries (Back takes the last one back), as on Requests.
+ */
+function AreaFilter({ status, statusInFilter, closedExist, closed }: { status: CardGroupId | null; statusInFilter: boolean; closedExist: boolean; closed: boolean }) {
+  const { t } = useI18n()
+  const statuses = useStatusChoices()
+  return (
+    <RequestFilter label={t('Filter')} hiding={(statusInFilter && status ? 1 : 0) + (closed ? 1 : 0)} closedExist={closedExist} closed={closed}
+      onClosed={(next) => useStore.getState().showAreaList({ closed: next })} data-area-filter="">
+      {statusInFilter && <FilterChoice label={t('Status')} value={status} everyWords={t('All')} options={statuses} onChoose={(choice) => useStore.getState().showAreaList({ status: choice })} />}
+    </RequestFilter>
   )
 }
 
 /**
- * A focus area's page (or Other's): its header comes first and only the requests in it show (requests not sorted yet
- * show only on Requests). `onReply` opens a request's drawer with its reply box focused (G2); without it, Reply opens
- * the drawer.
+ * A row with its "…" (a sub focus page's and More's): the request's row, then "Move to another sub focus", which opens
+ * the move dialog for it.
  */
-export function FocusAreaPage({ focusAreaId, onOpen, onReply = onOpen, onOpenFocus }: { focusAreaId: string; onOpen: (request: Request) => void; onReply?: (request: Request) => void; onOpenFocus: (focusAreaId: string) => void }) {
-  useI18n()
-  const { team } = useWorkspace()
-  const { requests: allRequests, sourceHealth, buildStory, focusAreas, otherAsks } = useWorkModel()
-  const area = focusAreaId !== OTHER_FOCUS_AREA_ID ? focusAreas.find((entry) => entry.id === focusAreaId) ?? null : null
-  const requests = useMemo(() => {
-    const resolveArea = createFocusAreaResolver(focusAreas)
-    return allRequests.filter((request) => resolveArea(request.focusAreaId) === focusAreaId)
-  }, [allRequests, focusAreas, focusAreaId])
-  // This page's saves: a failure made on another area's page, a dialog or a drawer is never offered here (Q-M1).
-  const focusChanges = useFocusChanges(`focus:${focusAreaId}`)
-  // How the person likes to see My Work is saved across visits (store/create-store.ts).
-  const { listView: view, filter, sort } = useStore(useShallow((state) => ({ listView: state.view.listView, filter: state.view.filter, sort: state.view.sort })))
-  const { setListView: setView, setFilter, setSort, goToPage } = useStore.getState()
-  const matches = FILTERS.find((entry) => entry.value === filter)!.matches
-  const visible = useMemo(() => sortRequests(requests.filter(matches), sort), [requests, matches, sort])
-  // Attention-first with every request, the board groups by state (G4); sorted another way or filtered, it is one list.
-  const grouped = sort === 'attention' && filter === 'all'
-  const open = requests.filter((request) => !request.closed)
-
+function RowWithMenu({ request, href, onMove }: { request: Request; href: string; onMove: (request: Request) => void }) {
+  const { t } = useI18n()
   return (
-    <div className="space-y-4 md:space-y-5">
-      {!sourceHealth.connected && <SourceReadAlert error={sourceHealth.error} />}
-      <FocusChangeBar changes={focusChanges} />
-      {/* Every request in the area, closed ones too: the combined progress counts each reviewed request (D1's rule). */}
-      {area ? <FocusHeader key={area.id} area={area} requests={requests} changes={focusChanges} onOpen={onOpen} />
-        : focusAreaId === OTHER_FOCUS_AREA_ID && <OtherHeader requests={requests} onOpen={onOpen} />}
-      {/* page-03's order: the header, then what needs you as the main card with its reply card, then the asks nobody
-          has started, then the board. The header's Keep, on a suggested area, is then the screen's one orange (G1). */}
-      <FocusMainCard requests={open} primary={!(area && asksToKeepOrDismiss(area))} onOpen={onOpen} onReply={onReply} onShowAll={() => setFilter('needs-you')} />
-      <NotStartedAsks asks={area ? area.asks : focusAreaId === OTHER_FOCUS_AREA_ID ? otherAsks : []} />
-      {/* It counts the working requests this page's Working filter counts: the page's own (isWorkingNow). */}
-      <ChangeTicker requests={requests} onOpen={(requestId) => { const request = allRequests.find((entry) => entry.id === requestId); if (request) onOpen(request) }} />
+    <div className="flex min-w-0 items-center gap-1">
+      <div className="min-w-0 flex-1"><RequestListRow request={request} href={href} under="started" onOpen={useStore.getState().openRequestDrawer} /></div>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" data-row-menu={request.id} className="shrink-0 text-muted-foreground" aria-label={interpolate(t('Change “{title}”'), { title: requestTitle(request, t) })}><MoreHorizontalIcon /></Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end" rowSize="lg">
+          <DropdownMenuItem onSelect={() => onMove(request)}><MoveRightIcon />{t('Move to another sub focus')}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
+}
 
-      <WorkToolbar view={view} filter={filter} sort={sort} requests={requests} team={team} onView={setView} onFilter={setFilter} onSort={setSort} />
+/** One status tab on All requests: a link to its address (the closed choice and the words go with it), its words and count. */
+function AreaStatusTab({ status, label, count }: { status: CardGroupId | null; label: string; count: number }) {
+  const hrefOf = useAreaListHref()
+  const current = useStore((state) => state.view.requestsStatus) === status
+  return <PageTab href={hrefOf({ status })} onPress={() => useStore.getState().showAreaList({ status })} current={current} label={label} count={count} data-status-tab={status ?? 'all'} />
+}
 
-      {requests.length === 0 ? (
-        <Req ids={['R12.1']}>
-          {/* An empty area is a compact box around its one next step (D b10 M211, F209: it was 1171×233px for two lines
-              and no button): Requests, where a request's own page moves it here. */}
-          <Empty className="mx-auto w-full max-w-md border bg-card/60">
-            <EmptyHeader>
-              <EmptyMedia variant="icon"><InboxIcon /></EmptyMedia>
-              <EmptyTitle>{t("No requests in this area yet.")}</EmptyTitle>
-              <EmptyDescription>{t("A refresh places new requests here, or move one here from its page.")}</EmptyDescription>
-            </EmptyHeader>
-            <EmptyContent><Button variant="outline" onClick={() => goToPage('requests')}>{t('Find a request to move here')}<ArrowRightIcon aria-hidden="true" /></Button></EmptyContent>
-          </Empty>
-        </Req>
-      ) : (
-        // Every paged list starts on its first page again when the filter, sort or area changes (usePagedRows).
-        <PagingResetContext.Provider value={JSON.stringify([filter, sort, focusAreaId])}>
-          <div data-board-view={view} className="space-y-4">
-            {/* Nothing matches: said, and By agent still folds its agents with their count (G4: folded, never gone). */}
-            {visible.length === 0 && (
-              <Req ids={['R12.1']}>
-                <Empty className="border bg-card/60">
-                  <EmptyHeader>
-                    <EmptyMedia variant="icon"><InboxIcon /></EmptyMedia>
-                    <EmptyTitle>{t("Nothing here")}</EmptyTitle>
-                    <EmptyDescription>{t("No requests match. New work shows up as soon as an agent writes it.")}</EmptyDescription>
-                  </EmptyHeader>
-                </Empty>
-              </Req>
-            )}
-            {view === 'agents' ? <ByAgentView requests={visible} onOpen={onOpen} />
-              : visible.length === 0 ? null
-                : view === 'cards' ? <CardsView requests={visible} grouped={grouped} lead={firstNeedingYou(open)[0]?.id ?? null} onOpen={onOpen} onReply={onReply} onOpenFocus={onOpenFocus} />
-                  : view === 'list' ? <ListView requests={visible} grouped={grouped} sort={sort} onSort={setSort} onOpen={onOpen} onOpenFocus={onOpenFocus} />
-                    : <TeamBoard requests={visible} grouped={grouped} onOpen={onOpen} />}
-          </div>
-        </PagingResetContext.Provider>
+/**
+ * A list on the area's page (Codex's `viewer-requests`, `sub-layout`, `focus-other`): a find box (titles and summaries,
+ * in the browser), Filter, the status tabs with their counts where `statusTabs` (the All requests tab: Claude D10's
+ * counts) or the status inside Filter elsewhere, then one row per request with when it started under its name, 50 at a
+ * time. `aside`: what sits beside Filter (Other's way to the suggested areas). `onMove`: each row's "…" moves it to
+ * another sub focus. The words, the status and the closed choice are the address's (Requests' `?q=`, `?status=`,
+ * `?closed=1`; store/slices/view-slice.ts), so reload and Back from a request bring them back.
+ */
+function AreaRequestList({ areaRequests, place, findLabel, statusTabs = false, aside, onMove }: {
+  areaRequests: AreaRequests; place: AreaListPlace; findLabel: string; statusTabs?: boolean; aside?: ReactNode; onMove?: (request: Request) => void
+}) {
+  const { t } = useI18n()
+  const words = useStore((state) => state.view.requestsWords) ?? ''
+  const status = useStore((state) => state.view.requestsStatus)
+  const closed = useStore((state) => state.view.requestsClosed)
+  const sort = useStore((state) => state.view.sort)
+  const hrefOf = useRequestHref()
+  const pool = requestsAt(areaRequests, place, closed)
+  const closedExist = requestsAt(areaRequests, place, true).length > 0
+  const searching = words.trim() !== ''
+  const inStatus = pool.filter(underStatus(status))
+  const listed = sortRequests(searching ? inStatus.filter((request) => matchesWords(words, request.title ?? request.resolvesTo?.title, request.summary)) : inStatus, sort)
+  // What a screen reader hears as the words change: how many rows match. One region, mounted with the list.
+  const heard = !searching ? '' : interpolate(t(listed.length === 1 ? '{count} result' : '{count} results'), { count: listed.length })
+  return (
+    <div className="space-y-4 md:space-y-4.5">
+      <div className="flex flex-wrap items-center gap-2 md:gap-2.5">
+        <FindBox label={findLabel} words={words} onWords={(next) => useStore.getState().setRequestsWords(next)} className="basis-full md:basis-0 md:flex-1" />
+        <AreaFilter status={status} statusInFilter={!statusTabs} closedExist={closedExist} closed={closed} />
+        {aside}
+      </div>
+      {statusTabs && (
+        <PageTabs label={t('Status')}>
+          <AreaStatusTab status={null} label={t('All')} count={pool.length} />
+          {CARD_GROUPS.map((group) => <AreaStatusTab key={group.id} status={group.id} label={t(group.label)} count={pool.filter(underStatus(group.id)).length} />)}
+        </PageTabs>
       )}
+      {/* Every paged list starts on its first page again when the words, a choice or the sort changes. */}
+      <PagingResetContext.Provider value={JSON.stringify([words, status, closed, sort])}>
+        {listed.length === 0 ? (
+          <Req ids={['R12.1']}>
+            <Empty className="border bg-card/60">
+              <EmptyHeader>
+                <EmptyMedia variant="icon"><InboxIcon /></EmptyMedia>
+                {searching
+                  ? <EmptyTitle>{interpolate(t('No request here matches “{words}”.'), { words: words.trim() })}</EmptyTitle>
+                  : <><EmptyTitle>{t('Nothing here')}</EmptyTitle><EmptyDescription>{t('No requests match. New work shows up as soon as an agent writes it.')}</EmptyDescription></>}
+              </EmptyHeader>
+            </Empty>
+          </Req>
+        ) : (
+          <div data-area-list="">
+            <PagedList items={listed} keyOf={(request) => request.id} renderItem={(request) => onMove
+              ? <RowWithMenu request={request} href={hrefOf(request.id)} onMove={onMove} />
+              : <RequestListRow request={request} href={hrefOf(request.id)} under="started" onOpen={useStore.getState().openRequestDrawer} />} />
+          </div>
+        )}
+      </PagingResetContext.Provider>
+      <p role="status" data-area-list-heard="" className="sr-only">{heard}</p>
+    </div>
+  )
+}
 
-      {/* The recap is written by request-progress; with no story, it is hidden. */}
-      {buildStory && <TodayPanel story={buildStory} requests={requests} />}
+// ---------- The empty area ----------
+
+/**
+ * An area with no requests (Codex's `focus-empty`, Claude D09): one compact box with one line and one way to fill it,
+ * Requests, where a request's own page moves it here. No tabs, find box, filter or story around it.
+ */
+function EmptyArea() {
+  const { t } = useI18n()
+  const href = usePageHref('requests')
+  return (
+    <Req ids={['R12.1']}>
+      <Empty data-empty-area="" className="max-w-2xl items-start border bg-card p-4.5 text-left shadow-panel md:p-8">
+        <EmptyHeader className="items-start text-left">
+          <EmptyMedia variant="icon"><InboxIcon /></EmptyMedia>
+          <EmptyTitle className="text-panel-title-phone md:text-panel-title">{t('No requests in this area yet.')}</EmptyTitle>
+          <EmptyDescription>{t('A refresh places new requests here, or move one here from its page.')}</EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent className="items-start">
+          <Button asChild>
+            <a href={href} onClick={placeLinkPress(() => useStore.getState().goToPage('requests'))}>{t('Find a request to move here')}<ArrowRightIcon aria-hidden="true" /></a>
+          </Button>
+        </EmptyContent>
+      </Empty>
+    </Req>
+  )
+}
+
+// ---------- The sub focus page ----------
+
+/**
+ * A sub focus's "…" (Phase 2's owner edits): Rename and Merge into another sub focus of the area. Each opens the sub
+ * focus dialog; the change bar then shows the saved change.
+ */
+function SubFocusMenu({ card, onEdit }: { card: SubFocusCard; onEdit: (kind: 'rename' | 'merge') => void }) {
+  const { t } = useI18n()
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline" size="icon" data-sub-focus-menu="" className="shrink-0" aria-label={interpolate(t('Change {name}'), { name: card.subFocus.name })}><MoreHorizontalIcon /></Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" rowSize="lg" className="min-w-56">
+        <DropdownMenuItem onSelect={() => onEdit('rename')}><PencilIcon />{t('Rename')}</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => onEdit('merge')}><MergeIcon />{t('Merge into…')}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
+/**
+ * A sub focus page, or More (Codex's `sub-layout`, `group-viewer-*`; Claude D08's three levels): the crumb Focus areas ›
+ * <area>, the sub focus's name (or "More in <area>") with its "…", how many open requests it holds, then its list with
+ * each row's "Move to another sub focus", and the way to every request of the area.
+ */
+function SubFocusPage({ area, areaRequests, sub, changes }: { area: FocusArea; areaRequests: AreaRequests; sub: SubFocusCard | typeof MORE_IN_AREA; changes: FocusChanges }) {
+  const { t } = useI18n()
+  const [edit, setEdit] = useState<SubFocusEdit | null>(null)
+  const [allRequests] = AREA_TABS
+  const allHref = useAreaHref()({ tab: allRequests })
+  const card = sub === MORE_IN_AREA ? null : sub
+  const count = requestsAt(areaRequests, card ? { kind: 'sub', card } : { kind: 'more' }, false).length
+  return (
+    <div className="space-y-5 md:space-y-6">
+      <Req ids={['R12.3']}>
+        <header data-focus-header="" data-sub-focus-page={card?.subFocus.id ?? MORE_IN_AREA} className="space-y-3 md:space-y-4">
+          <FocusBreadcrumb area={area} />
+          <div className="flex items-start justify-between gap-3">
+            <h1 tabIndex={-1} data-view-heading="" className={cn('min-w-0 rounded-sm text-page-title-phone [overflow-wrap:anywhere] md:text-page-title', FOCUS_FROM_CODE_CLASS_NAME)}>
+              {card ? card.subFocus.name : interpolate(t('More in {area}'), { area: area.name })}
+            </h1>
+            {card && <SubFocusMenu card={card} onEdit={(kind) => setEdit({ kind, area, subFocus: card.subFocus })} />}
+          </div>
+          <LeadLine data-sub-focus-lead-line="">{interpolate(t(count === 1 ? '{count} request in {area}.' : '{count} requests in {area}.'), { count, area: area.name })}</LeadLine>
+        </header>
+      </Req>
+      <FocusChangeBar changes={changes} />
+      <AreaRequestList key={card?.subFocus.id ?? MORE_IN_AREA} areaRequests={areaRequests} place={card ? { kind: 'sub', card } : { kind: 'more' }}
+        findLabel={card ? t('Find in this sub focus') : interpolate(t('Find a request in {area}'), { area: area.name })} onMove={(request) => setEdit({ kind: 'move', area, request })} />
+      <nav aria-label={t('More of this area')} className="flex flex-wrap items-start gap-x-6 gap-y-2 border-t border-border pt-1.75">
+        <QuietLink href={allHref} onPress={() => useStore.getState().showAreaTab(allRequests)}>
+          {interpolate(t(areaRequests.open.length === 1 ? 'All {count} request in {area}' : 'All {count} requests in {area}'), { count: areaRequests.open.length, area: area.name })}<ChevronRightIcon aria-hidden="true" />
+        </QuietLink>
+      </nav>
+      {/* A merged sub focus is gone: its requests' new home opens in its place, in the same history entry (quality finding
+          1: Back from it leaves the area's page once, never through copies of it). No card: the area's page shows. */}
+      <SubFocusEditDialog edit={edit} areaRequests={areaRequests} changes={changes} onClose={() => setEdit(null)}
+        onSaved={(change) => { if (change.action === 'merge-sub-focus' && change.intoSubFocusId) useStore.getState().showSubFocus(change.intoSubFocusId, { replace: true }) }} />
+    </div>
+  )
+}
+
+// ---------- The page ----------
+
+/**
+ * A focus area's page (or Other's): what could not be read, then the sub focus page or More when the address names one,
+ * else the area's head, the last focus change with its Undo, the cards with their tabs or the list (or the empty box),
+ * the asks nobody has started, and the foot. Only the requests placed in the area show (requests not sorted yet show only
+ * on Requests).
+ */
+export function FocusAreaPage({ focusAreaId }: { focusAreaId: string }) {
+  const { t } = useI18n()
+  const { requests, focusAreas, sourceHealth, otherAsks } = useWorkModel()
+  const areaTab = useStore((state) => state.view.areaTab)
+  const areaSub = useStore((state) => state.view.areaSub)
+  const areaPage = useMemo(() => areaShown(focusAreaId, focusAreas, requests, areaTab, areaSub), [focusAreaId, focusAreas, requests, areaTab, areaSub])
+  // This page's saves: a failure made on another area's page, a dialog or a drawer is never offered here (Q-M1).
+  const changes = useFocusChanges(`focus:${focusAreaId}`)
+  const suggestedHref = usePageHref('suggested')
+  const { area, requests: areaRequests, tab, sub } = areaPage
+  // The area's page, a sub focus page and More take each other's place (a card, More, the crumb, a merge, Back), and the
+  // control pressed goes with the layout it sat in: the new page's heading takes focus (quality finding 2, WCAG 2.4.3).
+  useHeadingTakesFocusWhenLayoutChanges(areaSubId(sub))
+  const alert = !sourceHealth.connected && <SourceReadAlert error={sourceHealth.error} />
+  if (area && sub !== null) return <div className="space-y-5 md:space-y-6">{alert}<SubFocusPage area={area} areaRequests={areaRequests} sub={sub} changes={changes} /></div>
+  const empty = areaRequests.open.length === 0 && areaRequests.closed.length === 0
+  const shipped = areaRequests.open.filter(underStatus('shipped')).length
+  return (
+    <div className="space-y-5 md:space-y-6">
+      {alert}
+      {area ? <AreaHero area={area} changes={changes} /> : <OtherHero open={areaRequests.open.length} />}
+      <FocusChangeBar changes={changes} />
+      {area && empty ? <EmptyArea />
+        : areaRequests.cards.length > 0 && area ? (
+          <div className="space-y-4.5 md:space-y-5.5">
+            <AreaTabs areaPage={areaPage} count={areaRequests.open.length} />
+            <section aria-label={tab === null ? t('Sub focus') : t('All requests')} data-area-content={tab ?? 'sub-focus'}>
+              {tab === null ? <SubFocusCards area={area} areaRequests={areaRequests} />
+                : <AreaRequestList areaRequests={areaRequests} place={{ kind: 'area' }} findLabel={interpolate(t('Find a request in {area}'), { area: area.name })} statusTabs />}
+            </section>
+          </div>
+        ) : (
+          <section aria-label={t('All requests')} data-area-content="list">
+            <AreaRequestList areaRequests={areaRequests} place={{ kind: 'area' }} findLabel={area ? interpolate(t('Find a request in {area}'), { area: area.name }) : t('Find in Other')}
+              aside={!area && (
+                <Button asChild variant="outline">
+                  <a href={suggestedHref} onClick={placeLinkPress(() => useStore.getState().goToPage('suggested'))}>{t('Review suggested areas')}<ArrowRightIcon aria-hidden="true" /></a>
+                </Button>
+              )} />
+          </section>
+        )}
+      <NotStartedAsks asks={area ? area.asks : focusAreaId === OTHER_FOCUS_AREA_ID ? otherAsks : []} />
+      {area && <AreaFoot area={area} shipped={shipped} changes={changes} about={!empty} />}
     </div>
   )
 }

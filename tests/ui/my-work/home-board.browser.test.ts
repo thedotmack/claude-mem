@@ -7,7 +7,6 @@ import {
   failOnCiWithoutChrome, htmlResponse, launchChrome, myWorkFontResponse, scriptResponse, withTimeout, type DevToolsPage, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
 import { REFRESH_LINE_STATES, type RefreshLineState } from '../../../src/ui/my-work/src/live/refresh-line';
-import { TICKER_STEP_MS } from '../../../src/ui/my-work/src/live/change-ticker';
 import { STORY_LEARNED_NAMED } from '../../../src/ui/my-work/src/live/build-story';
 import { SAMPLE_REQUESTS, requestTitle } from '../../../src/ui/my-work/src/data';
 
@@ -20,8 +19,6 @@ failOnCiWithoutChrome('CI requires Chrome for the My Work home page regressions.
  *   cause folded under Technical details, that the worker's own sentences show as they are, that Try review again shows
  *   wherever this page can start a review, and that every press shows its outcome (a fake source, never a worker);
  *   Technical details is 44px on a touch phone;
- * - the change ticker (c-live-motion-change-ticker): its pause by button, hover and keyboard focus; its line is the
- *   Button primitive, 44px on touch; while the feed connects it says so, and Reconnect shows only where it can help;
  * - the home page (design pass Phase 6, Codex D01 and D03, Claude D02 and D03) on the sample: its first line counts
  *   the requests marked as waiting on the owner; the first of them leads with its recorded sentence and the page's one
  *   primary button (G1), or, with none, the working request with the newest review leads with its percent and review
@@ -73,13 +70,11 @@ beforeAll(async () => {
     import { MotionConfig } from './src/ui/my-work/node_modules/motion/react';
     import { TooltipProvider } from './src/ui/my-work/src/components/ui/tooltip';
     import { FocusReview } from './src/ui/my-work/src/pages/machine-sync';
-    import { ChangeTicker } from './src/ui/my-work/src/components/live-motion';
     import { RequestDetail } from './src/ui/my-work/src/components/request-detail';
     import { MyWork } from './src/ui/my-work/src/pages/my-work';
     import { FocusAreaPage } from './src/ui/my-work/src/pages/focus-area';
     import { BuildStory } from './src/ui/my-work/src/pages/build-story';
     import { RefreshNotStartedError, SAMPLE_REQUESTS } from './src/ui/my-work/src/data';
-    import { getConnectionStatus } from './src/ui/my-work/src/live/connection-status';
     import { REFRESH_LINE_STATES } from './src/ui/my-work/src/live/refresh-line';
     import { sampleSource } from './src/ui/my-work/src/live/sample-source';
     import { useStore } from './src/ui/my-work/src/store';
@@ -92,7 +87,7 @@ beforeAll(async () => {
     // The sample, with its refresh counted instead of run, and answered as the test says (window.nextAnswer): Try again
     // starts one refresh and nothing else. A page this computer's worker serves ('local') is the one that can start
     // one; the views that need it say so.
-    const local = view === 'refresh' || view === 'refresh-default' || view === 'ticker-connection' || view === 'reply';
+    const local = view === 'refresh' || view === 'refresh-default' || view === 'reply';
     const source = Object.create(sampleSource, local ? { sourceKind: { value: 'local' } } : {});
     window.refreshStarts = 0;
     window.nextAnswer = { state: 'running' };
@@ -131,34 +126,6 @@ beforeAll(async () => {
         <section data-case="default"><DefaultLine /></section>
         <section data-case="waiting-other"><FocusReview refresh={raw} run={run} learning={null} goalsRun={null} goalsReadError={null} /></section>
       </main></Providers>);
-    } else if (view === 'ticker' || view === 'ticker-connection') {
-      root.render(<Providers><main style={{ padding: 16, maxWidth: 1100 }}><ChangeTicker onOpen={ignore} /></main></Providers>);
-      if (view === 'ticker') {
-        // Three changes the screen saw, newest first, so the ticker has something to cycle through.
-        const now = Date.now();
-        useStore.setState((state) => { state.work.recentChanges = [
-          { kind: 'state', requestId: 'r5', title: 'Fix the admin model price page', from: 'working', to: 'your-move', at: now },
-          { kind: 'progress', requestId: 'r1', title: 'Spec and wireframe the new work viewer', from: 55, to: 70, at: now - 60000 },
-          { kind: 'new', requestId: 'r2', title: 'Show real usage on the price forecast page', at: now - 120000 },
-        ]; });
-      }
-      window.setChanges = (count) => { const now = Date.now(); useStore.setState((state) => { state.work.recentChanges = Array.from({ length: count }, (_, index) => (
-        { kind: 'new', requestId: ['r1', 'r2', 'r3', 'r4', 'r5'][index % 5] + (index < 5 ? '' : '-' + index), title: 'Change ' + (index + 1), at: now - index * 60000 })); }); };
-      // Live models one after another, each with one more request, through the store as the feed delivers them: every
-      // one is a change the screen saw (live/update-queue.ts), merged the way the store merges them.
-      window.mergeNewRequests = (count) => {
-        useStore.setState((state) => { state.work.recentChanges = []; });
-        for (let index = 1; index <= count; index++) {
-          const model = useStore.getState().work.load.model;
-          useStore.getState().receiveWorkModel({ ...model, requests: [...model.requests, { ...SAMPLE_REQUESTS[0], id: 'merged-' + index, title: 'Merged request ' + index, contentFingerprint: 'merged-' + index }] });
-        }
-      };
-      // The feed's evidence, as live/local-source.ts gathers it (times on the page's own clock), on a model this
-      // computer's worker serves (the sample's model is always live).
-      window.setConnection = (evidence) => useStore.setState((state) => {
-        if (state.work.load.state === 'loaded') state.work.load.model.sourceKind = 'local';
-        state.work.connection = getConnectionStatus({ now: performance.now(), ...evidence });
-      });
     } else if (view === 'story') {
       // The Build story page on the sample's model; a test gives it the story it needs (window.useDatedStory, useLongStory).
       root.render(<Providers><main style={{ padding: 16, maxWidth: 900, margin: '0 auto' }}><BuildStory /></main></Providers>);
@@ -168,10 +135,7 @@ beforeAll(async () => {
         if (useStore.getState().work.load.state !== 'loaded') return requestAnimationFrame(fileUnderSuggestedArea);
         useStore.setState((state) => { state.work.load.model.requests.find((request) => request.id === 'r3').focusAreaId = 'fa-team'; });
       })();
-      root.render(<Providers><main style={{ padding: 16 }}><FocusAreaPage focusAreaId="fa-team" onOpen={ignore} onOpenFocus={ignore} /></main></Providers>);
-    } else if (view === 'area') {
-      // A focus area's page with its board and the build story's recap (the sample's Viewer: working and shipped requests).
-      root.render(<Providers><main style={{ padding: 16 }}><FocusAreaPage focusAreaId="fa-viewer" onOpen={ignore} onOpenFocus={ignore} /></main></Providers>);
+      root.render(<Providers><main style={{ padding: 16 }}><FocusAreaPage focusAreaId="fa-team" /></main></Providers>);
     } else if (view === 'reply') {
       // Reply on a request whose one conversation is Gemini's, which cannot be continued from here, or on one with none.
       const conversations = new URLSearchParams(location.search).get('conversations') === 'none' ? []
@@ -187,12 +151,9 @@ beforeAll(async () => {
     (function waitForPage() {
       const drawn = view === 'refresh' ? document.querySelectorAll('[data-focus-review]').length === REFRESH_LINE_STATES.length
         : view === 'refresh-default' ? document.querySelectorAll('[data-focus-review]').length === 2
-          : view === 'ticker' ? document.querySelector('[data-ticker="changes"]')
-            : view === 'ticker-connection' ? document.querySelector('[data-ticker]')
               : view === 'story' ? document.querySelector('[data-story-latest]')
-                : view === 'suggested' ? document.querySelector('[data-slot="button"]') && document.querySelector('h2')
+                : view === 'suggested' ? document.querySelector('[data-slot="button"]') && document.querySelector('[data-focus-header] h1')
                   : view === 'reply' ? document.querySelector('[role="dialog"]')
-                    : view === 'area' ? document.querySelector('[data-board-view] [data-line-section]')
                       : document.querySelector('[data-home-first-line]');
       if (drawn) document.fonts.ready.then(() => fetch('/fixture-ready'));
       else requestAnimationFrame(waitForPage);
@@ -230,7 +191,6 @@ beforeAll(async () => {
       };
     };
     window.visibleText = (element) => element.innerText;
-    window.tickerTitle = () => document.querySelector('[data-ticker] button .truncate')?.textContent ?? null;
     // The build story with dated chapters as request-progress writes their headings (24-hour times), for the recap.
     // The headings' days and times are UTC, as request-progress writes them; writtenAtIso dates them (Nov 17, 02:12 UTC).
     // Written just now: the page words "written …" from that instant in the reader's clock (Phase 6 fix V3), never the
@@ -247,17 +207,6 @@ beforeAll(async () => {
       chapters: [{ heading: null, paragraphs: ['Opening paragraph, long enough to wrap past three lines in the sheet so its Read all fold has something to fold. '.repeat(4)] },
         ...Array.from({ length: entries }, (_, index) => ({ heading: 'Nov ' + (index + 1) + ': entry ' + (index + 1), paragraphs: ['What happened that day, in a sentence or two.'] }))],
     }; });
-    // A new request on the board, recording the arriving card's inline style the moment it is added (rule 8 check).
-    window.addRequestAndWatch = () => new Promise((resolve) => {
-      const observer = new MutationObserver((mutations) => {
-        for (const mutation of mutations) for (const node of mutation.addedNodes) {
-          // The board's card (it holds the card itself), not a one-line row.
-          if (node.nodeType === 1 && node.textContent.includes('A request that just arrived') && node.querySelector('[data-slot="card"]')) { observer.disconnect(); resolve({ opacity: node.style.opacity, transform: node.style.transform }); return; }
-        }
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-      useStore.setState((state) => { const load = state.work.load; if (load.state === 'loaded') load.model.requests.push({ ...SAMPLE_REQUESTS[0], id: 'r-new', title: 'A request that just arrived' }); });
-    });
     window.orangeOnFirstScreen = () => [...document.querySelectorAll('[data-slot="button"][data-variant="default"]')].filter((element) => {
       const rect = element.getBoundingClientRect();
       return rect.bottom > 0 && rect.top < innerHeight && rect.width > 0 && rect.height > 0;
@@ -441,110 +390,14 @@ const pressTryAgain = (name: string) => page!.evaluate(`[...window.lineOf(${JSON
   // About 1s here (2026-11-16); 60s for a slow CI runner.
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('the change ticker pauses with its button, and on hover and on keyboard focus', async () => {
-  await openFixture('source=sample&view=ticker', { width: 1200, height: 600 });
-  try {
-    const paused = () => page!.evaluate(`document.querySelector('[data-ticker]').hasAttribute('data-paused')`);
-    // It cycles: the newest change shows first, and within one step the next one replaces it. Two steps' time: a loaded
-    // runner may draw the first step late.
-    const first = await page!.evaluate('window.tickerTitle()');
-    expect(first).toBe('Fix the admin model price page');
-    await waitFor(`window.tickerTitle() && window.tickerTitle() !== ${JSON.stringify(first)}`, 'the ticker to move on', 2 * TICKER_STEP_MS);
-    // The pause button stops it, says it is pressed, and the line stays where it is through a whole step.
-    const pause = `[...document.querySelectorAll('[data-ticker] button')].find((element) => element.getAttribute('aria-label') === 'Pause the changes')`;
-    expect(await page!.evaluate(`Boolean(${pause})`)).toBe(true);
-    await page!.evaluate(`${pause}.click()`);
-    await waitFor(`document.querySelector('[data-ticker] button[aria-pressed="true"]')`, 'the pause button to be pressed');
-    expect(await page!.evaluate(`document.querySelector('[data-ticker] button[aria-pressed="true"]').getAttribute('aria-label')`)).toBe('Play the changes');
-    const held = await page!.evaluate('window.tickerTitle()');
-    // Longer than one step, so a running ticker would have moved.
-    await Bun.sleep(TICKER_STEP_MS + 700);
-    expect(await page!.evaluate('window.tickerTitle()')).toBe(held);
-    expect(await paused()).toBe(true);
-    // Played again, it is not paused; the pointer on it and keyboard focus in it each pause it.
-    await page!.evaluate(`document.querySelector('[data-ticker] button[aria-pressed="true"]').click()`);
-    await waitFor(`!document.querySelector('[data-ticker]').hasAttribute('data-paused')`, 'the ticker to play');
-    const box = await page!.evaluate(`(() => { const rect = document.querySelector('[data-ticker]').getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } })()`);
-    await page!.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y });
-    await waitFor(`document.querySelector('[data-ticker]').hasAttribute('data-paused')`, 'hover to pause the ticker');
-    await page!.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 590 });
-    await waitFor(`!document.querySelector('[data-ticker]').hasAttribute('data-paused')`, 'the ticker to play when the pointer leaves');
-    await page!.evaluate(`document.querySelector('[data-ticker] button').focus()`);
-    await waitFor(`document.querySelector('[data-ticker]').hasAttribute('data-paused')`, 'keyboard focus to pause the ticker');
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 12s here, two steps included (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('the ticker cycles the newest five changes and counts the older ones beside them', async () => {
-  await openFixture('source=sample&view=ticker', { width: 1200, height: 600 });
-  try {
-    expect(await page!.evaluate(`document.querySelector('[data-ticker]').innerText`)).not.toMatch(/older change/);
-    await page!.evaluate(`window.setChanges(7)`);
-    await waitFor(`document.querySelector('[data-ticker]').innerText.includes('2 older changes')`, 'the count of older changes');
-    // Five position dots, one per change it cycles (the mockup's five).
-    expect(await page!.evaluate(`[...document.querySelectorAll('[data-ticker] span')].filter((dot) => dot.classList.contains('size-1.5') && dot.classList.contains('rounded-full')).length`)).toBe(5);
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 1s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('no change the screen saw is dropped: after 17 new requests in a row the ticker shows five and counts the other 12', async () => {
-  await openFixture('source=sample&view=ticker', { width: 1200, height: 600 });
-  try {
-    // The 13th change used to fall off a cap of 12 without a word, and the ticker counted 7 older changes.
-    await page!.evaluate('window.mergeNewRequests(17)');
-    await waitFor(`document.querySelector('[data-ticker]').innerText.includes('12 older changes')`, 'every older change counted', 5_000, `document.querySelector('[data-ticker]').innerText`);
-    // The newest shows first, once the one it replaces has slid out (0.4s, TICKER_SLIDE).
-    await waitFor(`window.tickerTitle() === 'Merged request 17'`, 'the newest change first', 5_000, 'window.tickerTitle()');
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 1s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('on a touch phone the ticker’s change is the Button primitive, 44px tall', async () => {
-  await openFixture('source=sample&view=ticker', PHONE);
-  try {
-    const change = await page!.evaluate(`(() => { const button = document.querySelector('[data-ticker] [data-slot="button"] .truncate')?.closest('button'); return button ? { height: button.getBoundingClientRect().height, slot: button.getAttribute('data-slot') } : null })()`);
-    expect(change?.slot).toBe('button');
-    expect(change!.height).toBeGreaterThanOrEqual(44);
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 1s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('while the feed connects the ticker says so; Reconnect shows only when the stream itself is down', async () => {
-  await openFixture('view=ticker-connection', { width: 1200, height: 600 });
-  try {
-    const ticker = () => page!.evaluate(`({ state: document.querySelector('[data-ticker]').getAttribute('data-ticker'), text: document.querySelector('[data-ticker]').innerText, reconnect: [...document.querySelectorAll('[data-ticker] button')].some((button) => button.textContent === 'Reconnect') })`);
-    await page!.evaluate('window.setConnection({})');
-    await waitFor(`document.querySelector('[data-ticker="connecting"]')`, 'the connecting line');
-    const connecting = await ticker();
-    expect(connecting.text).toContain('Connecting');
-    expect(connecting.text).not.toContain('Not live');
-    expect(connecting.reconnect).toBe(false);
-    // The stream dropped and is reconnecting: a reload can start it over now. (A message "just now": a page younger
-    // than a second would make "a second ago" a negative time, which connection-status.ts reads as no message.)
-    await page!.evaluate('window.setConnection({ reconnecting: true, lastEventAt: performance.now() })');
-    await waitFor(`document.querySelector('[data-ticker="stream-down"]')`, 'the stream-down line');
-    expect((await ticker()).reconnect).toBe(true);
-    // Messages arrive, but the saved work cannot be read: not live, and a reload would change nothing.
-    await page!.evaluate('window.setConnection({ transportConnected: true, lastEventAt: performance.now(), sourceConnected: false })');
-    await waitFor(`document.querySelector('[data-ticker="source-behind"]')`, 'the source-behind line', 5_000, `document.querySelector('[data-ticker]').getAttribute('data-ticker')`);
-    const behind = await ticker();
-    expect(behind.text).toContain('Not live');
-    expect(behind.reconnect).toBe(false);
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 1s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
 /**
  * The sample's titles by request id, as the page words them (data.ts SAMPLE_REQUESTS, requestTitle): r5 your move
- * (Other), r3 done and waiting for a check (Cloud sync), r1 and r2 working, r4 shipped. r2 has no title of its own: it
- * shows the title of the request it resolves to.
+ * (Other), r3 done and waiting for a check (Cloud sync), r1 and r2 working, r4 and r8 shipped, r6, r7 and r9 idle. r2 has
+ * no title of its own: it shows the title of the request it resolves to.
  */
 const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS.map((request) => [request.id, requestTitle(request, (english) => english)]));
+/** The sample Viewer area's open requests, as its card on Home counts them. */
+const VIEWER_OPEN = SAMPLE_REQUESTS.filter((request) => request.focusAreaId === 'fa-viewer' && !request.closed).length;
 
 (chromeExecutablePath ? it : it.skip)('home, several waiting: the first line counts them; the first leads with its recorded sentence and the one primary button; the others and the working requests sit beside it with their Requests tabs; then the first three focus areas', async () => {
   await openFixture('source=sample', { width: 1440, height: 900 });
@@ -561,9 +414,9 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
     ]);
     // The first three kept areas in the owner's order, each with its picture, name, goal and open requests.
     expect(home.areas.map((area: { id: string }) => area.id)).toEqual(['fa-viewer', 'fa-sync', 'fa-search']);
-    expect(home.areas[0]).toEqual({ id: 'fa-viewer', words: 'Viewer Ship My Work LIVE as claude-mem 14. 2 requests', picture: true, href: '?source=sample&focus=fa-viewer' });
+    expect(home.areas[0]).toEqual({ id: 'fa-viewer', words: `Viewer Ship My Work LIVE as claude-mem 14. ${VIEWER_OPEN} requests`, picture: true, href: '?source=sample&focus=fa-viewer' });
     expect(home.seeAllAreas).toMatch(/^See all \d+$/);
-    expect(home.quiet).toEqual(['All 5 requests', 'Build story']);
+    expect(home.quiet).toEqual([`All ${SAMPLE_REQUESTS.filter((request) => !request.closed).length} requests`, 'Build story']);
     // The lead card's Open request is the first screen's one primary button (G1).
     expect(await page!.evaluate('window.orangeOnFirstScreen()')).toEqual(['Open request']);
     // Nothing of the old home page is left: no Needs you block, no Moving now, no board, no ticker, no recap.
@@ -702,7 +555,7 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
       { kind: 'working', heading: null, name: 'Also working', rows: [], states: 0, links: [{ words: '2 working requests', href: '?source=sample&view=requests&status=working' }] },
     ]);
     // The goal waits on the area's page: the card is its picture, its name and its count.
-    expect(home.areas[0]).toMatchObject({ id: 'fa-viewer', words: 'Viewer 2 requests', picture: true });
+    expect(home.areas[0]).toMatchObject({ id: 'fa-viewer', words: `Viewer ${VIEWER_OPEN} requests`, picture: true });
     const layout = await page!.evaluate(`({
       width: document.documentElement.scrollWidth,
       small: [...document.querySelectorAll('main a[href], main button')].filter((element) => { const box = element.getBoundingClientRect(); return box.width > 0 && (box.height < 44 || box.width < 44); }).map((element) => element.textContent.trim()),
@@ -713,32 +566,9 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
   // About 2s here (2026-11-28); 60s for a slow CI runner.
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('a focus area\'s build story recap reads its UTC times in the reader’s own zone, in the page’s twelve-hour notation; a range of days stays as written', async () => {
-  await openFixture('source=sample&view=area', { width: 1440, height: 900 });
-  try {
-    // A fixed zone, so the test reads the same on every machine (CI runs in UTC).
-    await page!.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' });
-    await page!.evaluate('window.useDatedStory()');
-    await waitFor(`[...document.querySelectorAll('h2')].some((heading) => heading.textContent === 'Build story')`, 'the recap');
-    const recap: string = await page!.evaluate(`[...document.querySelectorAll('h2')].find((heading) => heading.textContent === 'Build story').closest('.space-y-4').innerText`);
-    // Today's clock time in the page's twelve-hour notation, from the story's instant.
-    expect(recap).toMatch(/written \d{1,2}:\d{2} (am|pm)\n/);
-    // "Nov 16 13:20", "Nov 16 01:56" and "Nov 15 22:05" are UTC: 8 hours earlier in Los Angeles in November.
-    expect(recap).toContain('Nov 16, 5:20 am');
-    expect(recap).toContain('Nov 15, 5:56 pm');
-    expect(recap).toContain('Nov 15, 2:05 pm');
-    // Never the UTC wall times, in either notation.
-    for (const utc of ['Nov 16, 1:20 pm', 'Nov 16, 1:56 am', 'Nov 15, 10:05 pm', '13:20', '01:56', '22:05']) expect(recap).not.toContain(utc);
-    // Three dated lines, newest first; the fourth is counted, not dropped (plan rule 5).
-    expect(recap).toContain('1 more dated entry in the build story');
-    // Two numbers: "shipped within the story's period" cannot be derived, so it is left out.
-    expect(recap).not.toMatch(/shipped/i);
-    // "Read the build story" is a link to the Build story page (design pass Phase 7).
-    const read = `[...document.querySelectorAll('a')].find((link) => link.textContent.startsWith('Read the build story'))`;
-    expect(await page!.evaluate(`new URL(${read}.href).searchParams.get('view')`)).toBe('build-story');
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // The page's entries: the same converted time, and the range of days as written.
+(chromeExecutablePath ? it : it.skip)('the Build story page reads its UTC times in the reader’s own zone, in the page’s twelve-hour notation; a range of days stays as written', async () => {
+  // The page's entries: a UTC time in the reader's zone, and the range of days as written. (An area's recap read them
+  // too until design pass Phase 8 took the recap off the area's page.)
   await openFixture('source=sample&view=story', { width: 1440, height: 900 });
   try {
     await page!.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' });
@@ -758,16 +588,14 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
   // About 3s here (2026-11-28); 60s for a slow CI runner.
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('a suggested area that has a request needing you still has one solid orange button: its Keep', async () => {
+(chromeExecutablePath ? it : it.skip)('a suggested area that has a request needing you has one solid orange button: its Keep', async () => {
   await openFixture('source=sample&view=suggested', { width: 1440, height: 900 });
   try {
-    await waitFor(`[...document.querySelectorAll('button')].some((button) => button.textContent.includes('Keep'))`, 'the suggested area header');
-    await waitFor(`[...document.querySelectorAll('button')].some((button) => button.textContent.includes('Open request'))`, 'the request that needs you, in the summary');
+    await waitFor(`[...document.querySelectorAll('button')].some((button) => button.textContent.includes('Keep'))`, 'the suggested area\'s head');
+    await waitFor(`document.querySelector('[data-request-opener="r3"]')`, 'the request that needs you, in the area\'s list');
     const orange: string[] = await page!.evaluate('window.orangeOnFirstScreen()');
     expect(orange).toHaveLength(1);
     expect(orange[0]).toContain('Keep');
-    // The summary still offers the request, outlined.
-    expect(await page!.evaluate(`[...document.querySelectorAll('[data-slot="button"][data-variant="outline"]')].some((button) => button.textContent.includes('Open request'))`)).toBe(true);
     expect(fixtureErrors).toEqual([]);
   } finally { await closeFixture(); }
   // About 2s here (2026-11-16); 60s for a slow CI runner.
@@ -824,43 +652,4 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
     } finally { await closeFixture(); }
   }
   // About 4s here, both themes (2026-11-28); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('under reduced motion a card arrives on a focus area\'s board without its fade and slide, in the component itself (rule 8)', async () => {
-  await openFixture('source=sample&view=area', { width: 1440, height: 900 });
-  try {
-    await page!.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-    // Sorted by Newest, the board draws a working request as a card too (pages/focus-area.tsx CardsView), so the
-    // arriving request is a card.
-    await page!.evaluate(`window.store.getState().setSort('started')`);
-    await page!.settle();
-    const arrived = await page!.evaluate('window.addRequestAndWatch()');
-    // With motion, a card starts at opacity 0 and 8px down (MotionConfig's "user" setting still fades opacity).
-    expect(arrived.opacity === '' || arrived.opacity === '1').toBe(true);
-    expect(arrived.transform === '' || arrived.transform === 'none').toBe(true);
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 1s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('on a focus area\'s page Shipped is one folded line until opened, and its one-line rows are the small button’s height at desktop and 44px on a touch phone, by the primitive’s own rule', async () => {
-  for (const viewport of [{ width: 1440, height: 900 }, PHONE]) {
-    await openFixture('source=sample&view=area', viewport);
-    try {
-      // Shipped is one folded line until opened (G4): its fold is closed, it draws no row, and no shipped request is a card.
-      expect(await page!.evaluate(`(() => {
-        const shipped = document.querySelector('[data-line-section="shipped"]');
-        return { trigger: shipped.querySelector('[data-slot="collapsible-fold-trigger"]').getAttribute('aria-expanded'), rows: shipped.querySelectorAll('[data-request-line]').length,
-          cards: [...document.querySelectorAll('[data-state-badge="shipped"]')].filter((badge) => badge.closest('[data-slot="card"]')).length };
-      })()`)).toEqual({ trigger: 'false', rows: 0, cards: 0 });
-      await page!.evaluate(`document.querySelector('[data-line-section="shipped"] [data-slot="collapsible-fold-trigger"]').click()`);
-      await waitFor(`document.querySelector('[data-line-section="shipped"] [data-request-line]')`, 'the Shipped rows to open');
-      const height = await page!.evaluate(`document.querySelector('[data-line-section="shipped"] [data-request-line]').getBoundingClientRect().height`);
-      if (viewport.touch) expect(height).toBeGreaterThanOrEqual(44);
-      // h-9 at the 16px root: 36px, the small button's size (it set 44px at every width itself).
-      else expect(Math.round(height * 100) / 100).toBe(36);
-      expect(fixtureErrors).toEqual([]);
-    } finally { await closeFixture(); }
-  }
-  // About 2s here (2026-11-16); 60s for a slow CI runner.
 }, 60_000);

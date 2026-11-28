@@ -38,6 +38,9 @@ export function NeedsYouPill({ count, className }: { count: number; className?: 
  */
 export type Translate = (text: string) => string
 
+/** A count of requests in words: "1 request", "8 requests" (a focus area's cards and More, the sub focus dialog's choices). */
+export const requestCountWords = (count: number, t: Translate) => interpolate(t(count === 1 ? '{count} request' : '{count} requests'), { count })
+
 /**
  * A recorded time in the reader's clock (G9, plan rule 9): short, with the full stamp on hover, keyboard focus and tap
  * (G10). Times were printed as raw UTC stamps (c-bits-live-indicator, c-bits-device-freshness). `form`: the clock, with
@@ -177,16 +180,16 @@ const STATE_BADGE_WORDS_WHOLE = 'min-w-min wrap-normal break-keep'
 
 /**
  * One glance tells working, done-but-unchecked, waiting on you and shipped apart (§6). State is the only thing colored.
- * `children` draws the state's word another way inside the same badge and mark (the List's split-flap tiles while a
- * status changes); left out, the badge shows the word.
+ * `children` draws the state's word another way inside the same badge and mark (a row's split-flap tiles while its
+ * status changes, request-rows.tsx ListStatus); left out, the badge shows the word.
  */
 export function StateBadge({ state, children }: { state: LiveState; children?: ReactNode }) {
   const { t } = useI18n()
   return (
     <Req ids={['R6.2']}>
-      {/* A new state's colours come at once (transition-none over the Badge's own): a live change moves two things at
-          most, the change ticker and, where rows show their status, the newest change's riffle (request-rows.tsx
-          ListStatus); every changed card's badge fading to its colours was one more each (Phase 6 verify V2). */}
+      {/* A new state's colours come at once (transition-none over the Badge's own): where rows show their status, a live
+          change moves only the newest change's riffle (request-rows.tsx ListStatus); every changed badge fading to its
+          colours was one more moving thing each (Phase 6 verify V2, rule 8). */}
       <Badge variant="outline" data-state-badge={state} className={cn('shrink-0 gap-1.5 font-normal transition-none', STATE_BADGE_WORDS_WHOLE, STATE_SURFACE[state])}>
         <StateMark state={state} />
         {children ?? t(STATE_LABEL[state])}
@@ -227,8 +230,7 @@ export function StateWords({ state }: { state: LiveState }) {
  * and beat its 44px, V3). The unplaced words are the focus model's one definition (NOT_SORTED_YET_LABEL). They wrap in a
  * narrow row instead of being cut (plan rule 5: a cut must say what it hides, and these three words hide nothing), and
  * they keep the placed link's heights through the same touch rule, so the header does not change height when the next
- * refresh places the request. (The List table, whose cells keep one line, draws only a focus area's own requests since
- * design pass Phase 6, so it never shows these words.)
+ * refresh places the request.
  */
 export function FocusAreaChip({ focusAreaId, onOpen }: { focusAreaId?: string; onOpen?: (focusAreaId: string) => void }) {
   const { t } = useI18n()

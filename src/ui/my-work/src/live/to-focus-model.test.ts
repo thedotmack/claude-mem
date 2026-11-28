@@ -151,7 +151,9 @@ test('owner-goals area items follow merges like asks, and items on one area comb
 })
 
 test('an older worker with no focusAreas: no areas, and every request reads "Not sorted yet"', () => {
-  const model = toWorkModel({ ...baseSnapshot, humanRequests: [placed('r1', 'fa_viewer')] }, now)
+  // The trimmed fixture carries a my-focus area since design pass Phase 8; an older worker sends none.
+  const { focusAreas: _servedAreas, ...older } = baseSnapshot
+  const model = toWorkModel({ ...older, humanRequests: [placed('r1', 'fa_viewer')] }, now)
   assert.deepEqual(model.focusAreas, [])
   assert.equal(model.requests[0].focusAreaId, undefined)
 })

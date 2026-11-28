@@ -10,28 +10,26 @@ import {
 import { STATEFUL_BUTTON_STATE } from '../../../src/ui/my-work/src/components/aceternity/stateful-button-state';
 import { saveButtonLooks, type SaveButtonLook } from './save-button-looks';
 
-failOnCiWithoutChrome('CI requires Chrome for the My Work request card regressions.');
+failOnCiWithoutChrome('CI requires Chrome for the My Work request parts regressions.');
 
 /** The save button's states, from their one definition (stateful-button.tsx), never typed again here. */
 const { rest: REST, saving: SAVING, saved: SAVED, notSaved: NOT_SAVED } = STATEFUL_BUTTON_STATE;
 
 /**
- * Phase 5 (UI UX Pro Max review, section B): the request card's pieces and the drawer's records, in real Chrome with
- * the app's compiled stylesheet and fonts, on fixtures only (the sample store; nothing reaches a worker).
+ * Phase 5 (UI UX Pro Max review, section B): a request's pieces and the drawer's records, in real Chrome with the app's
+ * compiled stylesheet and fonts, on fixtures only (the sample store; nothing reaches a worker). The request card itself,
+ * its deliverable chips, its decrypting title and its glow left with the focus area page's Cards board (design pass
+ * Phase 8), and their tests with them; its open follow-ups stay, in the drawer (components/open-follow-ups.tsx).
  * - c-save-button: five looks at one width with the icon slot in one place whether or not the caller passes an icon,
  *   aria-busy while saving, both outcomes announced, nothing turning in a hidden look, and a copy worded as a copy.
  * - c-request-card-open-follow-ups: "Done" leaves the row "Saved", struck through, with Undo, until the next data
  *   refresh brings the request again (no timer); focus moves Done → Undo → Done and "Saved" is said once; live work,
  *   which has no follow-up save path, says so.
- * - c-request-card-deliverables: a chip's full words on keyboard focus; "+N more" counts the rest (from the worker's
- *   count on a live card) and opens the drawer; chips, "+N more" and the area link are 44px tall on touch.
- * - the card's deliverable count and the drawer's are one number; the drawer names its commits and branches beside it.
+ * - the drawer counts a request's deliverables by the one rule, and names its commits and branches beside them.
  * - c-request-detail-records / c-ai-queue: a fixed mark size, a long row wrapped whole, the long list's caption.
  * - c-ai-chain-of-thought: a step's time column holds only a time; a step's description stays a description.
  * - c-bits-product-link: a refused copy says so, with the browser's own words under Details.
- * - c-ai-shimmer, c-aceternity-encrypted-text: plain under reduced motion; the title fades in once, not on a refresh.
- * - c-request-card (D b5 M115): Enter on the title opens it, a click on the card opens it, the area link does not, and
- *   keyboard focus rings the whole card.
+ * - c-ai-shimmer: plain under reduced motion.
  */
 let server: ReturnType<typeof Bun.serve> | undefined;
 let fixtureUrl = '';
@@ -49,12 +47,11 @@ const FIXTURE = `
   import { TooltipProvider } from './src/ui/my-work/src/components/ui/tooltip';
   import { buttonVariants } from './src/ui/my-work/src/components/ui/button';
   import { SaveButton } from './src/ui/my-work/src/components/save-button';
-  import { RequestCard } from './src/ui/my-work/src/components/request-card';
+  import { OpenFollowUps } from './src/ui/my-work/src/components/open-follow-ups';
   import { RequestDetail } from './src/ui/my-work/src/components/request-detail';
   import { FocusAreaChip } from './src/ui/my-work/src/components/bits';
   import { DeliverableList } from './src/ui/my-work/src/components/deliverable-list';
   import { Shimmer } from './src/ui/my-work/src/components/ai-elements/shimmer';
-  import { EncryptedText } from './src/ui/my-work/src/components/aceternity/encrypted-text';
   import { sampleSource } from './src/ui/my-work/src/live/sample-source';
   import { useStore } from './src/ui/my-work/src/store';
   import { setLocale, t } from './src/ui/my-work/src/lib/i18n';
@@ -98,10 +95,11 @@ const FIXTURE = `
     while (useStore.getState().work.load.state !== 'loaded') await new Promise((resolve) => setTimeout(resolve, 10));
     return useStore.getState().work.load.model;
   };
-  // The card as the board draws it: from the store, so a save or a refresh hands it the request's new version.
-  function StoredCard({ id }) {
+  // A request's open follow-ups as the drawer draws them (components/request-detail.tsx): every one, from the store, so
+  // a save or a refresh hands them the request's new version.
+  function StoredFollowUps({ id }) {
     const request = useStore((state) => state.work.load.state === 'loaded' ? state.work.load.model.requests.find((each) => each.id === id) : null);
-    return request ? <div style={{ width: 400 }}><RequestCard request={request} onOpen={() => { window.calls.open++; }} onOpenFocus={() => { window.calls.openFocus++; }} /></div> : null;
+    return request ? <div style={{ width: 400 }}><OpenFollowUps request={request} /></div> : null;
   }
   /** A newer version of one request, as the live feed would bring it: the next data refresh. */
   window.refreshRequest = (id) => {
@@ -115,12 +113,6 @@ const FIXTURE = `
   };
   const LONG_NAME = 'endless-mode-claude-code-mod-research-notes-for-the-owner-with-every-decision-and-its-reason.md';
   const LONG_RECORD = 'tv-for-all-users-research: Recommend one Fly app per watching account, so a watcher never wakes another account machine, and say how the cost scales past ten accounts';
-  let setEncrypted;
-  function EncryptedFixture() {
-    const [state, set] = useState({ renders: 0, key: 'first' });
-    setEncrypted = set;
-    return <h3 data-renders={state.renders} style={{ fontSize: 20 }}><EncryptedText key={state.key} text="Show real usage on the price forecast page" revealDelayMs={500 / 42} /></h3>;
-  }
   const BOTH_GROUPS = [
     { kind: 'Doc', label: 'notes.md', href: 'https://example.com/notes.md' },
     { kind: 'PR', label: 'Pull request 6210', href: 'https://github.com/thedotmack/claude-mem/pull/6210' },
@@ -133,33 +125,12 @@ const FIXTURE = `
     return <DeliverableList products={products} />;
   }
   window.dropTheDocument = () => flushSync(() => setFilterProducts(BOTH_GROUPS.filter((product) => product.kind !== 'Doc')));
-  window.rerenderEncrypted = () => flushSync(() => setEncrypted((state) => ({ ...state, renders: state.renders + 1 })));
-  window.remountEncrypted = () => flushSync(() => setEncrypted((state) => ({ renders: state.renders + 1, key: 'second' })));
   window.mount = async (what) => {
     const model = await loaded();
     const yourMove = model.requests.find((request) => request.state === 'your-move');
     if (what === 'save') root.render(shell(<SaveFixture />));
-    if (what === 'follow-ups') root.render(shell(<StoredCard id="r4" />));
-    if (what === 'chips') {
-      const request = { ...yourMove, id: 'chips', detailLoaded: true, workProduct: [
-        { kind: 'Doc', label: LONG_NAME, href: '/api/deliverables/1/notes.md', deliverable: true },
-        { kind: 'PR', label: 'github.com', href: 'https://github.com/thedotmack/claude-mem/pull/6229' },
-        { kind: 'Page', label: 'index.html', href: 'https://example.com/index.html' },
-        { kind: 'Deck', label: 'Launch deck', href: 'https://example.com/deck' },
-        { kind: 'Link', label: 'Notebook', href: 'https://example.com/notebook' },
-      ] };
-      root.render(shell(<div style={{ width: 400 }}><RequestCard request={request} onOpen={() => { window.calls.open++; }} onOpenFocus={() => { window.calls.openFocus++; }} /></div>));
-    }
-    // A card from the live overview: its first three deliverables ride along, and the worker counts all nine.
-    if (what === 'live-chips') {
-      const request = { ...yourMove, id: 'live-chips', detailLoaded: false, detailCounts: { workProduct: 9 }, workProduct: [
-        { kind: 'Doc', label: 'notes.md', href: '/api/deliverables/1/notes.md', deliverable: true },
-        { kind: 'PR', label: 'github.com', href: 'https://github.com/thedotmack/claude-mem/pull/6229' },
-        { kind: 'Page', label: 'index.html', href: 'https://example.com/index.html' },
-      ] };
-      root.render(shell(<div style={{ width: 400 }}><RequestCard request={request} onOpen={() => { window.calls.open++; }} onOpenFocus={() => {}} /></div>));
-    }
-    // One request whose work includes commits and a branch, as the card and as the drawer draw it.
+    if (what === 'follow-ups') root.render(shell(<StoredFollowUps id="r4" />));
+    // One request whose work includes commits and a branch, as the drawer draws it.
     const withHistory = { ...yourMove, id: 'with-history', detailLoaded: true, workProduct: [
       { kind: 'Doc', label: 'report.md', href: '/api/deliverables/1/report.md', deliverable: true },
       { kind: 'Doc', label: 'notes.md', href: '/api/deliverables/2/notes.md', deliverable: true },
@@ -168,7 +139,6 @@ const FIXTURE = `
       { kind: 'Commit', label: 'second commit', href: 'https://github.com/thedotmack/claude-mem/commit/2222222' },
       { kind: 'Branch', label: 'feature/cards' },
     ] };
-    if (what === 'history-card') root.render(shell(<div style={{ width: 400 }}><RequestCard request={withHistory} onOpen={() => {}} onOpenFocus={() => {}} /></div>));
     if (what === 'history-drawer') root.render(shell(<RequestDetail request={withHistory} onClose={() => {}} onOpenFocus={() => {}} />));
     // Build story steps as the mapper writes them (a time, or none recorded) and as the sample writes them (a description).
     if (what === 'story') {
@@ -182,21 +152,23 @@ const FIXTURE = `
     if (what === 'copy-name') root.render(shell(<div style={{ width: 560 }}><DeliverableList products={[{ kind: 'Branch', label: 'feature/cards' }]} /></div>));
     // Both groups, then a live update that drops the only document (its local file was deleted).
     if (what === 'filter-empties') root.render(shell(<div style={{ width: 560 }}><FilterEmptiesFixture /></div>));
-    if (what === 'card') root.render(shell(<StoredCard id={yourMove.id} />));
     if (what === 'records') {
       const granular = [{ kind: 'work', text: LONG_RECORD, at: '2:44 pm' }, { kind: 'memory', text: 'Short memory', at: '11:51 am' },
         ...Array.from({ length: 30 }, (_, index) => ({ kind: index % 2 ? 'work' : 'memory', text: 'Earlier record ' + (index + 1) + ' with enough words to take a line', at: 'Nov ' + (1 + index % 9) }))];
       root.render(shell(<RequestDetail request={{ ...model.requests[0], granular }} onClose={() => {}} onOpenFocus={() => {}} />));
     }
-    // A shipped request with more deliverables and open follow-ups than its card shows, so the card draws both "+N more"
-    // (Badges drawn as buttons), beside label Badges: its state, a conversation's id chip and the records' kind chips (R3).
+    // A shipped request with five open follow-ups, which the drawer lists whole, and its drawer label Badges: its state, a
+    // conversation's id chip and the records' kind chips (R3).
     const shipped = model.requests.find((request) => request.state === 'shipped');
     const badges = { ...shipped, id: 'badges', detailLoaded: true,
       workProduct: Array.from({ length: 5 }, (_, index) => ({ kind: 'Doc', label: 'notes-' + (index + 1) + '.md', href: '/api/deliverables/' + (index + 1) + '/notes.md', deliverable: true })),
       followUps: Array.from({ length: 5 }, (_, index) => ({ tag: 'Docs', text: 'Follow-up ' + (index + 1), done: false })),
       conversations: [{ tool: 'Claude Code', at: 'Time not recorded', title: 'Badge sizes', platform: 'claude', conversationSessionId: 'sample-conversation-badges' }],
       granular: [{ kind: 'work', text: 'A record', at: '2:44 pm' }, { kind: 'memory', text: 'A memory', at: '2:40 pm' }] };
-    if (what === 'badges-card') root.render(shell(<div style={{ maxWidth: 400 }}><RequestCard request={badges} onOpen={() => { window.calls.open++; }} onOpenFocus={() => {}} /></div>));
+    if (what === 'badges-follow-ups') {
+      useStore.setState((state) => { const load = state.work.load; if (load.state === 'loaded') load.model = { ...load.model, requests: [...load.model.requests, badges] }; });
+      root.render(shell(<StoredFollowUps id="badges" />));
+    }
     if (what === 'badges-drawer') root.render(shell(<RequestDetail request={badges} onClose={() => {}} onOpenFocus={() => {}} />));
     // The longest short times the mapper writes for a record (to-work-model.ts formatRecordTime: "12:59 pm" today, "Sep 30"
     // before), which each language words its own way (displayTime), for the records' time column (R4).
@@ -205,7 +177,6 @@ const FIXTURE = `
       root.render(shell(<RequestDetail request={{ ...model.requests[0], granular }} onClose={() => {}} onOpenFocus={() => {}} />));
     }
     if (what === 'shimmer') root.render(shell(<div><Shimmer as="span">Writing the human title…</Shimmer></div>));
-    if (what === 'encrypted') root.render(shell(<EncryptedFixture />));
     // The area chip of a request no refresh has placed yet (no focusAreaId, as the sample's r2), each in a row laid out as
     // the card header's left group (flex, items centred, allowed to shrink), from narrow to wide (L5, rule 5).
     if (what === 'not-sorted') root.render(shell(<div style={{ display: 'grid', gap: 12 }}>
@@ -488,17 +459,17 @@ it.skipIf(!chromeExecutablePath)('"Done" leaves the follow-up struck through as 
   }
 }, TEST_LIMIT_MS);
 
-/** The save buttons request-card.tsx draws (the follow-ups' Done and Undo), counted from its source. */
-const CARD_SAVE_BUTTON_CALLERS = (readFileSync(resolve(REPOSITORY_ROOT, 'src/ui/my-work/src/components/request-card.tsx'), 'utf8').match(/<SaveButton\b/g) ?? []).length;
+/** The save buttons open-follow-ups.tsx draws (the follow-ups' Done and Undo), counted from its source. */
+const CARD_SAVE_BUTTON_CALLERS = (readFileSync(resolve(REPOSITORY_ROOT, 'src/ui/my-work/src/components/open-follow-ups.tsx'), 'utf8').match(/<SaveButton\b/g) ?? []).length;
 
-it.skipIf(!chromeExecutablePath)('every save button on the card draws an icon in its slot at rest, and lays every look out at its one width (V12)', async () => {
+it.skipIf(!chromeExecutablePath)('every save button of the open follow-ups draws an icon in its slot at rest, and lays every look out at its one width (V12)', async () => {
   try {
     await open();
     await page!.evaluate('window.mount("follow-ups")');
     await waitFor('document.querySelectorAll("[data-follow-up]").length === 2', 'the two open follow-ups');
     await page!.evaluate('document.fonts.ready.then(() => true)');
     const rowButton = (label: string) => `[...document.querySelectorAll('[data-follow-up] button[data-save-state]')].find((button) => button.textContent.trim().startsWith(${JSON.stringify(label)}))`;
-    // Every state a save button on the card draws after it was first drawn, with the button's width then.
+    // Every state a save button of the follow-ups draws after it was first drawn, with the button's width then.
     await page!.evaluate(`(() => { window.statesDrawn = []; new MutationObserver((changes) => { for (const change of changes) window.statesDrawn.push({
       words: change.target.textContent.trim().slice(0, 4), state: change.target.dataset.saveState, width: Math.round(change.target.getBoundingClientRect().width * 100) / 100 }); })
       .observe(document.getElementById('root'), { subtree: true, attributes: true, attributeFilter: ['data-save-state'] }); })()`);
@@ -509,9 +480,9 @@ it.skipIf(!chromeExecutablePath)('every save button on the card draws an icon in
     await page!.evaluate(`${rowButton('Undo')}.click()`);
     await waitFor(`!${rowButton('Undo')}`, 'Done back in place of Undo');
     const statesDrawn = await page!.evaluate('window.statesDrawn') as { words: string; state: string; width: number }[];
-    console.log(`[request-card-parts] card save buttons: ${JSON.stringify({ looks, statesDrawn })}`);
+    console.log(`[request-card-parts] follow-up save buttons: ${JSON.stringify({ looks, statesDrawn })}`);
 
-    // Every save button request-card.tsx draws was seen.
+    // Every save button open-follow-ups.tsx draws was seen.
     expect(Object.keys(looks).length).toBe(CARD_SAVE_BUTTON_CALLERS);
     for (const [name, look] of Object.entries(looks)) {
       // At rest the slot draws the caller's icon, never an empty gap.
@@ -528,88 +499,22 @@ it.skipIf(!chromeExecutablePath)('every save button on the card draws an icon in
   }
 }, TEST_LIMIT_MS);
 
-it.skipIf(!chromeExecutablePath)('a deliverable chip shows its full words on keyboard focus, and "+N more" counts the rest and opens the request', async () => {
-  try {
-    await open();
-    await page!.evaluate('window.mount("chips")');
-    await waitFor('document.querySelectorAll("[data-deliverable-chip]").length === 3', 'three chips');
-    await page!.evaluate('document.fonts.ready.then(() => true)');
-    const chips = await page!.evaluate(`[...document.querySelectorAll('[data-deliverable-chip]')].map((chip) => { const words = chip.querySelector('.line-clamp-2');
-      return { words: words.textContent, height: chip.getBoundingClientRect().height, width: chip.getBoundingClientRect().width, clamp: getComputedStyle(words).webkitLineClamp }; })`);
-    await tabUntil('active.matches("[data-deliverable-chip]") && active.textContent.includes("endless-mode")');
-    await waitFor('document.querySelector("[role=tooltip]")', 'the chip tooltip');
-    const tooltip = await page!.evaluate('document.querySelector("[role=tooltip]").textContent');
-    const more = await page!.evaluate(`(() => { const more = document.querySelector('[data-slot="badge-more"]'); return { text: more.innerText.trim(), label: more.getAttribute('aria-label'), tag: more.tagName, height: more.getBoundingClientRect().height }; })()`);
-    await click('[data-slot="badge-more"]');
-    const opens = await page!.evaluate('window.calls.open');
-
-    expect(chips.map((chip: { words: string }) => chip.words)).toEqual([
-      'Doc · endless-mode-claude-code-mod-research-notes-for-the-owner-with-every-decision-and-its-reason.md',
-      'PR · claude-mem #6229', 'Page · index.html',
-    ]);
-    // 36px on a desktop at the 16px root; two lines at most, then the tooltip.
-    for (const chip of chips) expect(chip.height).toBeGreaterThanOrEqual(36);
-    expect(chips[0].clamp).toBe('2');
-    // The width cap (16rem, 256px at the 16px root): a long name wraps instead of stretching the chip.
-    expect(chips[0].width).toBeLessThanOrEqual(272.5);
-    expect(tooltip).toBe('Doc · endless-mode-claude-code-mod-research-notes-for-the-owner-with-every-decision-and-its-reason.md');
-    expect(more).toMatchObject({ text: '+2 more', label: 'Open the request to see 2 more deliverables', tag: 'BUTTON' });
-    expect(more.height).toBeGreaterThanOrEqual(36);
-    expect(opens).toBe(1);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-/** The rendered heights of the card's area link, its deliverable chips and its "+N more". */
-const cardControlHeights = `(() => ({
-  area: document.querySelector('[data-focus-area="placed"]').getBoundingClientRect().height,
-  chips: [...document.querySelectorAll('[data-deliverable-chip]')].map((chip) => chip.getBoundingClientRect().height),
-  more: document.querySelector('[data-slot="badge-more"]').getBoundingClientRect().height }))()`;
-
-it.skipIf(!chromeExecutablePath)('the area link, the deliverable chips and "+N more" are at least 44px tall on touch, and 24, 36 and 36px on a desktop', async () => {
-  try {
-    await open();
-    await page!.evaluate('window.mount("chips")');
-    await waitFor('document.querySelectorAll("[data-deliverable-chip]").length === 3', 'three chips');
-    await page!.evaluate('document.fonts.ready.then(() => true)');
-    const desktop = await page!.evaluate(cardControlHeights);
-    // A touch phone (plan rule 6's coarse pointer), as app-shell.browser.test.ts emulates it.
-    await page!.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await page!.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-    expect(await page!.evaluate("matchMedia('(pointer: coarse)').matches")).toBe(true);
-    await page!.settle();
-    // The Button's transition-all eases a size change over 150ms; a page that opens on touch starts at its touch size, so
-    // measure once the switch has finished.
-    await waitFor('document.getAnimations().length === 0', 'the switch to touch sizes to finish');
-    const touch = await page!.evaluate(cardControlHeights);
-
-    expect(desktop.area).toBeGreaterThanOrEqual(24);
-    for (const height of [...desktop.chips, desktop.more]) expect(height).toBeGreaterThanOrEqual(36);
-    for (const height of [touch.area, ...touch.chips, touch.more]) expect(height).toBeGreaterThanOrEqual(44);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
 /** Every Badge on the page (components/ui/badge.tsx, BadgeMore among them): what it is drawn as, its words, its height. */
 const badgeBoxes = `[...document.querySelectorAll('[data-slot="badge"], [data-slot="badge-more"]')].map((badge) => ({
   tag: badge.tagName, words: badge.textContent.trim(), height: Math.round(badge.getBoundingClientRect().height * 100) / 100 }))`;
 
-it.skipIf(!chromeExecutablePath)('on a touch phone every Badge drawn as a button or link is at least 44px tall, the follow-ups’ "+N more" too, and a Badge that only labels keeps its size (R3)', async () => {
+it.skipIf(!chromeExecutablePath)('on a touch phone the follow-ups list every open one with no "+N more", every Badge drawn as a button or link is at least 44px tall, and a Badge that only labels keeps its size (R3)', async () => {
   try {
     await open();
     // A touch phone (plan rule 6's coarse pointer), as app-shell.browser.test.ts emulates it, before anything is drawn.
     await page!.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
     await page!.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
     expect(await page!.evaluate("matchMedia('(pointer: coarse)').matches")).toBe(true);
-    await page!.evaluate('window.mount("badges-card")');
-    await waitFor(`document.querySelectorAll('[data-slot="badge-more"]').length === 2`, 'the card’s two "+N more"');
+    await page!.evaluate('window.mount("badges-follow-ups")');
+    await waitFor(`document.querySelectorAll('[data-follow-up="open"]').length === 5`, 'the five open follow-ups');
     await page!.evaluate('document.fonts.ready.then(() => true)');
-    await waitFor('document.getAnimations().length === 0', 'the card at rest');
-    const card = await page!.evaluate(badgeBoxes);
+    await waitFor('document.getAnimations().length === 0', 'the follow-ups at rest');
+    const followUps = await page!.evaluate(badgeBoxes);
     // The drawer for the same request, with the folds that hold label Badges open: its rows' id chips, its records' kinds.
     await page!.evaluate('window.mount("badges-drawer")');
     for (const words of ['Where this came from', 'Latest records']) {
@@ -618,14 +523,14 @@ it.skipIf(!chromeExecutablePath)('on a touch phone every Badge drawn as a button
     }
     await waitFor(`document.querySelectorAll('[data-slot="sheet-content"] [data-slot="badge"]').length >= 4`, 'the drawer’s label Badges');
     await waitFor('document.getAnimations().length === 0', 'the drawer at rest');
-    // The card is gone now (the root draws the drawer alone), so every Badge on the page is the drawer's.
+    // The follow-ups are gone now (the root draws the drawer alone), so every Badge on the page is the drawer's.
     const drawer = await page!.evaluate(badgeBoxes);
-    console.log(`[request-card-parts] Badges at 390 touch: ${JSON.stringify({ card, drawer })}`);
+    console.log(`[request-card-parts] Badges at 390 touch: ${JSON.stringify({ followUps, drawer })}`);
 
-    const controls = [...card, ...drawer].filter((badge) => badge.tag === 'BUTTON' || badge.tag === 'A');
-    const labels = [...card, ...drawer].filter((badge) => badge.tag !== 'BUTTON' && badge.tag !== 'A');
-    // Both of the card's "+N more" are buttons: the deliverables' and the follow-ups' (it was 24px tall on touch).
-    expect(card.filter((badge) => badge.tag === 'BUTTON').map((badge) => badge.words)).toEqual(['+2 more', '+2 more']);
+    const controls = [...followUps, ...drawer].filter((badge) => badge.tag === 'BUTTON' || badge.tag === 'A');
+    const labels = [...followUps, ...drawer].filter((badge) => badge.tag !== 'BUTTON' && badge.tag !== 'A');
+    // The drawer's follow-ups are the whole list: nothing is held back behind a "+N more" (that was the card's, gone with it).
+    expect(followUps.filter((badge) => badge.tag === 'BUTTON' || badge.tag === 'A')).toEqual([]);
     for (const badge of controls) expect({ words: badge.words, tallEnough: badge.height >= 44 }).toEqual({ words: badge.words, tallEnough: true });
     // A Badge that only labels (the state, an id chip, a record's kind) keeps its own size.
     expect(labels.length).toBeGreaterThanOrEqual(4);
@@ -636,34 +541,15 @@ it.skipIf(!chromeExecutablePath)('on a touch phone every Badge drawn as a button
   }
 }, TEST_LIMIT_MS);
 
-it.skipIf(!chromeExecutablePath)('a live card counts its deliverables from the worker’s count, not from the three it carries', async () => {
+it.skipIf(!chromeExecutablePath)('the drawer counts a request’s deliverables by the one rule, and names the commits and branch it also lists', async () => {
   try {
     await open();
-    await page!.evaluate('window.mount("live-chips")');
-    await waitFor('document.querySelectorAll("[data-deliverable-chip]").length === 3', 'three chips');
-    const counted = await page!.evaluate(`(() => ({
-      heading: [...document.querySelectorAll('.section-label')].map((label) => label.textContent).find((text) => text.startsWith('Deliverables')),
-      more: document.querySelector('[data-slot="badge-more"]')?.innerText.trim() ?? null }))()`);
-    // Nine recorded, three on the card: "+6 more". A card that counted only what it carries would say nothing more.
-    expect(counted).toEqual({ heading: 'Deliverables · 9', more: '+6 more' });
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-it.skipIf(!chromeExecutablePath)('the card and the drawer count a request’s deliverables by one rule, and the drawer names the commits and branch it also lists', async () => {
-  try {
-    await open();
-    await page!.evaluate('window.mount("history-card")');
-    await waitFor('document.querySelector("[data-deliverable-chip]")', 'the card');
-    const card = await page!.evaluate(`[...document.querySelectorAll('.section-label')].map((label) => label.textContent).find((text) => text.startsWith('Deliverables'))`);
     await page!.evaluate('window.mount("history-drawer")');
     await waitFor(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].some((trigger) => trigger.textContent.startsWith('Deliverables'))`, 'the drawer');
     const drawer = await page!.evaluate(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].find((trigger) => trigger.textContent.startsWith('Deliverables')).querySelector('[data-slot="fold-trigger-count"]').textContent`);
 
-    // Two docs and a PR are deliverables; two commits and a branch are the work's history, listed in the drawer only.
-    expect(card).toBe('Deliverables · 3');
+    // Two docs and a PR are deliverables (lib/deliverables.ts isCardDeliverable); two commits and a branch are the work's
+    // history, listed beside them.
     expect(drawer.split(' ')[0]).toBe('3');
     expect(drawer).toContain('2 commits');
     expect(drawer).toContain('1 branch');
@@ -831,7 +717,7 @@ it.skipIf(!chromeExecutablePath)('a live update that empties the chosen group sh
   }
 }, TEST_LIMIT_MS);
 
-it.skipIf(!chromeExecutablePath)('under reduced motion the shimmer and the decrypting title are plain and nothing moves', async () => {
+it.skipIf(!chromeExecutablePath)('under reduced motion the shimmer is plain and nothing moves', async () => {
   try {
     await open({ reducedMotion: true });
     await page!.evaluate('window.mount("shimmer")');
@@ -839,74 +725,12 @@ it.skipIf(!chromeExecutablePath)('under reduced motion the shimmer and the decry
     const shimmer = await page!.evaluate(`(() => { const text = document.querySelector('[data-slot="shimmer-text"]'); const style = getComputedStyle(text);
       return { mark: document.querySelector('[data-slot="shimmer-mark"]').children.length, background: style.backgroundImage, fill: style.webkitTextFillColor, color: style.color,
         muted: getComputedStyle(document.body).getPropertyValue('--muted-foreground').trim(), moving: document.getAnimations().length }; })()`);
-    await page!.evaluate('window.mount("encrypted")');
-    await waitFor('document.querySelector("h3[data-renders]")', 'the title');
-    const encrypted = await page!.evaluate(`({ letters: document.querySelectorAll('[data-letter]').length, text: document.querySelector('h3').textContent, moving: document.getAnimations().length })`);
 
     // Three still dots in front, the words in their solid colour, no sweep (it ran 2s forever, MotionConfig or not).
     expect(shimmer.mark).toBe(3);
     expect(shimmer.background).toBe('none');
     expect(shimmer.fill).not.toBe('rgba(0, 0, 0, 0)');
     expect(shimmer.moving).toBe(0);
-    expect(encrypted).toEqual({ letters: 0, text: 'Show real usage on the price forecast page', moving: 0 });
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-it.skipIf(!chromeExecutablePath)('the decrypting title fades its real letters in once, and a refresh or a new mount does not play it again', async () => {
-  try {
-    await open();
-    await page!.evaluate('window.mount("encrypted")');
-    await waitFor('document.querySelector("[data-letter]")', 'the revealing title');
-    // On its first frame the real letters are there, only lighter: no symbols, the words read at once.
-    const first = await page!.evaluate(`(() => { const letters = [...document.querySelectorAll('[data-letter]')]; return {
-      text: letters.map((letter) => letter.textContent).join(''), lastOpacity: Number(getComputedStyle(letters.at(-1)).opacity), fades: document.getAnimations().length }; })()`);
-    // About half a second, plus one letter's fade: every animation is done by then.
-    await waitFor('document.getAnimations().length === 0', 'the fade to end', 3_000);
-    await page!.evaluate('window.rerenderEncrypted()');
-    await page!.settle();
-    const afterRefresh = await page!.evaluate(`({ renders: document.querySelector('h3').dataset.renders, fades: document.getAnimations().length })`);
-    await page!.evaluate('window.remountEncrypted()');
-    await page!.settle();
-    const afterRemount = await page!.evaluate(`({ letters: document.querySelectorAll('[data-letter]').length, fades: document.getAnimations().length, text: document.querySelector('h3').textContent })`);
-
-    expect(first.text).toBe('Show real usage on the price forecast page');
-    expect(first.lastOpacity).toBeLessThan(1);
-    expect(first.fades).toBe(first.text.length);
-    expect(afterRefresh).toEqual({ renders: '1', fades: 0 });
-    expect(afterRemount).toEqual({ letters: 0, fades: 0, text: 'Show real usage on the price forecast page' });
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-it.skipIf(!chromeExecutablePath)('the card opens from its title by Enter and from a click on it, not from its area link, and keyboard focus rings the whole card', async () => {
-  try {
-    await open();
-    await page!.evaluate('window.mount("card")');
-    await waitFor('document.querySelector("[data-request-card-open]")', 'the card');
-    await tabUntil('active.matches("[data-request-card-open]")');
-    const ring = await page!.evaluate(`(() => { const style = getComputedStyle(document.querySelector('[data-slot="card"]')); return { style: style.outlineStyle, width: style.outlineWidth, offset: style.outlineOffset }; })()`);
-    await press('Enter');
-    const afterEnter = await page!.evaluate('window.calls.open');
-    // A click on the card away from its controls (its bottom-left corner, the footer's stage word) opens it.
-    await click('[data-slot="card-footer"] dd');
-    const afterCardClick = await page!.evaluate('window.calls.open');
-    await click('[data-focus-area="placed"]');
-    const afterAreaClick = await page!.evaluate('({ open: window.calls.open, focus: window.calls.openFocus })');
-    const edge = await page!.evaluate(`(() => { const edge = document.querySelector('[data-glow-edge]'); return edge && { display: getComputedStyle(edge).display, bar: !!edge.querySelector('[data-glow-bar]') }; })()`);
-    const cursor = await page!.evaluate(`getComputedStyle(document.querySelector('[data-slot="card"]')).cursor`);
-
-    expect(ring).toEqual({ style: 'solid', width: '2px', offset: '2px' });
-    expect(afterEnter).toBe(1);
-    expect(afterCardClick).toBe(2);
-    expect(afterAreaClick).toEqual({ open: 2, focus: 1 });
-    // The card that needs you keeps its edge and left bar at rest, with no pointer near it.
-    expect(edge).toEqual({ display: 'block', bar: true });
-    expect(cursor).toBe('pointer');
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();

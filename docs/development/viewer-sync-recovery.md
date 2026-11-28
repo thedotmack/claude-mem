@@ -13,7 +13,7 @@ These are recovery targets to verify, not performance claims about the baseline:
 | Representative approximately 3 GB fixture, warm first useful local view | p95 at most 500 ms |
 | Same fixture, new reader/process | p95 at most 2 seconds locally |
 | Hosted first useful view after replica catch-up | p95 at most 3 seconds |
-| Approximately 140-request initial overview | At most 300 KiB uncompressed, independent of full evidence size |
+| Approximately 140-request initial overview | At most 320 KiB (327,680 bytes) uncompressed, independent of full evidence size. Raised from 300 KiB on 2026-11-28 by the measured cost of the area and sub focus placement each placed request carries since sub focuses: 11,927 bytes per 140 requests, about 85 bytes a request |
 | Healthy HTTP-only sync with a visible viewer | Small remote write appears within 30 seconds |
 | Supported, connected realtime channel | Small remote write appears within 5 seconds |
 
@@ -165,7 +165,7 @@ The reader diagnostics remain bounded and retain their Phase 1 clock semantics. 
 
 ### Phase 2 evidence
 
-Backend verification covers full legacy reads, request detail success/404/409, four concurrent compact HTTP/SSE clients sharing one read, post-commit fences, relevant-only rules scheduling, real held locks, stale writes, strict loopback reads and cache invalidation. The 140-request fixture has over 5 MB of raw detail and stays below 300 KiB as an overview. A separate read-only sample of the active approximately 3 GB database had 138 requests and measured 3,427,545 raw bytes versus 294,017 overview bytes, with 895 ms for source read/mapping. That sample excludes the optional generated-copy cache and is not a browser or p95 claim.
+Backend verification covers full legacy reads, request detail success/404/409, four concurrent compact HTTP/SSE clients sharing one read, post-commit fences, relevant-only rules scheduling, real held locks, stale writes, strict loopback reads and cache invalidation. The 140-request fixture has over 5 MB of raw detail and stays within the overview target. With every request placed in an area and a sub focus (design pass Phase 8), its enriched run measured 318,929 bytes on 2026-11-28, under the 320 KiB (327,680-byte) target; the same requests unplaced measured 307,002 bytes. **Known gap:** the owner's real overview measured 573,114 bytes for 222 requests on 2026-11-28, about 361 KB per 140 requests, which is above this target. The fixture test does not catch that gap, and it is not closed. A separate read-only sample of the active approximately 3 GB database had 138 requests and measured 3,427,545 raw bytes versus 294,017 overview bytes, with 895 ms for source read/mapping. That sample excludes the optional generated-copy cache and is not a browser or p95 claim.
 
 The initial backend/sync group passed 139 tests across eight files. After review fixes, the expanded backend/native/import group passed 216 tests across twenty files, including held enriched reads before/during review, suggestion and agent-finish writes, external ledger/copy changes, and prompt commit/rollback invalidation. Root typechecking and diff checks passed. Frontend and final integrated checks are recorded in the execution checkpoint. The installed worker, live database and deployments were not changed.
 

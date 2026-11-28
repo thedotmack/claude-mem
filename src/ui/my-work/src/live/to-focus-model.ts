@@ -1,8 +1,8 @@
 // My Focus from the snapshot: the my-focus areas (focusAreas) with their sub focuses, each request's placement
 // (humanRequests[].focusAreaId and subFocusId), and the owner-goals words behind each area and ask. Pure, so `node --test` can load it; nothing is re-ranked by
 // guesswork: the owner's order wins, then the suggested priority, the same order the worker sorts by (my-focus.mjs).
-import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusAsk, type FocusChange, type Quote } from '../data.ts'
-import type { WorkViewFocusArea } from './work-view-api-types.ts'
+import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusAsk, type FocusChange, type Quote, type SubFocus } from '../data.ts'
+import type { WorkViewFocusArea, WorkViewSubFocus } from './work-view-api-types.ts'
 
 /** One owner-goals item (an area or an ask), already read by to-work-model's toGoalItem. */
 export interface MinedGoalItem {
@@ -92,13 +92,16 @@ export function focusAreaLabel(focusAreaId: string | undefined, areas: readonly 
 
 /**
  * A request's place as the screens word it (components/bits.tsx FocusAreaChip): its area's own name, or "Other" and
- * "Not sorted yet" in the reader's language (`t`). A row that may cut the chip gives these whole words as its hover
- * text (pages/requests.tsx ListTableRow).
+ * "Not sorted yet" in the reader's language (`t`): the drawer's area row and Requests' rows say them under a request's
+ * name (components/request-rows.tsx RequestListRow).
  */
 export function focusAreaPlaceWords(focusAreaId: string | undefined, areas: readonly FocusArea[], t: (english: string) => string): string {
   const placed = resolveFocusAreaId(focusAreaId, areas)
   return placed === null ? t(NOT_SORTED_YET_LABEL) : placed === OTHER_FOCUS_AREA_ID ? t(OTHER_LABEL) : focusAreaLabel(focusAreaId, areas)
 }
+
+/** A sub focus as My Work holds it, from the worker's (the sample's are made the worker's way, data-sub-focuses.ts). */
+export const toSubFocus = (subFocus: WorkViewSubFocus): SubFocus => ({ id: subFocus.subFocusId, name: subFocus.name, decidedBy: subFocus.decidedBy })
 
 const toAsk = (item: MinedGoalItem): FocusAsk => ({ id: item.id, title: item.title, timesAsked: item.timesAsked, latestAt: item.latestAt, quotes: item.quotes })
 /** Prompt stamps are `MM-DD HH:MM`, `MM-DD` or '' (not recorded); as strings they sort in time order within a run. */
@@ -115,7 +118,7 @@ export function toFocusModel(raw: readonly WorkViewFocusArea[] | undefined, mine
     id: area.focusAreaId, name: area.name, goal: area.goal, about: area.about ?? null, status: area.status,
     ownerRank: area.ownerRank, priorityRank: area.priorityRank, source: area.source,
     mergedInto: area.mergedInto, evidence: area.evidence, doneAt: area.doneAt ?? null,
-    subFocuses: (area.subFocuses ?? []).map((subFocus) => ({ id: subFocus.subFocusId, name: subFocus.name, decidedBy: subFocus.decidedBy })),
+    subFocuses: (area.subFocuses ?? []).map(toSubFocus),
     timesAsked: null, latestAt: null, quotes: [], asks: [],
   })).sort(byFocusPriority)
   const resolveArea = createFocusAreaResolver(areas)

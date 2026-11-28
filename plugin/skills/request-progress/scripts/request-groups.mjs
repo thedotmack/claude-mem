@@ -4273,6 +4273,16 @@ var init_focus_done_date = __esm({
   }
 });
 
+// src/services/work-view/sub-focus-rules.mjs
+var SUB_FOCUS_MIN_REQUESTS, SUB_FOCUS_MIN_CARDS;
+var init_sub_focus_rules = __esm({
+  "src/services/work-view/sub-focus-rules.mjs"() {
+    "use strict";
+    SUB_FOCUS_MIN_REQUESTS = 2;
+    SUB_FOCUS_MIN_CARDS = 2;
+  }
+});
+
 // src/services/work-view/my-focus.mjs
 function applyPatch(target, fields) {
   for (const [key, value] of Object.entries(fields)) {
@@ -4438,7 +4448,7 @@ function placeRequests(humanRequests, focusAreaIdByAnchor, ledger, subFocusIdByA
     return { ...request, anchorConversationKey, ...focusAreaId ? { focusAreaId } : {}, ...subFocusId ? { subFocusId } : {} };
   });
 }
-var MY_FOCUS_LIST, OTHER_FOCUS_AREA_ID, FOCUS_AREA_TASK_PREFIX, PLACEMENT_TASK_PREFIX, FOCUS_AREA_STATUSES, FOCUS_AREA_SOURCES, PROPOSAL_SOURCES, PROPOSAL_KINDS, FOCUS_AREA_DECIDED_BY, PLACEMENT_PLACED_BY, SUB_FOCUS_TASK_PREFIX, SUB_FOCUS_PLACEMENT_TASK_PREFIX, SUB_FOCUS_DECIDED_BY, SUB_FOCUS_MIN_REQUESTS, isMyFocusList, text2, rank, isPlaceableArea, isOwnerDismissedArea;
+var MY_FOCUS_LIST, OTHER_FOCUS_AREA_ID, FOCUS_AREA_TASK_PREFIX, PLACEMENT_TASK_PREFIX, FOCUS_AREA_STATUSES, FOCUS_AREA_SOURCES, PROPOSAL_SOURCES, PROPOSAL_KINDS, FOCUS_AREA_DECIDED_BY, PLACEMENT_PLACED_BY, SUB_FOCUS_TASK_PREFIX, SUB_FOCUS_PLACEMENT_TASK_PREFIX, SUB_FOCUS_DECIDED_BY, isMyFocusList, text2, rank, isPlaceableArea, isOwnerDismissedArea;
 var init_my_focus = __esm({
   "src/services/work-view/my-focus.mjs"() {
     "use strict";
@@ -4446,6 +4456,7 @@ var init_my_focus = __esm({
     init_work_state_reduce();
     init_nav_words();
     init_focus_done_date();
+    init_sub_focus_rules();
     MY_FOCUS_LIST = "my-focus";
     OTHER_FOCUS_AREA_ID = "other";
     FOCUS_AREA_TASK_PREFIX = "Focus area: ";
@@ -4459,7 +4470,6 @@ var init_my_focus = __esm({
     SUB_FOCUS_TASK_PREFIX = "Sub focus: ";
     SUB_FOCUS_PLACEMENT_TASK_PREFIX = "Sub focus placement: ";
     SUB_FOCUS_DECIDED_BY = ["owner", "system"];
-    SUB_FOCUS_MIN_REQUESTS = 2;
     isMyFocusList = (name) => name === MY_FOCUS_LIST;
     text2 = (value) => typeof value === "string" ? value.trim() : "";
     rank = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -6213,6 +6223,7 @@ var init_request_groups = __esm({
     init_owner_goals();
     init_session_project();
     init_my_focus();
+    init_sub_focus_rules();
     init_shared_file_hooks();
     init_work_state_status();
     init_progress_states();
@@ -6255,7 +6266,7 @@ var init_request_groups = __esm({
     focusAreaRecord = (area) => ({ focusAreaId: area.focusAreaId, name: area.name, goal: area.goal, about: area.about, status: area.status });
     AREA_NAME_MAX = 80;
     AREA_SENTENCE_MAX = 300;
-    SUB_FOCUS_AREA_MIN_REQUESTS = 2 * SUB_FOCUS_MIN_REQUESTS;
+    SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
     subFocusPassHash = (ledger, groupIds) => createHash5("sha256").update(JSON.stringify(groupIds.map((groupId) => ledger.groups.groups[groupId].anchor).sort())).digest("hex").slice(0, 16);
     subFocusNameKey = (name) => name.toLowerCase().replace(/\s+/g, "");
     requireDeviceId = (localDeviceId2) => {

@@ -372,11 +372,13 @@ async function pressPlace(name: string, { phone = false } = {}) {
     await page!.evaluate(`${pastFocus}.click()`);
     await waitFor(`new URLSearchParams(location.search).get('view') === '${PAST_FOCUS_TAB}' && document.querySelector('main h1')?.textContent === 'Past focus'`, 'Past focus');
     expect(currentPlace(await page!.evaluate('window.headerControls()'))).toEqual(['Focus areas']);
-    // A focus area's page sits under Focus areas; its own header names it, so the page's h1 is for screen readers.
+    // A focus area's page sits under Focus areas; its own head draws the page's one h1, the area's name, beside its picture.
     await page!.evaluate(`window.store.getState().goToFocus(window.store.getState().work.load.model.focusAreas[0].id)`);
     await page!.settle();
     expect(currentPlace(await page!.evaluate('window.headerControls()'))).toEqual(['Focus areas']);
-    expect(await page!.evaluate(`document.querySelector('main h1').classList.contains('sr-only')`)).toBe(true);
+    expect(await page!.evaluate(`({ h1s: document.querySelectorAll('main h1').length, inHead: !!document.querySelector('main h1').closest('[data-focus-header]'),
+      name: document.querySelector('main h1').textContent === window.store.getState().work.load.model.focusAreas[0].name, hidden: document.querySelector('main h1').classList.contains('sr-only') })`))
+      .toEqual({ h1s: 1, inHead: true, name: true, hidden: false });
     expect(await page!.evaluate(`!!document.querySelector('time[data-home-date]')`)).toBe(false);
     // The brand goes home.
     await page!.evaluate(`document.querySelector('[data-slot="app-bar"] a[href]').click()`);
@@ -582,7 +584,7 @@ async function chooseInWorkspace(row: string, option: string) {
     const linkThemes = `[...document.querySelectorAll('[data-slot="app-bar"] a[href]')].filter((link) => link.getAttribute('href') !== ${JSON.stringify(MEMORY_PLACE.address)}).map((link) => new URL(link.href).searchParams.get('theme'))`;
     expect(new Set(await page!.evaluate(linkThemes))).toEqual(new Set(['dark']));
     // persist saves the preferences on every change; an unrelated one saves them without the address's theme.
-    await page!.evaluate("window.store.getState().setFilter('working')");
+    await page!.evaluate("window.store.getState().setSort('started')");
     await page!.settle();
     expect(await page!.evaluate('[window.isDark(), window.savedTheme()]')).toEqual([true, 'system']);
     // A choice on Workspace is the person's own: saved, and the address stops overriding it.
@@ -991,7 +993,7 @@ const FIND_RESULTS = `(() => {
     const firstArea: string = await page!.evaluate(`document.querySelector('main [role="option"][aria-selected="true"]').textContent`);
     await press('Enter');
     await waitFor(`new URLSearchParams(location.search).get('focus') && document.querySelector('[data-focus-header]')`, 'the first area opened');
-    expect(firstArea).toContain(await page!.evaluate(`document.querySelector('[data-focus-header] h2').textContent`));
+    expect(firstArea).toContain(await page!.evaluate(`document.querySelector('[data-focus-header] h1').textContent`));
     // Back returns to Find work with the same words and results.
     await page!.evaluate('history.back()');
     await waitFor(`new URLSearchParams(location.search).get('view') === 'find' && document.querySelector('main [data-find-work-input]')?.value === 'work' && document.querySelectorAll('main [role="option"]').length > 0`, 'Find work again, with its words');
@@ -1066,9 +1068,9 @@ const FIND_RESULTS = `(() => {
   try {
     await desktop();
     await page!.evaluate(`window.store.getState().goToFocus(window.store.getState().work.load.model.focusAreas.find((area) => area.status === 'kept').id)`);
-    await waitFor(`document.querySelector('[data-focus-header] button[aria-label^="Change "]')`, 'a focus area page');
-    // Rename, from the area's menu, by the keyboard.
-    await page!.evaluate(`document.querySelector('[data-focus-header] button[aria-label^="Change "]').focus()`);
+    await waitFor(`document.querySelector('[data-area-options]')`, 'a focus area page');
+    // Rename, from the area's options, by the keyboard.
+    await page!.evaluate(`document.querySelector('[data-area-options]').focus()`);
     await press('Enter');
     await waitFor(`document.querySelector('[role="menu"]')`, 'the area menu');
     await page!.evaluate(`[...document.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent.trim() === 'Rename').focus()`);
@@ -1110,7 +1112,7 @@ const LINE_UNDER_TITLE = `(() => {
       await waitFor(lineUnderTitle, `the failure line on ${section}`);
       expect({ section, lines: await page!.evaluate(`document.querySelectorAll('[data-review-failed-line]').length`) }).toEqual({ section, lines: 1 });
     }
-    // A focus area's page names it in its own header, so the line sits under the area's name there.
+    // A focus area's page names it in its own head, so the line sits under the area's name and goal there.
     await page!.evaluate(`window.store.getState().goToFocus(window.store.getState().work.load.model.focusAreas.find((area) => area.status === 'kept').id)`);
     await waitFor(`document.querySelector('[data-focus-header] [data-review-failed-line]')`, 'the failure line in the area header');
     expect(await page!.evaluate(`document.querySelectorAll('[data-review-failed-line]').length`)).toBe(1);

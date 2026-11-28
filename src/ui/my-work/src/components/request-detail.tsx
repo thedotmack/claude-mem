@@ -24,7 +24,7 @@ import { ConversationReplyCard, ConversationRow, type SendEmphasis } from './con
 import { durationWords, isFinishedRun } from '@/live/running-time'
 import { conversationKey } from '@/live/conversation-continuation'
 import { FocusChangeBar, useFocusChanges, type FocusChanges } from './focus-changes'
-import { OpenFollowUps } from './request-card'
+import { OpenFollowUps } from './open-follow-ups'
 import { useRequestDetail } from '@/lib/use-request-detail'
 import { MediaCountBadge, ObsMediaStrip } from './observation-media/ObsMedia'
 import { DeliverableList } from './deliverable-list'
@@ -663,9 +663,13 @@ function LoadedRequestDetail({ request, newerVersionReadFailure, onOpenFocus }: 
           <FocusAreaRow request={request} onOpenFocus={onOpenFocus} />
           {/* A shipped run's time is how long it took, never "Just started" (live/running-time.ts isFinishedRun, the List's
               rule); a start that is not recorded is a missing value, worded here. */}
-          <p className="text-xs text-muted-foreground tabular">{started
-            ? interpolate(t('Asked by {name} · started {time} · {duration} · {stage}'), { name: request.askedBy, time: recordedTimeWords(request.startedAtIso, started), duration: durationWords(request.runningForMs, request.runningFor, t, isFinishedRun(request.state)), stage: t(request.stage) })
-            : interpolate(t('Asked by {name} · start not recorded · {duration} · {stage}'), { name: request.askedBy, duration: durationWords(request.runningForMs, request.runningFor, t, isFinishedRun(request.state)), stage: t(request.stage) })}</p>
+          {/* Who asked, when it started, how long it has run and its stage: the card's footer said them until the card left
+              with the area's board (design pass Phase 8). */}
+          <Req ids={['R5.2', 'R5.3', 'R5.4', 'R5.5']}>
+            <p className="text-xs text-muted-foreground tabular">{started
+              ? interpolate(t('Asked by {name} · started {time} · {duration} · {stage}'), { name: request.askedBy, time: recordedTimeWords(request.startedAtIso, started), duration: durationWords(request.runningForMs, request.runningFor, t, isFinishedRun(request.state)), stage: t(request.stage) })
+              : interpolate(t('Asked by {name} · start not recorded · {duration} · {stage}'), { name: request.askedBy, duration: durationWords(request.runningForMs, request.runningFor, t, isFinishedRun(request.state)), stage: t(request.stage) })}</p>
+          </Req>
         </div>
 
         {/* Done and not checked: Mark checked comes first and is the drawer's one primary. It stays here whatever the

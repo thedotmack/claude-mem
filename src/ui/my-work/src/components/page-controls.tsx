@@ -1,14 +1,19 @@
-// The controls My Work's pages share, as Codex draws them (design pass Phases 5 to 7): the line under a page's title, a
-// find box, a page's tabs, a sort choice and a quiet link. Requests, Home, Focus areas and Past focus take them from
-// here, so each looks and works the same on every page.
+// The controls My Work's pages share, as Codex draws them (design pass Phases 5 to 8): the line under a page's title, a
+// find box, a page's tabs, a sort choice, a list's Filter and a quiet link. Requests, Home, Focus areas, Past focus and
+// a focus area's page take them from here, so each looks and works the same on every page.
 import { useId, type ComponentProps, type ReactNode } from 'react'
 import { ListFilterIcon, SearchIcon } from 'lucide-react'
-import { buttonVariants } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { interpolate, useI18n } from '@/lib/i18n'
 import { placeLinkPress } from '@/lib/place-link'
 import { cn } from '@/lib/utils'
+import { Req } from '@/spec/req'
+import { useStore, type WorkSort } from '@/store'
 
 /** The page's line under its title (Codex's `.leadtext`). Its other props (a data attribute a test finds it by) pass on. */
 export function LeadLine({ children, className, ...props }: ComponentProps<'p'>) {
@@ -42,12 +47,19 @@ export function PageTab({ href, onPress, current, label, count, ...props }: {
   href: string; onPress: () => void; current: boolean; label: string; count?: number
 } & Omit<ComponentProps<'a'>, 'href' | 'onClick' | 'children'>) {
   return (
-    <a href={href} aria-current={current ? 'true' : undefined} onClick={placeLinkPress(onPress)} {...props}
-      className="-mb-px inline-flex min-h-11 items-center gap-2 rounded-sm border-b-2 border-transparent px-0.5 py-1.5 text-place whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-place-active-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:border-place-active-foreground aria-[current=true]:text-place-active-foreground">
+    <a href={href} aria-current={current ? 'true' : undefined} onClick={placeLinkPress(onPress)} {...props} className={PAGE_TAB_CLASS_NAME}>
       {label}
-      {count !== undefined && <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground tabular">{count}</span>}
+      <TabCount count={count} />
     </a>
   )
+}
+
+/** A tab's look (Codex's `.tab`): its words, the line under the one shown (aria-current). */
+const PAGE_TAB_CLASS_NAME = '-mb-px inline-flex min-h-11 items-center gap-2 rounded-sm border-b-2 border-transparent px-0.5 py-1.5 text-place whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-place-active-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:border-place-active-foreground aria-[current=true]:text-place-active-foreground'
+
+/** A tab's count (Codex's `.tagnum`), when it has one. */
+function TabCount({ count }: { count?: number }) {
+  return count === undefined ? null : <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground tabular">{count}</span>
 }
 
 /**
@@ -68,6 +80,87 @@ export function SortSelect<Choice extends string>({ label, value, choices, words
         </SelectContent>
       </Select>
     </div>
+  )
+}
+
+/** The boards' sorts (Requests and a focus area's lists): the saved display preference (`view.sort`), in words. */
+export const SORTS: { value: WorkSort; label: string }[] = [
+  { value: 'attention', label: 'Needs you first' },
+  { value: 'started', label: 'Newest' },
+  { value: 'progress', label: 'Most progress' },
+]
+
+/**
+ * The Select's value for "no choice" (null to the caller): no option is this, since statuses are CARD_GROUPS ids and
+ * areas their worker ids (`fa_…`), Other's or the not-sorted word.
+ */
+const EVERY_OPTION = 'every'
+
+/** One choice in a request Filter (a status, a focus area): its label over a Select of `everyWords` (none) and each option. */
+export function FilterChoice<Value extends string>({ label, value, everyWords, options, onChoose }: {
+  label: string; value: Value | null; everyWords: string; options: readonly { value: Value; label: string }[]; onChoose: (value: Value | null) => void
+}) {
+  const id = useId()
+  return (
+    <div className="grid gap-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <Select value={value ?? EVERY_OPTION} onValueChange={(choice) => onChoose(options.find((option) => option.value === choice)?.value ?? null)}>
+        <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value={EVERY_OPTION}>{everyWords}</SelectItem>
+          {options.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
+
+/**
+ * A list of requests' Filter (Codex's button; Requests' "Filter and sort", a focus area's lists' "Filter"): the list's own
+ * choices first (`children`, FilterChoice each), then the closed requests instead of the open ones (only when the list
+ * has some, or they are shown), then the boards' sort (SORTS, the saved display preference both share). The button
+ * counts the choices that hide requests (`hiding`), in words for a screen reader. Its other props (a data attribute a
+ * test finds it by) pass on to the button.
+ */
+export function RequestFilter({ label, hiding, closedExist, closed, onClosed, children, ...props }: {
+  label: string; hiding: number; closedExist: boolean; closed: boolean; onClosed: (closed: boolean) => void; children?: ReactNode
+} & Omit<ComponentProps<typeof Button>, 'children' | 'variant'>) {
+  const { t } = useI18n()
+  const id = useId()
+  const sort = useStore((state) => state.view.sort)
+  const setSort = useStore((state) => state.setSort)
+  return (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="outline" {...props}>
+          <ListFilterIcon aria-hidden="true" />{label}
+          {hiding > 0 && (
+            <>
+              <span aria-hidden="true" data-filter-count="" className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground tabular">{hiding}</span>
+              <span className="sr-only">{interpolate(t(hiding === 1 ? '{count} choice hides requests' : '{count} choices hide requests'), { count: hiding })}</span>
+            </>
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent align="end" className="w-80 gap-4">
+        {children}
+        {(closedExist || closed) && (
+          <div className="flex items-center justify-between gap-3">
+            <Label htmlFor={`${id}-closed`}>{t('Closed requests only')}</Label>
+            <Switch id={`${id}-closed`} checked={closed} onCheckedChange={onClosed} />
+          </div>
+        )}
+        <Req ids={['R4.2']}>
+          <div className="grid gap-1.5">
+            <Label htmlFor={`${id}-sort`}>{t('Sort')}</Label>
+            <Select value={sort} onValueChange={(next) => { const chosen = SORTS.find((entry) => entry.value === next); if (chosen) setSort(chosen.value) }}>
+              <SelectTrigger id={`${id}-sort`} className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>{SORTS.map(({ value, label: words }) => <SelectItem key={value} value={value}>{t(words)}</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+        </Req>
+      </PopoverContent>
+    </Popover>
   )
 }
 

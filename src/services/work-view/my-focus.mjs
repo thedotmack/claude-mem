@@ -16,6 +16,7 @@ import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from './work-state-limits.mjs';
 import { reduceWorkState } from './work-state-reduce.mjs';
 import { navWordIn } from './nav-words.mjs';
 import { doneAtAfterChange } from './focus-done-date.mjs';
+import { SUB_FOCUS_MIN_REQUESTS } from './sub-focus-rules.mjs';
 
 export const MY_FOCUS_LIST = 'my-focus';
 /** The permanent bucket for requests that fit no area. Never an area id. */
@@ -37,8 +38,8 @@ const SUB_FOCUS_PLACEMENT_TASK_PREFIX = 'Sub focus placement: ';
 // Who wrote a sub focus row: the owner (from My Work) or the system (a refresh). Once the owner has written one, system
 // rows for it are ignored, as for areas. Placements are written by PLACEMENT_PLACED_BY, the same two as area placements.
 const SUB_FOCUS_DECIDED_BY = ['owner', 'system'];
-/** The fewest requests a sub focus the router writes holds: a group of one is not a group (docs/design/focus-areas.md). */
-export const SUB_FOCUS_MIN_REQUESTS = 2;
+/** The fewest requests a sub focus the router writes holds (sub-focus-rules.mjs, the one definition). */
+export { SUB_FOCUS_MIN_REQUESTS };
 
 export const isMyFocusList = (name) => name === MY_FOCUS_LIST;
 const focusAreaTaskName = (focusAreaId) => `${FOCUS_AREA_TASK_PREFIX}${focusAreaId}`;

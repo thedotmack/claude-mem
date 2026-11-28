@@ -2,8 +2,8 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 @import "@fontsource-variable/geist";
-/* The agent's own lines on an untitled card (c-ai-terminal F: the terminal fell back to ui-monospace). The browser
-   fetches the face only when a terminal draws text in it. */
+/* Geist Mono for monospace words (`font-terminal`: Focus areas' numbers, the bar's shortcut, My Rules' file preview). The
+   browser fetches the face only when text is drawn in it. */
 @import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
@@ -133,7 +133,7 @@
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
-    /* `font-terminal`: Geist Mono for the terminal lines (components/ai-elements/terminal.tsx), the system mono after it. */
+    /* `font-terminal`: Geist Mono for monospace words (Focus areas' numbers, the bar's shortcut), the system mono after it. */
     --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
     --color-working: var(--working);
     --color-working-foreground: var(--working-foreground);
@@ -200,6 +200,9 @@
     --color-accent-border: var(--accent-border);
     --color-place-active: var(--place-active);
     --color-place-active-foreground: var(--place-active-foreground);
+    /* A sub focus card with work moving (design pass Phase 8; design.css `.subcard.highlight`): Codex's --greenbg, which is
+       the active place's fill, at 37% over the card, in both themes. Its edge is the goal family's (Codex's --leadline). */
+    --color-sub-card-highlight: color-mix(in srgb, var(--place-active) 37%, var(--card));
     --color-overlay-dim: var(--overlay-dim);
     --shadow-panel: var(--panel-shadow);
     --shadow-control: var(--control-shadow);
@@ -530,10 +533,9 @@
 /*
  * SplitFlapText (components/split-flap.tsx): one tile per character, a hairline across its middle where the flap
  * splits; the fold on each flap is a Web Animation in the component. Colors come from the tile's state classes. The
- * tiles ride inside the List's status pill (components/request-rows.tsx ListStatus), so each is one character wide, a
- * little under the pill's own size, with no frame and no gap: the longest label, "Done, not checked", and its mark then
- * fit the 187px Status column (c-split-flap F; framed 12.5px tiles took 260px there and covered the next columns while
- * they riffled).
+ * tiles ride inside a row's status pill (components/request-rows.tsx ListStatus), so each is one character wide, a
+ * little under the pill's own size, with no frame and no gap: the longest label, "Done, not checked", stays as wide as
+ * its words (c-split-flap F; framed 12.5px tiles were twice that and covered what sat beside them while they riffled).
  */
 .split-flap-tile {
   position: relative; display: inline-flex; align-items: center; justify-content: center;
@@ -547,10 +549,9 @@
 }
 
 /*
- * Live motion on My Work (components/live-motion.tsx). A glow in the accent color that plays when a record just
- * changed; it stops under reduced motion (the rule below). My Work's own cards show the still mark below instead (with the
- * change ticker it made three moving things on home, rule 8); the class stays for other layouts (PR #6054's rows use
- * it). The progress bar's light sweep is gone: every working bar ran it, past rule 8's two moving things per view.
+ * Live motion on My Work. A glow in the accent color that plays when a record just
+ * changed; it stops under reduced motion (the rule below). My Work's own cards show the still mark below instead (rule 8:
+ * two moving things per view at most); the class stays for other layouts (PR #6054's rows use it). The progress bar's light sweep is gone: every working bar ran it, past rule 8's two moving things per view.
  */
 @keyframes just-updated-glow {
   0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 55%, transparent); }
@@ -559,10 +560,9 @@
 }
 .just-updated { animation: just-updated-glow 1.6s ease-out 2; }
 /*
- * A List, By agent or Team row or a card whose record just changed (components/request-rows.tsx RequestRow,
- * pages/requests.tsx ListTableRow, components/request-card.tsx), for the store's FRESHLY_UPDATED_FOR_MS: a still mark,
- * never the glow, so one live model that changes
- * several rows moves only the change ticker and the newest change's riffle (rule 8: two moving things per view). A
+ * A Team row whose record just changed (components/request-rows.tsx RequestRow), for the store's
+ * FRESHLY_UPDATED_FOR_MS: a still mark, never the glow, so one live model that changes
+ * several rows moves only the newest change's riffle (rule 8: two moving things per view). A
  * 3px bar in the accent text colour (5.57:1 on the light card, high on the dark one: ≥3:1 for a state mark, rule 7) at
  * the row's start, over a faint accent tint; a table row draws its bar on its first cell. The tint is drawn as an image,
  * which no row's or card's colour fade (transition-colors) animates, so the mark comes and goes at once, also when the

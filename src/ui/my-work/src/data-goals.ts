@@ -2,6 +2,8 @@
 // shape, counts and states follow a real owner-goals run and my-focus list; titles, quotes and links are neutral
 // placeholders, so no one's real prompts ship in the sample. Area names never reuse a nav word.
 import { isSampleHref, SAMPLE_REQUESTS, type CurrentPeriod, type FocusArea, type FocusAsk, type PastPeriod } from './data.ts'
+import { SAMPLE_SUB_FOCUSES } from './data-sub-focuses.ts'
+import { toSubFocus } from './live/to-focus-model.ts'
 
 /** Work product with no real target yet. The page shows these as sample, never as a link that looks real. */
 
@@ -39,7 +41,9 @@ export const SAMPLE_FOCUS_AREAS: FocusArea[] = [
       { at: '10-17 00:51', quote: 'release this tonight as the next full release' },
       { at: '10-16 09:39', quote: 'i love the card view, lets keep it + the list view too with sorting added' },
     ],
-    asks: [ask({ id: 'a-live', title: 'A real live indicator on cards', timesAsked: 2, latestAt: '10-17 06:40', quotes: [{ at: '10-17 06:40', quote: 'i still cannot tell which cards are live right now' }] })] }),
+    asks: [ask({ id: 'a-live', title: 'A real live indicator on cards', timesAsked: 2, latestAt: '10-17 06:40', quotes: [{ at: '10-17 06:40', quote: 'i still cannot tell which cards are live right now' }] })],
+    // Its sub focuses as the worker serves them (data-sub-focuses.ts, made by my-focus.mjs), so it opens into cards.
+    subFocuses: (SAMPLE_SUB_FOCUSES['fa-viewer'] ?? []).map(toSubFocus) }),
   area({ id: 'fa-sync', name: 'Cloud sync', goal: 'Make cloud sync dependable for everyone.', status: 'kept', source: 'owner-goals', ownerRank: 2, priorityRank: 5, timesAsked: 3, latestAt: '10-15 22:51',
     quotes: [
       { at: '10-15 22:51', quote: 'use the real rollup data we already have, not a simulated forecast' },

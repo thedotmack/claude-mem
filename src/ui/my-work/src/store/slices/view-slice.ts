@@ -1,6 +1,7 @@
 // Where the person is (the URL holds it, so reload and Back/Forward work) and how they like to see My Work
 // (persisted: index.ts names the fields).
 import { OTHER_FOCUS_AREA_ID } from '../../data.ts'
+import { AREA_TABS, areaShown, areaSubId } from '../../live/area-page.ts'
 import { isCardGroupId, type CardGroupId } from '../../live/card-groups.ts'
 import { FOCUS_AREA_ORDERS } from '../../live/focus-overview.ts'
 import { MONTH_ORDERS } from '../../live/past-focus.ts'
@@ -30,16 +31,24 @@ export type RequestsGrouping = typeof REQUESTS_GROUPINGS[number]
  * sort is not one: it is the saved display preference the old board shares (`view.sort`).
  */
 type RequestsListDetails = Pick<ViewState, 'requestsStatus' | 'requestsArea' | 'requestsClosed' | 'requestsWords'>
-const NO_REQUESTS_LIST_DETAILS: RequestsListDetails = { requestsStatus: null, requestsArea: null, requestsClosed: false, requestsWords: null }
+/** No list's details: a move to another list (an area's tab, a sub focus, another page) starts its list with none. */
+export const NO_REQUESTS_LIST_DETAILS: RequestsListDetails = { requestsStatus: null, requestsArea: null, requestsClosed: false, requestsWords: null }
 type RequestsDetails = RequestsListDetails & Pick<ViewState, 'requestsBy'>
 /** `?closed=` while the closed requests are shown; any other value reads as the open ones. */
 const CLOSED_FLAG = '1'
 
 /**
  * The one rule for Requests' details: none on any other page, and none of the list's beside a grouping (By agent has no
- * status tabs and no Filter and sort, so its address never names one).
+ * status tabs and no Filter and sort, so its address never names one). A focus area's page (and Other's) lists its
+ * requests with the same status, closed choice and find words (design pass Phase 8: its list's choices live in the
+ * address, so reload and Back bring them back), and never an area (the page is one) or a grouping. Whether its page
+ * shows a list for them is live/area-page.ts areaShown's to say, once the work is read (reconcileFocusChoice).
  */
-function requestsDetailsShown(section: Section, details: RequestsDetails): RequestsDetails {
+function requestsDetailsShown(section: Section, focusChoice: string | null, details: RequestsDetails): RequestsDetails {
+  if (section === 'work' && focusChoice !== null) {
+    const { requestsStatus, requestsClosed, requestsWords } = details
+    return { ...NO_REQUESTS_LIST_DETAILS, requestsStatus, requestsClosed, requestsWords, requestsBy: null }
+  }
   if (section !== 'requests') return { ...NO_REQUESTS_LIST_DETAILS, requestsBy: null }
   if (details.requestsBy !== null) return { ...NO_REQUESTS_LIST_DETAILS, requestsBy: details.requestsBy }
   const { requestsStatus, requestsArea, requestsClosed, requestsWords } = details
@@ -53,15 +62,31 @@ function requestsDetailsShown(section: Section, details: RequestsDetails): Reque
  */
 type FocusAreasDetails = Pick<ViewState, 'focusAreasWords' | 'focusAreasOrder' | 'monthsOrder'>
 const NO_FOCUS_AREAS_DETAILS: FocusAreasDetails = { focusAreasWords: null, focusAreasOrder: null, monthsOrder: null }
-interface Route extends RequestsDetails, FocusAreasDetails {
+
+/**
+ * A focus area's page details (design pass Phase 8), in the address on an area's page only: its tab (`?tab=`, an
+ * AREA_TABS id; none is Sub focus) and its sub focus (`?sub=`, a sub focus id or MORE_IN_AREA; none is the area). A
+ * sub focus page has no tab. Which ones the page shows is live/area-page.ts areaShown's to say, once the work is read
+ * (reconcileFocusChoice rewrites an address naming one the page does not show).
+ */
+type AreaDetails = Pick<ViewState, 'areaTab' | 'areaSub'>
+const NO_AREA_DETAILS: AreaDetails = { areaTab: null, areaSub: null }
+
+/** The one rule for an area's details: none off an area's page, and no tab beside a sub focus. */
+function areaDetailsShown(section: Section, focusChoice: string | null, { areaTab, areaSub }: AreaDetails): AreaDetails {
+  if (section !== 'work' || focusChoice === null) return NO_AREA_DETAILS
+  return areaSub !== null ? { areaTab: null, areaSub } : { areaTab, areaSub: null }
+}
+
+interface Route extends RequestsDetails, FocusAreasDetails, AreaDetails {
   page: Page; section: Section; focusChoice: string | null; requestId: string | null; theme: ThemeChoice | null; findQuery: string | null
 }
 
 /** The part of the view an address names. */
-export type RoutePlace = Pick<ViewState, 'section' | 'focusChoice' | 'openRequest' | 'findQuery'> & RequestsDetails & FocusAreasDetails
+export type RoutePlace = Pick<ViewState, 'section' | 'focusChoice' | 'openRequest' | 'findQuery'> & RequestsDetails & FocusAreasDetails & AreaDetails
 
 /** No page's own details: what a move to a page (the bar's places, a link between pages) starts with. */
-export const NO_PAGE_DETAILS: Omit<RoutePlace, 'section' | 'openRequest'> = { focusChoice: null, findQuery: null, ...NO_REQUESTS_LIST_DETAILS, requestsBy: null, ...NO_FOCUS_AREAS_DETAILS }
+export const NO_PAGE_DETAILS: Omit<RoutePlace, 'section' | 'openRequest'> = { focusChoice: null, findQuery: null, ...NO_REQUESTS_LIST_DETAILS, requestsBy: null, ...NO_FOCUS_AREAS_DETAILS, ...NO_AREA_DETAILS }
 
 /**
  * A move on Requests: `by` its grouping (none is the list); on the list a status tab (null is All), an area (null is
@@ -78,7 +103,7 @@ export function requestsPlace(shown: RoutePlace, { by = null, status, area, clos
   const kept = shown.section === 'requests' && shown.requestsBy === null ? shown : NO_REQUESTS_LIST_DETAILS
   return {
     ...NO_PAGE_DETAILS, section: 'requests',
-    ...requestsDetailsShown('requests', {
+    ...requestsDetailsShown('requests', null, {
       requestsBy: by,
       requestsStatus: status === undefined ? kept.requestsStatus : status,
       requestsArea: area === undefined ? kept.requestsArea : area,
@@ -86,6 +111,14 @@ export function requestsPlace(shown: RoutePlace, { by = null, status, area, clos
       requestsWords: kept.requestsWords,
     }),
   }
+}
+
+/** A move on a focus area's list: its status (null: All) and the closed requests or the open ones. Left out, it stays as shown. */
+export interface AreaListMove { status?: CardGroupId | null; closed?: boolean }
+
+/** The list's choices a move on a focus area's list leaves: what the move names replaced, the rest (and the words) as shown. */
+export function areaListChoices(shown: Pick<RoutePlace, 'requestsStatus' | 'requestsClosed'>, { status, closed }: AreaListMove): Pick<RoutePlace, 'requestsStatus' | 'requestsClosed'> {
+  return { requestsStatus: status === undefined ? shown.requestsStatus : status, requestsClosed: closed ?? shown.requestsClosed }
 }
 
 /** Addresses from before the bar: the two places on the home page that had their own address are pages now. */
@@ -101,7 +134,10 @@ const PAGE_TOP: ScrollTarget = { to: 'top' }
  * (REQUESTS_GROUPINGS), and on its list `?status=`, `?area=` and `?closed=1` (RequestsListDetails); a value no list
  * names reads as none, and an area no request sits in reads as none once the work is read (reconcileRequestsDetails).
  * On Current and on Past focus, `?order=` the order chosen (FocusAreasDetails); a value its list does not name reads as
- * none. `/#focus-areas` and `/#all-requests`, the home page's anchors before the bar, read as `?view=focus` and
+ * none. On an area's page, `?tab=` its tab (AREA_TABS) and `?sub=` a sub focus or More (AreaDetails); a tab no list
+ * names reads as none, and a sub focus the page does not show reads as none once the work is read (reconcileFocusChoice).
+ * Its list takes Requests' `?status=`, `?closed=1` and `?q=` (requestsDetailsShown), read as on Requests.
+ * `/#focus-areas` and `/#all-requests`, the home page's anchors before the bar, read as `?view=focus` and
  * `?view=requests`. A page's other details (a tab, a filter) join the address in the design pass phase that first
  * reads them, each typed from its one definition.
  */
@@ -114,6 +150,7 @@ export function readRoute(url: URL): Route {
   const by = url.searchParams.get('by')
   const status = url.searchParams.get('status')
   const order = url.searchParams.get('order')
+  const tab = url.searchParams.get('tab')
   return {
     page: url.searchParams.get('setup') === '1' ? 'setup' : 'app',
     section,
@@ -122,7 +159,7 @@ export function readRoute(url: URL): Route {
     // G8: `?theme=` wins over the saved choice for this visit only (view.themeForThisVisit; never saved).
     theme: isThemeChoice(theme) ? theme : null,
     findQuery: section === 'find' ? url.searchParams.get('q') || null : null,
-    ...requestsDetailsShown(section, {
+    ...requestsDetailsShown(section, focusChoice, {
       requestsBy: isListed(REQUESTS_GROUPINGS, by) ? by : null,
       requestsStatus: isCardGroupId(status) ? status : null,
       requestsArea: url.searchParams.get('area') || null,
@@ -132,6 +169,7 @@ export function readRoute(url: URL): Route {
     focusAreasWords: section === 'focus' ? url.searchParams.get('q') || null : null,
     focusAreasOrder: section === 'focus' && isListed(FOCUS_AREA_ORDERS, order) ? order : null,
     monthsOrder: section === 'past-focus' && isListed(MONTH_ORDERS, order) ? order : null,
+    ...areaDetailsShown(section, focusChoice, { areaTab: isListed(AREA_TABS, tab) ? tab : null, areaSub: url.searchParams.get('sub') || null }),
   }
 }
 
@@ -141,7 +179,7 @@ export function writeRoute(url: URL, view: RoutePlace): URL {
   const set = (name: string, value: string | null) => { if (value) next.searchParams.set(name, value); else next.searchParams.delete(name) }
   set('view', view.section === 'work' ? null : view.section)
   set('focus', view.section === 'work' ? view.focusChoice : null)
-  const requests = requestsDetailsShown(view.section, view)
+  const requests = requestsDetailsShown(view.section, view.focusChoice, view)
   set('status', requests.requestsStatus)
   set('by', requests.requestsBy)
   set('area', requests.requestsArea)
@@ -149,6 +187,9 @@ export function writeRoute(url: URL, view: RoutePlace): URL {
   set('request', view.openRequest?.id ?? null)
   set('q', view.section === 'find' ? view.findQuery : view.section === 'focus' ? view.focusAreasWords : requests.requestsWords)
   set('order', view.section === 'focus' ? view.focusAreasOrder : view.section === 'past-focus' ? view.monthsOrder : null)
+  const area = areaDetailsShown(view.section, view.focusChoice, view)
+  set('tab', area.areaTab)
+  set('sub', area.areaSub)
   next.hash = ''
   return next
 }
@@ -226,14 +267,14 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
       focusAreasWords: route.focusAreasWords,
       focusAreasOrder: route.focusAreasOrder,
       monthsOrder: route.monthsOrder,
+      areaTab: route.areaTab,
+      areaSub: route.areaSub,
       scrollAsk: openingScroll ? scrollAsk(openingScroll) : null,
       workspace: { mode: 'home', team: false, connected: false },
       showSpec: false,
       // The saved choice replaces this when there is one (create-store.ts merge); `?theme=` sits beside it.
       theme: 'system',
       themeForThisVisit: route.theme,
-      listView: 'cards',
-      filter: 'all',
       sort: 'attention',
       // The areas' pictures open compact (page-01): on Home's and Focus areas' cards, an area's header and Find work.
       // Workspace changes it, and a saved choice wins.
@@ -260,6 +301,17 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
     setFocusAreasWords: (words) => navigate({ focusAreasWords: words === '' ? null : words }, { replace: true }),
     setFocusAreasOrder: (order) => navigate({ focusAreasOrder: order }),
     setMonthsOrder: (order) => navigate({ monthsOrder: order }),
+    // An area's tab is a history entry, as a status tab on Requests is, and leaves the window where it is: the tabs sit
+    // over the list. A sub focus (or More) is a page of its own: a history entry that opens from its top, and Back
+    // brings the area back where it was left. Each opens its list with no status, closed choice or words.
+    showAreaTab: (tab) => navigate({ areaTab: tab, areaSub: null, ...NO_REQUESTS_LIST_DETAILS }),
+    // The page it lands on is the one the work shows: a sub focus that is no card (one just merged away) opens the area.
+    showSubFocus: (sub, options) => {
+      navigate({ areaSub: sub, areaTab: null, ...NO_REQUESTS_LIST_DETAILS }, { scroll: PAGE_TOP, replace: options?.replace ?? false })
+      get().reconcileFocusChoice()
+    },
+    // A status or the closed choice on an area's list is a history entry and leaves the window where it is, as on Requests.
+    showAreaList: (move) => navigate(areaListChoices(get().view, move)),
 
     openRequestDrawer: (request, options) => {
       const open: OpenRequest = { id: request.id, fromLiveFeed: requestInFeed(request.id) !== null, fallback: request, ...(options?.reply ? { replyAsked: true } : {}) }
@@ -281,11 +333,25 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
     // An area's address whose area this work does not show (dismissed, or not in it) shows the home page, so the
     // address becomes the home page's too: the address, the h1 and the bar's marked place then agree. Runs on every
     // model and after Back or Forward; the drawer, if one is open, stays.
+    // On an area's page, an address whose tab or sub focus the page does not show (a sub focus with no card, a merged or
+    // unknown one, More with nothing in it, a tab on an area that opens to its list; live/area-page.ts areaShown) is
+    // rewritten in place to the page shown, so a link to a sub focus that has no requests opens its area; the list that
+    // shows then starts with no status, closed choice or words. A status, closed choice or words where the page shows
+    // no list (its cards, the empty area's box) go too.
     reconcileFocusChoice: () => {
-      const { section, focusChoice } = get().view
+      const { section, focusChoice, areaTab, areaSub, requestsStatus, requestsClosed, requestsWords } = get().view
       const load = get().work.load
       if (load.state !== 'loaded' || focusChoice === null) return
-      if (shownFocusAreaId({ section, focusChoice }, load.model.focusAreas) === null) navigate({ focusChoice: null }, { replace: true })
+      const focusAreaId = shownFocusAreaId({ section, focusChoice }, load.model.focusAreas)
+      if (focusAreaId === null) { navigate({ focusChoice: null, ...NO_AREA_DETAILS, ...NO_REQUESTS_LIST_DETAILS }, { replace: true }); return }
+      const listChosen = requestsStatus !== null || requestsClosed || requestsWords !== null
+      if (areaTab === null && areaSub === null && !listChosen) return
+      const shown = areaShown(focusAreaId, load.model.focusAreas, load.model.requests, areaTab, areaSub)
+      const placeRewritten = shown.tab !== areaTab || areaSubId(shown.sub) !== areaSub
+      const listGoes = listChosen && (placeRewritten || !shown.list)
+      if (placeRewritten || listGoes) {
+        navigate({ areaTab: shown.tab, areaSub: areaSubId(shown.sub), ...(listGoes ? NO_REQUESTS_LIST_DETAILS : {}) }, { replace: true })
+      }
     },
 
     // On Requests, once the work is read, an area no request sits in (merged away, dismissed, or never one) reads as
@@ -324,6 +390,8 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
         state.view.focusAreasWords = next.focusAreasWords
         state.view.focusAreasOrder = next.focusAreasOrder
         state.view.monthsOrder = next.monthsOrder
+        state.view.areaTab = next.areaTab
+        state.view.areaSub = next.areaSub
         // Back and Forward land where the person left that page, once it has drawn again (App.tsx, lib/scroll-ask.ts).
         if (savedScrollY !== null) state.view.scrollAsk = scrollAsk({ to: 'position', y: savedScrollY })
       })
@@ -374,8 +442,6 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
       }
       set((state) => { state.view.theme = theme; state.view.themeForThisVisit = null })
     },
-    setListView: (listView) => set((state) => { state.view.listView = listView }),
-    setFilter: (filter) => set((state) => { state.view.filter = filter }),
     setSort: (sort) => set((state) => { state.view.sort = sort }),
     setFocusArtwork: (focusArtwork) => set((state) => { state.view.focusArtwork = focusArtwork }),
   }

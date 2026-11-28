@@ -30,17 +30,17 @@ export const REQUIREMENTS: Requirement[] = [
   // 3. Layers and progressive disclosure
   { id: 'R3.1', section: '3', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the layer order is now focus areas (with Other), then requests, then request detail, then granular records. Replaced by R16.1 and R16.2.' },
   { id: 'R3.2', section: '3', kind: 'ui', text: 'Overall request: progress meter, dates, completion and the build story behind it.' },
-  { id: 'R3.3', section: '3', kind: 'ui', text: 'My Work is the live inbox of request cards.' },
+  { id: 'R3.3', section: '3', kind: 'ui', text: 'My Work is the live inbox of requests: Requests lists every one, as it arrives.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 8): the request cards left with the focus area page’s old board; every request is a row on Requests (Phase 5).' },
   { id: 'R3.4', section: '3', kind: 'ui', text: 'Request detail has sub-cards for the workstreams under one request.' },
   { id: 'R3.5', section: '3', kind: 'ui', text: 'Granular records are a small truncated list of work-state updates and observations together, secondary, rolling in live.' },
   { id: 'R3.6', section: '3', kind: 'ui', text: 'Detail pages stay simple.' },
   { id: 'R3.7', section: '3', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the goals page is gone; focus areas sit in the MY FOCUS rail above the pages. Replaced by R16.1.' },
 
   // 4. Views
-  { id: 'R4.1', section: '4', kind: 'ui', text: 'Cards view: portrait request cards.' },
+  { id: 'R4.1', section: '4', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 8): the Cards view left with the focus area page’s old board. An area opens into sub focus cards (Codex D04), and each request is one row (Requests, and an area’s lists).' },
   { id: 'R4.2', section: '4', kind: 'ui', text: 'List view with sorting.' },
   { id: 'R4.3', section: '4', kind: 'ui', text: 'By agent view: a card per agent with its icon and what it is working on, an outer view to the list.' },
-  { id: 'R4.4', section: '4, 15.2', kind: 'ui', text: 'Status board merged into List: each status is a line of split-flap tiles, as wide as its label, that flips when the status changes, like a train departures board.' },
+  { id: 'R4.4', section: '4, 15.2', kind: 'ui', text: 'A request’s status on the Team board’s rows is a line of split-flap tiles, as wide as its label, that flips when the status changes, like a train departures board.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 8): the List and its table left with the focus area page’s old board; the Team board’s rows keep the split-flap status.' },
   { id: 'R4.5', section: '4', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the month-by-month report moved to Past focus. Replaced by R16.7.' },
   { id: 'R4.6', section: '4', kind: 'ui', text: 'My Rules page: how I like to work, as if-then blocks.' },
 
@@ -68,11 +68,11 @@ export const REQUIREMENTS: Requirement[] = [
   { id: 'R7.1', section: '7', kind: 'ui', text: 'Performance and shipping velocity, in human terms, not a raw index.' },
   { id: 'R7.2', section: '7', kind: 'ui', text: 'A real narrative of the build story.' },
   { id: 'R7.3', section: '7', kind: 'ui', text: 'Preferences extracted for how I like to work feed self-learning (My Rules).' },
-  { id: 'R7.4', section: '7', kind: 'ui', text: 'Daily recap with milestone images or one hero image.' },
+  { id: 'R7.4', section: '7', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 8): the recap left the focus area page (its hero image was a sample placeholder; no daily image is made from real records). The build story is its own page (Phase 7).' },
 
   // 8. Where it lives
   { id: 'R8.1', section: '8', kind: 'ui', text: 'Replaces the localhost:377** viewer; fully local and live.' },
-  { id: 'R8.2', section: '8', kind: 'ui', text: 'Connect Claude.ai / Connect ChatGPT CTAs as the cloud sync funnel entry point.' },
+  { id: 'R8.2', section: '8', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 8): the sample’s Connect Claude.ai / Connect ChatGPT buttons sat in the area page’s recap, which left. The Cloud Sync offer and Workspace’s account link are the way to cloud sync.' },
   { id: 'R8.3', section: '8', kind: 'process', text: 'Ships as the flagship claude-mem 14.0.0+ open-source release.' },
   { id: 'R8.4', section: '8', kind: 'backend', text: 'PostHog telemetry on how agents adhere to work state.' },
 
@@ -127,7 +127,7 @@ export const REQUIREMENTS: Requirement[] = [
 
   // 15. Decisions
   { id: 'D1', section: '15.1', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the combined-progress rule (reviewed requests only) now applies to the area header, and the card chip names the area, Other, or Sorting…. Replaced by R16.2 and R16.5.' },
-  { id: 'D5', section: '15.5', kind: 'ui', text: 'Agent-only card shows terminal lines, a corner spinner with a one-word hover, then transforms to human text (any transform effect); static under reduced motion.' },
+  { id: 'D5', section: '15.5', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 8): the request card that played an agent-only request’s lines into its human title left with the focus area page’s old board. A request still being named reads "New request, title being written" on its row (R2.6).' },
   { id: 'D6', section: '15.6', kind: 'process', text: 'Each Refresh shows its last run cost; My Rules shows the week’s title cost.', wireframe: 'Owner dropped generation-cost display on Oct 20, 2026: the spend is tiny next to the value. Not shown in the GUI.' },
   { id: 'D7', section: '15.7', kind: 'ui', text: 'Approved rules are written to ~/.claude-mem/MY-RULES.md and loaded with user-level instructions; never project files; approved only.' },
 
@@ -137,7 +137,7 @@ export const REQUIREMENTS: Requirement[] = [
 
   // 16. My Focus (added 2026-10-27, append only): focus areas are the top level of My Work.
   { id: 'R16.1', section: '16', kind: 'retired', text: 'Retired 2026-11-27 (My Work design pass, Phase 3): the MY FOCUS rail and its phone chip row are gone. One bar holds the places (src/ui/app-places.ts); focus areas, Other and Suggested are reached from Focus areas.' },
-  { id: 'R16.2', section: '16', kind: 'ui', text: 'The area header: its goal sentence, combined progress of its reviewed requests (unreviewed ones named, not counted), what shipped, asks with no work yet as Not started rows with how often I asked and my quotes, and a menu to Rename, Edit goal, Merge into…, reorder and mark Done.' },
+  { id: 'R16.2', section: '16', kind: 'ui', text: 'A focus area’s page: its name, goal sentence and picture; its sub focus cards (or its list); asks with no work yet as Not started rows with the day asked and Copy prompt; "About this area" (why it is here, how often and when I asked, what shipped, sharing); and "Area options" to Rename, Edit goal, Merge into…, reorder, Share and mark Done.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 8; Claude D10, Codex D04): the combined progress, its footnote and "N of N requests reviewed" are gone, and the header’s words, sharing and menu moved to the page’s foot.' },
   { id: 'R16.3', section: '16', kind: 'ui', text: 'Other is a permanent bucket for requests that fit no area, with its own header; it is never an area.' },
   { id: 'R16.4', section: '16', kind: 'ui', text: 'Suggested areas wait in a decision queue with Keep, Rename, Merge and Dismiss; each decision can be undone, and a refresh never overrides it.' },
   { id: 'R16.5', section: '16', kind: 'ui', text: 'Each request shows its area chip: the area\'s name, Other, or "Sorting…" until a refresh places it.' },

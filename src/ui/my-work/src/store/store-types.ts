@@ -13,7 +13,8 @@ import type { WORK_VIEW_SECTIONS } from '../../../../shared/work-view-pages.ts'
 import type { RequestsArea } from '../live/requests-areas.ts'
 import type { FocusAreaOrder } from '../live/focus-overview.ts'
 import type { MonthOrder } from '../live/past-focus.ts'
-import type { RequestsGrouping, RequestsMove } from './slices/view-slice.ts'
+import type { AreaTab } from '../live/area-page.ts'
+import type { AreaListMove, RequestsGrouping, RequestsMove } from './slices/view-slice.ts'
 import type { ConversationContinuationSource, RuleSaveResult, SuggestionSaveResult, WorkDataSource, WorkModel } from '../live/work-data-source.ts'
 
 // ---------- Work: the active source's model ----------
@@ -29,8 +30,11 @@ export interface WorkState {
   connection: ConnectionStatus | null
   /** Requests whose recorded content changed in the last applied model; their cards show the "Just updated" dot. */
   freshlyUpdatedIds: Set<string>
-  /** What changed in the models this screen showed, newest first, one entry per request (update-queue.ts). */
-  recentChanges: RequestChange[]
+  /**
+   * The newest change in the models this screen showed (update-queue.ts requestChanges), while its request is in the
+   * model; null before any. A Team row's status riffle reads it (components/request-rows.tsx ListStatus).
+   */
+  latestChange: RequestChange | null
   sourceKind: WorkDataSource['sourceKind'] | null
   /**
    * A save went through but reading the work after it failed: the raw cause. The save stands; the screen may be behind
@@ -81,8 +85,6 @@ export interface WorkSlice {
 export type Page = 'setup' | 'app'
 /** What the main column shows: one of the bar's places, or a page reached from one (src/shared/work-view-pages.ts). */
 export type Section = typeof WORK_VIEW_SECTIONS[number]
-export type WorkListView = 'cards' | 'list' | 'agents' | 'team'
-export type WorkFilter = 'all' | 'needs-you' | 'working' | 'shipped' | 'closed'
 export type WorkSort = 'attention' | 'started' | 'progress'
 export type FocusArtwork = 'full' | 'compact' | 'off'
 export interface Workspace { mode: 'home' | 'web'; team: boolean; connected: boolean }
@@ -116,15 +118,15 @@ export interface ViewState {
   openRequest: OpenRequest | null
   /** The words typed in Find work (`?q=`), on its page only; null when none. */
   findQuery: string | null
-  /** Requests' status tab (`?status=`), on its page only; null is All. */
+  /** Requests' status tab (`?status=`), on its page only, and a focus area's list's status (design pass Phase 8); null is All. */
   requestsStatus: CardGroupId | null
   /** Requests grouped instead of listed (`?by=`), on its page only; null is the list. */
   requestsBy: RequestsGrouping | null
   /** The focus area Requests' list shows (`?area=`), on its list only; null is every area. */
   requestsArea: RequestsArea | null
-  /** Requests' list shows the closed requests instead of the open ones (`?closed=1`), on its list only. */
+  /** Requests' list (or a focus area's list) shows the closed requests instead of the open ones (`?closed=1`), on that list only. */
   requestsClosed: boolean
-  /** The words typed in Requests' find box (`?q=`), on its list only; null when none. */
+  /** The words typed in Requests' find box (or a focus area's list's) (`?q=`), on that list only; null when none. */
   requestsWords: string | null
   /** The words typed in Focus areas' Current find box (`?q=`), on Current only; null when none. */
   focusAreasWords: string | null
@@ -132,6 +134,10 @@ export interface ViewState {
   focusAreasOrder: FocusAreaOrder | null
   /** The order of Past focus's months (`?order=`), on Past focus only; null is Newest first. */
   monthsOrder: MonthOrder | null
+  /** A focus area's tab (`?tab=`), on an area's page only; null is Sub focus. */
+  areaTab: AreaTab | null
+  /** A focus area's sub focus page (`?sub=`: a sub focus id, or MORE_IN_AREA), on an area's page only; null is the area. */
+  areaSub: string | null
   /** The last move's scroll, once its page has drawn; each move asks with a new `sequence` (App.tsx runs it once). */
   scrollAsk: { sequence: number; target: ScrollTarget } | null
   /** Sample mode's place and TeamBrain switches. Outside sample mode the place comes from the source. */
@@ -144,8 +150,6 @@ export interface ViewState {
    * until the person picks a theme in the menu. The screens show `themeChoiceInUse(view)` (slices/view-slice.ts).
    */
   themeForThisVisit: ThemeChoice | null
-  listView: WorkListView
-  filter: WorkFilter
   sort: WorkSort
   /** Display density only; changing it never requests image generation. */
   focusArtwork: FocusArtwork
@@ -166,7 +170,7 @@ export interface ViewSlice {
   goToFocus: (focusAreaId: string) => void
   /** Find work's words, written to the address in place (no new history entry); '' clears them. */
   setFindQuery: (query: string) => void
-  /** Requests' find words, written to the address in place, as Find work's are; '' clears them. */
+  /** Requests' find words (or a focus area's list's), written to the address in place, as Find work's are; '' clears them. */
   setRequestsWords: (words: string) => void
   /** Current's find words on Focus areas, written to the address in place, as Requests' are; '' clears them. */
   setFocusAreasWords: (words: string) => void
@@ -174,6 +178,19 @@ export interface ViewSlice {
   setFocusAreasOrder: (order: FocusAreaOrder) => void
   /** The order of Past focus's months, a history entry, as Current's order is. */
   setMonthsOrder: (order: MonthOrder) => void
+  /** A focus area's tab (null: Sub focus), a history entry that leaves the window where it is. */
+  showAreaTab: (tab: AreaTab | null) => void
+  /**
+   * A sub focus page of the area shown (an id, or MORE_IN_AREA; null: the area), a history entry that opens from its top;
+   * with `replace`, the same entry (a merge's new home in place of the sub focus merged away).
+   */
+  showSubFocus: (sub: string | null, options?: { replace?: boolean }) => void
+  /**
+   * On a focus area's list (a sub focus page, More, All requests, an area with no cards, Other): its status (null: All)
+   * or the closed requests instead of the open ones; what the move leaves out stays as shown. A history entry that
+   * leaves the window where it is, as a status tab on Requests is (slices/view-slice.ts areaListChoices).
+   */
+  showAreaList: (move: AreaListMove) => void
   /** Opens a request's drawer; `{ reply: true }` opens it on its reply box (Reply on a card or the summary, G2). */
   openRequestDrawer: (request: Request, options?: { reply?: boolean }) => void
   closeRequestDrawer: () => void
@@ -195,8 +212,6 @@ export interface ViewSlice {
   setShowSpec: (showSpec: boolean) => void
   /** Saves the choice; the address's `?theme=` stops overriding it for the rest of the visit. */
   setTheme: (theme: ThemeChoice) => void
-  setListView: (listView: WorkListView) => void
-  setFilter: (filter: WorkFilter) => void
   setSort: (sort: WorkSort) => void
   setFocusArtwork: (focusArtwork: FocusArtwork) => void
 }
@@ -238,7 +253,16 @@ export interface RulesSlice {
 
 // ---------- Focus: the last My Focus changes, for the saved note and Undo ----------
 
-export interface FocusChangeRecord { text: string; undo: FocusChange[] | null; expectedVersions?: string[] | null }
+export interface FocusChangeRecord {
+  text: string
+  undo: FocusChange[] | null
+  expectedVersions?: string[] | null
+  /**
+   * The one screen (components/focus-changes.tsx useFocusChanges' place) that shows this change and its Undo, when only
+   * the screen that made it does: a sub focus edit, on its area's pages. Left out, every screen's change bar shows it.
+   */
+  onlyOn?: string
+}
 
 /**
  * The last My Focus save that failed, the one record of it every screen reads: what it tried (a change, or the Undo of

@@ -121,7 +121,7 @@ function ThisComputer({ version }: { version: WorkerVersionRead | null }) {
   const sample = sourceKind === 'sample'
   const cloud = isServedFromCloud(window.location.hostname)
   return (
-    <Req ids={['R6.4', 'R13.1']}>
+    <Req ids={['R6.4', 'R13.1', 'R6.1']}>
       <Panel>
         <span aria-hidden="true" className="flex size-10 items-center justify-center rounded-lg bg-working text-working-foreground"><MonitorIcon className="size-5" /></span>
         <PanelTitle className="mt-3">{cloud ? t('Cloud viewer') : t('This computer')}</PanelTitle>

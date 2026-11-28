@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { MotionConfig } from 'motion/react'
 import { FlaskConicalIcon } from 'lucide-react'
 import { useI18n } from '@/lib/i18n'
 import { useAppliedTheme } from '@/lib/use-applied-theme'
-import { crumbOf, PAGE_FRAME } from '@/lib/page-frame'
+import { crumbOf, PAGE_FRAME, type PageColumn } from '@/lib/page-frame'
+import { areaShown } from '@/live/area-page'
 import { requestsHeading } from '@/lib/requests-heading'
 import { runScrollAsk } from '@/lib/scroll-ask'
 import { Button } from '@/components/ui/button'
@@ -153,7 +154,9 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const requestsStatus = useStore((state) => state.view.requestsStatus)
   const requestsBy = useStore((state) => state.view.requestsBy)
   const workspace = useWorkspace()
-  const { goToFocus, openRequestDrawer, closeRequestDrawer, setWorkspace, playSampleDemo } = useStore.getState()
+  const { goToFocus, closeRequestDrawer, setWorkspace, playSampleDemo } = useStore.getState()
+  const areaTab = useStore((state) => state.view.areaTab)
+  const areaSub = useStore((state) => state.view.areaSub)
   const focusAreaId = shownFocusAreaId({ section: 'work', focusChoice }, focusAreas)
   // The drawer always shows the current record of today's requests; an older goal-only request shows as it was passed.
   const liveOpenRequest = openRequest ? requests.find((request) => request.id === openRequest.id) ?? (openRequest.fromLiveFeed === false ? openRequest.fallback : null) : null
@@ -165,8 +168,12 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const onHome = view === 'work' && !focusAreaId
   // A focus area's page (or Other's) is My Work's `work` section with an area chosen.
   const onAreaPage = view === 'work' && focusAreaId !== null
-  // A focus area's page is named by its area; its own header shows the name, so the h1 is for screen readers there.
-  const areaName = focusAreaId === OTHER_FOCUS_AREA_ID ? t('Other') : focusAreas.find((area) => area.id === focusAreaId)?.name
+  // A focus area's page draws its own h1 in its head (pages/focus-area.tsx); the frame's heading names it while it loads.
+  // Its column follows Codex: the whole page for its sub focus cards, the compact column for a list (live/area-page.ts
+  // says which the address shows).
+  const area = useMemo(() => focusAreaId === null ? null : areaShown(focusAreaId, focusAreas, requests, areaTab, areaSub), [focusAreaId, focusAreas, requests, areaTab, areaSub])
+  const areaName = focusAreaId === OTHER_FOCUS_AREA_ID ? t('Other') : area?.area?.name
+  const areaColumn: PageColumn = area && area.requests.cards.length > 0 && area.tab === null && area.sub === null ? 'page' : 'compact'
   // Requests is headed by its status tab or its grouping ("Idle requests", "Requests by agent").
   const heading = onAreaPage ? areaName ?? pageHeading('focus', t)
     : view === 'requests' ? requestsHeading({ requestsStatus, requestsBy }, t) : pageHeading(view, t)
@@ -175,9 +182,8 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   // What each page shows. Focus areas' three tabs are one page (pages/focus-areas.tsx), drawn at the same place for each,
   // so moving between its tabs keeps the page and its tabs.
   const page: Record<Section, () => ReactNode> = {
-    work: () => focusAreaId
-      ? <FocusAreaPage focusAreaId={focusAreaId} onOpen={openRequestDrawer} onReply={(request) => openRequestDrawer(request, { reply: true })} onOpenFocus={goToFocus} />
-      : <MyWork />,
+    // Keyed by its area, so a list's words and filter, and an opened "About this area", start fresh on each area.
+    work: () => focusAreaId ? <FocusAreaPage key={focusAreaId} focusAreaId={focusAreaId} /> : <MyWork />,
     focus: () => <FocusAreas tab="focus" />,
     requests: () => <Requests />,
     'build-story': () => <BuildStory />,
@@ -219,9 +225,9 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
         <TooltipProvider delayDuration={150}>
           {/* R8.1: My Work at the worker's own address, read from this computer's worker and its live feed. */}
           <Req ids={['R10.3', 'R10.2', 'R8.1']} className="min-h-svh">
-            {/* A focus area's page has its own header: its view heading, and the failure line in it (focus-header.tsx). */}
-            <ShellFrame above={above} heading={heading} headingHidden={onAreaPage} mainRef={mainRef}
-              headingFocusTarget={frame.headingFocusTarget && !onAreaPage} column={frame.column} aboveHeading={crumb && <PageCrumb to={crumb} />}
+            {/* A focus area's page has its own head: its h1 (the view heading) and the failure line in it (pages/focus-area.tsx). */}
+            <ShellFrame above={above} heading={heading} headingInPage={onAreaPage} mainRef={mainRef}
+              headingFocusTarget={frame.headingFocusTarget && !onAreaPage} column={onAreaPage ? areaColumn : frame.column} aboveHeading={crumb && <PageCrumb to={crumb} />}
               headingAside={onHome && <HomeDate />}
               belowHeading={frame.reviewLine && !onAreaPage && <ReviewFailedLine />}
               below={

@@ -4,6 +4,7 @@ import type { WorkViewFocusArea, WorkViewMediaManifest, WorkViewRequestMedia, Wo
 import type { WorkViewFocusAction } from '../../../shared/work-view-focus-actions.ts'
 import { SAMPLE_MEDIA_REFS } from './components/observation-media/sample-media.ts'
 import { estimateDayIsPast } from './live/measured-estimate.ts'
+import { SAMPLE_SUB_FOCUS_OF_REQUEST } from './data-sub-focuses.ts'
 
 export interface Device { id: string; name: string; syncedMinutesAgo: number; online: boolean }
 /** 'other' is any platform without its own mark (a neutral mark is shown). */
@@ -399,7 +400,42 @@ export const SAMPLE_REQUESTS: Request[] = [
       { title: 'Forecasts', tasks: [{ name: 'Two forecast drafts', done: true }, { name: 'Keep one, remove the other', done: false }] },
     ],
   },
+  // More of the Viewer area's requests, so the sample area opens into sub focus cards (design pass Phase 8; their sub
+  // focuses come from data-sub-focuses.ts). None waits on you or is working, so Home's lead stays as it was.
+  {
+    ...emptyRequest,
+    id: 'r6', title: 'Show which cards are live right now', summary: 'Mark a card live only while its agent is writing, and say since when.',
+    focusAreaId: 'fa-viewer', askedBy: 'Alex', agentId: 'claude', startedAt: 'Oct 18, 6:40 am', startedAtIso: '2026-10-18T06:40:00-07:00', runningForMs: 26 * 60_000, stage: 'Planning', state: 'idle',
+    progress: { percent: 20, readings: 1, reviewedAt: 'Oct 18', history: [20], coverage: { reviewed: 1, total: 2 } }, estimate: null,
+    next: { who: 'bot', text: 'Read when each agent last wrote' },
+  },
+  {
+    ...emptyRequest,
+    id: 'r7', title: 'Sort the list by any column', summary: 'Sort by status, progress or start, newest first by default.',
+    focusAreaId: 'fa-viewer', askedBy: 'Sam', agentId: 'codex', startedAt: 'Oct 15, 4:12 pm', startedAtIso: '2026-10-15T16:12:00-07:00', runningForMs: 3 * 3_600_000, stage: 'Building', state: 'idle',
+    progress: { percent: 60, readings: 2, reviewedAt: 'Oct 17', history: [30, 60], coverage: { reviewed: 2, total: 2 } }, estimate: null,
+    next: { who: 'bot', text: 'Add the Started column sort' },
+  },
+  {
+    ...emptyRequest,
+    id: 'r8', title: 'Write the My Work release notes', summary: 'What changed in the live viewer, in plain words, for the release page.',
+    focusAreaId: 'fa-viewer', askedBy: 'Alex', agentId: 'claude', startedAt: 'Oct 18, 9:05 am', startedAtIso: '2026-10-18T09:05:00-07:00', runningForMs: 2 * 3_600_000, stage: 'Shipped', state: 'shipped',
+    progress: { percent: 100, readings: 2, reviewedAt: 'Oct 19', completedAt: 'Oct 18', history: [60, 100], coverage: { reviewed: 1, total: 1 } }, estimate: null,
+    next: { who: 'human', text: 'Post the notes with the release' },
+  },
+  {
+    ...emptyRequest,
+    id: 'r9', title: 'Keep the viewer readable in dark mode', summary: 'Check the contrast of every card and badge in the dark theme.',
+    focusAreaId: 'fa-viewer', askedBy: 'Priya', agentId: 'gemini', startedAt: 'Oct 12, 11:20 am', startedAtIso: '2026-10-12T11:20:00-07:00', runningForMs: 40 * 60_000, stage: 'Planning', state: 'idle',
+    progress: { percent: null, readings: 0, reviewedAt: '—', history: [] }, estimate: null,
+    next: { who: 'bot', missing: 'not-recorded' },
+  },
 ]
+// Each sample request's sub focus, as the worker serves it (data-sub-focuses.ts, made by my-focus.mjs).
+for (const request of SAMPLE_REQUESTS) {
+  const subFocusId = SAMPLE_SUB_FOCUS_OF_REQUEST[request.id]
+  if (subFocusId) request.subFocusId = subFocusId
+}
 
 /** Lifecycle rules: a request's state, stage, progress and next move must agree wherever it shows (§6). Fails fast. */
 export function assertConsistentRequest(request: Request): Request {
@@ -432,10 +468,8 @@ export const hasOwnTitle = (request: Pick<Request, 'title' | 'resolvesTo'>) => !
 export const needsYou = (request: Request) => request.state === 'your-move' || request.state === 'needs-check'
 
 /**
- * Working now: open, and an agent is on it. The one counting rule for the board's Working filter (pages/focus-area.tsx
- * FILTERS) and the change ticker's "Watching N working requests" (components/live-motion.tsx), which count the same
- * requests: the page's, an area's own on its page (Phase 6 verify V7: the ticker counted every area's while the filter
- * beside it counted the page's).
+ * Working now: open, and an agent is on it. The one rule for a sub focus card's "N working" and the request it names
+ * (live/area-page.ts) and for Home's working requests (live/home-lead.ts).
  */
 export const isWorkingNow = (request: Request) => !request.closed && request.state === 'working'
 
@@ -487,7 +521,7 @@ export function startedTimestamp(request: Request): number {
 export const byAttention = (a: Request, b: Request) =>
   ATTENTION_ORDER.indexOf(a.state) - ATTENTION_ORDER.indexOf(b.state) || startedTimestamp(b) - startedTimestamp(a)
 
-/** What needs you, first (home's Needs you, a focus area page's main card): your move, then to check, newest first. */
+/** What needs you, first (Home's lead, live/home-lead.ts): your move, then to check, newest first. */
 export const firstNeedingYou = (requests: readonly Request[]) => requests.filter(needsYou).sort(byAttention)
 
 export const isSampleHref = (href: string | undefined) => href !== undefined && (!href || href === '#')

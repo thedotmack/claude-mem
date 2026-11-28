@@ -61,4 +61,7 @@ failOnCiWithoutChrome('CI requires Chrome for bounded resync recovery.');
     expect(await withTimeout(result,25000,'Browser recovery')).toEqual({keptOld:true,resetWorked:true,older:true});
     expect(refreshReads).toBeLessThanOrEqual(25);
   }finally{await chrome?.close();server.stop(true);}
-});
+// The test's own limit covers its own waits: 30s for Chrome to start and 25s for the recovery (above), plus 5s for the
+// fixture's bundle (33-99ms measured) and closing Chrome. Alone it ran in 1.2-2.2s (design pass Phase 8 verify, 20 runs on
+// a loaded 10-core Mac); bun's 5s default stopped it once inside a busy full integration lane, before its own waits could.
+}, 60_000);

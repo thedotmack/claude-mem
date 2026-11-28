@@ -34,7 +34,7 @@ export function subFocusPlacementRowFields(placement: {
 }): Record<string, string | number | null>;
 export function newFocusAreaId(): string;
 export function newSubFocusId(): string;
-export const SUB_FOCUS_MIN_REQUESTS: 2;
+export { SUB_FOCUS_MIN_REQUESTS } from './sub-focus-rules.mjs';
 export interface MinedFocusArea { name: string; goal: string; rank: number; matches: string | null; evidence: string }
 export function ownerGoalsSaveKey(areas: MinedFocusArea[], nonce?: string): string;
 export function ownerGoalsAreaRows(minedAreas: MinedFocusArea[], savedAreas: FocusArea[], newId?: (index: number) => string, retry?: { key: string; scope: string }): {

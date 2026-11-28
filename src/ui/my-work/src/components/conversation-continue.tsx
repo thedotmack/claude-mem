@@ -4,7 +4,7 @@
 //   that answers one of the request's conversations at a time, picked from a list when there is more than one, with
 //   Send and the conversation's other two ways in (open it in its tool's own app, copy the command that resumes it) as
 //   quiet text beside it. Send is the screen's one orange button when the reply is the screen's decision (SendEmphasis).
-//   Any layout can mount it: the request drawer does, and so can a focus area's main card or a board row (PR #6054).
+//   Any layout can mount it: the request drawer does, and so can a board row (PR #6054).
 // - Each conversation keeps its own row (ConversationRow), as under the drawer's "Where this came from": its name and
 //   id, Open, Copy, the exchanges sent from here with a running turn's Stop, and "Reply here", which points the card at
 //   it. Nothing is typed on a row, so 37 conversations draw one box, not 37.
