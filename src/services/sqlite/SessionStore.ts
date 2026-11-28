@@ -260,6 +260,18 @@ function importedRowProjects(row: { project: string; merged_into_project?: strin
     ? [row.project, row.merged_into_project] : [row.project];
 }
 
+/**
+ * One observer turn's discovery tokens shared across the rows it inserted. Every
+ * reader sums discovery_tokens per observation, so giving each row the whole
+ * turn counts the turn once per row. The shares add up to the turn's total.
+ */
+export function splitTurnDiscoveryTokens(turnTokens: number, rowCount: number): number[] {
+  if (rowCount <= 0) return [];
+  const base = Math.floor(turnTokens / rowCount);
+  const remainder = turnTokens - base * rowCount;
+  return Array.from({ length: rowCount }, (_, index) => base + (index < remainder ? 1 : 0));
+}
+
 export class SessionStore {
   public db: Database;
   private readonly syncOpsEnabled: boolean;
@@ -4644,6 +4656,12 @@ export class SessionStore {
         mergedIntoExisting.push(false);
       }
 
+      if (insertedObservationIds.length > 1) {
+        const shareStmt = this.cachedStatement('UPDATE observations SET discovery_tokens = ? WHERE id = ?');
+        const shares = splitTurnDiscoveryTokens(discoveryTokens, insertedObservationIds.length);
+        insertedObservationIds.forEach((id, index) => shareStmt.run(shares[index], id));
+      }
+
       let summaryId: number | null = null;
       let summaryUpdated = false;
       if (summary) {
@@ -4770,7 +4788,8 @@ export class SessionStore {
    * derives it from the turn's streamed assistant frames, which a gateway that
    * synthesizes streaming reports with zero input tokens (#3664); the turn's
    * result message carries the real usage. Callers pass only rows the turn
-   * inserted, never ones it merged into from earlier turns.
+   * inserted, never ones it merged into from earlier turns. The observations
+   * share the total; the summary keeps the whole turn.
    */
   updateDiscoveryTokens(observationIds: number[], summaryId: number | null, discoveryTokens: number): void {
     if (observationIds.length === 0 && summaryId === null) return;
@@ -4782,8 +4801,12 @@ export class SessionStore {
       const observationStmt = this.cachedStatement(`UPDATE observations SET discovery_tokens = ?,
         synced_at = CASE WHEN discovery_tokens IS NOT ? THEN NULL ELSE synced_at END
         WHERE id = ? AND discovery_tokens IS NOT ? RETURNING project, merged_into_project`);
-      for (const id of observationIds) {
-        const changed = observationStmt.all(discoveryTokens, discoveryTokens, id, discoveryTokens) as Array<{ project: string; merged_into_project: string | null }>;
+      const existsStmt = this.cachedStatement('SELECT 1 FROM observations WHERE id = ?');
+      const turnRows = [...new Set(observationIds)].filter(id => existsStmt.get(id) != null);
+      const shares = splitTurnDiscoveryTokens(discoveryTokens, turnRows.length);
+      for (const [index, id] of turnRows.entries()) {
+        const share = shares[index];
+        const changed = observationStmt.all(share, share, id, share) as Array<{ project: string; merged_into_project: string | null }>;
         for (const row of changed) for (const project of importedRowProjects(row)) projects.add(project);
       }
       if (summaryId !== null) {

@@ -167,11 +167,56 @@ describe('SessionStore.storeObservations', () => {
     store.updateDiscoveryTokens(result.observationIds, result.summaryId, 4096);
 
     const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ?').all('mem-backfill') as Array<{ discovery_tokens: number }>;
-    expect(obsRows.length).toBe(2);
-    expect(obsRows.every(r => r.discovery_tokens === 4096)).toBe(true);
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([2048, 2048]);
 
     const summaryRow = store.db.prepare('SELECT discovery_tokens FROM session_summaries WHERE id = ?').get(result.summaryId) as { discovery_tokens: number };
     expect(summaryRow.discovery_tokens).toBe(4096);
+  });
+
+  it('shares a turn\'s discovery tokens across the observations it inserted', () => {
+    const result = store.storeObservations(
+      session('mem-share'),
+      'project',
+      [obs({ title: 'A', narrative: 'a' }), obs({ title: 'B', narrative: 'b' }), obs({ title: 'C', narrative: 'c' })],
+      summary(),
+      1,
+      100
+    );
+
+    const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ? ORDER BY id').all('mem-share') as Array<{ discovery_tokens: number }>;
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([34, 33, 33]);
+
+    const summaryRow = store.db.prepare('SELECT discovery_tokens FROM session_summaries WHERE id = ?').get(result.summaryId) as { discovery_tokens: number };
+    expect(summaryRow.discovery_tokens).toBe(100);
+  });
+
+  it('keeps an earlier turn\'s row out of a later turn\'s discovery tokens', () => {
+    const mem = session('mem-share-dedup');
+    const duplicate = obs({ title: 'Same', narrative: 'same' });
+
+    const first = store.storeObservations(mem, 'project', [duplicate], null, 1, 500);
+    const second = store.storeObservations(mem, 'project', [duplicate, obs({ title: 'New', narrative: 'new' })], null, 2, 80);
+
+    const tokens = (id: number) => (store.db.prepare('SELECT discovery_tokens FROM observations WHERE id = ?').get(id) as { discovery_tokens: number }).discovery_tokens;
+    expect(tokens(first.observationIds[0])).toBe(500);
+    expect(second.insertedObservationIds.length).toBe(1);
+    expect(tokens(second.insertedObservationIds[0])).toBe(80);
+  });
+
+  it('updateDiscoveryTokens shares the total only across existing, distinct rows', () => {
+    const result = store.storeObservations(
+      session('mem-backfill-ids'),
+      'project',
+      [obs({ title: 'A', narrative: 'a' }), obs({ title: 'B', narrative: 'b' })],
+      null,
+      1,
+      0
+    );
+
+    store.updateDiscoveryTokens([...result.observationIds, ...result.observationIds, 999999], null, 101);
+
+    const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ? ORDER BY id').all('mem-backfill-ids') as Array<{ discovery_tokens: number }>;
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([51, 50]);
   });
 
   it('updateDiscoveryTokens is a no-op with no rows to patch', () => {
