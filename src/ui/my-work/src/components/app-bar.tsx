@@ -28,13 +28,12 @@ const PLACE_ICON: Record<MyWorkPlaceId, LucideIcon> = {
 
 /**
  * The h1 of each page that is not one of the bar's places (a place's page is headed by the place's own words,
- * src/ui/app-places.ts). Until the design pass builds it, Build story opens My Work's home page (Phase 7), so it is
- * headed My Work.
+ * src/ui/app-places.ts). Focus areas' Suggested and Past focus tabs are headed by what they hold (Codex D11, D12).
  */
 const OTHER_PAGE_HEADING: Record<Exclude<Section, MyWorkPlaceId>, (t: Translate) => string> = {
-  suggested: (t) => t('Suggested'),
+  suggested: (t) => t('Suggested focus areas'),
   'past-focus': (t) => t('Past focus'),
-  'build-story': (t) => t(myWorkPlace('work').label),
+  'build-story': (t) => t('Build story'),
   workspace: (t) => t('Workspace'),
   machine: (t) => t('Machine and sync'),
   find: (t) => t('Find work'),

@@ -64,6 +64,8 @@
      * a row's title 17px at 565 (design.css `.sectionline h2`, `h2`, `.rowtitle`).
      */
     --container-compact: 66.5rem;
+    /* Build story (design pass Phase 7) is a reading page: Codex's `.reading`, 900px with its 56px sides. */
+    --container-reading: 56.25rem;
     --text-section-title: 1.625rem;
     --text-section-title--line-height: 1.13;
     --text-section-title--letter-spacing: -0.043em;
@@ -119,6 +121,13 @@
     --text-card-title-phone--font-weight: 575;
     --text-caption: 0.8125rem;
     --text-caption--line-height: 1.45;
+    /* Focus areas (design pass Phase 7; design.css `.area-index h3`): an area card's name 19px at 575, 17px on a phone. */
+    --text-index-title: 1.1875rem;
+    --text-index-title--line-height: 1.13;
+    --text-index-title--font-weight: 575;
+    --text-index-title-phone: 1.0625rem;
+    --text-index-title-phone--line-height: 1.13;
+    --text-index-title-phone--font-weight: 575;
 }
 
 @theme inline {

@@ -69,7 +69,7 @@ export function clockTimeOrDay(iso: string, now: number = Date.now()): { short: 
 }
 
 /**
- * A build story heading's date as the recap and the sheet show it: a day and time, which request-progress writes in
+ * A build story heading's date as the recap and the Build story page show it: a day and time, which request-progress writes in
  * UTC, in the reader's own date and clock (live/build-story.ts storyHeadingInReaderClock: "Nov 17 01:13" reads "Nov 16,
  * 5:13 pm" in Los Angeles), or a day or a range of days as written ("Nov 9-10"); then worded for the reader by
  * displayTime, as "written …" is (French reads 24-hour). `writtenAtIso` is the story's writing time (BuildStory).

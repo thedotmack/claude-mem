@@ -11,6 +11,8 @@ import type { RequestChange } from '../live/update-queue.ts'
 import type { UsageReport } from '../live/usage.ts'
 import type { WORK_VIEW_SECTIONS } from '../../../../shared/work-view-pages.ts'
 import type { RequestsArea } from '../live/requests-areas.ts'
+import type { FocusAreaOrder } from '../live/focus-overview.ts'
+import type { MonthOrder } from '../live/past-focus.ts'
 import type { RequestsGrouping, RequestsMove } from './slices/view-slice.ts'
 import type { ConversationContinuationSource, RuleSaveResult, SuggestionSaveResult, WorkDataSource, WorkModel } from '../live/work-data-source.ts'
 
@@ -124,6 +126,12 @@ export interface ViewState {
   requestsClosed: boolean
   /** The words typed in Requests' find box (`?q=`), on its list only; null when none. */
   requestsWords: string | null
+  /** The words typed in Focus areas' Current find box (`?q=`), on Current only; null when none. */
+  focusAreasWords: string | null
+  /** The order of Current's areas (`?order=`), on Current only; null is Priority order. */
+  focusAreasOrder: FocusAreaOrder | null
+  /** The order of Past focus's months (`?order=`), on Past focus only; null is Newest first. */
+  monthsOrder: MonthOrder | null
   /** The last move's scroll, once its page has drawn; each move asks with a new `sequence` (App.tsx runs it once). */
   scrollAsk: { sequence: number; target: ScrollTarget } | null
   /** Sample mode's place and TeamBrain switches. Outside sample mode the place comes from the source. */
@@ -160,6 +168,12 @@ export interface ViewSlice {
   setFindQuery: (query: string) => void
   /** Requests' find words, written to the address in place, as Find work's are; '' clears them. */
   setRequestsWords: (words: string) => void
+  /** Current's find words on Focus areas, written to the address in place, as Requests' are; '' clears them. */
+  setFocusAreasWords: (words: string) => void
+  /** The order of Current's areas, a history entry (Back takes it back), as a filter on Requests is. */
+  setFocusAreasOrder: (order: FocusAreaOrder) => void
+  /** The order of Past focus's months, a history entry, as Current's order is. */
+  setMonthsOrder: (order: MonthOrder) => void
   /** Opens a request's drawer; `{ reply: true }` opens it on its reply box (Reply on a card or the summary, G2). */
   openRequestDrawer: (request: Request, options?: { reply?: boolean }) => void
   closeRequestDrawer: () => void

@@ -6,6 +6,7 @@
 import { useEffect, useRef, type ReactNode, type Ref } from 'react'
 import { CircleAlertIcon, LibraryIcon, RefreshCwIcon } from 'lucide-react'
 import { useI18n } from '@/lib/i18n'
+import type { PageColumn } from '@/lib/page-frame'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -23,20 +24,23 @@ import { TechnicalDetails } from './error-details'
  */
 export const focusViewHeading = (options?: FocusOptions) => document.querySelector<HTMLElement>('[data-view-heading]')?.focus(options)
 
+/** Each column's width, its 56px sides included (index.css --container-page, --container-compact, --container-reading). */
+const COLUMN_WIDTH: Record<PageColumn, string> = { page: 'max-w-page', compact: 'max-w-compact', reading: 'max-w-reading' }
+
 /**
  * `above`: what sits over the bar (the cloud trial banner, an offer, the sample strip). `heading`: the page's h1, shown
  * unless `headingHidden` (a focus area's page names its area in its own header); `aboveHeading` and `belowHeading` sit
  * right over and under it (a page's crumb, the failure line), and `headingAside` at its right on the same line (the
  * home page's date, Codex's `.datebar`). `headingFocusTarget`: the h1 is the view's heading, where focus goes when what
  * had it leaves the page (a dismissed read error, a row gone while its request was open;
- * components/ui/interaction-behavior.ts focusReturnFallback). `compact`: the page sits in Codex's narrower column
- * (Requests, Find work, Workspace, Machine and sync). `below`: what floats over the page (the request drawer).
+ * components/ui/interaction-behavior.ts focusReturnFallback). `column`: the column the page sits in (lib/page-frame.ts
+ * PageColumn; the whole page unless named). `below`: what floats over the page (the request drawer).
  * `data-slot="work-shell"` turns on the scroll padding in index.css that keeps a focused control clear of the bar and
  * the phone's bottom bar.
  */
-export function ShellFrame({ above, heading, headingHidden = false, headingFocusTarget = false, aboveHeading, belowHeading, headingAside, compact = false, mainRef, below, children }: {
+export function ShellFrame({ above, heading, headingHidden = false, headingFocusTarget = false, aboveHeading, belowHeading, headingAside, column = 'page', mainRef, below, children }: {
   above?: ReactNode; heading: string; headingHidden?: boolean; headingFocusTarget?: boolean; aboveHeading?: ReactNode; belowHeading?: ReactNode
-  headingAside?: ReactNode; compact?: boolean; mainRef?: Ref<HTMLElement>; below?: ReactNode; children: ReactNode
+  headingAside?: ReactNode; column?: PageColumn; mainRef?: Ref<HTMLElement>; below?: ReactNode; children: ReactNode
 }) {
   const { t } = useI18n()
   const title = (
@@ -51,7 +55,7 @@ export function ShellFrame({ above, heading, headingHidden = false, headingFocus
       </a>
       {above}
       <AppTopBar />
-      <div className={cn('mx-auto w-full px-4 pt-6 md:px-14 md:pt-12 md:pb-16', compact ? 'max-w-compact' : 'max-w-page')}>
+      <div className={cn('mx-auto w-full px-4 pt-6 md:px-14 md:pt-12 md:pb-16', COLUMN_WIDTH[column])}>
         <main ref={mainRef} id="main-content" tabIndex={-1} className="min-w-0 space-y-4 outline-none md:space-y-5">
           {aboveHeading}
           {headingAside ? <div className="flex items-end justify-between gap-4 md:items-center">{title}{headingAside}</div> : title}

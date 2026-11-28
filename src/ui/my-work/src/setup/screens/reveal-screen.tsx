@@ -12,15 +12,14 @@ import { promptStamp, recordedNextStepText } from '../setup-reveal'
 import { joinNames } from '../format'
 import { PageHeading, SetupActions, SetupButton, ToolMark, type SetupBack } from './shared'
 
-// The rows below repeat My Work's overview selection (components/focus-overview.tsx:24-32: first areas, show all,
-// suggested, search) so setup can draw rows instead of its scaled-down board. That file belongs to another track and
-// is not edited here, so its numbers are copied, each named with its source and its reason. Change both together.
+// The rows below repeat the selection My Work's focus board made (first areas, show all, suggested, search) so setup
+// can draw rows instead of its scaled-down board. The board was deleted in design pass Phase 7 (Focus areas lists every
+// kept area on its Current tab); the numbers stay setup's own, each with its reason.
 
 /**
- * Kept areas before "Show all <n> focus areas". Source: focus-overview.tsx:28 (`overview.areas.slice(0, 4)`), so setup
- * and My Work's home open on the same areas. Reason (content-priority): at 1440×900 a row is 100px with 10px between
- * (measured 2026-11-16, sample data), and with four rows the bottom row ends at 856px of 900; a fifth would push
- * Continue off the first screen.
+ * Kept areas before "Show all <n> focus areas", the four My Work's board first showed. Reason (content-priority): at
+ * 1440×900 a row is 100px with 10px between (measured 2026-11-16, sample data), and with four rows the bottom row ends
+ * at 856px of 900; a fifth would push Continue off the first screen.
  */
 const FOCUS_OVERVIEW_FIRST_AREAS = 4
 /**
@@ -30,9 +29,9 @@ const FOCUS_OVERVIEW_FIRST_AREAS = 4
  */
 const FOCUS_OVERVIEW_SEARCH_PAST = 8
 /**
- * Requests named in an area's folded work, and in the "still being sorted" list, before "<n> more in My Work". Source:
- * focus-overview.tsx:74 (`active.slice(0, 3)`), the same three My Work's card names. Reason (progressive-disclosure):
- * the fold previews the work and counts the rest, which My Work lists in full.
+ * Requests named in an area's folded work, and in the "still being sorted" list, before "<n> more in My Work": three,
+ * as My Work's board card named. Reason (progressive-disclosure): the fold previews the work and counts the rest, which
+ * My Work lists in full.
  */
 const FOCUS_OVERVIEW_REQUESTS_NAMED = 3
 
@@ -150,7 +149,7 @@ function FocusAreaRows({ reveal, loading, workLoading, incomplete, emptyMessage,
   const [showSorting, setShowSorting] = useState(false)
   const [query, setQuery] = useState('')
   const overview = useMemo(() => focusOverview(reveal.focusAreas ?? [], reveal.requests ?? []), [reveal.focusAreas, reveal.requests])
-  // Copied selection (focus-overview.tsx:26-32): kept areas first, suggested ones on request, both searched.
+  // The board's selection: kept areas first, suggested ones on request, both searched.
   const searching = query.trim().length > 0
   const matches = ({ area }: FocusOverviewRow) => `${area.name} ${area.goal ?? ''} ${area.about ?? ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
   const kept = searching ? overview.areas.filter(matches) : showAll ? overview.areas : overview.areas.slice(0, FOCUS_OVERVIEW_FIRST_AREAS)

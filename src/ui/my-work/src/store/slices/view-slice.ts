@@ -2,6 +2,8 @@
 // (persisted: index.ts names the fields).
 import { OTHER_FOCUS_AREA_ID } from '../../data.ts'
 import { isCardGroupId, type CardGroupId } from '../../live/card-groups.ts'
+import { FOCUS_AREA_ORDERS } from '../../live/focus-overview.ts'
+import { MONTH_ORDERS } from '../../live/past-focus.ts'
 import { isThemeChoice, type ThemeChoice } from '../../lib/theme.ts'
 import { requestsAreaChoices, type RequestsArea } from '../../live/requests-areas.ts'
 import { resolveFocusAreaId } from '../../live/to-focus-model.ts'
@@ -11,13 +13,15 @@ import type { MyWorkPlaceId } from '../../../../app-places.ts'
 import type { SliceCreator } from '../create-store.ts'
 import type { OpenRequest, Page, ScrollTarget, Section, StoreEnvironment, ViewSlice, ViewState } from '../store-types.ts'
 
+/** Whether an address's value is one the list names; any other value, or none, reads as none. */
+const isListed = <Value extends string>(list: readonly Value[], value: string | null): value is Value => (list as readonly (string | null)[]).includes(value)
+
 /**
  * How Requests can group its rows instead of listing them (`?by=`): by agent, its only grouping (design pass Phase 5,
  * Codex D06). The one list: the route, the store and the page take it from here.
  */
 export const REQUESTS_GROUPINGS = ['agent'] as const
 export type RequestsGrouping = typeof REQUESTS_GROUPINGS[number]
-const isRequestsGrouping = (value: string | null): value is RequestsGrouping => (REQUESTS_GROUPINGS as readonly (string | null)[]).includes(value)
 
 /**
  * Requests' list details, in the address on its list only (design pass Phase 5; Phase 3: "Filters live in the URL so
@@ -42,15 +46,22 @@ function requestsDetailsShown(section: Section, details: RequestsDetails): Reque
   return { requestsStatus, requestsArea, requestsClosed, requestsWords, requestsBy: null }
 }
 
-interface Route extends RequestsDetails {
+/**
+ * Focus areas' details, each in the address on its tab only (design pass Phase 7; Phase 3: "Filters live in the URL so
+ * Back restores them", as on Requests): Current's find words (`?q=`) and order (`?order=`, a FOCUS_AREA_ORDERS id; none
+ * is Priority order), and Past focus's order of the months (`?order=`, a MONTH_ORDERS id; none is Newest first).
+ */
+type FocusAreasDetails = Pick<ViewState, 'focusAreasWords' | 'focusAreasOrder' | 'monthsOrder'>
+const NO_FOCUS_AREAS_DETAILS: FocusAreasDetails = { focusAreasWords: null, focusAreasOrder: null, monthsOrder: null }
+interface Route extends RequestsDetails, FocusAreasDetails {
   page: Page; section: Section; focusChoice: string | null; requestId: string | null; theme: ThemeChoice | null; findQuery: string | null
 }
 
 /** The part of the view an address names. */
-export type RoutePlace = Pick<ViewState, 'section' | 'focusChoice' | 'openRequest' | 'findQuery'> & RequestsDetails
+export type RoutePlace = Pick<ViewState, 'section' | 'focusChoice' | 'openRequest' | 'findQuery'> & RequestsDetails & FocusAreasDetails
 
 /** No page's own details: what a move to a page (the bar's places, a link between pages) starts with. */
-export const NO_PAGE_DETAILS: Omit<RoutePlace, 'section' | 'openRequest'> = { focusChoice: null, findQuery: null, ...NO_REQUESTS_LIST_DETAILS, requestsBy: null }
+export const NO_PAGE_DETAILS: Omit<RoutePlace, 'section' | 'openRequest'> = { focusChoice: null, findQuery: null, ...NO_REQUESTS_LIST_DETAILS, requestsBy: null, ...NO_FOCUS_AREAS_DETAILS }
 
 /**
  * A move on Requests: `by` its grouping (none is the list); on the list a status tab (null is All), an area (null is
@@ -66,7 +77,7 @@ export interface RequestsMove { by?: RequestsGrouping | null; status?: CardGroup
 export function requestsPlace(shown: RoutePlace, { by = null, status, area, closed }: RequestsMove): Omit<RoutePlace, 'openRequest'> {
   const kept = shown.section === 'requests' && shown.requestsBy === null ? shown : NO_REQUESTS_LIST_DETAILS
   return {
-    section: 'requests', focusChoice: null, findQuery: null,
+    ...NO_PAGE_DETAILS, section: 'requests',
     ...requestsDetailsShown('requests', {
       requestsBy: by,
       requestsStatus: status === undefined ? kept.requestsStatus : status,
@@ -85,13 +96,14 @@ const PAGE_TOP: ScrollTarget = { to: 'top' }
 
 /**
  * `?setup=1` is the installer handoff; `?view=` a page other than My Work; `?focus=` an area; `?request=` the open
- * request; `?theme=` the theme for this visit; `?q=` the words typed in Find work, or in Requests' find box (empty, or
- * on any other page, they read as none). On Requests, `?by=` its grouping (REQUESTS_GROUPINGS), and on its list
- * `?status=`, `?area=` and `?closed=1` (RequestsListDetails); a value no list names reads as none, and an area no
- * request sits in reads as none once the work is read (reconcileRequestsDetails). `/#focus-areas` and
- * `/#all-requests`, the home page's anchors before the bar, read as `?view=focus` and `?view=requests`. A page's other
- * details (a tab, a filter) join the address in the design pass phase that first reads them, each typed from its one
- * definition.
+ * request; `?theme=` the theme for this visit; `?q=` the words typed in Find work, in Requests' find box or in Focus
+ * areas' Current find box (empty, or on any other page, they read as none). On Requests, `?by=` its grouping
+ * (REQUESTS_GROUPINGS), and on its list `?status=`, `?area=` and `?closed=1` (RequestsListDetails); a value no list
+ * names reads as none, and an area no request sits in reads as none once the work is read (reconcileRequestsDetails).
+ * On Current and on Past focus, `?order=` the order chosen (FocusAreasDetails); a value its list does not name reads as
+ * none. `/#focus-areas` and `/#all-requests`, the home page's anchors before the bar, read as `?view=focus` and
+ * `?view=requests`. A page's other details (a tab, a filter) join the address in the design pass phase that first
+ * reads them, each typed from its one definition.
  */
 export function readRoute(url: URL): Route {
   const view = url.searchParams.get('view') as Section | null
@@ -101,6 +113,7 @@ export function readRoute(url: URL): Route {
   const theme = url.searchParams.get('theme')
   const by = url.searchParams.get('by')
   const status = url.searchParams.get('status')
+  const order = url.searchParams.get('order')
   return {
     page: url.searchParams.get('setup') === '1' ? 'setup' : 'app',
     section,
@@ -110,12 +123,15 @@ export function readRoute(url: URL): Route {
     theme: isThemeChoice(theme) ? theme : null,
     findQuery: section === 'find' ? url.searchParams.get('q') || null : null,
     ...requestsDetailsShown(section, {
-      requestsBy: isRequestsGrouping(by) ? by : null,
+      requestsBy: isListed(REQUESTS_GROUPINGS, by) ? by : null,
       requestsStatus: isCardGroupId(status) ? status : null,
       requestsArea: url.searchParams.get('area') || null,
       requestsClosed: url.searchParams.get('closed') === CLOSED_FLAG,
       requestsWords: url.searchParams.get('q') || null,
     }),
+    focusAreasWords: section === 'focus' ? url.searchParams.get('q') || null : null,
+    focusAreasOrder: section === 'focus' && isListed(FOCUS_AREA_ORDERS, order) ? order : null,
+    monthsOrder: section === 'past-focus' && isListed(MONTH_ORDERS, order) ? order : null,
   }
 }
 
@@ -131,7 +147,8 @@ export function writeRoute(url: URL, view: RoutePlace): URL {
   set('area', requests.requestsArea)
   set('closed', requests.requestsClosed ? CLOSED_FLAG : null)
   set('request', view.openRequest?.id ?? null)
-  set('q', view.section === 'find' ? view.findQuery : requests.requestsWords)
+  set('q', view.section === 'find' ? view.findQuery : view.section === 'focus' ? view.focusAreasWords : requests.requestsWords)
+  set('order', view.section === 'focus' ? view.focusAreasOrder : view.section === 'past-focus' ? view.monthsOrder : null)
   next.hash = ''
   return next
 }
@@ -139,14 +156,14 @@ export function writeRoute(url: URL, view: RoutePlace): URL {
 /**
  * The bar's place each page sits under, which the bar marks. Workspace and Machine and sync sit under the bar's "…"
  * and Find work under its own Find work link, which mark themselves (components/app-bar.tsx), so no place is marked
- * there. Until the design pass builds it (Phase 7), Build story opens My Work's home page, so it marks My Work.
+ * there. Suggested and Past focus are Focus areas' tabs, and Build story is reached from Past focus (design pass Phase 7).
  */
 const PLACE_OF_SECTION: Record<Section, MyWorkPlaceId | null> = {
   work: 'work',
   focus: 'focus',
   suggested: 'focus',
   'past-focus': 'focus',
-  'build-story': 'work',
+  'build-story': 'focus',
   requests: 'requests',
   'review-stack': 'review-stack',
   rules: 'rules',
@@ -206,6 +223,9 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
       requestsArea: route.requestsArea,
       requestsClosed: route.requestsClosed,
       requestsWords: route.requestsWords,
+      focusAreasWords: route.focusAreasWords,
+      focusAreasOrder: route.focusAreasOrder,
+      monthsOrder: route.monthsOrder,
       scrollAsk: openingScroll ? scrollAsk(openingScroll) : null,
       workspace: { mode: 'home', team: false, connected: false },
       showSpec: false,
@@ -215,8 +235,8 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
       listView: 'cards',
       filter: 'all',
       sort: 'attention',
-      // The home board opens as compact rows with a 56px picture (page-01, c-focus-overview); Full is one press away in
-      // its Artwork control, and a saved choice wins.
+      // The areas' pictures open compact (page-01): on Home's and Focus areas' cards, an area's header and Find work.
+      // Workspace changes it, and a saved choice wins.
       focusArtwork: 'compact',
     },
 
@@ -235,6 +255,11 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
     setFindQuery: (query) => navigate({ findQuery: query === '' ? null : query }, { replace: true }),
     // The same for Requests' find box, on its list.
     setRequestsWords: (words) => navigate({ requestsWords: words === '' ? null : words }, { replace: true }),
+    // And for Current's find box. An order chosen on Current or Past focus is a history entry, as a filter on Requests
+    // is (Back takes the last choice back), and leaves the window where it is: the choice sits at the list's top.
+    setFocusAreasWords: (words) => navigate({ focusAreasWords: words === '' ? null : words }, { replace: true }),
+    setFocusAreasOrder: (order) => navigate({ focusAreasOrder: order }),
+    setMonthsOrder: (order) => navigate({ monthsOrder: order }),
 
     openRequestDrawer: (request, options) => {
       const open: OpenRequest = { id: request.id, fromLiveFeed: requestInFeed(request.id) !== null, fallback: request, ...(options?.reply ? { replyAsked: true } : {}) }
@@ -296,6 +321,9 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
         state.view.requestsArea = next.requestsArea
         state.view.requestsClosed = next.requestsClosed
         state.view.requestsWords = next.requestsWords
+        state.view.focusAreasWords = next.focusAreasWords
+        state.view.focusAreasOrder = next.focusAreasOrder
+        state.view.monthsOrder = next.monthsOrder
         // Back and Forward land where the person left that page, once it has drawn again (App.tsx, lib/scroll-ask.ts).
         if (savedScrollY !== null) state.view.scrollAsk = scrollAsk({ to: 'position', y: savedScrollY })
       })

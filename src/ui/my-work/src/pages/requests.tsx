@@ -10,14 +10,13 @@
 // focus area's page (pages/focus-area.tsx) until the design pass takes it from there (Phase 8); the table has no other
 // use.
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowDownIcon, ArrowUpDownIcon, ChevronRightIcon, ExternalLinkIcon, InboxIcon, ListIcon, ListFilterIcon, PlusIcon, SearchIcon, TriangleAlertIcon, UsersIcon } from 'lucide-react'
+import { ArrowDownIcon, ArrowUpDownIcon, ChevronRightIcon, ExternalLinkIcon, InboxIcon, ListIcon, ListFilterIcon, PlusIcon, TriangleAlertIcon, UsersIcon } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from '@/components/ui/empty'
-import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -29,6 +28,7 @@ import { AgentMark } from '@/components/brand'
 import { focusViewHeading } from '@/components/app-shell'
 import { ErrorDetails } from '@/components/error-details'
 import { RunningFor } from '@/components/live-motion'
+import { FindBox, LeadLine, PageTab, PageTabs } from '@/components/page-controls'
 import { PANEL_SURFACE_CLASS_NAME, PANEL_TITLE_CLASS_NAME } from '@/components/panel'
 import { GroupLabel, ListStatus, RequestGroups, RequestListRow, RequestRow, ShowMoreRows } from '@/components/request-rows'
 import { RequestReadErrors } from '@/components/request-read-errors'
@@ -610,47 +610,30 @@ function RequestListRows({ requests, onOpen }: { requests: Request[]; onOpen: (r
 // ---------- The page ----------
 
 /** The page's line under its title (Codex's `.leadtext`). */
-function LeadLine({ children }: { children: ReactNode }) {
-  return <p data-requests-lead="" className="text-base text-muted-foreground md:text-lg">{children}</p>
-}
-
-/** A find box (Codex's `.searchbox`): its mark, then the words; its label is its placeholder, read by screen readers. */
-function FindBox({ label, words, onWords, className }: { label: string; words: string; onWords: (words: string) => void; className?: string }) {
-  return (
-    <InputGroup className={cn('bg-card', className)}>
-      <InputGroupInput type="search" value={words} onChange={(event) => onWords(event.target.value)} placeholder={label} aria-label={label} className="text-base md:text-base" />
-      <InputGroupAddon><SearchIcon aria-hidden="true" className="size-4.5" /></InputGroupAddon>
-    </InputGroup>
-  )
+function RequestsLead({ children }: { children: ReactNode }) {
+  return <LeadLine data-requests-lead="">{children}</LeadLine>
 }
 
 /**
- * One status tab: a link to its address (Back brings the last tab back; the area, the closed choice and the words go
- * with it), its words and its count. The one shown is `aria-current="true"`: the bar's Requests is the current page.
+ * One status tab (components/page-controls.tsx PageTab): a link to its address (Back brings the last tab back; the
+ * area, the closed choice and the words go with it), its words and its count.
  */
 function StatusTab({ status, label, count, current }: { status: CardGroupId | null; label: string; count: number; current: boolean }) {
   const href = useRequestsHref({ status })
-  return (
-    <a href={href} aria-current={current ? 'true' : undefined} data-status-tab={status ?? 'all'} onClick={placeLinkPress(() => useStore.getState().showRequests({ status }))}
-      className="-mb-px inline-flex min-h-11 items-center gap-2 rounded-sm border-b-2 border-transparent px-0.5 py-1.5 text-place whitespace-nowrap text-muted-foreground outline-none transition-colors hover:text-place-active-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-[current=true]:border-place-active-foreground aria-[current=true]:text-place-active-foreground">
-      {label}
-      <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground tabular">{count}</span>
-    </a>
-  )
+  return <PageTab href={href} onPress={() => useStore.getState().showRequests({ status })} current={current} label={label} count={count} data-status-tab={status ?? 'all'} />
 }
 
 /**
- * The status tabs (Codex's `.tabs`): All, then each group of the boards' one list (CARD_GROUPS), each with how many
- * requests it holds in this view (the area and closed choices applied, not the words in the find box). The one shown
- * is marked by its words' colour and the line under it.
+ * The status tabs: All, then each group of the boards' one list (CARD_GROUPS), each with how many requests it holds in
+ * this view (the area and closed choices applied, not the words in the find box).
  */
 function StatusTabs({ countOf, current }: { countOf: (tab: RequestsTab) => number; current: CardGroupId | null }) {
   const { t } = useI18n()
   return (
-    <nav aria-label={t('Status')} className="flex flex-wrap items-stretch gap-x-5 border-b border-border">
+    <PageTabs label={t('Status')}>
       <StatusTab status={null} label={t('All')} count={countOf('all')} current={current === null} />
       {CARD_GROUPS.map((group) => <StatusTab key={group.id} status={group.id} label={t(group.label)} count={countOf(group.id)} current={current === group.id} />)}
-    </nav>
+    </PageTabs>
   )
 }
 
@@ -780,7 +763,7 @@ function RequestsList() {
   const heard = !searching ? '' : interpolate(t(shown.length === 1 ? '{count} result' : '{count} results'), { count: shown.length })
   return (
     <div className="space-y-5 md:space-y-6">
-      <LeadLine>{lead}</LeadLine>
+      <RequestsLead>{lead}</RequestsLead>
       <div className="flex flex-wrap items-center gap-2.5">
         <FindBox label={t('Find a request')} words={words} onWords={(next) => useStore.getState().setRequestsWords(next)} className="basis-full md:basis-0 md:flex-1" />
         <FilterAndSort areas={areas} area={area} closedExist={requests.some((request) => request.closed)} closed={closed} />
@@ -820,7 +803,7 @@ function RequestsByAgent() {
   const open = useMemo(() => requests.filter((request) => !request.closed), [requests])
   return (
     <div className="space-y-5 md:space-y-6">
-      <LeadLine>{t('Open an agent to see its requests.')}</LeadLine>
+      <RequestsLead>{t('Open an agent to see its requests.')}</RequestsLead>
       <div className="flex flex-wrap items-center gap-2.5">
         <FindBox label={t('Find an agent or session')} words={words} onWords={setWords} className="basis-full md:basis-0 md:flex-1" />
         <Button asChild variant="outline">

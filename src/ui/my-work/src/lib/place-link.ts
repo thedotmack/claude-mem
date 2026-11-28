@@ -36,7 +36,8 @@ export function useFocusHref(focusAreaId: string): string {
 /** The place shown, as an address names it (without the open request), and the visit's theme, which the address carries. */
 const placeShown = ({ view }: { view: ViewState }) => ({
   section: view.section, focusChoice: view.focusChoice, findQuery: view.findQuery, requestsStatus: view.requestsStatus, requestsBy: view.requestsBy,
-  requestsArea: view.requestsArea, requestsClosed: view.requestsClosed, requestsWords: view.requestsWords, themeForThisVisit: view.themeForThisVisit,
+  requestsArea: view.requestsArea, requestsClosed: view.requestsClosed, requestsWords: view.requestsWords,
+  focusAreasWords: view.focusAreasWords, focusAreasOrder: view.focusAreasOrder, monthsOrder: view.monthsOrder, themeForThisVisit: view.themeForThisVisit,
 })
 
 /**

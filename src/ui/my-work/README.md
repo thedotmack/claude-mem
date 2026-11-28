@@ -20,7 +20,10 @@ npm run coverage   # checks every UI requirement is on screen, writes COVERAGE.m
 | --- | --- | --- |
 | My Work (home): what waits on you, the lead request, the others beside it, the first three focus areas | `src/pages/my-work.tsx`, lead choice in `src/live/home-lead.ts` | — |
 | A focus area's page: its header, main card, Cards, List, By agent, Team, then the build story's recap | `src/pages/focus-area.tsx` | — |
-| Focus areas: the focus area board (until design pass Phase 7), with the last focus change and its Undo | `src/pages/focus-areas.tsx` | — |
+| Focus areas, with the last focus change and its Undo above its tabs: Current (the kept areas in the owner's order, a find box and a sort) | `src/pages/focus-areas.tsx` | — |
+| Focus areas' Suggested tab: one suggestion at a time, Keep area, Dismiss, Rename, Merge, Undo | `src/pages/focus-areas-suggested.tsx` | Confirmation |
+| Focus areas' Past focus tab: the saved months, newest or busiest first, then the areas marked done | `src/pages/focus-areas-past.tsx`, orders in `src/live/past-focus.ts` | — |
+| Build story: the saved narrative, reached from Past focus | `src/pages/build-story.tsx` | — |
 | Requests: status tabs, one line per request, By agent, Team | `src/pages/requests.tsx` | — |
 | Request card, including the terminal-to-human transform | `src/components/request-card.tsx` | Terminal, Shimmer |
 | Request page: next move first, layers collapsed | `src/components/request-detail.tsx` | Chain of Thought, Task, Queue |

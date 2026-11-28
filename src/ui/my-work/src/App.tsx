@@ -22,7 +22,7 @@ import { sharedViewerOwner } from '@/live/shared-viewer-session'
 import { useCloudTrial } from '@/live/use-cloud-trial'
 import { StickyBanner } from '@/components/aceternity/sticky-banner'
 import { FocusAreaPage } from '@/pages/focus-area'
-import { FocusAreasBoard } from '@/pages/focus-areas'
+import { FocusAreas } from '@/pages/focus-areas'
 import { HomeDate, MyWork } from '@/pages/my-work'
 import { Requests } from '@/pages/requests'
 import { Req } from '@/spec/req'
@@ -41,8 +41,7 @@ import { workerMediaSource } from '@/components/observation-media/worker-media-s
 const SetupPage = lazy(() => import('@/setup/setup-page'))
 const MyRules = lazy(() => import('@/pages/my-rules').then(module => ({ default: module.MyRules })))
 const ReviewStack = lazy(() => import('@/pages/review-stack'))
-const SuggestedAreas = lazy(() => import('@/pages/suggested-areas').then(module => ({ default: module.SuggestedAreas })))
-const PastFocus = lazy(() => import('@/pages/past-focus').then(module => ({ default: module.PastFocus })))
+const BuildStory = lazy(() => import('@/pages/build-story').then(module => ({ default: module.BuildStory })))
 const FindWork = lazy(() => import('@/pages/find-work').then(module => ({ default: module.FindWork })))
 const Workspace = lazy(() => import('@/pages/workspace').then(module => ({ default: module.Workspace })))
 const MachineAndSync = lazy(() => import('@/pages/machine-sync').then(module => ({ default: module.MachineAndSync })))
@@ -118,7 +117,7 @@ function WorkspaceBeforeLoad() {
   const { t } = useI18n()
   const heading = pageHeading('workspace', t)
   return (
-    <ShellFrame heading={heading} compact={PAGE_FRAME.workspace.compact}>
+    <ShellFrame heading={heading} column={PAGE_FRAME.workspace.column}>
       <Suspense fallback={<PageLoading label={heading} />}><Workspace /></Suspense>
     </ShellFrame>
   )
@@ -154,7 +153,7 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const requestsStatus = useStore((state) => state.view.requestsStatus)
   const requestsBy = useStore((state) => state.view.requestsBy)
   const workspace = useWorkspace()
-  const { goToPage, goToFocus, openRequestDrawer, closeRequestDrawer, setWorkspace, playSampleDemo } = useStore.getState()
+  const { goToFocus, openRequestDrawer, closeRequestDrawer, setWorkspace, playSampleDemo } = useStore.getState()
   const focusAreaId = shownFocusAreaId({ section: 'work', focusChoice }, focusAreas)
   // The drawer always shows the current record of today's requests; an older goal-only request shows as it was passed.
   const liveOpenRequest = openRequest ? requests.find((request) => request.id === openRequest.id) ?? (openRequest.fromLiveFeed === false ? openRequest.fallback : null) : null
@@ -166,8 +165,6 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const onHome = view === 'work' && !focusAreaId
   // A focus area's page (or Other's) is My Work's `work` section with an area chosen.
   const onAreaPage = view === 'work' && focusAreaId !== null
-  // Build story opens the home page until the design pass builds its page (Phase 7).
-  const showsHome = onHome || view === 'build-story'
   // A focus area's page is named by its area; its own header shows the name, so the h1 is for screen readers there.
   const areaName = focusAreaId === OTHER_FOCUS_AREA_ID ? t('Other') : focusAreas.find((area) => area.id === focusAreaId)?.name
   // Requests is headed by its status tab or its grouping ("Idle requests", "Requests by agent").
@@ -175,21 +172,20 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
     : view === 'requests' ? requestsHeading({ requestsStatus, requestsBy }, t) : pageHeading(view, t)
   const frame = PAGE_FRAME[view]
   const crumb = crumbOf({ section: view, requestsBy })
-  // The same element at the same place for the home page and Build story, so moving between them keeps its own state.
-  const home = <MyWork />
-  // What each page shows. Focus areas is the focus area board until the design pass builds its page (Phase 7).
+  // What each page shows. Focus areas' three tabs are one page (pages/focus-areas.tsx), drawn at the same place for each,
+  // so moving between its tabs keeps the page and its tabs.
   const page: Record<Section, () => ReactNode> = {
     work: () => focusAreaId
-      ? <FocusAreaPage focusAreaId={focusAreaId} onOpen={openRequestDrawer} onReply={(request) => openRequestDrawer(request, { reply: true })} onOpenFocus={goToFocus} onOpenRules={() => goToPage('rules')} />
-      : home,
-    focus: () => <FocusAreasBoard />,
+      ? <FocusAreaPage focusAreaId={focusAreaId} onOpen={openRequestDrawer} onReply={(request) => openRequestDrawer(request, { reply: true })} onOpenFocus={goToFocus} />
+      : <MyWork />,
+    focus: () => <FocusAreas tab="focus" />,
     requests: () => <Requests />,
-    'build-story': () => home,
+    'build-story': () => <BuildStory />,
     workspace: () => <Workspace />,
     machine: () => <MachineAndSync />,
     find: () => <FindWork />,
-    suggested: () => <SuggestedAreas onOpenFocus={goToFocus} />,
-    'past-focus': () => <PastFocus onOpenFocus={goToFocus} />,
+    suggested: () => <FocusAreas tab="suggested" />,
+    'past-focus': () => <FocusAreas tab="past-focus" />,
     rules: () => <MyRules />,
     'review-stack': () => sample
       ? <Button asChild variant="outline"><a href={ownDataHref()}>{t('Open my Review Stack')}</a></Button>
@@ -225,8 +221,8 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
           <Req ids={['R10.3', 'R10.2', 'R8.1']} className="min-h-svh">
             {/* A focus area's page has its own header: its view heading, and the failure line in it (focus-header.tsx). */}
             <ShellFrame above={above} heading={heading} headingHidden={onAreaPage} mainRef={mainRef}
-              headingFocusTarget={frame.headingFocusTarget && !onAreaPage} compact={frame.compact} aboveHeading={crumb && <PageCrumb to={crumb} />}
-              headingAside={showsHome && <HomeDate />}
+              headingFocusTarget={frame.headingFocusTarget && !onAreaPage} column={frame.column} aboveHeading={crumb && <PageCrumb to={crumb} />}
+              headingAside={onHome && <HomeDate />}
               belowHeading={frame.reviewLine && !onAreaPage && <ReviewFailedLine />}
               below={
                 // Always mounted: its code loads after first paint, and closing keeps the loaded detail for a reopen.

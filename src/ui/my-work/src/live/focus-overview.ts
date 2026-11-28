@@ -54,16 +54,27 @@ export function focusOverview(areas: readonly FocusArea[], requests: readonly Re
   }
 }
 
-/** Every kept area not merged away, in owner order: the areas the focus board lists. */
+/** Every kept area not merged away, in owner order: the areas Focus areas lists. */
 export function keptFocusAreas(areas: readonly FocusArea[]): FocusArea[] {
   return areas.filter((area) => area.status === 'kept' && !area.mergedInto).sort(byFocusPriority)
 }
 
 /**
- * The board's order (c-focus-overview, page-01): areas that need the owner first, then the rest, each part keeping the
- * owner's saved order. Display only: the saved order (ownerRank) is unchanged, so the area menu's "Move up" still
- * counts in it (Phase 6).
+ * Areas that need the owner first, then the rest, each part keeping the owner's saved order. Display only: the saved
+ * order (ownerRank) is unchanged, so the area menu's "Move up" still counts in it (Phase 6).
  */
 export function needsOwnerFirst(rows: readonly FocusOverviewRow[]): FocusOverviewRow[] {
   return [...rows.filter((row) => row.needsYou > 0), ...rows.filter((row) => row.needsYou === 0)]
+}
+
+/**
+ * How Focus areas' Current tab orders the kept areas (design pass Phase 7, Codex D03): the owner's priority order, the
+ * default, or the areas that need the owner first. The one definition: the tab words each in a Record over it.
+ */
+export const FOCUS_AREA_ORDERS = ['priority', 'needs-you'] as const
+export type FocusAreaOrder = (typeof FOCUS_AREA_ORDERS)[number]
+
+/** The kept areas (focusOverview's `areas`, in the owner's order) in the order chosen. */
+export function focusAreasInOrder(rows: readonly FocusOverviewRow[], order: FocusAreaOrder): FocusOverviewRow[] {
+  return order === 'priority' ? [...rows] : needsOwnerFirst(rows)
 }

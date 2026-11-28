@@ -13,6 +13,8 @@ import { createBoundStore } from './create-store.ts'
 import { OLDEST_MIGRATED_PREFERENCES_VERSION, PREFERENCES_STORAGE_KEY, PREFERENCES_VERSION } from './preferences.ts'
 import { activePlace, NO_PAGE_DETAILS, readRoute, REQUESTS_GROUPINGS, themeChoiceInUse, writeRoute } from './slices/view-slice.ts'
 import { CARD_GROUPS } from '../live/card-groups.ts'
+import { FOCUS_AREA_ORDERS } from '../live/focus-overview.ts'
+import { MONTH_ORDERS } from '../live/past-focus.ts'
 import { NOT_SORTED_AREA, requestsAreaChoices } from '../live/requests-areas.ts'
 import { OTHER_FOCUS_AREA_ID } from '../data.ts'
 import type { FocusChangeRecord, StoreEnvironment } from './store-types.ts'
@@ -438,12 +440,17 @@ describe('where the person is', () => {
       'http://localhost/?view=requests&closed=1',
       'http://localhost/?view=requests&q=viewer%20sync',
       'http://localhost/?view=requests&status=idle&area=fa-sync&closed=1&request=r1&q=sync',
+      'http://localhost/?view=focus&q=viewer%20sync',
+      ...FOCUS_AREA_ORDERS.map((order) => `http://localhost/?view=focus&order=${order}`),
+      `http://localhost/?view=focus&q=sync&order=${FOCUS_AREA_ORDERS[1]}`,
+      ...MONTH_ORDERS.map((order) => `http://localhost/?view=past-focus&order=${order}`),
     ]
     for (const href of hrefs) {
       const route = readRoute(new URL(href))
       const place = {
         section: route.section, focusChoice: route.focusChoice, openRequest: route.requestId ? { id: route.requestId, fromLiveFeed: null, fallback: null } : null, findQuery: route.findQuery,
         requestsStatus: route.requestsStatus, requestsBy: route.requestsBy, requestsArea: route.requestsArea, requestsClosed: route.requestsClosed, requestsWords: route.requestsWords,
+        focusAreasWords: route.focusAreasWords, focusAreasOrder: route.focusAreasOrder, monthsOrder: route.monthsOrder,
       }
       // Only what writeRoute writes can come back: the clean address keeps just the source, which is not the place's.
       const clean = new URL('http://localhost/')
@@ -487,6 +494,68 @@ describe('where the person is', () => {
     assert.deepEqual([store.getState().view.section, store.getState().view.findQuery], ['find', 'viewer'])
     store.getState().setFindQuery('')
     assert.equal(urls.at(-1)?.href, 'http://localhost/?source=sample&view=find', 'clearing the box clears the address')
+  })
+
+  it('Focus areas\' Current find words and order, and Past focus\'s order, live in the address on their tab only: each round-trips onto a clean address; empty, unknown or on another page they read as none', () => {
+    const on = (section: 'focus' | 'past-focus', details: Partial<typeof NO_PAGE_DETAILS>) => writeRoute(new URL('http://localhost/'), { section, openRequest: null, ...NO_PAGE_DETAILS, ...details })
+    for (const order of FOCUS_AREA_ORDERS) {
+      const written = on('focus', { focusAreasOrder: order })
+      assert.equal(written.href, `http://localhost/?view=focus&order=${order}`)
+      assert.deepEqual([readRoute(written).focusAreasOrder, readRoute(written).monthsOrder], [order, null], order)
+    }
+    for (const order of MONTH_ORDERS) {
+      const written = on('past-focus', { monthsOrder: order })
+      assert.equal(written.href, `http://localhost/?view=past-focus&order=${order}`)
+      assert.deepEqual([readRoute(written).monthsOrder, readRoute(written).focusAreasOrder], [order, null], order)
+    }
+    const words = on('focus', { focusAreasWords: 'viewer sync' })
+    assert.deepEqual([words.href, readRoute(words).focusAreasWords, readRoute(words).requestsWords, readRoute(words).findQuery], ['http://localhost/?view=focus&q=viewer+sync', 'viewer sync', null, null])
+    const both = on('focus', { focusAreasWords: 'sync', focusAreasOrder: FOCUS_AREA_ORDERS[1] })
+    assert.deepEqual(readRoute(both), { ...readRoute(new URL('http://localhost/?view=focus')), focusAreasWords: 'sync', focusAreasOrder: FOCUS_AREA_ORDERS[1] })
+    // Empty, or a value neither list names, reads as none; one tab's order is no order of the other's.
+    assert.deepEqual([readRoute(new URL('http://localhost/?view=focus&q=')).focusAreasWords, readRoute(new URL('http://localhost/?view=focus&order=')).focusAreasOrder], [null, null])
+    for (const order of ['newest-first', 'Priority', 'oldest', ...MONTH_ORDERS]) assert.equal(readRoute(new URL(`http://localhost/?view=focus&order=${order}`)).focusAreasOrder, null, order)
+    for (const order of ['oldest', 'Newest', ...FOCUS_AREA_ORDERS]) assert.equal(readRoute(new URL(`http://localhost/?view=past-focus&order=${order}`)).monthsOrder, null, order)
+    // On another page none of them is a detail of it, nor written.
+    for (const href of [`http://localhost/?view=suggested&q=sync&order=${FOCUS_AREA_ORDERS[1]}`, `http://localhost/?q=sync&order=${MONTH_ORDERS[1]}`, `http://localhost/?view=requests&order=${FOCUS_AREA_ORDERS[1]}`]) {
+      const route = readRoute(new URL(href))
+      assert.deepEqual([route.focusAreasWords, route.focusAreasOrder, route.monthsOrder], [null, null, null], href)
+    }
+    const elsewhere = writeRoute(new URL('http://localhost/'), { section: 'suggested', openRequest: null, ...NO_PAGE_DETAILS, focusAreasWords: 'sync', focusAreasOrder: FOCUS_AREA_ORDERS[1], monthsOrder: MONTH_ORDERS[1] })
+    assert.equal(elsewhere.href, 'http://localhost/?view=suggested')
+  })
+
+  it('on Current each word replaces the entry and an order is a history entry; another page drops them, and Back brings the words and the order again', () => {
+    const { store, urls, back } = testStore({ href: 'http://localhost/?source=sample&view=focus' })
+    const asked = store.getState().view.scrollAsk?.sequence
+    store.getState().setFocusAreasWords('vie')
+    store.getState().setFocusAreasWords('viewer')
+    assert.deepEqual(urls.slice(-2), [
+      { href: 'http://localhost/?source=sample&view=focus&q=vie', replace: true },
+      { href: 'http://localhost/?source=sample&view=focus&q=viewer', replace: true },
+    ], 'each word replaces the entry: Back leaves Current, not one letter')
+    const [, needsYouFirst] = FOCUS_AREA_ORDERS
+    store.getState().setFocusAreasOrder(needsYouFirst)
+    const chosen = `http://localhost/?source=sample&view=focus&q=viewer&order=${needsYouFirst}`
+    assert.deepEqual(urls.at(-1), { href: chosen, replace: false })
+    assert.equal(store.getState().view.scrollAsk?.sequence, asked, 'an order asks for no scroll')
+    // An area's page drops them; Back to Current brings them again, so the list is the one the window was scrolled on.
+    store.getState().goToFocus(LOCAL_MODEL.focusAreas[0].id)
+    assert.deepEqual([store.getState().view.focusAreasWords, store.getState().view.focusAreasOrder, new URL(urls.at(-1)!.href).searchParams.has('order')], [null, null, false])
+    back(chosen)
+    assert.deepEqual([store.getState().view.section, store.getState().view.focusAreasWords, store.getState().view.focusAreasOrder], ['focus', 'viewer', needsYouFirst])
+    store.getState().setFocusAreasWords('')
+    assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&view=focus&order=${needsYouFirst}`, 'clearing the box clears the words from the address')
+    // Past focus's order: a history entry on its tab; a tab of its own opens with none.
+    store.getState().goToPage('past-focus')
+    assert.equal(store.getState().view.focusAreasOrder, null)
+    const [, busiestFirst] = MONTH_ORDERS
+    store.getState().setMonthsOrder(busiestFirst)
+    assert.deepEqual(urls.at(-1), { href: `http://localhost/?source=sample&view=past-focus&order=${busiestFirst}`, replace: false })
+    store.getState().goToPage('build-story')
+    assert.equal(new URL(urls.at(-1)!.href).searchParams.has('order'), false)
+    back(`http://localhost/?source=sample&view=past-focus&order=${busiestFirst}`)
+    assert.deepEqual([store.getState().view.section, store.getState().view.monthsOrder], ['past-focus', busiestFirst])
   })
 
   it('Requests\' status tab and grouping live in the address on its page only: each round-trips, and a value neither list names, or another page, reads as none', () => {
@@ -672,8 +741,9 @@ describe('where the person is', () => {
   it('each place opens the page its address names, and the bar marks the place each page sits under', () => {
     for (const place of MY_WORK_PLACES) assert.equal(readRoute(new URL(place.address, 'http://localhost/')).section, place.id, place.label)
     const marked = (href: string) => activePlace(readRoute(new URL(href)))
-    assert.deepEqual(['/', '/?view=focus', '/?view=suggested', '/?view=past-focus', '/?focus=fa-sync', '/?focus=other', '/?view=requests', '/?view=review-stack', '/?view=rules&tab=dismissed']
-      .map((path) => marked(`http://localhost${path}`)), ['work', 'focus', 'focus', 'focus', 'focus', 'focus', 'requests', 'review-stack', 'rules'])
+    // Focus areas' tabs and the Build story page reached from Past focus sit under Focus areas (design pass Phase 7).
+    assert.deepEqual(['/', '/?view=focus', '/?view=suggested', '/?view=past-focus', '/?view=build-story', '/?focus=fa-sync', '/?focus=other', '/?view=requests', '/?view=review-stack', '/?view=rules&tab=dismissed']
+      .map((path) => marked(`http://localhost${path}`)), ['work', 'focus', 'focus', 'focus', 'focus', 'focus', 'focus', 'requests', 'review-stack', 'rules'])
     // Find work, Workspace and Machine and sync are reached from the bar's own links, which mark themselves: no place.
     assert.deepEqual(['/?view=find', '/?view=workspace', '/?view=machine'].map((path) => marked(`http://localhost${path}`)), [null, null, null])
   })

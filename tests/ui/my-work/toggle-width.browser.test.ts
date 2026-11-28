@@ -32,8 +32,8 @@ type ItemSamples = { label: string; chosen: number[]; notChosen: number[]; check
   const styles = css.build(scanner.scan());
   // The stylesheet's @font-face rules ask for ./files/<name>.woff2 (Geist and Geist Mono); widths depend on the font,
   // so the real files are served (myWorkFontResponse).
-  // The page imports its focus artwork (.webp) and the focus board's stylesheet. Neither styles the toggles, and
-  // the one-file fixture bundle has nowhere to put them, so both load empty.
+  // The page imports its focus artwork (.webp) and the artwork's stylesheet (components/focus-artwork.css). Neither
+  // styles the toggles, and the one-file fixture bundle has nowhere to put them, so both load empty.
   const bundle = compileBrowserFixture(`
     import React from './src/ui/my-work/node_modules/react';
     import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
@@ -51,7 +51,7 @@ type ItemSamples = { label: string; chosen: number[]; notChosen: number[]; check
     // App.tsx mounts the page inside these two providers.
     createRoot(document.getElementById('root')).render(
       <MotionConfig reducedMotion="user"><TooltipProvider delayDuration={150}><main style={{ padding: 16 }}>
-        <FocusAreaPage focusAreaId="fa-viewer" onOpen={ignore} onOpenFocus={ignore} onOpenRules={ignore} />
+        <FocusAreaPage focusAreaId="fa-viewer" onOpen={ignore} onOpenFocus={ignore} />
       </main></TooltipProvider></MotionConfig>);
     const group = (name) => document.querySelector('[data-slot="toggle-group"][aria-label="' + name + '"]');
     const items = (name) => [...(group(name)?.querySelectorAll('[data-slot="toggle-group-item"]') ?? [])];

@@ -8,10 +8,11 @@ import storytelling from '@/assets/focus/storytelling.webp'
 import momentum from '@/assets/focus/momentum.webp'
 import wellbeing from '@/assets/focus/wellbeing.webp'
 import { useI18n } from '@/lib/i18n'
+import './focus-artwork.css'
 
 /**
- * An area's bundled concept illustration (the home page's cards draw it in a band of their own). A render or refresh
- * never makes a paid image-generation request.
+ * An area's bundled concept illustration (the home page's and Focus areas' cards draw it in a box of their own). A
+ * render or refresh never makes a paid image-generation request.
  */
 export function focusArtworkFor(area: FocusArea) {
   const bySubject = (subject: string) => {

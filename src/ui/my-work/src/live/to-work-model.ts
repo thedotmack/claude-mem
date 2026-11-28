@@ -687,7 +687,7 @@ function toBuildStory(story: WorkViewBuildStory | null, now: number): BuildStory
   const recap = blocks.find((block) => !block.startsWith('#'))
   if (!recap) return null
   const paragraphs = blocks.map((block) => block.replace(/^#+\s*/, ''))
-  // Which blocks were headings: the sheet draws them as headings over their paragraphs (c-work-story-sheet).
+  // Which blocks were headings: the Build story page draws them as headings over their paragraphs (c-work-story-sheet).
   const chapters: StoryChapter[] = []
   for (const block of blocks) {
     if (block.startsWith('#')) chapters.push({ heading: block.replace(/^#+\s*/, ''), paragraphs: [] })

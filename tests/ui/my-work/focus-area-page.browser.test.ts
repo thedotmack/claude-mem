@@ -421,8 +421,8 @@ it.skipIf(!chromeExecutablePath)('the area menu: a "…" of 44px or more, rows u
     expect(done.items.at(-1)!.name).toBe('Back in focus');
     expect(done.items.some((item) => item.name.startsWith('Move'))).toBe(false);
     await closeMenu();
-    // Focus areas, which the area has left, says why and offers the same Undo (it did when its board was on the home
-    // page; Phase 6 quality review, finding 2).
+    // Focus areas, whose Current tab the area has left, says why and offers the same Undo (it did when its board was on
+    // the home page; Phase 6 quality review, finding 2).
     await page!.evaluate(`window.store.getState().goToPage('focus')`);
     await waitFor(`new URLSearchParams(location.search).get('view') === 'focus' && document.getElementById('focus-areas') && document.querySelector('[data-change-bar="saved"]')`, 'the change on Focus areas');
     expect(await page!.evaluate(`document.querySelector('[data-change-bar="saved"] p').textContent`)).toBe('Marked “Cloud sync” done.');

@@ -10,7 +10,7 @@ import {
 } from '../../helpers/chrome-devtools';
 import { THEME_PRE_PAINT_SCRIPT } from '../../../src/ui/my-work/src/lib/theme-pre-paint';
 import { THEME_CHOICES } from '../../../src/ui/my-work/src/lib/theme';
-import { PAGE_FRAME } from '../../../src/ui/my-work/src/lib/page-frame';
+import { FOCUS_AREAS_TABS, PAGE_FRAME } from '../../../src/ui/my-work/src/lib/page-frame';
 import { FIND_RESULT_GROUPS } from '../../../src/ui/my-work/src/live/find-work';
 import { WORK_VIEW_SECTIONS } from '../../../src/shared/work-view-pages';
 import { MEMORY_PLACE, MY_WORK_PLACES } from '../../../src/ui/app-places';
@@ -157,8 +157,8 @@ beforeAll(async () => {
         return startWorkSource(failing);
       } });
     }
-    // \`&areas=many\`: every model carries a second copy of each kept area, so the focus area board has more areas than
-    // it shows at first (FOCUS_OVERVIEW_FIRST_AREAS) and its Show all / Show priority areas fold.
+    // \`&areas=many\`: every model carries a second copy of each kept area, so Focus areas' Current tab is taller than a
+    // short window.
     if (new URLSearchParams(location.search).get('areas') === 'many') {
       const withMoreAreas = (model) => ({ ...model, focusAreas: [...model.focusAreas, ...model.focusAreas.filter((area) => area.status === 'kept')
         .map((area) => ({ ...area, id: area.id + '-again', name: area.name + ' again', subFocuses: [] }))] });
@@ -360,17 +360,17 @@ async function pressPlace(name: string, { phone = false } = {}) {
     await pressPlace('My Rules');
     await waitFor(`new URLSearchParams(location.search).get('view') === 'rules' && document.querySelector('main h1')?.textContent === 'My Rules'`, 'My Rules');
     expect(currentPlace(await page!.evaluate('window.headerControls()'))).toEqual(['My Rules']);
-    // Focus areas is the focus area board, a page of its own since Home gave it up (design pass Phase 6), opened at its
-    // top, until Phase 7 builds the page with its tabs.
+    // Focus areas, a page of its own since Home gave it up (design pass Phase 6), opened at its top on its Current tab.
     await pressPlace('Focus areas');
-    await waitFor(`new URLSearchParams(location.search).get('view') === 'focus' && document.getElementById('focus-areas')`, 'Focus areas');
+    await waitFor(`new URLSearchParams(location.search).get('view') === 'focus' && document.querySelector('[data-focus-areas-tab]')`, 'Focus areas');
     await waitFor(`scrollY === 0 && document.querySelector('main h1')?.textContent === 'Focus areas'`, 'Focus areas from its top');
     expect(currentPlace(await page!.evaluate('window.headerControls()'))).toEqual(['Focus areas']);
-    // Past focus, where areas marked done go, has a quiet link on the board until Focus areas has its tabs (Phase 7).
-    const pastFocus = `[...document.querySelectorAll('#focus-areas a[href]')].find((link) => link.textContent.trim() === 'Past focus')`;
-    expect(await page!.evaluate(`[new URL(${pastFocus}.href).searchParams.get('view'), new URL(${pastFocus}.href).searchParams.get('source')]`)).toEqual(['past-focus', 'sample']);
+    // Past focus, where areas marked done go, is Focus areas' third tab (design pass Phase 7): a real link to its page.
+    const [, , PAST_FOCUS_TAB] = FOCUS_AREAS_TABS;
+    const pastFocus = `document.querySelector('[data-focus-areas-tab="${PAST_FOCUS_TAB}"]')`;
+    expect(await page!.evaluate(`[new URL(${pastFocus}.href).searchParams.get('view'), new URL(${pastFocus}.href).searchParams.get('source')]`)).toEqual([PAST_FOCUS_TAB, 'sample']);
     await page!.evaluate(`${pastFocus}.click()`);
-    await waitFor(`new URLSearchParams(location.search).get('view') === 'past-focus' && document.querySelector('main h1')?.textContent === 'Past focus'`, 'Past focus');
+    await waitFor(`new URLSearchParams(location.search).get('view') === '${PAST_FOCUS_TAB}' && document.querySelector('main h1')?.textContent === 'Past focus'`, 'Past focus');
     expect(currentPlace(await page!.evaluate('window.headerControls()'))).toEqual(['Focus areas']);
     // A focus area's page sits under Focus areas; its own header names it, so the page's h1 is for screen readers.
     await page!.evaluate(`window.store.getState().goToFocus(window.store.getState().work.load.model.focusAreas[0].id)`);
@@ -394,21 +394,25 @@ async function pressPlace(name: string, { phone = false } = {}) {
   // 1.7–1.9s here (2026-11-28, three runs); 30s for a slow CI runner.
 }, 30_000);
 
-(chromeExecutablePath ? it : it.skip)('each press of Focus areas shows every area, also after the person folded the board back to its first areas', async () => {
+(chromeExecutablePath ? it : it.skip)('Focus areas shows every kept area, and a press of the bar\'s Focus areas on its Suggested or Past focus tab opens Current', async () => {
   await openShell({ query: '&areas=many' });
   try {
     await desktop();
     await pressPlace('Focus areas');
-    const toggle = `[...document.querySelectorAll('#focus-areas button[aria-expanded]')].find((button) => /^Show (all|priority)/.test(button.textContent.trim()))`;
-    await waitFor(`${toggle}?.getAttribute('aria-expanded') === 'true'`, 'every area shown');
-    await page!.evaluate(`${toggle}.click()`);
-    await waitFor(`${toggle}.getAttribute('aria-expanded') === 'false'`, 'the board folded to its first areas');
-    // The page shown is Focus areas already; pressing it again is the person asking for every area again.
-    await pressPlace('Focus areas');
-    await waitFor(`${toggle}.getAttribute('aria-expanded') === 'true'`, 'every area shown again');
+    // Every kept area is a card at once: no fold to a first few (the sample's kept areas, each twice here).
+    const kept = await page!.evaluate(`window.store.getState().work.load.model.focusAreas.filter((area) => area.status === 'kept' && !area.mergedInto).length`);
+    await waitFor(`document.querySelectorAll('[data-focus-area-card]').length === ${kept}`, 'every area shown');
+    const [CURRENT_TAB, ...otherTabs] = FOCUS_AREAS_TABS;
+    for (const tab of otherTabs) {
+      await page!.evaluate(`document.querySelector('[data-focus-areas-tab="${tab}"]').click()`);
+      await waitFor(`new URLSearchParams(location.search).get('view') === '${tab}'`, `the ${tab} tab`);
+      expect(currentPlace(await page!.evaluate('window.headerControls()'))).toEqual(['Focus areas']);
+      await pressPlace('Focus areas');
+      await waitFor(`new URLSearchParams(location.search).get('view') === '${CURRENT_TAB}' && document.querySelectorAll('[data-focus-area-card]').length === ${kept}`, 'Current again');
+    }
     expect(fixtureErrors).toEqual([]);
   } finally { await closeShell(); }
-  // 1–2s here (2026-11-27); 30s for a slow CI runner.
+  // 1–2s here (2026-11-28); 30s for a slow CI runner.
 }, 30_000);
 
 (chromeExecutablePath ? it : it.skip)('the bar draws on the loading screen and its places work there; the content area is kept, not shaped like navigation', async () => {
@@ -709,11 +713,10 @@ async function chooseInWorkspace(row: string, option: string) {
 
 /**
  * Every picture on the page has finished, drawn or failed. This fixture loads the artwork empty (its bundle has nowhere
- * to put a .webp) and the focus board's own stylesheet empty, so each board picture is a 1000x667 box until it fails and
- * hides itself (components/focus-artwork.tsx): the page shrinks by those boxes over the next frames. Shrinking above the
- * window, it lets the browser's scroll anchoring move the window (to the top, once, after Forward: Phase 6 verify, a
- * frame-by-frame timeline) until the app's hold puts it back, and a reload in that frame saved the top. Real artwork
- * has its size from the board's stylesheet and loads.
+ * to put a .webp), so each picture fails and hides itself (pages/focus-areas.tsx AreaCard). On the focus board before
+ * design pass Phase 7 a failing picture was a 1000x667 box that shrank the page above the window, which let the
+ * browser's scroll anchoring move the window until the app's hold put it back (Phase 6 verify, a frame-by-frame
+ * timeline); Current's pictures sit in boxes of a fixed size, and the wait stays so a reload never lands in such a frame.
  */
 const ARTWORK_DONE = `[...document.querySelectorAll('main img')].every((image) => image.complete)`;
 

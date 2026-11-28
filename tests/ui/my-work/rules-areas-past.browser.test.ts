@@ -11,12 +11,26 @@ import { THEME_PRE_PAINT_SCRIPT } from '../../../src/ui/my-work/src/lib/theme-pr
 import { RULE_DECISIONS } from '../../../src/ui/my-work/src/live/rule-actions';
 import { SUGGESTION_DECISIONS } from '../../../src/ui/my-work/src/live/to-focus-model';
 import { SAMPLE_STATES } from '../../../src/ui/my-work/src/live/sample-source';
+import { FOCUS_AREAS_TABS } from '../../../src/ui/my-work/src/lib/page-frame';
+import { FOCUS_AREA_ORDERS, focusOverview, keptFocusAreas } from '../../../src/ui/my-work/src/live/focus-overview';
+import { ASKS_SHOWN_FIRST, MONTH_ORDERS, monthsInOrder } from '../../../src/ui/my-work/src/live/past-focus';
+import { datedChaptersNewestFirst, datedHeading, LATEST_ENTRIES, storyChapters } from '../../../src/ui/my-work/src/live/build-story';
+import type { BuildStory } from '../../../src/ui/my-work/src/live/work-data-source';
+import { NOT_SORTED_AREA } from '../../../src/ui/my-work/src/live/requests-areas';
+import { OTHER_FOCUS_AREA_ID, type FocusArea, type Request } from '../../../src/ui/my-work/src/data';
+import { SAMPLE_CURRENT_PERIOD, SAMPLE_FOCUS_AREAS, SAMPLE_PAST_PERIODS } from '../../../src/ui/my-work/src/data-goals';
 
 failOnCiWithoutChrome('CI requires Chrome for the My Rules, Suggested areas and Past focus regressions.');
 
 /**
- * My Rules, Suggested areas and Past focus (Phase 7 of the pro-max-v16 plan and its fix round), on the real App with
- * the sample source, the app's real stylesheet and its Geist font:
+ * My Rules, and Focus areas' tabs (Current, Suggested, Past focus) with the Build story page (Phase 7 of the
+ * pro-max-v16 plan and its fix round; design pass Phase 7), on the real App with the sample source, the app's real
+ * stylesheet and its Geist font:
+ * - Focus areas: the tabs (lib/page-frame.ts FOCUS_AREAS_TABS) with their counts; Current's cards in the owner's order,
+ *   its find box and its Needs you first (both kept by Back), then Other and the unsorted; Suggested shows one
+ *   suggestion at a time, every decision of the visit keeps its Undo, and undoing puts everything back (sample data: a
+ *   save changes only the page's own model); Past focus lists the months newest first (or busiest first), the areas
+ *   marked done after them, and the way to the Build story page;
  * - G1: each page holds one solid orange button, which moves on after a decision; no decision card is an alert;
  * - the phone's bottom bar never covers Approve or Reject at 390, at any scroll position, and the rule's sentence is
  *   whole on the first screen and while Approve or Reject has focus;
@@ -27,7 +41,10 @@ failOnCiWithoutChrome('CI requires Chrome for the My Rules, Suggested areas and 
  * Decision and state values come from their one definitions (state-machines.md), never typed again here.
  */
 const [APPROVED, REJECTED] = RULE_DECISIONS;
-const [KEPT] = SUGGESTION_DECISIONS;
+const [KEPT, , DISMISSED] = SUGGESTION_DECISIONS;
+const [CURRENT_TAB, SUGGESTED_TAB, PAST_FOCUS_TAB] = FOCUS_AREAS_TABS;
+const [, NEEDS_YOU_FIRST] = FOCUS_AREA_ORDERS;
+const [, BUSIEST_FIRST] = MONTH_ORDERS;
 const sampleState = (name: (typeof SAMPLE_STATES)[number]) => {
   const state = SAMPLE_STATES.find((entry) => entry === name);
   if (!state) throw new Error(`No sample state ${name} in SAMPLE_STATES`);
@@ -97,10 +114,27 @@ async function phone(width = 390) {
   await page!.settle();
 }
 
+/** A real mouse press (pointer down, then up) on the middle of what `expression` finds, as a person clicks. */
+async function mousePress(expression: string) {
+  const point = await page!.evaluate(`(() => { const box = (${expression}).getBoundingClientRect(); return { x: box.left + box.width / 2, y: box.top + box.height / 2 }; })()`);
+  await page!.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0 });
+  await page!.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1 });
+  await page!.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1 });
+  await page!.settle();
+}
+
+/** Picks the order with these words in the page's sort choice (components/page-controls.tsx SortSelect): a press opens it, a press on an order picks it. */
+async function chooseSort(words: string) {
+  await mousePress('document.querySelector("[data-sort-select]")');
+  await waitFor('document.querySelector("[role=listbox]")', 'the orders');
+  await mousePress(`[...document.querySelectorAll("[role=option]")].find((option) => option.textContent.trim() === ${JSON.stringify(words)})`);
+  await waitFor(`!document.querySelector("[role=listbox]") && document.querySelector("[data-sort-select]").textContent.includes(${JSON.stringify(words)})`, `the order ${words}`);
+}
+
 /** Moves to another page of the App and back, so the page under test mounts afresh on the model now in the store. */
 async function remount(view: string) {
   await page!.evaluate(`history.pushState(null, "", "?source=sample&view=suggested"); dispatchEvent(new PopStateEvent("popstate"))`);
-  await waitFor('window.buttonsNamed("^Keep$").length > 0', 'Suggested areas');
+  await waitFor('window.buttonsNamed("^Keep area$").length > 0', 'Suggested areas');
   await page!.evaluate(`history.pushState(null, "", "?source=sample&view=${view}"); dispatchEvent(new PopStateEvent("popstate"))`);
   await page!.settle();
 }
@@ -170,6 +204,8 @@ beforeAll(async () => {
       if (!bar) return ['no bottom bar'];
       return window.buttonsNamed('^(Approve|Reject)$').filter((button) => { const box = button.getBoundingClientRect(); return box.bottom > bar.top && box.top < bar.bottom && box.top < innerHeight; }).map(nameOf);
     };
+    // Focus areas' tabs as drawn: each one's page id and whether it is the one shown.
+    window.tabsShown = () => [...document.querySelectorAll('[data-focus-areas-tab]')].map((tab) => ({ tab: tab.dataset.focusAreasTab, current: tab.getAttribute('aria-current') === 'true' }));
     window.currentRuleId = () => document.querySelector('#decide [data-slot=confirmation][id^=decide-]')?.id.slice('decide-'.length) ?? null;
     window.upNextIds = () => [...document.querySelectorAll('#decide [data-slot=queue-row]')].map((row) => row.dataset.ruleId);
     // Where focus is, and whether it shows (the Button ring is a box-shadow).
@@ -255,19 +291,17 @@ it.skipIf(!chromeExecutablePath)('each page holds one orange button, which moves
     await waitFor(`document.querySelector("[data-slot=decision-result][data-decision=${APPROVED}]") && window.currentRuleId() === "${afterSecond}"`, 'the rule after the decided one');
     expect(await page!.evaluate('window.buttonsNamed("^Undo$").length > 0')).toBe(true);
     expect(await page!.evaluate('window.orangeButtons()')).toEqual(['Approve']);
-    // The page's other places to decide have no orange either.
+    // Suggested holds one suggestion at a time, so one Keep area, the page's one orange button.
     await page!.evaluate('history.pushState(null, "", "?source=sample&view=suggested"); dispatchEvent(new PopStateEvent("popstate"))');
-    await waitFor('window.buttonsNamed("^Keep$").length > 0', 'Suggested areas');
-    expect(await page!.evaluate('window.orangeButtons()')).toEqual(['Keep']);
-    const keeps = await page!.evaluate('window.buttonsNamed("^Keep$").map((button) => button.dataset.variant)');
-    expect(keeps[0]).toBe('default');
-    expect(keeps.slice(1).every((variant: string) => variant === 'outline')).toBe(true);
-    await page!.evaluate('window.buttonsNamed("^Keep$")[0].click()');
-    // Kept: that card is a one-line result, and the orange Keep moved to the next card still waiting.
+    await waitFor('window.buttonsNamed("^Keep area$").length > 0', 'Suggested areas');
+    expect(await page!.evaluate('window.orangeButtons()')).toEqual(['Keep area']);
+    expect(await page!.evaluate('document.querySelectorAll("[data-slot=suggested-area-card][data-state=approval-requested]").length')).toBe(1);
+    await page!.evaluate('window.buttonsNamed("^Keep area$")[0].click()');
+    // Kept: a one-line result above the next suggestion, whose Keep area is the orange one now.
     await waitFor(`document.querySelector("[data-slot=suggested-area-card][data-decision=${KEPT}]")`, 'the kept result');
-    expect(await page!.evaluate('window.orangeButtons()')).toEqual(['Keep']);
+    expect(await page!.evaluate('window.orangeButtons()')).toEqual(['Keep area']);
     await page!.evaluate('history.pushState(null, "", "?source=sample&view=past-focus"); dispatchEvent(new PopStateEvent("popstate"))');
-    await waitFor('document.querySelector("[data-slot=timeline-date]")', 'Past focus');
+    await waitFor('document.querySelector("[data-slot=month-row]")', 'Past focus');
     expect(await page!.evaluate('window.orangeButtons()')).toEqual([]);
     expect(fixtureErrors).toEqual([]);
   } finally {
@@ -669,31 +703,44 @@ it.skipIf(!chromeExecutablePath)('the card stays on the rule being read: a stron
   }
 }, TEST_LIMIT_MS);
 
-it.skipIf(!chromeExecutablePath)('Past focus: a month keeps its state when the order changes, a read failure offers Try again only when pressed, and lines stay under 75 characters', async () => {
+it.skipIf(!chromeExecutablePath)('Past focus: the months newest first, then busiest first with an opened month still open; the areas marked done after them; a read failure offers Try again only when pressed; lines stay under 75 characters', async () => {
   try {
     await openPage('&view=past-focus');
     await desktop();
-    await waitFor('document.querySelector("[data-slot=timeline-date]")', 'Past focus');
-    const monthRow = (label: string) => `[...document.querySelectorAll("[data-slot=timeline-date]")].find((date) => date.textContent === ${JSON.stringify(label)}).closest("li").querySelector("[data-slot=month-row]")`;
-    const labels = await page!.evaluate('[...document.querySelectorAll("[data-slot=timeline-date]")].map((date) => date.textContent)');
-    const opened = labels[1];
+    await waitFor('document.querySelector("[data-slot=month-row]")', 'Past focus');
+    expect(await page!.evaluate('window.tabsShown()')).toEqual(FOCUS_AREAS_TABS.map((tab) => ({ tab, current: tab === PAST_FOCUS_TAB })));
+    const titles = '[...document.querySelectorAll("[data-slot=month-row] [data-slot=row-title]")].map((title) => title.textContent)';
+    const monthRow = (label: string) => `[...document.querySelectorAll("[data-slot=month-row]")].find((row) => row.querySelector("[data-slot=row-title]").textContent === ${JSON.stringify(label)})`;
+    // Newest first: the current run, then the saved months as the worker sends them. Only the months saved show.
+    expect(await page!.evaluate(titles)).toEqual([SAMPLE_CURRENT_PERIOD.label, ...SAMPLE_PAST_PERIODS.map((period) => period.label)]);
+    const [newestSaved] = SAMPLE_PAST_PERIODS;
+    const opened = newestSaved.label;
     await page!.evaluate(`${monthRow(opened)}.click()`);
     await waitFor(`${monthRow(opened)}.getAttribute("aria-expanded") === "true"`, 'the month to open');
-    await page!.evaluate('window.clickNamed("^Busiest first$")');
-    await waitFor(`[...document.querySelectorAll("[data-slot=timeline-date]")].map((date) => date.textContent).join() !== ${JSON.stringify(labels.join())}`, 'the busiest order');
-    const reordered = await page!.evaluate('[...document.querySelectorAll("[data-slot=timeline-date]")].map((date) => date.textContent)');
+    // Opened, the month shows its asks, and an ask opens the owner's quote.
+    const monthText = `${monthRow(opened)}.closest("li").innerText`;
+    for (const ask of newestSaved.areas.slice(0, ASKS_SHOWN_FIRST)) expect(await page!.evaluate(monthText)).toContain(ask.title);
+    await chooseSort('Busiest first');
+    const busiest = monthsInOrder(SAMPLE_CURRENT_PERIOD, SAMPLE_PAST_PERIODS, BUSIEST_FIRST).map((month) => month.label);
+    await waitFor(`${titles}.join() === ${JSON.stringify(busiest.join())}`, 'the busiest order');
+    // The order is in the address, so Back brings it again (store.test.ts proves the round trip).
+    expect(await page!.evaluate('new URLSearchParams(location.search).get("order")')).toBe(BUSIEST_FIRST);
     // The opened month moved, so a state kept by position would now show on another month.
-    expect(reordered.indexOf(opened)).not.toBe(1);
+    expect(busiest.indexOf(opened)).not.toBe(1);
     expect(await page!.evaluate(`${monthRow(opened)}.getAttribute("aria-expanded")`)).toBe('true');
     expect(await page!.evaluate(`[...document.querySelectorAll("[data-slot=month-row][aria-expanded=true]")].length`)).toBe(1);
-    // Reading text keeps to 75 characters a line (plan Phase 7): the description, and the opened month's summary.
+    // The areas marked done come after the months, the sample's one with the day it was marked done.
+    const done = SAMPLE_FOCUS_AREAS.filter((area) => area.status === 'done');
+    expect(await page!.evaluate(`document.querySelector("#monthly-history-heading").compareDocumentPosition(document.querySelector("#done-areas-heading")) & Node.DOCUMENT_POSITION_FOLLOWING`)).toBeGreaterThan(0);
+    expect(await page!.evaluate('[...document.querySelectorAll("[data-slot=done-area-card] [data-slot=row-title]")].map((title) => title.textContent)')).toEqual(done.map((area) => area.name));
+    // Reading text keeps to 75 characters a line (plan Phase 7): the opened month's summary.
     const measured = 'Math.max(...[...document.querySelectorAll("main p")].filter((p) => getComputedStyle(p).maxWidth !== "none").flatMap((p) => window.lineLengths(p)))';
-    expect(await page!.evaluate('[...document.querySelectorAll("main p")].filter((p) => getComputedStyle(p).maxWidth !== "none").length')).toBeGreaterThanOrEqual(2);
+    expect(await page!.evaluate('[...document.querySelectorAll("main p")].filter((p) => getComputedStyle(p).maxWidth !== "none").length')).toBeGreaterThanOrEqual(1);
     expect(await page!.evaluate(measured)).toBeLessThanOrEqual(75);
     await page!.evaluate('history.pushState(null, "", "?source=sample&view=suggested"); dispatchEvent(new PopStateEvent("popstate"))');
-    await waitFor('window.buttonsNamed("^Keep$").length > 0', 'Suggested areas');
-    // Suggested: the description, each goal and each "Why it's suggested" line.
-    expect(await page!.evaluate('[...document.querySelectorAll("main p")].filter((p) => getComputedStyle(p).maxWidth !== "none").length')).toBeGreaterThanOrEqual(4);
+    await waitFor('window.buttonsNamed("^Keep area$").length > 0', 'Suggested areas');
+    // Suggested: the goal and the "Why it's suggested" line.
+    expect(await page!.evaluate('[...document.querySelectorAll("main p")].filter((p) => getComputedStyle(p).maxWidth !== "none").length')).toBeGreaterThanOrEqual(2);
     expect(await page!.evaluate(measured)).toBeLessThanOrEqual(75);
     await closePage();
     // The months cannot be read: plain words, Try again, the raw cause folded; a read happens only on the press.
@@ -712,6 +759,197 @@ it.skipIf(!chromeExecutablePath)('Past focus: a month keeps its state when the o
     await page!.evaluate('window.clickNamed("^Try again$")');
     await page!.settle();
     expect(await page!.evaluate('window.readsAgain')).toBe(1);
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, TEST_LIMIT_MS);
+
+it.skipIf(!chromeExecutablePath)('Focus areas\' Current: its tabs with their counts, a card per kept area in the owner\'s order with its number, a find box, Needs you first, then Other and the requests still being sorted; Back from an area brings the words and the order again; each tab is its own address', async () => {
+  try {
+    await openPage('&view=focus');
+    await desktop();
+    await waitFor('document.querySelector("[data-focus-area-card]")', 'Current');
+    expect(await page!.evaluate('window.tabsShown()')).toEqual(FOCUS_AREAS_TABS.map((tab) => ({ tab, current: tab === CURRENT_TAB })));
+    const kept = keptFocusAreas(SAMPLE_FOCUS_AREAS);
+    const suggested = SAMPLE_FOCUS_AREAS.filter((area) => area.status === 'suggested');
+    // The page's own model, read through the app's own rules (focusOverview counts needsYou, Other and the unsorted).
+    const model: { focusAreas: FocusArea[]; requests: Request[] } = await page!.evaluate('(() => { const model = window.store.getState().work.load.model; return { focusAreas: model.focusAreas, requests: model.requests }; })()');
+    const overview = focusOverview(model.focusAreas, model.requests);
+    // The counts beside Current and Suggested; Past focus has none.
+    expect(await page!.evaluate('[...document.querySelectorAll("[data-focus-areas-tab]")].map((tab) => tab.querySelector("span")?.textContent ?? null)')).toEqual([String(kept.length), String(suggested.length), null]);
+    const cards = '[...document.querySelectorAll("[data-focus-area-card]")].map((card) => ({ id: card.dataset.focusAreaCard, position: card.querySelector("[data-area-position]").textContent }))';
+    expect(await page!.evaluate(cards)).toEqual(kept.map((area, index) => ({ id: area.id, position: String(index + 1).padStart(2, '0') })));
+    // A press anywhere on a card lands on its one link (it replaced the board's card, which once opened only from its
+    // name): its number, its picture's box, its name, its count and its arrow are each inside the link.
+    expect(await page!.evaluate(`(() => {
+      const card = document.querySelector('[data-focus-area-card]');
+      return [...card.children].map((part) => { const box = part.getBoundingClientRect(); return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)?.closest('[data-focus-area-card]') === card; });
+    })()`)).toEqual([true, true, true, true]);
+    // No more than the page's one heading block: the bigger-picture heading and the old board are gone.
+    expect(await page!.evaluate('[...document.querySelectorAll("main h2")].map((heading) => heading.textContent)')).toEqual([]);
+    // After the cards, Other with its open requests, and the requests not sorted into an area yet, each a link: Other
+    // to its page, the unsorted to Requests filtered to them.
+    const otherOpen = overview.other.filter((request) => !request.closed).length;
+    const sortingOpen = overview.sorting.filter((request) => !request.closed).length;
+    expect([otherOpen, sortingOpen].every((count) => count > 0)).toBe(true);
+    const more = await page!.evaluate(`(() => {
+      const nav = document.querySelector('main nav[aria-label="More of your work"]');
+      const grid = document.querySelector('[data-focus-area-card]').closest('ul');
+      return { afterCards: !!(grid.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING), links: [...nav.querySelectorAll('a')].map((link) => ({ words: link.textContent, href: new URL(link.href).search })) };
+    })()`);
+    expect(more).toEqual({ afterCards: true, links: [
+      { words: `Other · ${otherOpen} ${otherOpen === 1 ? 'request' : 'requests'}`, href: `?source=sample&focus=${OTHER_FOCUS_AREA_ID}` },
+      { words: `${sortingOpen} still being sorted`, href: `?source=sample&view=requests&area=${NOT_SORTED_AREA}` },
+    ] });
+    // Needs you first: the areas holding a request that waits on the owner first, each keeping its number.
+    await chooseSort('Needs you first');
+    const needing = overview.areas.filter((row) => row.needsYou > 0).map((row) => row.area.id);
+    expect(needing.length).toBeGreaterThan(0);
+    const ordered = await page!.evaluate(cards);
+    expect(ordered.slice(0, needing.length).map((card: { id: string }) => card.id).sort()).toEqual([...needing].sort());
+    expect(ordered.find((card: { id: string }) => card.id === kept[0].id).position).toBe('01');
+    // The find box keeps the areas whose name or goal holds the words.
+    await page!.evaluate(`(() => { const box = document.querySelector('main input[type=search]'); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(box, ${JSON.stringify(kept[1].name)}); box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await waitFor(`document.querySelectorAll("[data-focus-area-card]").length === 1`, 'one area found');
+    expect(await page!.evaluate('document.querySelector("[data-focus-area-card]").dataset.focusAreaCard')).toBe(kept[1].id);
+    // The words and the order are in the address (store.test.ts proves the round trip).
+    expect(await page!.evaluate('[new URLSearchParams(location.search).get("q"), new URLSearchParams(location.search).get("order")]')).toEqual([kept[1].name, NEEDS_YOU_FIRST]);
+    // A card is a link to its area's page; pressed, it opens there. Back draws Current with the same words and order.
+    expect(await page!.evaluate('new URL(document.querySelector("[data-focus-area-card]").href).searchParams.get("focus")')).toBe(kept[1].id);
+    await mousePress('document.querySelector("[data-focus-area-card]")');
+    await waitFor(`new URLSearchParams(location.search).get('focus') === ${JSON.stringify(kept[1].id)} && !document.querySelector('[data-focus-areas-tab]')`, 'the area\'s page');
+    await page!.evaluate('history.back()');
+    await waitFor(`document.querySelector('main input[type=search]')?.value === ${JSON.stringify(kept[1].name)} && document.querySelectorAll("[data-focus-area-card]").length === 1`, 'Current again with its words');
+    expect(await page!.evaluate('document.querySelector("[data-sort-select]").textContent')).toContain('Needs you first');
+    expect(await page!.evaluate('document.querySelector("[data-focus-area-card]").dataset.focusAreaCard')).toBe(kept[1].id);
+    // Each tab is a link to its own page; pressed, the page shows that tab under the bar's Focus areas.
+    await page!.evaluate(`document.querySelector('[data-focus-areas-tab="${SUGGESTED_TAB}"]').click()`);
+    await waitFor(`new URLSearchParams(location.search).get('view') === '${SUGGESTED_TAB}' && document.querySelector('main h1').textContent === 'Suggested focus areas'`, 'Suggested');
+    expect(await page!.evaluate('window.tabsShown()')).toEqual(FOCUS_AREAS_TABS.map((tab) => ({ tab, current: tab === SUGGESTED_TAB })));
+    expect(await page!.evaluate('document.querySelector("header [aria-current=page]")?.textContent')).toBe('Focus areas');
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, TEST_LIMIT_MS);
+
+it.skipIf(!chromeExecutablePath)('Suggested shows one suggestion at a time: every decision of the visit keeps its result line with a working Undo, newest first, and a status line says each one; a pick from the others shows that one', async () => {
+  try {
+    await openPage('&view=suggested');
+    await desktop();
+    await waitFor('window.buttonsNamed("^Keep area$").length > 0', 'Suggested areas');
+    const shown = 'document.querySelector("[data-slot=suggested-area-card][data-state=approval-requested] h2")?.textContent ?? null';
+    const others = '[...document.querySelectorAll("[data-other-suggestion]")].map((row) => row.dataset.otherSuggestion)';
+    const counts = '[...document.querySelectorAll("[data-focus-areas-tab]")].map((tab) => tab.querySelector("span")?.textContent ?? null)';
+    // Every result line shown, top to bottom: its area's name and what was decided.
+    const results = '[...document.querySelectorAll("[data-slot=suggested-area-card][data-decision]")].map((card) => ({ name: card.querySelector("[data-slot=decided-area-name]").textContent, decision: card.dataset.decision }))';
+    // The one status line: out of sight, polite (role status), saying the last decision.
+    const heard = '(() => { const line = document.querySelector("[data-slot=suggested-heard]"); return { role: line.getAttribute("role"), hidden: line.classList.contains("sr-only"), words: line.textContent }; })()';
+    const undoOf = (name: string) => `[...document.querySelectorAll("[data-slot=suggested-area-card][data-decision]")].find((card) => card.querySelector("[data-slot=decided-area-name]").textContent === ${JSON.stringify(name)}).querySelector("button:last-of-type")`;
+    const suggested = await page!.evaluate('window.store.getState().work.load.model.focusAreas.filter((area) => area.status === "suggested").map((area) => area.id)');
+    expect(suggested.length).toBeGreaterThanOrEqual(3);
+    const before = await page!.evaluate(counts);
+    const first = await page!.evaluate(shown);
+    // One shown, every other one waiting beside it under its own heading, and where it sits among them.
+    expect((await page!.evaluate(others)).length).toBe(suggested.length - 1);
+    expect(await page!.evaluate('document.querySelector("[data-slot=suggested-area-card][data-state=approval-requested]").innerText')).toContain(`1 of ${suggested.length}`);
+    expect(await page!.evaluate('[...document.querySelectorAll("main h2")].map((heading) => heading.textContent)')).toEqual([first, 'Other suggestions']);
+    expect(await page!.evaluate(heard)).toEqual({ role: 'status', hidden: true, words: '' });
+    // The helper sentence appears once on the page.
+    expect(await page!.evaluate('document.querySelector("main").innerText.split("Both can be undone.").length - 1')).toBe(1);
+    // Keep area: a one-line result with Undo, the next suggestion shown, and the counts moved by one each way.
+    await page!.evaluate('window.clickNamed("^Keep area$")');
+    await waitFor(`document.querySelector("[data-slot=suggested-area-card][data-decision=${KEPT}]")`, 'the kept result');
+    expect(await page!.evaluate(results)).toEqual([{ name: first, decision: KEPT }]);
+    expect(await page!.evaluate(heard)).toEqual({ role: 'status', hidden: true, words: `Kept “${first}”` });
+    expect(await page!.evaluate(shown)).not.toBe(first);
+    expect(await page!.evaluate(counts)).toEqual([String(Number(before[0]) + 1), String(Number(before[1]) - 1), null]);
+    // Focus moved to the next suggestion's name, with its ring; the result's name is no heading of its own.
+    expect(await page!.evaluate('document.activeElement.textContent')).toBe(await page!.evaluate(shown));
+    expect(await page!.evaluate('document.querySelector("[data-slot=decided-area-name]").tagName')).toBe('P');
+    // Undo: the decision is taken back, the same suggestion shown again, the counts as they were.
+    await page!.evaluate('window.clickNamed("^Undo$")');
+    await waitFor(`!document.querySelector("[data-slot=suggested-area-card][data-decision]") && (${shown}) === ${JSON.stringify(first)}`, 'the undone suggestion shown again');
+    expect(await page!.evaluate(counts)).toEqual(before);
+    expect((await page!.evaluate(heard)).words).toBe(`Put “${first}” back in Suggested`);
+    // Dismiss it, then Keep the next: both results stay, the newest first, each with its own Undo.
+    await page!.evaluate('window.clickNamed("^Dismiss$")');
+    await waitFor(`document.querySelector("[data-slot=suggested-area-card][data-decision=${DISMISSED}]")`, 'the dismissed result');
+    expect(await page!.evaluate(`document.querySelector("[data-decision=${DISMISSED}]").innerText`)).toContain('It won’t be suggested again');
+    expect((await page!.evaluate(heard)).words).toBe(`Dismissed “${first}”`);
+    const second = await page!.evaluate(shown);
+    expect(second).not.toBe(first);
+    await page!.evaluate('window.clickNamed("^Keep area$")');
+    await waitFor(`(${results}).length === 2`, 'both results');
+    expect(await page!.evaluate(results)).toEqual([{ name: second, decision: KEPT }, { name: first, decision: DISMISSED }]);
+    expect((await page!.evaluate(heard)).words).toBe(`Kept “${second}”`);
+    expect(await page!.evaluate(counts)).toEqual([String(Number(before[0]) + 1), String(Number(before[1]) - 2), null]);
+    // The first decision's Undo still works after the second: the dismissed area is shown again, the kept one stays kept.
+    expect(await page!.evaluate(`${undoOf(first)}.textContent`)).toBe('Undo');
+    await page!.evaluate(`${undoOf(first)}.click()`);
+    await waitFor(`(${shown}) === ${JSON.stringify(first)} && (${results}).length === 1`, 'the dismissed area undone after a later decision');
+    expect(await page!.evaluate(results)).toEqual([{ name: second, decision: KEPT }]);
+    expect(await page!.evaluate(counts)).toEqual([String(Number(before[0]) + 1), String(Number(before[1]) - 1), null]);
+    expect((await page!.evaluate(heard)).words).toBe(`Put “${first}” back in Suggested`);
+    // And the kept one's Undo still works too.
+    await page!.evaluate(`${undoOf(second)}.click()`);
+    await waitFor(`(${results}).length === 0 && (${shown}) === ${JSON.stringify(second)}`, 'the kept area undone');
+    expect(await page!.evaluate(counts)).toEqual(before);
+    // A pick from the others shows that one, its folds closed.
+    const [picked] = await page!.evaluate(others);
+    await page!.evaluate(`document.querySelector('[data-other-suggestion="${picked}"]').click()`);
+    const pickedName = await page!.evaluate(`window.store.getState().work.load.model.focusAreas.find((area) => area.id === ${JSON.stringify(picked)}).name`);
+    await waitFor(`(${shown}) === ${JSON.stringify(pickedName)}`, 'the picked suggestion');
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, TEST_LIMIT_MS);
+
+/** A saved story with an opening paragraph, four dated entries and a closing chapter with no date, as request-progress writes it. */
+const DATED_STORY: BuildStory = {
+  recap: 'Opening paragraph.', paragraphs: ['Opening paragraph.'], writtenAt: '3:10 pm', writtenAtIso: '2026-11-17T23:10:00.000Z',
+  chapters: [
+    { heading: null, paragraphs: ['The opening paragraph of the saved recap.'] },
+    { heading: 'Nov 13-14: first entry', paragraphs: ['a.'] }, { heading: 'Nov 15 22:05: second entry', paragraphs: ['b.'] },
+    { heading: 'Nov 16 01:56: third entry', paragraphs: ['c.'] }, { heading: 'Nov 16 13:20: fourth entry', paragraphs: ['d.'] },
+    { heading: 'What the record teaches', paragraphs: ['e.'] },
+  ],
+};
+
+it.skipIf(!chromeExecutablePath)('Past focus\'s Build story opens its page: from the saved recap with when it was written, its latest entries, the full recap and every entry; its crumb goes back to Past focus', async () => {
+  try {
+    await openPage('&view=past-focus');
+    await desktop();
+    await waitFor('document.querySelector("[data-slot=month-row]")', 'Past focus');
+    await page!.evaluate(`(() => { const state = window.store.getState(); state.receiveWorkModel({ ...state.work.load.model, buildStory: ${JSON.stringify(DATED_STORY)} }); })()`);
+    await page!.settle();
+    await page!.evaluate('[...document.querySelectorAll("main nav a")].find((link) => link.textContent.trim() === "Build story").click()');
+    await waitFor(`new URLSearchParams(location.search).get('view') === 'build-story' && document.querySelector('[data-story-latest]')`, 'the Build story page');
+    const story = await page!.evaluate(`({
+      h1: document.querySelector('main h1').textContent,
+      crumb: document.querySelector('main nav[aria-label] a')?.textContent ?? null,
+      place: document.querySelector('header [aria-current=page]')?.textContent ?? null,
+      headings: [...document.querySelectorAll('main h2')].map((heading) => heading.textContent),
+      from: document.querySelector('[data-story-latest] p').textContent,
+      latest: [...document.querySelectorAll('[data-story-latest] li')].map((entry) => entry.innerText.split('\\n')[1]),
+      recap: document.querySelector('[data-story-recap]')?.innerText ?? null,
+      byDate: document.querySelectorAll('[data-story-by-date] li').length,
+    })`);
+    const chapters = storyChapters(DATED_STORY);
+    expect(story).toMatchObject({ h1: 'Build story', crumb: 'Past focus', place: 'Focus areas' });
+    expect(story.headings).toEqual(['Latest entries', 'Full recap', 'The work still open', 'What it learned about how you work', 'By date']);
+    // The panel says it is from the saved recap and when that was written, then the newest dated entries, newest first.
+    expect(story.from).toStartWith('From the saved recap');
+    expect(story.from).toContain('written ');
+    expect(story.latest).toEqual(datedChaptersNewestFirst(chapters).slice(0, LATEST_ENTRIES).map((chapter) => datedHeading(chapter.heading).title));
+    expect(story.latest.length).toBe(LATEST_ENTRIES);
+    // The full recap holds the opening; By date every chapter with a heading, the undated closing one included.
+    expect(story.recap).toContain('The opening paragraph of the saved recap.');
+    expect(story.byDate).toBe(chapters.filter((chapter) => chapter.heading !== null).length);
+    await page!.evaluate(`document.querySelector('main nav[aria-label] a').click()`);
+    await waitFor(`new URLSearchParams(location.search).get('view') === '${PAST_FOCUS_TAB}' && document.querySelector('[data-slot=month-row]')`, 'back on Past focus');
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();
@@ -758,16 +996,23 @@ it.skipIf(!chromeExecutablePath)('quote folds are the shared fold row; decided n
     await closePage();
     await openPage('&view=suggested');
     await desktop();
-    await waitFor('window.buttonsNamed("^Keep$").length > 0', 'Suggested areas');
+    await waitFor('window.buttonsNamed("^Keep area$").length > 0', 'Suggested areas');
+    // The sample suggestion with more than one quote of the owner's, picked from the other suggestions.
+    const quoted = SAMPLE_FOCUS_AREAS.find((area) => area.status === 'suggested' && area.quotes.length > 1)!;
+    await page!.evaluate(`document.querySelector('[data-other-suggestion="${quoted.id}"]')?.click()`);
+    await waitFor(`document.querySelector("[data-slot=suggested-area-card][data-state=approval-requested] h2")?.textContent === ${JSON.stringify(quoted.name)}`, 'the quoted suggestion');
     expect(await page!.evaluate('document.querySelector("[data-slot=suggested-area-card] [data-slot=more-quotes] [data-slot=collapsible-fold-trigger]").getBoundingClientRect().height')).toBeGreaterThanOrEqual(44);
-    await page!.evaluate('window.buttonsNamed("^Keep$")[0].click()');
+    await page!.evaluate('window.buttonsNamed("^Keep area$")[0].click()');
     await waitFor(`document.querySelector("[data-slot=suggested-area-card][data-decision=${KEPT}] [data-slot=decided-area-name]")`, 'the kept result');
     expect(await page!.evaluate('window.showsWhole(document.querySelector("[data-slot=decided-area-name]"))')).toBe(true);
+    // Rename and Merge wait under More actions; opened, all four buttons wait during a save and say what for.
+    await page!.evaluate('window.clickNamed("^More actions$")');
+    await waitFor('window.buttonsNamed("^Rename$").length > 0', 'Rename and Merge');
     await page!.evaluate('window.store.setState({ saveFocusChange: () => new Promise(() => {}) })');
-    await page!.evaluate('window.buttonsNamed("^Keep$")[0].click()');
+    await page!.evaluate('window.buttonsNamed("^Keep area$")[0].click()');
     await waitFor('document.querySelector("[data-slot=suggested-area-card] [data-slot=decision-waits-for]")', 'the waiting line on Suggested');
     const card = 'document.querySelector("[data-slot=decision-waits-for]").closest("[data-slot=suggested-area-card]")';
-    const suggestedWaiting = await page!.evaluate(`[...${card}.querySelectorAll('button')].filter((button) => /^(Keep|Rename|Merge|Dismiss)$/.test(window.nameOf(button))).map((button) => ({ name: window.nameOf(button), ariaDisabled: button.getAttribute('aria-disabled'), describedBy: document.getElementById(button.getAttribute('aria-describedby'))?.textContent }))`);
+    const suggestedWaiting = await page!.evaluate(`[...${card}.querySelectorAll('button')].filter((button) => /^(Keep area|Rename|Merge|Dismiss)$/.test(window.nameOf(button))).map((button) => ({ name: window.nameOf(button), ariaDisabled: button.getAttribute('aria-disabled'), describedBy: document.getElementById(button.getAttribute('aria-describedby'))?.textContent }))`);
     expect(suggestedWaiting).toHaveLength(4);
     for (const button of suggestedWaiting) expect(button).toMatchObject({ ariaDisabled: 'true', describedBy: 'Saving your last change. These buttons work again once it’s saved.' });
     expect(fixtureErrors).toEqual([]);
@@ -936,7 +1181,7 @@ it.skipIf(!chromeExecutablePath)('under reduced motion a sideways swipe on a pho
     const card = 'document.querySelector("[data-slot=swipe-to-decide]")';
     await page!.evaluate(`${card}.scrollIntoView({ block: "center" })`);
     await page!.settle();
-    const start = await page!.evaluate(`(() => { const box = ${card}.querySelector("h3").getBoundingClientRect(); return { x: Math.round(box.left + 40), y: Math.round(box.top + box.height / 2) }; })()`);
+    const start = await page!.evaluate(`(() => { const box = ${card}.querySelector("h2").getBoundingClientRect(); return { x: Math.round(box.left + 40), y: Math.round(box.top + box.height / 2) }; })()`);
     const touch = (type: string, x: number, y: number) => page!.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
     // The strip's label (icon and word): which of its left, middle and right points show the strip, not the card over it.
     const stripShows = `(() => {

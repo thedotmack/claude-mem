@@ -1,17 +1,18 @@
 // A focus area's page (`?focus=<id>`, and Other's): its header, what needs you as the main card with its reply card, the
 // asks nobody has started, the change ticker, then the old board of its requests (Cards, List, By agent, Team) and the
-// build story's recap. Split out of the home page as it was (design pass Phase 6); Phase 8 redesigns it into sub focus
-// cards, and with that takes the board, the ticker and the recap from it.
+// build story's recap (its "Read the build story" opens the Build story page, design pass Phase 7). Split out of the
+// home page as it was (design pass Phase 6); Phase 8 redesigns it into sub focus cards, and with that takes the board,
+// the ticker and the recap from it.
 import { recordedTimeWords, displayRecordedDate } from '@/lib/display-time'
 import { t, useI18n, interpolate } from '@/lib/i18n'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import { ArrowRightIcon, ArrowUpDownIcon, ImageIcon, InboxIcon, PlugIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { SourceReadAlert } from '@/components/bits'
-import { StoryNumbers, StorySheet } from '@/components/build-story-sheet'
+import { StoryNumbers } from '@/components/story-numbers'
 import { sentenceWith } from '@/lib/sentence-with'
 import { FocusChangeBar, useFocusChanges } from '@/components/focus-changes'
 import { FocusHeader, NotStartedAsks, OtherHeader } from '@/components/focus-header'
@@ -24,13 +25,13 @@ import { Req } from '@/spec/req'
 import { firstNeedingYou, isWorkingNow, needsYou, OTHER_FOCUS_AREA_ID, type Request } from '@/data'
 import { type WorkFilter, type WorkListView, type WorkSort, useStore, useWorkModel, useWorkspace } from '@/store'
 import { useShallow } from 'zustand/react/shallow'
-import type { BuildStory, StoryChapter } from '@/live/work-data-source'
+import type { BuildStory } from '@/live/work-data-source'
 import { asksToKeepOrDismiss, createFocusAreaResolver } from '@/live/to-focus-model'
 import { CARD_SIZE, cardGridEntries, requestSections, type CardSize } from '@/live/card-groups'
-import { datedHeading, fitLine, storyChapters } from '@/live/build-story'
-import '@/components/focus-overview.css'
+import { datedChaptersNewestFirst, datedHeading, fitLine, storyChapters } from '@/live/build-story'
 import { RequestGroup, ShowMoreRows } from '@/components/request-rows'
 import { FOCUS_FROM_CODE_CLASS_NAME, PagingResetContext, usePagedRows } from '@/lib/paged-rows'
+import { placeLinkPress, usePageHref } from '@/lib/place-link'
 import { ByAgentView, ListView, SORTS, TeamBoard, sortRequests } from '@/pages/requests'
 
 type View = WorkListView
@@ -55,24 +56,22 @@ const FILTERS: { value: Filter; label: string; matches: (request: Request) => bo
 ]
 
 /**
- * Dated lines in the recap: the newest three chapters with a date (c-work-today-panel's three lines; the rest are in
- * the sheet, one click away).
+ * Dated lines in the recap: the newest three chapters with a date (c-work-today-panel's three lines; the rest are on
+ * the Build story page, one press away).
  */
 const RECAP_DATED_LINES = 3
-
-/** The chapters whose heading starts with a date, newest first. */
-const datedChapters = (chapters: StoryChapter[]) => chapters.filter((chapter) => chapter.heading && datedHeading(chapter.heading).date).reverse()
 
 /**
  * The build story's recap, after the work (c-work-today-panel): the three numbers, then the newest three dated lines of
  * at most 75 characters (UI UX Pro Max line-length-control; it was one 730-character paragraph 180 characters wide),
  * and the way into the whole story. In the sample, also the hero image slot and the sync funnel (§7, §8).
  */
-function TodayPanel({ story, requests, onOpenStory }: { story: BuildStory; requests: Request[]; onOpenStory: () => void }) {
+function TodayPanel({ story, requests }: { story: BuildStory; requests: Request[] }) {
   const { mode, connected } = useWorkspace()
   // The daily recap image is not generated from real records yet, so live mode leaves its slot out.
   const sample = useWorkModel().sourceKind === 'sample'
-  const dated = datedChapters(storyChapters(story))
+  const storyHref = usePageHref('build-story')
+  const dated = datedChaptersNewestFirst(storyChapters(story))
   const lines = dated.slice(0, RECAP_DATED_LINES)
   const moreDated = dated.length - lines.length
   return (
@@ -88,14 +87,17 @@ function TodayPanel({ story, requests, onOpenStory }: { story: BuildStory; reque
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
               <h2 className="section-label">{t('Build story')}</h2>
               {story.writtenAt && <span className="text-xs text-muted-foreground mono-number">{interpolate(t('written {date}'), { date: recordedTimeWords(story.writtenAtIso, story.writtenAt, 'time-or-day') })}</span>}
-              {/* An outlined button, 36px at desktop (rule 6's 24px floor; it was a 23px link) and 44px on touch. */}
-              <Button variant="outline" size="sm" className="ml-auto" onClick={onOpenStory}>{t('Read the build story')}<ArrowRightIcon aria-hidden="true" /></Button>
+              {/* An outlined button, 36px at desktop (rule 6's 24px floor; it was a 23px link) and 44px on touch: a link to
+                  the Build story page (design pass Phase 7). */}
+              <Button asChild variant="outline" size="sm" className="ml-auto">
+                <a href={storyHref} onClick={placeLinkPress(() => useStore.getState().goToPage('build-story'))}>{t('Read the build story')}<ArrowRightIcon aria-hidden="true" /></a>
+              </Button>
             </div>
             <StoryNumbers requests={requests} />
             {lines.length > 0 ? (
               <ul className="space-y-1.5 border-t border-border/70 pt-3 text-sm">
                 {lines.map((chapter) => {
-                  const { date, title } = datedHeading(chapter.heading!)
+                  const { date, title } = datedHeading(chapter.heading)
                   return (
                     <li key={chapter.heading} className="grid grid-cols-[minmax(5.5rem,auto)_1fr] gap-x-4">
                       <span className="text-xs leading-5 text-muted-foreground mono-number">{displayRecordedDate(date!, story.writtenAtIso)}</span>
@@ -103,7 +105,7 @@ function TodayPanel({ story, requests, onOpenStory }: { story: BuildStory; reque
                     </li>
                   )
                 })}
-                {/* The rest are in the sheet: said, with how many (plan rule 5). */}
+                {/* The rest are on the Build story page: said, with how many (plan rule 5). */}
                 {moreDated > 0 && <li className="text-xs text-muted-foreground tabular">{interpolate(moreDated === 1 ? t('{count} more dated entry in the build story') : t('{count} more dated entries in the build story'), { count: moreDated })}</li>}
               </ul>
             ) : <p className="line-clamp-3 border-t border-border/70 pt-3 text-sm">{story.recap}</p>}
@@ -270,7 +272,7 @@ function WorkToolbar({ view, filter, sort, requests, team, onView, onFilter, onS
  * show only on Requests). `onReply` opens a request's drawer with its reply box focused (G2); without it, Reply opens
  * the drawer.
  */
-export function FocusAreaPage({ focusAreaId, onOpen, onReply = onOpen, onOpenFocus, onOpenRules }: { focusAreaId: string; onOpen: (request: Request) => void; onReply?: (request: Request) => void; onOpenFocus: (focusAreaId: string) => void; onOpenRules: () => void }) {
+export function FocusAreaPage({ focusAreaId, onOpen, onReply = onOpen, onOpenFocus }: { focusAreaId: string; onOpen: (request: Request) => void; onReply?: (request: Request) => void; onOpenFocus: (focusAreaId: string) => void }) {
   useI18n()
   const { team } = useWorkspace()
   const { requests: allRequests, sourceHealth, buildStory, focusAreas, otherAsks } = useWorkModel()
@@ -284,7 +286,6 @@ export function FocusAreaPage({ focusAreaId, onOpen, onReply = onOpen, onOpenFoc
   // How the person likes to see My Work is saved across visits (store/create-store.ts).
   const { listView: view, filter, sort } = useStore(useShallow((state) => ({ listView: state.view.listView, filter: state.view.filter, sort: state.view.sort })))
   const { setListView: setView, setFilter, setSort, goToPage } = useStore.getState()
-  const [storyOpen, setStoryOpen] = useState(false)
   const matches = FILTERS.find((entry) => entry.value === filter)!.matches
   const visible = useMemo(() => sortRequests(requests.filter(matches), sort), [requests, matches, sort])
   // Attention-first with every request, the board groups by state (G4); sorted another way or filtered, it is one list.
@@ -345,13 +346,8 @@ export function FocusAreaPage({ focusAreaId, onOpen, onReply = onOpen, onOpenFoc
         </PagingResetContext.Provider>
       )}
 
-      {/* The recap and the build story are written by request-progress; with no story, both are hidden. */}
-      {buildStory && (
-        <>
-          <TodayPanel story={buildStory} requests={requests} onOpenStory={() => setStoryOpen(true)} />
-          <StorySheet open={storyOpen} story={buildStory} requests={requests} onClose={() => setStoryOpen(false)} onOpenRules={() => { setStoryOpen(false); onOpenRules() }} />
-        </>
-      )}
+      {/* The recap is written by request-progress; with no story, it is hidden. */}
+      {buildStory && <TodayPanel story={buildStory} requests={requests} />}
     </div>
   )
 }

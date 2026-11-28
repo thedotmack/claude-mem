@@ -8,6 +8,7 @@ import {
 } from '../../helpers/chrome-devtools';
 import { REFRESH_LINE_STATES, type RefreshLineState } from '../../../src/ui/my-work/src/live/refresh-line';
 import { TICKER_STEP_MS } from '../../../src/ui/my-work/src/live/change-ticker';
+import { STORY_LEARNED_NAMED } from '../../../src/ui/my-work/src/live/build-story';
 import { SAMPLE_REQUESTS, requestTitle } from '../../../src/ui/my-work/src/data';
 
 failOnCiWithoutChrome('CI requires Chrome for the My Work home page regressions.');
@@ -29,8 +30,10 @@ failOnCiWithoutChrome('CI requires Chrome for the My Work home page regressions.
  *   left out; nothing at all leaves no lead card; nothing is said under the alert when nothing could be read; on a phone
  *   the lists are one link each, named for screen readers by their headings;
  * - a focus area's page (split from the home page in Phase 6): Shipped is one folded line until opened (G4), the build
- *   story's recap tells times in the page's one clock, and a suggested area's page has one orange button; the focus
- *   board has no search box and no artwork control of its own (Find work and Workspace hold them, design pass Phase 4);
+ *   story's recap tells times in the page's one clock and links to the Build story page, and a suggested area's page has
+ *   one orange button;
+ * - the Build story page (design pass Phase 7, Codex D12; it replaced the story's sheet): its entries' times in the
+ *   reader's clock, four learned rules with the rest counted, and every entry under the shared fold row;
  * - Reply (G2) on a request whose conversation cannot be continued lands on the drawer's line saying so.
  */
 
@@ -62,7 +65,8 @@ beforeAll(async () => {
   const css = await compile(readFileSync(resolve(app, 'src/index.css'), 'utf8'), { base: app, onDependency() {} });
   const scanner = new Scanner({ sources: [{ base: resolve(app, 'src'), pattern: '**/*.{ts,tsx}', negated: false }] });
   styles = css.build(scanner.scan());
-  // The page imports its focus artwork (.webp) and the focus board's stylesheet; neither is measured here.
+  // The page imports its focus artwork (.webp) and the artwork's stylesheet (components/focus-artwork.css); neither is
+  // measured here.
   bundle = compileBrowserFixture(`
     import React from './src/ui/my-work/node_modules/react';
     import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
@@ -73,7 +77,7 @@ beforeAll(async () => {
     import { RequestDetail } from './src/ui/my-work/src/components/request-detail';
     import { MyWork } from './src/ui/my-work/src/pages/my-work';
     import { FocusAreaPage } from './src/ui/my-work/src/pages/focus-area';
-    import { FocusOverview } from './src/ui/my-work/src/components/focus-overview';
+    import { BuildStory } from './src/ui/my-work/src/pages/build-story';
     import { RefreshNotStartedError, SAMPLE_REQUESTS } from './src/ui/my-work/src/data';
     import { getConnectionStatus } from './src/ui/my-work/src/live/connection-status';
     import { REFRESH_LINE_STATES } from './src/ui/my-work/src/live/refresh-line';
@@ -155,28 +159,19 @@ beforeAll(async () => {
         if (state.work.load.state === 'loaded') state.work.load.model.sourceKind = 'local';
         state.work.connection = getConnectionStatus({ now: performance.now(), ...evidence });
       });
-    } else if (view === 'board') {
-      // Twelve kept areas: past the board's first four.
-      const areas = Array.from({ length: 12 }, (_, index) => ({ id: 'fa-' + index, name: (index % 2 ? 'Viewer ' : 'Docs ') + index, goal: null,
-        status: 'kept', ownerRank: index + 1, priorityRank: null, source: 'owner', mergedInto: null, evidence: null, timesAsked: null, latestAt: null, quotes: [], asks: [] }));
-      // Every area a press opened, in order, so a test can tell a press that opened its card from one that did nothing.
-      window.openedAreas = [];
-      function Board() {
-        const [expandAllOn, setExpandAllOn] = React.useState(0);
-        window.showAllAreas = () => setExpandAllOn((value) => value + 1);
-        return <FocusOverview areas={areas} requests={[]} onOpenArea={(id) => window.openedAreas.push(id)} artwork={new URLSearchParams(location.search).get('artwork') ?? 'compact'} expandAllOn={expandAllOn} />;
-      }
-      root.render(<Providers><main style={{ padding: 16, maxWidth: 1200 }}><Board /></main></Providers>);
+    } else if (view === 'story') {
+      // The Build story page on the sample's model; a test gives it the story it needs (window.useDatedStory, useLongStory).
+      root.render(<Providers><main style={{ padding: 16, maxWidth: 900, margin: '0 auto' }}><BuildStory /></main></Providers>);
     } else if (view === 'suggested') {
       // A suggested area (its header holds Keep) with a request that needs you filed under it, once the sample is read.
       (function fileUnderSuggestedArea() {
         if (useStore.getState().work.load.state !== 'loaded') return requestAnimationFrame(fileUnderSuggestedArea);
         useStore.setState((state) => { state.work.load.model.requests.find((request) => request.id === 'r3').focusAreaId = 'fa-team'; });
       })();
-      root.render(<Providers><main style={{ padding: 16 }}><FocusAreaPage focusAreaId="fa-team" onOpen={ignore} onOpenFocus={ignore} onOpenRules={ignore} /></main></Providers>);
+      root.render(<Providers><main style={{ padding: 16 }}><FocusAreaPage focusAreaId="fa-team" onOpen={ignore} onOpenFocus={ignore} /></main></Providers>);
     } else if (view === 'area') {
       // A focus area's page with its board and the build story's recap (the sample's Viewer: working and shipped requests).
-      root.render(<Providers><main style={{ padding: 16 }}><FocusAreaPage focusAreaId="fa-viewer" onOpen={ignore} onOpenFocus={ignore} onOpenRules={ignore} /></main></Providers>);
+      root.render(<Providers><main style={{ padding: 16 }}><FocusAreaPage focusAreaId="fa-viewer" onOpen={ignore} onOpenFocus={ignore} /></main></Providers>);
     } else if (view === 'reply') {
       // Reply on a request whose one conversation is Gemini's, which cannot be continued from here, or on one with none.
       const conversations = new URLSearchParams(location.search).get('conversations') === 'none' ? []
@@ -194,7 +189,7 @@ beforeAll(async () => {
         : view === 'refresh-default' ? document.querySelectorAll('[data-focus-review]').length === 2
           : view === 'ticker' ? document.querySelector('[data-ticker="changes"]')
             : view === 'ticker-connection' ? document.querySelector('[data-ticker]')
-              : view === 'board' ? document.querySelector('.focus-area-card')
+              : view === 'story' ? document.querySelector('[data-story-latest]')
                 : view === 'suggested' ? document.querySelector('[data-slot="button"]') && document.querySelector('h2')
                   : view === 'reply' ? document.querySelector('[role="dialog"]')
                     : view === 'area' ? document.querySelector('[data-board-view] [data-line-section]')
@@ -246,7 +241,7 @@ beforeAll(async () => {
         { heading: 'Nov 15 22:05: second entry', paragraphs: ['b.'] }, { heading: 'Nov 16 01:56: third entry', paragraphs: ['c.'] },
         { heading: 'Nov 16 13:20: fourth entry', paragraphs: ['d.'] }],
     }; });
-    // A story as long as the owner's (24 dated entries on Nov 16), so the newest entry sits at the rail's lower end.
+    // A story as long as the owner's (24 dated entries on Nov 16).
     window.useLongStory = (entries) => useStore.setState((state) => { const load = state.work.load; if (load.state === 'loaded') load.model.buildStory = {
       recap: 'Opening paragraph.', paragraphs: ['Opening paragraph.'], writtenAt: '3:10 pm',
       chapters: [{ heading: null, paragraphs: ['Opening paragraph, long enough to wrap past three lines in the sheet so its Read all fold has something to fold. '.repeat(4)] },
@@ -270,18 +265,12 @@ beforeAll(async () => {
   `, ['--loader:.webp=empty', '--loader:.css=empty']);
   // The stylesheet's @font-face rules ask for ./files/<name>.woff2 (Geist and Geist Mono); widths depend on the font,
   // so the real files are served (myWorkFontResponse).
-  // The focus board's own stylesheet (plain CSS, no Tailwind), after the app's as pages/focus-areas.tsx imports it after
-  // main.tsx's index.css. Only the board view loads it: it lays out the whole card and its stretched button, which the
-  // board's press test needs, while the other views measure the page without it.
-  const boardStyles = readFileSync(resolve(app, 'src/components/focus-overview.css'), 'utf8');
   server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const url = new URL(request.url);
     const path = url.pathname;
-    const boardStylesheet = url.searchParams.get('view') === 'board' ? '<link rel="stylesheet" href="/focus-overview.css">' : '';
-    if (path === '/') return htmlResponse(`<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css">${boardStylesheet}<div id="root"></div><script src="/fixture.js"></script>`);
+    if (path === '/') return htmlResponse(`<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app.css"><div id="root"></div><script src="/fixture.js"></script>`);
     if (path === '/fixture.js') return scriptResponse(bundle);
     if (path === '/app.css') return new Response(styles, { headers: { 'Content-Type': 'text/css' } });
-    if (path === '/focus-overview.css') return new Response(boardStyles, { headers: { 'Content-Type': 'text/css' } });
     const font = myWorkFontResponse(path);
     if (font) return font;
     if (path === '/fixture-ready') { markReady(); return new Response('ready'); }
@@ -675,7 +664,7 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
   // About 1s here (2026-11-28); 60s for a slow CI runner.
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('home\'s links go where they say: Open request opens its request, See all its Requests tab, a focus area card its page, Build story its sheet', async () => {
+(chromeExecutablePath ? it : it.skip)('home\'s links go where they say: Open request opens its request, See all its Requests tab, a focus area card its page, Build story its page', async () => {
   await openFixture('source=sample', { width: 1440, height: 900 });
   try {
     const view = () => page!.evaluate(`(({ section, focusChoice, requestsStatus, openRequest }) => ({ section, focusChoice, requestsStatus, request: openRequest?.id ?? null }))(window.store.getState().view)`);
@@ -691,8 +680,12 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
     await page!.evaluate(`document.querySelector('[data-home-area="fa-sync"]').click()`);
     expect(await view()).toEqual({ section: 'work', focusChoice: 'fa-sync', requestsStatus: null, request: null });
     await page!.evaluate(`window.store.getState().goToPage('work')`);
-    await page!.evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent === 'Build story').click()`);
-    await waitFor(`document.querySelector('[role="dialog"]')?.textContent.includes('What it learned about how you work')`, 'the story sheet');
+    // Build story is a link to its page (design pass Phase 7), no longer a sheet over Home.
+    const story = `[...document.querySelectorAll('nav[aria-label="More of your work"] a')].find((link) => link.textContent === 'Build story')`;
+    expect(await page!.evaluate(`new URL(${story}.href).searchParams.get('view')`)).toBe('build-story');
+    await page!.evaluate(`${story}.click()`);
+    expect(await view()).toEqual({ section: 'build-story', focusChoice: null, requestsStatus: null, request: null });
+    expect(await page!.evaluate(`document.querySelectorAll('[role="dialog"]').length`)).toBe(0);
     expect(fixtureErrors).toEqual([]);
   } finally { await closeFixture(); }
   // About 2s here (2026-11-28); 60s for a slow CI runner.
@@ -740,16 +733,29 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
     expect(recap).toContain('1 more dated entry in the build story');
     // Two numbers: "shipped within the story's period" cannot be derived, so it is left out.
     expect(recap).not.toMatch(/shipped/i);
-    // The sheet's headings: the same converted time, and the range of days as written.
-    await page!.evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent.startsWith('Read the build story')).click()`);
-    await waitFor(`document.querySelector('[role="dialog"] ol li')`, 'the story sheet');
-    const sheet: string = await page!.evaluate(`document.querySelector('[role="dialog"]').innerText`);
-    expect(sheet).toContain('Nov 16, 5:20 am');
-    expect(sheet).toContain('Nov 13-14');
-    expect(sheet).not.toContain('13:20');
+    // "Read the build story" is a link to the Build story page (design pass Phase 7).
+    const read = `[...document.querySelectorAll('a')].find((link) => link.textContent.startsWith('Read the build story'))`;
+    expect(await page!.evaluate(`new URL(${read}.href).searchParams.get('view')`)).toBe('build-story');
     expect(fixtureErrors).toEqual([]);
   } finally { await closeFixture(); }
-  // About 2s here (2026-11-16); 60s for a slow CI runner.
+  // The page's entries: the same converted time, and the range of days as written.
+  await openFixture('source=sample&view=story', { width: 1440, height: 900 });
+  try {
+    await page!.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' });
+    await page!.evaluate('window.useDatedStory()');
+    await waitFor(`document.querySelector('[data-story-by-date]')`, 'the story\'s entries');
+    // Opened, every entry shows its words.
+    await page!.evaluate(`document.querySelectorAll('[data-story-by-date] [data-slot="collapsible-fold-trigger"][aria-expanded="false"]').forEach((trigger) => trigger.click())`);
+    await page!.settle();
+    const story: string = await page!.evaluate(`document.querySelector('main').innerText`);
+    expect(story).toContain('Nov 16, 5:20 am');
+    expect(story).toContain('Nov 13-14');
+    expect(story).not.toContain('13:20');
+    // The panel names the newest three dated entries, newest first.
+    expect(await page!.evaluate(`[...document.querySelectorAll('[data-story-latest] li')].map((entry) => entry.innerText.split('\\n')[1])`)).toEqual(['fourth entry', 'third entry', 'second entry']);
+    expect(fixtureErrors).toEqual([]);
+  } finally { await closeFixture(); }
+  // About 3s here (2026-11-28); 60s for a slow CI runner.
 }, 60_000);
 
 (chromeExecutablePath ? it : it.skip)('a suggested area that has a request needing you still has one solid orange button: its Keep', async () => {
@@ -784,63 +790,40 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
   // About 2s here (2026-11-16); 60s for a slow CI runner.
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('the focus board has no search box or artwork control of its own, and "All N" shows every area', async () => {
-  await openFixture('source=sample&view=board', { width: 1200, height: 900 });
-  try {
-    // Finding an area by its words is Find work's (the bar, Cmd K); the artwork choice is Workspace's (design pass Phase 4).
-    const board = () => page!.evaluate(`({ cards: document.querySelectorAll('.focus-area-card').length, search: document.querySelectorAll('.focus-overview input').length,
-      artwork: [...document.querySelectorAll('.focus-overview [role="group"], .focus-overview [role="radiogroup"]')].length })`);
-    // The board opens on its first four areas.
-    expect(await board()).toEqual({ cards: 4, search: 0, artwork: 0 });
-    // "All N" (the bar's Focus areas) shows every area.
-    await page!.evaluate('window.showAllAreas()');
-    await waitFor(`document.querySelectorAll('.focus-area-card').length === 12`, 'every area to show');
-    expect(await board()).toEqual({ cards: 12, search: 0, artwork: 0 });
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 1s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('the story sheet from home\'s Build story: Read all is the shared fold row, four learned rules with the rest counted, every rail mark on the rail', async () => {
+(chromeExecutablePath ? it : it.skip)('the Build story page: four learned rules with the rest counted, a way to My Rules, and every entry under the shared fold row with the newest open', async () => {
   for (const theme of ['light', 'dark'] as const) {
-    await openFixture('source=sample', { width: 1440, height: 900 });
+    await openFixture('source=sample&view=story', { width: 1440, height: 900 });
     try {
       if (theme === 'dark') await page!.evaluate(`document.documentElement.classList.add('dark')`);
       await page!.evaluate('window.useLongStory(24)');
-      await page!.evaluate(`[...document.querySelectorAll('button')].find((button) => button.textContent === 'Build story').click()`);
-      await waitFor(`document.querySelector('[role="dialog"] ol li')`, 'the story sheet');
-      const sheet = await page!.evaluate(`(() => {
-        const dialog = document.querySelector('[role="dialog"]');
-        const learned = [...dialog.querySelectorAll('section')].find((section) => /What it learned/.test(section.textContent));
+      await waitFor(`document.querySelectorAll('[data-story-by-date] li').length === 24`, 'every entry');
+      const story = await page!.evaluate(`(() => {
+        const learned = document.querySelector('[data-story-learned]');
+        const triggers = [...document.querySelectorAll('[data-story-by-date] [data-slot="collapsible-fold-trigger"]')];
         return {
-          readAll: [...dialog.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].some((trigger) => trigger.textContent.includes('Read all')),
           learnedNamed: learned.querySelectorAll('li').length,
           learnedMore: (learned.textContent.match(/(\\d+) more in My Rules/) ?? [null, null])[1],
+          review: [...learned.querySelectorAll('button')].some((button) => button.textContent === 'Review in My Rules'),
+          // The fold row's 44px (G5), and only the newest dated entry open.
+          shortest: Math.min(...triggers.map((trigger) => trigger.getBoundingClientRect().height)),
+          open: triggers.filter((trigger) => trigger.getAttribute('aria-expanded') === 'true').map((trigger) => trigger.textContent),
+          recap: document.querySelector('[data-story-recap]')?.innerText ?? null,
         };
       })()`);
-      expect(sheet.readAll).toBe(true);
-      expect(sheet.learnedNamed).toBe(4);
-      expect(Number(sheet.learnedMore)).toBeGreaterThan(0);
-      // Every entry's mark is on the drawn rail (the rail's own path, hit-tested), the newest at its lower end included.
-      await page!.evaluate(`(() => { const dialog = document.querySelector('[role="dialog"]'); dialog.scrollTop = dialog.scrollHeight })()`);
-      await page!.settle();
-      const offRail = await page!.evaluate(`(() => {
-        const dialog = document.querySelector('[role="dialog"]');
-        const svg = dialog.querySelector('svg[viewBox^="0 0 20"]');
-        const path = svg.querySelector('path');
-        const box = svg.getBoundingClientRect();
-        return [...dialog.querySelectorAll('ol > li > span[aria-hidden="true"]')].map((mark, index) => {
-          const rect = mark.getBoundingClientRect();
-          const x = rect.left + rect.width / 2 - box.left, y = rect.top + rect.height / 2 - box.top;
-          const onRail = [-1, -0.5, 0, 0.5, 1].some((dx) => path.isPointInStroke(new DOMPoint(x + dx, y)));
-          return onRail ? null : { index, x: Math.round(x * 10) / 10, y: Math.round(y) };
-        }).filter(Boolean);
-      })()`);
-      expect(offRail).toEqual([]);
+      expect(story.learnedNamed).toBe(STORY_LEARNED_NAMED);
+      expect(Number(story.learnedMore)).toBeGreaterThan(0);
+      expect(story.review).toBe(true);
+      expect(story.shortest).toBeGreaterThanOrEqual(44);
+      expect(story.open).toEqual(['Nov 24entry 24']);
+      // The opening paragraph is whole on the page: a page has the room the sheet's three lines did not.
+      expect(story.recap).toContain('Opening paragraph, long enough to wrap past three lines');
+      // Review in My Rules opens My Rules.
+      await page!.evaluate(`[...document.querySelectorAll('[data-story-learned] button')].find((button) => button.textContent === 'Review in My Rules').click()`);
+      expect(await page!.evaluate('window.store.getState().view.section')).toBe('rules');
       expect(fixtureErrors).toEqual([]);
     } finally { await closeFixture(); }
   }
-  // About 4s here, both themes (2026-11-16); 60s for a slow CI runner.
+  // About 4s here, both themes (2026-11-28); 60s for a slow CI runner.
 }, 60_000);
 
 (chromeExecutablePath ? it : it.skip)('under reduced motion a card arrives on a focus area\'s board without its fade and slide, in the component itself (rule 8)', async () => {
@@ -880,59 +863,4 @@ const SAMPLE_TITLES: Record<string, string> = Object.fromEntries(SAMPLE_REQUESTS
     } finally { await closeFixture(); }
   }
   // About 2s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('a Full focus card folds its work under the shared fold row, “Work & evidence” (G5)', async () => {
-  await openFixture('source=sample&view=board&artwork=full', { width: 1200, height: 900 });
-  try {
-    const fold = `[...document.querySelectorAll('.focus-area-card [data-slot="collapsible-fold-trigger"]')].find((trigger) => trigger.textContent.includes('Work & evidence'))`;
-    expect(await page!.evaluate(`${fold}?.getAttribute('aria-expanded') ?? null`)).toBe('false');
-    await page!.evaluate(`${fold}.click()`);
-    await waitFor(`${fold}.getAttribute('aria-expanded') === 'true' && ${fold}.closest('.focus-area-card').querySelector('.focus-area-evidence')`, 'the area’s work to open in place');
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 1s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-/**
- * A real mouse press (pointer down, then up, at one point, as a person clicks) on the middle of the first focus card's
- * part `part`; false when the card does not draw that part. A press, not element.click(): the page's styles change
- * between down and up (:active), and the click only reaches the card's button when both land on it.
- */
-async function pressFirstCard(part: string): Promise<boolean> {
-  const point = await page!.evaluate(`(() => {
-    const element = document.querySelector('.focus-area-card ${part}');
-    if (!element) return null;
-    const box = element.getBoundingClientRect();
-    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
-  })()`);
-  if (!point) return false;
-  await page!.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, button: 'none', buttons: 0 });
-  await page!.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', buttons: 1, clickCount: 1 });
-  await page!.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', buttons: 0, clickCount: 1 });
-  await page!.settle();
-  return true;
-}
-
-(chromeExecutablePath ? it : it.skip)('a press anywhere on a focus card opens its area: the name, its goal, its counts, its picture and its arrow, at each artwork size', async () => {
-  for (const artwork of ['compact', 'off', 'full'] as const) {
-    await openFixture(`source=sample&view=board&artwork=${artwork}`, { width: 1200, height: 900 });
-    try {
-      const firstArea = await page!.evaluate(`document.querySelector('.focus-area-card .focus-area-target').textContent`);
-      expect(firstArea).toBe('Docs 0');
-      const pressed: Record<string, string[]> = {};
-      for (const part of ['.focus-area-target', '.focus-area-goal', '.focus-area-signals span', '.focus-artwork', '.focus-area-chevron']) {
-        const before = await page!.evaluate('window.openedAreas.length');
-        if (!await pressFirstCard(part)) continue;
-        pressed[part] = await page!.evaluate(`window.openedAreas.slice(${before})`);
-      }
-      // Every part the card draws opened its area, once per press; Off draws no picture.
-      const parts = artwork === 'off'
-        ? ['.focus-area-target', '.focus-area-goal', '.focus-area-signals span', '.focus-area-chevron']
-        : ['.focus-area-target', '.focus-area-goal', '.focus-area-signals span', '.focus-artwork', '.focus-area-chevron'];
-      expect({ artwork, pressed }).toEqual({ artwork, pressed: Object.fromEntries(parts.map((part) => [part, ['fa-0']])) });
-      expect(fixtureErrors).toEqual([]);
-    } finally { await closeFixture(); }
-  }
-  // About 3s here, three artwork sizes (2026-11-18); 60s for a slow CI runner.
 }, 60_000);

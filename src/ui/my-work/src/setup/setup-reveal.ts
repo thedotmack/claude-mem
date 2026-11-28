@@ -102,7 +102,7 @@ export function revealFromSnapshot(snapshot: SnapshotWithSetup): RevealSets {
 
 /**
  * A request's next step as the Reveal prints it, in the reader's words, or null when none is recorded. It asks the one
- * rule My Work's cards, the focus board and the shared page ask (live/to-work-model.ts nextStepShown, decision G3), so
+ * rule My Work's cards, its home page and the shared page ask (live/to-work-model.ts nextStepShown, decision G3), so
  * the mapper's missing value is not a step ("no-agent-work" for a request with only asks, "not-recorded" otherwise), and
  * neither are the English fillers older workers send in its place (NEXT_STEP_NOT_RECORDED and NO_WORK_YET, also after
  * "Unblock: "; G19). A step reads as My Work words it (live/next-step-words.ts): the recorded text, "Unblock: …" for a

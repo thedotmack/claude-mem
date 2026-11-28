@@ -3,16 +3,16 @@
 // records it, Phase 1). The lead card shows the first of them or, when none waits, the working request reviewed most
 // recently (live/home-lead.ts); beside it, the others that wait and the other working requests, a few of each, with the
 // way to all of them on Requests. Then the first three focus areas in the owner's order, and quiet links to every
-// request and to the build story. Every request lives on Requests (pages/requests.tsx), every area on Focus areas
-// (pages/focus-areas.tsx); nothing on this page saves.
-import { useId, useMemo, useState, type ReactNode } from 'react'
+// request and to the build story (pages/build-story.tsx). Every request lives on Requests (pages/requests.tsx), every
+// area on Focus areas (pages/focus-areas.tsx); nothing on this page saves.
+import { useId, useMemo } from 'react'
 import { ArrowRightIcon, ArrowUpRightIcon, ChevronRightIcon, HistoryIcon, InboxIcon, ListChecksIcon } from 'lucide-react'
-import { Button, buttonVariants } from '@/components/ui/button'
+import { Button } from '@/components/ui/button'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { RecordedTime, SourceReadAlert, StateMark, type Translate } from '@/components/bits'
-import { StorySheet } from '@/components/build-story-sheet'
 import { focusArtworkFor } from '@/components/focus-artwork'
 import { focusViewHeading } from '@/components/app-shell'
+import { QuietLink } from '@/components/page-controls'
 import { RequestListRow } from '@/components/request-rows'
 import { RequestReadErrors } from '@/components/request-read-errors'
 import { todayWords } from '@/lib/display-time'
@@ -77,14 +77,6 @@ const BESIDE_LEAD: Record<HomeLeadKind, {
       ? t(count === 1 ? '{count} more working request' : '{count} more working requests')
       : t(count === 1 ? '{count} working request' : '{count} working requests'), { count }),
   },
-}
-
-/** A quiet link's look (Codex's `.textbtn`) over the app's link button, an icon before or after its words. */
-const QUIET_LINK_CLASS_NAME = 'h-auto gap-1.5 px-1 text-sm md:not-pointer-coarse:min-h-9'
-
-/** A quiet link to another place. */
-function QuietLink({ href, onPress, children, className }: { href: string; onPress: () => void; children: ReactNode; className?: string }) {
-  return <a href={href} onClick={placeLinkPress(onPress)} className={cn(buttonVariants({ variant: 'link', size: 'sm' }), QUIET_LINK_CLASS_NAME, className)}>{children}</a>
 }
 
 /** Today's date at the right of the home page's title (Codex's `.eyedate`), in the reader's language. */
@@ -260,8 +252,8 @@ export function MyWork() {
   const { t } = useI18n()
   const { requests, requestReadErrors, sourceHealth, buildStory } = useWorkModel()
   const { waiting, working, lead } = useMemo(() => homeWork(requests), [requests])
-  const [storyOpen, setStoryOpen] = useState(false)
   const allHref = usePageHref('requests')
+  const storyHref = usePageHref('build-story')
   const { goToPage } = useStore.getState()
   // Beside the lead card, the others of each kind, waiting first (HOME_LEAD_KINDS' order).
   const others: Record<HomeLeadKind, Request[]> = { waiting: waiting.filter((request) => request !== lead?.request), working: working.filter((request) => request !== lead?.request) }
@@ -307,11 +299,9 @@ export function MyWork() {
               <ListChecksIcon aria-hidden="true" />{open === 1 ? t('All requests') : interpolate(t('All {count} requests'), { count: open })}
             </QuietLink>
           )}
-          {/* The build story's sheet, until the story has a page of its own (design pass Phase 7). */}
-          {buildStory && <Button variant="link" size="sm" className={QUIET_LINK_CLASS_NAME} onClick={() => setStoryOpen(true)}><HistoryIcon aria-hidden="true" />{t('Build story')}</Button>}
+          {buildStory && <QuietLink href={storyHref} onPress={() => goToPage('build-story')}><HistoryIcon aria-hidden="true" />{t('Build story')}</QuietLink>}
         </nav>
       )}
-      {buildStory && <StorySheet open={storyOpen} story={buildStory} requests={requests} onClose={() => setStoryOpen(false)} onOpenRules={() => { setStoryOpen(false); goToPage('rules') }} />}
     </div>
   )
 }
