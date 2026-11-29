@@ -2,16 +2,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { sampleSource } from './sample-source.ts'
+import { underStatus } from './card-groups.ts'
 import { canShareArea, titleQuotesPrompt, toSharedFocusPage } from './to-shared-focus.ts'
 
 const NOW = Date.parse('2026-10-29T20:00:00Z')
+/** The sample requests placed in an area, by id (data.ts SAMPLE_REQUESTS: Viewer holds six since design pass Phase 8). */
+const placedIn = (model: Awaited<ReturnType<typeof sampleSource.loadWorkModel>>, focusAreaId: string) => model.requests.filter((request) => request.focusAreaId === focusAreaId)
 
 test('only requests placed in the area: none from other areas, Other or Sorting…', async () => {
   const model = await sampleSource.loadWorkModel()
   const page = toSharedFocusPage(model, 'fa-viewer', NOW)!
-  assert.deepEqual(page.requests.map((request) => request.id).sort(), ['r1', 'r4'])
+  const viewer = placedIn(model, 'fa-viewer')
+  assert.ok(viewer.length > 1 && model.requests.some((request) => request.focusAreaId !== 'fa-viewer'))
+  assert.deepEqual(page.requests.map((request) => request.id).sort(), viewer.map((request) => request.id).sort())
   assert.equal(page.area.name, model.focusAreas.find((area) => area.id === 'fa-viewer')!.name)
-  assert.equal(page.area.shipped, 1)
+  // The sample's two shipped Viewer requests (r4 and r8), by the one status rule the area's page counts with too.
+  assert.equal(page.area.shipped, 2)
+  assert.equal(page.area.shipped, viewer.filter(underStatus('shipped')).length)
   assert.equal(page.generatedAt, '2026-10-29T20:00:00.000Z')
 })
 
@@ -26,7 +33,7 @@ test('a request that lands in the area later shows up, and one moved out leaves'
 test('requests in an area merged into this one count as its own, as My Work shows them', async () => {
   const model = await sampleSource.loadWorkModel()
   const merged = { ...model, focusAreas: model.focusAreas.map((area) => area.id === 'fa-sync' ? { ...area, mergedInto: 'fa-viewer' } : area) }
-  assert.deepEqual(toSharedFocusPage(merged, 'fa-viewer', NOW)!.requests.map((request) => request.id).sort(), ['r1', 'r3', 'r4'])
+  assert.deepEqual(toSharedFocusPage(merged, 'fa-viewer', NOW)!.requests.map((request) => request.id).sort(), [...placedIn(model, 'fa-viewer'), ...placedIn(model, 'fa-sync')].map((request) => request.id).sort())
   assert.equal(toSharedFocusPage(merged, 'fa-sync', NOW), null, 'a merged-away area is not shared')
 })
 
@@ -34,8 +41,9 @@ test('closed requests stay off the page but still count in the rollup, like the 
   const model = await sampleSource.loadWorkModel()
   const closed = { ...model, requests: model.requests.map((request) => request.id === 'r4' ? { ...request, closed: true } : request) }
   const page = toSharedFocusPage(closed, 'fa-viewer', NOW)!
-  assert.deepEqual(page.requests.map((request) => request.id), ['r1'])
-  assert.equal(page.area.progress.total, 2)
+  const viewer = placedIn(model, 'fa-viewer')
+  assert.deepEqual(page.requests.map((request) => request.id).sort(), viewer.filter((request) => request.id !== 'r4').map((request) => request.id).sort())
+  assert.equal(page.area.progress.total, viewer.length)
 })
 
 test("the owner's own words and private detail never leave", async () => {

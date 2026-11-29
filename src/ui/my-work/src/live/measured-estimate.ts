@@ -3,7 +3,7 @@
 
 export interface ProgressReading { at: string; percent: number }
 
-/** The words before an estimate's day. The progress meter words them in the reader's language (bits.tsx ProgressMeter). */
+/** The words before an estimate's day. A request's page words them in the reader's language (pages/request.tsx estimateWords). */
 export const ESTIMATE_PREFIX = 'at this pace, about '
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']

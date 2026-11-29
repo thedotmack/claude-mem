@@ -30,6 +30,8 @@ import type { PostgresPool } from '../../storage/postgres/pool.js';
 import { requirePostgresServerAuth } from '../middleware/postgres-auth.js';
 import { getPackageRoot } from '../../shared/paths.js';
 import { listingOffsetCapMessage, capListingPage } from '../../shared/listing-offset-cap.js';
+import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
+import { MAX_STORED_PROMPT_CHARS } from '../../services/sqlite/prompt-storage.js';
 import { logger } from '../../utils/logger.js';
 
 const VIEWER_HTML_CANDIDATE_PATHS: readonly string[] = (() => {
@@ -463,6 +465,8 @@ interface SessionRow {
   project: string;
   platform_source: string;
   custom_title: string | null;
+  /** The opening prompt session-init stored, up to MAX_STORED_PROMPT_CHARS, for sessionFirstPrompt (which strips and cuts it). */
+  first_prompt: string | null;
   created_at: Date;
   item_count: string;
 }
@@ -483,8 +487,13 @@ async function querySessions(
   const result = await pool.query<SessionRow>(
     `SELECT s.id, s.content_session_id,
             ${SESSION_PROJECT_LABEL} AS project, ${PLATFORM_SOURCE} AS platform_source,
-            -- session-init stores the opening prompt; it stands in for a title.
-            COALESCE(NULLIF(s.metadata->>'title', ''), LEFT(NULLIF(s.metadata->>'prompt', ''), 120)) AS custom_title,
+            NULLIF(s.metadata->>'title', '') AS custom_title,
+            -- session-init stores the opening prompt. Served apart from the title, so the viewer labels it as the
+            -- session's first prompt. The metadata is the client's and the Postgres write sets no length, so the read
+            -- stops at MAX_STORED_PROMPT_CHARS, the SQLite store's own cap on a stored prompt (reused, not a new limit):
+            -- the most sessionFirstPrompt strips of memory tags (a block the cut leaves open is dropped) before it cuts
+            -- the prompt to a row's 120 characters, so a 100-row page never pulls whole prompts.
+            LEFT(s.metadata->>'prompt', ${params.add(MAX_STORED_PROMPT_CHARS)}) AS first_prompt,
             s.created_at,
             (SELECT count(*) FROM observations o WHERE o.server_session_id = s.id) AS item_count
        FROM server_sessions s
@@ -565,6 +574,10 @@ function toViewerSession(row: SessionRow) {
     project: row.project,
     platform_source: row.platform_source,
     custom_title: row.custom_title,
+    // This read has no summary title. Said as none (null), never left out: a row without the field reads as an older
+    // worker's to the viewer, which then names it by its project (src/ui/viewer/utils/sessions.ts sessionName).
+    summary_title: null,
+    first_prompt: sessionFirstPrompt(row.first_prompt),
     started_at_epoch: new Date(row.created_at).getTime(),
     item_count: Number(row.item_count),
   };

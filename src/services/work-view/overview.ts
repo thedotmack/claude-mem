@@ -49,6 +49,7 @@ function cardSuggestion(suggestion: WorkRequest['suggestion']): WorkRequest['sug
 function compactRequest(request: WorkRequest, raw: RawRequest | undefined): WorkViewOverviewRequest {
   const products = request.workProduct.filter(isCardDeliverable);
   const { workstreams: _workstreams, granular: _granular, conversations: _conversations,
+    latestRecordConversation: _latestRecordConversation, recordsAtLimit: _recordsAtLimit,
     prompts: _prompts, story: _story, evidence: _evidence, storyNarrative: _storyNarrative,
     terminal: _terminal, followUps: _followUps, review: _review, suggestion, canMoveFocus, askedBy, ...card } = request;
   const terminal = request.title ? [] : request.terminal.slice(-4);

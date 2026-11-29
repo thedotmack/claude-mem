@@ -6,7 +6,7 @@ import { choiceLocked } from './setup-flow'
 import { revealFromSnapshot, type SnapshotWithSetup, type WorkerExtraction } from './setup-reveal'
 import { noteFor, searchUrl, toMemoryResults, type MemoryResult, type WorkerSearchResult } from './setup-search'
 import { applySseFrame } from '../live/parse-sse-frame'
-import { HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
+import { CLOUD_SYNC_OFFER_TERMS, HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
 import { hasPendingInstallSetup, type SetupInstallSelection, type SetupInstallState } from '../../../../shared/setup-install.ts'
 
 /** Mirrors the worker's SetupScanState (src/services/prompt-import/setup-scan.ts), trimmed to what the screen shows. */
@@ -52,7 +52,7 @@ export interface SetupCheckoutView { state: SetupCheckoutState; error: string | 
 export interface SetupInstallerView { stage: InstallerStage; error: string | null }
 export type SetupExtraction = Pick<WorkerExtraction, 'state' | 'step'>
 
-export type { RevealGoal, RevealRule, RevealSets, RevealWork } from './setup-reveal'
+export type { RevealSets } from './setup-reveal'
 import type { RevealSets } from './setup-reveal'
 import type { InstallerStage, SetupStep } from './setup-flow'
 
@@ -168,7 +168,7 @@ export const EMPTY_SETUP_DATA: SetupData = {
   choice: null,
   install: undefined,
   scan: { agents: [], percent: 0, phase: 'idle', done: false, error: null, improveProduct: true, uploadedAgents: null },
-  reveal: { goals: null, work: null, rules: null, focusAreas: null, requests: [], requestReadErrorCount: 0 },
+  reveal: { goalCount: null, workCount: null, ruleCount: null, focusAreas: null, requests: [], requestReadErrorCount: 0 },
   extraction: null,
   recentPrompts: [],
   checkout: null,
@@ -489,8 +489,13 @@ export const localSetupSource: SetupSource = {
   async forgetNote(id) { await workerJson(`/api/observation/${id}`, { method: 'DELETE' }) },
 }
 
-/** D6 plan prices, in cents. Plan prices only, never per-run spend. */
-export const PLAN = { name: 'CMEM Pro', monthlyCents: 3000, cloudSyncCents: 1200 } as const
+/**
+ * The hosted bundle a choice saved before Cloud Sync was sold on its own still checks out with (checkout-screen.tsx
+ * `legacyHosted`): CMEM Pro's monthly price in cents and its trial's length in days, and Cloud Sync's monthly price,
+ * which is the monthly Cloud Sync offer's from the one price definition (CLOUD_SYNC_OFFER_TERMS). The screen words every
+ * line with these values, none typed into its words. Plan prices only, never per-run spend.
+ */
+export const LEGACY_HOSTED_PLAN = { monthlyCents: 3000, trialDays: 30, cloudSyncCents: CLOUD_SYNC_OFFER_TERMS.cloud_sync_monthly.cents } as const
 
 export { CMEM_MCP_URL, SETUP_TOOLS, type SetupTool } from './agent-connections'
 

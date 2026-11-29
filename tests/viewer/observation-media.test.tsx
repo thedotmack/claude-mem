@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ObservationCard } from '../../src/ui/viewer/components/ObservationCard';
+import { RecordRow } from '../../src/ui/viewer/components/RecordRow';
 import { MediaLightboxDialog, ObservationMediaStripView } from '../../src/ui/viewer/components/ObservationMedia';
 import { formatDate } from '../../src/ui/viewer/utils/formatters';
 import {
@@ -39,15 +39,17 @@ const readyMetadata = (id: string): MediaMetadataResponse => ({
 });
 const render = (element: React.ReactElement) => renderToStaticMarkup(element);
 const noop = () => {};
+// An observation's opened row: its images show in place under its facts and narrative.
+const opened = (observation: Observation) => <RecordRow item={{ ...observation, itemType: 'observation' }} open onToggle={noop} />;
 // Never in any generic rendering: locators, raw URLs, provenance internals.
 const FORBIDDEN = ['/Users/', 'file://', 'data:image', 'source_pointer', 'sourceLocatorPath', 'http://', 'https://'];
 
 describe('image-free observations', () => {
   it('renders no media strip without attachments', () => {
-    const html = render(<ObservationCard observation={baseObservation} onDeleted={noop} />);
+    const html = render(opened(baseObservation));
     expect(html).not.toContain('media-strip');
     // An empty ref set renders the same way.
-    expect(render(<ObservationCard observation={{ ...baseObservation, media: { version: 1, attachments: [] } }} onDeleted={noop} />)).toBe(html);
+    expect(render(opened({ ...baseObservation, media: { version: 1, attachments: [] } }))).toBe(html);
   });
 });
 
@@ -71,8 +73,8 @@ describe('thumbnail strip', () => {
     for (const forbidden of FORBIDDEN) expect(html).not.toContain(forbidden);
   });
 
-  it('a card with refs renders the strip in loading state before metadata resolves', () => {
-    const html = render(<ObservationCard observation={{ ...baseObservation, media: mediaWith(1) }} onDeleted={noop} />);
+  it('an opened row with refs renders the strip in loading state before metadata resolves', () => {
+    const html = render(opened({ ...baseObservation, media: mediaWith(1) }));
     expect(html).toContain('class="media-strip"');
     expect(html).toContain('Loading…');
     expect(html).not.toContain('<img');

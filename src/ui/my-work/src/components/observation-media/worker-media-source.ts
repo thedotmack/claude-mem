@@ -15,7 +15,7 @@ import {
 import { sharedViewerOwner } from '../../live/shared-viewer-session'
 import { withLocalApiTokenQuery } from '../../../../local-api-token-client'
 
-/** Ids in chunks the status route accepts. A request's drawer strip can hold more than one call's worth. */
+/** Ids in chunks the status route accepts. A request's image strip can hold more than one call's worth. */
 export function statusChunks(ids: string[]): string[][] {
   const unique = [...new Set(ids)]
   const chunks: string[][] = []
