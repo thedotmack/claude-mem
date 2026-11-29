@@ -31,8 +31,8 @@ export interface OpenCodeHostConfig {
  * Where a host config value came from: machine `system`, user `global`,
  * `project`, or an `explicit` file (highest precedence). This is the one
  * definition of the visible source states; labels and readers take it from
- * here (see docs/architecture/state-machines.md). The `system` kind covers both
- * the managed and the machine-wide file; their paths tell them apart.
+ * here (see docs/architecture/state-machines.md). The `system` kind is the
+ * machine-wide system config directory (OpenCode's managed settings directory).
  */
 export type HostConfigSourceKind = 'system' | 'global' | 'project' | 'explicit';
 
@@ -263,9 +263,9 @@ function configDirectory(explicit: string | undefined): string {
  */
 export function systemConfigDirectories(platform: NodeJS.Platform = process.platform): string[] {
   if (platform === 'linux') return ['/etc/opencode'];
-  if (platform === 'darwin') {
-    return ['/Library/Managed Preferences/opencode', '/Library/Application Support/opencode'];
-  }
+  // macOS MDM managed preferences are a plist domain (`ai.opencode.managed`),
+  // not a directory of opencode.json files, so they are not read here.
+  if (platform === 'darwin') return ['/Library/Application Support/opencode'];
   if (platform === 'win32') {
     return [join(process.env.PROGRAMDATA ?? 'C:\\ProgramData', 'opencode')];
   }
@@ -295,12 +295,15 @@ function ancestorDirectories(directory: string): string[] {
 /**
  * The host's effective OpenCode model, small model and providers.
  *
- * Sources, lowest precedence first: the global config directory, the machine's
- * system config directories, the project configs found from `cwd` (farthest
- * parent to `cwd`, nearest wins), then an explicit `OPENCODE_CONFIG` file, which
- * always wins. That order is the 2026-11-26 ruling and keeps a project config
- * ahead of the global one. `systemConfigDirs` is highest priority first and is
- * merged in reverse; supplying `configDir` skips system locations altogether.
+ * Sources, lowest precedence first: the global config directory, the project
+ * configs found from `cwd` (farthest parent to `cwd`, nearest wins), the
+ * machine's system config directories, then an explicit `OPENCODE_CONFIG` file,
+ * which always wins. The first three follow OpenCode's own order, where the
+ * system (managed) directory overrides user and project configs
+ * (https://opencode.ai/docs/config/). The explicit file stays the final winner,
+ * as it was before system directories were read. `systemConfigDirs` is highest
+ * priority first and is merged in reverse; supplying `configDir` skips system
+ * locations altogether.
  * `configDir` also replaces the global lookup (`OPENCODE_CONFIG_DIR`,
  * `XDG_CONFIG_HOME`, then `~/.config/opencode`) without changing other steps.
  * `model` and `smallModel` merge one by one; providers merge by provider id and
@@ -311,15 +314,15 @@ function ancestorDirectories(directory: string): string[] {
  */
 export function readOpenCodeHostConfig(options: ReadOpenCodeHostConfigOptions = {}): OpenCodeHostConfig {
   let config = readDirectoryConfig(configDirectory(options.configDir), 'global');
+  if (options.includeProject && options.cwd) {
+    for (const directory of ancestorDirectories(options.cwd)) {
+      config = mergeConfig(config, readProjectDirectoryConfig(directory));
+    }
+  }
   if (!options.configDir) {
     const directories = options.systemConfigDirs ?? systemConfigDirectories();
     for (const directory of [...directories].reverse()) {
       config = mergeConfig(config, readDirectoryConfig(directory, 'system'));
-    }
-  }
-  if (options.includeProject && options.cwd) {
-    for (const directory of ancestorDirectories(options.cwd)) {
-      config = mergeConfig(config, readProjectDirectoryConfig(directory));
     }
   }
   const explicit = readConfigFile(process.env.OPENCODE_CONFIG, 'explicit');

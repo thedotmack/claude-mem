@@ -581,7 +581,7 @@ describe('host-config-source-tracking', () => {
 });
 
 describe('host-config-system-precedence', () => {
-  it('applies injected system dirs in reverse order, between global and project', () => {
+  it('applies injected system dirs in reverse order, above global and project, below explicit', () => {
     const home = mkdtempSync(join(tmpdir(), 'opencode-host-config-system-'));
     try {
       const managedDir = join(home, 'managed');
@@ -594,11 +594,12 @@ describe('host-config-system-precedence', () => {
       const systemDirs = [managedDir, systemDir];
 
       withEnv({ XDG_CONFIG_HOME: home }, () => {
+        // OpenCode's managed system config overrides user and project configs.
         const withProject = readOpenCodeHostConfig({
           cwd: project, includeProject: true, includeSources: true, systemConfigDirs: systemDirs,
         });
-        expect(withProject.model).toBe('project/model');
-        expect(withProject.sources?.model?.kind).toBe('project');
+        expect(withProject.model).toBe('managed/model');
+        expect(withProject.sources?.model).toEqual({ kind: 'system', path: managedFile });
 
         const withoutProject = readOpenCodeHostConfig({ includeSources: true, systemConfigDirs: systemDirs });
         expect(withoutProject.model).toBe('managed/model');
@@ -607,6 +608,47 @@ describe('host-config-system-precedence', () => {
         const systemOnly = readOpenCodeHostConfig({ includeSources: true, systemConfigDirs: [systemDir] });
         expect(systemOnly.model).toBe('system/model');
         expect(systemOnly.sources?.model).toEqual({ kind: 'system', path: systemFile });
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('a system-dir model beats a project opencode.json model; the project keeps fields the system leaves unset', () => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-host-config-system-project-'));
+    try {
+      const systemDir = join(home, 'system');
+      const systemFile = writeConfig(systemDir, 'opencode.json', json({ model: 'admin/model' }));
+      const project = join(home, 'project');
+      const projectFile = writeConfig(project, 'opencode.json', json({
+        model: 'project/model', small_model: 'project/small',
+      }));
+
+      withEnv({ XDG_CONFIG_HOME: home }, () => {
+        const result = readOpenCodeHostConfig({
+          cwd: project, includeProject: true, includeSources: true, systemConfigDirs: [systemDir],
+        });
+        expect(result.model).toBe('admin/model');
+        expect(result.sources?.model).toEqual({ kind: 'system', path: systemFile });
+        expect(result.smallModel).toBe('project/small');
+        expect(result.sources?.smallModel).toEqual({ kind: 'project', path: projectFile });
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it('an explicit OPENCODE_CONFIG file still wins over the system dir', () => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-host-config-system-explicit-'));
+    try {
+      const systemDir = join(home, 'system');
+      writeConfig(systemDir, 'opencode.json', json({ model: 'admin/model' }));
+      const explicitFile = writeConfig(join(home, 'explicit'), 'custom.json', json({ model: 'explicit/model' }));
+
+      withEnv({ XDG_CONFIG_HOME: home, OPENCODE_CONFIG: explicitFile }, () => {
+        const result = readOpenCodeHostConfig({ includeSources: true, systemConfigDirs: [systemDir] });
+        expect(result.model).toBe('explicit/model');
+        expect(result.sources?.model).toEqual({ kind: 'explicit', path: explicitFile });
       });
     } finally {
       rmSync(home, { recursive: true, force: true });
@@ -647,9 +689,7 @@ describe('host-config-system-platform', () => {
     expect(systemConfigDirectories('win32'))
       .toContain(join(process.env.PROGRAMDATA ?? 'C:\\ProgramData', 'opencode'));
     expect(systemConfigDirectories('darwin'))
-      .toContain('/Library/Application Support/opencode');
-    expect(systemConfigDirectories('darwin'))
-      .toContain('/Library/Managed Preferences/opencode');
+      .toEqual(['/Library/Application Support/opencode']);
     expect(process.platform).toBe(platformBefore);
   });
 });
