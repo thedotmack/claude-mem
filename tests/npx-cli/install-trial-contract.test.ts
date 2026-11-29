@@ -148,6 +148,22 @@ describe('standalone Cloud Sync installer contract', () => {
     expect(runCompletedPairingChild(ready, {}, offer, true, { CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://custom-hub.test' }).settings[flag]).toBeUndefined();
   });
 
+  it('enables the selected board when a Pro, trial or TeamBrain seat account answers a Cloud-only pairing', () => {
+    const flag = 'CLAUDE_MEM_WORK_VIEW_SHARED_STATE';
+    const offer = 'cloud_sync_monthly';
+    for (const plan of ['pro', 'trial', 'teambrain_seat']) {
+      const ready = { status: 'ready', user_id: 'fixture-owner', setup_token: 'fixture-setup-token', plan, hub_url: 'https://sync.cmem.ai' };
+      expect(runCompletedPairingChild(ready, {}, offer, true).settings[flag]).toBe('true');
+      expect(runCompletedPairingChild(ready, {}, offer).settings[flag]).toBeUndefined();
+      expect(runCompletedPairingChild({ ...ready, hub_url: 'https://custom-hub.test' }, {}, offer, true).settings[flag]).toBeUndefined();
+    }
+    // A Pro delivery with a memory key is accepted with the key dropped, and still gets the selected board.
+    const proWithKey = { status: 'ready', user_id: 'fixture-owner', setup_token: 'fixture-setup-token', plan: 'pro', hub_url: 'https://sync.cmem.ai', memory_key: 'HOSTED_MEMORY_KEY_MUST_NOT_BE_WRITTEN' };
+    const { settings } = runCompletedPairingChild(proWithKey, {}, offer, true);
+    expect(settings[flag]).toBe('true');
+    expect(Object.keys(settings).some(key => key.startsWith('CLAUDE_MEM_PRO_'))).toBe(false);
+  });
+
   it('persists only Cloud credentials and keeps the configured observer and its credentials', () => {
     const initial = {
       CLAUDE_MEM_PROVIDER: 'gemini',

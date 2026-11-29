@@ -1497,7 +1497,9 @@ export async function promptProvider(
     // A sync-only account (Cloud Sync or a TeamBrain seat) gets no CMEM Pro
     // observer. Its sync connection is already saved; the observer and the
     // provider settings stay exactly as they are, and no staged or earlier
-    // gateway key is promoted in their place.
+    // gateway key is promoted in their place. This pairing comes from a plain sign-in
+    // (requireInstallerOAuthLogin), never a Cloud-only one, so readyForPairing keeps a Pro
+    // or trial memory key here and a memory-less delivery is Cloud Sync or a seat.
     if (!enrollment.memory) {
       if (enrollment.plan === 'cloud_sync') {
         log.info(`Cloud Sync is connected. Memory keeps its current provider (${initialProvider}). Hosted tokens are available separately at https://cmem.ai/hosted-tokens.`);
@@ -2364,7 +2366,10 @@ function readyForPairing(pairing: InstallerOAuthPairing, ready: TrialReadyResult
  * The hub's independent work_state capability still gates every reserved record.
  */
 function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResult): boolean {
-  const selectedWorkView = pairing.cloudSyncOffer && pairing.shareWorkView && result.plan === 'cloud_sync' && !result.memory;
+  // Callers pass readyForPairing's result, so on a Cloud-only pairing this is a sync connection with no hosted
+  // memory key: Cloud Sync itself, or a Pro, trial or TeamBrain seat plan that includes it.
+  const selectedWorkView = pairing.cloudSyncOffer && pairing.shareWorkView && !result.memory
+    && (result.plan === 'cloud_sync' || result.plan === 'pro' || result.plan === 'trial' || result.plan === 'teambrain_seat');
   const canonicalHub = result.hubUrl.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL;
   const configuredHub = process.env.CLAUDE_MEM_CLOUD_SYNC_HUB_URL;
   return mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, target => {
