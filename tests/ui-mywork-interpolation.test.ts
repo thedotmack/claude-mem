@@ -8,7 +8,7 @@ import { interpolate } from '../src/ui/i18n/locale.ts';
 import { myworkZh } from '../src/ui/i18n/mywork-zh.ts';
 import { myworkKo } from '../src/ui/i18n/mywork-ko.ts';
 import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusChange, type Request } from '../src/ui/my-work/src/data.ts';
-import { RULE_TIERS, ruleInUse, type OwnerRule, type RuleScope } from '../src/ui/my-work/src/data-rules.ts';
+import { compareRuleScopes, ruleInMyRulesFile, type OwnerRule, type RuleScope } from '../src/ui/my-work/src/data-rules.ts';
 import { RULE_SET_BY, renderRulesFile, SAVED_RULE_STATUSES, type SavedRule } from '../src/services/work-view/my-rules.mjs';
 
 const components = new URL('../src/ui/my-work/src/components/', import.meta.url);
@@ -163,9 +163,9 @@ const fileFormatter = [...sharedHelpers, ...rulesSource.statements.filter(node =
   (ts.isFunctionDeclaration(node) && fileHelpers.has(node.name?.text ?? '')) ||
   (ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => fileHelpers.has(declaration.name.getText(rulesSource))))
 ).map(node => node.getText(rulesSource))].join('\n');
-const rulesFileLines = new Function('RULE_TIERS', 'ruleInUse',
+const rulesFileLines = new Function('compareRuleScopes', 'ruleInMyRulesFile',
   ts.transpileModule(fileFormatter, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + '\nreturn rulesFileLines;'
-)(RULE_TIERS, ruleInUse) as (rules: OwnerRule[], scopes: RuleScope[]) => { text: string; ruleId: string | null }[];
+)(compareRuleScopes, ruleInMyRulesFile) as (rules: OwnerRule[], scopes: RuleScope[]) => { text: string; ruleId: string | null }[];
 
 test('rules preview matches renderRulesFile with whole-day recency, English headings and exact whitespace', () => {
   const now = Date.parse('2026-11-03T12:00:00Z');
@@ -203,16 +203,17 @@ test('rules preview matches renderRulesFile with whole-day recency, English head
   assert.equal(rulesFileLines([], scopes).map(line => line.text).join('\n') + '\n', renderRulesFile([], now).markdown);
 });
 
-// My Work's "rule in use" (data-rules.ts ruleInUse: Find work's rules, My Rules' count and file preview, rule receipts)
-// and the worker's MY-RULES.md (my-rules.mjs renderRulesFile) are written in two modules the page and the worker cannot
-// share, so they must agree on every saved status and every setter the worker records, a new one included.
-test('a rule is in use in My Work exactly when the worker writes it to MY-RULES.md', () => {
+// My Work's "rule loaded into MY-RULES.md" (data-rules.ts ruleInMyRulesFile: My Rules' file preview and its count, a
+// decision's result, the sample's file) and the worker's MY-RULES.md (my-rules.mjs renderRulesFile) are written in two
+// modules the page and the worker cannot share, so they must agree on every saved status and every setter the worker
+// records, a new one included.
+test('a rule is in MY-RULES.md in My Work exactly when the worker writes it there', () => {
   const now = Date.parse('2026-11-28T12:00:00Z');
   for (const setBy of RULE_SET_BY) {
     for (const status of SAVED_RULE_STATUSES) {
       const saved = { ruleId: `${setBy}-${status}`, setBy, status, scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then: 'Rule',
         timesSeen: 1, latestAt: new Date(now).toISOString(), kind: 'directive', quotes: [], replacedBy: null, replacedAt: null, savedAt: null } as unknown as SavedRule;
-      assert.equal(ruleInUse({ setBy, status } as Pick<OwnerRule, 'setBy' | 'status'>), renderRulesFile([saved], now).approvedCount === 1, `${setBy} / ${status}`);
+      assert.equal(ruleInMyRulesFile({ setBy, status } as Pick<OwnerRule, 'setBy' | 'status'>), renderRulesFile([saved], now).approvedCount === 1, `${setBy} / ${status}`);
     }
   }
 });
@@ -234,11 +235,11 @@ test('rule receipts retain user text and render again after a language switch', 
     ts.transpileModule(helpers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + '\nreturn { ruleReceipt, renderRuleReceipt };'
   )(uiMessage, renderUiMessage, t);
   const name = '$& {scope} $$';
-  const record = ruleReceipt('Approved {name} under {scope}', { name, scope: uiMessage('Everywhere') });
-  assert.equal(record.text, `Approved ${name} under Everywhere`);
+  const record = ruleReceipt('Added {name} under {scope}', { name, scope: uiMessage('Everywhere') });
+  assert.equal(record.text, `Added ${name} under Everywhere`);
   for (chinese of [true, false, true]) {
-    assert.equal(renderRuleReceipt(record), chinese ? `已在 全局 下批准 ${name}` : `Approved ${name} under Everywhere`);
-    assert.equal(record.text, `Approved ${name} under Everywhere`);
+    assert.equal(renderRuleReceipt(record), chinese ? `已在 全局 下添加 ${name}` : `Added ${name} under Everywhere`);
+    assert.equal(record.text, `Added ${name} under Everywhere`);
   }
   assert.equal(renderRuleReceipt({ text: 'Other' }), 'Other', 'legacy receipts must not be translated as UI keys');
 });

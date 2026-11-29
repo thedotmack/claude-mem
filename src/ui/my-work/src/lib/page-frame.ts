@@ -10,8 +10,8 @@ import type { Section, ViewState } from '../store/store-types.ts'
 export type PageColumn = 'page' | 'compact' | 'reading'
 
 /**
- * `column`: the column the page sits in when it is not the whole page (Requests, Suggested, Past focus, Find work,
- * Workspace and Machine and sync are compact; Build story is a reading page). `reviewLine`: the failure line goes under
+ * `column`: the column the page sits in when it is not the whole page (Requests, Suggested, Past focus, My Rules, Find
+ * work, Workspace and Machine and sync are compact; Build story is a reading page). `reviewLine`: the failure line goes under
  * the title when the last review failed (components/review-failed-line.tsx), on the pages that showed the refresh banner
  * before it (a focus area's page draws it in its own header); Machine and sync shows the review itself. `crumb`: the page
  * it was reached from, over its title; `groupedCrumb`: the same while the page is grouped (`?by=`: Requests by agent is
@@ -28,7 +28,7 @@ export const PAGE_FRAME: Record<Section, PageFrame> = {
   'build-story': { column: 'reading', reviewLine: true, crumb: 'past-focus', headingFocusTarget: true },
   suggested: { column: 'compact', reviewLine: true, headingFocusTarget: true },
   'past-focus': { column: 'compact', reviewLine: true, headingFocusTarget: true },
-  rules: { reviewLine: true },
+  rules: { column: 'compact', reviewLine: true, headingFocusTarget: true },
   'review-stack': {},
   find: { column: 'compact' },
   workspace: { column: 'compact' },

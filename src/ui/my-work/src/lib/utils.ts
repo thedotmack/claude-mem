@@ -10,6 +10,7 @@ export const CUSTOM_FONT_SIZES = [
   "page-title", "page-title-phone", "place", "place-narrow", "brand", "brand-phone",
   "section-title", "section-title-phone", "panel-title", "panel-title-phone", "row-title",
   "lead-title", "lead-title-phone", "aside-title", "card-title", "card-title-phone", "caption", "index-title", "index-title-phone",
+  "statement", "statement-phone",
 ] as const
 
 /**

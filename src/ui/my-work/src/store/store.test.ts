@@ -18,6 +18,7 @@ import { FOCUS_AREA_ORDERS } from '../live/focus-overview.ts'
 import { MONTH_ORDERS } from '../live/past-focus.ts'
 import { AREA_TABS, MORE_IN_AREA, areaShown } from '../live/area-page.ts'
 import { REQUEST_PARTS, type RequestPart } from '../live/request-page.ts'
+import { OPENING_RULES_TAB, RULES_TABS } from '../live/rules-page.ts'
 import { conversationKey } from '../live/conversation-continuation.ts'
 import { NOT_SORTED_AREA, requestsAreaChoices } from '../live/requests-areas.ts'
 import { OTHER_FOCUS_AREA_ID } from '../data.ts'
@@ -526,6 +527,9 @@ describe('where the person is', () => {
       `http://localhost/?focus=fa-viewer&sub=${VIEWER_CARD}&request=r1`,
       ...REQUEST_PARTS.map((part) => `http://localhost/?view=requests&status=idle&request=r1&part=${part}`),
       `http://localhost/?focus=fa-viewer&sub=${VIEWER_CARD}&request=r1&part=${CONVERSATION}&session=${encodeURIComponent(conversationKey({ platform: 'codex', conversationSessionId: 'abc' }))}`,
+      ...RULES_TABS.map((tab) => `http://localhost/?view=rules&tab=${tab}`),
+      'http://localhost/?view=rules&q=draft%20pr',
+      `http://localhost/?view=rules&tab=${RULES_TABS[1]}&request=r1`,
     ]
     for (const href of hrefs) {
       const route = readRoute(new URL(href))
@@ -534,6 +538,7 @@ describe('where the person is', () => {
         requestsStatus: route.requestsStatus, requestsBy: route.requestsBy, requestsArea: route.requestsArea, requestsClosed: route.requestsClosed, requestsWords: route.requestsWords,
         focusAreasWords: route.focusAreasWords, focusAreasOrder: route.focusAreasOrder, monthsOrder: route.monthsOrder,
         areaTab: route.areaTab, areaSub: route.areaSub, requestPart: route.requestPart, requestSession: route.requestSession,
+        rulesTab: route.rulesTab, rulesWords: route.rulesWords,
       }
       // Only what writeRoute writes can come back: the clean address keeps just the source, which is not the place's.
       const clean = new URL('http://localhost/')
@@ -929,6 +934,63 @@ describe('where the person is', () => {
     assert.equal(writeRoute(new URL('http://localhost/'), { section: 'rules', openRequest: null, ...NO_PAGE_DETAILS, areaTab: 'all', areaSub: 'sf-x' }).href, 'http://localhost/?view=rules')
   })
 
+  it('My Rules\' tab and its In use find words live in the address on My Rules only: each round-trips onto a clean address; In use, an unknown tab, empty or another page read as none (design pass Phase 10)', () => {
+    const on = (details: Partial<typeof NO_PAGE_DETAILS>) => writeRoute(new URL('http://localhost/'), { section: 'rules', openRequest: null, ...NO_PAGE_DETAILS, ...details })
+    for (const tab of RULES_TABS.filter((entry) => entry !== OPENING_RULES_TAB)) {
+      const written = on({ rulesTab: tab })
+      assert.equal(written.href, `http://localhost/?view=rules&tab=${tab}`)
+      assert.deepEqual([readRoute(written).rulesTab, readRoute(written).areaTab], [tab, null], tab)
+    }
+    // In use is the tab My Rules opens on: written as none, so it has the bar's address, and its own name reads as none.
+    assert.equal(on({ rulesTab: OPENING_RULES_TAB }).href, 'http://localhost/?view=rules')
+    assert.equal(readRoute(new URL(`http://localhost/?view=rules&tab=${OPENING_RULES_TAB}`)).rulesTab, null)
+    // A tab the list does not name, or none, reads as none; an area's tab is no tab of My Rules.
+    for (const tab of ['', 'In use', 'suggested', 'rejected', ...AREA_TABS]) assert.equal(readRoute(new URL(`http://localhost/?view=rules&tab=${tab}`)).rulesTab, null, tab)
+    // The find words are In use's only: written and read there, none on another tab.
+    const words = on({ rulesWords: 'draft pr' })
+    assert.deepEqual([words.href, readRoute(words).rulesWords, readRoute(words).requestsWords, readRoute(words).findQuery], ['http://localhost/?view=rules&q=draft+pr', 'draft pr', null, null])
+    assert.equal(readRoute(new URL('http://localhost/?view=rules&q=')).rulesWords, null, 'empty words are none')
+    assert.equal(readRoute(new URL(`http://localhost/?view=rules&tab=${RULES_TABS[2]}&q=draft`)).rulesWords, null)
+    assert.equal(on({ rulesTab: RULES_TABS[1], rulesWords: 'draft' }).href, `http://localhost/?view=rules&tab=${RULES_TABS[1]}`)
+    // Off My Rules neither is a detail of the page, nor written; an area's tab stays the area's.
+    for (const href of [`http://localhost/?view=requests&tab=${RULES_TABS[1]}`, `http://localhost/?focus=fa-viewer&tab=${RULES_TABS[2]}`, 'http://localhost/?view=focus&q=sync']) {
+      const route = readRoute(new URL(href))
+      assert.deepEqual([route.rulesTab, route.rulesWords], [null, null], href)
+    }
+    assert.equal(writeRoute(new URL('http://localhost/'), { section: 'requests', openRequest: null, ...NO_PAGE_DETAILS, rulesTab: RULES_TABS[1], rulesWords: 'x' }).href, 'http://localhost/?view=requests')
+    assert.equal(readRoute(new URL(`http://localhost/?focus=fa-viewer&tab=${AREA_TABS[0]}`)).areaTab, AREA_TABS[0])
+  })
+
+  it('a tab of My Rules is a history entry that leaves the window where it is; In use\'s words replace the entry; another page drops both, and Back brings each back', () => {
+    const [, suggestions, dismissed] = RULES_TABS
+    const { store, urls, back } = testStore({ href: 'http://localhost/?source=sample&view=rules' })
+    const asked = store.getState().view.scrollAsk?.sequence
+    store.getState().setRulesWords('draft')
+    assert.deepEqual(urls.at(-1), { href: 'http://localhost/?source=sample&view=rules&q=draft', replace: true }, 'each word replaces the entry')
+    store.getState().showRulesTab(suggestions)
+    assert.deepEqual(urls.at(-1), { href: `http://localhost/?source=sample&view=rules&tab=${suggestions}`, replace: false })
+    assert.deepEqual([store.getState().view.rulesTab, store.getState().view.rulesWords, store.getState().view.scrollAsk?.sequence], [suggestions, null, asked], 'a tab drops In use\'s words and asks for no scroll')
+    store.getState().showRulesTab(dismissed)
+    store.getState().showRulesTab(OPENING_RULES_TAB)
+    assert.deepEqual([urls.at(-1)?.href, store.getState().view.rulesTab], ['http://localhost/?source=sample&view=rules', null], 'In use has the bar\'s address')
+    // With an element, the tab scrolls to it once drawn (an approved rule's "Show it").
+    store.getState().showRulesTab(OPENING_RULES_TAB, { elementId: 'rule-autonomy' })
+    assert.deepEqual(store.getState().view.scrollAsk?.target, { to: 'element', elementId: 'rule-autonomy' })
+    // Another page drops the tab; Back brings it back, and Back again In use's words.
+    store.getState().goToPage('requests')
+    assert.equal(store.getState().view.rulesTab, null)
+    back(`http://localhost/?source=sample&view=rules&tab=${dismissed}`)
+    assert.deepEqual([store.getState().view.section, store.getState().view.rulesTab], ['rules', dismissed])
+    back('http://localhost/?source=sample&view=rules&q=draft')
+    assert.deepEqual([store.getState().view.rulesTab, store.getState().view.rulesWords], [null, 'draft'])
+    store.getState().setRulesWords('')
+    assert.equal(urls.at(-1)?.href, 'http://localhost/?source=sample&view=rules', 'clearing the box clears the address')
+    // From another page a tab opens My Rules on it, from its top.
+    store.getState().goToFocus('fa-sync')
+    store.getState().showRulesTab(dismissed)
+    assert.deepEqual([urls.at(-1)?.href, store.getState().view.focusChoice, store.getState().view.scrollAsk?.target], [`http://localhost/?source=sample&view=rules&tab=${dismissed}`, null, { to: 'top' }])
+  })
+
   it('an area\'s tab is a history entry that leaves the window where it is, a sub focus one that opens from its top; another area drops both, and Back brings each back', () => {
     const { store, urls, back } = testStore({ href: 'http://localhost/?source=sample&focus=fa-viewer' })
     const asked = store.getState().view.scrollAsk?.sequence
@@ -1179,6 +1241,8 @@ describe('display preferences', () => {
 })
 
 describe('My Rules saves', () => {
+  // A change's record names the tab it was made on (its receipt shows there only); these are made on Suggestions.
+  const [, SUGGESTIONS_RULES_TAB] = RULES_TABS
   const rule: OwnerRule = {
     id: 'rule', scopeId: 'everywhere', setBy: 'learned', when: '', then: 'Use real data.', quotes: [],
     timesSeen: 2, latestAt: 'Today', latestDaysAgo: 0, source: 'request-progress', status: 'suggested', records: [],
@@ -1191,7 +1255,7 @@ describe('My Rules saves', () => {
     const { source, feed } = fakeSource({ saveRuleChange: () => { const save = deferred<RuleSaveResult>(); saves.push(save); return save.promise } })
     store.getState().startWorkSource(source)
     feed.onModel(modelWith([rule]))
-    const describe = () => ({ decision: { ruleId: 'rule', decision: 'approved' as const }, change: { text: 'Approved', ruleId: 'rule', undo: { action: 'restore-suggestion' as const, ruleId: 'rule' } } })
+    const describe = () => ({ decision: { ruleId: 'rule', decision: 'approved' as const }, change: { text: 'Approved', ruleId: 'rule', undo: { action: 'restore-suggestion' as const, ruleId: 'rule' }, madeOnTab: SUGGESTIONS_RULES_TAB } })
     const first = store.getState().runRuleSave({ action: 'approve', ruleId: 'rule' }, describe)
     assert.equal(await store.getState().runRuleSave({ action: 'approve', ruleId: 'rule' }, describe), null)
     assert.equal(saves.length, 1)
@@ -1205,6 +1269,22 @@ describe('My Rules saves', () => {
     assert.equal(rules.history.at(-1)?.text, 'Approved')
   })
 
+  it('a decision with no receipt of its own records its version, and marks an approved rule as changed in the file preview only', async () => {
+    const { store } = testStore()
+    const approved = { ...rule, setBy: 'approved' as const, status: 'on' as const }
+    const other = { ...rule, id: 'other' }
+    const answers = [modelWith([approved, other]), modelWith([approved, { ...other, status: 'dismissed' as const }])]
+    const { source, feed } = fakeSource({ saveRuleChange: async () => ({ model: answers.shift()!, savedRuleId: null }) })
+    store.getState().startWorkSource(source)
+    feed.onModel(modelWith([rule, other]))
+    await store.getState().runRuleSave({ action: 'approve', ruleId: 'rule' }, () => ({ decision: { ruleId: 'rule', decision: 'approved' }, change: null }))
+    await store.getState().runRuleSave({ action: 'dismiss', ruleId: 'other' }, () => ({ decision: { ruleId: 'other', decision: 'rejected' }, change: null }))
+    const { rules } = store.getState()
+    assert.deepEqual(Object.keys(rules.savedDecisions), ['rule', 'other'], 'kept in the order decided')
+    assert.deepEqual([rules.savedDecisions.rule.decision, rules.savedDecisions.other.decision], ['approved', 'rejected'])
+    assert.deepEqual([rules.changedIds, rules.history.length], [['rule'], 0])
+  })
+
   it('refuses Undo once the rule changed since the save, and undoes it while it has not', async () => {
     const { store } = testStore()
     const approved = { ...rule, setBy: 'approved' as const, status: 'on' as const }
@@ -1212,7 +1292,7 @@ describe('My Rules saves', () => {
     const { source, feed } = fakeSource({ saveRuleChange: async () => ({ model: answers.shift()!, savedRuleId: 'rule' }) })
     store.getState().startWorkSource(source)
     feed.onModel(modelWith([rule]))
-    await store.getState().runRuleSave({ action: 'approve', ruleId: 'rule' }, () => ({ decision: { ruleId: 'rule', decision: 'approved' }, change: { text: 'Approved', ruleId: 'rule', undo: { action: 'restore-suggestion', ruleId: 'rule' } } }))
+    await store.getState().runRuleSave({ action: 'approve', ruleId: 'rule' }, () => ({ decision: { ruleId: 'rule', decision: 'approved' }, change: { text: 'Approved', ruleId: 'rule', undo: { action: 'restore-suggestion', ruleId: 'rule' }, madeOnTab: SUGGESTIONS_RULES_TAB } }))
     feed.onModel(modelWith([{ ...approved, then: 'A newer edit.' }]))
     await store.getState().undoLastRuleChange()
     assert.match(store.getState().rules.saveError ?? '', /changed since your edit/)

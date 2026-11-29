@@ -17,6 +17,7 @@
 //   bun request-groups.mjs record-titles <file|->   persist written titles for those requests
 //   bun request-groups.mjs story-input              reviews whose facts changed since the last story (all without one)
 //   bun request-groups.mjs record-story <file|->    persist the build story and preferences
+//   bun request-groups.mjs dismissed-rules          the words of each rule the owner rejected in My Rules (owner-goals)
 //   bun request-groups.mjs focus-input [--limit 20]  focus areas + one batch of requests still to place
 //   bun request-groups.mjs focus-input --other       focus areas + the requests in Other, to propose areas from
 //   bun request-groups.mjs record-focus [--limit 20 | --other] <file|->
@@ -40,6 +41,8 @@ import { isOwnerDismissedArea, isPlaceableArea, OTHER_FOCUS_AREA_ID, PROPOSAL_KI
 import { SUB_FOCUS_MIN_CARDS } from './sub-focus-rules.mjs';
 import { beforeSharedFileWrite } from './shared-file-hooks.mjs';
 import { isClosedWorkStateStatus } from './work-state-status.mjs';
+import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
+import { buildRules, MY_RULES_LIST } from './my-rules.mjs';
 import { PROGRESS_STATES } from './progress-states.mjs';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 
@@ -675,9 +678,23 @@ export function validateStory(story) {
   };
 }
 
-/** The story step's input: the reviews to tell, the story they update and its budgets. `story-input` builds it from
- * the saved story; the worker builds each later part of a story written in parts (#6226) from the part before. */
-export function storyInput(groups, reviews, story) {
+/**
+ * What the owner rejected in My Rules: each dismissed learned rule's words, as its saved my-rules row keeps them. A
+ * suggestion's id is a hash of its exact words (my-rules.mjs ruleIdForPreference), so a reworded preference would come
+ * back as a new suggestion; the story step (story-input) and owner-goals (dismissed-rules) are given these words so
+ * they never propose one again in any wording. The row keeps the rule whole, so My Rules can put it back without the
+ * story (my-rules.mjs restoredSuggestionRowFields). An owner's own rule taken back is gone, not rejected (buildRules
+ * leaves it out). Rows only: the story's own preferences are what is being rewritten.
+ */
+export function dismissedRuleStatements(database, { localDeviceId = '' } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId });
+  return buildRules(state, null).rules.filter((rule) => rule.status === 'dismissed').map((rule) => rule.then);
+}
+
+/** The story step's input: the reviews to tell, the story they update and its budgets, and the words of the rules the
+ * owner rejected (dismissedRuleStatements), never to be proposed again. `story-input` builds it from the saved story; the
+ * worker builds each later part of a story written in parts (#6226) from the part before, with the same rejected rules. */
+export function storyInput(groups, reviews, story, dismissedRules) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ''));
   // An update only ever added to the story until it reached the cap and every update was refused (Oct 24: 11,958 of 12,000),
   // so the agent is told the budget and the previous story's length up front.
@@ -690,6 +707,7 @@ export function storyInput(groups, reviews, story) {
     roomChars: Math.max(0, STORY_NARRATIVE_TARGET - previousNarrativeChars), condenseChars: Math.max(0, previousNarrativeChars - STORY_NARRATIVE_TARGET),
     previousParts: update ? storyParts(story.narrative) : [], mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
+    dismissedRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference) => preference?.source !== OWNER_GOALS_LIST) } };
@@ -1529,8 +1547,11 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
     // With a previous story, only reviews whose facts changed after it was written.
     const writtenAt = Date.parse(story?.writtenAt ?? '');
     return print(storyInput(Object.keys(groups.groups).length,
-      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews, story));
+      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews, story,
+      dismissedRuleStatements(db(), { localDeviceId })));
   }
+  // The words owner-goals is told never to propose again (plugin/skills/owner-goals/SKILL.md), read as story-input reads them.
+  if (command === 'dismissed-rules') return print({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId }) });
   if (command === 'record-story') {
     const validated = validateStory(readInput(args[0] ?? '-'));
     // Rules owner-goals found in the owner's prompts (save_goals.py) are its to replace, not the story's.
@@ -1574,5 +1595,5 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
     return Promise.resolve(saveFocus(body)).then(() => print(subFocusAnswerCounts(body)));
   }
   if (command === 'refresh-needs') return print(refreshNeeds({ dir, database: db(), now, days: option(args, 'days', 14), localDeviceId }));
-  throw new TypeError('Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).');
+  throw new TypeError('Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).');
 }

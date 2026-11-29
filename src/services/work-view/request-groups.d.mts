@@ -129,9 +129,13 @@ export interface StoryInput {
   previousNarrativeChars: number; roomChars: number; condenseChars: number;
   previousParts: StoryPart[]; mergeOldestChapters: number;
   reviews: any[];
+  /** The words of each rule the owner rejected in My Rules: never proposed again, in any wording. */
+  dismissedRules: string[];
   previousStory: (Record<string, any> & { narrative: string; preferences: any[] }) | null;
 }
-export function storyInput(groups: number, reviews: any[], story: (Record<string, any> & { narrative: string; preferences?: any[]; writtenAt?: string }) | null): StoryInput;
+export function storyInput(groups: number, reviews: any[], story: (Record<string, any> & { narrative: string; preferences?: any[]; writtenAt?: string }) | null, dismissedRules: string[]): StoryInput;
+/** The words of each rule the owner rejected in My Rules (a dismissed learned rule), as its saved row keeps them. */
+export function dismissedRuleStatements(database: LedgerDatabase, options?: { localDeviceId?: string }): string[];
 export function applyGroupDecisions(
   stored: Record<string, unknown>, decisions: { groups: Array<Record<string, unknown>>; ignored?: string[] },
   now?: number, options?: { projectOf?: Map<string, string>; getProjectRoot?: (project: unknown) => string | null },

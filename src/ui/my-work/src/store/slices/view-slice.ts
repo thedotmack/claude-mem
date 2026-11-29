@@ -5,6 +5,7 @@ import { AREA_TABS, areaShown, areaSubId } from '../../live/area-page.ts'
 import { isCardGroupId, type CardGroupId } from '../../live/card-groups.ts'
 import { isConversationKey } from '../../live/conversation-continuation.ts'
 import { isRequestPart } from '../../live/request-page.ts'
+import { isRulesTab, OPENING_RULES_TAB } from '../../live/rules-page.ts'
 import { FOCUS_AREA_ORDERS } from '../../live/focus-overview.ts'
 import { MONTH_ORDERS } from '../../live/past-focus.ts'
 import { isThemeChoice, type ThemeChoice } from '../../lib/theme.ts'
@@ -95,15 +96,30 @@ function requestDetailsShown(requestOpen: boolean, { requestPart, requestSession
   return { requestPart, requestSession: requestPart === 'conversation' ? requestSession : null }
 }
 
-interface Route extends RequestsDetails, FocusAreasDetails, AreaDetails, RequestDetails {
+/**
+ * My Rules' details (design pass Phase 10), in the address on My Rules only: its tab (`?tab=`, a RULES_TABS id; none is
+ * In use, the tab it opens on, so `tab=in-use` reads as none too and In use has one address) and, on In use, the words in
+ * "Find a rule in use" (`?q=`).
+ */
+type RulesDetails = Pick<ViewState, 'rulesTab' | 'rulesWords'>
+const NO_RULES_DETAILS: RulesDetails = { rulesTab: null, rulesWords: null }
+
+/** The one rule for My Rules' details: none off My Rules, In use as none, and the find words on In use only. */
+function rulesDetailsShown(section: Section, { rulesTab, rulesWords }: RulesDetails): RulesDetails {
+  if (section !== 'rules') return NO_RULES_DETAILS
+  const tab = rulesTab === OPENING_RULES_TAB ? null : rulesTab
+  return { rulesTab: tab, rulesWords: tab === null ? rulesWords : null }
+}
+
+interface Route extends RequestsDetails, FocusAreasDetails, AreaDetails, RequestDetails, RulesDetails {
   page: Page; section: Section; focusChoice: string | null; requestId: string | null; theme: ThemeChoice | null; findQuery: string | null
 }
 
 /** The part of the view an address names. */
-export type RoutePlace = Pick<ViewState, 'section' | 'focusChoice' | 'openRequest' | 'findQuery'> & RequestsDetails & FocusAreasDetails & AreaDetails & RequestDetails
+export type RoutePlace = Pick<ViewState, 'section' | 'focusChoice' | 'openRequest' | 'findQuery'> & RequestsDetails & FocusAreasDetails & AreaDetails & RequestDetails & RulesDetails
 
 /** No page's own details: what a move to a page (the bar's places, a link between pages) starts with. */
-export const NO_PAGE_DETAILS: Omit<RoutePlace, 'section' | 'openRequest'> = { focusChoice: null, findQuery: null, ...NO_REQUESTS_LIST_DETAILS, requestsBy: null, ...NO_FOCUS_AREAS_DETAILS, ...NO_AREA_DETAILS, ...NO_REQUEST_DETAILS }
+export const NO_PAGE_DETAILS: Omit<RoutePlace, 'section' | 'openRequest'> = { focusChoice: null, findQuery: null, ...NO_REQUESTS_LIST_DETAILS, requestsBy: null, ...NO_FOCUS_AREAS_DETAILS, ...NO_AREA_DETAILS, ...NO_REQUEST_DETAILS, ...NO_RULES_DETAILS }
 
 /** No request open: a move to another page (the bar's places, a crumb, a link between pages) leaves the request's page. */
 export const NO_OPEN_REQUEST: Pick<RoutePlace, 'openRequest' | 'requestPart' | 'requestSession'> = { openRequest: null, ...NO_REQUEST_DETAILS }
@@ -159,6 +175,8 @@ const PAGE_TOP: ScrollTarget = { to: 'top' }
  * Its list takes Requests' `?status=`, `?closed=1` and `?q=` (requestsDetailsShown), read as on Requests.
  * With `?request=`, `?part=` the request's door (REQUEST_PARTS) and on its Conversation `?session=` one session's
  * conversation key (RequestDetails); a door no list names, or a value no conversation key has, reads as none.
+ * On My Rules, `?tab=` its tab (RULES_TABS; In use, and a tab no list names, read as none) and on In use `?q=` the words
+ * in its find box (RulesDetails).
  * `/#focus-areas` and `/#all-requests`, the home page's anchors before the bar, read as `?view=focus` and
  * `?view=requests`. A page's other details (a tab, a filter) join the address in the design pass phase that first
  * reads them, each typed from its one definition.
@@ -196,6 +214,7 @@ export function readRoute(url: URL): Route {
     monthsOrder: section === 'past-focus' && isListed(MONTH_ORDERS, order) ? order : null,
     ...areaDetailsShown(section, focusChoice, { areaTab: isListed(AREA_TABS, tab) ? tab : null, areaSub: url.searchParams.get('sub') || null }),
     ...requestDetailsShown(requestId !== null, { requestPart: isRequestPart(part) ? part : null, requestSession: isConversationKey(session) ? session : null }),
+    ...rulesDetailsShown(section, { rulesTab: isRulesTab(tab) ? tab : null, rulesWords: url.searchParams.get('q') || null }),
   }
 }
 
@@ -211,10 +230,11 @@ export function writeRoute(url: URL, view: RoutePlace): URL {
   set('area', requests.requestsArea)
   set('closed', requests.requestsClosed ? CLOSED_FLAG : null)
   set('request', view.openRequest?.id ?? null)
-  set('q', view.section === 'find' ? view.findQuery : view.section === 'focus' ? view.focusAreasWords : requests.requestsWords)
+  const rules = rulesDetailsShown(view.section, view)
+  set('q', view.section === 'find' ? view.findQuery : view.section === 'focus' ? view.focusAreasWords : view.section === 'rules' ? rules.rulesWords : requests.requestsWords)
   set('order', view.section === 'focus' ? view.focusAreasOrder : view.section === 'past-focus' ? view.monthsOrder : null)
   const area = areaDetailsShown(view.section, view.focusChoice, view)
-  set('tab', area.areaTab)
+  set('tab', view.section === 'rules' ? rules.rulesTab : area.areaTab)
   set('sub', area.areaSub)
   const request = requestDetailsShown(view.openRequest !== null, view)
   set('part', request.requestPart)
@@ -304,6 +324,8 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
       monthsOrder: route.monthsOrder,
       areaTab: route.areaTab,
       areaSub: route.areaSub,
+      rulesTab: route.rulesTab,
+      rulesWords: route.rulesWords,
       scrollAsk: openingScroll ? scrollAsk(openingScroll) : null,
       workspace: { mode: 'home', team: false, connected: false },
       showSpec: false,
@@ -344,6 +366,16 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
     // over the list. A sub focus (or More) is a page of its own: a history entry that opens from its top, and Back
     // brings the area back where it was left. Each opens its list with no status, closed choice or words.
     showAreaTab: (tab) => navigate({ areaTab: tab, areaSub: null, ...NO_REQUESTS_LIST_DETAILS }),
+    // A tab of My Rules is a history entry, as an area's tab is, and on My Rules leaves the window where it is: the tabs
+    // sit over the rules. From another page it opens My Rules from its top. In use is written as none, so it has the
+    // bar's address; another tab drops In use's words.
+    showRulesTab: (tab, options) => {
+      const fromAnotherPage = get().view.section !== 'rules' || get().view.openRequest !== null
+      navigate({ section: 'rules', ...NO_PAGE_DETAILS, ...NO_OPEN_REQUEST, ...rulesDetailsShown('rules', { rulesTab: tab, rulesWords: null }) },
+        options?.elementId ? { scroll: { to: 'element', elementId: options.elementId } } : fromAnotherPage ? { scroll: PAGE_TOP } : {})
+    },
+    // Each word replaces the address instead of adding a history entry, as Current's find box does.
+    setRulesWords: (words) => navigate({ rulesWords: words === '' ? null : words }, { replace: true }),
     // The page it lands on is the one the work shows: a sub focus that is no card (one just merged away) opens the area.
     showSubFocus: (sub, options) => {
       navigate({ areaSub: sub, areaTab: null, ...NO_REQUESTS_LIST_DETAILS }, { scroll: PAGE_TOP, replace: options?.replace ?? false })
@@ -437,6 +469,8 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
         state.view.monthsOrder = next.monthsOrder
         state.view.areaTab = next.areaTab
         state.view.areaSub = next.areaSub
+        state.view.rulesTab = next.rulesTab
+        state.view.rulesWords = next.rulesWords
         // Back and Forward land where the person left that page, once it has drawn again (App.tsx, lib/scroll-ask.ts).
         if (savedScrollY !== null) state.view.scrollAsk = scrollAsk({ to: 'position', y: savedScrollY })
       })

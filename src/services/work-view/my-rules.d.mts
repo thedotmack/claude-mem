@@ -17,5 +17,7 @@ export interface SavedRule {
   replacedBy: string | null; replacedAt: string | null; savedAt: string | null;
 }
 export function ruleRowFields(rule: Omit<SavedRule, 'scopeId' | 'kind' | 'savedAt'>): Record<string, string | number | null>;
+/** The row that puts a learned rule back in Suggestions: its words, when, scope and source kept; its evidence cleared. */
+export function restoredSuggestionRowFields(rule: Pick<SavedRule, 'ruleId' | 'scopeTier' | 'scopeName' | 'when' | 'then' | 'source' | 'replacedBy' | 'replacedAt'>): Record<string, string | null>;
 /** `importLine` (an `@path` line) is appended after the rules, so Claude Code loads that file with them. */
 export function renderRulesFile(rules: SavedRule[], now?: number, options?: { importLine?: string }): { markdown: string; approvedCount: number };

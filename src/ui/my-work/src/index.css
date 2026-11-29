@@ -135,6 +135,25 @@
     --text-index-title-phone: 1.0625rem;
     --text-index-title-phone--line-height: 1.13;
     --text-index-title-phone--font-weight: 575;
+    /*
+     * My Rules' Suggestions (design pass Phase 10; design.css `.large-quote`): the suggestion's statement 24px (20px on a
+     * phone) at 575, set at 1.4 and a little tighter, at most 40 characters wide.
+     */
+    --text-statement: 1.5rem;
+    --text-statement--line-height: 1.4;
+    --text-statement--letter-spacing: -0.03em;
+    --text-statement--font-weight: 575;
+    --text-statement-phone: 1.25rem;
+    --text-statement-phone--line-height: 1.4;
+    --text-statement-phone--letter-spacing: -0.03em;
+    --text-statement-phone--font-weight: 575;
+    --container-statement: 40ch;
+    /*
+     * My Rules' "Preview rules file": the file's lines scroll in a box at most half the window tall, so at 390x844 the
+     * facts, Copy path, Copy, Load and the preview all fit in the dialog (60svh, the old right-rail card's, ran past that
+     * window once Copy path and Load moved into the dialog with it, as Phase 10's phone check found).
+     */
+    --spacing-rules-file-preview: 50svh;
 }
 
 @theme inline {
@@ -455,27 +474,14 @@
    * A focused control never sits under the sticky bar or the phone's bottom bar (F focus-not-obscured; WCAG 2.4.11):
    * scrolling something into view (focus, a board the page opens at) keeps this much room, Codex's numbers: 82px under
    * the 72px bar, 65px under the phone's 57px bar, and 82px above the 63px bottom bar plus the safe area. Only while
-   * the My Work shell is on the page: the install funnel keeps its own layout. --page-header-bottom is where the bar
-   * ends, where the List's column headings and My Rules' scope chips stick so no row shows between them and the bar.
+   * the My Work shell is on the page: the install funnel keeps its own layout.
    */
   html:has([data-slot="work-shell"]) {
-    --page-header-bottom: var(--spacing-top-bar-phone);
     scroll-padding-top: 65px;
     scroll-padding-bottom: calc(82px + env(safe-area-inset-bottom));
     @media (width >= 48rem) {
-      --page-header-bottom: var(--spacing-top-bar);
       scroll-padding-top: 82px;
       scroll-padding-bottom: 0;
-    }
-    }
-  /*
-   * My Rules below the lg width keeps its scope chips stuck under the bar (pages/my-rules.tsx ScopeChips, 61px tall),
-   * so what scrolls into view there clears both: the bar, the chips and 11px of air (c-rules-scope-nav, F
-   * focus-not-obscured).
-   */
-  html:has([data-slot="rule-scope-chips"]) {
-    @media (width < 64rem) {
-      scroll-padding-top: calc(var(--page-header-bottom) + 72px);
     }
     }
   body {

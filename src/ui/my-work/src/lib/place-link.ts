@@ -8,6 +8,7 @@ import type { ViewState } from '@/store/store-types'
 import { NO_OPEN_REQUEST, NO_PAGE_DETAILS, NO_REQUESTS_LIST_DETAILS, areaListChoices, requestsPlace, writeRoute, type AreaListMove, type RequestsMove } from '@/store/slices/view-slice'
 import type { AreaTab } from '@/live/area-page'
 import type { RequestPart } from '@/live/request-page'
+import type { RulesTab } from '@/live/rules-page'
 
 /** A press handler that moves in the page on a plain left click and leaves every other click to the browser. */
 export function placeLinkPress(go: () => void) {
@@ -38,11 +39,21 @@ export function useFocusHref(focusAreaId: string, sub: string | null = null): st
   return writeRoute(new URL(window.location.href), { section: 'work', ...NO_OPEN_REQUEST, ...NO_PAGE_DETAILS, focusChoice: focusAreaId, areaSub: sub }).href
 }
 
+/**
+ * The address of one of My Rules' tabs (pages/my-rules.tsx), as the store's move there writes it: In use with no `tab`,
+ * and none of In use's words on another tab (store/slices/view-slice.ts showRulesTab).
+ */
+export function useRulesTabHref(tab: RulesTab): string {
+  useStore((state) => state.view.themeForThisVisit)
+  return writeRoute(new URL(window.location.href), { section: 'rules', ...NO_OPEN_REQUEST, ...NO_PAGE_DETAILS, rulesTab: tab }).href
+}
+
 /** The place shown, as an address names it (without the open request), and the visit's theme, which the address carries. */
 const placeShown = ({ view }: { view: ViewState }) => ({
   section: view.section, focusChoice: view.focusChoice, findQuery: view.findQuery, requestsStatus: view.requestsStatus, requestsBy: view.requestsBy,
   requestsArea: view.requestsArea, requestsClosed: view.requestsClosed, requestsWords: view.requestsWords,
   focusAreasWords: view.focusAreasWords, focusAreasOrder: view.focusAreasOrder, monthsOrder: view.monthsOrder, areaTab: view.areaTab, areaSub: view.areaSub,
+  rulesTab: view.rulesTab, rulesWords: view.rulesWords,
   themeForThisVisit: view.themeForThisVisit,
 })
 

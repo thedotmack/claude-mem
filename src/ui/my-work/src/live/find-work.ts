@@ -2,8 +2,9 @@
 // loaded in the browser. Pure, with .ts imports, so `node --test` loads it. It asks nothing of the worker and never
 // searches memory: Memory's own search is one link away (src/ui/app-places.ts memoryFindAddress).
 import type { Request } from '../data.ts'
-import { ruleInUse, type OwnerRule } from '../data-rules.ts'
+import type { OwnerRule } from '../data-rules.ts'
 import { focusOverview, type FocusOverviewRow } from './focus-overview.ts'
+import { OPENING_RULES_TAB, rulesInTab } from './rules-page.ts'
 import type { WorkModel } from './work-data-source.ts'
 
 /**
@@ -18,7 +19,7 @@ export interface FindResults {
   areas: FocusOverviewRow[]
   /** In the order the work lists them. */
   requests: Request[]
-  /** Rules in use (data-rules.ts ruleInUse). */
+  /** The rules My Rules' In use lists (live/rules-page.ts), on or off: a result opens that row. */
   rules: OwnerRule[]
 }
 
@@ -42,6 +43,6 @@ export function findWork(words: string, model: Pick<WorkModel, 'focusAreas' | 'r
   return {
     areas: [...overview.areas, ...overview.suggested].filter(({ area }) => matchesWords(words, area.name, area.goal)),
     requests: model.requests.filter((request) => matchesWords(words, request.title ?? request.resolvesTo?.title, request.summary)),
-    rules: model.rules.filter((rule) => ruleInUse(rule) && matchesWords(words, rule.when, rule.then)),
+    rules: rulesInTab(model.rules, OPENING_RULES_TAB).filter((rule) => matchesWords(words, rule.when, rule.then)),
   }
 }

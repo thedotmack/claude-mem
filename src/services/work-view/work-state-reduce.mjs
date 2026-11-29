@@ -11,12 +11,17 @@ const taskId = (parentId, name) => JSON.stringify([parentId, name]);
 /** The work-state rows My Work replays, read one way for every reader whose keys must agree with the view
  * (data-source.mjs builds the view; work-state-labels.mjs keys a label by the item's latest entry). Synced rows
  * carry their origin device and local id, which order rows written in the same millisecond (reduceWorkState).
- * Shared rows, most of this table on a busy replica, stay in SQLite: the reducer drops them anyway. */
-export function readWorkStateRows(database) {
-  const columns = new Set(database.prepare('PRAGMA table_info(work_state_entries)').all().map((column) => column.name));
+ * Shared rows, most of this table on a busy replica, stay in SQLite: the reducer drops them anyway. `listName`: one
+ * list's rows only (My Rules and the story step read the my-rules list: data-source.mjs readRules, request-groups.mjs
+ * dismissedRuleStatements). `columns`: the table's columns when the reader already has them (data-source.mjs keeps them for
+ * its connection), so a rules read asks SQLite for the rule rows and nothing else. */
+export function readWorkStateRows(database, { listName = null, columns = null } = {}) {
+  columns ??= new Set(database.prepare('PRAGMA table_info(work_state_entries)').all().map((column) => column.name));
   const origin = ['origin_device_id', 'origin_local_id'].filter((column) => columns.has(column));
-  return database.prepare(`SELECT id, project, list_name, fields, created_at_epoch${origin.length ? `, ${origin.join(', ')}` : ''}
-    FROM work_state_entries WHERE NOT ${sharedWorkListSql('list_name')}`).all();
+  const select = `SELECT id, project, list_name, fields, created_at_epoch${origin.length ? `, ${origin.join(', ')}` : ''} FROM work_state_entries`;
+  return listName === null
+    ? database.prepare(`${select} WHERE NOT ${sharedWorkListSql('list_name')}`).all()
+    : database.prepare(`${select} WHERE list_name = ?`).all(listName);
 }
 
 // Entries are patches, not full records. This is the same append/merge behavior

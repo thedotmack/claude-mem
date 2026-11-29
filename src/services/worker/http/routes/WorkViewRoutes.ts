@@ -20,7 +20,7 @@ import { workViewOverview, workViewRequestDetail } from '../../../work-view/over
 import { FILE_CONTENT_TYPES } from '../../../work-view/work-product.mjs';
 import { isInsideDeliverablesDir } from '../../../../shared/deliverables.js';
 import { contentFingerprint, priorContentFingerprint, LocalReviewStore } from '../../../work-view/review-store.js';
-import { MY_RULES_LIST, renderRulesFile, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
+import { MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
 import { claudeCodeImportLine, hasImportLine, homeRelativePath, RULES_AND_TOOLS_FILENAME } from '../../../../shared/claude-code-rules-import.js';
 import { ensureRulesAndToolsFile } from '../../../context/RulesAndToolsFile.js';
 import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, placementRowFields, PROPOSAL_KINDS, readFocus, routerFocusRows, seedFocusRows, seedUndoRows, SUB_FOCUS_MIN_REQUESTS, subFocusPlacementRowFields, subFocusRowFields, type FocusArea, type RouterFocusBody } from '../../../work-view/my-focus.mjs';
@@ -1486,9 +1486,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
       rows.push(ruleRowFields({ ...current!, status: action === 'turn-on' ? 'on' : 'off' }));
     } else if (action === 'dismiss') rows.push(ruleRowFields({ ...current!, status: 'dismissed' }));
     else {
-      // Back to the learned suggestion: clearing every saved field lets the story's version show again.
+      // Back to the learned suggestion, with its own words: only its evidence is cleared, for the story's to show again.
       if (!current!.ruleId.startsWith('pref_')) { res.status(409).json({ error: 'Only a learned rule can go back to being a suggestion.', snapshot }); return; }
-      rows.push({ task: `Rule: ${current!.ruleId}`, rule_id: current!.ruleId, scope_tier: null, scope_name: null, when: null, then: null, set_by: null, status: null, source: null, replaced_by: null, replaced_at: null, quotes: null, quotes_total: null, times_seen: null, latest_at: null });
+      rows.push(restoredSuggestionRowFields(current!));
     }
     const project = this.homeProject ?? getProjectContext(homedir()).primary;
     for (const fields of rows) this.appendWorkStateEntry({ project, listName: MY_RULES_LIST, fields });

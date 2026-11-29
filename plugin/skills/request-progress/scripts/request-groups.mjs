@@ -4129,6 +4129,12 @@ var init_work_state_status = __esm({
 });
 
 // src/services/work-view/work-state-reduce.mjs
+function readWorkStateRows(database, { listName = null, columns = null } = {}) {
+  columns ??= new Set(database.prepare("PRAGMA table_info(work_state_entries)").all().map((column) => column.name));
+  const origin = ["origin_device_id", "origin_local_id"].filter((column) => columns.has(column));
+  const select = `SELECT id, project, list_name, fields, created_at_epoch${origin.length ? `, ${origin.join(", ")}` : ""} FROM work_state_entries`;
+  return listName === null ? database.prepare(`${select} WHERE NOT ${sharedWorkListSql("list_name")}`).all() : database.prepare(`${select} WHERE list_name = ?`).all(listName);
+}
 function reduceWorkState(entries, { currentProject, currentProjectScope = [], eventLimit = Infinity, localDeviceId: localDeviceId2 = "" } = {}) {
   entries = entries.filter((entry) => !isSharedWorkList(entry.list_name));
   const scope = new Set(currentProjectScope.map(normalizedKey));
@@ -4516,6 +4522,129 @@ var init_shared_file_hooks = __esm({
   "src/services/work-view/shared-file-hooks.mjs"() {
     "use strict";
     writers = /* @__PURE__ */ new Map();
+  }
+});
+
+// src/services/work-view/my-rules.mjs
+import { createHash as createHash5 } from "node:crypto";
+function parseQuoteLines(value, kind) {
+  if (typeof value !== "string") return [];
+  return value.split("\n").flatMap((line) => {
+    const match = /^(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)?\s*\|\s*(.+)$/.exec(line.trim());
+    if (!match) return [];
+    return [{ at: match[1] ? `${match[1].replace(" ", "T")}${match[1].length > 10 ? ":00Z" : ""}` : null, quote: match[2], kind }];
+  });
+}
+function suggestionsFromStory(story) {
+  const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
+  return preferences.filter((preference2) => text3(preference2?.preference)).map((preference2) => {
+    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text3(quote2?.quote));
+    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind }));
+    const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
+    return {
+      ruleId: ruleIdForPreference(preference2.preference),
+      scopeTier: "everywhere",
+      scopeName: "Everywhere",
+      // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
+      // would need a model call, which this view never makes; owner-goals' rules already carry their own.
+      when: text3(preference2.when),
+      then: story.source === "hosted-intent" ? String(preference2.preference) : text3(preference2.preference),
+      setBy: "learned",
+      status: "suggested",
+      kind: preference2.kind ?? "directive",
+      source: preference2.source === "owner-goals" ? "owner-goals" : "request-progress",
+      timesSeen: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
+      latestAt: latest.length ? new Date(Math.max(...latest)).toISOString() : story.writtenAt ?? null,
+      quotes,
+      replacedBy: null,
+      replacedAt: null,
+      savedAt: null
+    };
+  });
+}
+function buildRules(state, ledger) {
+  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
+  const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
+  const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
+  for (const task of ruleTasks) {
+    const fields = task.fields;
+    const ruleId = text3(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
+    const base = rules.get(ruleId) ?? {
+      ruleId,
+      scopeTier: "everywhere",
+      scopeName: "Everywhere",
+      when: "",
+      then: "",
+      setBy: "owner",
+      status: "on",
+      kind: "directive",
+      source: "you",
+      timesSeen: 1,
+      latestAt: null,
+      quotes: [],
+      replacedBy: null,
+      replacedAt: null,
+      savedAt: null
+    };
+    const scopeTier = RULE_SCOPE_TIERS.includes(fields.scope_tier) ? fields.scope_tier : base.scopeTier;
+    const savedQuotes = parseQuoteLines(fields.quotes, base.kind);
+    const quotesTotal = quoteCount(fields.quotes_total);
+    rules.set(ruleId, {
+      ...base,
+      scopeTier,
+      scopeName: scopeTier === "everywhere" ? "Everywhere" : text3(fields.scope_name) || base.scopeName,
+      when: typeof fields.when === "string" ? fields.when.trim() : base.when,
+      then: text3(fields.then) || base.then,
+      setBy: RULE_SET_BY.includes(fields.set_by) ? fields.set_by : base.setBy,
+      status: SAVED_RULE_STATUSES.includes(fields.status) ? fields.status : base.status,
+      source: text3(fields.source) || base.source,
+      timesSeen: count(fields.times_seen) ?? base.timesSeen,
+      latestAt: text3(fields.latest_at) || base.latestAt,
+      quotes: savedQuotes.length && !(quotesTotal > savedQuotes.length && base.quotes.length > savedQuotes.length) ? savedQuotes : base.quotes,
+      // The local story may still supply quotes that did not fit in the synced row.
+      quotesTotal: quotesTotal ?? (savedQuotes.length || base.quotes.length),
+      quotesOmitted: quotesTotal === null ? 0 : Math.max(0, quotesTotal - savedQuotes.length),
+      replacedBy: text3(fields.replaced_by) || null,
+      replacedAt: text3(fields.replaced_at) || null,
+      savedAt: task.updatedAt
+    });
+  }
+  const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
+  const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
+  for (const rule of shown) {
+    const id = ruleScopeId(rule.scopeTier, rule.scopeName);
+    if (!scopes.has(id)) scopes.set(id, { id, tier: rule.scopeTier, name: rule.scopeName });
+  }
+  const story = ledger?.story ?? null;
+  return {
+    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
+    ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
+    rulesLearning: story ? {
+      preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
+      newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
+      reviewsRead: Object.keys(ledger.progress ?? {}).length,
+      writtenAt: story.writtenAt ?? null
+    } : null
+  };
+}
+var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, isMyRulesList, ruleIdForPreference, text3, count, quoteCount, shortQuote, ruleScopeId;
+var init_my_rules = __esm({
+  "src/services/work-view/my-rules.mjs"() {
+    "use strict";
+    MY_RULES_LIST = "my-rules";
+    RULE_TASK_PREFIX = "Rule: ";
+    RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
+    RULE_SET_BY = ["owner", "approved", "learned"];
+    SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
+    MAX_QUOTES = 3;
+    MAX_QUOTE_CHARS = 200;
+    isMyRulesList = (name) => name === MY_RULES_LIST;
+    ruleIdForPreference = (preference2) => `pref_${createHash5("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
+    text3 = (value) => typeof value === "string" ? value.trim() : "";
+    count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
+    quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}\u2026` : quote2;
+    ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
   }
 });
 
@@ -5096,7 +5225,7 @@ var init_request_judge = __esm({
 
 // src/services/work-view/request-groups.mjs
 import { createRequire } from "node:module";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { readFileSync as readFileSync9, readdirSync, statSync as statSync6 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
 import { join as join11 } from "node:path";
@@ -5589,7 +5718,11 @@ function validateStory(story) {
     }))
   };
 }
-function storyInput(groups, reviews, story) {
+function dismissedRuleStatements(database, { localDeviceId: localDeviceId2 = "" } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
+  return buildRules(state, null).rules.filter((rule) => rule.status === "dismissed").map((rule) => rule.then);
+}
+function storyInput(groups, reviews, story, dismissedRules) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ""));
   const previousNarrativeChars = story?.narrative?.length ?? 0;
   return {
@@ -5603,6 +5736,7 @@ function storyInput(groups, reviews, story) {
     previousParts: update ? storyParts(story.narrative) : [],
     mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
+    dismissedRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference2) => preference2?.source !== OWNER_GOALS_LIST) }
@@ -5689,7 +5823,7 @@ function requestRecord(ledger, groupId, asks, conversations) {
 }
 function basisForConversations(ledger, groupId, conversations, title = ledger.groups.groups[groupId].title) {
   const group = ledger.groups.groups[groupId];
-  return createHash5("sha256").update(JSON.stringify({ title, firstAsk: group.anchorAsk?.text ?? null, conversations })).digest("hex").slice(0, 16);
+  return createHash6("sha256").update(JSON.stringify({ title, firstAsk: group.anchorAsk?.text ?? null, conversations })).digest("hex").slice(0, 16);
 }
 function focusRequestIndex(ledger) {
   let byGroup;
@@ -6184,9 +6318,11 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     return print2(storyInput(
       Object.keys(groups.groups).length,
       Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews,
-      story
+      story,
+      dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 })
     ));
   }
+  if (command2 === "dismissed-rules") return print2({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 }) });
   if (command2 === "record-story") {
     const validated = validateStory(readInput(args[0] ?? "-"));
     const ledger = readLedger(dir);
@@ -6224,7 +6360,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     return Promise.resolve(saveFocus2(body)).then(() => print2(subFocusAnswerCounts(body)));
   }
   if (command2 === "refresh-needs") return print2(refreshNeeds({ dir, database: db(), now, days: option(args, "days", 14), localDeviceId: localDeviceId2 }));
-  throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).");
+  throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).");
 }
 var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH;
 var init_request_groups = __esm({
@@ -6237,6 +6373,8 @@ var init_request_groups = __esm({
     init_sub_focus_rules();
     init_shared_file_hooks();
     init_work_state_status();
+    init_work_state_reduce();
+    init_my_rules();
     init_progress_states();
     init_atomic_json();
     init_request_projection();
@@ -6253,9 +6391,9 @@ var init_request_groups = __esm({
     LINK_KINDS = ["shared-work-list", "shared-request-id", "agent-judgment", "judge"];
     MAX_READINGS = 20;
     iso3 = (epoch2) => Number.isFinite(epoch2) && epoch2 > 0 ? new Date(epoch2).toISOString() : null;
-    groupIdFor = (anchorConversationKey) => `g_${createHash5("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
+    groupIdFor = (anchorConversationKey) => `g_${createHash6("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
     SESSION_COLUMNS = "SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions";
-    bytesHash = (bytes2) => bytes2 === null ? "missing" : createHash5("sha256").update(bytes2).digest("hex");
+    bytesHash = (bytes2) => bytes2 === null ? "missing" : createHash6("sha256").update(bytes2).digest("hex");
     ledgerFileHash = (path4) => bytesHash(readBytes(path4));
     emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
     isIsoOrNull = (value) => value === null || typeof value === "string" && Number.isFinite(Date.parse(value));
@@ -6273,12 +6411,12 @@ var init_request_groups = __esm({
       const asks = openingAsks(database, ledger, groupIds.flatMap(requests.conversations));
       return groupIds.map((groupId) => requestRecord(ledger, groupId, asks, requests.conversations(groupId)));
     };
-    otherPassHash = (ledger, groupIds, requests) => groupIds.length ? createHash5("sha256").update(JSON.stringify(groupIds.map((groupId) => [ledger.groups.groups[groupId].anchor, requests.basis(groupId)]).sort())).digest("hex").slice(0, 16) : null;
+    otherPassHash = (ledger, groupIds, requests) => groupIds.length ? createHash6("sha256").update(JSON.stringify(groupIds.map((groupId) => [ledger.groups.groups[groupId].anchor, requests.basis(groupId)]).sort())).digest("hex").slice(0, 16) : null;
     focusAreaRecord = (area) => ({ focusAreaId: area.focusAreaId, name: area.name, goal: area.goal, about: area.about, status: area.status });
     AREA_NAME_MAX = 80;
     AREA_SENTENCE_MAX = 300;
     SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
-    subFocusPassHash = (ledger, groupIds) => createHash5("sha256").update(JSON.stringify(groupIds.map((groupId) => ledger.groups.groups[groupId].anchor).sort())).digest("hex").slice(0, 16);
+    subFocusPassHash = (ledger, groupIds) => createHash6("sha256").update(JSON.stringify(groupIds.map((groupId) => ledger.groups.groups[groupId].anchor).sort())).digest("hex").slice(0, 16);
     subFocusNameKey = (name) => name.toLowerCase().replace(/\s+/g, "");
     requireDeviceId = (localDeviceId2) => {
       if (typeof localDeviceId2 !== "string") throw new TypeError(`My Focus needs the worker's sync device id ("" when cloud sync never started).`);
@@ -6461,125 +6599,7 @@ import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypt
 // src/services/work-view/agent-view.mjs
 init_request_projection();
 init_owner_goals();
-
-// src/services/work-view/my-rules.mjs
-import { createHash as createHash6 } from "node:crypto";
-var MY_RULES_LIST = "my-rules";
-var RULE_TASK_PREFIX = "Rule: ";
-var RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
-var RULE_SET_BY = ["owner", "approved", "learned"];
-var SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
-var MAX_QUOTES = 3;
-var MAX_QUOTE_CHARS = 200;
-var isMyRulesList = (name) => name === MY_RULES_LIST;
-var ruleIdForPreference = (preference2) => `pref_${createHash6("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
-var text3 = (value) => typeof value === "string" ? value.trim() : "";
-var count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
-var quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
-var shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}\u2026` : quote2;
-function parseQuoteLines(value, kind) {
-  if (typeof value !== "string") return [];
-  return value.split("\n").flatMap((line) => {
-    const match = /^(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)?\s*\|\s*(.+)$/.exec(line.trim());
-    if (!match) return [];
-    return [{ at: match[1] ? `${match[1].replace(" ", "T")}${match[1].length > 10 ? ":00Z" : ""}` : null, quote: match[2], kind }];
-  });
-}
-var ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
-function suggestionsFromStory(story) {
-  const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
-  return preferences.filter((preference2) => text3(preference2?.preference)).map((preference2) => {
-    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text3(quote2?.quote));
-    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind }));
-    const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
-    return {
-      ruleId: ruleIdForPreference(preference2.preference),
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
-      // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
-      // would need a model call, which this view never makes; owner-goals' rules already carry their own.
-      when: text3(preference2.when),
-      then: story.source === "hosted-intent" ? String(preference2.preference) : text3(preference2.preference),
-      setBy: "learned",
-      status: "suggested",
-      kind: preference2.kind ?? "directive",
-      source: preference2.source === "owner-goals" ? "owner-goals" : "request-progress",
-      timesSeen: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
-      latestAt: latest.length ? new Date(Math.max(...latest)).toISOString() : story.writtenAt ?? null,
-      quotes,
-      replacedBy: null,
-      replacedAt: null,
-      savedAt: null
-    };
-  });
-}
-function buildRules(state, ledger) {
-  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
-  const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
-  const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
-  for (const task of ruleTasks) {
-    const fields = task.fields;
-    const ruleId = text3(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
-    const base = rules.get(ruleId) ?? {
-      ruleId,
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
-      when: "",
-      then: "",
-      setBy: "owner",
-      status: "on",
-      kind: "directive",
-      source: "you",
-      timesSeen: 1,
-      latestAt: null,
-      quotes: [],
-      replacedBy: null,
-      replacedAt: null,
-      savedAt: null
-    };
-    const scopeTier = RULE_SCOPE_TIERS.includes(fields.scope_tier) ? fields.scope_tier : base.scopeTier;
-    const savedQuotes = parseQuoteLines(fields.quotes, base.kind);
-    const quotesTotal = quoteCount(fields.quotes_total);
-    rules.set(ruleId, {
-      ...base,
-      scopeTier,
-      scopeName: scopeTier === "everywhere" ? "Everywhere" : text3(fields.scope_name) || base.scopeName,
-      when: typeof fields.when === "string" ? fields.when.trim() : base.when,
-      then: text3(fields.then) || base.then,
-      setBy: RULE_SET_BY.includes(fields.set_by) ? fields.set_by : base.setBy,
-      status: SAVED_RULE_STATUSES.includes(fields.status) ? fields.status : base.status,
-      source: text3(fields.source) || base.source,
-      timesSeen: count(fields.times_seen) ?? base.timesSeen,
-      latestAt: text3(fields.latest_at) || base.latestAt,
-      quotes: savedQuotes.length && !(quotesTotal > savedQuotes.length && base.quotes.length > savedQuotes.length) ? savedQuotes : base.quotes,
-      // The local story may still supply quotes that did not fit in the synced row.
-      quotesTotal: quotesTotal ?? (savedQuotes.length || base.quotes.length),
-      quotesOmitted: quotesTotal === null ? 0 : Math.max(0, quotesTotal - savedQuotes.length),
-      replacedBy: text3(fields.replaced_by) || null,
-      replacedAt: text3(fields.replaced_at) || null,
-      savedAt: task.updatedAt
-    });
-  }
-  const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
-  const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
-  for (const rule of shown) {
-    const id = ruleScopeId(rule.scopeTier, rule.scopeName);
-    if (!scopes.has(id)) scopes.set(id, { id, tier: rule.scopeTier, name: rule.scopeName });
-  }
-  const story = ledger?.story ?? null;
-  return {
-    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
-    ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
-    rulesLearning: story ? {
-      preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
-      newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
-      reviewsRead: Object.keys(ledger.progress ?? {}).length,
-      writtenAt: story.writtenAt ?? null
-    } : null
-  };
-}
-
-// src/services/work-view/agent-view.mjs
+init_my_rules();
 init_my_focus();
 init_work_product();
 
@@ -6636,6 +6656,7 @@ function observationMediaFromMetadata(metadataJson) {
 
 // src/services/work-view/work-state-labels.mjs
 init_my_focus();
+init_my_rules();
 init_owner_goals();
 init_request_judge();
 init_atomic_json();

@@ -175,6 +175,14 @@ describe('Focus areas\' tabs are pages of their own under the bar\'s Focus areas
   });
 });
 
+describe('My Rules is one page in the compact column under the bar\'s My Rules, whatever its tab (design pass Phase 10)', () => {
+  it('sits in the compact column with the failure line under its title, its h1 the view\'s heading, and marks My Rules', () => {
+    expect(PAGE_FRAME.rules).toEqual({ column: 'compact', reviewLine: true, headingFocusTarget: true });
+    expect(crumbOf({ section: 'rules', requestsBy: null })).toBeNull();
+    expect(activePlace({ section: 'rules', focusChoice: null })).toBe('rules');
+  });
+});
+
 describe('the Button primitive owns the 44px touch size (plan rule 6; anti-pattern L2)', () => {
   it('no Phase 7 page gives a control its 44px with a page class', () => {
     const pages = ['my-rules.tsx', 'focus-areas.tsx', 'focus-areas-suggested.tsx', 'focus-areas-past.tsx', 'build-story.tsx'];

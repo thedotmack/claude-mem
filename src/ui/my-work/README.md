@@ -28,7 +28,7 @@ npm run coverage   # checks every UI requirement is on screen, writes COVERAGE.m
 | A shipped request's open follow-ups, in the request page | `src/components/open-follow-ups.tsx` | — |
 | Request page: whose move first, then its doors (Conversation, Records, Deliverables) and one session's reply box | `src/pages/request.tsx`, what each door holds in `src/live/request-page.ts` | Chain of Thought, Task, Queue |
 | My Goals | `src/pages/my-goals.tsx` | Inline Citation |
-| My Rules: decision queue, scopes, replaced history | `src/pages/my-rules.tsx`, sample rules in `src/data-rules.ts` | Confirmation, Inline Citation, Artifact |
+| My Rules: In use by scope, Suggestions one at a time with Up next, Dismissed with Undo, the rules file preview | `src/pages/my-rules.tsx`, its tabs in `src/live/rules-page.ts`, the card's order in `src/live/rule-queue.ts`, sample rules in `src/data-rules.ts` | Confirmation, Inline Citation |
 
 The sample's sub focuses (`src/data-sub-focuses.ts`) are made by the worker's own row builders and reducer from a router answer written in `scripts/sample-sub-focuses.ts` (`bun scripts/sample-sub-focuses.ts --write`); a test holds the file to what the script makes.
 

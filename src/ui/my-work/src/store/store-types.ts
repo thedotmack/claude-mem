@@ -15,6 +15,7 @@ import type { FocusAreaOrder } from '../live/focus-overview.ts'
 import type { MonthOrder } from '../live/past-focus.ts'
 import type { AreaTab } from '../live/area-page.ts'
 import type { RequestPart } from '../live/request-page.ts'
+import type { RulesTab } from '../live/rules-page.ts'
 import type { AreaListMove, RequestsGrouping, RequestsMove } from './slices/view-slice.ts'
 import type { ConversationContinuationSource, RuleSaveResult, SuggestionSaveResult, WorkDataSource, WorkModel } from '../live/work-data-source.ts'
 
@@ -140,6 +141,10 @@ export interface ViewState {
   areaTab: AreaTab | null
   /** A focus area's sub focus page (`?sub=`: a sub focus id, or MORE_IN_AREA), on an area's page only; null is the area. */
   areaSub: string | null
+  /** My Rules' tab (`?tab=`, live/rules-page.ts RULES_TABS), on My Rules only; null is the tab it opens on, In use. */
+  rulesTab: RulesTab | null
+  /** The words typed in My Rules' "Find a rule in use" (`?q=`), on its In use tab only; null when none. */
+  rulesWords: string | null
   /** The last move's scroll, once its page has drawn; each move asks with a new `sequence` (App.tsx runs it once). */
   scrollAsk: { sequence: number; target: ScrollTarget } | null
   /** Sample mode's place and TeamBrain switches. Outside sample mode the place comes from the source. */
@@ -183,6 +188,14 @@ export interface ViewSlice {
   setMonthsOrder: (order: MonthOrder) => void
   /** A focus area's tab (null: Sub focus), a history entry that leaves the window where it is. */
   showAreaTab: (tab: AreaTab | null) => void
+  /**
+   * One of My Rules' tabs, a history entry that leaves the window where it is on My Rules (from another page, My Rules
+   * opens from its top); with `elementId`, it scrolls to that element once the tab has drawn it (an approved rule's
+   * "Show it" on In use).
+   */
+  showRulesTab: (tab: RulesTab, options?: { elementId?: string }) => void
+  /** My Rules' find words on In use, written to the address in place, as Current's are; '' clears them. */
+  setRulesWords: (words: string) => void
   /**
    * A sub focus page of the area shown (an id, or MORE_IN_AREA; null: the area), a history entry that opens from its top;
    * with `replace`, the same entry (a merge's new home in place of the sub focus merged away).
@@ -232,6 +245,8 @@ export interface RuleChangeRecord {
   text: string
   ruleId: string | null
   undo: RuleChange | null
+  /** The My Rules tab the change was made on: its receipt, and the Undo beside it, show on that tab only. */
+  madeOnTab: RulesTab
   /** The saved version of the rule; Undo is offered only while the screen still shows it. */
   expectedVersion: string | null
 }

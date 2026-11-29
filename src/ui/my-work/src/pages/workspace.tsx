@@ -17,6 +17,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { pageHeading } from '@/components/app-bar'
 import { CLAUDE_MEM_REPO_URL, MY_WORK_FEEDBACK_URL, type Translate } from '@/components/bits'
 import { Panel, PanelPair } from '@/components/panel'
+import { RowMark, RowWords } from '@/components/page-controls'
 import { interpolate, LOCALE_NAMES, LOCALES, useI18n } from '@/lib/i18n'
 import { placeLinkPress, usePageHref } from '@/lib/place-link'
 import { isThemeChoice, THEME_CHOICES, type ThemeChoice } from '@/lib/theme'
@@ -50,21 +51,6 @@ type WorkspaceChoice = (typeof WORKSPACE_CHOICES)[number]
 /** Billing, cancel, card and synced devices live on cmem.ai; cloud viewer accounts land here and have no other way there. */
 const ACCOUNT_AND_BILLING_URL = 'https://cmem.ai/account'
 const DOCUMENTATION_URL = 'https://docs.claude-mem.ai'
-
-/** A row's mark in its quiet square (Codex's `.sketch-icon`). */
-function RowMark({ icon: Icon }: { icon: LucideIcon }) {
-  return <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"><Icon className="size-5" /></span>
-}
-
-/** A row's words: its name, and under it a quiet line when it has one (Codex's `.rowtitle` and `.rowmeta`). */
-function RowWords({ title, meta }: { title: string; meta?: string | null }) {
-  return (
-    <span className="min-w-0 flex-1">
-      <span className="block text-row-title">{title}</span>
-      {meta && <span className="mt-0.5 block text-sm font-normal text-muted-foreground">{meta}</span>}
-    </span>
-  )
-}
 
 /** Codex's list row: the whole row is the control (no box of its own: the Button's edge is off), a hairline between rows. */
 const ROW_CLASS_NAME = 'flex min-h-16 w-full items-center gap-4 rounded-md border-0 px-1 py-3 text-left hover-enabled:bg-muted'

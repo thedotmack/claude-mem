@@ -14,6 +14,7 @@ import { CARD_GROUPS, underStatus } from '../../../src/ui/my-work/src/live/card-
 import { requestTitle } from '../../../src/ui/my-work/src/data';
 import { myWorkPlace } from '../../../src/ui/app-places';
 import { requestPart } from '../../helpers/request-parts';
+import { RULES_TABS } from '../../../src/ui/my-work/src/live/rules-page';
 
 failOnCiWithoutChrome('CI requires Chrome for the My Work focus area page regressions.');
 
@@ -1474,8 +1475,8 @@ it.skipIf(!chromeExecutablePath)('in French a request\'s page words what the map
     expect(facts).toContain('Début non enregistré');
     for (const words of ['Travail annexe', 'Tâche sans titre', 'Observation : Wireframe drawn', 'Résumé de session : Session wrap-up']) expect(records).toContain(words);
     for (const english of ['Start not recorded', 'start not recorded', 'Supporting work', 'Untitled task', 'Observation:']) expect(`${facts} ${records}`).not.toContain(english);
-    // My Rules: a quote and a rule whose time was not recorded.
-    await page!.evaluate(`window.store.getState().goToPage('rules')`);
+    // My Rules' Suggestions: a quote and a rule whose time was not recorded.
+    await page!.evaluate(`window.store.getState().goToPage('rules'); window.store.getState().showRulesTab(${JSON.stringify(RULES_TABS[1])})`);
     await waitFor(`location.search.includes('view=rules') && document.querySelector('blockquote')`, 'My Rules');
     // The rule whose quote the page shows first: its quotes' times and its latest time not recorded.
     await page!.evaluate(`(() => {
@@ -1539,13 +1540,19 @@ it.skipIf(!chromeExecutablePath)('My Rules’ two Copy buttons say "Could not co
   try {
     await openPage('&view=rules');
     await page!.evaluate('window.noClipboard = true');
-    await waitFor(`[...document.querySelectorAll('button')].some((button) => window.nameOf(button) === 'Copy path')`, 'Copy path');
-    await pressNamed('button', '^Copy path$');
-    await waitFor(`[...document.querySelectorAll('[role="alert"]')].some((alert) => alert.textContent === 'Could not copy. Select the text and copy it yourself.')`, 'Copy path’s failure');
-    await pressNamed('button', '^Preview file');
+    await waitFor(`[...document.querySelectorAll('button')].some((button) => window.nameOf(button) === 'Preview rules file')`, 'Preview rules file');
+    // Both are in the rules file's preview (design pass Phase 10: the right rail's file card became it).
+    await pressNamed('button', '^Preview rules file$');
     await waitFor(`document.querySelector('[role="dialog"]')`, 'the file preview');
+    const failed = `[...document.querySelectorAll('[role="dialog"] [role="alert"]')].some((alert) => alert.textContent === 'Could not copy. Select the text and copy it yourself.')`;
+    const copiedButtons = `[...document.querySelectorAll('[role="dialog"] button')].filter((button) => window.nameOf(button) === 'Copied').length`;
+    await pressNamed('[role="dialog"] button', '^Copy path$');
+    await waitFor(failed, 'Copy path’s failure');
+    expect(await page!.evaluate(copiedButtons)).toBe(0);
+    // A press of Copy says it again, for the file: neither button claims it copied.
     await pressNamed('[role="dialog"] button', '^Copy$');
-    await waitFor(`[...document.querySelectorAll('[role="dialog"] [role="alert"]')].some((alert) => alert.textContent === 'Could not copy. Select the text and copy it yourself.')`, 'Copy’s failure in the preview');
+    await waitFor(failed, 'Copy’s failure in the preview');
+    expect(await page!.evaluate(copiedButtons)).toBe(0);
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();

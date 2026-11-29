@@ -7,6 +7,7 @@ import { AGENT_WRITTEN_PROMPTS_FILE, appendReading, applyGroupDecisions, groupId
 import { readFocus, readFocusAreas } from '../../src/services/work-view/data-source.mjs';
 import { focusAreaRowFields, placementRowFields, routerFocusRows, subFocusPlacementRowFields, type RouterFocusBody } from '../../src/services/work-view/my-focus.mjs';
 import { buildHumanRequests } from '../../src/services/work-view/request-projection.mjs';
+import { MY_RULES_LIST, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../src/services/work-view/my-rules.mjs';
 import { applySharedProjection } from '../../src/services/work-view/shared-projection.mjs';
 import { scratchDir } from '../helpers/scratch-dir.js';
 
@@ -775,6 +776,38 @@ describe('overall requests and progress reviews', () => {
   expect(message.match(/"Day \d"/g)).toHaveLength(6);
   expect(message.length).toBeLessThan(1000);
 });
+
+  // A suggestion's id is a hash of its exact words (my-rules.mjs), so a rejected rule reworded came back as a new
+  // suggestion (design pass Phase 10): the story step is told what the owner rejected, and owner-goals reads the same
+  // words through dismissed-rules.
+  it('story-input and dismissed-rules give the words of every rule the owner rejected in My Rules, and nothing else from the my-rules rows', () => {
+    const dir = ledgerDir();
+    try {
+      const database = fixtureDatabase();
+      let output: any;
+      const run = (argv: string[], now = NOW) => { runCli(argv, { dir, database, now, print: (value: unknown) => { output = value; }, localDeviceId: '' }); return output; };
+      const saveRule = (ruleId: string, then: string, setBy: SavedRule['setBy'], status: SavedRule['status'], at: number) =>
+        database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({
+          ruleId, scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then, setBy, status, source: setBy === 'owner' ? 'you' : 'request-progress',
+          replacedBy: null, replacedAt: null, quotes: [], timesSeen: 1, latestAt: null, kind: 'directive',
+        })), at);
+      expect(run(['story-input']).dismissedRules).toEqual([]);
+      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: [] });
+      saveRule('pref_00000000000a', 'Explain findings as slide decks.', 'learned', 'dismissed', NOW - 3 * DAY);
+      saveRule('pref_00000000000b', 'Use decks to explain plans.', 'approved', 'on', NOW - 3 * DAY);
+      // An owner's own rule taken back is gone, not rejected.
+      saveRule('own_00000000000c', 'Never ask twice.', 'owner', 'dismissed', NOW - 3 * DAY);
+      // Rejected, then put back in Suggestions with its words (WorkViewRoutes restore-suggestion).
+      saveRule('pref_00000000000d', 'Ship on Fridays.', 'learned', 'dismissed', NOW - 3 * DAY);
+      database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', MY_RULES_LIST, JSON.stringify(restoredSuggestionRowFields({
+        ruleId: 'pref_00000000000d', scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then: 'Ship on Fridays.', source: 'request-progress', replacedBy: null, replacedAt: null,
+      })), NOW - 2 * DAY);
+      // Another list's row naming a dismissed status is no rule.
+      database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', 'release-cards', JSON.stringify({ task: 'Rule: x', then: 'Not a rule.', status: 'dismissed', set_by: 'learned' }), NOW - DAY);
+      expect(run(['story-input']).dismissedRules).toEqual(['Explain findings as slide decks.']);
+      expect(run(['dismissed-rules'])).toEqual({ dismissedRules: ['Explain findings as slide decks.'] });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 
   it('story-input aims an update at the target and asks to condense a previous story past it', () => {
   const dir = ledgerDir();

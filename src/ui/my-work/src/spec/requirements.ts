@@ -107,13 +107,13 @@ export const REQUIREMENTS: Requirement[] = [
   { id: 'R13.5', section: '13.3', kind: 'backend', text: 'Groupings, titles, goals runs and rules sync as append-only records.' },
   { id: 'R13.6', section: '13.4', kind: 'backend', text: 'Turn work-state sync on, accounting for clients before 13.29.' },
   { id: 'R13.7', section: '13.5', kind: 'ui', text: 'Changes made on the web are written from a "web" device and pulled down by every machine.' },
-  { id: 'R13.8', section: '13.6', kind: 'ui', text: 'Freshness for each machine ("MacBook, synced 4 min ago").' },
+  { id: 'R13.8', section: '13.6', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 10): the per-machine freshness list ("MacBook, synced 4 min ago") was the sample\'s, in My Rules\' right rail, which went (Claude D13). Real data records only this computer; Machine and sync shows it and cloud sync.' },
 
   // 14. My Rules
   { id: 'R14.1', section: '14', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the nav is MY FOCUS (areas, Other, Suggested), then My Work, then My Rules. Replaced by R16.1.' },
-  { id: 'R14.2', section: '14', kind: 'ui', text: 'Learned rules not yet approved sit in a Suggested group under each scope.' },
+  { id: 'R14.2', section: '14', kind: 'ui', text: 'Learned rules not yet approved wait on My Rules\' Suggestions tab, one at a time with their scope, until the owner decides them.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 10): suggestions left each scope for a tab of their own (Codex D10); the strength chips went (Claude D15).' },
   { id: 'R14.3', section: '14', kind: 'ui', text: 'Rule block: When, Then, Why (dated quotes), Strength, Status.' },
-  { id: 'R14.4', section: '14', kind: 'ui', text: 'Replaced rules stay visible, marked with the rule and date that replaced them.' },
+  { id: 'R14.4', section: '14', kind: 'ui', text: 'Replaced rules stay reachable: the rule that replaced them lists them, with the date each was replaced, under Earlier versions.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 10): In use is one row per rule in use (Claude D16), so a replaced rule shows in the opened row of the rule that replaced it.' },
   { id: 'R14.5', section: '14', kind: 'ui', text: 'Grouped by scope: everywhere, then per product or project, then per situation.' },
   { id: 'R14.6', section: '14', kind: 'ui', text: 'Within a scope, rules the owner wrote or approved come first, grouped apart from learned ones.' },
   { id: 'R14.7', section: '14', kind: 'ui', text: 'Then sorted by strength (times seen × recency); newer wins a conflict.' },

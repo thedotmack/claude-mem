@@ -223,10 +223,9 @@ export class WorkStateSource {
     const checkedAt = new Date().toISOString();
     try {
       const database = this.openDatabase();
-      const originColumns = ['origin_device_id', 'origin_local_id', 'sync_rev'].filter(column => this.columns.has(column));
-      // Only the My Rules list feeds the reducer. The shared rows come through the row cache, which parses only rows it has not seen.
-      const entries = database.prepare(`SELECT id, project, list_name, fields, created_at_epoch${originColumns.length ? `, ${originColumns.join(', ')}` : ''}
-        FROM work_state_entries WHERE list_name = ?`).all(MY_RULES_LIST);
+      // Only the My Rules list feeds the reducer, read as the story step reads the rejected rules (request-groups.mjs
+      // dismissedRuleStatements). The shared rows come through the row cache, which parses only rows it has not seen.
+      const entries = readWorkStateRows(database, { listName: MY_RULES_LIST, columns: this.columns });
       let story = null;
       let storyError = null;
       if (this.ledgerDir) {

@@ -9,6 +9,7 @@ import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../.
 import { ApiProviderError } from '../../src/services/agent-runner/api-agent.js';
 import { buildRefreshTask, decidedTextLanguage, FOCUS_ANSWER_SCHEMA, GROUPING_ANSWER_SCHEMA, resolveRefreshAgents, resolveStepModels, reviewConcurrency, STEP_MODEL_SETTINGS, STEP_MODELS, SUB_FOCUS_ANSWER_SCHEMA, TITLE_ANSWER_SCHEMA } from '../../src/services/work-view/refresh-task.js';
 import { focusAreaRowFields, placementRowFields } from '../../src/services/work-view/my-focus.mjs';
+import { MY_RULES_LIST, ruleRowFields } from '../../src/services/work-view/my-rules.mjs';
 import { logger } from '../../src/utils/logger.js';
 import { cutOutputText, MAX_STREAM_CHARS } from '../../src/services/agent-runner/detect.js';
 import { groupIdFor, readLedger, runCli } from '../../src/services/work-view/request-groups.mjs';
@@ -1301,9 +1302,16 @@ describe('story in parts (#6226)', () => {
     const database = storyDatabase(60);
     try {
       const groupIds = seedMovedReviews(database, dir, 60);
+      // A rule the owner rejected in My Rules: every part is told it, the later parts' rebuilt inputs too.
+      const rejected = 'Explain every finding as a slide deck.';
+      database.prepare('INSERT INTO work_state_entries (project, list_name, fields, created_at_epoch) VALUES (?, ?, ?, ?)').run('home', MY_RULES_LIST, JSON.stringify(ruleRowFields({
+        ruleId: 'pref_000000000001', scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then: rejected, setBy: 'learned', status: 'dismissed',
+        source: 'request-progress', replacedBy: null, replacedAt: null, quotes: [], timesSeen: 2, latestAt: null, kind: 'directive',
+      })), NOW - DAY);
       const { asks, ask } = storyAskRecorder();
       const task = storyTask(database, dir, 60);
       expect(await task.run(ask, 'api')).toBe('60 requests placed, story written in 3 parts.');
+      expect(asks.map(entry => entry.input.dismissedRules)).toEqual([[rejected], [rejected], [rejected]]);
       // Every question, as the api agent receives it with the input inlined, fits the budget.
       expect(asks).toHaveLength(3);
       for (const entry of asks) expect(entry.bytes).toBeLessThanOrEqual(OWNER_GOALS_QUESTION_BYTES);

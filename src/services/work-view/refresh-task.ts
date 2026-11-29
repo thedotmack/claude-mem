@@ -1138,10 +1138,10 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           `Do only section 5 (${input.update ? 'update' : 'write'} the build story). The \`story-input\` output is in ${batchPath}. Reply with only the JSON that \`record-story\` takes ({"narrative": "...", "preferences": [...]}).`,
         ].join('\n\n');
         // The first part answers story-input as read; each later part updates the story the part before returned,
-        // shaped as story-input reads a recorded one back.
+        // shaped as story-input reads a recorded one back, with the same rules the owner rejected.
         const storyInputFor = (reviews: any[], previous: { narrative: string; preferences: any[] } | null) => previous === null
           ? { ...storyInput, reviews }
-          : buildStoryInput(storyInput.groups, reviews, { ...previous, writtenAt: new Date(storyReadAt).toISOString() });
+          : buildStoryInput(storyInput.groups, reviews, { ...previous, writtenAt: new Date(storyReadAt).toISOString() }, storyInput.dismissedRules);
         /** Write the part's input file and measure the question exactly as step() will ask it. */
         const storyQuestionBytes = (input: any) => measuredQuestionBytes(batchPath, JSON.stringify(input, null, 2), storyQuestion(input));
         const packStoryBatch = (remaining: any[], previous: { narrative: string; preferences: any[] } | null) => {

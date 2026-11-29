@@ -1,8 +1,8 @@
-// The controls My Work's pages share, as Codex draws them (design pass Phases 5 to 8): the line under a page's title, a
-// find box, a page's tabs, a sort choice, a list's Filter and a quiet link. Requests, Home, Focus areas, Past focus and
-// a focus area's page take them from here, so each looks and works the same on every page.
+// The controls My Work's pages share, as Codex draws them (design pass Phases 5 to 10): the line under a page's title, a
+// find box, a page's tabs, a sort choice, a list's Filter, a row's mark and words, and a quiet link. Requests, Home, Focus areas, Past focus and
+// a focus area's page, My Rules and Workspace take them from here, so each looks and works the same on every page.
 import { useId, type ComponentProps, type ReactNode } from 'react'
-import { ListFilterIcon, SearchIcon } from 'lucide-react'
+import { ListFilterIcon, SearchIcon, type LucideIcon } from 'lucide-react'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Label } from '@/components/ui/label'
@@ -164,11 +164,37 @@ export function RequestFilter({ label, hiding, closedExist, closed, onClosed, ch
   )
 }
 
+/** A row's mark in its quiet square (Codex's `.sketch-icon`): Workspace's rows and My Rules' rules in use. */
+export function RowMark({ icon: Icon }: { icon: LucideIcon }) {
+  return <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground"><Icon className="size-5" /></span>
+}
+
+/**
+ * A row's words: its name, and under it a quiet line when it has one (Codex's `.rowtitle` and `.rowmeta`). `titleId`:
+ * the name's id, for a control elsewhere in the row named by it (a rule's switch).
+ */
+export function RowWords({ title, meta, titleId }: { title: string; meta?: string | null; titleId?: string }) {
+  return (
+    <span className="min-w-0 flex-1">
+      <span id={titleId} className="block text-row-title">{title}</span>
+      {meta && <span className="mt-0.5 block text-sm font-normal text-muted-foreground">{meta}</span>}
+    </span>
+  )
+}
+
+/** A quiet link's look (Codex's `.textbtn`, over the app's link button): QuietLink to a place, QuietButton for what opens in place. */
+const QUIET_LINK_CLASS_NAME = 'h-auto gap-1.5 px-1 text-sm md:not-pointer-coarse:min-h-9'
+
 /** A quiet link to another place (Codex's `.textbtn`, over the app's link button), an icon before or after its words. */
 export function QuietLink({ href, onPress, children, className }: { href: string; onPress: () => void; children: ReactNode; className?: string }) {
   return (
-    <a href={href} onClick={placeLinkPress(onPress)} className={cn(buttonVariants({ variant: 'link', size: 'sm' }), 'h-auto gap-1.5 px-1 text-sm md:not-pointer-coarse:min-h-9', className)}>
+    <a href={href} onClick={placeLinkPress(onPress)} className={cn(buttonVariants({ variant: 'link', size: 'sm' }), QUIET_LINK_CLASS_NAME, className)}>
       {children}
     </a>
   )
+}
+
+/** The same quiet words as a button, for what opens on the page itself (My Rules' "Preview rules file", a dialog). */
+export function QuietButton({ onPress, children }: { onPress: () => void; children: ReactNode }) {
+  return <Button variant="link" size="sm" onClick={onPress} className={QUIET_LINK_CLASS_NAME}>{children}</Button>
 }
