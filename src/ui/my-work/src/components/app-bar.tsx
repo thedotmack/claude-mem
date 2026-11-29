@@ -4,6 +4,7 @@
 // feed, so it draws before the work has loaded and while it cannot be read. Under 768px the places move to a bottom
 // bar and the top keeps the mark, Find work's search mark and "…". Cmd K (Ctrl K) opens Find work from any page.
 import { useEffect, type ReactNode } from 'react'
+import { flushSync } from 'react-dom'
 import { BookMarkedIcon, GalleryVerticalEndIcon, HouseIcon, LayersIcon, LibraryIcon, ListChecksIcon, MoreHorizontalIcon, SearchIcon, type LucideIcon } from 'lucide-react'
 import { useI18n } from '@/lib/i18n'
 import { underWorkspace } from '@/lib/page-frame'
@@ -51,11 +52,24 @@ const isTextField = (target: EventTarget | null) => target instanceof HTMLElemen
 /** An open dialog (Radix marks its dialogs and alert dialogs open; it sets no aria-modal, so that is not read). */
 const OPEN_DIALOG_SELECTOR = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]'
 
-/** Opens Find work, or, when it is the page shown, puts the cursor back in its box and keeps its words. */
+/**
+ * Whether Find work is the page shown: its address, with no request's page drawn in its place. A request opened from
+ * Find work keeps Find work's address, and Find work stays drawn under it, hidden (App.tsx).
+ */
+const findWorkShown = (view: { section: Section; openRequest: object | null }) => view.section === 'find' && view.openRequest === null
+
+/**
+ * Opens Find work, or, when it is the page shown, puts the cursor back in its box and keeps its words. From a request's
+ * page opened from Find work it opens Find work as from any other page, but its box was drawn already (hidden under the
+ * request), so it does not take the cursor as it draws: the move is drawn at once (flushSync), then the box takes it.
+ */
 function openFindWork() {
   const { view, goToPage } = useStore.getState()
-  if (view.section === 'find') document.querySelector<HTMLElement>(`[${FIND_WORK_INPUT_ATTRIBUTE}]`)?.focus()
-  else goToPage('find')
+  const focusBox = () => document.querySelector<HTMLElement>(`[${FIND_WORK_INPUT_ATTRIBUTE}]`)?.focus()
+  if (findWorkShown(view)) { focusBox(); return }
+  const boxDrawnAlready = view.section === 'find'
+  flushSync(() => goToPage('find'))
+  if (boxDrawnAlready) focusBox()
 }
 
 /**
@@ -138,7 +152,7 @@ function BrandLink() {
 function FindWorkLink() {
   const { t } = useI18n()
   const href = usePageHref('find')
-  const current = useStore((state) => state.view.section === 'find')
+  const current = useStore((state) => findWorkShown(state.view))
   return (
     <a href={href} aria-label={t('Find work')} aria-current={current ? 'page' : undefined} aria-keyshortcuts="Meta+K Control+K" onClick={placeLinkPress(openFindWork)}
       className="touch-target-size inline-flex h-11 shrink-0 items-center justify-center gap-2.5 rounded-lg px-2.5 text-sm whitespace-nowrap text-muted-foreground outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 md:border md:border-border md:bg-background aria-[current=page]:bg-place-active aria-[current=page]:text-place-active-foreground md:aria-[current=page]:bg-place-active xl:gap-4 xl:pr-2.5 xl:pl-3">

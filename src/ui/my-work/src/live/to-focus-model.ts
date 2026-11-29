@@ -17,7 +17,7 @@ export interface MinedGoalItem {
 
 /**
  * The words for a request that has no live area yet (no placement, or one in an area that is gone, dismissed or caught
- * in a merge loop), until the next refresh places it: the area chip (components/bits.tsx FocusAreaChip) and every
+ * in a merge loop), until the next refresh places it: Requests' rows (components/request-rows.tsx) and every
  * message that names where a request is (components/focus-change-message.ts) take them from here, in the reader's
  * language. It read "Sorting…" here while the chip said "Not sorted yet" for the same case (Phase 5 review L7).
  */
@@ -91,8 +91,8 @@ export function focusAreaLabel(focusAreaId: string | undefined, areas: readonly 
 }
 
 /**
- * A request's place as the screens word it (components/bits.tsx FocusAreaChip): its area's own name, or "Other" and
- * "Not sorted yet" in the reader's language (`t`): the drawer's area row and Requests' rows say them under a request's
+ * A request's place as the screens word it: its area's own name, or "Other" and "Not sorted yet" in the reader's
+ * language (`t`): Requests' rows say them under a request's
  * name (components/request-rows.tsx RequestListRow).
  */
 export function focusAreaPlaceWords(focusAreaId: string | undefined, areas: readonly FocusArea[], t: (english: string) => string): string {

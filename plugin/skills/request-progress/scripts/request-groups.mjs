@@ -3573,6 +3573,16 @@ var init_session_project = __esm({
   }
 });
 
+// src/services/work-view/request-limits.mjs
+var REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT;
+var init_request_limits = __esm({
+  "src/services/work-view/request-limits.mjs"() {
+    "use strict";
+    REQUEST_ASK_CHARS = 1200;
+    REQUEST_RECORD_LIMIT = 40;
+  }
+});
+
 // src/services/work-view/request-projection.mjs
 import { createHash as createHash4 } from "node:crypto";
 function requestMediaSummary(activity) {
@@ -3581,7 +3591,7 @@ function requestMediaSummary(activity) {
   if (!refs.size) return null;
   return { count: refs.size, preview: [...refs.values()].slice(0, REQUEST_MEDIA_PREVIEW_LIMIT) };
 }
-function requestText(value, max = 1200) {
+function requestText(value, max = REQUEST_ASK_CHARS) {
   if (typeof value !== "string") return null;
   const requestSection = value.match(/^\s*#{1,2}\s+My request\s*:\s*(?:\r?\n)?([\s\S]*)$/im);
   const text6 = (requestSection?.[1] ?? value).replace(/<(environment_context|instructions|system-reminder|turn_aborted|permissions|collaboration_mode|skills_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/^\s*#\s*AGENTS\.md instructions[^\n]*(?:\n|$)/gim, " ").replace(/<\/?pasted_content\b[^>]*>/gi, "").trim();
@@ -3836,7 +3846,7 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
     request.workstreams = [...streams.values()];
     request.agentIds.sort((a, b) => Number(subagentIds.has(a)) - Number(subagentIds.has(b)));
     for (const stream of request.workstreams) stream.activity = activityFor(stream.items, request.id, 20);
-    request.activity = activityFor(request.items, request.id, 40);
+    request.activity = activityFor(request.items, request.id, REQUEST_RECORD_LIMIT);
     const media = requestMediaSummary(request.activity);
     if (media) request.media = media;
     const metadata2 = (key) => request.items.map((item) => ({ item, record: item[key] })).filter(({ record: record2 }) => record2).sort((a, b) => (b.record.atEpoch ?? 0) - (a.record.atEpoch ?? 0));
@@ -3882,6 +3892,7 @@ var init_request_projection = __esm({
     init_CanonicalContent();
     init_work_product();
     init_session_project();
+    init_request_limits();
     REQUEST_MEDIA_PREVIEW_LIMIT = 4;
     ENGLISH_ACTION = /\b(?:make|build|create|implement|design|fix|investigate|audit|review|write|rewrite|show|see|find|search|explain|compare|help|convert|add|remove|update|rename|run|test|verify|deploy|analyze|analyse|read|tell|open|generate|ship|merge|commit|push|release|publish|set up|i want|i need|can you|could you|would you|how (?:can|do|does|is)|what (?:is|are|does|did)|why (?:is|are|does|did)|do we|do you|(?:is|are|seems?|looks?) (?:broken|failing|wrong)|doesn'?t work|not working)\b/i;
     IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|those|all|every|each|my|our|your|its|it|them|any|some|a|an)\b/i;
@@ -7042,7 +7053,8 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
       url: `/api/work-view/evidence/work-state/${event2?.id ?? item.latestEntryId}`
     };
     group.work.push(entry);
-    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, kind: "work-state", title: entry.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
+    const writtenIn = session && event2 && linkedEvent?.id === event2.id ? conversationKey(session) : null;
+    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: "work-state", title: entry.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
   }
   const observationBuckets = /* @__PURE__ */ new Map();
   function observationBucket(group, observation, session, request, requestKey, key, { withSummary }) {
@@ -7079,7 +7091,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     const session = sessionsByMemory.get(observation.memory_session_id);
     const group = getGroup({ session, agentId: observation.agent_id, agentType: observation.agent_type, project: observation.project });
     const media = observation.media;
-    const observationActivity = { id: `observation:${observation.id}`, kind: "observation", title: compactText(observation.title, 160) ?? "Recorded observation", detail: compactText(observation.subtitle), project: observation.project, at: stamp(observation.created_at_epoch), atEpoch: observation.created_at_epoch, sourceRef: { kind: "observation", id: observation.id }, url: `/api/work-view/evidence/observation/${observation.id}`, ...media ? { media } : {} };
+    const observationActivity = { id: `observation:${observation.id}`, conversationKey: conversationKey(session), kind: "observation", title: compactText(observation.title, 160) ?? "Recorded observation", detail: compactText(observation.subtitle), project: observation.project, at: stamp(observation.created_at_epoch), atEpoch: observation.created_at_epoch, sourceRef: { kind: "observation", id: observation.id }, url: `/api/work-view/evidence/observation/${observation.id}`, ...media ? { media } : {} };
     if (!group.isSubagent) {
       const requestKey = confirmedRequestKey(session, observation.prompt_number);
       observationBucket(group, observation, session, requestFor(session, observation.prompt_number), requestKey, mainKey(group, observation), { withSummary: true });

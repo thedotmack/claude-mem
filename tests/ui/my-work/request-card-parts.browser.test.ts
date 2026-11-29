@@ -9,6 +9,7 @@ import {
 } from '../../helpers/chrome-devtools';
 import { STATEFUL_BUTTON_STATE } from '../../../src/ui/my-work/src/components/aceternity/stateful-button-state';
 import { saveButtonLooks, type SaveButtonLook } from './save-button-looks';
+import { requestPart } from '../../helpers/request-parts';
 
 failOnCiWithoutChrome('CI requires Chrome for the My Work request parts regressions.');
 
@@ -16,17 +17,18 @@ failOnCiWithoutChrome('CI requires Chrome for the My Work request parts regressi
 const { rest: REST, saving: SAVING, saved: SAVED, notSaved: NOT_SAVED } = STATEFUL_BUTTON_STATE;
 
 /**
- * Phase 5 (UI UX Pro Max review, section B): a request's pieces and the drawer's records, in real Chrome with the app's
+ * Phase 5 (UI UX Pro Max review, section B): a request's pieces and its page's records, in real Chrome with the app's
  * compiled stylesheet and fonts, on fixtures only (the sample store; nothing reaches a worker). The request card itself,
  * its deliverable chips, its decrypting title and its glow left with the focus area page's Cards board (design pass
- * Phase 8), and their tests with them; its open follow-ups stay, in the drawer (components/open-follow-ups.tsx).
+ * Phase 8), and their tests with them; its open follow-ups stay, on its page (components/open-follow-ups.tsx).
  * - c-save-button: five looks at one width with the icon slot in one place whether or not the caller passes an icon,
  *   aria-busy while saving, both outcomes announced, nothing turning in a hidden look, and a copy worded as a copy.
  * - c-request-card-open-follow-ups: "Done" leaves the row "Saved", struck through, with Undo, until the next data
  *   refresh brings the request again (no timer); focus moves Done → Undo → Done and "Saved" is said once; live work,
  *   which has no follow-up save path, says so.
- * - the drawer counts a request's deliverables by the one rule, and names its commits and branches beside them.
- * - c-request-detail-records / c-ai-queue: a fixed mark size, a long row wrapped whole, the long list's caption.
+ * - a request's page counts its deliverables by the one rule, and its Records name its commits and branches.
+ * - c-request-detail-records / c-ai-queue (Records, design pass Phase 9): a fixed mark size, a long row wrapped whole, the
+ *   long list's caption.
  * - c-ai-chain-of-thought: a step's time column holds only a time; a step's description stays a description.
  * - c-bits-product-link: a refused copy says so, with the browser's own words under Details.
  * - c-ai-shimmer: plain under reduced motion.
@@ -37,8 +39,12 @@ let markReady: () => void = () => {};
 let chrome: OwnedChrome | undefined;
 let page: DevToolsPage | undefined;
 const fixtureErrors: string[] = [];
+/** The doors this file opens, from the one list (live/request-page.ts REQUEST_PARTS). */
+const RECORDS = requestPart('records');
+const DELIVERABLES = requestPart('deliverables');
 
 const FIXTURE = `
+  const RECORDS = ${JSON.stringify(RECORDS)};
   import React, { useState } from './src/ui/my-work/node_modules/react';
   import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
   import { flushSync } from './src/ui/my-work/node_modules/react-dom';
@@ -48,8 +54,7 @@ const FIXTURE = `
   import { buttonVariants } from './src/ui/my-work/src/components/ui/button';
   import { SaveButton } from './src/ui/my-work/src/components/save-button';
   import { OpenFollowUps } from './src/ui/my-work/src/components/open-follow-ups';
-  import { RequestDetail } from './src/ui/my-work/src/components/request-detail';
-  import { FocusAreaChip } from './src/ui/my-work/src/components/bits';
+  import { RequestPage } from './src/ui/my-work/src/pages/request';
   import { DeliverableList } from './src/ui/my-work/src/components/deliverable-list';
   import { Shimmer } from './src/ui/my-work/src/components/ai-elements/shimmer';
   import { sampleSource } from './src/ui/my-work/src/live/sample-source';
@@ -70,7 +75,7 @@ const FIXTURE = `
   window.settleSave = (value) => { answer(value); };
   const pressed = () => { window.calls.save++; return new Promise((resolve) => { answer = resolve; }); };
   const row = { display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' };
-  // Four callers: an icon passed as the icon, no icon, an icon inside the label (the drawer's way), and a copy (setup).
+  // Four callers: an icon passed as the icon, no icon, an icon inside the label (the request page's way), and a copy (setup).
   function SaveFixture() {
     return <div style={{ display: 'grid', gap: 16 }}>
       <div data-save-fixture="icon" style={row}>
@@ -95,7 +100,7 @@ const FIXTURE = `
     while (useStore.getState().work.load.state !== 'loaded') await new Promise((resolve) => setTimeout(resolve, 10));
     return useStore.getState().work.load.model;
   };
-  // A request's open follow-ups as the drawer draws them (components/request-detail.tsx): every one, from the store, so
+  // A request's open follow-ups as its page draws them (pages/request.tsx): every one, from the store, so
   // a save or a refresh hands them the request's new version.
   function StoredFollowUps({ id }) {
     const request = useStore((state) => state.work.load.state === 'loaded' ? state.work.load.model.requests.find((each) => each.id === id) : null);
@@ -125,12 +130,17 @@ const FIXTURE = `
     return <DeliverableList products={products} />;
   }
   window.dropTheDocument = () => flushSync(() => setFilterProducts(BOTH_GROUPS.filter((product) => product.kind !== 'Doc')));
+  /** A request's page (pages/request.tsx), at one of its doors (part, a REQUEST_PARTS id; null: the request), as the address says it. */
+  const pageAt = (request, part = null) => {
+    useStore.setState((state) => { state.view.openRequest = { id: request.id, fromLiveFeed: null, fallback: request }; state.view.requestPart = part; state.view.requestSession = null; });
+    return <RequestPage key={request.id + ':' + part} request={request} />;
+  };
   window.mount = async (what) => {
     const model = await loaded();
     const yourMove = model.requests.find((request) => request.state === 'your-move');
     if (what === 'save') root.render(shell(<SaveFixture />));
     if (what === 'follow-ups') root.render(shell(<StoredFollowUps id="r4" />));
-    // One request whose work includes commits and a branch, as the drawer draws it.
+    // One request whose work includes commits and a branch, as its page draws it.
     const withHistory = { ...yourMove, id: 'with-history', detailLoaded: true, workProduct: [
       { kind: 'Doc', label: 'report.md', href: '/api/deliverables/1/report.md', deliverable: true },
       { kind: 'Doc', label: 'notes.md', href: '/api/deliverables/2/notes.md', deliverable: true },
@@ -139,7 +149,8 @@ const FIXTURE = `
       { kind: 'Commit', label: 'second commit', href: 'https://github.com/thedotmack/claude-mem/commit/2222222' },
       { kind: 'Branch', label: 'feature/cards' },
     ] };
-    if (what === 'history-drawer') root.render(shell(<RequestDetail request={withHistory} onClose={() => {}} onOpenFocus={() => {}} />));
+    if (what === 'history-page') root.render(shell(pageAt(withHistory)));
+    if (what === 'history-records') root.render(shell(pageAt(withHistory, RECORDS)));
     // Build story steps as the mapper writes them (a time, or none recorded) and as the sample writes them (a description).
     if (what === 'story') {
       const story = [
@@ -147,7 +158,7 @@ const FIXTURE = `
         { label: 'Cards built', at: null, status: 'complete' },
         { label: 'Spacing fixed', at: '2:44 pm', status: 'active' },
       ];
-      root.render(shell(<RequestDetail request={{ ...model.requests[0], story, storyNarrative: undefined }} onClose={() => {}} onOpenFocus={() => {}} />));
+      root.render(shell(pageAt({ ...model.requests[0], story, storyNarrative: undefined })));
     }
     if (what === 'copy-name') root.render(shell(<div style={{ width: 560 }}><DeliverableList products={[{ kind: 'Branch', label: 'feature/cards' }]} /></div>));
     // Both groups, then a live update that drops the only document (its local file was deleted).
@@ -155,10 +166,10 @@ const FIXTURE = `
     if (what === 'records') {
       const granular = [{ kind: 'work', text: LONG_RECORD, at: '2:44 pm' }, { kind: 'memory', text: 'Short memory', at: '11:51 am' },
         ...Array.from({ length: 30 }, (_, index) => ({ kind: index % 2 ? 'work' : 'memory', text: 'Earlier record ' + (index + 1) + ' with enough words to take a line', at: 'Nov ' + (1 + index % 9) }))];
-      root.render(shell(<RequestDetail request={{ ...model.requests[0], granular }} onClose={() => {}} onOpenFocus={() => {}} />));
+      root.render(shell(pageAt({ ...model.requests[0], granular }, RECORDS)));
     }
-    // A shipped request with five open follow-ups, which the drawer lists whole, and its drawer label Badges: its state, a
-    // conversation's id chip and the records' kind chips (R3).
+    // A shipped request with five open follow-ups, which its page lists whole, and its Records' label Badges: the records'
+    // kind chips (R3).
     const shipped = model.requests.find((request) => request.state === 'shipped');
     const badges = { ...shipped, id: 'badges', detailLoaded: true,
       workProduct: Array.from({ length: 5 }, (_, index) => ({ kind: 'Doc', label: 'notes-' + (index + 1) + '.md', href: '/api/deliverables/' + (index + 1) + '/notes.md', deliverable: true })),
@@ -169,21 +180,14 @@ const FIXTURE = `
       useStore.setState((state) => { const load = state.work.load; if (load.state === 'loaded') load.model = { ...load.model, requests: [...load.model.requests, badges] }; });
       root.render(shell(<StoredFollowUps id="badges" />));
     }
-    if (what === 'badges-drawer') root.render(shell(<RequestDetail request={badges} onClose={() => {}} onOpenFocus={() => {}} />));
+    if (what === 'badges-records') root.render(shell(pageAt(badges, RECORDS)));
     // The longest short times the mapper writes for a record (to-work-model.ts formatRecordTime: "12:59 pm" today, "Sep 30"
     // before), which each language words its own way (displayTime), for the records' time column (R4).
     if (what === 'record-times') {
       const granular = ['12:59 pm', '10:59 am', 'Sep 30', 'Nov 16'].map((at, index) => ({ kind: index % 2 ? 'memory' : 'work', text: 'Record at ' + at, at }));
-      root.render(shell(<RequestDetail request={{ ...model.requests[0], granular }} onClose={() => {}} onOpenFocus={() => {}} />));
+      root.render(shell(pageAt({ ...model.requests[0], granular }, RECORDS)));
     }
     if (what === 'shimmer') root.render(shell(<div><Shimmer as="span">Writing the human title…</Shimmer></div>));
-    // The area chip of a request no refresh has placed yet (no focusAreaId, as the sample's r2), each in a row laid out as
-    // the card header's left group (flex, items centred, allowed to shrink), from narrow to wide (L5, rule 5).
-    if (what === 'not-sorted') root.render(shell(<div style={{ display: 'grid', gap: 12 }}>
-      {[72, 96, 128, 160, 240, 320].map((width) => (
-        <div key={width} data-chip-width={width} style={{ width, display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}><FocusAreaChip /></div>
-      ))}
-    </div>));
   };
   fetch('/fixture-ready');
 `;
@@ -515,25 +519,21 @@ it.skipIf(!chromeExecutablePath)('on a touch phone the follow-ups list every ope
     await page!.evaluate('document.fonts.ready.then(() => true)');
     await waitFor('document.getAnimations().length === 0', 'the follow-ups at rest');
     const followUps = await page!.evaluate(badgeBoxes);
-    // The drawer for the same request, with the folds that hold label Badges open: its rows' id chips, its records' kinds.
-    await page!.evaluate('window.mount("badges-drawer")');
-    for (const words of ['Where this came from', 'Latest records']) {
-      await waitFor(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].some((trigger) => trigger.textContent.startsWith(${JSON.stringify(words)}))`, `the ${words} fold`);
-      await page!.evaluate(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].find((trigger) => trigger.textContent.startsWith(${JSON.stringify(words)})).click()`);
-    }
-    await waitFor(`document.querySelectorAll('[data-slot="sheet-content"] [data-slot="badge"]').length >= 4`, 'the drawer’s label Badges');
-    await waitFor('document.getAnimations().length === 0', 'the drawer at rest');
-    // The follow-ups are gone now (the root draws the drawer alone), so every Badge on the page is the drawer's.
-    const drawer = await page!.evaluate(badgeBoxes);
-    console.log(`[request-card-parts] Badges at 390 touch: ${JSON.stringify({ followUps, drawer })}`);
+    // The same request's Records, which hold label Badges: its records' kinds.
+    await page!.evaluate('window.mount("badges-records")');
+    await waitFor(`document.querySelectorAll('[data-request-part=${JSON.stringify(RECORDS)}] [data-slot="badge"]').length >= 2`, 'the records’ label Badges');
+    await waitFor('document.getAnimations().length === 0', 'the page at rest');
+    // The follow-ups are gone now (the root draws the Records page alone), so every Badge on the page is its.
+    const records = await page!.evaluate(badgeBoxes);
+    console.log(`[request-card-parts] Badges at 390 touch: ${JSON.stringify({ followUps, records })}`);
 
-    const controls = [...followUps, ...drawer].filter((badge) => badge.tag === 'BUTTON' || badge.tag === 'A');
-    const labels = [...followUps, ...drawer].filter((badge) => badge.tag !== 'BUTTON' && badge.tag !== 'A');
-    // The drawer's follow-ups are the whole list: nothing is held back behind a "+N more" (that was the card's, gone with it).
+    const controls = [...followUps, ...records].filter((badge) => badge.tag === 'BUTTON' || badge.tag === 'A');
+    const labels = [...followUps, ...records].filter((badge) => badge.tag !== 'BUTTON' && badge.tag !== 'A');
+    // The page's follow-ups are the whole list: nothing is held back behind a "+N more" (that was the card's, gone with it).
     expect(followUps.filter((badge) => badge.tag === 'BUTTON' || badge.tag === 'A')).toEqual([]);
     for (const badge of controls) expect({ words: badge.words, tallEnough: badge.height >= 44 }).toEqual({ words: badge.words, tallEnough: true });
-    // A Badge that only labels (the state, an id chip, a record's kind) keeps its own size.
-    expect(labels.length).toBeGreaterThanOrEqual(4);
+    // A Badge that only labels (a follow-up's tag, a record's kind) keeps its own size.
+    expect(labels.length).toBeGreaterThanOrEqual(2);
     for (const badge of labels) expect({ words: badge.words, keepsItsSize: badge.height < 44 }).toEqual({ words: badge.words, keepsItsSize: true });
     expect(fixtureErrors).toEqual([]);
   } finally {
@@ -541,18 +541,18 @@ it.skipIf(!chromeExecutablePath)('on a touch phone the follow-ups list every ope
   }
 }, TEST_LIMIT_MS);
 
-it.skipIf(!chromeExecutablePath)('the drawer counts a request’s deliverables by the one rule, and names the commits and branch it also lists', async () => {
+it.skipIf(!chromeExecutablePath)('a request\'s page counts its deliverables by the one rule, and its Records name the commits and branch it also made', async () => {
   try {
     await open();
-    await page!.evaluate('window.mount("history-drawer")');
-    await waitFor(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].some((trigger) => trigger.textContent.startsWith('Deliverables'))`, 'the drawer');
-    const drawer = await page!.evaluate(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].find((trigger) => trigger.textContent.startsWith('Deliverables')).querySelector('[data-slot="fold-trigger-count"]').textContent`);
-
+    await page!.evaluate('window.mount("history-page")');
+    await waitFor(`document.querySelector('[data-request-door=${JSON.stringify(DELIVERABLES)}]')`, 'the Deliverables door');
     // Two docs and a PR are deliverables (lib/deliverables.ts isCardDeliverable); two commits and a branch are the work's
-    // history, listed beside them.
-    expect(drawer.split(' ')[0]).toBe('3');
-    expect(drawer).toContain('2 commits');
-    expect(drawer).toContain('1 branch');
+    // history, under Records' Repository (design pass Phase 9, Claude D12).
+    expect(await page!.evaluate(`document.querySelector('[data-request-door=${JSON.stringify(DELIVERABLES)}]').innerText.replace(/\\s+/g, ' ').trim()`)).toBe('Deliverables 3 work products');
+    await page!.evaluate('window.mount("history-records")');
+    await waitFor(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].some((trigger) => trigger.textContent.startsWith('Repository'))`, 'Records\' Repository');
+    const repository = await page!.evaluate(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].find((trigger) => trigger.textContent.startsWith('Repository')).querySelector('[data-slot="fold-trigger-count"]').textContent`);
+    expect(repository).toBe('2 commits, 1 branch');
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();
@@ -563,13 +563,12 @@ it.skipIf(!chromeExecutablePath)('records keep a fixed mark size, wrap a long ro
   try {
     await open();
     await page!.evaluate('window.mount("records")');
-    await waitFor('document.querySelector("[data-slot=sheet-content]")', 'the drawer');
-    // The drawer folds its sections; open Latest records, then its earlier records.
+    await waitFor(`document.querySelector('[data-request-part=${JSON.stringify(RECORDS)}]')`, 'the Records page');
+    // Records shows its latest records open; the earlier ones fold under them.
     const openFold = async (words: string) => {
       await waitFor(`[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].some((trigger) => trigger.textContent.includes(${JSON.stringify(words)}))`, `the ${words} fold`);
       await page!.evaluate(`(() => { const trigger = [...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].find((each) => each.textContent.includes(${JSON.stringify(words)})); if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click(); })()`);
     };
-    await openFold('Latest records');
     await waitFor('document.querySelectorAll("[data-record-kind]").length >= 2', 'the newest records');
     const rows = await page!.evaluate(`[...document.querySelectorAll('[data-record-kind]')].slice(0, 2).map((row) => {
       const mark = row.firstElementChild.getBoundingClientRect(); const words = row.children[2];
@@ -614,9 +613,6 @@ it.skipIf(!chromeExecutablePath)('the records’ time column holds the longest s
     const shown: Record<string, unknown> = {};
     for (const language of LOCALES) {
       await page!.evaluate(`window.setLocale(${JSON.stringify(language)})`);
-      const fold = `[...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].find((trigger) => trigger.textContent.startsWith(window.t('Latest records')))`;
-      await waitFor(fold, `the Latest records fold in ${language}`);
-      await page!.evaluate(`(() => { const trigger = ${fold}; if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click(); })()`);
       await waitFor('document.querySelectorAll("[data-record-kind]").length === 4', `the four records in ${language}`);
       // Each time cell: its words, whether all of them show (no cut to the side or below), how many lines they take, and
       // whether the cell ends before the record's words begin. In English, the width of "12:59 pm" against the column's.
@@ -650,8 +646,8 @@ it.skipIf(!chromeExecutablePath)('a build story step’s time column holds only 
   try {
     await open();
     await page!.evaluate('window.mount("story")');
-    await waitFor(`[...document.querySelectorAll('[data-slot="collapsible-trigger"]')].some((trigger) => trigger.textContent.includes('Build story'))`, 'the build story row');
-    await page!.evaluate(`[...document.querySelectorAll('[data-slot="collapsible-trigger"]')].find((trigger) => trigger.textContent.includes('Build story')).click()`);
+    await waitFor(`document.querySelector('[data-request-history]')`, 'Request history in the page\'s foot');
+    await page!.evaluate(`document.querySelector('[data-request-history]').click()`);
     await waitFor('document.querySelectorAll("[data-step-status]").length === 3', 'the three steps');
     const steps = await page!.evaluate(`[...document.querySelectorAll('[data-step-status]')].map((step) => ({
       time: step.querySelector('[data-slot="chain-of-thought-step-time"]')?.textContent ?? null,
@@ -731,68 +727,6 @@ it.skipIf(!chromeExecutablePath)('under reduced motion the shimmer is plain and 
     expect(shimmer.background).toBe('none');
     expect(shimmer.fill).not.toBe('rgba(0, 0, 0, 0)');
     expect(shimmer.moving).toBe(0);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, TEST_LIMIT_MS);
-
-/**
- * Each unplaced area chip of the "not-sorted" mount: its row's width, the words it shows, whether all of them show (no
- * cut to the side or below, so no ellipsis), whether the chip stays inside its row, how many lines the words take, and
- * the chip's rendered height.
- */
-const notSortedChips = `[...document.querySelectorAll('[data-chip-width]')].map((row) => {
-  const chip = row.querySelector('[data-focus-area="not-sorted"]');
-  const words = chip.lastElementChild;
-  const range = document.createRange(); range.selectNodeContents(words);
-  const lines = new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
-  const box = chip.getBoundingClientRect();
-  return { width: Number(row.dataset.chipWidth), words: words.innerText, whole: words.scrollWidth <= words.clientWidth + 1 && words.scrollHeight <= words.clientHeight + 1,
-    inside: box.right <= row.getBoundingClientRect().right + 0.5, lines, height: Math.round(box.height * 100) / 100 };
-})`;
-
-it.skipIf(!chromeExecutablePath)('"Not sorted yet" wraps its words instead of cutting them at every width, in every language, and is at least 44px tall on touch (L5)', async () => {
-  try {
-    await open();
-    await page!.evaluate('window.mount("not-sorted")');
-    await waitFor('document.querySelectorAll("[data-focus-area=not-sorted]").length === 6', 'the six unplaced chips');
-    await page!.evaluate('document.fonts.ready.then(() => true)');
-    const measure = async () => {
-      const shown: Record<string, { width: number; words: string; whole: boolean; inside: boolean; lines: number; height: number }[]> = {};
-      for (const language of LOCALES) {
-        await page!.evaluate(`window.setLocale(${JSON.stringify(language)})`);
-        await waitFor(`document.querySelector('[data-focus-area="not-sorted"]').innerText === window.t('Not sorted yet')`, `the chip in ${language}`);
-        await page!.settle();
-        shown[language] = await page!.evaluate(notSortedChips);
-      }
-      return shown;
-    };
-    const desktop = await measure();
-    // A touch phone (plan rule 6's coarse pointer), as app-shell.browser.test.ts emulates it.
-    await page!.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    await page!.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
-    expect(await page!.evaluate("matchMedia('(pointer: coarse)').matches")).toBe(true);
-    await page!.settle();
-    const touch = await measure();
-    console.log(`[request-card-parts] unplaced area chip: ${JSON.stringify({ desktop, touch })}`);
-
-    for (const [view, shown] of Object.entries({ desktop, touch })) {
-      for (const [language, chips] of Object.entries(shown)) {
-        const expected = await page!.evaluate(`(() => { window.setLocale(${JSON.stringify(language)}); return window.t('Not sorted yet'); })()`);
-        for (const chip of chips) {
-          // Every word shows, inside its row, at every width.
-          expect({ view, language, width: chip.width, words: chip.words, whole: chip.whole, inside: chip.inside })
-            .toEqual({ view, language, width: chip.width, words: expected, whole: true, inside: true });
-          // 24px or more on a desktop (WCAG 2.5.8, the placed link's size), 44px or more on touch.
-          expect({ view, language, width: chip.width, tallEnough: chip.height >= (view === 'touch' ? 44 : 24) }).toEqual({ view, language, width: chip.width, tallEnough: true });
-        }
-        // A row wide enough holds the words on one line.
-        expect({ view, language, lines: chips.at(-1)!.lines }).toEqual({ view, language, lines: 1 });
-      }
-      // Too narrow for them, they wrap rather than cut.
-      expect({ view, lines: shown.en[0].lines >= 2 }).toEqual({ view, lines: true });
-    }
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();

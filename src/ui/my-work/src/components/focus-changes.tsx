@@ -26,7 +26,7 @@ const MAX_AREA_GOAL_CHARS = 300
 export type FocusChanges = ReturnType<typeof useFocusChanges>
 
 /**
- * My Focus saves from one screen, `place` (an area's page, one request's drawer, Suggested areas), with each change
+ * My Focus saves from one screen, `place` (an area's page, one request's page, Suggested areas), with each change
  * described for the saved note while the screen still shows it. A save that fails is the store's one failed save
  * (store-types.ts FailedFocusSave), kept with the screen that made it: only that screen shows it, its row naming the
  * change, and its Try again makes that save once more on a press (one press, one save; nothing tries again by itself).

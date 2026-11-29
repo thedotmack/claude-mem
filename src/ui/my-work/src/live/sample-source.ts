@@ -171,8 +171,9 @@ function applySampleFocusChange({ action, focusAreaId, subFocusId, intoSubFocusI
  * - `subagents`: the Claude Code agent's subagents, linked to it as a 16.0.0 worker links them (Agent.parentId), plus
  *   one whose parent is not recorded (By agent's nesting, its "Subagent" label, and Mark finished with its confirm);
  * - `reply-card`: the sample page can continue conversations, as a demonstration that runs no CLI and writes nothing:
- *   the your-move request's reply card answers a running turn with Stop and the exchange before it, a conversation that
- *   cannot be continued, a read that fails, and one ready for a reply whose folder is gone (sampleConversationCalls);
+ *   the your-move request's sessions, each with its reply box on its own page, are a running turn with Stop and the
+ *   exchange before it, a conversation that cannot be continued, a read that fails, and one ready for a reply whose
+ *   folder is gone (sampleConversationCalls);
  * - `check-save-waits`: Mark checked (and its Undo) is on its way and stays so: "Saving…", nothing written;
  * - `check-save-fails`: Mark checked (and its Undo) is refused as the worker refuses it: "Not saved", nothing written.
  * - `focus-saves-fail`: every focus area change (Rename, Edit goal, Merge, Mark done, Move up/down, Keep, Dismiss, and
@@ -181,7 +182,7 @@ function applySampleFocusChange({ action, focusAreaId, subFocusId, intoSubFocusI
  *   page (sampleShareAnswer: nothing is posted, no worker or cmem.ai is asked): the shared mark with its count, the
  *   header's Sharing row and the sharing dialog with its comments;
  * - `share-comments-unreadable`: the same shared area, whose comments read fails (the dialog's plain words and Try again).
- * Reply card to check-save-fails are the drawer's states real data does not reach without writing (plan Phase 5 fix
+ * Reply card to check-save-fails are the request page's states real data does not reach without writing (plan Phase 5 fix
  * round V5); the last three are the focus area page's (plan Phase 6: the change bar, the share dialog, the shared mark).
  */
 export const SAMPLE_STATES = ['rules-unreadable', 'refresh-failed', 'rule-saves-fail', 'months-unreadable', 'read-errors', 'subagents', 'reply-card', 'check-save-waits', 'check-save-fails', 'focus-saves-fail', 'area-shared', 'share-comments-unreadable'] as const
@@ -243,7 +244,7 @@ const sampleAgents = (sampleState: SampleState | null): Agent[] => sampleState !
 // The worker's own words for a check it refuses as it is (WorkViewRoutes review, 409).
 const SAMPLE_CHECK_REFUSAL = 'This request has not been reported complete.'
 
-/** The your-move sample request: under `reply-card` its drawer's reply card shows each of the card's states. */
+/** The your-move sample request: under `reply-card` its sessions' reply boxes show each of the box's states. */
 const SAMPLE_REPLY_REQUEST_ID = 'r5'
 /** Session ids that are UUIDs, so the card offers to continue each (isContinuableConversation). Fixtures, never real. */
 const SAMPLE_REPLY_SESSION = {
@@ -252,7 +253,7 @@ const SAMPLE_REPLY_SESSION = {
   readFails: 'c39e0003-7a4f-4e5d-9c32-7b8a9faebd03',
   ready: 'd4af0004-8b5a-4f6e-8d43-8c9bafbfce04',
 }
-/** In this order, so the card opens on the running turn: the first listed that it can continue (defaultReplyConversation). */
+/** The sample your-move request's sessions, the running turn first: the request's Conversation lists them in this order. */
 const SAMPLE_REPLY_CONVERSATIONS: Request['conversations'] = [
   { tool: 'Claude Code', at: 'Oct 20, 12:40 pm', title: 'Price page: usage table first', platform: 'claude', conversationSessionId: SAMPLE_REPLY_SESSION.running },
   { tool: 'Codex', at: TIME_NOT_RECORDED, title: null, platform: 'codex', conversationSessionId: SAMPLE_REPLY_SESSION.cannotContinue },

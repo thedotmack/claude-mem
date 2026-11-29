@@ -481,7 +481,7 @@ function RequestsList() {
   const words = useStore((state) => state.view.requestsWords) ?? ''
   const sort = useStore((state) => state.view.sort)
   const { team } = useWorkspace()
-  const openRequestDrawer = useStore((state) => state.openRequestDrawer)
+  const openRequestPage = useStore((state) => state.openRequestPage)
   const byAgentHref = useRequestsHref({ by: 'agent' })
   const areaOf = useMemo(() => requestsAreaOf(focusAreas), [focusAreas])
   // The places the requests sit in, each named as its rows name it.
@@ -520,8 +520,8 @@ function RequestsList() {
         <PagingResetContext.Provider value={JSON.stringify([status, words, area, closed, sort])}>
           <div data-board-view={team ? 'team' : 'list'}>
             {shown.length === 0 ? <RequestsEmpty words={searching ? words.trim() : null} />
-              : team ? <TeamBoard requests={shown} grouped={status === null && sort === 'attention' && !searching} onOpen={openRequestDrawer} />
-                : <RequestListRows requests={shown} onOpen={openRequestDrawer} />}
+              : team ? <TeamBoard requests={shown} grouped={status === null && sort === 'attention' && !searching} onOpen={openRequestPage} />
+                : <RequestListRows requests={shown} onOpen={openRequestPage} />}
           </div>
         </PagingResetContext.Provider>
         <p role="status" data-requests-heard="" className="sr-only">{heard}</p>
@@ -538,7 +538,7 @@ function RequestsList() {
 function RequestsByAgent() {
   const { t } = useI18n()
   const { requests, requestReadErrors } = useWorkModel()
-  const openRequestDrawer = useStore((state) => state.openRequestDrawer)
+  const openRequestPage = useStore((state) => state.openRequestPage)
   const listHref = useRequestsHref({})
   const [words, setWords] = useState('')
   const open = useMemo(() => requests.filter((request) => !request.closed), [requests])
@@ -554,7 +554,7 @@ function RequestsByAgent() {
       {/* Requests that could not be read, once, above the agents. */}
       <RequestReadErrors readErrors={requestReadErrors} onAllDismissed={() => focusViewHeading()} />
       <PagingResetContext.Provider value={words}>
-        <div data-board-view="agents"><ByAgentView requests={open} words={words} empty={<RequestsEmpty />} onOpen={openRequestDrawer} /></div>
+        <div data-board-view="agents"><ByAgentView requests={open} words={words} empty={<RequestsEmpty />} onOpen={openRequestPage} /></div>
       </PagingResetContext.Provider>
     </div>
   )

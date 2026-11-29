@@ -70,7 +70,7 @@ function Results({ words, results, mark }: { words: string; results: FindResults
   const { t } = useI18n()
   const { focusAreas, ruleScopes } = useWorkModel()
   const artwork = useStore((state) => state.view.focusArtwork)
-  const { goToFocus, goToPage, openRequestDrawer } = useStore.getState()
+  const { goToFocus, goToPage, openRequestPage } = useStore.getState()
   const requests = usePagedRows(results.requests.length, true)
   return (
     <>
@@ -88,7 +88,7 @@ function Results({ words, results, mark }: { words: string; results: FindResults
       {results.requests.length > 0 && (
         <CommandGroup heading={<GroupHeading group="requests" count={results.requests.length} />} className={cn(GROUP_CLASS_NAME, '**:[[cmdk-group-items]]:border-t **:[[cmdk-group-items]]:border-border')}>
           {results.requests.slice(0, requests.shown).map((request) => (
-            <CommandItem key={request.id} value={requestValue(request.id)} onSelect={() => openRequestDrawer(request)} data-find-result="requests" className={ROW_CLASS_NAME}>
+            <CommandItem key={request.id} value={requestValue(request.id)} onSelect={() => openRequestPage(request)} data-find-result="requests" className={ROW_CLASS_NAME}>
               <ResultRow title={requestTitle(request, t)} meta={focusAreaPlaceWords(request.focusAreaId, focusAreas, t)} end={<StateWords state={request.state} />} />
             </CommandItem>
           ))}

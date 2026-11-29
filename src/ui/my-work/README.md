@@ -26,7 +26,7 @@ npm run coverage   # checks every UI requirement is on screen, writes COVERAGE.m
 | Build story: the saved narrative, reached from Past focus | `src/pages/build-story.tsx` | — |
 | Requests: status tabs, one line per request, By agent, Team | `src/pages/requests.tsx` | — |
 | A shipped request's open follow-ups, in the request page | `src/components/open-follow-ups.tsx` | — |
-| Request page: next move first, layers collapsed | `src/components/request-detail.tsx` | Chain of Thought, Task, Queue |
+| Request page: whose move first, then its doors (Conversation, Records, Deliverables) and one session's reply box | `src/pages/request.tsx`, what each door holds in `src/live/request-page.ts` | Chain of Thought, Task, Queue |
 | My Goals | `src/pages/my-goals.tsx` | Inline Citation |
 | My Rules: decision queue, scopes, replaced history | `src/pages/my-rules.tsx`, sample rules in `src/data-rules.ts` | Confirmation, Inline Citation, Artifact |
 

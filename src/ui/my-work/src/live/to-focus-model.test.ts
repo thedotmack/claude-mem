@@ -40,7 +40,7 @@ test('a request\'s placement maps to its area; no placement reads "Not sorted ye
   assert.deepEqual(model.requestReadErrors, [])
   assert.deepEqual(model.requests.map((request) => request.focusAreaId), ['fa_viewer', undefined])
   assert.deepEqual(model.requests.map((request) => focusAreaLabel(request.focusAreaId, model.focusAreas)), ['Viewer', NOT_SORTED_YET_LABEL])
-  // The area chip says the same words for the same case (components/bits.tsx FocusAreaChip).
+  // Requests' rows say the same words for the same case (components/request-rows.tsx RequestListRow).
   assert.equal(NOT_SORTED_YET_LABEL, 'Not sorted yet')
 })
 

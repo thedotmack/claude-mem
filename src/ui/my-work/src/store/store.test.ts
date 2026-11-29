@@ -17,11 +17,25 @@ import { CARD_GROUPS } from '../live/card-groups.ts'
 import { FOCUS_AREA_ORDERS } from '../live/focus-overview.ts'
 import { MONTH_ORDERS } from '../live/past-focus.ts'
 import { AREA_TABS, MORE_IN_AREA, areaShown } from '../live/area-page.ts'
+import { REQUEST_PARTS, type RequestPart } from '../live/request-page.ts'
+import { conversationKey } from '../live/conversation-continuation.ts'
 import { NOT_SORTED_AREA, requestsAreaChoices } from '../live/requests-areas.ts'
 import { OTHER_FOCUS_AREA_ID } from '../data.ts'
 import type { FocusChangeRecord, StoreEnvironment } from './store-types.ts'
 import { MY_WORK_PLACES } from '../../../app-places.ts'
 import { WORK_VIEW_SECTIONS } from '../../../../shared/work-view-pages.ts'
+
+/**
+ * A request's door by its name, from the one list (live/request-page.ts REQUEST_PARTS): typed, so a renamed door fails
+ * the typecheck, and looked up, so one taken out of the list fails here. Never typed bare, nor taken by its place.
+ */
+const requestPart = (name: RequestPart): RequestPart => {
+  const part = REQUEST_PARTS.find((entry) => entry === name)
+  if (!part) throw new Error(`No door ${name} in REQUEST_PARTS`)
+  return part
+}
+const CONVERSATION = requestPart('conversation')
+const RECORDS = requestPart('records')
 
 const SAMPLE_MODEL = await sampleSource.loadWorkModel()
 /**
@@ -408,11 +422,11 @@ describe('where the person is', () => {
     assert.equal(store.getState().view.focusChoice, 'fa-sync')
   })
 
-  it('a drawer reopened from the URL follows the request, and closes for good when it leaves the feed', () => {
+  it('a request page reopened from the URL follows the request, and leaves for good when it leaves the feed', () => {
     const { store, urls } = testStore()
     const { source, feed } = fakeSource()
     const [first] = LOCAL_MODEL.requests
-    store.getState().openRequestDrawer(first)
+    store.getState().openRequestPage(first)
     assert.equal(urls.at(-1)?.href, `http://localhost/?request=${first.id}`)
     store.getState().startWorkSource(source)
     feed.onModel(LOCAL_MODEL)
@@ -424,14 +438,64 @@ describe('where the person is', () => {
     assert.equal(store.getState().view.openRequest, null, 'it never reopens by itself')
   })
 
-  it('Reply opens the drawer on its reply box; the address is the plain drawer, and a later open is plain (G2)', () => {
-    const { store, urls } = testStore()
-    const [first, second] = LOCAL_MODEL.requests
-    store.getState().openRequestDrawer(first, { reply: true })
-    assert.equal(store.getState().view.openRequest?.replyAsked, true)
-    assert.equal(urls.at(-1)?.href, `http://localhost/?request=${first.id}`)
-    store.getState().openRequestDrawer(second)
-    assert.equal(store.getState().view.openRequest?.replyAsked, undefined)
+  it('a request\'s door and session round-trip onto a clean address; an unknown door, a value no conversation key has, or either without its request reads as none (design pass Phase 9)', () => {
+    const session = conversationKey({ platform: 'claude', conversationSessionId: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d' })
+    const on = (details: Partial<typeof NO_PAGE_DETAILS>, requestId: string | null = 'r1') =>
+      writeRoute(new URL('http://localhost/'), { section: 'requests', ...NO_PAGE_DETAILS, requestsStatus: 'idle', openRequest: requestId ? { id: requestId, fromLiveFeed: null, fallback: null } : null, ...details })
+    for (const part of REQUEST_PARTS) {
+      const written = on({ requestPart: part })
+      assert.equal(written.href, `http://localhost/?view=requests&status=idle&request=r1&part=${part}`)
+      assert.deepEqual([readRoute(written).requestPart, readRoute(written).requestSession], [part, null], part)
+    }
+    const conversation = on({ requestPart: CONVERSATION, requestSession: session })
+    assert.deepEqual([readRoute(conversation).requestPart, readRoute(conversation).requestSession], [CONVERSATION, session])
+    assert.equal(conversation.searchParams.get('session'), session)
+    // A session belongs to Conversation alone, and a door to a request alone.
+    assert.equal(on({ requestPart: RECORDS, requestSession: session }).searchParams.has('session'), false)
+    assert.deepEqual([...on({ requestPart: RECORDS }, null).searchParams.keys()], ['view', 'status'])
+    const read = (query: string) => { const route = readRoute(new URL(`http://localhost/?view=requests&${query}`)); return [route.requestPart, route.requestSession] }
+    assert.deepEqual(read('request=r1&part=elsewhere'), [null, null], 'a door no list names reads as none')
+    assert.deepEqual(read(`request=r1&part=${CONVERSATION}&session=not-a-key`), [CONVERSATION, null], 'a value no conversation key has reads as none')
+    assert.deepEqual(read(`request=r1&part=${RECORDS}&session=${encodeURIComponent(session)}`), [RECORDS, null], 'a session off Conversation reads as none')
+    assert.deepEqual(read(`part=${CONVERSATION}&session=${encodeURIComponent(session)}`), [null, null], 'without a request, neither')
+  })
+
+  it('a request\'s page opens from its top over the page shown, keeping that page\'s address; a door and a session are entries of their own, and Back returns to each, then to exactly that page\'s address (design pass Phase 9)', () => {
+    const list = 'http://localhost/?source=sample&view=requests&status=idle&q=sync'
+    const { store, urls, back } = testStore({ href: list })
+    const [first] = LOCAL_MODEL.requests
+    const session = conversationKey({ platform: 'claude', conversationSessionId: '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d' })
+    store.getState().openRequestPage(first)
+    const requestHref = `${list}&request=${first.id}`
+    assert.deepEqual(urls.at(-1), { href: requestHref, replace: false })
+    assert.deepEqual(store.getState().view.scrollAsk?.target, { to: 'top' }, 'a request is a page: it opens from its top')
+    assert.deepEqual([store.getState().view.requestsStatus, store.getState().view.requestsWords], ['idle', 'sync'], 'the list it was opened from stays in the address')
+    store.getState().showRequestPart(RECORDS)
+    assert.deepEqual(urls.at(-1), { href: `${requestHref}&part=${RECORDS}`, replace: false })
+    store.getState().showRequestPart(CONVERSATION, session)
+    const sessionHref = `${requestHref}&part=${CONVERSATION}&session=${encodeURIComponent(session)}`
+    assert.deepEqual([urls.at(-1), store.getState().view.scrollAsk?.target], [{ href: sessionHref, replace: false }, { to: 'top' }])
+    // A session the request does not list goes from the address in place.
+    store.getState().showRequestPart(CONVERSATION, null, { replace: true })
+    assert.deepEqual(urls.at(-1), { href: `${requestHref}&part=${CONVERSATION}`, replace: true })
+    back(`${requestHref}&part=${RECORDS}`, 300)
+    assert.deepEqual([store.getState().view.requestPart, store.getState().view.requestSession, store.getState().view.scrollAsk?.target], [RECORDS, null, { to: 'position', y: 300 }])
+    back(requestHref, 0)
+    assert.deepEqual([store.getState().view.openRequest?.id, store.getState().view.requestPart], [first.id, null])
+    back(list, 1800)
+    assert.deepEqual([store.getState().view.openRequest, store.getState().view.requestsStatus, store.getState().view.requestsWords, store.getState().view.scrollAsk?.target],
+      [null, 'idle', 'sync', { to: 'position', y: 1800 }], 'Back returns to exactly the list it was opened from, where it was left')
+    // A place in the bar, a crumb or another page leaves the request's page and its door.
+    store.getState().openRequestPage(first)
+    store.getState().showRequestPart(RECORDS)
+    store.getState().goToPage('focus')
+    assert.deepEqual([store.getState().view.openRequest, store.getState().view.requestPart, urls.at(-1)?.href], [null, null, 'http://localhost/?source=sample&view=focus'])
+    store.getState().openRequestPage(first)
+    store.getState().goToFocus('fa-viewer', { sub: VIEWER_CARD })
+    assert.deepEqual([store.getState().view.openRequest, urls.at(-1)?.href], [null, `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}`])
+    store.getState().openRequestPage(first)
+    store.getState().showRequests({ status: 'working' })
+    assert.deepEqual([store.getState().view.openRequest, urls.at(-1)?.href], [null, 'http://localhost/?source=sample&view=requests&status=working'])
   })
 
   it('every page round-trips through the address: written onto a clean address, it reads back as the same place', () => {
@@ -460,6 +524,8 @@ describe('where the person is', () => {
       `http://localhost/?focus=fa-viewer&sub=${VIEWER_CARD}`,
       `http://localhost/?focus=fa-viewer&sub=${MORE_IN_AREA}`,
       `http://localhost/?focus=fa-viewer&sub=${VIEWER_CARD}&request=r1`,
+      ...REQUEST_PARTS.map((part) => `http://localhost/?view=requests&status=idle&request=r1&part=${part}`),
+      `http://localhost/?focus=fa-viewer&sub=${VIEWER_CARD}&request=r1&part=${CONVERSATION}&session=${encodeURIComponent(conversationKey({ platform: 'codex', conversationSessionId: 'abc' }))}`,
     ]
     for (const href of hrefs) {
       const route = readRoute(new URL(href))
@@ -467,7 +533,7 @@ describe('where the person is', () => {
         section: route.section, focusChoice: route.focusChoice, openRequest: route.requestId ? { id: route.requestId, fromLiveFeed: null, fallback: null } : null, findQuery: route.findQuery,
         requestsStatus: route.requestsStatus, requestsBy: route.requestsBy, requestsArea: route.requestsArea, requestsClosed: route.requestsClosed, requestsWords: route.requestsWords,
         focusAreasWords: route.focusAreasWords, focusAreasOrder: route.focusAreasOrder, monthsOrder: route.monthsOrder,
-        areaTab: route.areaTab, areaSub: route.areaSub,
+        areaTab: route.areaTab, areaSub: route.areaSub, requestPart: route.requestPart, requestSession: route.requestSession,
       }
       // Only what writeRoute writes can come back: the clean address keeps just the source, which is not the place's.
       const clean = new URL('http://localhost/')
@@ -501,10 +567,9 @@ describe('where the person is', () => {
     store.getState().setFindQuery('viewer')
     assert.deepEqual(urls.slice(-2), [{ href: 'http://localhost/?source=sample&view=find&q=view', replace: true }, { href: 'http://localhost/?source=sample&view=find&q=viewer', replace: true }], 'each word replaces the entry: Back leaves Find work, not one letter')
     assert.equal(store.getState().view.findQuery, 'viewer')
-    // A result opened over Find work keeps the words; another page drops them, and Back brings them again.
-    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
+    // A result opened from Find work keeps the words; another page drops them, and Back brings them again.
+    store.getState().openRequestPage(LOCAL_MODEL.requests[0])
     assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&view=find&q=viewer&request=${LOCAL_MODEL.requests[0].id}`)
-    store.getState().closeRequestDrawer()
     store.getState().goToPage('rules')
     assert.deepEqual([store.getState().view.findQuery, new URL(urls.at(-1)!.href).searchParams.has('q')], [null, false])
     back('http://localhost/?source=sample&view=find&q=viewer')
@@ -673,11 +738,11 @@ describe('where the person is', () => {
     const filtered = 'http://localhost/?source=sample&view=requests&area=other&closed=1&q=viewer&status=idle'
     assert.deepEqual(urls.at(-1), { href: filtered, replace: false })
     assert.equal(store.getState().view.scrollAsk?.sequence, asked, 'a tab, an area and the closed choice ask for no scroll')
-    // A request opened over the list keeps them; closed, the address is the list's again.
-    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
+    // A request opened from the list keeps them; Back, the address is the list's again.
+    store.getState().openRequestPage(LOCAL_MODEL.requests[0])
     assert.equal(urls.at(-1)?.href, `${filtered}&request=${LOCAL_MODEL.requests[0].id}`)
-    store.getState().closeRequestDrawer()
-    assert.equal(urls.at(-1)?.href, filtered)
+    back(filtered)
+    assert.equal(store.getState().view.openRequest, null)
     // Every area again, and the open requests: only those details change.
     store.getState().showRequests({ area: null, closed: false })
     assert.equal(urls.at(-1)?.href, 'http://localhost/?source=sample&view=requests&q=viewer&status=idle')
@@ -706,10 +771,10 @@ describe('where the person is', () => {
     store.getState().showRequests({ status: 'idle' })
     assert.deepEqual(urls.at(-1), { href: 'http://localhost/?source=sample&view=requests&status=idle', replace: false })
     assert.equal(store.getState().view.scrollAsk?.sequence, asked, 'a tab asks for no scroll')
-    // A request opened over a tab keeps it; closed, the address is the tab's again.
-    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
+    // A request opened from a tab keeps it; Back, the address is the tab's again.
+    store.getState().openRequestPage(LOCAL_MODEL.requests[0])
     assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&view=requests&status=idle&request=${LOCAL_MODEL.requests[0].id}`)
-    store.getState().closeRequestDrawer()
+    back('http://localhost/?source=sample&view=requests&status=idle')
     // By agent drops the tab and opens at its top; the list comes back on All.
     store.getState().showRequests({ by: 'agent' })
     assert.deepEqual([urls.at(-1)?.href, store.getState().view.requestsStatus, store.getState().view.scrollAsk?.target], ['http://localhost/?source=sample&view=requests&by=agent', null, { to: 'top' }])
@@ -751,18 +816,20 @@ describe('where the person is', () => {
     assert.deepEqual(at('http://localhost/#somewhere'), { section: 'work', focusChoice: null, request: null, scrollAsk: null })
     // The next move writes the page's own address, without the old anchor.
     const { store, urls } = testStore({ href: 'http://localhost/#focus-areas' })
-    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
-    assert.equal(urls.at(-1)?.href, `http://localhost/?view=focus&request=${LOCAL_MODEL.requests[0].id}`, 'the drawer opens over the same page')
+    store.getState().openRequestPage(LOCAL_MODEL.requests[0])
+    assert.equal(urls.at(-1)?.href, `http://localhost/?view=focus&request=${LOCAL_MODEL.requests[0].id}`, 'the request keeps the same page\'s address')
   })
 
   it('each place opens the page its address names, and the bar marks the place each page sits under', () => {
     for (const place of MY_WORK_PLACES) assert.equal(readRoute(new URL(place.address, 'http://localhost/')).section, place.id, place.label)
-    const marked = (href: string) => activePlace(readRoute(new URL(href)))
+    const marked = (href: string) => { const route = readRoute(new URL(href)); return activePlace({ ...route, openRequest: route.requestId ? { id: route.requestId, fromLiveFeed: null, fallback: null } : null }) }
     // Focus areas' tabs and the Build story page reached from Past focus sit under Focus areas (design pass Phase 7).
     assert.deepEqual(['/', '/?view=focus', '/?view=suggested', '/?view=past-focus', '/?view=build-story', '/?focus=fa-sync', '/?focus=other', '/?view=requests', '/?view=review-stack', '/?view=rules&tab=dismissed']
       .map((path) => marked(`http://localhost${path}`)), ['work', 'focus', 'focus', 'focus', 'focus', 'focus', 'focus', 'requests', 'review-stack', 'rules'])
     // Find work, Workspace and Machine and sync are reached from the bar's own links, which mark themselves: no place.
     assert.deepEqual(['/?view=find', '/?view=workspace', '/?view=machine'].map((path) => marked(`http://localhost${path}`)), [null, null, null])
+    // A request's page sits under Requests, whichever page it was opened from (design pass Phase 9, Codex's mockups).
+    assert.deepEqual(['/?request=r1', `/?focus=fa-sync&request=r1&part=${RECORDS}`, '/?view=find&q=x&request=r1', '/?view=rules&request=r1'].map((path) => marked(`http://localhost${path}`)), ['requests', 'requests', 'requests', 'requests'])
   })
 
   it('a move scrolls its page once it has drawn: every page from its top, Focus areas included', () => {
@@ -779,9 +846,8 @@ describe('where the person is', () => {
     assert.deepEqual(asked(), { sequence: 4, target: { to: 'top' } })
     store.getState().goToPage('review-stack')
     assert.deepEqual(asked(), { sequence: 5, target: { to: 'top' } }, 'pressing the place shown again is a new ask: back to its top')
-    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
-    store.getState().closeRequestDrawer()
-    assert.equal(asked()?.sequence, 5, 'the drawer opens over the page without scrolling it')
+    store.getState().openRequestPage(LOCAL_MODEL.requests[0])
+    assert.deepEqual(asked(), { sequence: 6, target: { to: 'top' } }, 'a request is a page of its own (design pass Phase 9)')
   })
 
   it('Back and Forward restore the place and where the person left it scrolled', () => {
@@ -806,14 +872,13 @@ describe('where the person is', () => {
     assert.equal(testStore({ href: 'http://localhost/?view=requests' }).store.getState().view.scrollAsk, null, 'Requests opens at its top')
   })
 
-  it('opening a request keeps the page it opens over; closing it goes back to that page\'s address', () => {
-    const { store, urls } = testStore({ href: 'http://localhost/?view=requests' })
+  it('opening a request keeps the page it opens from; Back goes back to that page\'s address', () => {
+    const { store, urls, back } = testStore({ href: 'http://localhost/?view=requests' })
     const [first] = LOCAL_MODEL.requests
-    store.getState().openRequestDrawer(first)
+    store.getState().openRequestPage(first)
     assert.equal(urls.at(-1)?.href, `http://localhost/?view=requests&request=${first.id}`)
-    store.getState().closeRequestDrawer()
-    assert.equal(urls.at(-1)?.href, 'http://localhost/?view=requests')
-    assert.equal(store.getState().view.section, 'requests')
+    back('http://localhost/?view=requests')
+    assert.deepEqual([store.getState().view.section, store.getState().view.openRequest], ['requests', null])
   })
 
   it('an area address the work does not show (dismissed, or not in it) becomes the home page\'s address once the work is read', async () => {
@@ -873,11 +938,11 @@ describe('where the person is', () => {
     store.getState().showSubFocus(VIEWER_CARD)
     assert.deepEqual(urls.at(-1), { href: `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}`, replace: false })
     assert.deepEqual([store.getState().view.areaTab, store.getState().view.scrollAsk?.target], [null, { to: 'top' }])
-    // A request opened over the sub focus keeps it in the address; closing it goes back to the sub focus.
-    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
+    // A request opened from the sub focus keeps it in the address; Back goes back to the sub focus.
+    store.getState().openRequestPage(LOCAL_MODEL.requests[0])
     assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}&request=${LOCAL_MODEL.requests[0].id}`)
-    store.getState().closeRequestDrawer()
-    assert.equal(urls.at(-1)?.href, `http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}`)
+    back(`http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}`)
+    assert.deepEqual([store.getState().view.openRequest, store.getState().view.areaSub], [null, VIEWER_CARD])
     store.getState().goToFocus('fa-sync')
     assert.deepEqual([store.getState().view.areaTab, store.getState().view.areaSub, urls.at(-1)?.href], [null, null, 'http://localhost/?source=sample&focus=fa-sync'])
     back(`http://localhost/?source=sample&focus=fa-viewer&sub=${VIEWER_CARD}`, 640)
@@ -986,7 +1051,7 @@ describe('where the person is', () => {
     assert.equal(urls.at(-1)?.href, chosen)
     assert.equal(store.getState().view.scrollAsk?.sequence, asked, 'a choice asks for no scroll')
     // A request opened over the list keeps them; Back from it brings the list back with them.
-    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
+    store.getState().openRequestPage(LOCAL_MODEL.requests[0])
     assert.equal(urls.at(-1)?.href, `${chosen}&request=${LOCAL_MODEL.requests[0].id}`)
     back(chosen)
     const restored = store.getState().view
@@ -1027,7 +1092,7 @@ describe('where the person is', () => {
 
   it('opening a focus area closes the drawer', () => {
     const { store } = testStore()
-    store.getState().openRequestDrawer(LOCAL_MODEL.requests[0])
+    store.getState().openRequestPage(LOCAL_MODEL.requests[0])
     store.getState().goToFocus('fa-sync')
     assert.equal(store.getState().view.openRequest, null)
   })

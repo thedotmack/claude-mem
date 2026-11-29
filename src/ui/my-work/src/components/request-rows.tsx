@@ -215,11 +215,12 @@ export function RequestListRow({ request, href, onOpen, showState = true, under 
   const underWords: Record<RowUnder, () => string> = {
     area: () => focusAreaPlaceWords(request.focusAreaId, focusAreas, t),
     // From its instant in the reader's clock, else its recorded words said in the reader's words (an older model's), as
-    // the drawer says a start (live/to-work-model.ts recordedStart); none recorded says so.
+    // the request page says a start (live/to-work-model.ts recordedStart); none recorded says so.
     started: () => { const words = recordedStart(request.startedAt); return words || request.startedAtIso ? recordedTimeWords(request.startedAtIso, words ?? '') : t('Start not recorded') },
   }
   return (
-    <Req ids={['R2.1', 'R2.6']}>
+    // R16.5: under its name, the area it sits in, Other, or "Not sorted yet" until a refresh places it (under="area").
+    <Req ids={['R2.1', 'R2.6', 'R16.5']}>
       <a href={href} data-request-opener={request.id} data-requests-row={request.state} onClick={placeLinkPress(() => onOpen(request))}
         className="flex min-h-16 w-full items-center gap-3 rounded-sm px-1 py-4 outline-none transition-colors hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 md:gap-4">
         <span className="min-w-0 flex-1">

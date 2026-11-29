@@ -1,42 +1,32 @@
 // Continue a conversation from My Work: the owner types, that same Claude Code or Codex conversation takes the message as
-// one turn, and its reply shows here.
-// - One reply card per request (ConversationReplyCard, c-conversation-continue and page-05): a visible "Your reply" box
-//   that answers one of the request's conversations at a time, picked from a list when there is more than one, with
-//   Send and the conversation's other two ways in (open it in its tool's own app, copy the command that resumes it) as
-//   quiet text beside it. Send is the screen's one orange button when the reply is the screen's decision (SendEmphasis).
-//   Any layout can mount it: the request drawer does, and so can a board row (PR #6054).
-// - Each conversation keeps its own row (ConversationRow), as under the drawer's "Where this came from": its name and
-//   id, Open, Copy, the exchanges sent from here with a running turn's Stop, and "Reply here", which points the card at
-//   it. Nothing is typed on a row, so 37 conversations draw one box, not 37.
-// - ConversationContinue is the card's box for one given conversation, for a list that mounts one under each row.
-// What each shows is decided by continuationView, replyCardState and conversationAppActions
-// (live/conversation-continuation.ts). The worker's record is the state: each open box or row reads it, and reads it
-// again on every notice about its conversation, so nothing here is stored. How a turn is started, stopped or read again
-// is the same wherever it is drawn: one press of Send starts at most one turn, and nothing queues or retries by itself.
+// one turn, and its reply shows here. ConversationContinue is one session's box (c-conversation-continue): a visible
+// "Your reply" box, Send, and the conversation's other two ways in (open it in its tool's own app, copy the command that
+// resumes it) as quiet text beside it, with the folder it runs in. The request's page mounts it on one session's view
+// only (pages/request.tsx; design pass Phase 9, Codex D09: choose the session before writing a reply), so no other
+// screen has a reply box. What it shows is decided by continuationView, replyCardState and conversationAppActions
+// (live/conversation-continuation.ts). The worker's record is the state: the box reads it, and reads it again on every
+// notice about its conversation, so nothing here is stored. One press of Send starts at most one turn, and nothing
+// queues or retries by itself.
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import { CheckIcon, CircleSlashIcon, ExternalLinkIcon, FolderIcon, FolderXIcon, ReplyIcon, SquareIcon, TerminalIcon } from 'lucide-react'
+import { CheckIcon, CircleSlashIcon, ExternalLinkIcon, FolderIcon, FolderXIcon, SquareIcon, TerminalIcon } from 'lucide-react'
 import { Shimmer } from '@/components/ai-elements/shimmer'
-import { FailureDetails, RecordedTime, StateMark } from '@/components/bits'
+import { FailureDetails } from '@/components/bits'
 import { AgentMark } from '@/components/brand'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
 import { Label } from '@/components/ui/label'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { FieldHelperText, Textarea } from '@/components/ui/textarea'
-import { SEARCHABLE_CHOICES_AFTER, SearchablePicker } from '@/components/searchable-picker'
-import type { AgentTool, Request } from '@/data'
+import type { Request } from '@/data'
 import { interpolate, t, useI18n } from '@/lib/i18n'
 import { cn } from '@/lib/utils'
 import {
   CONTINUATION_STATE_WORDS, CONVERSATION_CALL_FAILURE_WORDS, buttonLabelsKeepingTheirWidth, continuationEventConcernsConversation, continuationView,
   conversationAppActions, conversationControlNames, conversationIdChip, conversationKey, conversationNaming, conversationReadFailureView,
-  defaultReplyConversation, focusAfterSendOrStop, folderPathsCutAtFolders, isContinuableConversation, replyCardState, resumeCommandCopyFailureWords,
+  focusAfterSendOrStop, folderPathsCutAtFolders, isContinuableConversation, replyCardState, resumeCommandCopyFailureWords,
   sentenceAroundFolder, type ButtonLabelInPlace, type ConversationAppActionsView, type ConversationCall, type ConversationExchangeView,
   type ConversationNaming, type ConversationReadFailureView, type ContinuationWords, type ExchangeAStopWasSentFor,
 } from '@/live/conversation-continuation'
-import { TIME_NOT_RECORDED, conversationToolWords } from '@/live/to-work-model'
+import { conversationToolWords } from '@/live/to-work-model'
 import type { ConversationContinuationRead, ConversationContinuationSource } from '@/live/work-data-source'
 import { Req } from '@/spec/req'
 import { useStore } from '@/store'
@@ -47,27 +37,17 @@ const messageOf = (error: unknown) => error instanceof Error ? error.message : S
 /** Words from live/conversation-continuation.ts in the page's language: `english` is the catalog key. */
 const inPageLanguage = (words: ContinuationWords) => interpolate(t(words.english), words.values)
 
-/** A conversation's name as its row and the picker show it (conversationNaming), in the page's language. */
-const namedInPageLanguage = (naming: ConversationNaming) => naming.recordedTitle ?? interpolate(t('{tool} conversation'), { tool: conversationToolWords(naming.tool, t) })
+/**
+ * A conversation's name as its session's row and its page show it (conversationNaming), in the page's language: its
+ * recorded title, or "{tool} conversation".
+ */
+export const namedInPageLanguage = (naming: ConversationNaming) => naming.recordedTitle ?? interpolate(t('{tool} conversation'), { tool: conversationToolWords(naming.tool, t) })
 
 /**
  * A conversation as the names of its controls say it (conversationControlNames): its name as its row shows it, then its
  * id chip ("Claude Code conversation 258113dd"), so a screen reader hears the row's own words (fix round L6, Q13).
  */
 const conversationNameInPageLanguage = (naming: ConversationNaming) => `${namedInPageLanguage(naming)} ${naming.idChip}`
-
-/** The tools that have their own mark (AgentMark); any other platform's conversation shows the neutral one. */
-const TOOL_OF_PLATFORM: Partial<Record<string, AgentTool>> = { claude: 'claude', codex: 'codex', gemini: 'gemini' }
-
-/**
- * How Send looks, by what the screen asks of the owner (G1: one solid orange button per decision unit):
- * - 'primary': solid orange from the start, dimmed until there are words: the reply is the screen's decision (your move);
- * - 'once-words-are-typed': outlined until the box has words, then solid, so a screen with no decision of its own shows no
- *   orange, and a list of boxes (ConversationContinue, one per row) is not a column of orange;
- * - 'outlined': outlined whatever is typed: another button is the screen's decision (Mark checked).
- * A layout choice by the screen's state, not a state shown in words.
- */
-export type SendEmphasis = 'primary' | 'once-words-are-typed' | 'outlined'
 
 /**
  * A button's labels laid in one place, with only the shown one visible (buttonLabelsKeepingTheirWidth), so the button
@@ -90,7 +70,7 @@ function LabelsInOnePlace({ labels }: { labels: ButtonLabelInPlace[] }) {
 const SEND_KEYS_HINT = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘↵' : 'Ctrl ↵'
 
 /**
- * The quiet buttons beside Send and on a row (Open in its app, Copy resume command, Reply here): text, not outlined
+ * The quiet buttons beside Send (Open in its app, Copy resume command): text, not outlined
  * (c-conversation-continue: "quiet text"). The Button's own rule makes them 44px on touch (plan rule 6).
  */
 const QUIET_ACTION = 'text-muted-foreground'
@@ -98,24 +78,11 @@ const QUIET_ACTION = 'text-muted-foreground'
 /**
  * One quiet line saying a conversation can't be continued from here, in the page's words, with the worker's reason,
  * when it gave one, folded under Details in monospace: the worker's sentence is English, so it is never the visible text
- * (G17, fix round R1). `focusWhenShown`: the person pressed Reply (G2) or "Reply here" for a conversation that cannot
- * be continued, so the line that says so takes focus once, and the press is seen and heard to land somewhere;
- * `onFocused` is told once it has.
+ * (G17, fix round R1).
  */
-function CannotContinueLine({ children, reason = null, focusWhenShown = false, onFocused }: { children: ReactNode; reason?: string | null; focusWhenShown?: boolean; onFocused?: () => void }) {
-  const line = useRef<HTMLParagraphElement>(null)
-  // The caller's latest callback, so a new one on each of its renders does not restart the wait for the next frame.
-  const tellFocused = useRef(onFocused)
-  useEffect(() => { tellFocused.current = onFocused })
-  // After the drawer's own first focus, which Radix gives its panel once this row's effects have run: one frame later.
-  useEffect(() => {
-    if (!focusWhenShown) return
-    const frame = requestAnimationFrame(() => { line.current?.focus(); tellFocused.current?.() })
-    return () => cancelAnimationFrame(frame)
-  }, [focusWhenShown])
+function CannotContinueLine({ children, reason = null }: { children: ReactNode; reason?: string | null }) {
   const sentence = (
-    // Focusable from script only (never a Tab stop), and it stays so after the press is served, or focus would drop to the page.
-    <p ref={line} tabIndex={-1} className="flex items-start gap-1.5 rounded-sm break-words text-sm text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+    <p className="flex items-start gap-1.5 break-words text-sm text-muted-foreground">
       <CircleSlashIcon aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" /><span className="min-w-0">{children}</span>
     </p>
   )
@@ -359,22 +326,21 @@ function useTurnStop(source: ConversationContinuationSource, conversation: ReadC
 /**
  * The exchanges sent from My Work, read like a chat: what the owner sent on the right, what the conversation answered on
  * the left under its tool's name. A running turn's Stop sits on its line (c-conversation-continue: "Stop on the running
- * line"). `live`: this list is where the page shows the conversation's turns as they happen (the reply card), so a
- * running turn's line moves (Shimmer) and a screen reader hears each update here, once; elsewhere (a conversation's row
- * under the card) the same turn stays still, G11's static working ring and its words (fix round M2, plan rule 8). A turn
- * that did not finish says so in its state's words, with what the CLI printed folded under Details (M1).
+ * line"). This list is where the page shows the conversation's turns as they happen (the session's page), so a running
+ * turn's line moves (Shimmer, the page's one moving thing) and a screen reader hears each update here, once (fix round
+ * M2, plan rule 8). A turn that did not finish says so in its state's words, with what the CLI printed folded under
+ * Details (M1).
  */
-function ExchangeList({ exchanges, platform, toolName, live, stopIsShown, stopButtonName, onStop }: {
+function ExchangeList({ exchanges, platform, toolName, stopIsShown, stopButtonName, onStop }: {
   exchanges: ConversationExchangeView[]
   platform: ContinuablePlatform
   toolName: string
-  live: boolean
   stopIsShown: boolean
   stopButtonName: string
   onStop: (exchange: ConversationExchangeView, pressedButton: HTMLButtonElement) => void
 }) {
   return (
-    <div className="space-y-3 py-1" aria-live={live ? 'polite' : undefined}>
+    <div className="space-y-3 py-1" aria-live="polite">
       {exchanges.map((exchange) => (
         <div key={exchange.exchangeId} data-exchange-state={exchange.state} className="space-y-2 text-sm">
           <p className="ml-auto w-fit max-w-[85%] rounded-2xl rounded-br-md bg-secondary px-3.5 py-2 whitespace-pre-wrap break-words text-secondary-foreground">{exchange.ownerMessage}</p>
@@ -383,9 +349,7 @@ function ExchangeList({ exchanges, platform, toolName, live, stopIsShown, stopBu
               <AgentMark tool={platform} className="size-3.5" />
               <span className="font-medium text-foreground">{conversationToolWords(toolName, t)}</span>
               {exchange.state === 'running'
-                ? live
-                  ? <Shimmer as="span">{t(exchange.stateWords)}</Shimmer>
-                  : <span className="inline-flex items-center gap-1.5"><StateMark state="working" />{t(exchange.stateWords)}</span>
+                ? <Shimmer as="span">{t(exchange.stateWords)}</Shimmer>
                 : <span className={exchange.state === 'failed' ? 'text-destructive' : undefined}>{t(exchange.stateWords)}</span>}
               {exchange.state === 'running' && stopIsShown && (
                 <Button variant="outline" size="sm" className="ml-auto" aria-label={stopButtonName} disabled={exchange.stopWasSent}
@@ -535,29 +499,18 @@ function ReadingTheConversation() {
 /**
  * The box for one conversation, drawn from the state replyCardState gives it (its one writer, called once per render):
  * the box's shape while it is first read; why the read failed, with Try again; one line when it cannot be continued from
- * here (a conversation this page cannot offer is never read); otherwise the exchanges sent from here (`exchangesShown`:
- * all of them, or the latest, live, with the earlier ones counted and folded, L5), a visible "Your reply" label, the box
- * at the Textarea's own edge and height, named for the conversation it answers (Q13), where the reply runs as the line
- * under it, then Open and Copy as quiet text and Send, which looks as `sendEmphasis` says (G1). When it cannot send it
- * stays focusable and dimmed (aria-disabled, G16), and the line under it says what it waits for: words in the box, or the
- * running turn's end, while the box stays, dimmed. `typedMessage` belongs to the caller, so words typed stay when the card
- * points at another conversation. `onSendingChange` is told when a Send starts and when its answer comes.
+ * here (a conversation this page cannot offer is never read); otherwise every exchange sent from here, live, a visible
+ * "Your reply" label, the box at the Textarea's own edge and height, named for the conversation it answers (Q13), where
+ * the reply runs as the line under it, then Open and Copy as quiet text and Send, outlined until the box has words, then
+ * solid (G1: no orange until there is something to send). When it cannot send it stays focusable and dimmed
+ * (aria-disabled, G16), and the line under it says what it waits for: words in the box, or the running turn's end, while
+ * the box stays, dimmed.
  */
-function ConversationComposer({
-  source, conversation, naming, exchangesShown, typedMessage, onTypedMessageChange, focusWhenShown, onFocused, sendEmphasis, onSendingChange,
-}: {
+function ConversationComposer({ source, conversation, naming }: {
   source: ConversationContinuationSource
   conversation: Pick<Request['conversations'][number], 'platform' | 'conversationSessionId' | 'tool'>
   /** How its row names it (conversationNaming): the box, Send, Stop and the buttons beside Send are named with it. */
   naming: ConversationNaming
-  exchangesShown: 'all' | 'latest'
-  typedMessage: string
-  onTypedMessageChange: (message: string) => void
-  /** Reply (G2) or "Reply here": the first read decides where focus goes, once per ask; `onFocused` is told once it has. */
-  focusWhenShown: boolean
-  onFocused?: () => void
-  sendEmphasis: SendEmphasis
-  onSendingChange?: (sending: boolean) => void
 }) {
   useI18n()
   const continuable = isContinuableConversation(conversation) ? conversation : null
@@ -566,6 +519,7 @@ function ConversationComposer({
   const { read, readFailed, readFailureView, readAgain, tryAgain } = useConversationRead(source, continuable)
   const { stopSentFor, stop } = useTurnStop(source, continuable)
   const [sending, setSending] = useState(false)
+  const [typedMessage, setTypedMessage] = useState('')
   /** Why the last Send or Stop did not happen: which call, and the worker's or the browser's words for Details (M1). */
   const [actionFailure, setActionFailure] = useState<{ call: ConversationCall; cause: string } | null>(null)
   /** Where focus goes after Send or Stop (focusAfterSendOrStop): the message box, or this whole box when there is none. */
@@ -576,34 +530,19 @@ function ConversationComposer({
   const folderLineId = useId()
   const stateLineId = useId()
 
-  // The first read decides where focus goes, once per ask (fix round Q12: a caller may never say it was served, as
-  // page-03's card may not), so a later read leaves focus where the owner put it: the message box when the conversation
-  // can be continued, otherwise this box, which then holds the worker's reason it cannot. A new ask (the caller turning
-  // `focusWhenShown` off and on again) is served again.
-  const focusServed = useRef(false)
-  useEffect(() => {
-    if (!focusWhenShown) { focusServed.current = false; return }
-    if (focusServed.current || !read) return
-    focusServed.current = true
-    ;(messageBox.current ?? conversationBox.current)?.focus()
-    onFocused?.()
-  }, [focusWhenShown, read, onFocused])
-
   const state = replyCardState({ conversationIsContinuable: continuable !== null, read, readFailed, sending })
   if (state === 'reading') return <div data-reply-state={state}><ReadingTheConversation /></div>
   if (state === 'read-failure') return readFailureView && <div data-reply-state={state}><ReadFailure view={readFailureView} onTryAgain={() => tryAgain()} /></div>
   // 'cannot-continue' for a conversation this page cannot offer at all: nothing was read, so the line stands alone.
   if (read === null || continuable === null) {
-    return <div data-reply-state={state}><CannotContinueLine focusWhenShown={focusWhenShown} onFocused={onFocused}>{t(CONTINUATION_STATE_WORDS['cannot-continue'])}</CannotContinueLine></div>
+    return <div data-reply-state={state}><CannotContinueLine>{t(CONTINUATION_STATE_WORDS['cannot-continue'])}</CannotContinueLine></div>
   }
   const view = continuationView(read.target, read.exchanges, typedMessage, stopSentFor)
   const appActions = conversationAppActions({ platform: continuable.platform, conversationSessionId: continuable.conversationSessionId, conversationName },
     read.target, source.openConversationInApp !== undefined)
-  const earlierExchanges = exchangesShown === 'all' ? [] : view.exchanges.slice(0, -1)
-  const shownExchanges = exchangesShown === 'all' ? view.exchanges : view.exchanges.slice(-1)
   const turnIsRunning = state === 'turn-running'
   const cannotSend = !view.sendIsEnabled || sending
-  const sendIsSolid = sendEmphasis === 'primary' || (sendEmphasis === 'once-words-are-typed' && (view.sendIsEnabled || sending))
+  const sendIsSolid = view.sendIsEnabled || sending
   // What Send waits for (G16), or what it is doing: only while the box is empty, sending, or a turn runs.
   const stateLine = state === 'idle' ? (typedMessage.trim() === '' ? CONTINUATION_STATE_WORDS.idle : null)
     : state === 'sending' || state === 'turn-running' ? CONTINUATION_STATE_WORDS[state] : null
@@ -630,11 +569,10 @@ function ConversationComposer({
     if (!view.sendIsEnabled || sending) return
     if (pressedButton) keepFocusInConversation(pressedButton)
     setSending(true)
-    onSendingChange?.(true)
     setActionFailure(null)
     try {
       await source.continueConversation(continuable.platform, continuable.conversationSessionId, typedMessage)
-      onTypedMessageChange('')
+      setTypedMessage('')
       // The list shown is always the worker's: read it now rather than wait for the notice.
       readAgain()
     } catch (error) {
@@ -642,7 +580,6 @@ function ConversationComposer({
       setActionFailure({ call: 'send', cause: messageOf(error) })
     } finally {
       setSending(false)
-      onSendingChange?.(false)
     }
   }
 
@@ -661,23 +598,15 @@ function ConversationComposer({
       <kbd aria-hidden="true" className="hidden font-sans text-[0.7rem] opacity-75 md:inline">{SEND_KEYS_HINT}</kbd>
     </Button>
   )
-  const exchangeList = (exchanges: ConversationExchangeView[], live: boolean) => (
-    <ExchangeList exchanges={exchanges} platform={continuable.platform} toolName={conversation.tool} live={live} stopIsShown={view.stopIsShown}
-      stopButtonName={inPageLanguage(names.stopButton)} onStop={(exchange, pressedButton) => void stopTurn(exchange, pressedButton)} />
-  )
 
   return (
     // Focusable from script only when there is no message box, so a pressed Stop can leave focus here.
     <div ref={conversationBox} tabIndex={view.composerIsShown ? undefined : -1} data-reply-state={state}
       className="space-y-3 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-      {/* The card shows the latest exchange; how many were sent before it is said, and they show on request (L5). */}
-      {earlierExchanges.length > 0 && (
-        <Collapsible>
-          <CollapsibleFoldTrigger>{interpolate(earlierExchanges.length === 1 ? t('{count} earlier exchange') : t('{count} earlier exchanges'), { count: earlierExchanges.length })}</CollapsibleFoldTrigger>
-          <CollapsibleContent className="pt-2">{exchangeList(earlierExchanges, false)}</CollapsibleContent>
-        </Collapsible>
+      {view.exchanges.length > 0 && (
+        <ExchangeList exchanges={view.exchanges} platform={continuable.platform} toolName={conversation.tool} stopIsShown={view.stopIsShown}
+          stopButtonName={inPageLanguage(names.stopButton)} onStop={(exchange, pressedButton) => void stopTurn(exchange, pressedButton)} />
       )}
-      {shownExchanges.length > 0 && exchangeList(shownExchanges, true)}
       {view.refusalText !== null && <CannotContinueLine reason={view.refusalText}>{t(CONTINUATION_STATE_WORDS['cannot-continue'])}</CannotContinueLine>}
       {view.composerIsShown && (
         <>
@@ -699,7 +628,7 @@ function ConversationComposer({
               // Read-only while Send is in flight, since a successful Send clears the box, which would lose words typed
               // meanwhile; and while a turn runs, dimmed, because Send waits for that turn to end.
               readOnly={sending || turnIsRunning}
-              onChange={(event) => onTypedMessageChange(event.target.value)}
+              onChange={(event) => setTypedMessage(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
                   event.preventDefault()
@@ -721,8 +650,11 @@ function ConversationComposer({
   )
 }
 
-/** One conversation's box: to continue it, or one line saying why it can't be continued from here. */
-export function ConversationContinue({ platform, conversationSessionId, toolName, conversationTitle, anotherConversationHasTheSameTitle = false, focusMessageBoxWhenShown = false }: {
+/**
+ * One conversation's box: to continue it, or one line saying why it can't be continued from here. A request's session
+ * page mounts it (pages/request.tsx), the one place with a reply box.
+ */
+export function ConversationContinue({ platform, conversationSessionId, toolName, conversationTitle, anotherConversationHasTheSameTitle = false }: {
   /** The platform its conversation key records, such as "claude" or "codex". */
   platform: string
   conversationSessionId: string
@@ -740,16 +672,9 @@ export function ConversationContinue({ platform, conversationSessionId, toolName
    * apart (conversationIdChip).
    */
   anotherConversationHasTheSameTitle?: boolean
-  /**
-   * The person pressed Reply (G2): the message box takes focus the first time the conversation is read. Where it cannot
-   * be continued from here, the line saying why takes focus instead, as the drawer shows it.
-   */
-  focusMessageBoxWhenShown?: boolean
 }) {
   useI18n()
   const source = useStore((state) => state.conversationContinuationSource())
-  const [typedMessage, setTypedMessage] = useState('')
-  const [focusIsAsked, setFocusIsAsked] = useState(focusMessageBoxWhenShown)
   // Only the page this computer's worker serves can run a CLI here; sample data and a cloud-served page add nothing.
   if (!source) return null
   // No list beside it to compare ids with: the caller says whether another row reads the same.
@@ -759,214 +684,7 @@ export function ConversationContinue({ platform, conversationSessionId, toolName
   }
   return (
     <Req ids={['R2.8']}>
-      {/* One box under each row: Send stays outlined until it has words (G1), as before 16.0.0 (fix round L1). */}
-      <ConversationComposer source={source} conversation={{ platform, conversationSessionId, tool: toolName }} naming={naming} exchangesShown="all"
-        typedMessage={typedMessage} onTypedMessageChange={setTypedMessage} focusWhenShown={focusIsAsked} onFocused={() => setFocusIsAsked(false)}
-        sendEmphasis="once-words-are-typed" />
+      <ConversationComposer source={source} conversation={{ platform, conversationSessionId, tool: toolName }} naming={naming} />
     </Req>
-  )
-}
-
-/**
- * The trigger's widest, from sm up: 18rem (306px at the 17px desktop root), so "Reply to", the trigger and "37 of 37"
- * stay on one line in the drawer's 612px panel in every language My Work speaks (fix round R4, measured at 1440 with
- * a long name, tests/ui/my-work/request-drawer.browser.test.ts): the row has 524px, and the label, the count and their
- * two gaps take 144px in English, 197 in Chinese, 184 in Korean, 215 in Turkish and 174 in French, so Turkish leaves the
- * trigger 309px. 20rem (340px) put the count on a second line in Chinese and Turkish. 37 is the most conversations one
- * request has on the owner's data (plan Phase 5 checklist), and any two-digit count is as wide in the mono face. Below
- * sm the trigger may take the row's whole width, on its own line. The cap is the most it takes: where a browser draws a
- * classic 15px scrollbar in the drawer, the row has 509px and the trigger gives way to stay on the line (ConversationPicker).
- */
-// `shrink`: the searchable trigger is a Button, which does not shrink by default.
-const PICKER_TRIGGER_WIDTH = 'max-w-full shrink sm:max-w-72'
-
-/**
- * Which conversation the reply card answers, when the request has more than one (c-conversation-continue, page-05): a
- * visible "Reply to" label, the list, and where the chosen one sits ("3 of 37"). Each choice is named as its row is
- * (conversationNaming). A short list is a Select; past SEARCHABLE_CHOICES_AFTER it is searchable (G15). It waits while
- * a reply is sending, so the reply goes where it was written. A name too long for the trigger's line is cut there, with
- * the whole name as its hover text, in what a screen reader hears, and whole in the list, where names wrap (L5).
- */
-function ConversationPicker({ id, conversations, chosen, onChoose, cannotChoose }: {
-  id: string
-  conversations: Request['conversations']
-  chosen: Request['conversations'][number]
-  onChoose: (key: string) => void
-  cannotChoose: boolean
-}) {
-  useI18n()
-  const choices = conversations.map((conversation) => {
-    const naming = conversationNaming(conversation, conversations)
-    return { value: conversationKey(conversation), name: namedInPageLanguage(naming), idChip: naming.idChip }
-  })
-  const position = conversations.indexOf(chosen) + 1
-  const chosenChoice = choices[position - 1]
-  const wholeName = `${chosenChoice.name} ${chosenChoice.idChip}`
-  /** A choice's words: cut on the trigger's one line, wrapping whole in the list. */
-  const choiceWords = (choice: typeof chosenChoice, onOneLine: boolean) => (
-    <span className="flex min-w-0 items-center gap-1.5">
-      <span className={cn('min-w-0', onOneLine ? 'truncate' : 'break-words')}>{choice.name}</span>
-      <span className="shrink-0 font-mono text-xs text-muted-foreground">{choice.idChip}</span>
-    </span>
-  )
-  return (
-    // From sm up the row never wraps: the label and the count keep their width and the trigger gives way, so a 15px
-    // classic scrollbar in the drawer (Chrome on Windows and Linux) cannot push the count to a second line (PR #6210
-    // CI: Turkish needed 11.7px more in a 509px row). The trigger's cut name stays whole in its title and in the list.
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 sm:flex-nowrap">
-      <Label htmlFor={id} className="shrink-0">{t('Reply to')}</Label>
-      {conversations.length > SEARCHABLE_CHOICES_AFTER ? (
-        <SearchablePicker id={id} trigger={choiceWords(chosenChoice, true)} triggerTitle={wholeName}
-          groups={[{ choices: choices.map((choice) => ({ value: choice.value, label: choiceWords(choice, false), searchWords: [choice.name, choice.idChip] })) }]}
-          chosenValue={chosenChoice.value} onChoose={onChoose} searchPlaceholder={t('Find a conversation')} nothingFound={t('No conversation matches.')}
-          countLine={interpolate(t('{count} conversations · type to narrow'), { count: conversations.length })} cannotChoose={cannotChoose}
-          className={PICKER_TRIGGER_WIDTH} />
-      ) : (
-        <Select value={chosenChoice.value} onValueChange={onChoose} disabled={cannotChoose}>
-          <SelectTrigger id={id} size="sm" title={wholeName} className={cn('min-w-0', PICKER_TRIGGER_WIDTH)}><SelectValue>{choiceWords(chosenChoice, true)}</SelectValue></SelectTrigger>
-          <SelectContent>
-            {choices.map((choice) => <SelectItem key={choice.value} value={choice.value}>{choiceWords(choice, false)}</SelectItem>)}
-          </SelectContent>
-        </Select>
-      )}
-      <span className="shrink-0 whitespace-nowrap mono-number text-xs text-muted-foreground">{interpolate(t('{position} of {count}'), { position, count: conversations.length })}</span>
-    </div>
-  )
-}
-
-/**
- * The request's one reply card (c-conversation-continue, page-05, decision G2): a picker when it has more than one
- * conversation, then the box for the chosen one (ConversationComposer). Nothing on a page that cannot continue a
- * conversation (sample data, the cloud page), or with no conversation recorded. `chosenConversation` and
- * `onChooseConversation` let the page point it elsewhere ("Reply here" on a row); left out, the card picks its own,
- * starting from defaultReplyConversation. `focusBox`: put focus in the box once it shows (Reply, "Reply here"); the box
- * does it once per ask, and `onBoxFocused` is told once it has. `sendEmphasis`: how Send looks (SendEmphasis, G1).
- * `onSendingChange`: told when a Send starts and when its answer comes, so the page can hold "Reply here" meanwhile.
- * While a Send is on its way the card stays on its conversation, even when the list changes under it (a refresh that
- * reorders it moves the default): the Send's answer, and its failure, belong to the box that sent it (fix round L2).
- */
-export function ConversationReplyCard({ conversations, chosenConversation, onChooseConversation, focusBox = false, onBoxFocused, sendEmphasis = 'primary', onSendingChange }: {
-  conversations: Request['conversations']
-  chosenConversation?: string | null
-  onChooseConversation?: (key: string) => void
-  focusBox?: boolean
-  onBoxFocused?: () => void
-  sendEmphasis?: SendEmphasis
-  onSendingChange?: (sending: boolean) => void
-}) {
-  useI18n()
-  const source = useStore((state) => state.conversationContinuationSource())
-  const [ownChoice, setOwnChoice] = useState<string | null>(null)
-  const [typedMessage, setTypedMessage] = useState('')
-  const [sending, setSending] = useState(false)
-  const pickerId = useId()
-  const fallback = defaultReplyConversation(conversations)
-  if (!source || !fallback) return null
-  const chosenKey = chosenConversation ?? ownChoice
-  const chosen = conversations.find((conversation) => conversationKey(conversation) === chosenKey) ?? fallback
-  const choose = (key: string) => (onChooseConversation ? onChooseConversation(key) : setOwnChoice(key))
-  const sendingChanged = (nowSending: boolean) => {
-    setSending(nowSending)
-    onSendingChange?.(nowSending)
-    if (nowSending && chosenKey === null) choose(conversationKey(chosen))
-  }
-  return (
-    <Req ids={['R2.8']}>
-      <div data-slot="reply-card" className="space-y-3">
-        {conversations.length > 1 && <ConversationPicker id={pickerId} conversations={conversations} chosen={chosen} onChoose={choose} cannotChoose={sending} />}
-        <ConversationComposer key={conversationKey(chosen)} source={source} conversation={chosen} naming={conversationNaming(chosen, conversations)}
-          exchangesShown="latest" typedMessage={typedMessage} onTypedMessageChange={setTypedMessage} focusWhenShown={focusBox} onFocused={onBoxFocused}
-          sendEmphasis={sendEmphasis} onSendingChange={sendingChanged} />
-      </div>
-    </Req>
-  )
-}
-
-/**
- * A conversation's own controls on its row: "Reply here", Open and Copy, then the exchanges sent from here with a
- * running turn's Stop, still (the reply card is where a running turn moves and is announced, M2), and why it can't be
- * continued or could not be read. Nothing is typed here. `replyHereWaits`: a Send is on its way from the card, so
- * "Reply here" waits (aria-disabled, G16) and the card stays on the conversation the words went to (L2, Q4).
- */
-function ConversationTurns({ source, platform, conversationSessionId, toolName, naming, replyHereWaits, onReplyHere }: {
-  source: ConversationContinuationSource
-  platform: ContinuablePlatform
-  conversationSessionId: string
-  toolName: string
-  naming: ConversationNaming
-  replyHereWaits: boolean
-  onReplyHere?: () => void
-}) {
-  useI18n()
-  const conversationName = conversationNameInPageLanguage(naming)
-  const names = conversationControlNames(conversationName)
-  const { read, readFailureView, tryAgain } = useConversationRead(source, { platform, conversationSessionId })
-  const { stopSentFor, stop } = useTurnStop(source, { platform, conversationSessionId })
-  /** Why the last Stop did not happen, in the worker's or the browser's words, for Details (M1). */
-  const [actionFailure, setActionFailure] = useState<string | null>(null)
-  const turnsBox = useRef<HTMLDivElement>(null)
-  if (!read) return readFailureView ? <ReadFailure view={readFailureView} onTryAgain={() => tryAgain()} /> : null
-  const view = continuationView(read.target, read.exchanges, '', stopSentFor)
-  const appActions = conversationAppActions({ platform, conversationSessionId, conversationName }, read.target, source.openConversationInApp !== undefined)
-  const stopTurn = async (exchange: ConversationExchangeView, pressedButton: HTMLButtonElement) => {
-    // The pressed Stop is disabled next. A row has no message box, so the owner's place moves to the row itself.
-    if (focusAfterSendOrStop(document.activeElement === pressedButton, { composerIsShown: false }) === 'conversation-box') turnsBox.current?.focus()
-    setActionFailure(null)
-    const failure = await stop(exchange)
-    if (failure) setActionFailure(failure)
-  }
-  return (
-    <div ref={turnsBox} tabIndex={-1} className="space-y-2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-      {appActions && (
-        <ConversationWaysIn source={source} platform={platform} conversationSessionId={conversationSessionId} appActions={appActions}
-          leading={onReplyHere && (
-            <Button variant="ghost" size="xs" className={QUIET_ACTION} aria-label={inPageLanguage(names.replyHere)} aria-disabled={replyHereWaits || undefined} onClick={onReplyHere}>
-              <ReplyIcon aria-hidden="true" />{t('Reply here')}
-            </Button>
-          )} />
-      )}
-      {view.exchanges.length > 0 && (
-        <ExchangeList exchanges={view.exchanges} platform={platform} toolName={toolName} live={false} stopIsShown={view.stopIsShown}
-          stopButtonName={inPageLanguage(names.stopButton)} onStop={(exchange, pressedButton) => void stopTurn(exchange, pressedButton)} />
-      )}
-      {view.refusalText !== null && <CannotContinueLine reason={view.refusalText}>{t(CONTINUATION_STATE_WORDS['cannot-continue'])}</CannotContinueLine>}
-      {actionFailure && <CallFailure call="stop" cause={actionFailure} />}
-      {readFailureView && <ReadFailure view={readFailureView} onTryAgain={() => tryAgain()} />}
-    </div>
-  )
-}
-
-/**
- * One conversation as its row under "Where this came from" shows it (c-conversation-continue, page-05): its name and its
- * id as a small monospace chip (conversationNaming), with its time where one is recorded; then, on the page this
- * computer's worker serves, its own controls (ConversationTurns). `onReplyHere`: points the request's reply card at this
- * conversation and puts focus in its box; left out where the page has no reply card. `replyHereWaits`: a Send from the
- * card is on its way, so "Reply here" waits until it is answered.
- */
-export function ConversationRow({ conversation, conversations, onReplyHere, replyHereWaits = false }: {
-  conversation: Request['conversations'][number]
-  /** Every conversation listed beside it, so its chip tells it from them. */
-  conversations: Request['conversations']
-  onReplyHere?: () => void
-  replyHereWaits?: boolean
-}) {
-  useI18n()
-  const source = useStore((state) => state.conversationContinuationSource())
-  const naming = conversationNaming(conversation, conversations)
-  const name = namedInPageLanguage(naming)
-  const tool = TOOL_OF_PLATFORM[conversation.platform]
-  return (
-    <div data-slot="conversation-row" className="space-y-2">
-      <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-        {tool && <AgentMark tool={tool} className="size-3.5" />}
-        <span className="min-w-0 font-medium break-words">{name}</span>
-        <Badge variant="outline" className="font-mono font-normal">{naming.idChip}</Badge>
-        {conversation.at !== TIME_NOT_RECORDED && <RecordedTime iso={conversation.atIso} words={conversation.at} className="text-xs text-muted-foreground" />}
-      </p>
-      {source && (isContinuableConversation(conversation)
-        ? <ConversationTurns source={source} platform={conversation.platform} conversationSessionId={conversation.conversationSessionId} toolName={conversation.tool}
-            naming={naming} replyHereWaits={replyHereWaits} onReplyHere={onReplyHere} />
-        : <CannotContinueLine>{t(CONTINUATION_STATE_WORDS['cannot-continue'])}</CannotContinueLine>)}
-    </div>
   )
 }

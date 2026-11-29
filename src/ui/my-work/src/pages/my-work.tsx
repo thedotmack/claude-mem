@@ -116,7 +116,7 @@ function ReviewedProgress({ request }: { request: Request }) {
 function LeadCard({ kind, request }: { kind: HomeLeadKind; request: Request }) {
   const { t } = useI18n()
   const { focusAreas } = useWorkModel()
-  const openRequestDrawer = useStore((state) => state.openRequestDrawer)
+  const openRequestPage = useStore((state) => state.openRequestPage)
   const hrefOf = useRequestHref()
   const area = resolveFocusAreaId(request.focusAreaId, focusAreas) === null ? null : focusAreaPlaceWords(request.focusAreaId, focusAreas, t)
   const next = nextStepShown(request.next)
@@ -138,7 +138,7 @@ function LeadCard({ kind, request }: { kind: HomeLeadKind; request: Request }) {
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-x-4.5 gap-y-2.5 md:mt-5.5">
           <Button asChild>
-            <a href={hrefOf(request.id)} data-request-opener={request.id} onClick={placeLinkPress(() => openRequestDrawer(request))}>{t('Open request')}<ArrowRightIcon aria-hidden="true" /></a>
+            <a href={hrefOf(request.id)} data-request-opener={request.id} onClick={placeLinkPress(() => openRequestPage(request))}>{t('Open request')}<ArrowRightIcon aria-hidden="true" /></a>
           </Button>
           {kind === 'working' && <ReviewedProgress request={request} />}
         </div>
@@ -155,7 +155,7 @@ function LeadCard({ kind, request }: { kind: HomeLeadKind; request: Request }) {
  */
 function BesideLead({ kind, requests, more }: { kind: HomeLeadKind; requests: Request[]; more: boolean }) {
   const { t } = useI18n()
-  const openRequestDrawer = useStore((state) => state.openRequestDrawer)
+  const openRequestPage = useStore((state) => state.openRequestPage)
   const hrefOf = useRequestHref()
   const headingId = useId()
   const words = BESIDE_LEAD[kind]
@@ -169,7 +169,7 @@ function BesideLead({ kind, requests, more }: { kind: HomeLeadKind; requests: Re
       <div className="hidden md:block">
         <ul className="divide-y divide-input">
           {requests.slice(0, ROWS_BESIDE_LEAD).map((request) => (
-            <li key={request.id}><RequestListRow request={request} href={hrefOf(request.id)} onOpen={openRequestDrawer} showState={false} /></li>
+            <li key={request.id}><RequestListRow request={request} href={hrefOf(request.id)} onOpen={openRequestPage} showState={false} /></li>
           ))}
         </ul>
         <QuietLink href={tabHref} onPress={showTab} className="mt-2">

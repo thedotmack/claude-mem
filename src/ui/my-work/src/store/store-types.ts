@@ -14,6 +14,7 @@ import type { RequestsArea } from '../live/requests-areas.ts'
 import type { FocusAreaOrder } from '../live/focus-overview.ts'
 import type { MonthOrder } from '../live/past-focus.ts'
 import type { AreaTab } from '../live/area-page.ts'
+import type { RequestPart } from '../live/request-page.ts'
 import type { AreaListMove, RequestsGrouping, RequestsMove } from './slices/view-slice.ts'
 import type { ConversationContinuationSource, RuleSaveResult, SuggestionSaveResult, WorkDataSource, WorkModel } from '../live/work-data-source.ts'
 
@@ -97,18 +98,12 @@ export interface Workspace { mode: 'home' | 'web'; team: boolean; connected: boo
 export type ScrollTarget = { to: 'top' } | { to: 'element'; elementId: string } | { to: 'position'; y: number }
 
 /**
- * The open request drawer, by id so it always shows the current record. `fromLiveFeed` tells "left the feed" (close)
- * from "never in it" (an older goal-only request, shown from `fallback`); null until a model confirms it (a reload).
+ * The request whose page is shown (`?request=`; design pass Phase 9: a request is a page, drawn in place of the page it
+ * was opened from, whose address it keeps), by id so it always shows the current record. `fromLiveFeed` tells "left the
+ * feed" (the page it was opened from shows again) from "never in it" (an older goal-only request, shown from
+ * `fallback`); null until a model confirms it (a reload).
  */
-export interface OpenRequest {
-  id: string; fromLiveFeed: boolean | null; fallback: Request | null
-  /**
-   * The person pressed Reply (G2), so the drawer opens on the reply box: "Where this came from" opens and the first
-   * conversation that can be continued takes focus once its box shows (components/request-detail.tsx). Not in the
-   * address: a reload or Back opens the drawer plainly.
-   */
-  replyAsked?: boolean
-}
+export interface OpenRequest { id: string; fromLiveFeed: boolean | null; fallback: Request | null }
 
 export interface ViewState {
   page: Page
@@ -116,6 +111,13 @@ export interface ViewState {
   /** The area My Work is filtered to (an area id or Other); null shows every request. */
   focusChoice: string | null
   openRequest: OpenRequest | null
+  /** The open request's door (`?part=`: Conversation, Records or Deliverables), with a request only; null is the request itself. */
+  requestPart: RequestPart | null
+  /**
+   * The one session shown on the open request's Conversation (`?session=`, its conversation key, live/conversation-continuation.ts
+   * conversationKey), with that door only; null lists the request's sessions to choose from.
+   */
+  requestSession: string | null
   /** The words typed in Find work (`?q=`), on its page only; null when none. */
   findQuery: string | null
   /** Requests' status tab (`?status=`), on its page only, and a focus area's list's status (design pass Phase 8); null is All. */
@@ -167,7 +169,8 @@ export interface ViewSlice {
    * the list, what the move leaves out stays as shown (slices/view-slice.ts requestsPlace). Each is a history entry.
    */
   showRequests: (move: RequestsMove) => void
-  goToFocus: (focusAreaId: string) => void
+  /** A focus area's page, or with `sub` that sub focus's page (a sub focus that is no card opens the area). */
+  goToFocus: (focusAreaId: string, options?: { sub?: string | null }) => void
   /** Find work's words, written to the address in place (no new history entry); '' clears them. */
   setFindQuery: (query: string) => void
   /** Requests' find words (or a focus area's list's), written to the address in place, as Find work's are; '' clears them. */
@@ -191,10 +194,17 @@ export interface ViewSlice {
    * leaves the window where it is, as a status tab on Requests is (slices/view-slice.ts areaListChoices).
    */
   showAreaList: (move: AreaListMove) => void
-  /** Opens a request's drawer; `{ reply: true }` opens it on its reply box (Reply on a card or the summary, G2). */
-  openRequestDrawer: (request: Request, options?: { reply?: boolean }) => void
-  closeRequestDrawer: () => void
-  /** Keeps the drawer on the current record; closes it when its request left the feed. Runs on every model. */
+  /**
+   * Opens a request's page in place of the page shown, a history entry from its top that keeps that page's address
+   * (Back brings it back as it was left).
+   */
+  openRequestPage: (request: Request) => void
+  /**
+   * One of the open request's doors (null: the request itself), and on Conversation one session (null: the list), a
+   * history entry from its top; with `replace`, the same entry (a session the request does not list goes).
+   */
+  showRequestPart: (part: RequestPart | null, session?: string | null, options?: { replace?: boolean }) => void
+  /** Keeps the request page on the current record; the page it was opened from shows again when its request left the feed. Runs on every model. */
   reconcileOpenRequest: () => void
   /** An area's address whose area the work does not show becomes the home page's address. Runs on every model. */
   reconcileFocusChoice: () => void

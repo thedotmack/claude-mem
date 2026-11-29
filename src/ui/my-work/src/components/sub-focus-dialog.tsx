@@ -53,7 +53,7 @@ export function SubFocusEditDialog({ edit, areaRequests, changes, onClose, onSav
   const waitsFor = edit.kind === 'rename'
     ? (!text.trim() ? t('Save waits for a name.') : text.trim() === edit.subFocus.name ? t('Save waits for a new name.') : null)
     : choice ? null : edit.kind === 'merge' ? t('Save waits until you choose the sub focus to merge it into.') : t('Save waits until you choose where it goes.')
-  // Shown on this area's pages only: a sub focus edit means nothing on another area's page or in a drawer.
+  // Shown on this area's pages only: a sub focus edit means nothing on another area's page or on a request's page.
   const submit = () => dialog.submit(change, waitsFor, { onlyHere: true, onSaved })
   const title = edit.kind === 'rename' ? interpolate(t('Rename “{name}”'), { name: edit.subFocus.name })
     : edit.kind === 'merge' ? interpolate(t('Merge “{name}” into…'), { name: edit.subFocus.name })

@@ -61,7 +61,7 @@ export interface Quote { at: string; quote: string }
  * What kind of record a request came from, read from its evidence link (/api/work-view/evidence/<kind>/<id>): a prompt
  * you typed, a work-state item, an observation, a session summary or a session; `record` names no evidence route (an
  * older worker's "Record: …" title, live/to-work-model.ts evidenceShown). The one definition: the mapper checks a link's
- * kind against this list and writes it (live/to-work-model.ts), and the drawer words each from a Record.
+ * kind against this list and writes it (live/to-work-model.ts), and the request page words each from a Record.
  */
 export const EVIDENCE_KINDS = ['prompt', 'work-state', 'observation', 'summary', 'session', 'record'] as const
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number]
@@ -95,7 +95,7 @@ export type NextStep =
 
 export interface Request {
   id: string
-  /** False only for a compact overview; the drawer loads authoritative detail before showing its evidence. */
+  /** False only for a compact overview; the request page loads authoritative detail before showing its evidence. */
   detailLoaded?: boolean
   /** The content version used to request/cache detail, independent of unrelated snapshot changes. */
   detailRevision?: string
@@ -132,7 +132,7 @@ export interface Request {
   startedAtIso?: string
   /**
    * How long it has run (to its completion, or to the mapping's time), in milliseconds; null when its start is not
-   * recorded. A value the screens word (live/running-time.ts durationIn), never English text.
+   * recorded. A value the shared page words (live/running-time.ts durationIn), never English text.
    */
   runningForMs?: number | null
   /** Workers before 16.0.0 sent the duration as English text instead (G19); shown only when `runningForMs` is absent. */
@@ -162,13 +162,24 @@ export interface Request {
   terminal: string[]
   activityWord: string
   /**
-   * Its workstreams and their tasks. A title or a task's name that is not recorded is null, which the drawer words in the
+   * Its workstreams and their tasks. A title or a task's name that is not recorded is null, which its page words in the
    * reader's language ("Supporting work", "Untitled task"), never English text; workers before 16.0.0 wrote those words
    * in its place, which recordedWorkstreamTitle and recordedTaskName (live/to-work-model.ts) read the same way (G19).
    */
   workstreams: { title: string | null; tasks: { name: string | null; done: boolean }[] }[]
   /** `media`: the record's image refs (ids and labels only); absent when it has none. `atIso`: `at`'s instant, the same instant as an ISO time, which the screens word in the reader's language (lib/display-time.ts); absent in sample fixtures, which carry their words only. */
   granular: { kind: 'work' | 'memory'; text: string; at: string; atIso?: string; media?: WorkViewMediaManifest }[]
+  /**
+   * The conversation its newest record was written in (its platform and session id, as `conversations` names one), read
+   * before records with no words leave `granular`; absent when the worker links none to that record. Detail only: the
+   * compact overview leaves it out (src/services/work-view/overview.ts compactRequest).
+   */
+  latestRecordConversation?: { platform: string; conversationSessionId: string }
+  /**
+   * True when the worker sent as many records as it keeps for one request (request-limits.mjs REQUEST_RECORD_LIMIT): older
+   * ones may have been left out, so the screens never give `granular`'s length as a total. Detail only, as above.
+   */
+  recordsAtLimit?: true
   /** `platform` and `conversationSessionId` come from the conversation key ["conversation", platform, session id]: the
    * platform it was recorded from (sdk_sessions.platform_source) and its session id, which a continued turn resumes.
    * `title`: its session's recorded title, or null when none is recorded, which the screens word ("{tool} conversation",
@@ -183,7 +194,7 @@ export interface Request {
   followUps: { tag: 'Docs' | 'Promo' | 'Other'; text: string; done: boolean }[]
   /**
    * The build story's steps, oldest first. `at`: when the step happened, as the mapper formats it, or null when the
-   * review recorded no time (a value the drawer words, never English text); absent for a step that carries no time (the
+   * review recorded no time (a value its page words, never English text); absent for a step that carries no time (the
    * sample's). `description`: words about the step, drawn under it, never in the time column. `atIso`: `at`'s
    * instant, the same instant as an ISO time, which the screens word in the reader's language (lib/display-time.ts); absent in sample fixtures, which carry their words only.
    */
@@ -191,7 +202,7 @@ export interface Request {
   /** The last memory review's account of how the request went (request-progress). */
   storyNarrative?: string
   /**
-   * The records it came from: each one's kind (EvidenceKind, which the drawer words before its title in the reader's
+   * The records it came from: each one's kind (EvidenceKind, which its page words before its title in the reader's
    * language), its title and its evidence link. Workers before 16.0.0 sent no kind and put its English words in front
    * of the title ("Observation: …"), which evidenceShown (live/to-work-model.ts) reads as the kind (G19).
    */
@@ -205,8 +216,8 @@ export interface Request {
   /** Whether this acknowledgement is local-only or a shared, versioned decision. */
   review?: { mode: 'local' | 'shared'; hash: string | null; version?: number; available: boolean; conflict?: boolean; legacy?: boolean; pending?: boolean; message?: string }
   /**
-   * The judge's "may be part of another request". `confidence`: its check's score, 0 to 1, which the drawer words as a
-   * percent; workers before 16.0.0 leave it out of the request they send (G19), and the drawer then says no number.
+   * The judge's "may be part of another request". `confidence`: its check's score, 0 to 1, which its page words as a
+   * percent; workers before 16.0.0 leave it out of the request they send (G19), and its page then says no number.
    */
   suggestion?: { conversationKey: string; requestId: string; requestTitle: string; evidence: string; confidence?: number; expectedSuggestionHash?: string | null; sharedConflict?: boolean }
   /** Live records only: the version a check certifies. */

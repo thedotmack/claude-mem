@@ -8,12 +8,14 @@ import { areaShown } from '@/live/area-page'
 import { requestsHeading } from '@/lib/requests-heading'
 import { runScrollAsk } from '@/lib/scroll-ask'
 import { Button } from '@/components/ui/button'
-import { RequestDrawerLoading, RequestDrawerSheet } from '@/components/request-drawer'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ReadAfterSaveNotice } from '@/components/bits'
 import { pageHeading } from '@/components/app-bar'
-import { ShellFrame, ShellLoading, ShellReadError } from '@/components/app-shell'
+import { MAIN_SPACING, ShellFrame, ShellLoading, ShellReadError } from '@/components/app-shell'
+import { focusReturnFallback, focusReturnTarget, isShownOnPage } from '@/components/ui/interaction-behavior'
+import type { RequestPart } from '@/live/request-page'
+import type { ReturnedFrom } from '@/pages/request'
 import { PageCrumb } from '@/components/page-crumb'
 import { ReviewFailedLine } from '@/components/review-failed-line'
 import { CloudTrialBanner } from '@/components/cloud-trial-banner'
@@ -28,7 +30,7 @@ import { HomeDate, MyWork } from '@/pages/my-work'
 import { Requests } from '@/pages/requests'
 import { Req } from '@/spec/req'
 import { Spinner } from '@/components/ui/spinner'
-import { OTHER_FOCUS_AREA_ID } from '@/data'
+import { OTHER_FOCUS_AREA_ID, requestTitle } from '@/data'
 import { ACTIVE_SOURCE, useStore, useWorkModel, useWorkspace, type Section } from '@/store'
 import { shownFocusAreaId, themeChoiceInUse } from '@/store/slices/view-slice'
 import { focusSharesAreADemonstration, useFocusSharesLoader } from '@/live/focus-shares'
@@ -46,7 +48,7 @@ const BuildStory = lazy(() => import('@/pages/build-story').then(module => ({ de
 const FindWork = lazy(() => import('@/pages/find-work').then(module => ({ default: module.FindWork })))
 const Workspace = lazy(() => import('@/pages/workspace').then(module => ({ default: module.Workspace })))
 const MachineAndSync = lazy(() => import('@/pages/machine-sync').then(module => ({ default: module.MachineAndSync })))
-const RequestDetail = lazy(() => import('@/components/request-detail').then(module => ({ default: module.RequestDetail })))
+const RequestPage = lazy(() => import('@/pages/request').then(module => ({ default: module.RequestPage })))
 
 /** The shell remains usable while a secondary page's code arrives. */
 function PageLoading({ label }: { label: string }) {
@@ -56,13 +58,54 @@ function PageLoading({ label }: { label: string }) {
   </section>
 }
 
+/** Which of a request's pages is shown: the request, a door (`part`) or one session on its Conversation (`session`). */
+interface RequestPlace { requestId: string | null; part: RequestPart | null; session: string | null }
+const samePlace = (a: RequestPlace, b: RequestPlace) => a.requestId === b.requestId && a.part === b.part && a.session === b.session
+
 /**
- * Opening a request responds immediately, including focus trapping and a working close control: the drawer's own frame
- * and loading shape (components/request-drawer.tsx), while its code arrives. It keeps what opened the drawer, so focus
- * goes back there when the drawer closes (F 344).
+ * Where focus goes as a request's page, one of its doors or a session takes the place of what was shown, or leaves it
+ * (design pass Phase 9; WCAG 2.4.3): the control pressed went with the page it sat in, so focus would fall to the page
+ * body. Never over a control the person already moved to, and never scrolling: the window stays where the move put it.
+ * - Into a request's page: its heading takes focus as it draws (pages/request.tsx PageTitle, told by `arrivedByAMove`
+ *   that the page arrived by a move, not on the first draw). Back to the request from one of its doors, that door
+ *   instead; back to Conversation from one of its sessions, that session's row (`returnedFrom`).
+ * - Back out of it: the control that opened it, read as the request opened (the page it was opened from stays drawn
+ *   under the request's page, so that control is still there, with that page's "Show more" pages and open folds);
+ *   else the row that opens that request on the page shown now; else that page's heading
+ *   (ui/interaction-behavior.ts focusReturnFallback).
  */
-function RequestDetailLoading({ title, onClose }: { title: string; onClose: () => void }) {
-  return <RequestDrawerSheet onClose={onClose}><RequestDrawerLoading title={title} /></RequestDrawerSheet>
+function useFocusFollowsTheRequestPage(place: RequestPlace): { arrivedByAMove: boolean; returnedFrom: ReturnedFrom | null } {
+  const shown = useRef(place)
+  const opener = useRef<HTMLElement | null>(null)
+  const [firstPlace] = useState(place)
+  const [moved, setMoved] = useState(false)
+  // React's way to follow a value while rendering: once the place differs from the first one drawn, every request page
+  // after it arrived by a move.
+  if (!moved && !samePlace(place, firstPlace)) setMoved(true)
+  const before = shown.current
+  // Read while the request's page is about to be drawn, before the page it came from is hidden: the control pressed
+  // still has focus then.
+  if (place.requestId !== null && before.requestId === null && opener.current === null) opener.current = focusReturnTarget(document.activeElement)
+  const { requestId, part, session } = place
+  const returnedFrom = useMemo<ReturnedFrom | null>(() => {
+    if (requestId === null || before.requestId !== requestId) return null
+    if (before.part !== null && part === null) return { door: before.part }
+    if (before.part === 'conversation' && before.session !== null && part === 'conversation' && session === null) return { session: before.session }
+    return null
+  }, [requestId, part, session, before.requestId, before.part, before.session])
+  useEffect(() => {
+    const left = shown.current
+    const now = { requestId, part, session }
+    if (samePlace(left, now)) return
+    shown.current = now
+    if (requestId !== null || left.requestId === null) return
+    const pressed = opener.current
+    opener.current = null
+    if (document.activeElement !== null && document.activeElement !== document.body) return
+    const target = pressed?.isConnected && isShownOnPage(pressed) ? pressed : focusReturnFallback(left.requestId)
+    target?.focus({ preventScroll: true })
+  }, [requestId, part, session])
+  return { arrivedByAMove: moved, returnedFrom }
 }
 
 export default function App() {
@@ -153,21 +196,25 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const scrollAsk = useStore((state) => state.view.scrollAsk)
   const requestsStatus = useStore((state) => state.view.requestsStatus)
   const requestsBy = useStore((state) => state.view.requestsBy)
+  const requestPart = useStore((state) => state.view.requestPart)
+  const requestSession = useStore((state) => state.view.requestSession)
   const workspace = useWorkspace()
-  const { goToFocus, closeRequestDrawer, setWorkspace, playSampleDemo } = useStore.getState()
+  const { setWorkspace, playSampleDemo } = useStore.getState()
   const areaTab = useStore((state) => state.view.areaTab)
   const areaSub = useStore((state) => state.view.areaSub)
   const focusAreaId = shownFocusAreaId({ section: 'work', focusChoice }, focusAreas)
-  // The drawer always shows the current record of today's requests; an older goal-only request shows as it was passed.
+  // A request's page always shows the current record of today's requests; an older goal-only request shows as it was
+  // passed. It is drawn in place of the page it was opened from, whose address it keeps (store/slices/view-slice.ts).
   const liveOpenRequest = openRequest ? requests.find((request) => request.id === openRequest.id) ?? (openRequest.fromLiveFeed === false ? openRequest.fallback : null) : null
+  const requestArrival = useFocusFollowsTheRequestPage({ requestId: liveOpenRequest?.id ?? null, part: liveOpenRequest ? requestPart : null, session: liveOpenRequest ? requestSession : null })
   // The demo flip is sample data; it never runs against real requests.
   useEffect(() => (sample ? playSampleDemo() : undefined), [sample, playSampleDemo])
   // Each move's scroll, once its page has drawn: a new page from its top, Back and Forward where the person left it
   // (once the page is tall enough to reach it). The next move's ask stops a wait that is still on.
   useLayoutEffect(() => scrollAsk ? runScrollAsk(scrollAsk.target) : undefined, [scrollAsk])
-  const onHome = view === 'work' && !focusAreaId
+  const onHome = view === 'work' && !focusAreaId && !liveOpenRequest
   // A focus area's page (or Other's) is My Work's `work` section with an area chosen.
-  const onAreaPage = view === 'work' && focusAreaId !== null
+  const onAreaPage = view === 'work' && focusAreaId !== null && !liveOpenRequest
   // A focus area's page draws its own h1 in its head (pages/focus-area.tsx); the frame's heading names it while it loads.
   // Its column follows Codex: the whole page for its sub focus cards, the compact column for a list (live/area-page.ts
   // says which the address shows).
@@ -175,10 +222,13 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const areaName = focusAreaId === OTHER_FOCUS_AREA_ID ? t('Other') : area?.area?.name
   const areaColumn: PageColumn = area && area.requests.cards.length > 0 && area.tab === null && area.sub === null ? 'page' : 'compact'
   // Requests is headed by its status tab or its grouping ("Idle requests", "Requests by agent").
-  const heading = onAreaPage ? areaName ?? pageHeading('focus', t)
+  const heading = liveOpenRequest ? requestTitle(liveOpenRequest, t) : onAreaPage ? areaName ?? pageHeading('focus', t)
     : view === 'requests' ? requestsHeading({ requestsStatus, requestsBy }, t) : pageHeading(view, t)
   const frame = PAGE_FRAME[view]
-  const crumb = crumbOf({ section: view, requestsBy })
+  const crumb = liveOpenRequest ? null : crumbOf({ section: view, requestsBy })
+  // A request's page and its doors sit in the compact column, one session in the reading column (Codex's request
+  // mockups); each draws its own crumbs and h1 (pages/request.tsx).
+  const column: PageColumn = liveOpenRequest ? (requestSession !== null ? 'reading' : 'compact') : onAreaPage ? areaColumn : frame.column ?? 'page'
   // What each page shows. Focus areas' three tabs are one page (pages/focus-areas.tsx), drawn at the same place for each,
   // so moving between its tabs keeps the page and its tabs.
   const page: Record<Section, () => ReactNode> = {
@@ -226,20 +276,25 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
           {/* R8.1: My Work at the worker's own address, read from this computer's worker and its live feed. */}
           <Req ids={['R10.3', 'R10.2', 'R8.1']} className="min-h-svh">
             {/* A focus area's page has its own head: its h1 (the view heading) and the failure line in it (pages/focus-area.tsx). */}
-            <ShellFrame above={above} heading={heading} headingInPage={onAreaPage} mainRef={mainRef}
-              headingFocusTarget={frame.headingFocusTarget && !onAreaPage} column={onAreaPage ? areaColumn : frame.column} aboveHeading={crumb && <PageCrumb to={crumb} />}
+            <ShellFrame above={above} heading={heading} headingInPage={onAreaPage || liveOpenRequest !== null} mainRef={mainRef}
+              headingFocusTarget={frame.headingFocusTarget && !onAreaPage && !liveOpenRequest} column={column} aboveHeading={crumb && <PageCrumb to={crumb} />}
               headingAside={onHome && <HomeDate />}
-              belowHeading={frame.reviewLine && !onAreaPage && <ReviewFailedLine />}
-              below={
-                // Always mounted: its code loads after first paint, and closing keeps the loaded detail for a reopen.
-                <Suspense fallback={liveOpenRequest ? <RequestDetailLoading title={liveOpenRequest.title ?? liveOpenRequest.resolvesTo?.title ?? t('Untitled request')} onClose={closeRequestDrawer} /> : null}>
-                  <RequestDetail request={liveOpenRequest} onClose={closeRequestDrawer} onOpenFocus={goToFocus} />
-                </Suspense>
-              }>
+              belowHeading={frame.reviewLine && !onAreaPage && !liveOpenRequest && <ReviewFailedLine />}>
               {onHome && trial.onboarding && <CloudTrialGuide key={trial.onboarding.startedAt} startedAt={trial.onboarding.startedAt} />}
               {/* A save whose follow-up read failed, on whichever page made it (store work.readAfterSaveFailure). */}
               <ReadAfterSaveNotice />
-              <Suspense fallback={<PageLoading label={heading} />}>{page[view]()}</Suspense>
+              {/* A request's page, keyed by the request, so another request's page starts fresh (its detail read, its open
+                  folds). It comes first, so it is the page's first h1. */}
+              {liveOpenRequest && (
+                <Suspense fallback={<PageLoading label={heading} />}>
+                  <RequestPage key={liveOpenRequest.id} request={liveOpenRequest} arrivedByAMove={requestArrival.arrivedByAMove} returnedFrom={requestArrival.returnedFrom} />
+                </Suspense>
+              )}
+              {/* The page the request was opened from stays drawn under it, hidden and inert, so Back brings it back as it
+                  was left: its loaded "Show more" pages, its open folds, the row pressed, and so where it was scrolled. */}
+              <div hidden={liveOpenRequest !== null} inert={liveOpenRequest !== null} className={MAIN_SPACING}>
+                <Suspense fallback={<PageLoading label={heading} />}>{page[view]()}</Suspense>
+              </div>
             </ShellFrame>
           </Req>
         </TooltipProvider>

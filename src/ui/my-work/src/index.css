@@ -89,6 +89,13 @@
     /* Two panels side by side, the second at least 240px (design.css `.split`): Workspace and Machine and sync (`grid-cols-panels`). */
     --grid-template-columns-panels: minmax(0, 1.35fr) minmax(15rem, 0.65fr);
     /*
+     * A request's page (design pass Phase 9; design.css `.detailgrid`, `.routecard`): the lead box beside the request's
+     * details, 1.8 to 0.86 with the details at least 245px (`grid-cols-request`); on a phone a door is one row, its mark,
+     * its name and its count at the right (`grid-cols-door-row`).
+     */
+    --grid-template-columns-request: minmax(0, 1.8fr) minmax(15.3125rem, 0.86fr);
+    --grid-template-columns-door-row: auto minmax(0, 1fr) auto;
+    /*
      * The home page (design pass Phase 6; design.css `.home-grid`, `.leadcard`, `.also h2`, `.feature-body h3`, `.eyedate`,
      * `.cardend`): the lead card beside its lists, 1.82 to 1 with the lists at least 260px from 1024px and 1.5 to 1 below
      * (`grid-cols-home`, `grid-cols-home-narrow`); the lead request's name clamp(31px, 3vw, 47px) at 575 and 31px on a
@@ -237,7 +244,7 @@
  * Contrast (tests/ui/my-work/token-contrast.test.ts is the judge, plan rule 7 and G12): text ≥4.5:1; control
  * edges, the focus ring and state marks ≥3:1 on every surface they sit on, in both themes.
  * - --control-edge is the edge of inputs, selects, outline buttons, chips, switches when off, toggles, the progress
- *   track and dialog/sheet panels (G12). Codex draws its controls with --line, which is decorative (1.4:1), so the
+ *   track and dialog panels (G12). Codex draws its controls with --line, which is decorative (1.4:1), so the
  *   edge is its palette's grey-green, darkened in light and lightened in dark until it clears 3:1 everywhere.
  *   --border stays for decorative lines.
  */
@@ -330,12 +337,12 @@
     --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
     --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
     /*
-     * The image viewer floats highest and dims the page more than Dialog and Sheet do (0.4 light, 0.6 dark): nobody
+     * The image viewer floats highest and dims the page more than Dialog does (0.4 light, 0.6 dark): nobody
      * reads the page behind an image they opened, so the image gets the attention (owner, 2026-11-18).
      */
     --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
     --image-viewer-backdrop: rgb(17 22 18 / 0.7);
-    /* What Dialog and Sheet dim the page with: the same darkest green-black, lighter, so the page stays readable. */
+    /* What Dialog dims the page with: the same darkest green-black, lighter, so the page stays readable. */
     --overlay-dim: rgb(17 22 18 / 0.4);
 }
 
@@ -595,7 +602,7 @@
      --accent → --ring (focus)    --accent-soft → --accent (soft tint)
      --font-mono → system mono    --font-sans → inherit
    The backdrop is a fixed dark scrim: Pro mixed --ink-1, which turns light
-   in dark themes. Its z-index (80) sits above the request drawer (z-50). */
+   in dark themes. Its z-index (80) sits above dialogs (z-50). */
 .obs-media-count {
   display: inline-flex;
   align-items: center;
@@ -658,7 +665,7 @@
 .obs-media-thumb[data-state="failed"],
 .obs-media-thumb[data-state="unavailable"] { border-style: dashed; }
 .obs-media-state { display: flex; align-items: center; justify-content: center; height: 100%; padding: 4px; text-align: center; }
-/* The corner mark of an image the agent has not read: a hollow ring (the legend under the strip says so), the text
+/* The corner mark of an image the agent has not read: a hollow ring (the strip's "{count} not read by the agent" tag counts them; each image's name says it), the text
    colour on a card-coloured disc, so it shows on any picture. */
 .obs-media-dot {
   position: absolute;
@@ -671,15 +678,6 @@
   background: var(--card);
   box-shadow: 0 0 0 1.5px var(--card);
 }
-.obs-media-legend {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 12.75px;
-  color: var(--muted-foreground);
-}
-.obs-media-legend .obs-media-dot { position: static; flex: none; }
 .obs-media-gallerybackdrop {
   position: fixed;
   inset: 0;
@@ -689,7 +687,7 @@
   justify-content: center;
   padding: 16px;
   background: var(--image-viewer-backdrop);
-  /* Unlike Dialog and Sheet, which keep the page readable, the image viewer blurs it: only the image matters here. */
+  /* Unlike Dialog, which keeps the page readable, the image viewer blurs it: only the image matters here. */
   backdrop-filter: blur(8px);
 }
 .obs-media-gallery {
@@ -777,7 +775,7 @@
   .obs-media-galleryhint { display: none; }
 }
 
-/* Hide the page and every portaled drawer while a restored tab verifies its signed-in account. */
+/* Hide the page and every portaled dialog while a restored tab verifies its signed-in account. */
 :root[data-work-session-checking] body > :not([data-work-session-status]) {
   display: none !important;
 }

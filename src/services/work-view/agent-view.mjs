@@ -365,7 +365,12 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
       url: `/api/work-view/evidence/work-state/${event?.id ?? item.latestEntryId}`,
     };
     group.work.push(entry);
-    addActivity(group, { id: `work-state:${event?.id ?? item.latestEntryId}`, requestKey, kind: 'work-state', title: entry.title, detail: outcome?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
+    // `conversationKey`: the conversation whose captured call wrote this update itself (request-projection.mjs
+    // conversationKey), so My Work's Conversation door can name the session linked to the latest work update. Null when
+    // no call links it, and when only an older write links one: the group is credited to that older write's session
+    // (`latest-linked-update-author` above), but this row is the newest write, which that session may not have made.
+    const writtenIn = session && event && linkedEvent?.id === event.id ? conversationKey(session) : null;
+    addActivity(group, { id: `work-state:${event?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: 'work-state', title: entry.title, detail: outcome?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
   }
 
   const observationBuckets = new Map();
@@ -395,7 +400,8 @@ export function buildAgentView(state, records, { now = Date.now(), workLimit = 2
     const group = getGroup({ session, agentId: observation.agent_id, agentType: observation.agent_type, project: observation.project });
     // Validated image refs only (readAgentRecords); an image-free observation gains no key.
     const media = observation.media;
-    const observationActivity = { id: `observation:${observation.id}`, kind: 'observation', title: compactText(observation.title, 160) ?? 'Recorded observation', detail: compactText(observation.subtitle), project: observation.project, at: stamp(observation.created_at_epoch), atEpoch: observation.created_at_epoch, sourceRef: { kind: 'observation', id: observation.id }, url: `/api/work-view/evidence/observation/${observation.id}`, ...(media ? { media } : {}) };
+    // `conversationKey`: the conversation its session recorded it in, as on a work-state update above.
+    const observationActivity = { id: `observation:${observation.id}`, conversationKey: conversationKey(session), kind: 'observation', title: compactText(observation.title, 160) ?? 'Recorded observation', detail: compactText(observation.subtitle), project: observation.project, at: stamp(observation.created_at_epoch), atEpoch: observation.created_at_epoch, sourceRef: { kind: 'observation', id: observation.id }, url: `/api/work-view/evidence/observation/${observation.id}`, ...(media ? { media } : {}) };
     if (!group.isSubagent) {
       const requestKey = confirmedRequestKey(session, observation.prompt_number);
       observationBucket(group, observation, session, requestFor(session, observation.prompt_number), requestKey, mainKey(group, observation), { withSummary: true });

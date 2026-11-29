@@ -1,5 +1,5 @@
-// After ship (decision 4): a shipped request's open follow-ups, each one actionable, in the request's drawer
-// (components/request-detail.tsx). Kept from the request card, whose last use, the focus area page's Cards board, design
+// After ship (decision 4): a shipped request's open follow-ups, each one actionable, on the request's page
+// (pages/request.tsx). Kept from the request card, whose last use, the focus area page's Cards board, design
 // pass Phase 8 took away.
 import { useEffect, useRef, useState } from 'react'
 import { BookOpenIcon, CheckIcon, MegaphoneIcon, TagIcon, Undo2Icon } from 'lucide-react'

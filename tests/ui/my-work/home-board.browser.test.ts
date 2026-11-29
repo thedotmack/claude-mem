@@ -70,7 +70,6 @@ beforeAll(async () => {
     import { MotionConfig } from './src/ui/my-work/node_modules/motion/react';
     import { TooltipProvider } from './src/ui/my-work/src/components/ui/tooltip';
     import { FocusReview } from './src/ui/my-work/src/pages/machine-sync';
-    import { RequestDetail } from './src/ui/my-work/src/components/request-detail';
     import { MyWork } from './src/ui/my-work/src/pages/my-work';
     import { FocusAreaPage } from './src/ui/my-work/src/pages/focus-area';
     import { BuildStory } from './src/ui/my-work/src/pages/build-story';
@@ -87,7 +86,7 @@ beforeAll(async () => {
     // The sample, with its refresh counted instead of run, and answered as the test says (window.nextAnswer): Try again
     // starts one refresh and nothing else. A page this computer's worker serves ('local') is the one that can start
     // one; the views that need it say so.
-    const local = view === 'refresh' || view === 'refresh-default' || view === 'reply';
+    const local = view === 'refresh' || view === 'refresh-default';
     const source = Object.create(sampleSource, local ? { sourceKind: { value: 'local' } } : {});
     window.refreshStarts = 0;
     window.nextAnswer = { state: 'running' };
@@ -96,16 +95,7 @@ beforeAll(async () => {
       const answer = window.nextAnswer;
       return answer.refuse ? Promise.reject(new RefreshNotStartedError(answer.status, answer.refuse)) : Promise.resolve(answer);
     };
-    if (view === 'reply') {
-      // A page that can continue conversations (live/conversation-continuation.ts canContinueConversations); none of
-      // these is reached for a conversation that cannot be continued.
-      source.loadConversationContinuation = () => new Promise(() => {});
-      source.continueConversation = () => Promise.reject(new Error('not in this fixture'));
-      source.stopConversationContinuation = () => Promise.reject(new Error('not in this fixture'));
-      source.subscribeToConversationContinuations = () => () => {};
-    }
     useStore.getState().startWorkSource(source);
-    const ignore = () => {};
     const run = { label: 'request-progress', lastRunAt: 'Nov 16 at 1:32 am', deviceName: 'this computer' };
     const cases = ${JSON.stringify(REFRESH_CASES)};
     const root = createRoot(document.getElementById('root'));
@@ -136,15 +126,6 @@ beforeAll(async () => {
         useStore.setState((state) => { state.work.load.model.requests.find((request) => request.id === 'r3').focusAreaId = 'fa-team'; });
       })();
       root.render(<Providers><main style={{ padding: 16 }}><FocusAreaPage focusAreaId="fa-team" /></main></Providers>);
-    } else if (view === 'reply') {
-      // Reply on a request whose one conversation is Gemini's, which cannot be continued from here, or on one with none.
-      const conversations = new URLSearchParams(location.search).get('conversations') === 'none' ? []
-        : [{ tool: 'Gemini', at: 'Oct 20, 12:40 pm', title: 'Forecast choices', platform: 'gemini', conversationSessionId: '0f6c9c38-6a63-4f5e-9d39-2f2b0b6c1a11' }];
-      const request = { ...SAMPLE_REQUESTS.find((entry) => entry.id === 'r5'), conversations };
-      // Reply's open drawer (store openRequestDrawer with reply), set without writing the address, so the DevTools
-      // target keeps the URL the test looks it up by.
-      useStore.setState((state) => { state.view.openRequest = { id: request.id, fromLiveFeed: null, fallback: request, replyAsked: true }; });
-      root.render(<Providers><RequestDetail request={request} onClose={ignore} onOpenFocus={ignore} /></Providers>);
     } else {
       root.render(<Providers><main style={{ padding: 16, maxWidth: 1296, margin: '0 auto' }}><MyWork /></main></Providers>);
     }
@@ -153,8 +134,7 @@ beforeAll(async () => {
         : view === 'refresh-default' ? document.querySelectorAll('[data-focus-review]').length === 2
               : view === 'story' ? document.querySelector('[data-story-latest]')
                 : view === 'suggested' ? document.querySelector('[data-slot="button"]') && document.querySelector('[data-focus-header] h1')
-                  : view === 'reply' ? document.querySelector('[role="dialog"]')
-                      : document.querySelector('[data-home-first-line]');
+                  : document.querySelector('[data-home-first-line]');
       if (drawn) document.fonts.ready.then(() => fetch('/fixture-ready'));
       else requestAnimationFrame(waitForPage);
     })();
@@ -523,10 +503,11 @@ const VIEWER_OPEN = SAMPLE_REQUESTS.filter((request) => request.focusAreaId === 
     const view = () => page!.evaluate(`(({ section, focusChoice, requestsStatus, openRequest }) => ({ section, focusChoice, requestsStatus, request: openRequest?.id ?? null }))(window.store.getState().view)`);
     await page!.evaluate(`document.querySelector('[data-lead-card] a[data-request-opener]').click()`);
     expect(await view()).toEqual({ section: 'work', focusChoice: null, requestsStatus: null, request: 'r5' });
-    await page!.evaluate(`window.store.getState().closeRequestDrawer()`);
+    // The request is a page in Home's place (design pass Phase 9); Back brings Home again.
+    await page!.evaluate(`window.store.getState().goToPage('work')`);
     await page!.evaluate(`document.querySelector('[data-beside-lead="working"] [data-requests-row]').click()`);
     expect((await view()).request).toBe('r2');
-    await page!.evaluate(`window.store.getState().closeRequestDrawer()`);
+    await page!.evaluate(`window.store.getState().goToPage('work')`);
     await page!.evaluate(`[...document.querySelectorAll('[data-beside-lead="working"] a')].find((link) => link.textContent === 'See all working requests').click()`);
     expect(await view()).toEqual({ section: 'requests', focusChoice: null, requestsStatus: 'working', request: null });
     await page!.evaluate(`window.store.getState().goToPage('work')`);
@@ -596,23 +577,6 @@ const VIEWER_OPEN = SAMPLE_REQUESTS.filter((request) => request.focusAreaId === 
     const orange: string[] = await page!.evaluate('window.orangeOnFirstScreen()');
     expect(orange).toHaveLength(1);
     expect(orange[0]).toContain('Keep');
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // About 2s here (2026-11-16); 60s for a slow CI runner.
-}, 60_000);
-
-(chromeExecutablePath ? it : it.skip)('Reply on a request whose conversation cannot be continued lands on the drawer’s line saying so (G2)', async () => {
-  await openFixture('view=reply', { width: 1200, height: 900 });
-  try {
-    // The line itself, not the drawer around it (whose text holds the line too).
-    await waitFor(`document.activeElement && document.activeElement.textContent.trim() === 'This conversation can’t be continued from here.'`, 'focus on the line saying the conversation cannot be continued', 5_000, `document.activeElement && document.activeElement.tagName + ': ' + document.activeElement.textContent.slice(0, 60)`);
-    expect(fixtureErrors).toEqual([]);
-  } finally { await closeFixture(); }
-  // With no conversation recorded, Reply lands on the "Where this came from" row it opened.
-  await openFixture('view=reply&conversations=none', { width: 1200, height: 900 });
-  try {
-    await waitFor(`document.activeElement && document.activeElement.textContent.startsWith('Where this came from')`, 'focus on the opened section');
-    expect(await page!.evaluate(`document.activeElement.getAttribute('aria-expanded')`)).toBe('true');
     expect(fixtureErrors).toEqual([]);
   } finally { await closeFixture(); }
   // About 2s here (2026-11-16); 60s for a slow CI runner.

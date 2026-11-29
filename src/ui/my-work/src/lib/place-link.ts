@@ -5,8 +5,9 @@ import type { MouseEvent } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useStore, type Section } from '@/store'
 import type { ViewState } from '@/store/store-types'
-import { NO_PAGE_DETAILS, NO_REQUESTS_LIST_DETAILS, areaListChoices, requestsPlace, writeRoute, type AreaListMove, type RequestsMove } from '@/store/slices/view-slice'
+import { NO_OPEN_REQUEST, NO_PAGE_DETAILS, NO_REQUESTS_LIST_DETAILS, areaListChoices, requestsPlace, writeRoute, type AreaListMove, type RequestsMove } from '@/store/slices/view-slice'
 import type { AreaTab } from '@/live/area-page'
+import type { RequestPart } from '@/live/request-page'
 
 /** A press handler that moves in the page on a plain left click and leaves every other click to the browser. */
 export function placeLinkPress(go: () => void) {
@@ -25,13 +26,16 @@ export function placeLinkPress(go: () => void) {
  */
 export function usePageHref(section: Section): string {
   useStore((state) => state.view.themeForThisVisit)
-  return writeRoute(new URL(window.location.href), { section, openRequest: null, ...NO_PAGE_DETAILS }).href
+  return writeRoute(new URL(window.location.href), { section, ...NO_OPEN_REQUEST, ...NO_PAGE_DETAILS }).href
 }
 
-/** The address of a focus area's page (`?focus=<id>`), from the page's own address as usePageHref keeps it. */
-export function useFocusHref(focusAreaId: string): string {
+/**
+ * The address of a focus area's page (`?focus=<id>`), or with `sub` of one of its sub focus pages (`&sub=<id>`), from
+ * the page's own address as usePageHref keeps it.
+ */
+export function useFocusHref(focusAreaId: string, sub: string | null = null): string {
   useStore((state) => state.view.themeForThisVisit)
-  return writeRoute(new URL(window.location.href), { section: 'work', openRequest: null, ...NO_PAGE_DETAILS, focusChoice: focusAreaId }).href
+  return writeRoute(new URL(window.location.href), { section: 'work', ...NO_OPEN_REQUEST, ...NO_PAGE_DETAILS, focusChoice: focusAreaId, areaSub: sub }).href
 }
 
 /** The place shown, as an address names it (without the open request), and the visit's theme, which the address carries. */
@@ -48,7 +52,7 @@ const placeShown = ({ view }: { view: ViewState }) => ({
  */
 export function useRequestsHref(move: RequestsMove): string {
   const place = useStore(useShallow(placeShown))
-  return writeRoute(new URL(window.location.href), { ...requestsPlace({ ...place, openRequest: null }, move), openRequest: null }).href
+  return writeRoute(new URL(window.location.href), { ...requestsPlace({ ...place, ...NO_OPEN_REQUEST }, move), ...NO_OPEN_REQUEST }).href
 }
 
 /**
@@ -58,7 +62,7 @@ export function useRequestsHref(move: RequestsMove): string {
  */
 export function useAreaHref(): (move: { tab?: AreaTab | null; sub?: string | null }) => string {
   const place = useStore(useShallow(placeShown))
-  return ({ tab = null, sub = null }) => writeRoute(new URL(window.location.href), { ...place, ...NO_REQUESTS_LIST_DETAILS, openRequest: null, areaTab: tab, areaSub: sub }).href
+  return ({ tab = null, sub = null }) => writeRoute(new URL(window.location.href), { ...place, ...NO_REQUESTS_LIST_DETAILS, ...NO_OPEN_REQUEST, areaTab: tab, areaSub: sub }).href
 }
 
 /**
@@ -67,14 +71,24 @@ export function useAreaHref(): (move: { tab?: AreaTab | null; sub?: string | nul
  */
 export function useAreaListHref(): (move: AreaListMove) => string {
   const place = useStore(useShallow(placeShown))
-  return (move) => writeRoute(new URL(window.location.href), { ...place, openRequest: null, ...areaListChoices(place, move) }).href
+  return (move) => writeRoute(new URL(window.location.href), { ...place, ...NO_OPEN_REQUEST, ...areaListChoices(place, move) }).href
 }
 
 /**
- * The address of a request opened over the page shown (`?request=`, kept with the page's own details), for the rows
- * that are links to their request (components/request-rows.tsx RequestListRow).
+ * The address of a request's page opened from the page shown (`?request=`, kept with the page's own details, so Back
+ * comes back to it), for the rows that are links to their request (components/request-rows.tsx RequestListRow).
  */
 export function useRequestHref(): (requestId: string) => string {
   const place = useStore(useShallow(placeShown))
-  return (requestId) => writeRoute(new URL(window.location.href), { ...place, openRequest: { id: requestId, fromLiveFeed: null, fallback: null } }).href
+  return (requestId) => writeRoute(new URL(window.location.href), { ...place, ...NO_OPEN_REQUEST, openRequest: { id: requestId, fromLiveFeed: null, fallback: null } }).href
+}
+
+/**
+ * The address of one of the open request's doors (null: the request itself) and, on its Conversation, of one session
+ * (pages/request.tsx), with the address of the page the request was opened from, as the store's move there writes it.
+ */
+export function useRequestPartHref(): (part: RequestPart | null, session?: string | null) => string {
+  const place = useStore(useShallow(placeShown))
+  const openRequest = useStore((state) => state.view.openRequest)
+  return (part, session = null) => writeRoute(new URL(window.location.href), { ...place, openRequest, requestPart: part, requestSession: session }).href
 }

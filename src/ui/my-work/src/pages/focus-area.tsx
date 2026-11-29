@@ -231,7 +231,7 @@ function RowWithMenu({ request, href, onMove }: { request: Request; href: string
   const { t } = useI18n()
   return (
     <div className="flex min-w-0 items-center gap-1">
-      <div className="min-w-0 flex-1"><RequestListRow request={request} href={href} under="started" onOpen={useStore.getState().openRequestDrawer} /></div>
+      <div className="min-w-0 flex-1"><RequestListRow request={request} href={href} under="started" onOpen={useStore.getState().openRequestPage} /></div>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="icon" data-row-menu={request.id} className="shrink-0 text-muted-foreground" aria-label={interpolate(t('Change “{title}”'), { title: requestTitle(request, t) })}><MoreHorizontalIcon /></Button>
@@ -305,7 +305,7 @@ function AreaRequestList({ areaRequests, place, findLabel, statusTabs = false, a
           <div data-area-list="">
             <PagedList items={listed} keyOf={(request) => request.id} renderItem={(request) => onMove
               ? <RowWithMenu request={request} href={hrefOf(request.id)} onMove={onMove} />
-              : <RequestListRow request={request} href={hrefOf(request.id)} under="started" onOpen={useStore.getState().openRequestDrawer} />} />
+              : <RequestListRow request={request} href={hrefOf(request.id)} under="started" onOpen={useStore.getState().openRequestPage} />} />
           </div>
         )}
       </PagingResetContext.Provider>
@@ -418,7 +418,7 @@ export function FocusAreaPage({ focusAreaId }: { focusAreaId: string }) {
   const areaTab = useStore((state) => state.view.areaTab)
   const areaSub = useStore((state) => state.view.areaSub)
   const areaPage = useMemo(() => areaShown(focusAreaId, focusAreas, requests, areaTab, areaSub), [focusAreaId, focusAreas, requests, areaTab, areaSub])
-  // This page's saves: a failure made on another area's page, a dialog or a drawer is never offered here (Q-M1).
+  // This page's saves: a failure made on another area's page, a dialog or a request's page is never offered here (Q-M1).
   const changes = useFocusChanges(`focus:${focusAreaId}`)
   const suggestedHref = usePageHref('suggested')
   const { area, requests: areaRequests, tab, sub } = areaPage

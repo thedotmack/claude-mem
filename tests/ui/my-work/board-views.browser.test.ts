@@ -378,6 +378,30 @@ it.skipIf(!chromeExecutablePath)('a focus area\'s list draws 50 rows; "Show 50 m
   }
 }, TEST_LIMIT_MS);
 
+it.skipIf(!chromeExecutablePath)('a request opened from past the first 50 rows: Back brings the list back with its "Show 50 more" rows, the row pressed focused and the window where it was (design pass Phase 9 quality finding H1)', async () => {
+  try {
+    await openPage('&scenario=many&view=requests');
+    await waitFor(`${LIST_ROWS}.length === ${LINE_ROWS_PER_PAGE}`, 'the first 50 rows');
+    await page!.evaluate(`window.clickNamed('^Show ${LINE_ROWS_PER_PAGE} more')`);
+    await waitFor(`${LIST_ROWS}.length === ${2 * LINE_ROWS_PER_PAGE}`, 'the next 50 rows');
+    // Row 60, scrolled to the middle of the window, as a person scrolls to it.
+    const row = `${LIST_ROWS}[59]`;
+    await page!.evaluate(`${row}.scrollIntoView({ block: 'center' })`);
+    await page!.settle();
+    const scrolledTo: number = await page!.evaluate('scrollY');
+    expect(scrolledTo).toBeGreaterThan(1000);
+    const id: string = await page!.evaluate(`${row}.dataset.requestOpener`);
+    await page!.evaluate(`(() => { const opener = ${row}; opener.focus(); opener.click(); })()`);
+    await waitFor(`document.querySelector('[data-request-page=${JSON.stringify(id)}]') && scrollY === 0`, 'its page, from its top');
+    await page!.evaluate('history.back()');
+    await waitFor(`!document.querySelector('[data-request-page]') && ${LIST_ROWS}.length === ${2 * LINE_ROWS_PER_PAGE} && Math.abs(scrollY - ${scrolledTo}) <= 1`, 'the list again, both pages, where it was');
+    expect(await page!.evaluate(`({ focused: document.activeElement === ${row}, row: document.activeElement?.dataset.requestOpener })`)).toEqual({ focused: true, row: id });
+    expect(fixtureErrors).toEqual([]);
+  } finally {
+    await closePage();
+  }
+}, TEST_LIMIT_MS);
+
 /** The many scenario's requests in each state (MANY): what each status tab must count. A new state fails the typecheck here. */
 const MANY_BY_STATE: Record<LiveState, number> = { 'your-move': MANY.yourMove, 'needs-check': 0, working: MANY.working, idle: MANY.idle, shipped: MANY.shipped };
 const groupCount = (states: readonly LiveState[]) => states.reduce((sum, state) => sum + MANY_BY_STATE[state], 0);
@@ -439,7 +463,7 @@ it.skipIf(!chromeExecutablePath)('Requests: its title and line, the find box, Fi
   }
 }, TEST_LIMIT_MS);
 
-it.skipIf(!chromeExecutablePath)('Requests: the find box filters titles and summaries in the browser; Filter and sort chooses an area, the closed requests and the sort; a row opens its request over the page', async () => {
+it.skipIf(!chromeExecutablePath)('Requests: the find box filters titles and summaries in the browser; Filter and sort chooses an area, the closed requests and the sort; a row opens its request\'s page, and Back returns to the list as it was', async () => {
   try {
     await openPage('&scenario=many&view=requests');
     await waitFor(`${LIST_ROWS}.length > 0`, 'the Requests rows');
@@ -500,10 +524,14 @@ it.skipIf(!chromeExecutablePath)('Requests: the find box filters titles and summ
     await waitFor(`window.store.getState().view.sort === 'started'`, 'Newest');
     await waitFor(`${LIST_ROWS}[0].querySelector('[data-row-title]').textContent === 'Generated request 128'`, 'the newest open request first');
     await press('Escape');
-    // A plain press on a row opens its request over the page; its address keeps the page's own.
+    // A plain press on a row opens its request's page in place of the list (design pass Phase 9); its address keeps the
+    // list's own, so Back returns to the list with the same sort.
     await page!.evaluate(`${LIST_ROWS}[0].click()`);
-    await waitFor(`document.querySelector('[role=dialog]')?.textContent.includes('Generated request 128')`, 'the request');
-    expect(await page!.evaluate(`[new URLSearchParams(location.search).get('view'), new URLSearchParams(location.search).get('request')]`)).toEqual(['requests', 'g128']);
+    await waitFor(`document.querySelector('[data-request-page] h1')?.textContent.includes('Generated request 128')`, 'the request\'s page');
+    expect(await page!.evaluate(`[new URLSearchParams(location.search).get('view'), new URLSearchParams(location.search).get('request'), !!document.querySelector('[role=dialog]')]`)).toEqual(['requests', 'g128', false]);
+    await page!.evaluate('history.back()');
+    await waitFor(`!document.querySelector('[data-request-page]') && ${LIST_ROWS}[0]?.querySelector('[data-row-title]').textContent === 'Generated request 128'`, 'the list again, newest first');
+    expect(await page!.evaluate(`[new URLSearchParams(location.search).get('request'), window.store.getState().view.sort]`)).toEqual([null, 'started']);
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();

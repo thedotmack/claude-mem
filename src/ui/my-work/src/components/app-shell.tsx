@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
+import { focusReturnFallback } from '@/components/ui/interaction-behavior'
 import { isServedFromCloud } from '@/live/served-from'
 import { FOCUS_FROM_CODE_CLASS_NAME } from '@/lib/paged-rows'
 import { MEMORY_PLACE } from '../../../app-places'
@@ -20,9 +21,10 @@ import { TechnicalDetails } from './error-details'
 /**
  * The view's heading (`data-view-heading`, which ShellFrame's `headingFocusTarget` puts on the h1, or a focus area's
  * own header): where focus goes once the last unreadable request is dismissed, and when Requests' list and By agent
- * change places.
+ * change places. Only the one shown: a page under a request's page keeps its heading, hidden (ui/interaction-behavior.ts
+ * focusReturnFallback, which finds it the same way).
  */
-export const focusViewHeading = (options?: FocusOptions) => document.querySelector<HTMLElement>('[data-view-heading]')?.focus(options)
+export const focusViewHeading = (options?: FocusOptions) => focusReturnFallback(null)?.focus(options)
 
 /**
  * When one layout of a page takes another's place (`layout` changes: Requests' list and By agent; a focus area, a sub
@@ -50,13 +52,19 @@ const COLUMN_WIDTH: Record<PageColumn, string> = { page: 'max-w-page', compact: 
  * home page's date, Codex's `.datebar`). `headingFocusTarget`: the h1 is the view's heading, where focus goes when what
  * had it leaves the page (a dismissed read error, a row gone while its request was open;
  * components/ui/interaction-behavior.ts focusReturnFallback). `column`: the column the page sits in (lib/page-frame.ts
- * PageColumn; the whole page unless named). `below`: what floats over the page (the request drawer).
+ * PageColumn; the whole page unless named).
  * `data-slot="work-shell"` turns on the scroll padding in index.css that keeps a focused control clear of the bar and
  * the phone's bottom bar.
  */
-export function ShellFrame({ above, heading, headingInPage = false, headingFocusTarget = false, aboveHeading, belowHeading, headingAside, column = 'page', mainRef, below, children }: {
+/**
+ * The space between the page's parts, one under the other. App.tsx gives the page a request was opened from the same,
+ * on the box that holds it hidden under the request's page, so that page's parts sit as they do in the shell.
+ */
+export const MAIN_SPACING = 'space-y-4 md:space-y-5'
+
+export function ShellFrame({ above, heading, headingInPage = false, headingFocusTarget = false, aboveHeading, belowHeading, headingAside, column = 'page', mainRef, children }: {
   above?: ReactNode; heading: string; headingInPage?: boolean; headingFocusTarget?: boolean; aboveHeading?: ReactNode; belowHeading?: ReactNode
-  headingAside?: ReactNode; column?: PageColumn; mainRef?: Ref<HTMLElement>; below?: ReactNode; children: ReactNode
+  headingAside?: ReactNode; column?: PageColumn; mainRef?: Ref<HTMLElement>; children: ReactNode
 }) {
   const { t } = useI18n()
   const title = (
@@ -72,7 +80,7 @@ export function ShellFrame({ above, heading, headingInPage = false, headingFocus
       {above}
       <AppTopBar />
       <div className={cn('mx-auto w-full px-4 pt-6 md:px-14 md:pt-12 md:pb-16', COLUMN_WIDTH[column])}>
-        <main ref={mainRef} id="main-content" tabIndex={-1} className="min-w-0 space-y-4 outline-none md:space-y-5">
+        <main ref={mainRef} id="main-content" tabIndex={-1} className={cn('min-w-0 outline-none', MAIN_SPACING)}>
           {aboveHeading}
           {headingInPage ? null : headingAside ? <div className="flex items-end justify-between gap-4 md:items-center">{title}{headingAside}</div> : title}
           {belowHeading}
@@ -80,7 +88,6 @@ export function ShellFrame({ above, heading, headingInPage = false, headingFocus
         </main>
       </div>
       <AppBottomBar />
-      {below}
     </div>
   )
 }

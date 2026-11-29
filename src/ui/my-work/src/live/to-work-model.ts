@@ -10,6 +10,7 @@ import type { AutoRefresh, BuildStory, StoryChapter } from './work-data-source.t
 import { measuredEstimate } from './measured-estimate.ts'
 import { repeatsOwnerWords } from './prompt-echo.ts'
 import { SOLO_REQUESTER } from './work-view-overview.ts'
+import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from '../../../../services/work-view/request-limits.mjs'
 import type { WorkViewAgent, WorkViewBuildStory, WorkViewGoalItem, WorkViewGoalList, WorkViewHumanRequest, WorkViewProgress, WorkViewRefresh, WorkViewRule, WorkViewSnapshot, WorkViewWorkProduct } from './work-view-api-types.ts'
 
 export const THIS_COMPUTER: Device = { id: 'this-computer', name: 'This computer', syncedMinutesAgo: 0, online: true }
@@ -53,7 +54,7 @@ export const NEXT_STEP_NOT_RECORDED = 'Next step not recorded'
  */
 export const NO_WORK_YET = 'No agent work recorded yet'
 /**
- * What the mapper writes for a conversation's or a prompt's time when none is recorded. The drawer's conversation rows
+ * What the mapper writes for a conversation's or a prompt's time when none is recorded. The request page's session rows
  * and its prompts leave it out (components/conversation-continue.tsx ConversationRow): it tells one conversation from no
  * other. A saved rule's times are null when not recorded instead (recordedTime); workers before 16.0.0 wrote this text
  * there too.
@@ -77,7 +78,7 @@ export const LEGACY_START_NOT_RECORDED = 'Start not recorded'
 export const recordedStart = (startedAt: string | null | undefined): string | null => startedAt && startedAt !== LEGACY_START_NOT_RECORDED ? startedAt : null
 /**
  * What workers before 16.0.0 wrote for a workstream with no recorded title and a task with no recorded name. The mapper
- * now writes null; recordedWorkstreamTitle and recordedTaskName read both as not recorded (G19), and the drawer words
+ * now writes null; recordedWorkstreamTitle and recordedTaskName read both as not recorded (G19), and the page words
  * that in the reader's language.
  */
 const LEGACY_WORKSTREAM_TITLE = 'Supporting work'
@@ -143,12 +144,12 @@ export const UNNAMED_TOOL = 'Agent'
 export const conversationToolWords = (tool: string, t: (english: string) => string) => tool === UNNAMED_TOOL ? t(UNNAMED_TOOL) : tool
 /**
  * Where the worker serves a source record: /api/work-view/evidence/<kind>/<id> (WorkViewRoutes). A link of any other
- * shape is not a record the drawer can open, so it is not listed as one.
+ * shape is not a record the request page can open, so it is not listed as one.
  */
 const EVIDENCE_URL = /^\/api\/work-view\/evidence\/([\w-]+)\/\d+$/
 /** The kinds the evidence route serves: every EvidenceKind (data.ts, the one list) but `record`, which names no route. */
 const EVIDENCE_ROUTE_KINDS: readonly EvidenceKind[] = EVIDENCE_KINDS.filter((kind) => kind !== 'record')
-// work-product.mjs kinds onto the drawer's kinds; anything unknown is a plain link.
+// work-product.mjs kinds onto the request page's kinds; anything unknown is a plain link.
 const WORK_PRODUCT_KIND: Record<string, WorkProductKind> = {
   'pull-request': 'PR', commit: 'Commit', branch: 'Branch', artifact: 'Page', page: 'Page', deployment: 'Page',
   deck: 'Deck', document: 'Doc', documentation: 'Doc', image: 'File', video: 'File', spreadsheet: 'File', file: 'File',
@@ -185,7 +186,7 @@ function routeKindOf(href: string): EvidenceKind | undefined {
  * `kind`. The mapper now sends the kind as a value; evidenceShown reads an older worker's words as their kind (G19).
  */
 const LEGACY_EVIDENCE_PREFIX: Record<EvidenceKind, string> = { 'work-state': 'Work state', observation: 'Observation', prompt: 'Your prompt', summary: 'Session summary', session: 'Session', record: 'Record' }
-/** A source record as the drawer shows it: its kind (null for an older worker's title with no kind it names) and title. */
+/** A source record as the page shows it: its kind (null for an older worker's title with no kind it names) and title. */
 export function evidenceShown(source: Request['evidence'][number]): { kind: EvidenceKind | null; title: string } {
   if (source.kind) return { kind: source.kind, title: source.title }
   for (const [kind, prefix] of Object.entries(LEGACY_EVIDENCE_PREFIX) as [EvidenceKind, string][]) {
@@ -238,6 +239,33 @@ function parseRecordKey(key: string): string[] {
   const parsed: unknown = JSON.parse(key)
   if (!Array.isArray(parsed)) throw new Error(`Record key is not an array: ${key}`)
   return parsed.map(String)
+}
+
+/**
+ * The owner's words in one of a request's prompts, as they wrote them (design pass Phase 9, Codex D07: the full original
+ * wording on a session's page): line breaks, code and markdown kept, only the instructions a tool put in front of them
+ * left out. The worker already leaves those out and cuts an ask at REQUEST_ASK_CHARS (a later one at 500;
+ * request-projection.mjs requestText); this reads an older worker's text the same way and never cuts shorter. Words that
+ * are only injected instructions ("AGENTS.md instructions…", "You are Codex…") or a value ("true", a number) are none.
+ */
+function promptQuote(value: unknown): string {
+  if (!meaningful(value)) return ''
+  const text = value.replace(/\r\n?/g, '\n')
+    .replace(/<(environment_context|instructions|system-reminder|AGENTS)\b[\s\S]*?<\/\1>/gi, ' ')
+    .trim()
+  if (!text || /^(?:AGENTS\.md instructions|You are (?:Codex|an AI)|[/{]["']?\w+["']?\s*:)/i.test(text)) return ''
+  return text.length > REQUEST_ASK_CHARS ? `${text.slice(0, REQUEST_ASK_CHARS - 1).trimEnd()}…` : text
+}
+
+/**
+ * The conversation the request's newest record was written in, from the worker's key (`["conversation", platform,
+ * session id]`), as a request's `conversations` name one; nothing when the worker links none to it (agent-view.mjs: no
+ * call wrote that update itself) or an older worker sends no key.
+ */
+function recordedConversation(key: string | null | undefined): { latestRecordConversation?: { platform: string; conversationSessionId: string } } {
+  if (!key) return {}
+  const [kind, platform, conversationSessionId] = parseRecordKey(key)
+  return kind === 'conversation' && platform && conversationSessionId ? { latestRecordConversation: { platform, conversationSessionId } } : {}
 }
 
 /**
@@ -326,7 +354,7 @@ function nextStepFor(status: NormalizedStatus, who: NextStep['who'], recordedNex
 
 /**
  * The review's milestones, oldest first, as build-story steps. Every milestone already happened. A step's time is a
- * value: the formatted time, or null when the review recorded none, which the drawer words (never English here).
+ * value: the formatted time, or null when the review recorded none, which the request page words (never English here).
  */
 function storySteps(progress: WorkViewProgress, now: number): Request['story'] {
   return [...(progress.milestones ?? [])]
@@ -381,7 +409,7 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
   const readings = review?.readings ?? []
   // A recorded ship completes the request at 100%; review readings that stopped short of it are not its trace.
   const readingsStopShort = status === 'shipped' && !!review && review.percent < 100
-  // Each source with its kind as a value, which the drawer words in the reader's language (no English kind in its title).
+  // Each source with its kind as a value, which the page words in the reader's language (no English kind in its title).
   // The owner's own words come first, as their prompt, whichever record holds them (a prompt, a summary's or a session's
   // request); then each item's record by its kind.
   const evidence: Request['evidence'] = [
@@ -446,7 +474,7 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
       ? raw.activity.slice(0, 4).reverse().map((activity) => cleanText(`${activity.kind} ${activity.title}${activity.detail ? `: ${activity.detail}` : ''}`, 160)).filter(Boolean)
       : [raw.original, ...raw.scopeUpdates].slice(-4).map((prompt) => cleanText(`ask ${prompt.text}`, 160)).filter(Boolean),
     activityWord: copyReady ? 'Working' : 'Translating',
-    // A title or name that is not recorded is null, which the drawer words (never English text as data).
+    // A title or name that is not recorded is null, which the request page words (never English text as data).
     workstreams: raw.workstreams.map((stream) => ({
       title: cleanText(copy?.workstreams?.find((entry) => entry.id === stream.id)?.title, 115) || null,
       tasks: stream.items.filter((item) => item.kind === 'work-state').map((item) => ({ name: cleanText(item.title, 160) || null, done: ['done', 'completed'].includes(item.status) })),
@@ -458,6 +486,11 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
       atIso: isoOf(activity.atEpoch),
       ...(activity.media ? { media: activity.media } : {}),
     })).filter((record) => record.text),
+    // Read before records with no words are left out above: the worker lists them newest first (activityFor), so this is
+    // the latest update's own conversation, never an older record's.
+    ...recordedConversation(raw.activity[0]?.conversationKey),
+    // As many records as the worker keeps for one request: older ones may have been left out, so none is a total.
+    ...(raw.activity.length >= REQUEST_RECORD_LIMIT ? { recordsAtLimit: true as const } : {}),
     conversations: raw.conversationKeys.map((key) => {
       const [, platform, sessionId] = parseRecordKey(key)
       const session = agents.find((agent) => agent.platformSource === platform && agent.contentSessionId === sessionId && agent.sessionTitle)
@@ -472,7 +505,7 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
       }
     }),
     prompts: [raw.original, ...raw.scopeUpdates]
-      .map((prompt) => ({ at: prompt.atEpoch ? formatPromptStamp(prompt.atEpoch) : TIME_NOT_RECORDED, quote: cleanText(prompt.text, 400) }))
+      .map((prompt) => ({ at: prompt.atEpoch ? formatPromptStamp(prompt.atEpoch) : TIME_NOT_RECORDED, quote: promptQuote(prompt.text) }))
       .filter((prompt) => prompt.quote),
     workProduct: mapWorkProduct(raw.workProduct),
     ...(raw.media ? { media: raw.media } : {}),

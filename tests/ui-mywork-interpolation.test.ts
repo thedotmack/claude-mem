@@ -263,20 +263,10 @@ function pageMessage(file: URL, template: string, values: Record<string, unknown
 
 for (const language of ['en', 'zh-CN']) {
   test(`request metadata and conditional rules use complete sentences (${language})`, () => {
-    const request = { askedBy: '$& {time}', startedAt: 'Nov 3', runningFor: '2 min', stage: 'Building' };
-    // The duration is worded by live/running-time.ts durationWords; an older worker's text shows as it is, as here.
-    const durationWords = (milliseconds: number | undefined, olderWorkerText: string) => milliseconds === undefined ? olderWorkerText : String(milliseconds);
-    // `started` is the recorded start (live/to-work-model.ts recordedStart); a run's finish is live/running-time.ts's.
-    const scope = { request, durationWords, started: request.startedAt, isFinishedRun: () => false };
-    const metadata = pageMessage(new URL('request-detail.tsx', components), 'Asked by {name} · started {time} · {duration} · {stage}', scope, language);
-    const stage = language === 'en' ? request.stage : myworkZh[request.stage] ?? request.stage;
-    assert.equal(metadata, language === 'en' ? `Asked by ${request.askedBy} · started Nov 3 · 2 min · ${stage}` : `由 ${request.askedBy} 发起 · 开始于 Nov 3 · 2 min · ${stage}`);
-    // A start that was never recorded is its own sentence, in the reader's language (it was the mapper's English).
-    const unrecorded = pageMessage(new URL('request-detail.tsx', components), 'Asked by {name} · start not recorded · {duration} · {stage}', { ...scope, started: null }, language);
-    assert.equal(unrecorded, language === 'en' ? `Asked by ${request.askedBy} · start not recorded · 2 min · ${stage}` : `由 ${request.askedBy} 发起 · 未记录开始时间 · 2 min · ${stage}`);
-    // After a check the drawer says when, then where, as sentences of their own (c-request-detail-check-action).
+    const request = { askedBy: '$& {time}', startedAt: 'Nov 3', stage: 'Building' };
+    // After a check the request's page says when, then where, as sentences of their own (c-request-detail-check-action).
     const checked = { ...request, checkedAt: '$& {checked}' };
-    assert.equal(pageMessage(new URL('request-detail.tsx', components), 'Checked {checkedAt}.', { request: checked }, language),
+    assert.equal(pageMessage(new URL('request.tsx', pages), 'Checked {checkedAt}.', { request: checked }, language),
       language === 'en' ? 'Checked $& {checked}.' : '已于 $& {checked} 检查。');
     const rule = { when: '$& {then}', then: '$$ {when}' };
     // The build story's learned rules (its own page since design pass Phase 7; a sheet over Home before).

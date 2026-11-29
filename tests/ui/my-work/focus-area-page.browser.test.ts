@@ -13,6 +13,7 @@ import { AREA_TABS, MORE_IN_AREA, areaShown } from '../../../src/ui/my-work/src/
 import { CARD_GROUPS, underStatus } from '../../../src/ui/my-work/src/live/card-groups';
 import { requestTitle } from '../../../src/ui/my-work/src/data';
 import { myWorkPlace } from '../../../src/ui/app-places';
+import { requestPart } from '../../helpers/request-parts';
 
 failOnCiWithoutChrome('CI requires Chrome for the My Work focus area page regressions.');
 
@@ -30,9 +31,9 @@ failOnCiWithoutChrome('CI requires Chrome for the My Work focus area page regres
  *   areas; a link to a sub focus with no card opens its area; an empty area is one box with one action;
  * - Not started: each ask with the day asked and Copy prompt, which copies the ask's newest quote; "About this area" and
  *   "Area options" on the foot: the menu, the change bar's saved and failed rows, the area dialogs, sharing;
- * - both fit a 390px phone; a live change moves nothing on an area's page (rule 8); no time on a row or in the drawer
+ * - both fit a 390px phone; a live change moves nothing on an area's page (rule 8); no time on a row or a request's page
  *   carries an English word in French or Korean;
- * - handed over by earlier phases: Past focus's done date, the drawer's words for what the mapper left unrecorded, By
+ * - handed over by earlier phases: Past focus's done date, a request page's words for what the mapper left unrecorded, By
  *   agent's long names, read errors' Try again focus, My Rules' copy with no clipboard, no sideways scroll on sample pages.
  * Each width-sensitive check runs with no scrollbar and with a classic 15px one (SCROLLBAR_MODES). A check of fixed
  * instants' words pins the page's clock (PINNED_NOW), so it reads the same on any run date.
@@ -450,17 +451,17 @@ it.skipIf(!chromeExecutablePath)('a sub focus page: the crumb Focus areas › <a
       .toEqual(['r6', '1 result', 'Find in this sub focus']);
     await page!.evaluate(`window.typeInto(document.querySelector('main input[type="search"]'), '')`);
     await waitFor(`document.querySelectorAll('[data-area-list] [data-requests-row]').length === 2`, 'both rows again');
-    // Back from a request: opened over the sub focus, it keeps the sub focus in the address; Back closes it, on the same
-    // sub focus, scrolled where it was.
+    // Back from a request: opened from the sub focus, its page keeps the sub focus in the address; Back returns to the
+    // same sub focus, scrolled where it was (design pass Phase 9: a request is a page in the list's place).
     await page!.evaluate('window.scrollTo(0, document.documentElement.scrollHeight)');
     await page!.settle();
     const scrolled = await page!.evaluate('window.scrollY');
     expect(scrolled).toBeGreaterThan(0);
     await page!.evaluate(`document.querySelector('[data-area-list] [data-request-opener="r6"]').click()`);
-    await waitFor(`document.querySelector('[role="dialog"]') && new URLSearchParams(location.search).get('request') === 'r6'`, 'r6’s drawer');
+    await waitFor(`document.querySelector('[data-request-page]') && new URLSearchParams(location.search).get('request') === 'r6'`, 'r6’s page');
     expect(await page!.evaluate(`new URLSearchParams(location.search).get('sub')`)).toBe(FIRST_CARD.subFocus.id);
     await page!.evaluate('history.back()');
-    await waitFor(`!document.querySelector('[role="dialog"]') && !new URLSearchParams(location.search).get('request')`, 'the drawer to close');
+    await waitFor(`!document.querySelector('[data-request-page]') && !new URLSearchParams(location.search).get('request') && document.querySelector('[data-area-list]')`, 'the sub focus again');
     await page!.settle();
     expect(await page!.evaluate(`({ sub: new URLSearchParams(location.search).get('sub'), h1: document.querySelector('main h1').textContent, scrolled: Math.abs(window.scrollY - ${scrolled}) <= 1 })`))
       .toEqual({ sub: FIRST_CARD.subFocus.id, h1: FIRST_CARD.subFocus.name, scrolled: true });
@@ -666,7 +667,7 @@ it.skipIf(!chromeExecutablePath)('a sub focus save that fails says so in the dia
 }, 60_000);
 
 // Phase 8 quality finding 5: a sub focus change's bar (and its Undo) showed on every area's page and in every drawer.
-it.skipIf(!chromeExecutablePath)('a sub focus change and its Undo show on its area\'s pages only: not on another area\'s page, Focus areas or in a request\'s drawer', async () => {
+it.skipIf(!chromeExecutablePath)('a sub focus change and its Undo show on its area\'s pages only: not on another area\'s page, Focus areas or a request\'s page', async () => {
   try {
     await openPage(`&focus=fa-viewer&sub=${FIRST_CARD.subFocus.id}`);
     await waitFor(`document.querySelector('[data-sub-focus-menu]')`, 'the sub focus page');
@@ -683,11 +684,10 @@ it.skipIf(!chromeExecutablePath)('a sub focus change and its Undo show on its ar
     await page!.evaluate(`window.store.getState().showSubFocus(null)`);
     await waitFor(`document.querySelector('[data-more-in-area]')`, 'the area');
     expect(await page!.evaluate(bar)).toBe(renamed);
-    // A request's drawer over it, another area's page and Focus areas do not.
-    await page!.evaluate(`window.store.getState().openRequestDrawer(window.model().requests.find((request) => request.id === 'r1'))`);
-    await waitFor(`document.querySelector('[role="dialog"]')`, 'r1’s drawer');
-    expect(await page!.evaluate(`!!document.querySelector('[role="dialog"] [data-change-bar]')`)).toBe(false);
-    await page!.evaluate(`window.store.getState().closeRequestDrawer()`);
+    // A request's page (opened from it), another area's page and Focus areas do not.
+    await page!.evaluate(`window.store.getState().openRequestPage(window.model().requests.find((request) => request.id === 'r1'))`);
+    await waitFor(`document.querySelector('[data-request-part="request"]')`, 'r1’s page');
+    expect(await page!.evaluate(`!!document.querySelector('[data-request-page] [data-change-bar]')`)).toBe(false);
     await page!.evaluate(`window.store.getState().goToFocus('fa-sync')`);
     await waitFor(`document.querySelector('[data-focus-header] h1')?.textContent === 'Cloud sync'`, 'Cloud sync');
     expect(await page!.evaluate(bar)).toBeNull();
@@ -721,12 +721,12 @@ it.skipIf(!chromeExecutablePath)('an area\'s list keeps its status tab and find 
       words: document.querySelector('main input[type="search"]').value, rows: [...document.querySelectorAll('[data-area-list] [data-requests-row]')].map((row) => row.dataset.requestOpener) })`;
     const before = await page!.evaluate(shown);
     expect(before).toEqual({ status: 'idle', q: word, tab: 'idle', words: word, rows: listed.map((row: { id: string }) => row.id) });
-    // A request opened over the list keeps them in its address; Back closes it to the same list.
+    // A request opened from the list keeps them in its address; Back returns to the same list.
     await page!.evaluate(`document.querySelector('[data-area-list] [data-request-opener]').click()`);
-    await waitFor(`document.querySelector('[role="dialog"]') && new URLSearchParams(location.search).get('request')`, 'the drawer');
+    await waitFor(`document.querySelector('[data-request-page]') && new URLSearchParams(location.search).get('request')`, 'the request\'s page');
     expect(await page!.evaluate(`[new URLSearchParams(location.search).get('status'), new URLSearchParams(location.search).get('q')]`)).toEqual(['idle', word]);
     await page!.evaluate('history.back()');
-    await waitFor(`!document.querySelector('[role="dialog"]') && !new URLSearchParams(location.search).get('request')`, 'the drawer to close');
+    await waitFor(`!document.querySelector('[data-request-page]') && !new URLSearchParams(location.search).get('request') && document.querySelector('[data-area-list]')`, 'the same list again');
     expect(await page!.evaluate(shown)).toEqual(before);
     // The same address opened again (a reload, a copied link) draws the same list.
     const query = await page!.evaluate('location.search');
@@ -907,20 +907,20 @@ for (const scrollbar of SCROLLBAR_MODES) {
   }, 60_000);
 }
 
-it.skipIf(!chromeExecutablePath)('the drawer opened from an area\'s row gives focus back to that request\'s row when the request finished while it was open', async () => {
+it.skipIf(!chromeExecutablePath)('Back from a request opened from an area\'s row gives focus back to that request\'s row, also when the request finished while its page was open', async () => {
   try {
     await openPage(`&focus=fa-viewer&tab=${ALL_REQUESTS}`);
     await waitFor(`document.querySelector('[data-area-list] [data-request-opener="r1"]')`, 'r1 on All requests');
     await page!.evaluate(`document.querySelector('[data-area-list] [data-request-opener="r1"]').focus()`);
     await press('Enter');
-    await waitFor(`document.querySelector('[role="dialog"]')`, 'the drawer');
+    await waitFor(`document.querySelector('[data-request-page]') && document.activeElement === document.querySelector('main h1')`, 'r1’s page, its heading focused');
     // The sample's own demo change: the wireframe agent finishes, and the request waits for your check.
     await page!.evaluate(`window.store.getState().updateSampleRequest('r1', (request) => ({ ...request, state: 'needs-check', stage: 'Reviewing',
       progress: { ...request.progress, percent: 100, readings: 4, reviewedAt: '2:04 pm', history: [30, 55, 70, 100] }, estimate: null,
       next: { who: 'human', text: 'Check the wireframe against the spec' }, activityWord: '' }))`);
-    await waitFor(`document.querySelector('[data-area-list] [data-request-opener="r1"][data-requests-row="needs-check"]')`, 'r1 drawn as done, not checked');
-    await press('Escape');
-    await waitFor(`!document.querySelector('[role="dialog"]')`, 'the drawer to close');
+    await waitFor(`document.querySelector('[data-lead-box="check"]')`, 'r1’s page drawn as done, not checked');
+    await page!.evaluate('history.back()');
+    await waitFor(`!document.querySelector('[data-request-page]') && document.querySelector('[data-area-list] [data-request-opener="r1"][data-requests-row="needs-check"]')`, 'the list, r1 drawn as done, not checked');
     expect(await page!.evaluate(`({ opener: document.activeElement?.dataset.requestOpener ?? null, inList: !!document.activeElement?.closest('[data-area-list]'), body: document.activeElement === document.body })`))
       .toEqual({ opener: 'r1', inList: true, body: false });
     expect(fixtureErrors).toEqual([]);
@@ -980,7 +980,7 @@ for (const motion of ['allowed', 'reduced'] as const) {
 }
 
 // Phase 6 fix V3: every time from the one formatter, from the recorded instant, the date-and-time join in the reader's words.
-it.skipIf(!chromeExecutablePath)('in French and in Korean no time on an area\'s rows or in the drawer carries an English word, whether the model has its instant or only English words', async () => {
+it.skipIf(!chromeExecutablePath)('in French and in Korean no time on an area\'s rows or on a request\'s page carries an English word, whether the model has its instant or only English words', async () => {
   try {
     await openPage(`&clock=${encodeURIComponent(PINNED_NOW)}&focus=fa-viewer&tab=${ALL_REQUESTS}`);
     expect(await page!.evaluate('new Date().toISOString()')).toBe(new Date(PINNED_NOW).toISOString());
@@ -1000,18 +1000,25 @@ it.skipIf(!chromeExecutablePath)('in French and in Korean no time on an area\'s 
       await page!.settle();
       const rows = await page!.evaluate(`(() => { const under = (id) => document.querySelector('[data-area-list] [data-request-opener="' + id + '"] [data-row-under]').textContent;
         return { start: under('r1'), words: under('r3') }; })()`);
-      await page!.evaluate(`window.store.getState().openRequestDrawer(window.model().requests.find((request) => request.id === 'r1'))`);
-      await waitFor(`document.querySelector('[role="dialog"] p.tabular')`, 'r1’s drawer');
-      await pressNamed('[role="dialog"] [data-slot="collapsible-fold-trigger"]', locale === 'fr' ? '^Origine' : '^출처');
-      await waitFor(`document.querySelectorAll('[role="dialog"] time').length >= 2`, 'the conversations’ times');
-      const drawer = await page!.evaluate(`({ facts: [...document.querySelectorAll('[role="dialog"] p.tabular')].map((line) => line.textContent).find((text) => text.includes('Alex')) ?? null,
-        times: [...document.querySelectorAll('[role="dialog"] time')].map((time) => time.textContent) })`);
-      await press('Escape');
-      await waitFor(`!document.querySelector('[role="dialog"]')`, 'the drawer to close');
-      console.log(`[focus-area-page] times in ${locale}: ${JSON.stringify({ rows, drawer })}`);
-      expect({ start: rows.start, words: rows.words, conversations: drawer.times }).toEqual({ start: expected[locale].start, words: expected[locale].words, conversations: expected[locale].conversations });
-      expect(drawer.facts).toContain(expected[locale].start);
-      for (const text of [rows.start, rows.words, drawer.facts ?? '', ...drawer.times]) expect({ text, english: ENGLISH_TIME_WORDS.test(text) }).toEqual({ text, english: false });
+      // r1's page (design pass Phase 9): when it started, among its details, then its sessions' times on its Conversation.
+      await page!.evaluate(`document.querySelector('[data-area-list] [data-request-opener="r1"]').click()`);
+      await waitFor(`document.querySelector('[data-request-facts]')`, 'r1’s page');
+      const facts: string[] = await page!.evaluate(`[...document.querySelectorAll('[data-request-facts] dd')].map((value) => value.textContent)`);
+      await page!.evaluate(`document.querySelector('[data-request-door=${JSON.stringify(requestPart('conversation'))}]').click()`);
+      await waitFor(`document.querySelector('[data-request-part=${JSON.stringify(requestPart('conversation'))}]')`, 'r1’s Conversation');
+      await page!.evaluate(`document.querySelector('[data-untitled-sessions]')?.click()`);
+      await waitFor(`document.querySelectorAll('[data-request-part=${JSON.stringify(requestPart('conversation'))}] time').length >= 2`, 'the sessions’ times');
+      const onItsPage = { facts: facts.find((value) => value.includes(expected[locale].start)) ?? facts.join(' | '),
+        times: await page!.evaluate(`[...document.querySelectorAll('[data-request-part=${JSON.stringify(requestPart('conversation'))}] time')].map((time) => time.textContent)`) as string[] };
+      // Back to the request, then to the area's list it was opened from.
+      await page!.evaluate('history.back()');
+      await waitFor(`document.querySelector('[data-request-part="request"]')`, 'r1’s page again');
+      await page!.evaluate('history.back()');
+      await waitFor(`document.querySelector('[data-area-list] [data-request-opener="r1"]')`, 'the area’s list again');
+      console.log(`[focus-area-page] times in ${locale}: ${JSON.stringify({ rows, onItsPage })}`);
+      expect({ start: rows.start, words: rows.words, conversations: onItsPage.times }).toEqual({ start: expected[locale].start, words: expected[locale].words, conversations: expected[locale].conversations });
+      expect(onItsPage.facts).toContain(expected[locale].start);
+      for (const text of [rows.start, rows.words, onItsPage.facts ?? '', ...onItsPage.times]) expect({ text, english: ENGLISH_TIME_WORDS.test(text) }).toEqual({ text, english: false });
     }
     expect(fixtureErrors).toEqual([]);
   } finally {
@@ -1163,20 +1170,24 @@ it.skipIf(!chromeExecutablePath)('an edit dialog shows only its own save’s fai
   }
 }, 60_000);
 
-// Phase 6 fix Q-M1: two screens at once, the drawer over its area's page: each change bar shows only its own failure.
-it.skipIf(!chromeExecutablePath)('a move the drawer could not save is offered in the drawer, named, and never on the page under it', async () => {
+// Phase 6 fix Q-M1: a failed attempt belongs to the screen that made it, a request's page included (design pass Phase 9).
+it.skipIf(!chromeExecutablePath)('a move a request\'s page could not save is offered on that page, named, and never on the area\'s page it was opened from', async () => {
   try {
     await openPage(`${sampleState('focus-saves-fail')}&focus=fa-sync`);
-    await page!.evaluate(`window.store.getState().openRequestDrawer(window.model().requests.find((request) => request.id === 'r3'))`);
-    await waitFor(`[...document.querySelectorAll('[role="dialog"] button')].some((button) => window.nameOf(button).startsWith('Move to'))`, 'Move to…');
-    await pressNamed('[role="dialog"] button', '^Move to');
+    await page!.evaluate(`window.store.getState().openRequestPage(window.model().requests.find((request) => request.id === 'r3'))`);
+    await waitFor(`[...document.querySelectorAll('[data-request-page] button')].some((button) => window.nameOf(button).startsWith('Move to'))`, 'Move to a focus area');
+    await pressNamed('[data-request-page] button', '^Move to');
     await waitFor(`document.querySelector('[data-slot="command-input"]')`, 'the search field');
     await page!.send('Input.insertText', { text: 'Viewer' });
     await waitFor(`[...document.querySelectorAll('[data-slot="command-item"]')].map((item) => item.textContent).join('|') === 'Viewer'`, 'the list narrowed to Viewer');
     await page!.evaluate(`document.querySelector('[data-slot="command-item"]').click()`);
-    await waitFor(`document.querySelector('[role="dialog"] [data-change-bar="failed"]')`, 'the drawer’s failed row');
-    const bars = await page!.evaluate(`[...document.querySelectorAll('[data-change-bar="failed"]')].map((bar) => ({ inDrawer: !!bar.closest('[role="dialog"]'), words: bar.querySelector('p').textContent }))`);
-    expect(bars).toEqual([{ inDrawer: true, words: 'Not saved: Moved “Move embeddings into their own table” to Viewer.' }]);
+    await waitFor(`document.querySelector('[data-request-page] [data-change-bar="failed"]')`, 'the request page’s failed row');
+    const bars = await page!.evaluate(`[...document.querySelectorAll('[data-change-bar="failed"]')].map((bar) => ({ onRequestPage: !!bar.closest('[data-request-page]'), words: bar.querySelector('p').textContent }))`);
+    expect(bars).toEqual([{ onRequestPage: true, words: 'Not saved: Moved “Move embeddings into their own table” to Viewer.' }]);
+    // Back on the area's page, nothing offers to try that move again.
+    await page!.evaluate('history.back()');
+    await waitFor(`!document.querySelector('[data-request-page]') && document.querySelector('[data-focus-header] h1')?.textContent === 'Cloud sync'`, 'the Cloud sync page again');
+    expect(await page!.evaluate(`document.querySelectorAll('[data-change-bar="failed"]').length`)).toBe(0);
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();
@@ -1438,7 +1449,7 @@ it.skipIf(!chromeExecutablePath)('Past focus dates a done area by the moment it 
   }
 }, 60_000);
 
-it.skipIf(!chromeExecutablePath)('in French the drawer words what the mapper left unrecorded: a start, a workstream’s and a task’s name, and each source’s kind; My Rules words a rule’s missing time', async () => {
+it.skipIf(!chromeExecutablePath)('in French a request\'s page words what the mapper left unrecorded: a start, a workstream’s and a task’s name, and each source’s kind; My Rules words a rule’s missing time', async () => {
   try {
     await openPage('');
     // r1 as an older worker or a sparse record sends it: no start, a workstream and a task with no name, sources by kind.
@@ -1446,19 +1457,23 @@ it.skipIf(!chromeExecutablePath)('in French the drawer words what the mapper lef
       workstreams: [{ title: null, tasks: [{ name: null, done: false }, { name: 'Draw the wireframe', done: true }] }],
       evidence: [{ kind: 'observation', title: 'Wireframe drawn', href: '/api/work-view/evidence/observation/1' }, { kind: 'summary', title: 'Session wrap-up', href: '/api/work-view/evidence/summary/2' }] }))`);
     await page!.evaluate(`window.setLocale('fr')`);
-    await page!.evaluate(`window.store.getState().openRequestDrawer(window.model().requests.find((request) => request.id === 'r1'))`);
-    await waitFor(`document.querySelector('[role="dialog"]')`, 'the drawer');
-    for (const fold of ['Flux de travail', 'Origine']) {
-      await pressNamed('[role="dialog"] [data-slot="collapsible-fold-trigger"]', `^${fold}`);
+    // r1's page: when it started, among its details; then its Records: the workstream, its task and the sources.
+    await page!.evaluate(`window.store.getState().openRequestPage(window.model().requests.find((request) => request.id === 'r1'))`);
+    await waitFor(`document.querySelector('[data-request-facts]')`, 'r1’s page');
+    const facts: string = await page!.evaluate(`document.querySelector('[data-request-facts]').innerText.replace(/\\s+/g, ' ')`);
+    await page!.evaluate(`document.querySelector('[data-request-door=${JSON.stringify(requestPart('records'))}]').click()`);
+    await waitFor(`document.querySelector('[data-request-part=${JSON.stringify(requestPart('records'))}]')`, 'r1’s Records');
+    for (const fold of ['Flux de travail', 'Sources']) {
+      await pressNamed('[data-request-page] [data-slot="collapsible-fold-trigger"]', `^${fold}`);
     }
-    await waitFor(`document.querySelector('[role="dialog"]').innerText.includes('Travail annexe')`, 'the workstream with no name');
+    await waitFor(`document.querySelector('[data-request-page]').innerText.includes('Travail annexe')`, 'the workstream with no name');
     // Its tasks are folded under it.
-    await pressNamed('[role="dialog"] button', '^Travail annexe');
-    await waitFor(`document.querySelector('[role="dialog"]').innerText.includes('Tâche sans titre')`, 'the task with no name');
-    const drawer: string = await page!.evaluate(`document.querySelector('[role="dialog"]').innerText.replace(/\\s+/g, ' ')`);
-    for (const words of ['début non enregistré', 'Travail annexe', 'Tâche sans titre', 'Observation : Wireframe drawn', 'Résumé de session : Session wrap-up']) expect(drawer).toContain(words);
-    for (const english of ['Start not recorded', 'start not recorded', 'Supporting work', 'Untitled task', 'Observation:']) expect(drawer).not.toContain(english);
-    await press('Escape');
+    await pressNamed('[data-request-page] button', '^Travail annexe');
+    await waitFor(`document.querySelector('[data-request-page]').innerText.includes('Tâche sans titre')`, 'the task with no name');
+    const records: string = await page!.evaluate(`document.querySelector('[data-request-page]').innerText.replace(/\\s+/g, ' ')`);
+    expect(facts).toContain('Début non enregistré');
+    for (const words of ['Travail annexe', 'Tâche sans titre', 'Observation : Wireframe drawn', 'Résumé de session : Session wrap-up']) expect(records).toContain(words);
+    for (const english of ['Start not recorded', 'start not recorded', 'Supporting work', 'Untitled task', 'Observation:']) expect(`${facts} ${records}`).not.toContain(english);
     // My Rules: a quote and a rule whose time was not recorded.
     await page!.evaluate(`window.store.getState().goToPage('rules')`);
     await waitFor(`location.search.includes('view=rules') && document.querySelector('blockquote')`, 'My Rules');
@@ -1470,21 +1485,6 @@ it.skipIf(!chromeExecutablePath)('in French the drawer words what the mapper lef
     })()`);
     await waitFor(`document.querySelector('blockquote').innerText.includes('Heure non enregistrée')`, 'the missing time in French');
     expect(await page!.evaluate(`document.body.innerText.includes('Time not recorded')`)).toBe(false);
-    expect(fixtureErrors).toEqual([]);
-  } finally {
-    await closePage();
-  }
-}, 60_000);
-
-it.skipIf(!chromeExecutablePath)('the drawer of a shipped request that ran under a minute says it took under a minute, never "Just started"', async () => {
-  try {
-    await openPage('');
-    await page!.evaluate(`window.store.getState().updateSampleRequest('r4', (request) => ({ ...request, runningForMs: 30000 }))`);
-    await page!.evaluate(`window.store.getState().openRequestDrawer(window.model().requests.find((request) => request.id === 'r4'))`);
-    await waitFor(`document.querySelector('[role="dialog"]')?.innerText.includes('Asked by')`, 'the drawer’s facts line');
-    const facts: string = await page!.evaluate(`[...document.querySelectorAll('[role="dialog"] p')].map((line) => line.textContent).find((text) => text.startsWith('Asked by'))`);
-    expect(facts).toContain('under a minute');
-    expect(facts).not.toContain('Just started');
     expect(fixtureErrors).toEqual([]);
   } finally {
     await closePage();

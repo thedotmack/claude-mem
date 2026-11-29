@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { assertConsistentRequest, EVIDENCE_KINDS } from '../data.ts'
 import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, UNNAMED_TOOL, conversationToolWords, evidenceShown, nextStepShown, recordedStart, recordedTaskName, recordedWorkstreamTitle, toWorkModel } from './to-work-model.ts'
 import type { WorkViewHumanRequest, WorkViewSnapshot } from './work-view-api-types.ts'
+import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from '../../../../services/work-view/request-limits.mjs'
 import { myworkFr } from '../../../i18n/mywork-fr.ts'
 import { myworkKo } from '../../../i18n/mywork-ko.ts'
 import { myworkTr } from '../../../i18n/mywork-tr.ts'
@@ -598,6 +599,45 @@ test('recorded observations without work-state items do not claim no agent work 
   assert.deepEqual(model.requests[0].next, { who: 'bot', missing: 'not-recorded' })
 })
 
+test('a request names the conversation its newest record was written in, read before records with no words are left out (design pass Phase 9)', () => {
+  const at = Date.parse('2026-10-21T12:00:00Z')
+  const key = (id: string) => JSON.stringify(['conversation', 'claude', id])
+  const record = (id: string, title: string, conversationKey: string | null | undefined, ago: number) => ({ id, kind: 'work-state' as const, title, detail: null,
+    atEpoch: at - ago, url: '/api/work-view/evidence/work-state/7', ...(conversationKey === undefined ? {} : { conversationKey }) })
+  const model = (activity: WorkViewHumanRequest['activity']) => toWorkModel(snapshotWith([{ ...syntheticRequest(), activity }]), Date.parse('2026-10-22T12:00:00Z')).requests[0]
+  const newest = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  const older = '1b2c3d4e-4e5f-4a6b-8c7d-9e0f1a2b3c4d'
+  assert.deepEqual(model([record('w1', 'Sweep saved', key(newest), 0), record('w2', 'Cards built', key(older), 1000)]).latestRecordConversation, { platform: 'claude', conversationSessionId: newest })
+  // The newest record has no words to list (cleaned to nothing), so the next one is the first row; its session is still
+  // an older record's, not the latest update's.
+  const wordless = model([record('w1', '```\nls\n```', key(newest), 0), record('w2', 'Cards built', key(older), 1000)])
+  assert.deepEqual([wordless.granular.length, wordless.latestRecordConversation], [1, { platform: 'claude', conversationSessionId: newest }])
+  // The worker linked no conversation to the newest record (no call wrote it itself), or an older worker sent no key.
+  assert.equal(model([record('w1', 'Sweep saved', null, 0), record('w2', 'Cards built', key(older), 1000)]).latestRecordConversation, undefined)
+  assert.equal(model([record('w1', 'Sweep saved', undefined, 0)]).latestRecordConversation, undefined)
+})
+
+test('a request with as many records as the worker keeps says the list may be cut; one with fewer does not (design pass Phase 9)', () => {
+  const at = Date.parse('2026-10-21T12:00:00Z')
+  const records = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `w${index}`, kind: 'work-state' as const, title: `Update ${index}`, detail: null, atEpoch: at - index * 1000, url: '/api/work-view/evidence/work-state/7' }))
+  const model = (count: number) => toWorkModel(snapshotWith([{ ...syntheticRequest(), activity: records(count) }]), Date.parse('2026-10-22T12:00:00Z')).requests[0]
+  assert.equal(model(REQUEST_RECORD_LIMIT).recordsAtLimit, true)
+  assert.equal(model(REQUEST_RECORD_LIMIT - 1).recordsAtLimit, undefined)
+})
+
+test('the owner\'s words in a request\'s prompts keep their line breaks, code and markdown, whole up to the worker\'s own cut (design pass Phase 9)', () => {
+  const ask = `Fix the sweep:\n\n1. Keep \`fix/$n\` as typed\n2. Run **this**:\n\n\`\`\`\nbun test\n\`\`\`\n${'Word '.repeat(150)}end of the ask`
+  const raw: WorkViewHumanRequest = { ...syntheticRequest(), original: { text: `<system-reminder>Injected</system-reminder>\r\n${ask}`, atEpoch: Date.UTC(2026, 9, 18) } }
+  const [request] = toWorkModel(snapshotWith([raw]), Date.parse('2026-10-22T12:00:00Z')).requests
+  assert.ok(ask.length > 800 && ask.length < REQUEST_ASK_CHARS)
+  assert.equal(request.prompts[0].quote, ask)
+  // An older worker's longer text is cut where the worker cuts, never shorter.
+  const long = `${'Word '.repeat(REQUEST_ASK_CHARS)}end`
+  const [cut] = toWorkModel(snapshotWith([{ ...syntheticRequest(), original: { text: long, atEpoch: Date.UTC(2026, 9, 18) } }]), Date.parse('2026-10-22T12:00:00Z')).requests
+  assert.equal(cut.prompts[0].quote.length, REQUEST_ASK_CHARS)
+  assert.ok(long.startsWith(cut.prompts[0].quote.slice(0, -1)))
+})
+
 for (const status of ['shipped', 'blocked']) {
   test(`a newer ${status} lifecycle hides an older partial review summary while retaining its readings`, () => {
     const raw = reviewedGroup()
@@ -625,7 +665,8 @@ for (const state of ['unavailable', 'current']) {
 }
 
 test('a group title that repeats the prompt is marked, even past the part the card quotes', () => {
-  const long = `${'Context. '.repeat(60)}\nGOAL: Move billing to the new processor`
+  // Past the characters a quote keeps (request-limits.mjs REQUEST_ASK_CHARS, the worker's own cut).
+  const long = `${'Context. '.repeat(Math.ceil(REQUEST_ASK_CHARS / 'Context. '.length))}\nGOAL: Move billing to the new processor`
   const raw: WorkViewHumanRequest = { ...syntheticRequest(), titleSource: 'request-group', title: 'Move billing to the new processor', original: { text: long, atEpoch: Date.UTC(2026, 9, 18) } }
   const [copied] = toWorkModel(snapshotWith([raw]), Date.parse('2026-10-22T12:00:00Z')).requests
   assert.equal(copied.titleRepeatsPrompt, true)

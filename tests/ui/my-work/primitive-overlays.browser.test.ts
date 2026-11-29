@@ -10,11 +10,10 @@ import {
 /*
  * Phase 1 (pro-max-v16) accessibility claims for the My Work primitives that open, announce or fold things:
  * Alert's quiet default role, Progress reporting its value, Tooltip and HoverCard triggers reachable by Tab and open on
- * keyboard focus and on tap, Dialog and Sheet returning focus to a plain opener, the fold row and close buttons at
+ * keyboard focus and on tap, Dialog returning focus to a plain opener, the fold row and close buttons at
  * 44px, menu rows at 40px, a single spinner announcement, the short/long scroll area, table rows that open by key,
  * and the status marks (G11), missing next step (G3) and progress meter bits. Real Tailwind CSS, real Chrome input.
- * Phase 1 fix round: a sheet opened without a pointer starts on its panel (no tooltip over its title, one Escape
- * closes it); a keyboard-opened tooltip survives the scroll its focus causes; a dialog opened from a menu item returns
+ * Phase 1 fix round: a keyboard-opened tooltip survives the scroll its focus causes; a dialog opened from a menu item returns
  * focus to the menu's trigger; an aria-disabled menu trigger does not open; a tooltip around a toggle group item keeps
  * the group one Tab stop; Keep editing returns to the field and a dialog its parent closed reopens without asking.
  */
@@ -43,12 +42,11 @@ const FIXTURE_SOURCE = `
   import { HoverCard, HoverCardContent, HoverCardTrigger } from './src/ui/my-work/src/components/ui/hover-card';
   import { Progress } from './src/ui/my-work/src/components/ui/progress';
   import { ScrollArea } from './src/ui/my-work/src/components/ui/scroll-area';
-  import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from './src/ui/my-work/src/components/ui/sheet';
   import { Spinner } from './src/ui/my-work/src/components/ui/spinner';
   import { Table, TableBody, TableCell, TableRow } from './src/ui/my-work/src/components/ui/table';
   import { ToggleGroup, ToggleGroupItem } from './src/ui/my-work/src/components/ui/toggle-group';
   import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './src/ui/my-work/src/components/ui/tooltip';
-  import { NextMove, ProgressMeter, StateBadge } from './src/ui/my-work/src/components/bits';
+  import { NextMove, StateBadge } from './src/ui/my-work/src/components/bits';
   import { NEXT_STEP_NOT_RECORDED } from './src/ui/my-work/src/live/to-work-model';
   window.React = React;
   window.rowActivations = 0;
@@ -68,16 +66,12 @@ const FIXTURE_SOURCE = `
     }, { capture: true, passive: true });
   }
   const STATES = ['your-move', 'needs-check', 'working', 'idle', 'shipped'];
-  const finishedRequest = { state: 'shipped', estimate: null, progress: { percent: 100, readings: 2, reviewedAt: '3:25 pm', completedAt: 'Nov 14 at 9:54 pm', history: [80, 100] } };
-  const unreviewedRequest = { state: 'idle', estimate: null, progress: { percent: null, readings: 0, reviewedAt: '—', history: [] } };
   function Fixture() {
     const [dialogOpen, setDialogOpen] = React.useState(false);
     const [draft, setDraft] = React.useState('');
-    const [sheetOpen, setSheetOpen] = React.useState(false);
     const [renameOpen, setRenameOpen] = React.useState(false);
-    // What a page does without a pointer: opens the drawer from a link or a reload, closes a dialog after a save.
+    // What a page does without a pointer: closes a dialog after a save.
     React.useEffect(() => {
-      window.openSheetWithoutPointer = () => setSheetOpen(true);
       window.closeRuleDialogFromParent = () => setDialogOpen(false);
     }, []);
     return (
@@ -99,16 +93,6 @@ const FIXTURE_SOURCE = `
               <DialogFooter showCloseButton><Button>Save rule</Button></DialogFooter>
             </DialogContent>
           </Dialog>
-          <Button id="open-sheet" variant="outline" onClick={() => setSheetOpen(true)}>Open request</Button>
-          <Sheet open={sheetOpen} onOpenChange={setSheetOpen}>
-            <SheetContent>
-              <SheetHeader className="border-b">
-                <p><Tooltip><TooltipTrigger asChild><span id="sheet-agent-icon" className="inline-flex size-7 items-center justify-center rounded-lg border">A</span></TooltipTrigger><TooltipContent>Agent in the drawer</TooltipContent></Tooltip></p>
-                <SheetTitle>A request</SheetTitle><SheetDescription>Details</SheetDescription>
-              </SheetHeader>
-              <div id="sheet-body" style={{ minHeight: 2400 }}>Long body</div>
-            </SheetContent>
-          </Sheet>
           <Collapsible><CollapsibleFoldTrigger id="fold-trigger" count="3 parts">Build story</CollapsibleFoldTrigger><CollapsibleContent>Story</CollapsibleContent></Collapsible>
           <DropdownMenu>
             <DropdownMenuTrigger asChild><Button id="menu-trigger" variant="outline">Change area</Button></DropdownMenuTrigger>
@@ -141,8 +125,6 @@ const FIXTURE_SOURCE = `
           <div id="next-legacy"><NextMove next={{ who: 'bot', text: NEXT_STEP_NOT_RECORDED }} /></div>
           <div id="next-legacy-dash"><NextMove next={{ who: 'bot', text: NEXT_STEP_NOT_RECORDED }} whenMissing="dash" /></div>
           <div id="next-human"><NextMove next={{ who: 'human', text: 'Confirm the release notes' }} /></div>
-          <div id="meter-finished"><ProgressMeter request={finishedRequest} /></div>
-          <div id="meter-unreviewed"><ProgressMeter request={unreviewedRequest} /></div>
           {/* A trigger far below the fold: Tab to it scrolls the page, as on a long home page. 1800px is twice the
               900px test viewport, so the trigger always starts off screen. */}
           <Button id="before-far-tooltip" variant="outline">Before the far tooltip</Button>
@@ -450,66 +432,10 @@ describeWithChrome('My Work overlay and status primitives in Chrome', () => {
     await waitFor(`!document.querySelector('[data-slot=dialog-content]')`, 'Discard to close the dialog');
   });
 
-  it('Sheet keeps its header and 44px close in view while the middle scrolls, and returns focus to its opener', async () => {
-    await tabUntil(`active.id === 'open-sheet'`);
-    await press('Enter');
-    await waitFor(`!!document.querySelector('[data-slot=sheet-content]')`, 'the sheet to open');
-    // The panel slides in over 200ms (SheetContent duration-200); 300ms lets it land before it is measured.
-    await page!.evaluate('new Promise(resolve => setTimeout(resolve, 300))');
-    // Focus starts on the panel itself, so its first control's tooltip is not open over the title.
-    expect(await page!.evaluate(`({ panel: document.activeElement?.dataset.slot, tooltip: !!document.querySelector('[data-slot=tooltip-content]') })`))
-      .toEqual({ panel: 'sheet-content', tooltip: false });
-    await page!.evaluate(`document.querySelector('[data-slot=sheet-content]').scrollTop = 1200`);
-    await page!.settle();
-    const scrolled = await page!.evaluate(`(() => { const panel = document.querySelector('[data-slot=sheet-content]');
-      const panelBox = panel.getBoundingClientRect();
-      const close = panel.querySelector('[data-slot=sheet-close]').getBoundingClientRect();
-      const header = panel.querySelector('[data-slot=sheet-header]').getBoundingClientRect();
-      return { scrollTop: panel.scrollTop, closeTop: close.top - panelBox.top, closeHeight: close.height, headerTop: header.top - panelBox.top,
-        width: panelBox.width, edge: getComputedStyle(panel).borderLeftWidth }; })()`);
-    expect(scrolled.scrollTop).toBeGreaterThan(1000);
-    expect(scrolled.closeTop).toBeGreaterThanOrEqual(0);
-    expect(scrolled.closeTop).toBeLessThan(20);
-    expect(scrolled.closeHeight).toBeGreaterThanOrEqual(44);
-    expect(Math.abs(scrolled.headerTop)).toBeLessThan(1);
-    // One width for every side panel: max-w-xl (36rem) at the 16px root.
-    expect(scrolled.width).toBe(576);
-    expect(scrolled.edge).toBe('1px');
-    await press('Escape');
-    await waitFor(`!document.querySelector('[data-slot=sheet-content]') && document.activeElement.id === 'open-sheet'`, 'focus back on the sheet opener');
-  });
-
-  it('a sheet opened without a pointer (a link, a reload) starts on its panel: no tooltip over the title, one Escape closes it', async () => {
-    // The last input was a key, as after following a link or a reload, so a scripted focus counts as keyboard focus:
-    // before the fix the panel's first control (a tooltip trigger) took that focus and opened its tooltip.
-    await page!.evaluate('document.activeElement?.blur(); window.scrollTo(0, 0)');
-    await press('Tab');
-    await page!.evaluate('window.openSheetWithoutPointer()');
-    await waitFor(`!!document.querySelector('[data-slot=sheet-content]')`, 'the sheet to open');
-    // The panel's 200ms slide-in, as above.
-    await page!.evaluate('new Promise(resolve => setTimeout(resolve, 300))');
-    expect(await page!.evaluate(`({ panel: document.activeElement?.dataset.slot, tooltip: !!document.querySelector('[data-slot=tooltip-content]') })`))
-      .toEqual({ panel: 'sheet-content', tooltip: false });
-    await press('Escape');
-    await waitFor(`!document.querySelector('[data-slot=sheet-content]')`, 'one Escape to close the sheet');
-
-    // Tab from the panel reaches its first control, and that control's tooltip opens on that keyboard focus (G10).
-    await page!.evaluate('window.openSheetWithoutPointer()');
-    await waitFor(`document.activeElement?.dataset.slot === 'sheet-content'`, 'the sheet to open on its panel');
-    await press('Tab');
-    expect(await page!.evaluate('document.activeElement.id')).toBe('sheet-agent-icon');
-    await waitFor(`document.querySelector('[data-slot=tooltip-content]')?.textContent?.includes('Agent in the drawer')`, 'the agent tooltip to open on Tab');
-    // The first Escape closes the tooltip, the top layer; it keeps catching Escape until its 150ms exit ends.
-    await press('Escape');
-    await waitFor(`!document.querySelector('[data-slot=tooltip-content]')`, 'Escape to close the tooltip first');
-    await press('Escape');
-    await waitFor(`!document.querySelector('[data-slot=sheet-content]')`, 'the sheet to close');
-  });
-
   it('the fold row is 44px or taller with its chevron turning, and opens by keyboard', async () => {
     expect(await heightOf('#fold-trigger')).toBeGreaterThanOrEqual(44);
     // At rest its edge is the ≥3:1 control edge (#7a857c here); focused, the ring colour replaces it. (It may hold focus
-    // already: the sheet above returned focus to the element its Tab reached.)
+    // already from the tests above, so it is blurred first.)
     expect(await page!.evaluate(`(() => { document.activeElement?.blur(); return getComputedStyle(document.getElementById('fold-trigger')).borderTopColor; })()`)).toBe('rgb(122, 133, 124)');
     await tabUntil(`active.id === 'fold-trigger'`);
     await press('Enter');
@@ -636,7 +562,7 @@ describeWithChrome('My Work overlay and status primitives in Chrome', () => {
     ]);
   });
 
-  it('state badges carry five different marks, the legacy next-step filler is a missing step, and a finished meter checks', async () => {
+  it('state badges carry five different marks, and the legacy next-step filler is a missing step', async () => {
     const bits = await page!.evaluate(`(() => ({
       marks: [...document.querySelectorAll('#state-badges [data-state-mark]')].map(mark => mark.dataset.stateMark),
       shapes: [...document.querySelectorAll('#state-badges [data-state-mark] > *')].map(shape => {
@@ -647,10 +573,6 @@ describeWithChrome('My Work overlay and status primitives in Chrome', () => {
       legacy: document.getElementById('next-legacy').innerHTML,
       legacyDash: document.getElementById('next-legacy-dash').textContent,
       humanLabel: document.querySelector('#next-human [data-next-move=human] .block').textContent,
-      finished: { now: document.querySelector('#meter-finished [role=progressbar]').getAttribute('aria-valuenow'),
-        label: document.querySelector('#meter-finished [role=progressbar]').getAttribute('aria-label'),
-        check: !!document.querySelector('#meter-finished [data-slot=progress-finished]') },
-      unreviewed: document.querySelector('#meter-unreviewed [role=progressbar]').dataset.valueState,
     }))()`);
     expect(bits.marks).toEqual(['your-move', 'needs-check', 'working', 'idle', 'shipped']);
     expect(new Set(bits.shapes).size).toBe(5);
@@ -659,8 +581,6 @@ describeWithChrome('My Work overlay and status primitives in Chrome', () => {
     expect(bits.legacy).toBe('');
     expect(bits.legacyDash).toBe('—No next step recorded');
     expect(bits.humanLabel).toBe('Your move');
-    expect(bits.finished).toEqual({ now: '100', label: '100% complete', check: true });
-    expect(bits.unreviewed).toBe('unknown');
     await page!.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     expect(await page!.evaluate(`getComputedStyle(document.querySelector('[data-state-mark=working] > span')).animationName`)).toBe('none');
     await page!.send('Emulation.setEmulatedMedia', { features: [] });

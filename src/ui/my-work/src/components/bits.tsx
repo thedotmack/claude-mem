@@ -1,20 +1,17 @@
-import { clockTime, clockTimeOrDay, displayTime, recordedTimeWords } from '@/lib/display-time'
+import { clockTime, clockTimeOrDay, displayTime } from '@/lib/display-time'
 import { useState, type HTMLAttributes, type ReactNode, type Ref } from 'react'
-import { BotIcon, CheckIcon, CircleDashedIcon, FocusIcon, LaptopIcon, RefreshCwIcon, UserIcon } from 'lucide-react'
+import { BotIcon, CheckIcon, LaptopIcon, RefreshCwIcon, UserIcon } from 'lucide-react'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
-import { Progress } from '@/components/ui/progress'
 import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { Req } from '@/spec/req'
-import { isSampleHref, measuredEstimate, SAMPLE_DEVICES, type AgentTool, type LiveState, type NextStepMissing, type Request, type Run } from '@/data'
-import { agentById, deviceById, useStore, useWorkModel, useWorkspace } from '@/store'
-import { ESTIMATE_PREFIX } from '@/live/measured-estimate'
-import { NOT_SORTED_YET_LABEL, focusAreaPlaceWords, resolveFocusAreaId } from '@/live/to-focus-model'
+import { isSampleHref, SAMPLE_DEVICES, type AgentTool, type LiveState, type NextStepMissing, type Request, type Run } from '@/data'
+import { agentById, deviceById, useStore, useWorkspace } from '@/store'
 import { nextStepShown, UNRECORDED_AGENT } from '@/live/to-work-model'
 import { agentRoleWords, deviceName } from '@/lib/agent-words'
 import { nextStepWords } from '@/live/next-step-words'
@@ -105,7 +102,7 @@ export function AgentIcon({ agentId, withDevice = false, showName = true }: { ag
             </span>
             {withDevice ? (
               <Req ids={['R13.4']}>
-                {/* A worktree id is one long word: it wraps instead of running out of the drawer (B #17 F). */}
+                {/* A worktree id is one long word: it wraps instead of running out of its column (B #17 F). */}
                 <span aria-hidden="true" className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                   <span className={unrecorded ? undefined : 'font-medium text-foreground/85'}>{name}</span>
                   {details.map((detail, index) => <span key={index}> · <span className={index === 0 && agent.name !== name ? 'font-mono' : undefined}>{detail}</span></span>)}
@@ -219,42 +216,6 @@ export function StateWords({ state }: { state: LiveState }) {
   )
 }
 
-/**
- * The focus area a request sits in: the area's name or "Other", as a quiet link that opens My Work on that area
- * (c-bits-focus-area-chip). It reads as a link at rest and on touch, underlined, not only on hover, with the hand
- * cursor and a clearer hover. Its mark is the focus frame, the app's word for an area (the corner arrow meant nothing a
- * person would guess). Not placed yet is not the same claim as Other: "Not sorted yet" in upright words with a dashed
- * ring and no link look, until the next refresh places it (it read "Sorting…", italic at 80%, like a broken label).
- * Color is reserved for state, so neither is coloured. 44px on touch through the Button's own rule: its 24px desktop
- * minimum applies only where that rule does not (a plain min-h utility comes after touch-target-size in the stylesheet
- * and beat its 44px, V3). The unplaced words are the focus model's one definition (NOT_SORTED_YET_LABEL). They wrap in a
- * narrow row instead of being cut (plan rule 5: a cut must say what it hides, and these three words hide nothing), and
- * they keep the placed link's heights through the same touch rule, so the header does not change height when the next
- * refresh places the request.
- */
-export function FocusAreaChip({ focusAreaId, onOpen }: { focusAreaId?: string; onOpen?: (focusAreaId: string) => void }) {
-  const { t } = useI18n()
-  const { focusAreas } = useWorkModel()
-  const placed = resolveFocusAreaId(focusAreaId, focusAreas)
-  const label = focusAreaPlaceWords(focusAreaId, focusAreas, t)
-  return (
-    <Req ids={['R16.5']}>
-      {placed ? (
-        <Button variant="bare" data-focus-area="placed" onClick={(event) => { event.stopPropagation(); onOpen?.(placed) }}
-          className="max-w-full gap-1.5 self-start text-xs text-muted-foreground underline decoration-control-edge underline-offset-4 md:not-pointer-coarse:min-h-6 hover-enabled:text-foreground hover-enabled:decoration-current">
-          <FocusIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="truncate">{label}</span>
-        </Button>
-      ) : (
-        <span data-focus-area="not-sorted" className="inline-flex min-w-0 items-center gap-1.5 self-start text-xs text-muted-foreground touch-target-size md:not-pointer-coarse:min-h-6">
-          <CircleDashedIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="min-w-0 break-words">{t(NOT_SORTED_YET_LABEL)}</span>
-        </span>
-      )}
-    </Req>
-  )
-}
-
 /** Whose move a next step is, worded on screen (c-bits-next-move: these words were for screen readers only). */
 const NEXT_MOVE_OWNER_WORDS: Record<Request['next']['who'], string> = {
   human: 'Your move',
@@ -273,7 +234,7 @@ const NEXT_STEP_MISSING_WORDS: Record<NextStepMissing, string> = {
 /**
  * Whose move is next: the agent's or yours (§5), with its words on screen. A person's move is the one thing that gets
  * weight. A missing step (G3: the model's missing value, or an older worker's English filler, both read by
- * nextStepShown) draws nothing on cards and in the drawer (`whenMissing="omit"`); the List passes `"dash"` for "—" with
+ * nextStepShown) draws nothing on cards and pages (`whenMissing="omit"`); the List passes `"dash"` for "—" with
  * the reason read out. `layout="line"` is the List's one-line cell (c-work-list-view: 48px rows): the step cut with an
  * ellipsis after its owner's icon, a person's step in the attention colour, and whose move it is read out first.
  * `layout="lines"` is the same look with the whole step, wrapping under its icon: the rows that give the title a line
@@ -329,85 +290,10 @@ export function NextMove({ next, className, whenMissing = 'omit', layout = 'bloc
   )
 }
 
-/** What the last memory review covered: "2 of 3 workstreams reviewed", with when, in the reader's words (V3). */
-export function reviewCoverage(request: Request, t?: (s: string) => string) {
-  const { coverage, readings } = request.progress
-  const reviewedAt = recordedTimeWords(request.progress.reviewedAtIso, request.progress.reviewedAt, 'time-or-day')
-  const tr = t ?? ((s: string) => s)
-  if (!readings) return tr('Not reviewed yet')
-  if (!coverage) return interpolate(tr('reviewed {reviewedAt}'), { reviewedAt })
-  const template = coverage.total === 1 ? tr('{reviewed} of {total} workstream reviewed {reviewedAt}') : tr('{reviewed} of {total} workstreams reviewed {reviewedAt}')
-  return interpolate(template, { reviewed: coverage.reviewed, total: coverage.total, reviewedAt })
-}
-
-/**
- * Each state's bar fill at full strength: ≥3:1 against the muted track in both themes (the Phase 1 contract; the /75
- * fills were 2.86:1 shipped and 3.00:1 review in light).
- */
-const STATE_PROGRESS_FILL: Record<LiveState, string> = {
-  working: '[&_[data-slot=progress-indicator]]:bg-working-foreground',
-  'needs-check': '[&_[data-slot=progress-indicator]]:bg-review-foreground',
-  'your-move': '[&_[data-slot=progress-indicator]]:bg-attention-foreground',
-  idle: '[&_[data-slot=progress-indicator]]:bg-idle-foreground',
-  shipped: '[&_[data-slot=progress-indicator]]:bg-shipped-foreground',
-}
-
-/**
- * Progress from the last memory review (§5), with the measured-pace estimate only when it exists (decision 3). The bar
- * reports its value, and a request no review measured shows the unknown track, not 0% (c-bits-progress-meter); a
- * finished bar ends in a check; the percent is monospace and dates keep tabular figures (plan rule 9). Nothing on it
- * moves: a light sweep ran on every working bar, and with the board's working cards that broke rule 8's two moving
- * things per view (and a new value is drawn at once). `compact` is the List's cell, on one line for its 48px rows
- * (c-work-list-view, D b20 M 418): a short bar, then the percent in monospace at the right; a request no review measured
- * says so in words.
- */
-export function ProgressMeter({ request, compact = false }: { request: Request; compact?: boolean }) {
-  const { t } = useI18n()
-  const { progress } = request
-  const estimate = measuredEstimate(request)
-  const translatedEstimate = estimate
-    ? (estimate.startsWith(ESTIMATE_PREFIX)
-      ? interpolate(t('at this pace, about {date}'), { date: displayTime(estimate.slice(ESTIMATE_PREFIX.length)) })
-      : t(estimate))
-    : null
-  const bar = (
-    // The bar takes a new value at once (plan rule 8, Phase 6 verify V2): a review that updates many requests in one live
-    // change eased every one of their bars for 0.7 s, each a moving thing.
-    <Progress value={progress.percent} aria-label={progress.percent === null ? t('Not reviewed yet') : interpolate(t('{percent}% complete'), { percent: progress.percent })} className={cn('[&_[data-slot=progress-indicator]]:transition-none', compact && 'w-14 shrink-0', STATE_PROGRESS_FILL[request.state])} />
-  )
-  const finished = progress.percent === 100 && <CheckIcon data-slot="progress-finished" aria-hidden="true" className="size-3.5 shrink-0 stroke-3 text-foreground/80" />
-  if (compact) {
-    return (
-      <Req ids={['R5.9', 'R5.6', 'R5.11']}>
-        <div data-progress="compact" className="flex items-center justify-end gap-2 text-xs">
-          {(progress.readings || progress.completedAt) && progress.percent !== null
-            // The bar's name already says "30% complete", so readers skip the number beside it (it was read twice).
-            ? <>{bar}<span aria-hidden="true" className="w-10 shrink-0 text-right font-medium text-foreground/80 mono-number">{progress.percent}%</span>{finished}</>
-            : <span className="text-muted-foreground">{t('Not reviewed yet')}</span>}
-        </div>
-      </Req>
-    )
-  }
-  return (
-    <Req ids={['R5.9', 'R5.6', 'R5.11']}>
-      <div className="space-y-1.5">
-        <div className="flex items-center gap-1.5">
-          {bar}
-          {finished}
-        </div>
-        <div className="flex flex-wrap justify-between gap-x-2 text-xs text-muted-foreground tabular">
-          <span>{progress.completedAt ? interpolate(t('Completed {completedAt}'), { completedAt: recordedTimeWords(progress.completedAtIso, progress.completedAt) }) : progress.readings ? <><span className="font-medium text-foreground/80 mono-number">{progress.percent}%</span>{` · ${reviewCoverage(request, t)}`}</> : t('Not reviewed yet')}</span>
-          {translatedEstimate && <span>{translatedEstimate}</span>}
-        </div>
-      </div>
-    </Req>
-  )
-}
-
 /**
  * A work-product link (c-bits-product-link). A real link opens a new tab and says so to a screen reader (F: nothing
  * showed that). Fixture links have nothing behind them, so they say so instead of looking real (§12). No href: a
- * recorded item with nothing to open (a commit whose remote is not GitHub), drawn as plain text; the drawer's list
+ * recorded item with nothing to open (a commit whose remote is not GitHub), drawn as plain text; a request page's list
  * offers Copy beside it (deliverable-list.tsx). Other props, such as a tooltip trigger's handlers and its ref, reach
  * the element drawn, so a caller can give a chip its full name on focus.
  */

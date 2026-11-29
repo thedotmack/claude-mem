@@ -41,6 +41,11 @@ export interface WorkViewActivity {
   url: string
   /** The observation's image refs (agent-view.mjs). Absent on image-free rows. Older workers leave it out. */
   media?: WorkViewMediaManifest
+  /**
+   * The conversation it was recorded in, as the worker keys conversations (`["conversation", platform, session id]`,
+   * request-projection.mjs conversationKey); null when no captured call links it. Workers before the design pass leave it out.
+   */
+  conversationKey?: string | null
 }
 
 /** A request's images for its card (request-projection.mjs requestMediaSummary): the number of distinct images its
