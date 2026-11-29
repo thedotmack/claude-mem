@@ -20,7 +20,8 @@ interface BufferedMessage {
    * Set aside after its batch spent its PaidSendBudget (paid-send-budget.ts):
    * never claimed or resent again, and not counted as pending, so newer work
    * behind it keeps flowing. It stays in RAM, visible to getParkedMessages,
-   * until it expires or the session ends.
+   * until it expires, the session ends, or a new live input needs its slot
+   * under the buffer's hard caps (evicted oldest first, and counted).
    */
   parked: boolean;
   /** The `x-client-request-id` of the batch's sends, so a parked message can be traced to them. */
@@ -71,12 +72,19 @@ export class SessionMessageBuffer {
   private nextId = 1;
   /** Inputs discarded by expiry over this worker's lifetime (#6391). */
   private expiredInputCount = 0;
+  /** Parked inputs evicted to make room for live ones over this worker's lifetime. */
+  private evictedParkedInputCount = 0;
 
   constructor(private readonly onMutate?: () => void) {}
 
   /** Total live inputs discarded by expiry, for the worker's status output. */
   getExpiredInputCount(): number {
     return this.expiredInputCount;
+  }
+
+  /** Total parked inputs evicted to make room for live ones, for the worker's status output. */
+  getEvictedParkedInputCount(): number {
+    return this.evictedParkedInputCount;
   }
 
   /**
@@ -98,8 +106,10 @@ export class SessionMessageBuffer {
     // Never build a catch-up obligation. Keep in-flight paid work intact;
     // reject new work when this short-lived buffer is full. Parked messages
     // are diagnostic residue that will never be sent again, so they must not
-    // consume capacity: otherwise a spent paid-send budget silently drops
-    // every later event until the parked batch expires.
+    // block live work: otherwise a spent paid-send budget silently drops
+    // every later event until the parked batch expires. The hard RAM caps
+    // still count every entry, parked ones included, so parked entries give
+    // up their slots (oldest first) to a live input that has room.
     const sessionLiveCount = (this.buffers.get(sessionDbId) ?? [])
       .filter(message => !message.parked).length;
     if (sessionLiveCount >= LIVE_OBSERVER_MAX_SESSION_MESSAGES
@@ -107,6 +117,7 @@ export class SessionMessageBuffer {
       logger.debug('QUEUE', 'Live observer buffer full; skipping event', { sessionId: sessionDbId });
       return 0;
     }
+    this.evictParkedForRoom(sessionDbId);
     if (toolUseId) this.getSeen(sessionDbId).add(toolUseId);
 
     const id = this.nextId++;
@@ -350,6 +361,45 @@ export class SessionMessageBuffer {
     next.claimed = true;
     this.onMutate?.();
     return next;
+  }
+
+  /**
+   * Make room for one live input under the hard caps (per session and
+   * worker-wide, parked entries included) by evicting parked entries, oldest
+   * first. Only called once the live counts are under their caps, so enough
+   * parked entries always exist. Evicted entries keep their dedup ids, so
+   * they can never be enqueued and sent again; the eviction is counted and
+   * logged, never silent.
+   */
+  private evictParkedForRoom(sessionDbId: number): void {
+    const evicted = new Set<BufferedMessage>();
+    const sessionList = this.buffers.get(sessionDbId) ?? [];
+    const sessionParked = sessionList.filter(message => message.parked);
+    for (let index = 0; sessionList.length - evicted.size >= LIVE_OBSERVER_MAX_SESSION_MESSAGES; index++) {
+      evicted.add(sessionParked[index]);
+    }
+    let total = 0;
+    for (const list of this.buffers.values()) total += list.length;
+    if (total - evicted.size >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES) {
+      const parked: BufferedMessage[] = [];
+      for (const list of this.buffers.values()) {
+        for (const message of list) if (message.parked && !evicted.has(message)) parked.push(message);
+      }
+      parked.sort((a, b) => a.id - b.id);
+      for (let index = 0; total - evicted.size >= LIVE_OBSERVER_MAX_TOTAL_MESSAGES; index++) evicted.add(parked[index]);
+    }
+    if (evicted.size === 0) return;
+    for (const [id, list] of this.buffers) {
+      const kept = list.filter(message => !evicted.has(message));
+      if (kept.length !== list.length) this.buffers.set(id, kept);
+    }
+    this.evictedParkedInputCount += evicted.size;
+    logger.warn('QUEUE', 'Evicted parked observer inputs to make room for live input; they were never resent', {
+      sessionId: sessionDbId,
+      evicted: evicted.size,
+      total: this.evictedParkedInputCount,
+    });
+    this.onMutate?.();
   }
 
   /** Live (sendable) messages only; parked batches are never sent again. */

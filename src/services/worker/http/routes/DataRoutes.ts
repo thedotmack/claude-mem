@@ -829,6 +829,9 @@ export class DataRoutes extends BaseRouteHandler {
     // lifetime. Expired work is never replayed, so a rising counter is the only
     // signal that a parallel-session burst outran the observer.
     const expiredObserverInputs = this.sessionManager.getExpiredObserverInputCount();
+    // Additive: parked inputs (never resent) evicted to keep the buffer's hard
+    // caps while new live input arrives.
+    const evictedParkedObserverInputs = this.sessionManager.getEvictedParkedObserverInputCount();
     res.json({
       isProcessing,
       queueDepth,
@@ -836,6 +839,7 @@ export class DataRoutes extends BaseRouteHandler {
       lastSuccessfulStoreAt,
       abandonedStallSessions,
       expiredObserverInputs,
+      evictedParkedObserverInputs,
     });
   });
 

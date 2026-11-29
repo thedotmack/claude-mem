@@ -926,6 +926,15 @@ export class SessionManager {
     return this.buffer.getExpiredInputCount();
   }
 
+  /**
+   * Parked inputs evicted to make room for live ones over this worker's
+   * lifetime. Parked inputs are never resent, so eviction loses nothing that
+   * would have been sent; the counter keeps the eviction visible.
+   */
+  getEvictedParkedObserverInputCount(): number {
+    return this.buffer.getEvictedParkedInputCount();
+  }
+
   async isAnySessionProcessing(): Promise<boolean> {
     return this.getTotalQueueDepth() > 0;
   }
