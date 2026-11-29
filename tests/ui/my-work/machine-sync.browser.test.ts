@@ -15,7 +15,8 @@ failOnCiWithoutChrome('CI requires Chrome for the Machine and sync page.');
  * feed the page reads (a fixture worker's SSE stream, never a real worker). It took over the bar's Live chip and its
  * panel, whose connection words it now says (these checks moved here from tests/ui/work-view/live-indicator.browser.test.ts):
  * - the feed's state and the cloud copy's are separate facts: a cloud copy that fails or lags is named while the feed
- *   stays live, at phone width, in the attention colour, with no sideways scroll;
+ *   stays live, at phone width, in the attention colour, with no sideways scroll; the Live feed row carries the feed's
+ *   own state (data-connection-state) apart from the cloud copy's (data-sync-state);
  * - one status region reads the names out when they change, never the sentence behind them, whose count changes on
  *   every poll: a new count reaches the page and nothing more is heard;
  * - every sentence of the cloud copy's detail is said in the reader's language (Turkish here);
@@ -78,6 +79,7 @@ beforeAll(async () => {
       await Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {})));
       const status = document.querySelector('[role="status"][data-sync-state]');
       return { width: innerWidth, feed: fact('feed')?.textContent ?? null, syncState: state?.textContent ?? null,
+        feedState: document.querySelector('[data-fact="feed"] [data-connection-state]')?.dataset.connectionState ?? null,
         syncColor: state ? getComputedStyle(state).color : null, feedColor: fact('feed') ? getComputedStyle(fact('feed')).color : null,
         upload: fact('upload')?.textContent ?? null, mode: fact('mode')?.textContent ?? null, remaining: fact('remaining')?.textContent ?? null,
         state: status.dataset.syncState, announced: status.textContent, version: fact('version')?.textContent ?? null,
@@ -147,6 +149,8 @@ async function openPage(query = ''): Promise<{ chrome: OwnedChrome; page: DevToo
     const current = await page.evaluate('window.readPage()');
     expect(current.width).toBe(375);
     expect(current.feed).toBe('Live updates');
+    // The Live feed row carries the feed's own state, the one the sync matrix reads (scripts/sync-matrix-e2e.ts).
+    expect(current.feedState).toBe('live');
     expect(current.syncState).toBe('Cloud data current');
     // What waits to upload and how updates arrive are their own facts (the worker counted three records).
     expect([current.upload, current.mode]).toEqual(['3 items', 'HTTP polling']);
@@ -159,6 +163,8 @@ async function openPage(query = ''): Promise<{ chrome: OwnedChrome; page: DevToo
       await page.evaluate(`window.waitForSync(${JSON.stringify(state)})`);
       const rendered = await page.evaluate('window.readPage()');
       expect(rendered.feed).toBe('Live updates');
+      // The feed's state stays its own while the cloud copy's changes: an open stream is told apart from a failed pull.
+      expect([rendered.feedState, rendered.state]).toEqual(['live', state]);
       expect(rendered.syncState).toBe(label);
       // It asks for attention: the attention colour, not the feed's.
       expect(rendered.syncColor).not.toBe(current.syncColor);

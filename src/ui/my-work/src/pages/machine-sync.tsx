@@ -112,7 +112,11 @@ function Fact({ label, children, tone = 'neutral', fact }: { label: string; chil
   )
 }
 
-/** Where the work on this page is read from, and how the live feed is doing. */
+/**
+ * Where the work on this page is read from, and how the live feed is doing. The Live feed row carries the feed's own
+ * state (live/connection-status.ts ConnectionState) as `data-connection-state`, apart from the cloud copy's
+ * `data-sync-state`, so a check can tell an open stream from an offline cloud pull; the sample has no feed and no state.
+ */
 function ThisComputer({ version }: { version: WorkerVersionRead | null }) {
   const { t } = useI18n()
   const { mode } = useWorkspace()
@@ -134,7 +138,8 @@ function ThisComputer({ version }: { version: WorkerVersionRead | null }) {
         <dl className="mt-4 border-t border-border pt-1">
           <Fact label={t('Memory source')} fact="source">{SOURCE_WORDS[sourceKind](t)}</Fact>
           <Fact label={t('Live feed')} fact="feed" tone={sample ? 'neutral' : connection.tone}>
-            {sample ? (mode === 'home' ? t('Streams from the local worker, localhost:37777 (demonstration)') : t('Checks cmem.ai for new sync changes every few seconds (demonstration)')) : t(connection.label)}
+            {sample ? (mode === 'home' ? t('Streams from the local worker, localhost:37777 (demonstration)') : t('Checks cmem.ai for new sync changes every few seconds (demonstration)'))
+              : <span data-connection-state={connection.state}>{t(connection.label)}</span>}
           </Fact>
           {!sample && connection.lastSuccessfulCheckAt && <Fact label={t('Last checked')} fact="checked"><LocalTime iso={connection.lastSuccessfulCheckAt} /></Fact>}
           {version && (
