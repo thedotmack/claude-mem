@@ -87,7 +87,7 @@ let errorSink: ErrorSink | null = null;
 /**
  * Escape raw line breaks in a value that goes into one log record.
  *
- * A log record is one physical line: the viewer (LogsModal.parseLogLine) starts
+ * A log record is one physical line: the viewer (logs-display.ts parseLogText) starts
  * a new entry at every `[timestamp] [LEVEL] [COMPONENT]` prefix, and
  * `readLastLines` counts lines, not records. Tool input is model-controlled text
  * (a `Bash` command, a file path, a URL), so a `\n` inside it used to split the

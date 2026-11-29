@@ -1,4 +1,4 @@
-// A request's next step in the reader's words (components/bits.tsx NextMove, the focus board, a focus page's summary).
+// A request's next step in the reader's words (components/bits.tsx NextMove, Home's lead card, a focus page's summary).
 // Pure, with .ts imports, so `node --test` loads it.
 import { interpolate } from '../../../i18n/locale.ts'
 import type { NextStepKind } from '../data.ts'

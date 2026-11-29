@@ -36,9 +36,23 @@ async function buildViewer() {
       path.join(rootDir, 'src/ui/viewer-template.html'),
       'utf-8'
     );
+    // The pre-paint theme script is built from src/ui/theme-choice.ts (the key and choices' one definition), not typed
+    // into the template. esbuild turns the TypeScript module into one the build can import; it throws when the
+    // template has no mark, which fails the build.
+    const prePaint = await esbuild.build({
+      entryPoints: [path.join(rootDir, 'src/ui/viewer/utils/theme-pre-paint.ts')],
+      bundle: true,
+      write: false,
+      format: 'esm',
+      platform: 'neutral',
+      logLevel: 'error'
+    });
+    const { withViewerThemePrePaintScript } = await import(
+      `data:text/javascript;base64,${Buffer.from(prePaint.outputFiles[0].text).toString('base64')}`
+    );
     fs.writeFileSync(
       path.join(rootDir, 'plugin/ui/viewer.html'),
-      htmlTemplate
+      withViewerThemePrePaintScript(htmlTemplate)
     );
 
     const fontsDir = path.join(rootDir, 'src/ui/viewer/assets/fonts');
@@ -74,7 +88,7 @@ async function buildViewer() {
 
     console.log('✓ React viewer built successfully');
     console.log('  - plugin/ui/viewer-bundle.js');
-    console.log('  - plugin/ui/viewer.html (from viewer-template.html)');
+    console.log('  - plugin/ui/viewer.html (from viewer-template.html, with the pre-paint theme script)');
     console.log('  - plugin/ui/work-view/* (My Work app, Vite build of src/ui/my-work)');
     console.log('  - plugin/ui/assets/fonts/* (font files)');
     console.log(`  - plugin/ui/icon-thick-*.svg (${iconFiles.length} icon files)`);

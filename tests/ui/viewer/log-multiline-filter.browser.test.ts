@@ -44,42 +44,44 @@ for (const truncated of [false, true]) {
       const bundle = compileBrowserFixture(`
           import React from 'react';
           import { createRoot } from 'react-dom/client';
-          import { LogsDrawer } from './src/ui/viewer/components/LogsModal';
-          createRoot(document.getElementById('root')).render(<LogsDrawer isOpen={true} onClose={() => {}} />);
+          import { LogsPage } from './src/ui/viewer/components/LogsPage';
+          createRoot(document.getElementById('root')).render(<LogsPage />);
           async function settle() { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); }
           function messages() {
-            const text = document.querySelector('.console-content').textContent;
+            const text = document.querySelector('.mem-logs-list').textContent;
             return {
               debug: text.includes('OWNED_DEBUG_PAYLOAD'),
               error: text.includes('OWNED_ERROR_FRAME'),
               db: text.includes('OWNED_DB'),
               raw: text.includes('OWNED_UNCLASSIFIED'),
-              payloadRaw: [...document.querySelectorAll('.log-line-raw')].some(x => x.textContent.includes('OWNED_DEBUG_PAYLOAD')),
+              payloadRaw: [...document.querySelectorAll('.mem-log-raw')].some(x => x.textContent.includes('OWNED_DEBUG_PAYLOAD')),
             };
           }
-          function section(label) { return [...document.querySelectorAll('.console-filter-section')].find(x => x.textContent.startsWith(label)); }
+          // The severity control in the first row, and a component's tick box behind Filter.
+          function severity(words) { return [...document.querySelectorAll('.mem-logs-level')].find(x => x.textContent.startsWith(words)); }
+          function component(words) { return [...document.querySelectorAll('.mem-logs-choices label')].find(x => x.textContent === words).querySelector('input'); }
           (async () => {
             try {
               const deadline = Date.now() + 10000;
-              while (!document.querySelector('.log-message')) {
+              while (!document.querySelector('.mem-log-message')) {
                 if (Date.now() > deadline) throw new Error('Logs did not load');
                 await new Promise(resolve => setTimeout(resolve, 10));
               }
               await settle();
               const report = { initial: messages() };
-              const levels = section('Levels:');
-              for (const title of ['Debug', 'Info', 'Warn']) levels.querySelector('[title="' + title + '"]').click();
+              severity('Errors').click();
               await settle();
               report.errorOnly = messages();
-              for (const title of ['Debug', 'Info', 'Warn']) levels.querySelector('[title="' + title + '"]').click();
+              severity('All levels').click();
               await settle();
-              const components = section('Components:');
-              components.querySelector('.console-filter-action').click(); await settle();
+              document.querySelector('.mem-logs-filter').click(); await settle();
+              const selectAll = () => document.querySelector('.mem-logs-select');
+              selectAll().click(); await settle();
               report.none = messages();
-              components.querySelector('[title="Worker"]').click(); await settle();
+              component('Worker').click(); await settle();
               report.worker = messages();
-              components.querySelector('[title="Worker"]').click(); await settle();
-              components.querySelector('.console-filter-action').click(); await settle();
+              component('Worker').click(); await settle();
+              selectAll().click(); await settle();
               report.all = messages();
               await fetch('/result', { method: 'POST', body: JSON.stringify(report) });
             } catch (error) { await fetch('/result', { method: 'POST', body: JSON.stringify({ failure: String(error) }) }); }

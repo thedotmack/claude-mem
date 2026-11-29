@@ -12,13 +12,13 @@ function subscribeToSystemTheme(onChange: () => void) {
 const systemPrefersDark = () => window.matchMedia(SYSTEM_DARK_QUERY).matches
 
 /**
- * Keeps <html> on the chosen theme (G8), following the operating system while the choice is "system". `lightOnly` is
- * the install funnel (setup), which draws one light canvas whatever the choice; it also removes a dark class the
- * pre-paint script set before setup opened. A layout effect, so a change lands before the browser paints it.
+ * Keeps <html> on the chosen theme (G8), following the operating system while the choice is "system". Every screen
+ * follows it, the install funnel (setup) included since the design pass (Phase 12: setup looks like the app, in both
+ * themes). A layout effect, so a change lands before the browser paints it.
  */
-export function useAppliedTheme(choice: ThemeChoice, lightOnly: boolean): ResolvedTheme {
+export function useAppliedTheme(choice: ThemeChoice): ResolvedTheme {
   const systemDark = useSyncExternalStore(subscribeToSystemTheme, systemPrefersDark, () => false)
-  const resolved: ResolvedTheme = lightOnly ? 'light' : resolveTheme(choice, systemDark)
+  const resolved: ResolvedTheme = resolveTheme(choice, systemDark)
   useLayoutEffect(() => { document.documentElement.classList.toggle('dark', resolved === 'dark') }, [resolved])
   return resolved
 }

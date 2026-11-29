@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useI18n, interpolate } from '../../i18n';
 import { formatCount } from '../utils/formatters';
-import { CheckIcon, ChevronDownIcon, FilterIcon, SearchIcon } from './icons';
+import { CheckIcon, ChevronDownIcon, FolderIcon, SearchIcon } from './icons';
 import { hasEveryWord } from '../utils/search';
 
 // UI UX Pro Max `virtualize-lists`: draw 50 matches, then offer the rest with their count.
@@ -14,8 +14,9 @@ interface ProjectPickerProps {
 }
 
 /**
- * The labelled, searchable Project filter (a combobox with a listbox): typing
- * narrows hundreds of projects, Arrow keys move, Enter chooses, Escape closes.
+ * The All projects picker (design pass Phase 11, Codex D17): a button that reads the project shown ("All projects")
+ * and opens a searchable list (a combobox with a listbox): typing narrows hundreds of projects, Arrow keys move,
+ * Enter chooses, Escape closes. Its name is still "Project, <value>": the word is read, not shown.
  */
 export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps) {
   const { t } = useI18n();
@@ -28,7 +29,7 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const labelId = useId(), valueId = useId(), listId = useId(), optionPrefix = useId();
-  const allLabel = t('All Projects');
+  const allLabel = t('All projects');
 
   // The viewer's one search rule (hasEveryWord): every word of the query, in any case.
   const matches = useMemo(() => projects.filter(project => hasEveryWord(project, query)), [projects, query]);
@@ -86,11 +87,11 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
 
   return (
     <div className={`project-picker${value ? ' project-picker--filtered' : ''}`} ref={wrapperRef}>
-      <span className="project-picker-label" id={labelId}>{t('Project')}</span>
+      <span className="visually-hidden" id={labelId}>{t('Project')}</span>
       <button
         ref={triggerRef}
         type="button"
-        className="project-picker-trigger"
+        className="mem-btn project-picker-trigger"
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-labelledby={`${labelId} ${valueId}`}
@@ -98,9 +99,9 @@ export function ProjectPicker({ projects, value, onChange }: ProjectPickerProps)
         onClick={() => (open ? close(false) : setOpen(true))}
         onKeyDown={event => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); setOpen(true); } }}
       >
-        <span className="project-picker-icon" aria-hidden="true"><FilterIcon size={16} /></span>
+        <FolderIcon size={18} />
         <span className="project-picker-value" id={valueId}>{current}</span>
-        <span className="project-picker-chevron" aria-hidden="true"><ChevronDownIcon size={14} /></span>
+        <ChevronDownIcon size={16} />
       </button>
       <div className="project-picker-popover" role="dialog" aria-label={t('Choose a project')} hidden={!open}>
         <div className="project-picker-search">

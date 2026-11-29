@@ -1,0 +1,11 @@
+/* An area's concept illustration (focus-artwork.tsx FocusArtwork), kept from the focus board's stylesheet when design
+   pass Phase 7 deleted the board: setup's reveal draws it, and Find work's area results draw it as a 56px square
+   (.artwork-compact). An area's page draws its picture in a box of its own (pages/focus-area.tsx). */
+.focus-artwork { position: relative; margin: 0; overflow: hidden; background: #f2eae0; aspect-ratio: 2; }
+.focus-artwork img { width: 100%; height: 100%; object-fit: contain; }
+.focus-artwork figcaption { position: absolute; bottom: .5rem; right: .6rem; color: #5d5049; background: #fff9; border-radius: 4px; padding: .1rem .35rem; font-size: .6rem; }
+.dark .focus-artwork { background: #463d36; }
+/* Compact: a 56px square picture (c-focus-artwork). */
+.artwork-compact .focus-artwork { flex: none; width: 56px; height: 56px; aspect-ratio: 1; border-radius: 8px; }
+.artwork-compact .focus-artwork img { object-fit: cover; }
+.artwork-compact .focus-artwork figcaption { display: none; }
