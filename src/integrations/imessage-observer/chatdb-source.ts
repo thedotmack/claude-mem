@@ -267,8 +267,17 @@ export class ChatDbSource implements MessageSource {
          GROUP BY c.ROWID
          ORDER BY last_ms DESC`,
       );
+      const membersByChat = new Map<number, string[]>();
+      for (const member of db.all<{ chat_id: number; address: string }>(
+        'SELECT chj.chat_id, h.id AS address FROM chat_handle_join chj JOIN handle h ON h.ROWID = chj.handle_id ORDER BY chj.chat_id, h.ROWID',
+      )) {
+        if (!member.address) continue;
+        const members = membersByChat.get(member.chat_id);
+        if (members) members.push(member.address);
+        else membersByChat.set(member.chat_id, [member.address]);
+      }
       return rows.map(row => {
-        const addresses = this.members(db, row.rowid).map(p => p.address);
+        const addresses = membersByChat.get(row.rowid) ?? [];
         const isGroup = row.style === GROUP_STYLE || row.guid.includes(';+;');
         return {
           guid: row.guid,
@@ -396,12 +405,18 @@ export class ChatDbSource implements MessageSource {
 
     const assocType = row.assoc_type ?? 0;
     if (assocType !== 0) {
-      const reaction = TAPBACKS[assocType];
+      const removed = assocType >= 3000 && assocType <= 3006;
+      const reaction = TAPBACKS[removed ? assocType - 1000 : assocType];
       if (!reaction || !row.assoc_guid) return null;
       // "p:0/GUID" (part 0 of a message) or "bp:GUID".
       const target = row.assoc_guid.replace(/^(?:p:\d+\/|bp:)/, '');
+      const part = /^p:(\d+)\//.exec(row.assoc_guid)?.[1];
       const word = reaction === 'emoji' ? (row.assoc_emoji?.trim() || 'an emoji') : reaction;
-      return { type: 'reaction', chatGuid, messageGuid: target, sender, isFromMe, reaction: word, occurredAt };
+      return {
+        type: 'reaction', chatGuid, messageGuid: target, sender, isFromMe, reaction: word, occurredAt,
+        ...(removed ? { removed: true } : {}),
+        ...(part !== undefined ? { targetPartIndex: Number(part) } : {}),
+      };
     }
 
     const text = this.textOf(row);
