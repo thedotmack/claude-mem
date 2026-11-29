@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { withViewerThemePrePaintScript } from '../../src/ui/viewer/utils/theme-pre-paint';
 
 /**
  * Shared plumbing for the `*.browser.test.ts` files: find Chrome, compile a
@@ -135,9 +136,9 @@ export const FITS_THE_WINDOW = { windowIsTheWidth: true, pageIsTheWindowLessAScr
 export const htmlResponse = (html: string) => new Response(html, { headers: { 'Content-Type': 'text/html' } });
 export const scriptResponse = (script: string) => new Response(script, { headers: { 'Content-Type': 'application/javascript' } });
 
-/** The real viewer page; it loads its bundle from `/viewer-bundle.js`. */
+/** The real viewer page as the build writes it (its pre-paint theme script in place); it loads `/viewer-bundle.js`. */
 export function readViewerTemplateHtml(): string {
-  return readFileSync(join(REPOSITORY_ROOT, 'src/ui/viewer-template.html'), 'utf8');
+  return withViewerThemePrePaintScript(readFileSync(join(REPOSITORY_ROOT, 'src/ui/viewer-template.html'), 'utf8'));
 }
 
 /** The viewer template's stylesheet, for fixtures that render one component. */

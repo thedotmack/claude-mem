@@ -74,3 +74,42 @@ describe('observation images ride the work view snapshot', () => {
     expect(Object.hasOwn(request, 'media')).toBe(false);
   });
 });
+
+describe('a request\'s records name the conversation they were recorded in (design pass Phase 9)', () => {
+  it('each observation row carries its session\'s conversation key, as the request\'s conversations are keyed', () => {
+    const database = databaseWithImages();
+    const state = reduceWorkState([], { currentProject: 'repo', currentProjectScope: ['repo'] });
+    const [request] = buildAgentView(state, readAgentRecords(database, { workState: state, now: NOW }), { now: NOW }).humanRequests;
+    const key = JSON.stringify(['conversation', 'claude', 'content-1']);
+    expect(request.conversationKeys).toContain(key);
+    // My Work's Conversation door leads with the session the newest record names (pages/request.tsx).
+    expect([...new Set(request.activity.map((entry: any) => entry.conversationKey))]).toEqual([key]);
+  });
+
+  // A work-state update (no database: the recorded list entries and captured calls as readAgentRecords hands them over,
+  // as agent-view-attribution.test.mjs builds them).
+  const session = { id: 3, project: 'repo', platform_source: 'codex', memory_session_id: 'memory-three', content_session_id: 'session-three', status: 'active', started_at_epoch: NOW - 600_000 };
+  const started = { task: 'Build the gallery', status: 'doing', progress: 'Started the gallery.' };
+  const entry = (id: number, fields: object, at: number) => ({ id, project: 'repo', list_name: 'gallery', fields: JSON.stringify(fields), created_at_epoch: at });
+  const call = (id: number, fields: object, at: number) => ({ id, project: 'repo', platform_source: 'codex', agent_id: null, agent_type: 'main',
+    session_db_id: session.id, memory_session_id: session.memory_session_id, content_session_id: session.content_session_id,
+    prompt_number: 1, tool_input: JSON.stringify({ list: 'gallery', fields }), created_at_epoch: at });
+  const workStateRows = (entries: object[], calls: object[]) => {
+    const view = buildAgentView(reduceWorkState(entries, { currentProject: 'repo', currentProjectScope: ['repo'] }), { sessions: [session], calls }, { now: NOW });
+    return { view, rows: view.agents.flatMap((agent: any) => agent.activity).filter((row: any) => row.kind === 'work-state') };
+  };
+
+  it('a work-state update names the conversation whose captured call wrote it', () => {
+    const { rows } = workStateRows([entry(1, started, NOW - 120_000)], [call(10, started, NOW - 120_000)]);
+    expect(rows.map((row: any) => [row.id, row.conversationKey])).toEqual([['work-state:1', JSON.stringify(['conversation', 'codex', 'session-three'])]]);
+  });
+
+  it('a newer update no call wrote names no conversation, though the work stays credited to the older write\'s session', () => {
+    const later = { task: 'Build the gallery', progress: 'A saved update arrived from somewhere else.' };
+    const { view, rows } = workStateRows([entry(1, started, NOW - 120_000), entry(2, later, NOW - 1_000)], [call(10, started, NOW - 120_000)]);
+    // The row is the newest write's; the session that made the older one may not have made it.
+    expect(rows.map((row: any) => [row.id, row.conversationKey])).toEqual([['work-state:2', null]]);
+    const work = view.agents.flatMap((agent: any) => agent.work).find((item: any) => item.title === 'Build the gallery');
+    expect(work.attribution.meaning).toBe('latest-linked-update-author');
+  });
+});

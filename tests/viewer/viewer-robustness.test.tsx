@@ -88,6 +88,7 @@ describe('session pages', () => {
       items={items} isLoading={false} hasMore={false} onLoadMore={() => {}} onDeleted={() => {}} onBack={() => {}} />);
     expect(html).toContain('data-windowed="true"');
     expect(html.match(/role="listitem"/g)!.length).toBeLessThan(120);
-    expect(html).toContain('aria-label="Find in this session"');
+    // The search is named "Find in this session", by its own label or an aria-label.
+    expect(html).toMatch(/aria-label="Find in this session"|<span class="visually-hidden">Find in this session<\/span>/);
   });
 });

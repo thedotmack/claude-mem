@@ -34,7 +34,7 @@ for (const scenario of ['first-page', 'older-page', 'project-switch'] as const) 
             await fetch('/ready');
             const deadline=Date.now()+20000;
             if(${JSON.stringify(scenario)}==='project-switch') {
-              while(!document.querySelector('.session-card-name')) {
+              while(!document.querySelector('.mem-session-name')) {
                 if(Date.now()>deadline)throw Error('No initial session');
                 await new Promise(resolve=>setTimeout(resolve,10));
               }
@@ -50,11 +50,11 @@ for (const scenario of ['first-page', 'older-page', 'project-switch'] as const) 
             const retry=[...document.querySelectorAll('button')].find(x=>x.textContent==='Retry');
             if(retry) retry.click();
             const end=Date.now()+10000;
-            while(retry && ![...document.querySelectorAll('.session-card-name')].some(x=>x.textContent==='Recovered') && Date.now()<end)
+            while(retry && ![...document.querySelectorAll('.mem-session-name')].some(x=>x.textContent==='Recovered') && Date.now()<end)
               await new Promise(resolve=>setTimeout(resolve,10));
             await fetch('/result',{method:'POST',body:JSON.stringify({before,hasRetry:!!retry,
-              names:[...document.querySelectorAll('.session-card-name')].map(x=>x.textContent),
-              recovered:[...document.querySelectorAll('.session-card-name')].some(x=>x.textContent==='Recovered')})});
+              names:[...document.querySelectorAll('.mem-session-name')].map(x=>x.textContent),
+              recovered:[...document.querySelectorAll('.mem-session-name')].some(x=>x.textContent==='Recovered')})});
           }
           run().catch(error=>fetch('/result',{method:'POST',body:JSON.stringify({failure:String(error)})}));
         `);
