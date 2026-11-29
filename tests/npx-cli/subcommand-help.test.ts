@@ -100,6 +100,8 @@ describe('npx CLI subcommand --help', () => {
     ['hermes', 'uninstall'],
     ['devin', 'uninstall'],
     ['zcode', 'uninstall'],
+    ['muse-code'],
+    ['muse-code', 'uninstall'],
     ['antigravity-cli', 'uninstall'],
     ['pi', 'uninstall'],
     ['project', 'merge', 'a', 'b'],

@@ -143,6 +143,25 @@ class Collector(unittest.TestCase):
         self.assertIn("sess-aaaa", sessions)
         self.assertFalse({"obs-1", "obs-2"} & set(sessions))
 
+    def _add_codex_rollout(self):
+        uid = "01a1f983-0bc8-7b60-a091-294b74858092"
+        d = os.path.join(self.tmp, "codex", "sessions", "2026", "09", "18"); name = f"rollout-2026-09-18T09-00-00-{uid}.jsonl"
+        path = os.path.join(d, name); self.addCleanup(os.remove, path)
+        with open(path, "w") as fh:
+            fh.write(json.dumps(dict(timestamp="2026-09-18T16:00:00.000Z", type="session_meta", payload=dict(id=uid))) + "\n")
+            fh.write(json.dumps(dict(timestamp="2026-09-18T16:00:05.000Z", type="event_msg", payload=dict(type="token_count", info=dict(total_token_usage=dict(input_tokens=100, cached_input_tokens=0, output_tokens=10))))) + "\n")
+        return uid
+
+    def test_codex_rollout_session_is_the_codex_session_id(self):
+        uid = self._add_codex_rollout()
+        rows = [r for r in self.collect()["rows"] if r["src"] == "codex" and r["file"].endswith(uid + ".jsonl")]
+        self.assertEqual([r["session"] for r in rows], [uid])   # claude-mem stores this id as content_session_id
+
+    def test_codex_session_filter_takes_the_codex_session_id(self):
+        uid = self._add_codex_rollout()
+        doc = self.collect(window=None, session=uid, window_block=period.session_block(uid, now=self.now))
+        self.assertEqual({(r["src"], r["session"]) for r in doc["rows"]}, {("codex", uid)})
+
     def test_session_filter_has_no_period_filter(self):
         block = period.session_block("sess-aaaa", now=self.now)
         doc = self.collect(window=None, session="sess-aaaa", window_block=block)
@@ -153,7 +172,6 @@ class Collector(unittest.TestCase):
         self.assertEqual(doc["collector"]["dedup_dropped"], 1)
         self.assertEqual(doc["window"]["session"], "sess-aaaa")
         self.assertIsNone(doc["window"]["start_pt"])
-
 
     def test_window_outside_fixture_dates_yields_no_rows(self):
         w = period.resolve_window("2026-09-20", "2026-09-21", now=self.now)
