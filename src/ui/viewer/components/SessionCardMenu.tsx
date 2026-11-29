@@ -1,7 +1,7 @@
 import React from 'react';
 import { interpolate, useI18n } from '../../i18n';
 import { MenuButton, MenuItem, MenuSeparator } from './MenuButton';
-import { ArrowRightIcon, TrashIcon } from './icons';
+import { ArrowRightIcon, MoreHorizontalIcon, TrashIcon } from './icons';
 
 interface SessionCardMenuProps {
   onOpen: () => void;
@@ -18,14 +18,15 @@ interface SessionCardMenuProps {
 export function SessionCardMenu({ onOpen, onDelete }: SessionCardMenuProps) {
   const { t } = useI18n();
   return (
-    <MenuButton label={t('Session actions')} triggerClassName="session-card-menu-trigger" menuClassName="session-card-menu">
+    <MenuButton label={t('Session actions')} icon={<MoreHorizontalIcon size={20} />} triggerClassName="mem-iconbtn mem-session-menu-trigger"
+      menuClassName="mem-session-menu">
       {close => (
         <>
-          <MenuItem icon={<ArrowRightIcon />} className="session-card-menu-item" onSelect={() => { close(false); onOpen(); }}>
+          <MenuItem icon={<ArrowRightIcon />} className="mem-session-menu-item" onSelect={() => { close(false); onOpen(); }}>
             {t('Open')}
           </MenuItem>
           <MenuSeparator />
-          <MenuItem danger icon={<TrashIcon />} className="session-card-menu-item session-card-menu-item--danger"
+          <MenuItem danger icon={<TrashIcon />} className="mem-session-menu-item mem-session-menu-item--danger"
             onSelect={() => { close(false); onDelete(); }}>
             {interpolate(t('Delete {item}…'), { item: t('session') })}
           </MenuItem>

@@ -1,5 +1,5 @@
-// Which requests changed between two work models, so their cards can show the "Just updated" dot, and what changed,
-// so My Work can say it out loud ("Shipped: Move embeddings into their own table").
+// Which requests changed between two work models, so their rows can show the "Just updated" mark, and what changed,
+// so a Team row's status can riffle into its new word (components/request-rows.tsx ListStatus).
 import type { LiveState, Request } from '../data.ts'
 
 /** Requests whose recorded content changed, or that are new, since the shown model. */
@@ -44,16 +44,4 @@ export function requestChanges(shown: Request[], next: Request[], at: number): R
     }
   }
   return changes
-}
-
-/**
- * Adds the newest changes in front, keeping one entry per request (its newest). Nothing is cut: one entry per request
- * already bounds the list by the requests in the model (the store also drops a change whose request left it), and the
- * ticker shows the newest few and counts every older one (components/live-motion.tsx). A cap of 12 here dropped the
- * 13th change without saying so, and the ticker's "older changes" count came out short.
- */
-export function mergeRecentChanges(recent: RequestChange[], latest: RequestChange[]): RequestChange[] {
-  if (latest.length === 0) return recent
-  const latestIds = new Set(latest.map((change) => change.requestId))
-  return [...latest, ...recent.filter((change) => !latestIds.has(change.requestId))]
 }

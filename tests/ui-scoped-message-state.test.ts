@@ -70,6 +70,9 @@ function find(tree: any, predicate: (element: any) => boolean): any {
   }
 }
 const byClass = (tree: any, name: string) => find(tree, e => e.props?.className === name);
+/** The logs page's "Log actions" draws its items from a function (MenuButton's children); this calls it to reach them. */
+const logAction = (tree: any, predicate: (element: any) => boolean) =>
+  find(find(tree, e => typeof e.props?.children === 'function').props.children(() => {}), predicate);
 
 test('workspace search and save statuses rerender in the selected language; raw errors stay verbatim', async () => {
   const ui = await fixture('../src/ui/my-work/src/setup/screens/workspace-screen.tsx', 'WorkspaceScreen');
@@ -107,28 +110,32 @@ test('workspace search and save statuses rerender in the selected language; raw 
 });
 
 test('logs fetch and clear errors translate at render time without refetching', async () => {
-  const ui = await fixture('../src/ui/viewer/components/LogsModal.tsx', 'LogsDrawer');
+  const ui = await fixture('../src/ui/viewer/components/LogsPage.tsx', 'LogsPage');
   const originalFetch = globalThis.fetch;
   const originalConfirm = globalThis.confirm;
   let requests = 0;
-  globalThis.fetch = (async () => { requests++; return { ok: false, statusText: '$& {reason}' }; }) as any;
-  // The drawer asks in the page before clearing (16.0); the browser's confirm box must never be called.
-  globalThis.confirm = () => { throw new Error('the logs drawer must not use the browser confirm box'); };
-  const props = { isOpen: true, onClose() {} };
-  const errorText = () => byClass(ui.render(props), 'console-error').props.children.join('');
+  // One read that works, then refusals. A file read once keeps "Clear logs…" offered after a later read is refused (a
+  // file never read is not offered for clearing).
+  const answers: unknown[] = [{ ok: true, json: async () => ({ logs: '', path: '/x/claude-mem.log', totalLines: 0 }) }];
+  globalThis.fetch = (async () => { requests++; return answers.shift() ?? { ok: false, statusText: '$& {reason}' }; }) as any;
+  // The page asks in place before clearing (16.0); the browser's confirm box must never be called.
+  globalThis.confirm = () => { throw new Error('the logs page must not use the browser confirm box'); };
+  const props = {};
+  const errorText = () => byClass(ui.render(props), 'mem-logs-error').props.children.join('');
   try {
-    await find(ui.render(props), e => e.props?.title === 'Refresh logs').props.onClick();
+    await logAction(ui.render(props), e => e.props?.children === 'Refresh').props.onSelect();
+    await logAction(ui.render(props), e => e.props?.children === 'Refresh').props.onSelect();
     assert.match(errorText(), /Failed to fetch logs: \$& \{reason\}/);
     ui.language('zh-CN');
     assert.match(errorText(), /获取日志失败：\$& \{reason\}/);
-    assert.equal(requests, 1);
-    // "Clear logs…" opens the in-page question; its red button sends the clear.
-    find(ui.render(props), e => String(e.props?.className ?? '').split(' ').includes('console-clear-btn')).props.onClick();
+    assert.equal(requests, 2);
+    // "Clear logs…" (in Log actions) opens the in-page question; its red button sends the clear.
+    logAction(ui.render(props), e => String(e.props?.className ?? '').split(' ').includes('mem-logs-clear')).props.onClick();
     await find(ui.render(props), e => typeof e.props?.onConfirm === 'function').props.onConfirm();
     assert.match(errorText(), /清除日志失败：\$& \{reason\}/);
     ui.language('en');
     assert.match(errorText(), /Failed to clear logs: \$& \{reason\}/);
-    assert.equal(requests, 2);
+    assert.equal(requests, 3);
   } finally { globalThis.fetch = originalFetch; globalThis.confirm = originalConfirm; }
 });
 
@@ -162,12 +169,12 @@ test('workspace pending, plural and empty results translate without repeating th
 });
 
 test('a stale log failure cannot overwrite a newer response after switching languages', async () => {
-  const ui = await fixture('../src/ui/viewer/components/LogsModal.tsx', 'LogsDrawer');
+  const ui = await fixture('../src/ui/viewer/components/LogsPage.tsx', 'LogsPage');
   const originalFetch = globalThis.fetch;
   const pending: ((value: any) => void)[] = [];
   globalThis.fetch = (() => new Promise(resolve => pending.push(resolve))) as any;
-  const props = { isOpen: true, onClose() {} };
-  const refresh = () => find(ui.render(props), e => e.props?.title === (uiLocale === 'en' ? 'Refresh logs' : viewerZh['Refresh logs'])).props.onClick();
+  const props = {};
+  const refresh = () => logAction(ui.render(props), e => e.props?.children === (uiLocale === 'en' ? 'Refresh' : viewerZh['Refresh'])).props.onSelect();
   let uiLocale = 'en';
   try {
     const older = refresh();
@@ -179,9 +186,9 @@ test('a stale log failure cannot overwrite a newer response after switching lang
     pending[0]({ ok: false, statusText: 'OLD' });
     await older;
     assert.equal(pending.length, 2);
-    assert.match(byClass(ui.render(props), 'console-error').props.children.join(''), /获取日志失败：NEW \{reason\} \$&/);
+    assert.match(byClass(ui.render(props), 'mem-logs-error').props.children.join(''), /获取日志失败：NEW \{reason\} \$&/);
     ui.language('en');
-    assert.match(byClass(ui.render(props), 'console-error').props.children.join(''), /Failed to fetch logs: NEW \{reason\} \$&/);
+    assert.match(byClass(ui.render(props), 'mem-logs-error').props.children.join(''), /Failed to fetch logs: NEW \{reason\} \$&/);
   } finally { globalThis.fetch = originalFetch; }
 });
 

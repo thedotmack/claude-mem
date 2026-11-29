@@ -3,13 +3,14 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import React from 'react';
-import { PromptCard } from '../../src/ui/viewer/components/PromptCard';
-import type { UserPrompt } from '../../src/ui/viewer/types';
+import { RecordRow } from '../../src/ui/viewer/components/RecordRow';
+import type { FeedItem } from '../../src/ui/viewer/types';
 
 const viewerTemplate = readFileSync(join(import.meta.dir, '../../src/ui/viewer-template.html'), 'utf-8');
 
-function makePrompt(text: string): UserPrompt {
+function makePrompt(text: string): FeedItem {
   return {
+    itemType: 'prompt',
     id: 1,
     content_session_id: 'sess',
     project: 'proj',
@@ -27,54 +28,32 @@ const LONG_TEXT = Array.from({ length: 16 }, (_, i) =>
     .slice(0, 121)
     .padEnd(121, ' ')
 ).join('\n');
-const SHORT_TEXT = 'two short lines\nof plain prompt text';
 
-// #4757: a long prompt renders verbatim into an unbounded card that pushes the
-// rest of the Timeline off screen. Long prompts must ship with a line clamp
-// and a "Show all <n> characters" disclosure; short prompts must stay untouched.
-describe('prompt card clamp (#4757)', () => {
-  it('renders a long prompt clamped, with a collapsed "Show all <n> characters" disclosure', () => {
-    const html = renderToStaticMarkup(React.createElement(PromptCard, { prompt: makePrompt(LONG_TEXT) }));
-    expect(html).toContain('card-content-clamped');
+const render = (text: string, open: boolean) =>
+  renderToStaticMarkup(React.createElement(RecordRow, { item: makePrompt(text), open, onToggle: () => {} }));
+
+// #4757: a long prompt rendered verbatim pushed the rest of the timeline off screen. A prompt is now one row whose
+// title is its words, kept to their first lines by the stylesheet; its whole text is one press away, in place.
+describe('a long prompt stays one row (#4757)', () => {
+  it('draws a closed prompt as one row titled with its words, says it is a prompt, and holds no full text below it', () => {
+    const html = render(LONG_TEXT, false);
+    expect(html).toContain('mem-record--prompt');
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain(`Show all ${LONG_TEXT.length.toLocaleString('en')} characters`);
+    expect(html).toContain('<span>Prompt</span>');
+    expect(html).not.toContain('mem-record-details');
   });
 
-  it('clamps a prompt over 3 lines even when it is under 225 characters', () => {
-    const fourShortLines = Array.from({ length: 4 }, (_, i) => `line ${i + 1}`).join('\n');
-    expect(fourShortLines.length).toBeLessThan(225);
-    const html = renderToStaticMarkup(React.createElement(PromptCard, { prompt: makePrompt(fourShortLines) }));
-    expect(html).toContain('card-content-clamped');
+  it('shows the whole text, spacing and line breaks kept, once the row is opened', () => {
+    const html = render(LONG_TEXT, true);
+    expect(html).toContain('aria-expanded="true"');
+    const details = html.slice(html.indexOf('mem-record-details'));
+    expect(details).toContain(`<p class="mem-record-text mem-record-prompt">${LONG_TEXT}</p>`);
   });
 
-  it('leaves a 3-line prompt under 225 characters unclamped', () => {
-    const threeShortLines = Array.from({ length: 3 }, (_, i) => `line ${i + 1}`).join('\n');
-    const html = renderToStaticMarkup(React.createElement(PromptCard, { prompt: makePrompt(threeShortLines) }));
-    expect(html).not.toContain('card-content-clamped');
-  });
-
-  it('clamps a single-line prompt over 225 characters', () => {
-    const html = renderToStaticMarkup(React.createElement(PromptCard, { prompt: makePrompt('x'.repeat(226)) }));
-    expect(html).toContain('card-content-clamped');
-    expect(renderToStaticMarkup(React.createElement(PromptCard, { prompt: makePrompt('x'.repeat(225)) }))).not.toContain('card-content-clamped');
-  });
-
-  it('draws a short one-line prompt as a single row', () => {
-    const html = renderToStaticMarkup(React.createElement(PromptCard, { prompt: makePrompt('continue') }));
-    expect(html).toContain('prompt-card--line');
-    expect(html).toContain('prompt-row');
-  });
-
-  it('leaves a short prompt unclamped with no disclosure', () => {
-    const html = renderToStaticMarkup(React.createElement(PromptCard, { prompt: makePrompt(SHORT_TEXT) }));
-    expect(html).not.toContain('card-content-clamped');
-    expect(html).not.toContain('aria-expanded');
-    expect(html).not.toContain('Show all');
-  });
-
-  it('bounds the clamped prompt content with a line clamp in the stylesheet', () => {
-    const body = viewerTemplate.match(/\.prompt-card \.card-content-clamped\s*\{([^}]*)\}/)?.[1] ?? '';
-    expect(body).toContain('-webkit-line-clamp');
-    expect(body).toMatch(/overflow\s*:\s*hidden/);
+  it('bounds a prompt row\'s title to its first lines in the stylesheet, and keeps the opened words\' spacing', () => {
+    const title = viewerTemplate.match(/\.mem-record--prompt \.mem-row-title\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(title).toContain('-webkit-line-clamp: 2');
+    expect(title).toMatch(/overflow\s*:\s*hidden/);
+    expect(viewerTemplate.match(/\.mem-record-prompt\s*\{([^}]*)\}/)?.[1]).toContain('white-space: pre-wrap');
   });
 });

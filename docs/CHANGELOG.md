@@ -4,6 +4,40 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.1.0] - 2026-11-29
+
+## My Work, redesigned
+
+My Work, Memory and setup now look and work like one app. (#6587, @thedotmack)
+
+- **One top bar everywhere:** My Work, Focus areas, Requests, Review Stack and My Rules, then Find work (Cmd K or Ctrl K), Memory and "…". On a phone the places sit in a bottom bar. Every page has its own address, so Back works.
+- **Home answers one question first:** how many requests are waiting on you. The first one leads with the thing to do.
+- **Requests** is its own page, with tabs for All, Needs you, Working, Idle and Shipped.
+- **Focus areas** has three tabs: Current, Suggested and Past focus. A big focus area opens into sub focus cards. You can rename or merge them, and move requests between them.
+- **A request is one page:** whose move it is, then Conversation, Records and Deliverables. The reply box appears only on the session you chose.
+- **My Rules** has three tabs: In use, Suggestions and Dismissed. A rule you reject is no longer proposed again in other words.
+- **Memory** uses the same bar and look. Its timeline has one row per record, sessions are named from their own evidence, and settings and logs are full pages. Memory and My Work share one theme choice.
+- **Setup** follows dark and light, and every price comes from one place.
+
+## What changes on upgrade
+
+- **Reviews now record when a request waits on you.** Older requests show as waiting on you only after their next review. Nothing re-reviews old requests on its own.
+- **One grouping question per focus area.** Each focus area with 4 or more requests gets one grouping question on the next refresh. It is asked again only when that area's requests change.
+
+## Fixes
+
+- **Vector search stops building a new Python environment on every dependency release** (#6474, thanks @chris-yyau). chroma-mcp is now launched with `uvx --exclude-newer` and a cutoff that ships with the release, so uv reuses one environment instead of building a new one (about 400 MB) each time any of its dependencies publishes. `CLAUDE_MEM_CHROMA_EXCLUDE_NEWER` sets your own cutoff, and an empty value turns it off for a package mirror that does not publish upload times. An exported `UV_EXCLUDE_NEWER` is used as it is.
+
+## New
+
+- **Keep the installer out of your shell rc files** (#6521, thanks @chck, who also asked for it in #6455). Set `CLAUDE_MEM_SKIP_SHELL_RC=1` (or `true`) and neither the installer nor the session-start launcher check edits `~/.zshrc`, `~/.bashrc` or fish config. You then keep `~/.local/bin` on `PATH` yourself. Any other value, including `0`, keeps today's behaviour.
+
+## Contributors
+
+Thank you to @chris-yyau and @chck for the work in this release.
+
+**Full changelog**: https://github.com/thedotmack/claude-mem/compare/v17.0.2...v17.1.0
+
 ## [17.0.2] - 2026-11-26
 
 ## Setup fixes

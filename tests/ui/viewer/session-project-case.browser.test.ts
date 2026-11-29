@@ -34,13 +34,13 @@ failOnCiWithoutChrome('CI requires Chrome for the session project-case regressio
       }
     }
     // The row shows a short id chip; its full id is on data-session-id (and in its title).
-    const ids = () => [...document.querySelectorAll('.session-card-id')].map(node => node.getAttribute('data-session-id')).sort();
+    const ids = () => [...document.querySelectorAll('.mem-session-id')].map(node => node.getAttribute('data-session-id')).sort();
     (async () => {
       try {
         const option = value => document.querySelector('.project-picker [role="option"][data-value="' + CSS.escape(value) + '"]');
         // The header's searchable Project filter: open it and choose the option.
         const choose = value => { const target = option(value); document.querySelector('.project-picker-trigger').click(); target.click(); };
-        await until(() => document.querySelectorAll('.session-card').length === 2 && option('Widget'));
+        await until(() => document.querySelectorAll('.mem-session-link').length === 2 && option('Widget'));
         choose('Widget');
         await until(() => selectedPages >= 1 && !document.body.textContent.includes('Loading sessions'));
         await pause();
