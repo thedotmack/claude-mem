@@ -67,13 +67,6 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const BACKUP_INTERVAL_FLOOR_HOURS = 1;
 
 /**
- * The 100-snapshot disk bound the settings write path enforces ("bounds disk
- * use at 100 database copies"). The read side keeps it so a hand-edited
- * retain count cannot silently lift that bound.
- */
-const BACKUP_RETAIN_COUNT_CAP = 100;
-
-/**
  * Automatic local SQLite snapshots with retention.
  *
  * Snapshot engine extracted from the one-time v12.4.3 cleanup backup
@@ -125,13 +118,10 @@ export class BackupManager {
       : 24 * 3_600_000;
     this.intervalMs = intervalMs;
     const retain = Number.parseInt(settings.CLAUDE_MEM_BACKUP_RETAIN_COUNT ?? '', 10);
-    if (Number.isFinite(retain) && retain > BACKUP_RETAIN_COUNT_CAP) {
-      logger.warn('BACKUP', `CLAUDE_MEM_BACKUP_RETAIN_COUNT above ${BACKUP_RETAIN_COUNT_CAP} clamped to the write path's cap`, {
-        value: settings.CLAUDE_MEM_BACKUP_RETAIN_COUNT,
-        clampedTo: BACKUP_RETAIN_COUNT_CAP,
-      });
-    }
-    this.retainCount = Number.isFinite(retain) && retain > 0 ? Math.min(retain, BACKUP_RETAIN_COUNT_CAP) : 7;
+    // No ceiling on the read side: applyRetention deletes every snapshot past
+    // retainCount, so clamping a hand-set count would delete backups the user
+    // chose to keep.
+    this.retainCount = Number.isFinite(retain) && retain > 0 ? retain : 7;
     this.dbPath = options.dbPath ?? DB_PATH;
     this.backupsDir = options.backupsDir ?? paths.backups();
     this.preflightDir = options.preflightDir ?? this.backupsDir;

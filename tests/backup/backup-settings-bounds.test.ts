@@ -1,10 +1,11 @@
-// The read side of the two backup settings keeps the bounds the settings
+// The read side of the backup interval keeps the 1-hour floor the settings
 // write path (SettingsRoutes) enforces: settings.json is hand-editable, and
-// the write path's comments state the intent ("a 1-hour floor caps that I/O
-// at 24 full copies a day", "bounds disk use at 100 database copies") that
-// the constructor used to bypass. The unbounded top of the interval stays
-// open on purpose: backup-long-cadence pins a hand-edited monthly cadence as
-// a supported scenario.
+// the write path's comment states the intent ("a 1-hour floor caps that I/O
+// at 24 full copies a day") that the constructor used to bypass. The
+// unbounded top of the interval stays open on purpose: backup-long-cadence
+// pins a hand-edited monthly cadence as a supported scenario. The retain
+// count has no read-side ceiling: clamping it would delete snapshots the
+// user chose to keep.
 import { describe, expect, it, spyOn } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -54,7 +55,7 @@ describe('BackupManager setting bounds (read side)', () => {
     expect(await firstScheduledIntervalMs({})).toBe(24 * 3_600_000);
   });
 
-  it('clamps a hand-edited retain count above the 100-snapshot disk bound', async () => {
+  it('keeps every snapshot a hand-set retain count above 100 asks for', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'backup-retain-cap-'));
     try {
       const backupsDir = join(dir, 'backups');
@@ -63,13 +64,13 @@ describe('BackupManager setting bounds (read side)', () => {
         writeFileSync(join(backupsDir, `claude-mem-2026120${i % 10}T0000${String(i).padStart(2, '0')}Z.db`), '');
       }
       expect(listSnapshotNames(backupsDir)).toHaveLength(103);
-      const manager = new BackupManager({ CLAUDE_MEM_BACKUP_RETAIN_COUNT: '50000' }, {
+      const manager = new BackupManager({ CLAUDE_MEM_BACKUP_RETAIN_COUNT: '200' }, {
         dbPath: join(dir, 'live.db'),
         backupsDir,
         preflightDir: dir,
       });
       await manager.applyRetention();
-      expect(listSnapshotNames(backupsDir)).toHaveLength(100);
+      expect(listSnapshotNames(backupsDir)).toHaveLength(103);
       await manager.stop();
     } finally {
       rmSync(dir, { recursive: true, force: true });
