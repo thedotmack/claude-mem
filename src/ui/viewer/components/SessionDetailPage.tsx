@@ -10,7 +10,7 @@ import { FeedItem, SessionCatalogEntry, Summary } from '../types';
 import type { DeletableItemType } from '../utils/feed-deletion';
 import { categoryOf, countByCategory, type Category } from '../utils/category';
 import { feedItemKey, matchesSearch } from '../utils/feed-display';
-import { formatCount, formatDate, formatShortDate, formatShortTime, localDayKey } from '../utils/formatters';
+import { epochMs, formatCount, formatDate, formatShortDate, formatShortTime, localDayKey } from '../utils/formatters';
 import { sessionTitle, sessionsHash, sessionKey, type SessionRef } from '../utils/sessions';
 import { isPlainClick } from '../utils/links';
 import { useFeedDeletes } from '../hooks/useFeedItemDelete';
@@ -103,8 +103,12 @@ export function SessionDetailPage({
   const countText = interpolate(t(memoryCount === 1 ? '{count} memory' : '{count} memories'), {
     count: `${formatCount(memoryCount)}${catalogEntry || !hasMore ? '' : '+'}`,
   });
-  const start = catalogEntry?.started_at_epoch ?? (hasMore || items.length === 0 ? null : items[items.length - 1].created_at_epoch);
-  const end = items.length > 0 ? items[0].created_at_epoch : null;
+  // Normalized before the `start >= end` comparison and the day grouping: a legacy
+  // seconds row read raw sits at 1970 and would flip the span's ends.
+  const start = catalogEntry?.started_at_epoch != null
+    ? epochMs(catalogEntry.started_at_epoch)
+    : (hasMore || items.length === 0 ? null : epochMs(items[items.length - 1].created_at_epoch));
+  const end = items.length > 0 ? epochMs(items[0].created_at_epoch) : null;
   const span = timeSpan(start, end, t);
   // The full stamps, on hover, focus and tap (G9, G10).
   const spanFull = [start, end].filter((epoch): epoch is number => epoch !== null).map(formatDate).join(' – ');
