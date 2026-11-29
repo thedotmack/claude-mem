@@ -490,9 +490,12 @@ export function validateOutcome(outcome, options = {}) {
   // refuses on both tries, so that review can never be saved and every refresh fails on its group. The text is
   // all the entry says — where and how the work shipped — so without it there is nothing to keep, the way a
   // preference without its words is dropped on the retry. A bare string in the entry's place is kept as its text.
+  // The drop is named in `coercedFields`, so the refresh reports it (its date and evidence go with it).
   const landedEntry = outcome.landed !== null && typeof outcome.landed === 'object' ? outcome.landed : null;
   const landedText = landedEntry ? landedEntry.text : options.coerce && typeof outcome.landed === 'string' ? outcome.landed : undefined;
-  const landed = outcome.landed == null || (options.coerce && (typeof landedText !== 'string' || !landedText.trim())) ? null : {
+  const landedDropped = options.coerce && outcome.landed != null && (typeof landedText !== 'string' || !landedText.trim());
+  if (landedDropped) options.coercedFields.add('outcome.landed (no text) dropped');
+  const landed = outcome.landed == null || landedDropped ? null : {
     text: text(landedText, 400, 'outcome.landed.text'), at: dated(landedEntry?.at, 'outcome.landed.at'), evidence: evidenceList(landedEntry?.evidence),
   };
   return {

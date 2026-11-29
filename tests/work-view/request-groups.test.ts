@@ -241,13 +241,22 @@ describe('overall requests and progress reviews', () => {
     const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
     const review = validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
     expect(review.outcome.landed).toBeNull();
+    // The drop is reported, never silent: the refresh counts it with the other retry coercions.
+    expect([...coercedFields]).toEqual(['outcome.landed (no text) dropped']);
+  }
+  // No landed entry at all is not a drop, so nothing is reported.
+  for (const landed of [null, undefined]) {
+    const coercedFields = new Set<string>();
+    expect((validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields, droppedPreferences: new Set() }) as any).outcome.landed).toBeNull();
     expect([...coercedFields]).toEqual([]);
   }
   // A bare string in the entry's place is refused on the first ask and kept as the text on the retry,
   // the shape a single evidence string already gets.
   expect(() => validateProgress({ ...base, outcome: { landed: 'Released in v14.0.0.' } }, groups)).toThrow('outcome.landed.text must be 1–400 characters.');
-  const fromString = validateProgress({ ...base, outcome: { landed: 'Released in v14.0.0.' } }, groups, { coerce: true, coercedFields: new Set(), droppedPreferences: new Set() }) as any;
+  const fromStringFields = new Set<string>();
+  const fromString = validateProgress({ ...base, outcome: { landed: 'Released in v14.0.0.' } }, groups, { coerce: true, coercedFields: fromStringFields, droppedPreferences: new Set() }) as any;
   expect(fromString.outcome.landed).toEqual({ text: 'Released in v14.0.0.', at: null, evidence: [] });
+  expect([...fromStringFields]).toEqual([]);
   // A landed entry with text is untouched on both asks, its date and evidence kept.
   const landed = { text: 'Released in v14.0.0 on Oct 3.', at: '2026-10-03T00:00:00Z', evidence: ['PR #4845'] };
   expect((validateProgress({ ...base, outcome: { landed } }, groups) as any).outcome.landed).toEqual(landed);

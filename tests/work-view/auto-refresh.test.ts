@@ -464,7 +464,7 @@ describe('refresh task', () => {
         if (prompt.includes('Do only section 5')) return JSON.stringify({ narrative: 'One request is under way.', preferences: [] });
         throw new Error(`Unexpected prompt: ${prompt.slice(-200)}`);
       };
-      expect(await task.run(ask, 'gemini')).toBe('1 new conversations grouped, 1 requests reviewed (6 oversized fields trimmed after retry), 1 requests placed, story written.');
+      expect(await task.run(ask, 'gemini')).toBe('1 new conversations grouped, 1 requests reviewed (6 fields trimmed or dropped after retry), 1 requests placed, story written.');
       const ledger = readLedger(dir);
       expect(Object.values(ledger.groups.groups).map((group: any) => group.title)).toEqual(['Release cards']);
       const [review] = Object.values(ledger.progress) as any[];
@@ -603,7 +603,7 @@ describe('refresh task', () => {
       // whole refresh failed, on every run that group was due (#6568: five failed runs, one group).
       expect(reviewPrompts).toHaveLength(2);
       expect(reviewPrompts[1]).toContain('outcome.landed.text must be 1–400 characters.');
-      expect(summary).toBe('1 new conversations grouped, 1 requests reviewed, 1 requests placed, story written.');
+      expect(summary).toBe('1 new conversations grouped, 1 requests reviewed (1 fields trimmed or dropped after retry), 1 requests placed, story written.');
       const saved = Object.values(readLedger(dir).progress) as any[];
       expect(saved).toHaveLength(1);
       expect(saved[0].outcome.landed).toBeNull();
