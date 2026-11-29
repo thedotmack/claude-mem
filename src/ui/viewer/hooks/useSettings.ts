@@ -5,8 +5,8 @@ import { API_ENDPOINTS } from '../constants/api';
 import { describeSaveFailure } from '../utils/save-error';
 
 /**
- * How the last save ended, as the Settings dialog shows it. One writer: saveSettings() and submitSettings() below,
- * through `setSaveStatus`; the dialog words it through SAVE_OUTCOME_WORDS (ContextSettingsModal.tsx), a Record over it.
+ * How the last save ended, as the settings page shows it. One writer: saveSettings() and submitSettings() below,
+ * through `setSaveStatus`; the page words it through SAVE_OUTCOME_WORDS (ContextSettingsModal.tsx), a Record over it.
  *
  *   none ──the worker accepts a save──> saved
  *   none ──the worker refuses it, or cannot be reached──> failed
@@ -96,9 +96,9 @@ export function useSettings() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   // `settings` holds DEFAULT_SETTINGS until the first GET succeeds. A save
   // before then would post those defaults over settings.json (provider,
-  // worker port, blank API keys), so the modal keeps Save off until loaded.
+  // worker port, blank API keys), so the page keeps Save off until loaded.
   const [isLoaded, setIsLoaded] = useState(false);
-  // Why the first GET failed, as the network or the worker said it ("HTTP 500"): the dialog says it could not load
+  // Why the first GET failed, as the network or the worker said it ("HTTP 500"): the page says it could not load
   // the settings in plain words and folds this under Details (G17).
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);

@@ -59,6 +59,7 @@ import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource, sortPlatformSources }
 import { isSubagentEvent } from '../../shared/subagent-predicate.js';
 import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord } from './prompts/get.js';
 import { normalizeStoredPromptText, MEDIA_PROMPT_PLACEHOLDER } from './prompt-storage.js';
+import { sessionFirstPrompt } from '../../shared/session-first-prompt.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { applySqliteConnectionPragmas, assertSchemaWriterCompatible, claimSchemaWriter, LATEST_SCHEMA_VERSION } from './connection.js';
 import { streamRows } from './stream-rows.js';
@@ -219,6 +220,12 @@ export interface SessionCatalogRow {
    * has words. Null when the session has no such summary. The viewer titles a Sessions row with it.
    */
   summary_title: string | null;
+  /**
+   * How the session opened: its stored first prompt (`sdk_sessions.user_prompt`), trimmed and cut to
+   * SESSION_FIRST_PROMPT_MAX_CHARS. Null when it has no words or is the `[media prompt]` stand-in (sessionFirstPrompt).
+   * The viewer names a session by it, as "First prompt", when there is no custom title and no summary.
+   */
+  first_prompt: string | null;
   started_at_epoch: number;
   item_count: number;
 }
@@ -3296,8 +3303,8 @@ export class SessionStore {
   /**
    * Session catalog for the viewer's Sessions view: newest first, one row per
    * (platform_source, content_session_id), with the session's combined
-   * observation + summary + prompt count and its newest summary's request as
-   * `summary_title`. Paged by `limit`/`offset` and filterable by project and
+   * observation + summary + prompt count, its newest summary's request as
+   * `summary_title` and its opening prompt as `first_prompt`. Paged by `limit`/`offset` and filterable by project and
    * platform so the payload stays small on large databases; `hasMore` says
    * whether older sessions follow this page. Read-only: every per-session
    * subquery is an index search, never a table scan or a sort.
@@ -3331,6 +3338,11 @@ export class SessionStore {
           ORDER BY ss.id DESC
           LIMIT 1
         ) as summary_title,
+        -- The session row's own column: no lookup, so the plan is unchanged. Read whole (the store caps it at
+        -- MAX_STORED_PROMPT_CHARS): today's writes strip its <private> blocks before storing, but older rows, imports
+        -- and synced copies may hold them, and only the whole prompt can be stripped safely. sessionFirstPrompt strips
+        -- and cuts it below; a row never carries more than its cut.
+        s.user_prompt as first_prompt,
         s.started_at_epoch,
         (
           (SELECT COUNT(*) FROM observations o WHERE o.memory_session_id = s.memory_session_id)
@@ -3357,7 +3369,10 @@ export class SessionStore {
     params.push(limit + 1, offset);
 
     const rows = this.db.prepare(query).all(...params) as SessionCatalogRow[];
-    return { sessions: rows.slice(0, limit), hasMore: rows.length > limit };
+    return {
+      sessions: rows.slice(0, limit).map(row => ({ ...row, first_prompt: sessionFirstPrompt(row.first_prompt) })),
+      hasMore: rows.length > limit,
+    };
   }
 
   /** One saved prompt with its session's fields, by the row id its save returned. */

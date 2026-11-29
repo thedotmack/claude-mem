@@ -3,6 +3,7 @@ import {
   UNTHROTTLED_TIMER_FLAGS, chromeExecutablePath, compileBrowserFixture, connectToPage, failOnCiWithoutChrome, htmlResponse,
   launchChrome, readViewerTemplateStyles, scriptResponse, withTimeout, type DevToolsPage, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
+import { SESSION_NAME_SOURCE_WORDS } from '../../../src/ui/viewer/utils/sessions';
 
 failOnCiWithoutChrome('CI requires Chrome for the Sessions list and session page tests');
 
@@ -45,7 +46,9 @@ const typeInto = (selector: string, value: string) => `(() => {
   field.dispatchEvent(new Event('input', { bubbles: true }));
 })()`;
 
-(chromeExecutablePath ? it : it.skip)('the Sessions list titles rows, groups days, recycles past 50 and finds loaded sessions', async () => {
+const SESSIONS_FIND = '.mem-sessions .mem-search input';
+
+(chromeExecutablePath ? it : it.skip)('the Sessions list names rows by one rule, groups days, recycles past 50 and finds loaded sessions', async () => {
   const bundle = compileBrowserFixture(`
     import React from 'react';
     import { createRoot } from 'react-dom/client';
@@ -53,140 +56,208 @@ const typeInto = (selector: string, value: string) => `(() => {
     window.confirm = () => { throw new Error('The viewer must not use the browser confirm box'); };
     window.loads = 0;
     const now = Date.now();
+    // Every third session has no summary; of those, the fourth row (index 3) opened with a prompt and the first has nothing.
     const sessions = Array.from({ length: 120 }, (_, index) => ({
       content_session_id: '0000000' + String(index).padStart(3, '0') + '-aaaa-bbbb', platform_source: 'claude', project: 'acme/repo',
       custom_title: null, summary_title: index === 110 ? 'Calibrate the zebra telescope' : index % 3 === 0 ? null : 'Session title ' + index,
+      first_prompt: index === 3 ? 'Opening ask about the quokka' : null,
       started_at_epoch: now - index * 30 * 60 * 1000, item_count: index + 1,
     }));
-    createRoot(document.getElementById('root')).render(<SessionList header={<h2>Sessions</h2>} sessions={sessions} isLoading={false}
+    createRoot(document.getElementById('root')).render(<SessionList header={<h1>Sessions</h1>} sessions={sessions} isLoading={false}
       hasMore={true} loadError={null} onOpen={() => {}} onDelete={async () => {}} onLoadMore={() => { window.loads++; }} />);
   `);
   await withFixture(bundle, async page => {
     const { evaluate, settle } = page;
-    await until(page, '!!document.querySelector(".session-row")', 'session rows');
+    await until(page, '!!document.querySelector(".mem-session-row")', 'session rows');
     await settle();
     const list = await evaluate(`(() => {
-      const items = [...document.querySelectorAll('.session-list [role="listitem"]')];
+      const items = [...document.querySelectorAll('.mem-sessions [role="listitem"]')];
+      const row = item => ({
+        name: item.querySelector('.mem-session-name').textContent,
+        source: item.querySelector('.mem-session-source').textContent,
+        from: item.querySelector('.mem-session-name').getAttribute('data-source'),
+      });
       const first = items[0];
       return {
-        windowed: document.querySelector('.session-list [role="list"]').getAttribute('data-windowed'),
+        windowed: document.querySelector('.mem-sessions [role="list"]').getAttribute('data-windowed'),
         setSize: first.getAttribute('aria-setsize'),
         drawnFewer: items.length < 120,
         zebraDrawn: document.body.textContent.includes('zebra telescope'),
-        firstDay: first.querySelector('.session-day')?.textContent.startsWith('Today'),
-        firstTitle: first.querySelector('.session-card-name').textContent,
-        firstUntitled: first.querySelector('.session-card-name').classList.contains('session-card-name--none'),
-        secondTitle: items[1].querySelector('.session-card-name').textContent,
-        chip: first.querySelector('.session-card-id').textContent,
-        chipTitle: first.querySelector('.session-card-id').getAttribute('title'),
-        count: first.querySelector('.session-card-count').textContent,
-        loaded: document.querySelector('.session-list-loaded')?.textContent,
-        olderButton: document.querySelector('.session-list-more button')?.textContent,
-        nested: document.querySelectorAll('.session-card button, .session-card a').length,
+        firstDay: first.querySelector('.mem-session-day h2.mem-section-title')?.textContent.startsWith('Today'),
+        rows: [0, 1, 3].map(index => row(items[index])),
+        neverNoSummary: !document.body.textContent.includes('No summary yet'),
+        mark: !!first.querySelector('.mem-session-link > .mem-mark svg'),
+        tool: first.querySelector('.mem-session-tool').textContent,
+        chip: first.querySelector('.mem-session-id').textContent,
+        chipTitle: first.querySelector('.mem-session-id').getAttribute('title'),
+        count: first.querySelector('.mem-session-link .mem-session-count').textContent,
+        chevron: !!first.querySelector('.mem-session-link > .mem-chev'),
+        loaded: document.querySelector('.mem-sessions-loaded')?.textContent,
+        olderButton: document.querySelector('.mem-sessions-more button')?.textContent,
+        nested: document.querySelectorAll('.mem-session-link button, .mem-session-link a').length,
+        menuBeside: !!first.querySelector('.mem-session-row-main > .menu-button .mem-session-menu-trigger.mem-iconbtn'),
       };
     })()`);
     expect(list).toEqual({
       windowed: 'true', setSize: '120', drawnFewer: true, zebraDrawn: false, firstDay: true,
-      firstTitle: 'No summary yet', firstUntitled: true, secondTitle: 'Session title 1',
-      chip: '00000000', chipTitle: '0000000000-aaaa-bbbb', count: '1 memory',
-      loaded: '120 sessions loaded', olderButton: 'Load older sessions', nested: 0,
+      rows: ([['Session 00000000', 'record'], ['Session title 1', 'summary'], ['Opening ask about the quokka', 'first-prompt']] as const)
+        .map(([name, from]) => ({ name, source: SESSION_NAME_SOURCE_WORDS[from](english => english), from })),
+      neverNoSummary: true, mark: true, tool: 'claude', chip: '00000000', chipTitle: '0000000000-aaaa-bbbb', count: '1 memory',
+      chevron: true, loaded: '120 sessions loaded', olderButton: 'Load older sessions', nested: 0, menuBeside: true,
     });
 
     // "Find a session" searches every loaded row, including rows the window has not drawn, and says so.
-    await evaluate(typeInto('#session-search', 'zebra telescope'));
+    await evaluate(typeInto(SESSIONS_FIND, 'zebra telescope'));
     await settle();
     const found = await evaluate(`({
-      rows: [...document.querySelectorAll('.session-list [role="listitem"] .session-card-name')].map(node => node.textContent),
-      note: document.querySelector('.timeline-search-note')?.textContent,
+      rows: [...document.querySelectorAll('.mem-sessions [role="listitem"] .mem-session-name')].map(node => node.textContent),
+      note: document.querySelector('.mem-sessions .mem-find-note')?.textContent,
     })`);
     expect(found).toEqual({
       rows: ['Calibrate the zebra telescope'],
       note: '1 of the 120 loaded sessions match. Older sessions are not searched until they load.',
     });
-    await evaluate(typeInto('#session-search', ''));
+    // It finds a session by the prompt it opened with, too.
+    await evaluate(typeInto(SESSIONS_FIND, 'quokka'));
+    await settle();
+    expect(await evaluate(`[...document.querySelectorAll('.mem-sessions [role="listitem"] .mem-session-name')].map(node => node.textContent)`))
+      .toEqual(['Opening ask about the quokka']);
+    await evaluate(typeInto(SESSIONS_FIND, ''));
     await settle();
 
     // Delete asks in the row how many memories go; Escape cancels it and focus returns to the row's "…".
-    await evaluate('document.querySelector(".session-card-menu-trigger").click()');
+    await evaluate('document.querySelector(".mem-session-menu-trigger").click()');
     await settle();
     const menu = await evaluate(`({
-      role: !!document.querySelector('.session-card-menu:not([hidden]) [role="menu"]'),
-      items: [...document.querySelectorAll('.session-card-menu:not([hidden]) [role="menuitem"]')].map(item => item.textContent.trim()),
-      separator: !!document.querySelector('.session-card-menu:not([hidden]) [role="separator"]'),
+      role: !!document.querySelector('.mem-session-menu:not([hidden]) [role="menu"]'),
+      items: [...document.querySelectorAll('.mem-session-menu:not([hidden]) [role="menuitem"]')].map(item => item.textContent.trim()),
+      separator: !!document.querySelector('.mem-session-menu:not([hidden]) [role="separator"]'),
       focused: document.activeElement?.textContent.trim(),
     })`);
     expect(menu).toEqual({ role: true, items: ['Open', 'Delete session…'], separator: true, focused: 'Open' });
-    await evaluate('document.querySelector(".session-card-menu:not([hidden]) .session-card-menu-item--danger").click()');
+    await evaluate('document.querySelector(".mem-session-menu:not([hidden]) .mem-session-menu-item--danger").click()');
     await settle();
-    expect(await evaluate('document.querySelector(".session-row .inline-confirm-question")?.textContent'))
+    expect(await evaluate('document.querySelector(".mem-session-row .inline-confirm-question")?.textContent'))
       .toBe('Delete this session and everything captured in it (1 memory)? This cannot be undone.');
     await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await settle();
-    expect(await evaluate(`({ question: !!document.querySelector('.session-row .inline-confirm'),
-      focus: document.activeElement?.classList.contains('session-card-menu-trigger') })`)).toEqual({ question: false, focus: true });
+    expect(await evaluate(`({ question: !!document.querySelector('.mem-session-row .inline-confirm'),
+      focus: document.activeElement?.classList.contains('mem-session-menu-trigger') })`)).toEqual({ question: false, focus: true });
   });
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('a session page heads itself, pins its summary, recycles past 50 and finds within the session', async () => {
+(chromeExecutablePath ? it : it.skip)('a session page has one way back, names itself with its source, recycles past 50 and finds within the session', async () => {
   const bundle = compileBrowserFixture(`
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { SessionDetailPage } from './src/ui/viewer/components/SessionDetailPage';
     window.confirm = () => { throw new Error('The viewer must not use the browser confirm box'); };
+    window.backs = 0;
     const now = Date.UTC(2026, 10, 15, 22, 0);
     const base = { project: 'acme/repo', platform_source: 'claude', content_session_id: 'session-full-id-0001' };
     const items = Array.from({ length: 120 }, (_, index) => index === 5
-      ? { ...base, itemType: 'summary', id: 5, session_id: base.content_session_id, request: 'Pinned request words',
+      ? { ...base, itemType: 'summary', id: 5, session_id: base.content_session_id, request: 'Loaded summary words',
           next_steps: 'Do the next thing', learned: 'Learned a thing', created_at_epoch: now - index * 60000 }
       : { ...base, itemType: 'observation', id: index, memory_session_id: 'm', type: 'discovery',
           title: index === 110 ? 'Quokka migration traced' : 'Observation ' + index, subtitle: null, narrative: null, text: null,
           facts: '[]', concepts: '[]', files_read: '[]', files_modified: '[]', prompt_number: 1,
           created_at: new Date(now - index * 60000).toISOString(), created_at_epoch: now - index * 60000 });
-    const catalogEntry = { ...base, custom_title: null, summary_title: 'Catalog title', started_at_epoch: now - 200 * 60000, item_count: 300 };
-    createRoot(document.getElementById('root')).render(<SessionDetailPage tabs={null} session={{ platformSource: 'claude', contentSessionId: base.content_session_id }}
-      catalogEntry={catalogEntry} items={items} isLoading={false} hasMore={true} onLoadMore={() => {}} onDeleted={() => {}} onBack={() => {}} />);
+    const catalogEntry = { ...base, custom_title: null, summary_title: 'Catalog title', first_prompt: 'Opening ask',
+      started_at_epoch: now - 200 * 60000, item_count: 300 };
+    createRoot(document.getElementById('root')).render(<SessionDetailPage session={{ platformSource: 'claude', contentSessionId: base.content_session_id }}
+      catalogEntry={catalogEntry} items={items} isLoading={false} hasMore={true} onLoadMore={() => {}} onDeleted={() => {}}
+      onBack={() => { window.backs++; }} />);
   `);
   await withFixture(bundle, async page => {
     const { evaluate, settle } = page;
-    await until(page, '!!document.querySelector(".session-detail-header")', 'the session page');
+    await until(page, '!!document.querySelector(".mem-session-title")', 'the session page');
     await settle();
     const head = await evaluate(`(() => {
-      const list = document.querySelector('.feed [role="list"]');
+      const list = document.querySelector('.mem-feed [role="list"]');
+      const rows = [...list.querySelectorAll('[role="listitem"]')];
       return {
-        crumbHref: document.querySelector('.session-breadcrumb a')?.getAttribute('href'),
-        crumbHere: document.querySelector('.session-breadcrumb [aria-current="page"]')?.textContent,
-        title: document.querySelector('h2.session-detail-title')?.textContent.trim(),
-        titleSize: getComputedStyle(document.querySelector('h2.session-detail-title')).fontSize,
-        fullId: document.querySelector('.session-detail-id')?.textContent,
-        copy: document.querySelector('.session-detail-meta .copy-button')?.textContent,
-        count: document.querySelector('.session-detail-count')?.textContent,
-        spanHasTo: / to /.test(document.querySelector('.session-detail-span')?.textContent ?? ''),
-        pinned: document.querySelector('.session-pinned-summary .summary-title')?.textContent,
-        summariesInList: list.querySelectorAll('.summary-card').length,
+        crumbs: [...document.querySelectorAll('.mem-session-crumbs li')].map(node => node.textContent.trim()),
+        crumbHref: document.querySelector('.mem-session-crumbs a')?.getAttribute('href'),
+        crumbHere: document.querySelector('.mem-session-crumbs [aria-current="page"]')?.textContent,
+        links: [...document.querySelectorAll('.mem-feed a')].map(node => node.getAttribute('href')),
+        backButton: [...document.querySelectorAll('button, a')].some(node => /Back to sessions/.test(node.textContent)),
+        tabs: !!document.querySelector('.mem-tabs'),
+        flag: document.querySelector('.mem-session-flag')?.textContent,
+        flagMark: !!document.querySelector('.mem-session-flag svg'),
+        title: document.querySelector('h1.mem-title.mem-session-title')?.textContent,
+        titleSize: parseFloat(getComputedStyle(document.querySelector('h1.mem-session-title')).fontSize) >= 38,
+        lead: [...document.querySelector('.mem-session-lead').children].filter(node => !node.classList.contains('mem-sep')).map(node => node.textContent),
+        leadIdTitle: document.querySelector('.mem-session-lead .mem-session-id')?.getAttribute('title'),
+        spanHasTo: / to /.test(document.querySelector('.mem-session-lead')?.textContent ?? ''),
+        project: document.querySelector('.mem-session-utility .mem-code')?.textContent,
+        copy: document.querySelector('.mem-session-utility .copy-button')?.textContent,
+        count: document.querySelector('.mem-session-memories h2.mem-section-title')?.textContent,
+        find: document.querySelector('.mem-toolbar .mem-search input')?.getAttribute('placeholder'),
+        kindChips: !!document.querySelector('.category-filter-bar, .mem-types-trigger'),
+        pinned: !!document.querySelector('.session-pinned-summary'),
+        rowsWithProject: rows.filter(row => row.querySelector('.mem-record-project') || row.querySelector('.mem-row-meta')?.textContent.includes('acme/repo')).length,
         windowed: list.getAttribute('data-windowed'),
-        setSize: list.querySelector('[role="listitem"]').getAttribute('aria-setsize'),
+        setSize: rows[0].getAttribute('aria-setsize'),
         quokkaDrawn: document.body.textContent.includes('Quokka'),
-        find: document.querySelector('.session-filters .timeline-search input')?.getAttribute('aria-label'),
       };
     })()`);
     expect(head).toEqual({
-      crumbHref: '#/sessions', crumbHere: 'This session', title: 'Catalog title', titleSize: '26px',
-      fullId: 'session-full-id-0001', copy: 'Copy id', count: '300 memories', spanHasTo: true,
-      pinned: 'Pinned request words', summariesInList: 0, windowed: 'true', setSize: '119', quokkaDrawn: false,
-      find: 'Find in this session',
+      crumbs: ['Sessions', 'Catalog title'], crumbHref: '#/sessions', crumbHere: 'Catalog title', links: ['#/sessions'],
+      backButton: false, tabs: false, flag: 'Saved summary', flagMark: true, title: 'Catalog title', titleSize: true,
+      lead: ['claude', 'session-', expect.stringMatching(/^[A-Z][a-z]{2} \d+, .+ to .+$/)], leadIdTitle: 'session-full-id-0001', spanHasTo: true,
+      project: 'acme/repo', copy: 'Copy session ID', count: '300 memories', find: 'Find in this session',
+      kindChips: false, pinned: false, rowsWithProject: 0, windowed: 'true', setSize: '120', quokkaDrawn: false,
     });
 
-    await evaluate(typeInto('.session-filters .timeline-search input', 'quokka'));
+    // The breadcrumb is the one way back.
+    await evaluate('document.querySelector(".mem-session-crumbs a").click()');
+    expect(await evaluate('window.backs')).toBe(1);
+
+    await evaluate(typeInto('.mem-toolbar .mem-search input', 'quokka'));
     await settle();
     expect(await evaluate(`({
-      rows: [...document.querySelectorAll('.feed [role="listitem"] .card-title')].map(node => node.textContent),
-      pinned: !!document.querySelector('.session-pinned-summary'),
-      note: document.querySelector('.timeline-search-note')?.textContent,
+      rows: [...document.querySelectorAll('.mem-feed [role="listitem"] .mem-row-title')].map(node => node.textContent),
+      note: document.querySelector('.mem-find-note')?.textContent,
     })`)).toEqual({
-      rows: ['Quokka migration traced'], pinned: false,
+      rows: ['Quokka migration traced'],
       note: '1 of the 120 loaded memories match. Older memories are not searched until they load.',
     });
+  });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('a session page the list has not loaded names itself from its rows, else by its record', async () => {
+  const bundle = compileBrowserFixture(`
+    import React, { useState } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { SessionDetailPage } from './src/ui/viewer/components/SessionDetailPage';
+    const base = { project: 'acme/repo', platform_source: 'codex', content_session_id: '66055a58-9ed9-4251-9443-136ea61e2089' };
+    const observation = { ...base, itemType: 'observation', id: 1, memory_session_id: 'm', type: 'discovery', title: 'A finding',
+      subtitle: null, narrative: null, text: null, facts: '[]', concepts: '[]', files_read: '[]', files_modified: '[]', prompt_number: 1,
+      created_at: new Date(1000).toISOString(), created_at_epoch: 1000 };
+    const summary = { ...base, itemType: 'summary', id: 2, session_id: base.content_session_id, request: '  Loaded summary words ', created_at_epoch: 2000 };
+    function Fixture() {
+      const [state, setState] = useState({ items: [], isLoading: true });
+      window.setState = setState; window.rows = { observation, summary };
+      return <SessionDetailPage session={{ platformSource: 'codex', contentSessionId: base.content_session_id }} items={state.items}
+        isLoading={state.isLoading} hasMore={false} onLoadMore={() => {}} onDeleted={() => {}} onBack={() => {}} />;
+    }
+    createRoot(document.getElementById('root')).render(<Fixture />);
+  `);
+  await withFixture(bundle, async page => {
+    const { evaluate, settle } = page;
+    const read = `({ title: document.querySelector('h1.mem-session-title')?.textContent,
+      flag: document.querySelector('.mem-session-flag')?.textContent ?? null,
+      crumbHere: document.querySelector('.mem-session-crumbs [aria-current="page"]')?.textContent,
+      count: document.querySelector('.mem-session-memories h2')?.textContent })`;
+    await until(page, '!!document.querySelector(".mem-session-title")', 'the session page');
+    expect(await evaluate(read)).toEqual({ title: 'Loading this session…', flag: null, crumbHere: 'Loading this session…', count: '0 memories' });
+    await evaluate('window.setState({ items: [window.rows.observation], isLoading: false })');
+    await settle();
+    expect(await evaluate(read)).toEqual({ title: 'Session 66055a58', flag: 'From a record', crumbHere: 'Session 66055a58', count: '1 memory' });
+    await evaluate('window.setState({ items: [window.rows.summary, window.rows.observation], isLoading: false })');
+    await settle();
+    expect(await evaluate(read)).toEqual({ title: 'Loaded summary words', flag: 'Saved summary', crumbHere: 'Loaded summary words', count: '2 memories' });
   });
 }, 60_000);
 
@@ -199,7 +270,7 @@ const typeInto = (selector: string, value: string) => `(() => {
       import { setStoredWelcomeDismissed } from './src/ui/viewer/components/WelcomeCard';
       setStoredWelcomeDismissed(true); location.hash = '#/sessions';
       createRoot(document.getElementById('root')).render(<App />);
-      const names = () => [...document.querySelectorAll('.session-card-name')].map(node => node.textContent);
+      const names = () => [...document.querySelectorAll('.mem-session-name')].map(node => node.textContent);
       async function until(predicate, what) {
         const deadline = Date.now() + 8000;
         while (!predicate()) {
@@ -225,8 +296,9 @@ const typeInto = (selector: string, value: string) => `(() => {
     const now = Date.now();
     const sessions = [
       { content_session_id: 'titled-session', platform_source: 'claude', project: 'repo', custom_title: null, summary_title: 'Ship the titles', started_at_epoch: now - 1000, item_count: 3 },
-      { content_session_id: 'untitled-session', platform_source: 'claude', project: 'repo', custom_title: null, summary_title: null, started_at_epoch: now - 2000, item_count: 1 },
-    ].map(({ summary_title, ...row }) => workerSendsTitles ? { ...row, summary_title } : row);
+      { content_session_id: 'untitled-session', platform_source: 'claude', project: 'repo', custom_title: null, summary_title: null,
+        first_prompt: 'Opening ask', started_at_epoch: now - 2000, item_count: 1 },
+    ].map(({ summary_title, first_prompt, ...row }) => workerSendsTitles ? { ...row, summary_title, first_prompt } : row);
     let nextId = 500;
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
       const url = new URL(request.url);
@@ -258,9 +330,11 @@ const typeInto = (selector: string, value: string) => `(() => {
       chrome = launchChrome(server.url.href, { profilePrefix: 'claude-mem-session-titles-', extraFlags: UNTHROTTLED_TIMER_FLAGS });
       const actual = await withTimeout(result, 30_000, 'Session titles fixture timed out');
       expect(actual).toEqual(workerSendsTitles
-        ? { before: ['Ship the titles', 'No summary yet'], after: ['No summary yet', 'Ship the titles', 'Fresh live summary'] }
+        // The untitled session goes by its first prompt until a live summary names it (a summary outranks the prompt);
+        // a new live session has neither yet, so it goes by its record until the next catalog read.
+        ? { before: ['Ship the titles', 'Opening ask'], after: ['Session brand-ne', 'Ship the titles', 'Fresh live summary'] }
         // A 15.x worker sends no summary_title: rows keep the project as their title, as in 15.x (G19); a live
-        // summary still names its row, and a new live session keeps the project rather than "No summary yet".
+        // summary still names its row, and a new live session keeps the project rather than a bare record.
         : { before: ['repo', 'repo'], after: ['repo', 'repo', 'Fresh live summary'] });
     } finally {
       await chrome?.close(); server.stop(true);
@@ -292,12 +366,12 @@ const typeInto = (selector: string, value: string) => `(() => {
   `);
   await withFixture(bundle, async page => {
     const { evaluate, settle } = page;
-    const ending = `({ loading: document.querySelector('.feed-ending--loading')?.textContent ?? null,
-      role: document.querySelector('.feed-ending--loading')?.getAttribute('role') ?? null,
-      heading: document.querySelector('.session-list-empty h3')?.textContent ?? null,
-      words: [...document.querySelectorAll('.session-list-empty p')].map(node => node.textContent),
-      buttons: [...document.querySelectorAll('.session-list-empty button')].map(node => node.textContent) })`;
-    await until(page, '!!document.querySelector(".feed-ending--loading")', 'the first load');
+    const ending = `({ loading: document.querySelector('.mem-sessions .mem-ending--loading')?.textContent ?? null,
+      role: document.querySelector('.mem-sessions .mem-ending--loading')?.getAttribute('role') ?? null,
+      heading: document.querySelector('.mem-sessions-empty h2')?.textContent ?? null,
+      words: [...document.querySelectorAll('.mem-sessions-empty p')].map(node => node.textContent),
+      buttons: [...document.querySelectorAll('.mem-sessions-empty button')].map(node => node.textContent) })`;
+    await until(page, '!!document.querySelector(".mem-sessions .mem-ending--loading")', 'the first load');
     expect(await evaluate(ending)).toEqual({ loading: 'Loading sessions…', role: 'status', heading: null, words: [], buttons: [] });
 
     // Loading older sessions under loaded rows says so.
@@ -308,13 +382,13 @@ const typeInto = (selector: string, value: string) => `(() => {
     // A search that matches no loaded session: its own words and Clear search.
     await evaluate('window.setProps({ isLoading: false })');
     await settle();
-    await evaluate(typeInto('#session-search', 'nothing-matches-this'));
+    await evaluate(typeInto(SESSIONS_FIND, 'nothing-matches-this'));
     await settle();
     expect(await evaluate(ending)).toEqual({ loading: null, role: null, heading: 'No session matches',
       words: ['Only loaded sessions are searched.'], buttons: ['Clear search'] });
-    await evaluate(`[...document.querySelectorAll('.session-list-empty button')].find(node => node.textContent === 'Clear search').click()`);
+    await evaluate(`[...document.querySelectorAll('.mem-sessions-empty button')].find(node => node.textContent === 'Clear search').click()`);
     await settle();
-    expect(await evaluate(`document.querySelectorAll('.session-list .session-card').length`)).toBe(3);
+    expect(await evaluate(`document.querySelectorAll('.mem-sessions .mem-session-link').length`)).toBe(3);
 
     // No sessions under a project filter: the filter is named and "Show all projects" clears it.
     await evaluate(`window.setProps({ sessions: [], projectFilter: 'acme/repo' })`);
@@ -322,7 +396,7 @@ const typeInto = (selector: string, value: string) => `(() => {
     expect(await evaluate(ending)).toEqual({ loading: null, role: null, heading: 'No sessions to show',
       words: ['Sessions appear as work is captured. Try another project if a filter is selected.', 'Project filter: acme/repo'],
       buttons: ['Show all projects'] });
-    await evaluate(`document.querySelector('.session-list-empty button').click()`);
+    await evaluate(`document.querySelector('.mem-sessions-empty button').click()`);
     expect(await evaluate('window.cleared')).toBe(1);
   });
 }, 60_000);

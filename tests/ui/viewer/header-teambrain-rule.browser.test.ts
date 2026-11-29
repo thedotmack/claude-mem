@@ -1,5 +1,6 @@
 import { expect, it } from 'bun:test';
 import { TEAMBRAIN_START_URL } from '../../../src/ui/viewer/constants/promo';
+import { settingsHash } from '../../../src/ui/viewer/utils/memory-route';
 import {
   chromeExecutablePath, compileBrowserFixture, connectToPage, failOnCiWithoutChrome,
   htmlResponse, launchChrome, readViewerTemplateHtml, scriptResponse, withTimeout,
@@ -52,7 +53,9 @@ for (const [name, teamUrl, shown] of [
       await withTimeout(ready, 30000, 'TeamBrain browser did not become ready');
       await withTimeout(settingsSeen, 10000, 'Settings request did not arrive');
       page = await connectToPage(chrome, server.url.href);
-      await page.evaluate('document.querySelector(\'button[aria-label="Settings"]\').click()');
+      // Memory settings is a page (design pass Phase 11): its fields wait, disabled, for the settings read.
+      await page.evaluate(`location.hash = ${JSON.stringify(settingsHash())}`);
+      await page.evaluate('new Promise(resolve => { const check = () => document.querySelector("fieldset.settings-column") ? resolve(true) : setTimeout(check, 20); check(); })');
       await page.settle();
       expect(await page.evaluate('document.querySelector("fieldset.settings-column").disabled')).toBe(true);
       expect(await page.evaluate('!!document.querySelector(".teambrain-cta")')).toBe(false);

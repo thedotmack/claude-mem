@@ -1,6 +1,6 @@
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 import { Slot } from "radix-ui"
 import { interpolate, useI18n } from "@/lib/i18n"
 
@@ -11,10 +11,11 @@ import { interpolate, useI18n } from "@/lib/i18n"
  * control, so it is at least 44×44px itself (touch-target-size, plan rule 6), and a badge that only labels keeps its
  * size. The primitive owns that rule: a plain min-h utility, this base's min-h-6 or a caller's, comes after
  * touch-target-size in the stylesheet and would beat it, and the [a]: and [button]: forms (`:is(a)`, `:is(button)`)
- * outrank a plain utility, so no caller adds its own 44px (fix round R3).
+ * outrank a plain utility, so no caller adds its own 44px (fix round R3). Its transition leaves sizes out
+ * (`transition`, not `transition-all`), so the 44px is never animated in from the desktop's min-h-6 (PR #6587 CI).
  */
 const badgeVariants = cva(
-  "group/badge inline-flex min-h-6 w-fit max-w-full shrink-0 items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 py-0.5 text-center text-xs font-medium whitespace-normal wrap-anywhere transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [a]:relative [a]:cursor-pointer [a]:expanded-hit-area [a]:touch-target-size [button]:relative [button]:cursor-pointer [button]:expanded-hit-area [button]:touch-target-size [&>svg]:pointer-events-none [&>svg]:size-3!",
+  "group/badge inline-flex min-h-6 w-fit max-w-full shrink-0 items-center justify-center gap-1.5 rounded-full border border-transparent px-2.5 py-0.5 text-center text-xs font-medium whitespace-normal wrap-anywhere transition outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 aria-invalid:border-destructive aria-invalid:ring-destructive/20 dark:aria-invalid:ring-destructive/40 [a]:relative [a]:cursor-pointer [a]:expanded-hit-area [a]:touch-target-size [button]:relative [button]:cursor-pointer [button]:expanded-hit-area [button]:touch-target-size [&>svg]:pointer-events-none [&>svg]:size-3!",
   {
     variants: {
       variant: {
