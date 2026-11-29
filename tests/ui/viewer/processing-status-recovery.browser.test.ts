@@ -28,24 +28,24 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
       };
       function Fixture(){
         const status=useSSE({onItemDeleted(){},onSessionDeleted(){},onLiveItem(){}});
-        return <output id="status">{JSON.stringify({processing:status.isProcessing,depth:status.queueDepth})}</output>;
+        return <output id="status">{JSON.stringify({processing:status.isProcessing})}</output>;
       }
       createRoot(document.getElementById('root')).render(<Fixture/>);
       const wait=async predicate=>{const end=Date.now()+10000;while(!predicate()){
         if(Date.now()>end)throw Error('Status fixture timed out');await new Promise(resolve=>setTimeout(resolve,10));}};
       const current=()=>JSON.parse(document.getElementById('status').textContent);
-      const emit=depth=>stream.onmessage({data:JSON.stringify({type:'processing_status',isProcessing:depth>0,queueDepth:depth})});
+      const emit=isProcessing=>stream.onmessage({data:JSON.stringify({type:'processing_status',isProcessing})});
       async function run(){
         await wait(()=>stream?.onmessage && requested);
         if(${JSON.stringify(scenario)}==='stale-response'){
-          emit(0);release();await wait(()=>settled);
+          emit(false);release();await wait(()=>settled);
           await new Promise(resolve=>setTimeout(resolve,50));
         }else{
-          await wait(()=>current().depth===0);
-          emit(399);await wait(()=>current().depth===399);
+          await wait(()=>current().processing===false);
+          emit(true);await wait(()=>current().processing===true);
           if(${JSON.stringify(scenario)}==='focus')window.dispatchEvent(new Event('focus'));
           else stream.onopen();
-          await wait(()=>reads>1 && current().depth===0);
+          await wait(()=>reads>1 && current().processing===false);
         }
         await originalFetch('/result',{method:'POST',body:JSON.stringify({status:current(),reads})});
       }
@@ -62,7 +62,7 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
       chrome = launchChrome(server.url.href, { profilePrefix: 'claude-mem-processing-status-' });
       const actual = await withTimeout(result, 30000, 'Processing-status browser did not finish');
       expect(actual.error).toBeUndefined();
-      expect(actual.status).toEqual({ processing: false, depth: 0 });
+      expect(actual.status).toEqual({ processing: false });
       if (scenario !== 'stale-response') expect(actual.reads).toBeGreaterThan(1);
     } finally {
       await chrome?.close();

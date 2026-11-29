@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
-import { XIcon } from './icons';
+import { ArrowRightIcon, XIcon } from './icons';
 
 const DISMISSED_KEY = 'claude-mem-timeline-cloud-sync-gift-v1';
 
@@ -26,18 +26,20 @@ export function useTimelineGiftDismissal() {
   return { dismissed, dismiss };
 }
 
-/** A viewer-only offer. Its content never becomes a row in the memory feed. */
+/** A viewer-only offer, as a panel above the timeline's toolbar. Its content never becomes a row in the memory feed. */
 export function TimelineGift({ onDismiss }: { onDismiss: () => void }) {
   const { t } = useI18n();
   return (
-    <aside className="timeline-gift" aria-labelledby="timeline-gift-title">
-      <div>
-        <h3 id="timeline-gift-title"><span aria-hidden="true">🎁 </span>{t('A gift for Claude-Mem users')}</h3>
-        <p>{t('Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.')}</p>
-        <a href="https://cmem.ai/sync?utm_source=timeline_gift&utm_campaign=holiday_cloud_sync" target="_blank" rel="noopener noreferrer">cmem.ai/sync</a>
+    <aside className="mem-panel mem-gift" aria-labelledby="timeline-gift-title">
+      <div className="mem-gift-body">
+        <h2 className="mem-gift-title" id="timeline-gift-title"><span aria-hidden="true">🎁 </span>{t('A gift for Claude-Mem users')}</h2>
+        <p className="mem-gift-text">{t('Check Claude’s latest fix from your phone. Get 30 free days of Cloud Sync and the remote Work Viewer. No credit card required.')}</p>
+        <a className="mem-textbtn" href="https://cmem.ai/sync?utm_source=timeline_gift&utm_campaign=holiday_cloud_sync" target="_blank" rel="noopener noreferrer">
+          cmem.ai/sync<ArrowRightIcon size={18} />
+        </a>
       </div>
-      <button type="button" className="timeline-gift-dismiss" onClick={onDismiss} aria-label={t('Dismiss the Cloud Sync offer')}>
-        <XIcon size={18} />
+      <button type="button" className="mem-iconbtn" onClick={onDismiss} aria-label={t('Dismiss the Cloud Sync offer')}>
+        <XIcon size={20} />
       </button>
     </aside>
   );
