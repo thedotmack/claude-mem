@@ -14,6 +14,14 @@ import { composeViewerSyncStatus } from '../../../src/shared/viewer-sync-status.
 
 const fixture = () => JSON.parse(readFileSync(new URL('../../../src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json', import.meta.url), 'utf8')) as WorkViewSnapshot;
 
+/**
+ * The approximately 140-request initial overview's target (docs/development/viewer-sync-recovery.md, "Acceptance
+ * targets"): 320 KiB, the 300 KiB it was plus the measured cost of the area and sub focus placement every placed request
+ * carries since sub focuses (design pass Phase 8): 11,927 bytes per 140 requests, about 85 bytes a request. The placed
+ * enriched fixture below measured 318,929 bytes on 2026-11-28. Real overviews are larger still (a known gap the doc records).
+ */
+const OVERVIEW_BUDGET_BYTES = 320 * 1024;
+
 function largeSnapshot(withDetails = false) {
   const snapshot = fixture();
   const seed = snapshot.humanRequests[0] as any;
@@ -125,18 +133,18 @@ describe('compact work view transport', () => {
     expect(workViewRequestDetail(snapshot, 'missing')).toBeNull();
   });
 
-  it('keeps a 140-request overview under 300 KiB despite large detail arrays', () => {
+  it('keeps a 140-request overview within its budget despite large detail arrays', () => {
     const snapshot = largeSnapshot(true);
     const overview = workViewOverview(snapshot);
     expect(overview.model.requestReadErrors).toEqual([]);
     expect(overview.model.requests).toHaveLength(140);
     expect(Buffer.byteLength(JSON.stringify(snapshot))).toBeGreaterThan(5_000_000);
-    expect(Buffer.byteLength(JSON.stringify(overview))).toBeLessThanOrEqual(300 * 1024);
+    expect(Buffer.byteLength(JSON.stringify(overview))).toBeLessThanOrEqual(OVERVIEW_BUDGET_BYTES);
     expect(overview.model.requests.every(request => request.workProduct.length <= 3)).toBe(true);
     expect(overview.model.requests[0].detailCounts?.workProduct).toBe(40);
   });
 
-  it('stays under 300 KiB when every one of the 140 cards carries a full four-image preview', () => {
+  it('stays within the budget when every one of the 140 cards carries a full four-image preview', () => {
     const snapshot = largeSnapshot();
     // The longest label the contract allows (64 characters), on every ref.
     const longRef = (n: number) => ({ ...imageRef(n), label: `s${String(n).padStart(63, '0')}` });
@@ -145,7 +153,7 @@ describe('compact work view transport', () => {
     });
     const overview = workViewOverview(snapshot);
     expect(overview.model.requests.every(request => request.media?.preview.length === 4)).toBe(true);
-    expect(Buffer.byteLength(JSON.stringify(overview))).toBeLessThanOrEqual(300 * 1024);
+    expect(Buffer.byteLength(JSON.stringify(overview))).toBeLessThanOrEqual(OVERVIEW_BUDGET_BYTES);
   });
 
   it('keeps real shared review enrichment and suggestion action versions within the 140-request budget', () => {
@@ -200,7 +208,7 @@ describe('compact work view transport', () => {
       expect(overview.model.requestReadErrors).toEqual([]);
       expect(overview.model.requests).toHaveLength(140);
       expect(overview.model.sharedState).toMatchObject({ complete: false, pendingLocalMaterialization: true });
-      expect(Buffer.byteLength(JSON.stringify(overview))).toBeLessThanOrEqual(300 * 1024);
+      expect(Buffer.byteLength(JSON.stringify(overview))).toBeLessThanOrEqual(OVERVIEW_BUDGET_BYTES);
       const details = new Map(toWorkModel(snapshot as any, 1_793_491_200_002).requests.map(request => [request.id, request]));
       const expanded = new Map(expandWorkViewOverview(overview).requests.map(request => [request.id, request]));
       for (const summary of overview.model.requests) {

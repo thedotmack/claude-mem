@@ -2,7 +2,7 @@ import * as React from "react"
 
 /*
  * Behaviour shared by the primitives that open floating content or overlays: Tooltip, HoverCard (decision G10) and
- * Dialog, Sheet (D b8, b17). Plain functions and hooks; each primitive composes them onto its Radix parts.
+ * Dialog (D b8, b17). Plain functions and hooks; each primitive composes them onto its Radix parts.
  */
 
 /**
@@ -157,22 +157,30 @@ export function focusReturnTarget(focused: Element | null): HTMLElement | null {
 }
 
 /**
+ * Whether an element is on the page a person sees and can use: not inside a hidden or inert part of it. The page a
+ * request was opened from stays drawn under the request's page, hidden and inert (App.tsx), so its rows and heading are
+ * still in the document while the request shows.
+ */
+export const isShownOnPage = (element: Element): boolean => element.closest('[hidden], [inert]') === null
+
+/**
  * Where focus goes when the element that opened something has left the page by the time it closes: the element that
  * now opens the same thing (`[data-request-opener="<id>"]`: a request's row redrawn in another state group while its
- * drawer was open, phase-4 quality finding 1), else the view's heading (`[data-view-heading]`, focusable from code).
- * One that sits in the same board as the old one comes first. Null when the page has neither.
+ * page was open, phase-4 quality finding 1), else the view's heading (`[data-view-heading]`, focusable from code), each
+ * only where it is shown (isShownOnPage). Null when the page has neither.
  */
-export function focusReturnFallback(gone: { requestId: string | null; inBoard: boolean }): HTMLElement | null {
-  const openers = gone.requestId === null ? [] : [...document.querySelectorAll<HTMLElement>(`[data-request-opener="${CSS.escape(gone.requestId)}"]`)]
-  const sameBoard = openers.find((opener) => gone.inBoard === (opener.closest('[data-board-view]') !== null))
-  return sameBoard ?? openers[0] ?? document.querySelector<HTMLElement>('[data-view-heading]')
+export function focusReturnFallback(requestId: string | null): HTMLElement | null {
+  const shown = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].find(isShownOnPage) ?? null
+  return (requestId === null ? null : shown(`[data-request-opener="${CSS.escape(requestId)}"]`)) ?? shown('[data-view-heading]')
 }
 
 /**
- * Puts focus back on whatever opened a dialog or sheet when it closes (D b8, b17: focus landed on the page body).
+ * Puts focus back on whatever opened a dialog when it closes (D b8, b17: focus landed on the page body).
  * Radix returns focus only to its own Dialog.Trigger, and the app opens its dialogs from plain buttons, cards and menu
  * items. The opener is read when the dialog moves focus in, before anything inside takes it; for a menu item it is
- * the menu's trigger. The caller's own handlers run too.
+ * the menu's trigger. When the opener left the page while the dialog was open (a row's "…" whose request the dialog
+ * moved away, a sub focus page a merge took away: design pass Phase 8 quality finding 2, WCAG 2.4.3), focus goes to the
+ * view's heading (focusReturnFallback), never the page body. The caller's own handlers run too.
  */
 export function useReturnFocusToOpener(handlers: {
   onOpenAutoFocus?: (event: Event) => void
@@ -189,10 +197,12 @@ export function useReturnFocusToOpener(handlers: {
       onCloseAutoFocus?.(event)
       const opener = openerRef.current
       openerRef.current = null
-      // Gone from the page: Radix's own handler then focuses a Dialog.Trigger when there is one.
-      if (event.defaultPrevented || !opener?.isConnected) return
+      // None read (the dialog opened with focus on the page body): Radix's own handler focuses a Dialog.Trigger if any.
+      if (event.defaultPrevented || !opener) return
+      const target = opener.isConnected && isShownOnPage(opener) ? opener : focusReturnFallback(null)
+      if (!target) return
       event.preventDefault()
-      opener.focus()
+      target.focus()
     },
   }
 }

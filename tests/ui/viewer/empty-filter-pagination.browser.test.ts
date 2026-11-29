@@ -4,6 +4,8 @@ import {
   type OwnedChrome,
 } from '../../helpers/chrome-devtools';
 
+// A session page's search that matches one loaded row, then that row deleted: with more pages the list goes on
+// to the older match by itself; with none (or one already loading) it stays empty instead of asking again.
 for (const mode of ['more', 'exhausted', 'loading'] as const) {
   (chromeExecutablePath ? it : it.skip)(`handles an empty filtered page while ${mode}`, async () => {
     const common = { itemType: 'observation', project: 'owned-project',
@@ -40,19 +42,26 @@ for (const mode of ['more', 'exhausted', 'loading'] as const) {
         }
         createRoot(document.getElementById('root')).render(<Probe />);
         async function settle() { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); }
+        // Types into the session's search the way a reader does (React reads the input event, not the value).
+        function typeInto(input, text) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, text);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        const titles = () => [...document.querySelectorAll('.mem-record .mem-row-title')].map(x => x.textContent);
         (async () => {
           try {
             const deadline = Date.now() + 6000;
-            while (!document.querySelector('[title="Filter to Bugfix"]')) {
+            while (!document.querySelector('.mem-feed .mem-search input') || titles().length < 2) {
               if (Date.now() > deadline) throw new Error('Session did not render');
               await new Promise(resolve => setTimeout(resolve, 10));
             }
             await settle();
-            document.querySelector('[title="Filter to Bugfix"]').click(); await settle();
-            const beforeDelete = [...document.querySelectorAll('.card-title')].map(x => x.textContent);
-            // Delete through the card's "…" menu and its in-page question (no browser confirm box).
-            document.querySelector('.observation-card .card-menu-trigger').click(); await settle();
-            [...document.querySelectorAll('.observation-card [role="menuitem"]')].find(item => item.textContent.includes('Delete')).click(); await settle();
+            typeInto(document.querySelector('.mem-feed .mem-search input'), 'BUGFIX'); await settle();
+            const beforeDelete = titles();
+            // Delete through the opened row's Record actions and its in-page question (no browser confirm box).
+            document.querySelector('.mem-record--observation .mem-record-row').click(); await settle();
+            document.querySelector('.mem-record--observation .mem-record-menu').click(); await settle();
+            [...document.querySelectorAll('.mem-record--observation [role="menuitem"]')].find(item => item.textContent.includes('Delete')).click(); await settle();
             document.querySelector('.inline-confirm-danger').click();
             const until = Date.now() + 1800;
             while (document.body.textContent.includes('OWNED_LOADED_BUGFIX') || (${mode === 'more'} && !document.body.textContent.includes('OWNED_OLDER_BUGFIX'))) {
@@ -60,9 +69,7 @@ for (const mode of ['more', 'exhausted', 'loading'] as const) {
               await new Promise(resolve => setTimeout(resolve, 10));
             }
             await settle();
-            await fetch('/result', { method: 'POST', body: JSON.stringify({
-              beforeDelete, afterDelete: [...document.querySelectorAll('.card-title')].map(x => x.textContent),
-            }) });
+            await fetch('/result', { method: 'POST', body: JSON.stringify({ beforeDelete, afterDelete: titles() }) });
           } catch (error) { await fetch('/result', { method: 'POST', body: JSON.stringify({ failure: String(error) }) }); }
         })();
       `);
@@ -71,7 +78,7 @@ for (const mode of ['more', 'exhausted', 'loading'] as const) {
     let deletes = 0; let pages = 0;
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
       const path = new URL(request.url).pathname;
-      if (path === '/') return htmlResponse('<style>.card{min-height:2000px}</style>' + FIXTURE_PAGE_HTML);
+      if (path === '/') return htmlResponse('<style>.mem-record{min-height:2000px}</style>' + FIXTURE_PAGE_HTML);
       if (path === '/fixture.js') return scriptResponse(bundle);
       if (path === '/api/observation/1' && request.method === 'DELETE') { deletes++; return Response.json({ success: true }); }
       if (path === '/older-page') { pages++; return Response.json({ items: [older], hasMore: false }); }

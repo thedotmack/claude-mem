@@ -6,12 +6,12 @@
 //     Pro's cloud routes. Sample mode provides a fixture source instead.
 //   - Class names use the `obs-media-` prefix; the styles live in index.css
 //     and read My Work's own theme variables.
-//   - The gallery portals into the request drawer when opened from it (the
-//     drawer is a Radix modal that owns focus and outside clicks), else into
-//     document.body.
+//   - The gallery portals into document.body, outside any card that clips. It
+//     portalled into the request drawer when opened there; the drawer went in
+//     design pass Phase 9 (the strip is on the request's Deliverables page).
 //   - A request card shows a preview of a request's images, so the badge
 //     takes the request's `count` and the strip takes `total` and `onMore`
-//     ("+N" opens the drawer that holds every image).
+//     ("+N" opens the place that holds every image).
 //   - "pending" copy says processing, not uploading.
 //   - The open image is tracked by id, so a live update that shrinks the
 //     list closes the gallery instead of crashing it; thumbnail and full-image
@@ -179,7 +179,7 @@ const NO_REFS: VMediaRef[] = [];
 /**
  * `total` and `onMore`: on a request card `media` holds only the first
  * THUMBNAIL_LIMIT refs, so the strip counts `total` and its "+N" calls
- * `onMore` (the drawer, which lists every image) instead of opening the gallery.
+ * `onMore` (the place that lists every image) instead of opening the gallery.
  */
 export function ObsMediaStrip({ media, title, total, onMore }: { media?: VMedia; title: string; total?: number; onMore?: () => void }) {
   const { t } = useI18n();
@@ -194,7 +194,6 @@ export function ObsMediaStrip({ media, title, total, onMore }: { media?: VMedia;
   // The open image is tracked by id, not position: a live update can shrink or reorder `refs` while it is open.
   const [openId, setOpenId] = useState<string | null>(null);
   const lastTrigger = useRef<HTMLElement | null>(null);
-  const [portalRoot, setPortalRoot] = useState<Element | null>(null);
 
   const markThumbnailBroken = useCallback((id: string) => {
     setBrokenThumbnails((previous) => (previous.has(id) ? previous : new Set(previous).add(id)));
@@ -234,11 +233,6 @@ export function ObsMediaStrip({ media, title, total, onMore }: { media?: VMedia;
 
   const open = (index: number, trigger: HTMLElement) => {
     lastTrigger.current = trigger;
-    // Inside the request drawer the gallery renders in the drawer's content:
-    // the drawer is a Radix modal that disables pointer events outside itself
-    // and pulls focus back in. Elsewhere it renders at document.body, outside
-    // any card that clips.
-    setPortalRoot(trigger.closest('[data-slot="sheet-content"]') ?? document.body);
     setOpenId(refs[index].id);
   };
   const close = () => {
@@ -299,11 +293,7 @@ export function ObsMediaStrip({ media, title, total, onMore }: { media?: VMedia;
           </Button>
         )}
       </div>
-      {/* What the corner ring means, said once under the strip (c-obs-media M: a legend for the corner mark). */}
-      {visible.some((ref) => ref.inspection === 'uninspected') && (
-        <p className="obs-media-legend"><span className="obs-media-dot" aria-hidden />{t('A ring in the corner marks an image the agent has not read.')}</p>
-      )}
-      {openIndex >= 0 && portalRoot && createPortal(
+      {openIndex >= 0 && createPortal(
         <MediaGallery
           refs={refs}
           index={openIndex}
@@ -315,7 +305,7 @@ export function ObsMediaStrip({ media, title, total, onMore }: { media?: VMedia;
           onIndex={(index) => setOpenId(refs[index].id)}
           onClose={close}
         />,
-        portalRoot,
+        document.body,
       )}
     </div>
   );
@@ -387,8 +377,7 @@ function MediaGallery({
       const next = trapFocusIndex(focusables.indexOf(document.activeElement as HTMLElement), focusables.length, event.shiftKey);
       if (next >= 0) {
         event.preventDefault();
-        // Inside the request drawer, the drawer's own focus scope also handles Tab; once the
-        // gallery moved focus, letting it run would send focus back into the drawer.
+        // Nothing under the gallery handles this Tab: the gallery moved focus itself.
         event.stopPropagation();
         focusables[next].focus();
       }
