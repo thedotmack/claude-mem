@@ -167,13 +167,13 @@ describe('SessionStore.storeObservations', () => {
     store.updateDiscoveryTokens(result.observationIds, result.summaryId, 4096);
 
     const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ?').all('mem-backfill') as Array<{ discovery_tokens: number }>;
-    expect(obsRows.map(r => r.discovery_tokens)).toEqual([2048, 2048]);
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([4096, 0]);
 
     const summaryRow = store.db.prepare('SELECT discovery_tokens FROM session_summaries WHERE id = ?').get(result.summaryId) as { discovery_tokens: number };
     expect(summaryRow.discovery_tokens).toBe(4096);
   });
 
-  it('shares a turn\'s discovery tokens across the observations it inserted', () => {
+  it('counts a turn\'s discovery tokens once across the observations it inserted', () => {
     const result = store.storeObservations(
       session('mem-share'),
       'project',
@@ -184,7 +184,7 @@ describe('SessionStore.storeObservations', () => {
     );
 
     const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ? ORDER BY id').all('mem-share') as Array<{ discovery_tokens: number }>;
-    expect(obsRows.map(r => r.discovery_tokens)).toEqual([34, 33, 33]);
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([100, 0, 0]);
 
     const summaryRow = store.db.prepare('SELECT discovery_tokens FROM session_summaries WHERE id = ?').get(result.summaryId) as { discovery_tokens: number };
     expect(summaryRow.discovery_tokens).toBe(100);
@@ -203,7 +203,7 @@ describe('SessionStore.storeObservations', () => {
     expect(tokens(second.insertedObservationIds[0])).toBe(80);
   });
 
-  it('updateDiscoveryTokens shares the total only across existing, distinct rows', () => {
+  it('updateDiscoveryTokens gives the total to the first existing, distinct row', () => {
     const result = store.storeObservations(
       session('mem-backfill-ids'),
       'project',
@@ -216,7 +216,7 @@ describe('SessionStore.storeObservations', () => {
     store.updateDiscoveryTokens([...result.observationIds, ...result.observationIds, 999999], null, 101);
 
     const obsRows = store.db.prepare('SELECT discovery_tokens FROM observations WHERE memory_session_id = ? ORDER BY id').all('mem-backfill-ids') as Array<{ discovery_tokens: number }>;
-    expect(obsRows.map(r => r.discovery_tokens)).toEqual([51, 50]);
+    expect(obsRows.map(r => r.discovery_tokens)).toEqual([101, 0]);
   });
 
   it('updateDiscoveryTokens is a no-op with no rows to patch', () => {

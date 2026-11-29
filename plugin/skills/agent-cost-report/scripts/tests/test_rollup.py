@@ -93,6 +93,20 @@ class Rollup(Fixture):
         self.assertEqual(e1["observer_tokens"], 5000 + 7000)
         self.assertAlmostEqual(r["spend"]["observer_note_taker_est_usd"], round((12000 + 20000 + 1000) * 0.1 / 1e6, 2))
 
+    def test_observer_dedup_counts_a_turn_stored_as_first_row_total_once(self):
+        # #6566: storeObservations now puts the turn's tokens on its first inserted row and 0 on the others,
+        # all at the turn's one timestamp, and the turn's summary keeps the whole turn.
+        import sqlite3
+        with closing(sqlite3.connect(self.dbp)) as db:
+            _db.add_session(db, "cs5", "m5", "claude-mem", ms(2, 9), completed_ms=ms(2, 10))
+            for tokens in (4096, 0, 0): _db.add_obs(db, "m5", "claude-mem", "discovery", "split turn", tokens, ms(2, 9.5))
+            _db.add_summary(db, "m5", "claude-mem", "split turn", "done", ms(2, 9.5), tokens=4096)
+            db.commit()
+        _, ev, _ = self.build()
+        e5 = next(x for x in ev if x["memory_session_id"] == "m5")
+        self.assertEqual(e5["observer_tokens_raw"], 4096)
+        self.assertEqual(e5["observer_tokens"], 4096)
+
     def test_unpriced_observer_tokens_include_missing_model(self):
         import sqlite3
         with closing(sqlite3.connect(self.dbp)) as db:

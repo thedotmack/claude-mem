@@ -268,15 +268,16 @@ function importedRowProjects(row: { project: string; merged_into_project?: strin
 }
 
 /**
- * One observer turn's discovery tokens shared across the rows it inserted. Every
- * reader sums discovery_tokens per observation, so giving each row the whole
- * turn counts the turn once per row. The shares add up to the turn's total.
+ * One observer turn's discovery tokens across the rows it inserted. Readers sum
+ * discovery_tokens per observation, so giving each row the whole turn counts the
+ * turn once per row. The first row carries the turn and the others carry 0.
+ * An even split would also add up, but the agent-cost-report skill counts a turn
+ * once by (memory session, created_at_epoch, discovery_tokens), and every row of
+ * a turn shares one timestamp: equal shares would collapse into one key there.
  */
 export function splitTurnDiscoveryTokens(turnTokens: number, rowCount: number): number[] {
   if (rowCount <= 0) return [];
-  const base = Math.floor(turnTokens / rowCount);
-  const remainder = turnTokens - base * rowCount;
-  return Array.from({ length: rowCount }, (_, index) => base + (index < remainder ? 1 : 0));
+  return Array.from({ length: rowCount }, (_, index) => (index === 0 ? turnTokens : 0));
 }
 
 export class SessionStore {
@@ -4803,8 +4804,8 @@ export class SessionStore {
    * derives it from the turn's streamed assistant frames, which a gateway that
    * synthesizes streaming reports with zero input tokens (#3664); the turn's
    * result message carries the real usage. Callers pass only rows the turn
-   * inserted, never ones it merged into from earlier turns. The observations
-   * share the total; the summary keeps the whole turn.
+   * inserted, never ones it merged into from earlier turns. The first observation
+   * carries the total and the others 0; the summary keeps the whole turn.
    */
   updateDiscoveryTokens(observationIds: number[], summaryId: number | null, discoveryTokens: number): void {
     if (observationIds.length === 0 && summaryId === null) return;
