@@ -397,8 +397,17 @@ export function validateOutcome(outcome, options = {}) {
   };
   const regressions = reviewList(outcome.regressions, 10, 'outcome.regressions', options), changes = reviewList(outcome.changes, 12, 'outcome.changes', options);
   const dated = (value, label) => { if (!isIsoOrNull(value ?? null)) throw new TypeError(`${label} must be an ISO date or null.`); return value ?? null; };
+  // On the retry, a landed entry carrying no text is read as no landed entry (#6568): empty or non-string text
+  // refuses on both tries, so that review can never be saved and every refresh fails on its group. The text is
+  // all the entry says — where and how the work shipped — so without it there is nothing to keep, the way a
+  // preference without its words is dropped on the retry. A bare string in the entry's place is kept as its text.
+  const landedEntry = outcome.landed !== null && typeof outcome.landed === 'object' ? outcome.landed : null;
+  const landedText = landedEntry ? landedEntry.text : options.coerce && typeof outcome.landed === 'string' ? outcome.landed : undefined;
+  const landed = outcome.landed == null || (options.coerce && (typeof landedText !== 'string' || !landedText.trim())) ? null : {
+    text: text(landedText, 400, 'outcome.landed.text'), at: dated(landedEntry?.at, 'outcome.landed.at'), evidence: evidenceList(landedEntry?.evidence),
+  };
   return {
-    landed: outcome.landed == null ? null : { text: text(outcome.landed.text, 400, 'outcome.landed.text'), at: dated(outcome.landed.at, 'outcome.landed.at'), evidence: evidenceList(outcome.landed.evidence) },
+    landed,
     usage: leveled(outcome.usage, USAGE_LEVELS, 'outcome.usage'),
     value: leveled(outcome.value, VALUE_LEVELS, 'outcome.value'),
     regressions: regressions.map((regression, index) => ({
