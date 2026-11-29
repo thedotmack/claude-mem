@@ -4,12 +4,12 @@ import {
   readViewerTemplateHtml, scriptResponse, UNTHROTTLED_TIMER_FLAGS, withTimeout, type DevToolsPage, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
 
-failOnCiWithoutChrome('CI requires Chrome for the card delete flow.');
+failOnCiWithoutChrome('CI requires Chrome for the record delete flow.');
 
-// A card's delete is asked in the page and sent once. While it is on its way the
-// reader can still Cancel or press Escape (which stops waiting for it), and a delete
-// that did not finish says so on its card, even when the card scrolled out of the
-// list's window while the worker was answering (Phase 9 review, finding 4).
+// A record's delete is asked in the page (its opened row's Record actions, then the question) and sent once. While
+// it is on its way the reader can still Cancel or press Escape (which stops waiting for it), and a delete that did
+// not finish says so on its row, even when the row scrolled out of the list's window while the worker was answering
+// (Phase 9 review, finding 4), and stays said when another row is opened (one row is open at a time).
 const PER_PAGE = 50;
 const TOTAL = 150;
 
@@ -74,9 +74,11 @@ const TOTAL = 150;
     await page!.send('Input.dispatchKeyEvent', { type: 'keyUp', key: name, code: name, windowsVirtualKeyCode: code });
     await page!.settle();
   };
-  /** Opens card <id>'s "…" menu, picks its delete item, and presses the red Delete in the question. */
+  /** Opens row <id> (closing the open one), then its Record actions, picks its delete item, and presses the red Delete. */
   const askAndConfirm = async (id: number) => {
-    await page!.evaluate(`${card(id)}.querySelector('.card-menu-trigger').click()`);
+    await page!.evaluate(`${card(id)}.querySelector('.mem-record-row').click()`);
+    await page!.settle();
+    await page!.evaluate(`${card(id)}.querySelector('.mem-record-menu').click()`);
     await page!.settle();
     const item = await page!.evaluate(`(() => { const item = [...${card(id)}.querySelectorAll('[role="menuitem"]')].find(element => element.textContent.includes('Delete')); item.click(); return item.textContent; })()`);
     await page!.settle();
@@ -88,12 +90,12 @@ const TOTAL = 150;
     await withTimeout(ready, 30_000, 'Delete-flow browser did not become ready');
     page = await connectToPage(chrome, server.url.href);
     // Load every page, so the list recycles rows (past 50).
-    for (let jump = 0; jump < 10 && !(await page.evaluate(`!!document.querySelector('.feed-ending--end')`)); jump++) {
-      await page.evaluate(`(() => { const feed = document.querySelector('.feed'); feed.scrollTop = feed.scrollHeight; })()`);
+    for (let jump = 0; jump < 10 && !(await page.evaluate(`!!document.querySelector('.mem-ending--end')`)); jump++) {
+      await page.evaluate(`(() => { const feed = document.querySelector('.mem-feed'); feed.scrollTop = feed.scrollHeight; })()`);
       await Bun.sleep(300);
     }
     expect(await page.evaluate(`document.querySelector('[data-windowed]').dataset.windowed`)).toBe('true');
-    await page.evaluate(`document.querySelector('.feed').scrollTop = 0`);
+    await page.evaluate(`document.querySelector('.mem-feed').scrollTop = 0`);
     await page.settle();
 
     // The delete item says what it deletes.
@@ -101,21 +103,21 @@ const TOTAL = 150;
     await until(`${card(1)}.querySelector('.inline-confirm-danger')?.textContent === 'Deleting…'`, 'Delete did not start');
     await withTimeout((async () => { while (!deletes.length) await Bun.sleep(10); })(), 5000, 'The DELETE never reached the worker');
 
-    // The reader moves on (focus leaves the card) and scrolls far away while the worker is answering;
-    // the card stays drawn and the refusal lands on it.
-    await page.evaluate(`document.querySelector('.timeline-search input').focus()`);
-    await page.evaluate(`document.querySelector('.feed').scrollTop = document.querySelector('.feed').scrollHeight`);
+    // The reader moves on (focus leaves the row) and scrolls far away while the worker is answering;
+    // the row stays drawn and the refusal lands on it.
+    await page.evaluate(`document.querySelector('.mem-feed .mem-search input').focus()`);
+    await page.evaluate(`document.querySelector('.mem-feed').scrollTop = document.querySelector('.mem-feed').scrollHeight`);
     await page.settle();
     await page.settle();
-    expect(await page.evaluate(`(() => { const row = ${card(1)}; const feed = document.querySelector('.feed').getBoundingClientRect(); return !!row && row.getBoundingClientRect().bottom < feed.top; })()`)).toBe(true);
+    expect(await page.evaluate(`(() => { const row = ${card(1)}; const feed = document.querySelector('.mem-feed').getBoundingClientRect(); return !!row && row.getBoundingClientRect().bottom < feed.top; })()`)).toBe(true);
     deletes[0].answer(503);
-    await until(`!!${card(1)}?.querySelector('.card-delete-error[role="alert"]')`, 'The refusal was not shown on the card that scrolled away');
-    await page.evaluate(`document.querySelector('.feed').scrollTop = 0`);
+    await until(`!!${card(1)}?.querySelector('.card-delete-error[role="alert"]')`, 'The refusal was not shown on the row that scrolled away');
+    await page.evaluate(`document.querySelector('.mem-feed').scrollTop = 0`);
     await page.settle();
     expect(await page.evaluate(`${card(1)}.querySelector('.card-delete-error').textContent`)).toContain('cloud sync is unavailable');
-    expect(await page.evaluate(`${card(1)}.querySelector('.card-title').textContent`)).toBe('Observation 1');
+    expect(await page.evaluate(`${card(1)}.querySelector('.mem-row-title').textContent`)).toBe('Observation 1');
 
-    // Escape while the delete runs stops waiting for it; the card says what that means.
+    // Escape while the delete runs stops waiting for it; the row says what that means.
     await askAndConfirm(2);
     await withTimeout((async () => { while (deletes.length < 2) await Bun.sleep(10); })(), 5000, 'The second DELETE never reached the worker');
     expect(await page.evaluate(`document.activeElement.className`)).toBe('inline-confirm-danger');
@@ -123,10 +125,10 @@ const TOTAL = 150;
     await until(`!!${card(2)}.querySelector('.card-delete-error')`, 'Escape did not stop the delete');
     expect(await page.evaluate(`${card(2)}.querySelector('.card-delete-error').textContent`)).toContain('Stopped waiting for the delete');
     await withTimeout((async () => { while (!deletes[1].aborted) await Bun.sleep(10); })(), 5000, 'The stopped DELETE was not cancelled');
-    // Focus stays on the card (Try again), and Escape there dismisses the line and returns to "…".
+    // Focus stays on the row (Try again), and Escape there dismisses the line and returns to Record actions.
     expect(await page.evaluate(`document.activeElement.textContent`)).toBe('Try again');
     await key('Escape', 27);
-    expect(await page.evaluate(`({ line: !!${card(2)}.querySelector('.card-delete-error'), focus: document.activeElement === ${card(2)}.querySelector('.card-menu-trigger') })`))
+    expect(await page.evaluate(`({ line: !!${card(2)}.querySelector('.card-delete-error'), focus: document.activeElement === ${card(2)}.querySelector('.mem-record-menu') })`))
       .toEqual({ line: false, focus: true });
 
     // Cancel works while it runs too.
@@ -136,18 +138,19 @@ const TOTAL = 150;
     await until(`!!${card(3)}.querySelector('.card-delete-error')`, 'Cancel did not stop the delete');
     await withTimeout((async () => { while (!deletes[2].aborted) await Bun.sleep(10); })(), 5000, 'The cancelled DELETE was not stopped');
 
-    // Each delete was sent once, and every card is still there.
+    // Each delete was sent once, every row is still there, and the refused one still says so with row 3 open.
+    expect(await page.evaluate(`!!${card(1)}.querySelector('.card-delete-error') && !${card(1)}.querySelector('.mem-record-details')`)).toBe(true);
     expect(deletes.map(entry => entry.id)).toEqual([1, 2, 3]);
     expect(await page.evaluate(`[1, 2, 3].every(id => !!document.querySelector('[data-feed-key="observation-' + id + '"]'))`)).toBe(true);
 
-    // Try again on the refused card sends its delete once more and says it is deleting; when the worker
-    // deletes it this time, the card leaves the list.
+    // Try again on the refused row sends its delete once more and says it is deleting; when the worker
+    // deletes it this time, the row leaves the list.
     await page.evaluate(`[...${card(1)}.querySelectorAll('.card-delete-error button')].find(button => button.textContent === 'Try again').click()`);
     await withTimeout((async () => { while (deletes.length < 4) await Bun.sleep(10); })(), 5000, 'Try again never sent the delete');
     await until(`${card(1)}?.querySelector('.inline-confirm-danger')?.textContent === 'Deleting…'`, 'Try again did not show the delete running');
     expect(await page.evaluate(`!!${card(1)}.querySelector('.card-delete-error')`)).toBe(false);
     deletes[3].answer(200);
-    await until(`!${card(1)}`, 'The card did not leave the list after its delete went through');
+    await until(`!${card(1)}`, 'The row did not leave the list after its delete went through');
     expect(deletes.map(entry => entry.id)).toEqual([1, 2, 3, 1]);
     expect(await page.evaluate(`[2, 3].every(id => !!document.querySelector('[data-feed-key="observation-' + id + '"]'))`)).toBe(true);
   } finally { page?.close(); await chrome?.close(); server.stop(true); }

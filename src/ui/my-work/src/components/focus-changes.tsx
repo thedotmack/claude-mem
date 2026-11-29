@@ -1,8 +1,9 @@
 // Saving My Focus changes from the screen: one change at a time (a second click while one is saving does nothing),
-// the last change shown with Undo (copied from My Rules' saved note), and the Rename / Edit goal / Merge dialog.
+// the last change shown with Undo (copied from My Rules' saved note), the Rename / Edit goal / Merge dialog, and what
+// it shares with the sub focus dialog (components/sub-focus-dialog.tsx): its own save's failure, Save's wait and foot.
 // Undo writes the change that puts things back, where the worker allows one: restore-suggestion for an area that was a
 // suggestion (and the only way to undo a merge), keep / done / dismiss for a decided area, the old name or goal.
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type KeyboardEvent } from 'react'
 import { CheckIcon, RefreshCwIcon, TriangleAlertIcon, Undo2Icon } from 'lucide-react'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { Button } from '@/components/ui/button'
@@ -13,19 +14,19 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Req } from '@/spec/req'
 import { FailureDetails } from '@/components/bits'
 import { type FocusArea, type FocusChange } from '@/data'
-import { useStore, useWorkModel } from '@/store'
+import { useStore, useWorkModel, type FailedFocusSave } from '@/store'
 import { isPlaceableFocusArea } from '@/live/to-focus-model'
 import { describeFocusChange, renderFocusChange } from './focus-change-message'
 import { navWordIn } from '../../../../services/work-view/nav-words.mjs'
 
-/** The worker's body bounds (WorkViewRoutes focusBody): a name is a nav label, a goal one sentence. */
-const MAX_AREA_NAME_CHARS = 80
+/** The worker's body bounds (WorkViewRoutes focusBody): a name (an area's or a sub focus's) is a nav label, a goal one sentence. */
+export const MAX_AREA_NAME_CHARS = 80
 const MAX_AREA_GOAL_CHARS = 300
 
 export type FocusChanges = ReturnType<typeof useFocusChanges>
 
 /**
- * My Focus saves from one screen, `place` (an area's page, one request's drawer, Suggested areas), with each change
+ * My Focus saves from one screen, `place` (an area's page, one request's page, Suggested areas), with each change
  * described for the saved note while the screen still shows it. A save that fails is the store's one failed save
  * (store-types.ts FailedFocusSave), kept with the screen that made it: only that screen shows it, its row naming the
  * change, and its Try again makes that save once more on a press (one press, one save; nothing tries again by itself).
@@ -40,17 +41,22 @@ export function useFocusChanges(place: string) {
   useEffect(() => () => forgetFailedFocusSave(place), [place, forgetFailedFocusSave])
   /**
    * `record: false` when the screen shows its own Undo for it (a decided suggestion card); `madeIn`: the place of a part
-   * of this screen that shows its own failure (an edit dialog). Resolves true when saved.
+   * of this screen that shows its own failure (an edit dialog); `onlyHere`: the saved change and its Undo show on this
+   * screen only (a sub focus edit, on its area's pages: design pass Phase 8 quality finding 5). Resolves true when saved.
    */
-  const apply = (change: FocusChange, { record = true, madeIn = place }: { record?: boolean; madeIn?: string } = {}) => {
+  const apply = (change: FocusChange, { record = true, madeIn = place, onlyHere = false }: { record?: boolean; madeIn?: string; onlyHere?: boolean } = {}) => {
     const words = describeFocusChange(change, focusAreas, requests)
-    return applyFocusChange(change, record ? words : null, { words, place: madeIn })
+    return applyFocusChange(change, record ? (onlyHere ? { ...words, onlyOn: place } : words) : null, { words, place: madeIn })
   }
   const undoLast = () => undoLastFocusChange(place)
   // The very save the failed row names: its change (or the Undo of the change it names), from this screen.
   const attempt = failure?.attempt
-  const retry = !attempt ? null : attempt.kind === 'undo' ? undoLast : () => apply(attempt.change, { record: attempt.record !== null })
-  return { last: history.at(-1) ?? null, apply, undoLast, retry, failure, saving }
+  const retry = !attempt ? null : attempt.kind === 'undo' ? undoLast : () => apply(attempt.change, { record: attempt.record !== null, onlyHere: !!attempt.record?.onlyOn })
+  // The last change, unless it shows only on the screen that made it (a sub focus edit, on its area's pages) and that is
+  // another screen. Its Undo is then offered nowhere else, and no older change takes its place (Undo undoes the last one).
+  const newest = history.at(-1) ?? null
+  const last = newest && (!newest.onlyOn || newest.onlyOn === place) ? newest : null
+  return { last, apply, undoLast, retry, failure, saving }
 }
 
 /**
@@ -96,6 +102,69 @@ export function FocusChangeBar({ changes }: { changes: FocusChanges }) {
   )
 }
 
+/**
+ * What both edit dialogs (AreaEditDialog below, components/sub-focus-dialog.tsx) share for their saves: the dialog's
+ * own place (useFocusChanges' madeIn), so a failure its Save made is its own to show, the page's change bar never
+ * offers it, and it goes with the dialog, cancelled, saved or gone, so nothing is left to Try again. `close` forgets it,
+ * then closes. `submit` saves `change` once Save waits for nothing (`waitsFor` null) and no other save is running, and
+ * closes the dialog when it saved; `onlyHere` passes on to useFocusChanges' apply.
+ */
+export function useDialogSave(changes: FocusChanges, onClose: () => void) {
+  const place = useId()
+  const failed = useStore((state) => state.focus.failed)
+  useEffect(() => () => useStore.getState().forgetFailedFocusSave(place), [place])
+  const close = () => { useStore.getState().forgetFailedFocusSave(place); onClose() }
+  const submit = async (change: FocusChange, waitsFor: string | null, { record = true, onlyHere = false, onSaved }: { record?: boolean; onlyHere?: boolean; onSaved?: (change: FocusChange) => void } = {}) => {
+    if (waitsFor !== null || changes.saving) return
+    if (await changes.apply(change, { record, onlyHere, madeIn: place })) { onSaved?.(change); close() }
+  }
+  return { failure: failed?.place === place ? failed : null, close, submit }
+}
+
+/** Starts a dialog's fields again (`reset`) each time it opens for another edit (`edit`, null while closed). */
+export function useResetWhenOpenedFor<Edit>(edit: Edit | null, reset: (edit: Edit | null) => void) {
+  const [openedFor, setOpenedFor] = useState<Edit | null>(null)
+  if (edit !== openedFor) {
+    setOpenedFor(edit)
+    reset(edit)
+  }
+}
+
+/**
+ * Enter saves a dialog's one field, except the Enter that picks a word while an input method composes it (Chinese,
+ * Korean), as the reply box's does (conversation-continue.tsx).
+ */
+export const saveOnEnter = (save: () => void) => (event: KeyboardEvent<HTMLInputElement>) => {
+  if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); save() }
+}
+
+/**
+ * The foot both edit dialogs share: their own save's failure in plain words with the reason under Details (G17), what
+ * Save waits for said beside it (G16), then Cancel and Save, which says what it saves (`label`).
+ */
+export function DialogSaveFooter({ failure, waitsFor, saving, label, onSave }: {
+  failure: FailedFocusSave | null; waitsFor: string | null; saving: boolean; label: string; onSave: () => void
+}) {
+  const { t } = useI18n()
+  const waitsId = useId()
+  return (
+    <>
+      {failure && (
+        <div role="alert" data-dialog-save-failure="" className="space-y-1 text-sm">
+          <p className="text-destructive">{t('This change was not saved.')}</p>
+          <FailureDetails cause={failure.reason} />
+        </div>
+      )}
+      {waitsFor && <p id={waitsId} data-save-waits="" className="text-xs text-muted-foreground">{waitsFor}</p>}
+      <DialogFooter showCloseButton>
+        <Button aria-disabled={waitsFor !== null || undefined} aria-describedby={waitsFor ? waitsId : undefined} busy={saving} busyLabel={t('Saving…')} onClick={onSave}>
+          {label}
+        </Button>
+      </DialogFooter>
+    </>
+  )
+}
+
 export type AreaEdit = { kind: 'rename' | 'edit-goal' | 'merge'; area: FocusArea }
 
 /**
@@ -113,22 +182,13 @@ export function AreaEditDialog({ edit, changes, onClose, onSaved, ownUndo }: {
   const { focusAreas } = useWorkModel()
   const [text, setText] = useState('')
   const [into, setInto] = useState('')
-  const [openedFor, setOpenedFor] = useState<AreaEdit | null>(null)
   const fieldId = useId()
   const helperId = useId()
-  const waitsId = useId()
-  // The dialog's own place for its saves (useFocusChanges' madeIn): a failure its Save made is its own to show, the page's
-  // change bar never offers it, and it goes with the dialog, cancelled, saved or gone, so nothing is left to Try again.
-  const dialogPlace = useId()
-  const failed = useStore((state) => state.focus.failed)
-  const ownFailure = failed?.place === dialogPlace ? failed : null
-  useEffect(() => () => useStore.getState().forgetFailedFocusSave(dialogPlace), [dialogPlace])
-  const close = () => { useStore.getState().forgetFailedFocusSave(dialogPlace); onClose() }
-  if (edit !== openedFor) {
-    setOpenedFor(edit)
-    setText(edit?.kind === 'rename' ? edit.area.name : edit?.kind === 'edit-goal' ? edit.area.goal ?? '' : '')
+  const dialog = useDialogSave(changes, onClose)
+  useResetWhenOpenedFor(edit, (opened) => {
+    setText(opened?.kind === 'rename' ? opened.area.name : opened?.kind === 'edit-goal' ? opened.area.goal ?? '' : '')
     setInto('')
-  }
+  })
   if (!edit) return null
   const original = edit.kind === 'rename' ? edit.area.name : edit.kind === 'edit-goal' ? edit.area.goal ?? '' : ''
   const limit = edit.kind === 'rename' ? MAX_AREA_NAME_CHARS : MAX_AREA_GOAL_CHARS
@@ -136,19 +196,18 @@ export function AreaEditDialog({ edit, changes, onClose, onSaved, ownUndo }: {
   const navWord = edit.kind === 'rename' ? navWordIn(text) : null
   const change: FocusChange = edit.kind === 'merge' ? { action: 'merge', focusAreaId: edit.area.id, intoFocusAreaId: into }
     : edit.kind === 'rename' ? { action: 'rename', focusAreaId: edit.area.id, name: text } : { action: 'edit-goal', focusAreaId: edit.area.id, goal: text }
-  // What Save waits for, said on screen beside it (G16); null when there is something to save.
+  // What Save waits for, said on screen beside it (G16); null when there is something to save. The same name again would
+  // save nothing new and make it the owner's, so no refresh could rename it again (design pass Phase 8 quality finding 4).
   const waitsFor = edit.kind === 'merge' ? (into ? null : t('Save waits until you choose the area to merge into.'))
     : !text.trim() ? (edit.kind === 'rename' ? t('Save waits for a name.') : t('Save waits for a goal.'))
-      : navWord ? t('Save waits for a name that is not a page name.') : null
-  const submit = async () => {
-    if (waitsFor !== null || changes.saving) return
-    if (await changes.apply(change, { record: !ownUndo?.(change), madeIn: dialogPlace })) { onSaved?.(change); close() }
-  }
+      : edit.kind === 'rename' && text.trim() === edit.area.name ? t('Save waits for a new name.')
+        : navWord ? t('Save waits for a name that is not a page name.') : null
+  const submit = () => dialog.submit(change, waitsFor, { record: !ownUndo?.(change), onSaved })
   const title = edit.kind === 'rename' ? interpolate(t('Rename “{name}”'), { name: edit.area.name })
     : edit.kind === 'edit-goal' ? interpolate(t('Goal for “{name}”'), { name: edit.area.name })
     : interpolate(t('Merge “{name}” into…'), { name: edit.area.name })
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) close() }}>
+    <Dialog open onOpenChange={(open) => { if (!open) dialog.close() }}>
       <DialogContent hasUnsavedText={edit.kind !== 'merge' && text !== original}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
@@ -169,30 +228,17 @@ export function AreaEditDialog({ edit, changes, onClose, onSaved, ownUndo }: {
         ) : (
           <div className="space-y-2">
             <Label htmlFor={fieldId}>{edit.kind === 'rename' ? t('Name') : t('Goal')}</Label>
-            <Input id={fieldId} value={text} maxLength={limit} aria-describedby={helperId} onChange={(event) => setText(event.target.value)}
-              // Enter saves, except the Enter that picks a word while an input method composes it (Chinese, Korean), as
-              // the reply box's does (conversation-continue.tsx).
-              onKeyDown={(event) => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) { event.preventDefault(); void submit() } }} />
+            <Input id={fieldId} value={text} maxLength={limit} aria-describedby={helperId} onChange={(event) => setText(event.target.value)} onKeyDown={saveOnEnter(() => void submit())} />
             {/* The limit is the worker's (WorkViewRoutes focusBody), so the count is real, not a guess (c-focus-changes M2). */}
             <div className="flex items-start justify-between gap-3">
-              <FieldHelperText id={helperId}>{edit.kind === 'rename' ? t('Shown in the side rail and on every request in this area.') : t('Shown under the area’s name on its page.')}</FieldHelperText>
+              <FieldHelperText id={helperId}>{edit.kind === 'rename' ? t('Shown in Focus areas and on every request in this area.') : t('Shown under the area’s name on its page.')}</FieldHelperText>
               <FieldCount count={text.length} limit={limit} className="shrink-0" />
             </div>
             {navWord && <p className="text-xs text-attention-foreground">{interpolate(t('“{text}” reuses the page name “{navWord}”. Pick a name that means only this area.'), { text: text.trim(), navWord })}</p>}
           </div>
         )}
-        {ownFailure && (
-          <div role="alert" data-dialog-save-failure="" className="space-y-1 text-sm">
-            <p className="text-destructive">{t('This change was not saved.')}</p>
-            <FailureDetails cause={ownFailure.reason} />
-          </div>
-        )}
-        {waitsFor && <p id={waitsId} data-save-waits="" className="text-xs text-muted-foreground">{waitsFor}</p>}
-        <DialogFooter showCloseButton>
-          <Button aria-disabled={waitsFor !== null || undefined} aria-describedby={waitsFor ? waitsId : undefined} busy={changes.saving} busyLabel={t('Saving…')} onClick={() => void submit()}>
-            {edit.kind === 'rename' ? t('Save name') : edit.kind === 'edit-goal' ? t('Save goal') : t('Merge')}
-          </Button>
-        </DialogFooter>
+        <DialogSaveFooter failure={dialog.failure} waitsFor={waitsFor} saving={changes.saving} onSave={() => void submit()}
+          label={edit.kind === 'rename' ? t('Save name') : edit.kind === 'edit-goal' ? t('Save goal') : t('Merge')} />
       </DialogContent>
     </Dialog>
   )

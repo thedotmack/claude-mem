@@ -28,6 +28,9 @@ export const createRulesSlice: SliceCreator<RulesSlice> = (set, get) => ({
           const version = savedVersion(ruleId)
           if (decision && version) state.rules.savedDecisions[ruleId] = { decision, version }
           else delete state.rules.savedDecisions[ruleId]
+          // A decision keeps no receipt of its own (My Rules shows it as its result line on Suggestions), so an approved
+          // rule is marked here as changed in the rules file's preview.
+          if (decision === 'approved' && !state.rules.changedIds.includes(ruleId)) state.rules.changedIds.push(ruleId)
         }
         if (outcome.change) {
           state.rules.history.push({ ...outcome.change, expectedVersion: savedVersion(outcome.change.ruleId) })

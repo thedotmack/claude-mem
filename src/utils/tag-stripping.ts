@@ -2,7 +2,8 @@
 import { logger } from './logger.js';
 import { getRedactionConfig, redactSensitive } from './redaction.js';
 
-const TAG_NAMES = [
+/** The memory tags (<private> and the rest) whose blocks never reach memory or a screen. */
+export const TAG_NAMES = [
   'private',
   'claude-mem-context',
   'system_instruction',

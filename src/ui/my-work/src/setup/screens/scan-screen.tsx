@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { ArrowRightIcon, CheckIcon } from 'lucide-react'
-import { DottedGlowBackground } from '@/components/aceternity/dotted-glow-background'
 import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { uploadTooLarge, type SetupFailure, type SetupScanPhase, type SetupScanView } from '../setup-data'
@@ -24,6 +23,9 @@ const STATUS: Record<SetupScanPhase, string | null> = {
  * Step 1: each detected agent ticks in and its prompt count climbs while the worker reads the last 30 days. When the
  * scan finishes the page moves on to the Reveal by itself, as it always has; Back waits while the scan runs. The done
  * state, with its Continue, shows only when the person comes Back from the Reveal to look at the scan again.
+ *
+ * A stopped scan keeps its outcome, its two ways on and the usage tick box together in the one panel (design pass
+ * Phase 12, Codex D15); a scan that could not start draws no meter beside the failure (it would read 0%).
  */
 export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload, consentError, consentSending, preferenceError, onRetry, retrying, retryError, onSkip, onContinue }: {
   scan: SetupScanView
@@ -51,6 +53,8 @@ export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload
   const asking = scan.phase === 'awaiting-consent'
   const tooLarge = asking && uploadTooLarge(selected)
   const stopped = scan.phase === 'failed'
+  // The same rule as the alert's title: the start itself failed (an error kind) or nothing was read yet (0%).
+  const couldNotStart = stopped && (!!scan.errorKind || scan.percent === 0)
   const count = (prompts: number) => interpolate(t('{count} messages'), { count: prompts.toLocaleString('en-US') })
   const status = STATUS[scan.phase]
   // While the scan runs the row has nothing to press forward (the page moves on by itself), so its only line is
@@ -59,9 +63,7 @@ export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload
   return (
     <section aria-labelledby="scan-title">
       <PageHeading id="scan-title" title={asking ? t('Find your focus areas') : t('Finding your recent work.')} lead={asking ? undefined : detected.map((agent) => agent.label).join(' · ') || undefined} />
-      <div className="panel is-memory scan-panel">
-        {/* Texture only (C1): still and faint, drawn once (speedScale 0), hidden from screen readers. */}
-        <DottedGlowBackground className="scan-dots" gap={16} radius={1.2} color="rgba(75, 70, 200, 0.5)" glowColor="rgba(91, 87, 230, 0.9)" opacity={0.28} speedScale={0} />
+      <div className="panel scan-panel">
         {/* While the scan asks about the upload, the tick list below names each tool with its count, so this list folds away. */}
         {detected.length > 0 && !asking && (
           <ul className="scan-agents" aria-label={t('Agents found on this computer')}>
@@ -79,17 +81,27 @@ export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload
             })}
           </ul>
         )}
-        <div className="scan-meter">
-          <progress max={100} value={scan.percent} aria-label={t('Scan progress')}>{scan.percent}%</progress>
-          <span className="scan-percent tabular" aria-hidden="true">{scan.percent}%</span>
-        </div>
+        {!couldNotStart && (
+          <div className="scan-meter">
+            <progress max={100} value={scan.percent} aria-label={t('Scan progress')}>{scan.percent}%</progress>
+            <span className="scan-percent tabular" aria-hidden="true">{scan.percent}%</span>
+          </div>
+        )}
         {status && <p className="scan-status" role="status" aria-live="polite">{t(status)}</p>}
-        {stopped && (retryError
-          ? <SetupError title={t('Couldn’t start the scan again.')} failure={retryError} />
-          : <SetupError title={scan.errorKind || scan.percent === 0 ? t('The scan couldn’t start.') : t('The scan stopped.')}
-            // A page that could not reach the worker says so; any other stop says the conversations are safe.
-            check={scan.errorKind === 'unreachable' ? undefined : t('Your conversations are on this computer. Setup can continue with new work.')}
-            failure={scan.error ? { kind: scan.errorKind ?? 'refused', detail: scan.error } : null} />)}
+        {stopped && <div className="scan-outcome">
+          {retryError
+            ? <SetupError title={t('Couldn’t start the scan again.')} failure={retryError} />
+            : <SetupError title={couldNotStart ? t('The scan couldn’t start.') : t('The scan stopped.')}
+              // A page that could not reach the worker says so; any other stop says the conversations are safe.
+              check={scan.errorKind === 'unreachable' ? undefined : t('Your conversations are on this computer. Setup can continue with new work.')}
+              failure={scan.error ? { kind: scan.errorKind ?? 'refused', detail: scan.error } : null} />}
+          <div className="scan-recovery">
+            <SetupButton busy={retrying} busyLabel={t('Starting again…')} onClick={onRetry}>{t('Try again')}</SetupButton>
+            {/* Dimmed while "Try again" is starting the scan: skipping then would leave a new scan running behind a
+                Reveal that says it was skipped, with an upload question nobody can answer. */}
+            {onSkip && <SetupButton look="outline" aria-disabled={retrying || undefined} onClick={onSkip}>{t('Continue with new work')}</SetupButton>}
+          </div>
+        </div>}
         {asking && (
           <div className="scan-consent" role="group" aria-label={t('Discover your work')}>
             <p>{t('Your own AI couldn’t finish this scan. You can use cmem.ai to find your focus areas.')}</p>
@@ -132,12 +144,6 @@ export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload
         </label>
       </div>
       <SetupActions back={back} waiting={waiting}>
-        {stopped && <>
-          {/* Dimmed while "Try again" is starting the scan: skipping then would leave a new scan running behind a
-              Reveal that says it was skipped, with an upload question nobody can answer. */}
-          {onSkip && <SetupButton look="outline" aria-disabled={retrying || undefined} onClick={onSkip}>{t('Continue with new work')}</SetupButton>}
-          <SetupButton busy={retrying} busyLabel={t('Starting again…')} onClick={onRetry}>{t('Try again')}</SetupButton>
-        </>}
         {asking && <SetupButton aria-disabled={tooLarge || consentSending || undefined} aria-describedby={tooLarge ? SETUP_WAITING_LINE_ID : undefined}
           onClick={() => onConfirmUpload(chosen.length > 0, chosen)}>{chosen.length > 0 ? t('Find my focus areas') : t('Continue with new work')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
         {scan.phase === 'done' && onContinue && <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
