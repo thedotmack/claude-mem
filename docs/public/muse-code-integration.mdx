@@ -1,17 +1,18 @@
 ---
 title: Muse Code Integration
-description: Memory for Muse Code, Meta's terminal coding agent — hook-based observation recording, session-start context, session summaries and MCP memory search
+description: Memory for Muse Code, Meta's terminal coding agent — hook-based observation recording, session-start context, session summaries, MCP memory search, read context and subagent context
 icon: terminal
 ---
 
 ## Overview
 
-The Muse Code integration gives your Muse agent the same memory as Claude Code. The next Muse session starts where the last one left off. It does four things:
+The Muse Code integration gives your Muse agent the same memory as Claude Code. The next Muse session starts where the last one left off. It does five things:
 
 1. **Observation recording**: Muse's lifecycle hooks send each tool call to the Claude-Mem worker, and the observer writes observations about it
 2. **Context**: the `SessionStart` hook returns your memory as `hookSpecificOutput.additionalContext`, the same envelope Claude Code uses. This also runs after a compaction (`SessionStart` with `source` set to `compact`)
 3. **Session summaries**: the `Stop` hook writes a summary from the last assistant message Muse sends
 4. **MCP search tools**: the Claude-Mem MCP server gives Muse the `mcp__claude_mem__*` memory search tools (Muse writes the server name with an underscore)
+5. **Read and subagent context**: before a `read_file` in the main session, the `PreToolUse` hook adds the file's memory timeline as context and never blocks the read. A new subagent starts with your memory timeline
 
 <Info>
 Muse Code reads user hooks from the `hooks` key and MCP servers from the `mcpServers` key in `~/.config/muse/settings.json`. The installer adds Claude-Mem's hooks and the `claude-mem` MCP server to that file. It keeps your other Muse settings, hooks and MCP servers.
@@ -60,13 +61,15 @@ Start a new Muse session so Muse reads the new settings.
 | --- | --- | --- |
 | `SessionStart` | worker start, then `context` | memory is returned as `hookSpecificOutput.additionalContext`; also runs after a compaction |
 | `UserPromptSubmit` | `session-init` | |
+| `PreToolUse` | `file-context` | only for `read_file` (matcher `^read_file$`); adds the file's [memory timeline](/file-read-gate) as context and never blocks the read. Main session only: a subagent's `read_file` gets no file context |
 | `PostToolUse` | `observation` | Muse tool names are mapped, see below |
 | `PostToolUseFailure` | `observation` | recorded as a failed tool call with Muse's `error` text |
 | `Stop` | `summarize` | uses `last_assistant_message` |
+| `SubagentStart` | `subagent-context` | a subagent starts with your memory timeline, as the main session does |
 | `SubagentStop` | `subagent-stop` | |
 | `SessionEnd` | `session-end` | |
 
-Each hook is a shell command (the Bun runtime plus the worker script, both quoted), uses the matcher `*`, and has its own `timeout` in seconds: 60 for the worker start and context, 15 for `session-init`, 120 for `observation` and `summarize`, and 30 for `subagent-stop` and `session-end`.
+Each hook is a shell command (the Bun runtime plus the worker script, both quoted), uses the matcher `*` (except `PreToolUse`, which uses `^read_file$`), and has its own `timeout` in seconds: 60 for the worker start and context, 15 for `session-init` and `file-context`, 120 for `observation` and `summarize`, 20 for `subagent-context`, and 30 for `subagent-stop` and `session-end`.
 
 ### Tool names
 
@@ -85,18 +88,18 @@ Every other tool keeps its Muse name. This includes the MCP tools (`mcp__<server
 
 ### Subagents
 
-Work done inside a Muse subagent is recorded under the parent session, so one task stays in one session. Muse runs subagents only in a trusted folder. Muse's own goal-reminder run, which happens after each turn, is not your work. Claude-Mem ignores it.
+Work done inside a Muse subagent is recorded under the parent session, so one task stays in one session. Muse runs subagents only in a trusted folder. When a subagent starts, Claude-Mem adds your memory timeline to it. Muse does not give a subagent its parent's context, so the timeline is not sent twice. Muse's own goal-reminder run, which happens after each turn, is not your work. Claude-Mem ignores it and sends it no timeline.
 
 ## Limits
 
 - **Muse app**: the Muse app (cloud) has no official setting for a custom MCP server, so this integration does not cover it. It works with the Muse Code CLI.
 - **User level only**: the hooks go into `~/.config/muse/settings.json` so they run in every folder, trusted or not. Claude-Mem does not write a project `.muse/hooks.json` or a Muse plugin. Either one next to the user hooks would run every hook twice.
 - **Memory search needs a trusted folder**: Muse loads MCP servers, including the user-level `claude-mem` server, only in a trusted workspace. In an untrusted folder the hooks still record your work and load memory at session start, but the `mcp__claude_mem__*` tools are not there. Trust the folder in Muse, or start `muse` with `--trust-workspace`.
-- **No `PreToolUse`**: its output can block or rewrite tool calls, so Claude-Mem does not register it. The File Read Gate is not available for Muse yet.
+- **Read context only, never blocks**: before a `read_file` in the main session, the `PreToolUse` hook adds the file's memory timeline as context. A subagent's `read_file` gets no file context. The hook never blocks or rewrites the read. The [File Read Gate](/file-read-gate) block text names Claude Code's MCP tools, and Muse loads MCP only in a trusted folder, so a block could send the model to tools it does not have.
 - **No `PermissionRequest`**: Claude-Mem has no handler for it.
 - **No transcript**: Muse sends no transcript file, so the summary comes from the last assistant message.
 - **No `~` expansion**: Muse does not expand `~` in a file path. It reads `<folder>/~/x`, and Claude-Mem records the same path.
-- **Some tools pass through**: Muse tools `apply_patch` and `bash_input` are not mapped, and they were not tested. An edit made with `apply_patch` may not be recorded as a modified file.
+- **Some tools pass through**: Muse tools `apply_patch` and `bash_input` are not mapped. When asked to use `apply_patch`, Muse used `edit_file` instead, so the tool was not seen in testing. An edit made with `apply_patch` may not be recorded as a modified file.
 - **Settings written at the same moment**: if Muse writes `settings.json` while the installer does, the last writer wins.
 - **macOS only**: only macOS was verified.
 
