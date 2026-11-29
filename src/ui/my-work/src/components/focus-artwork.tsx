@@ -8,9 +8,13 @@ import storytelling from '@/assets/focus/storytelling.webp'
 import momentum from '@/assets/focus/momentum.webp'
 import wellbeing from '@/assets/focus/wellbeing.webp'
 import { useI18n } from '@/lib/i18n'
+import './focus-artwork.css'
 
-/** Bundled concept illustrations. A render/refresh never makes a paid image-generation request. */
-function artworkFor(area: FocusArea) {
+/**
+ * An area's bundled concept illustration (the home page's and Focus areas' cards draw it in a box of their own). A
+ * render or refresh never makes a paid image-generation request.
+ */
+export function focusArtworkFor(area: FocusArea) {
   const bySubject = (subject: string) => {
     if (/wellbeing|wellness|routine|health/.test(subject)) return wellbeing
     if (/metric|analytic|dashboard|cost|billing|pricing|budget/.test(subject)) return metrics
@@ -24,10 +28,19 @@ function artworkFor(area: FocusArea) {
   return bySubject(area.name.toLowerCase()) ?? bySubject((area.goal ?? '').toLowerCase()) ?? workspace
 }
 
+/**
+ * The illustration itself, decorative (the area's name always sits beside it): its own pixel size, loaded when near the
+ * screen unless `priority`, and hidden if the file fails, so a broken image never shows. Setup's Reveal rows draw it in a
+ * small tile with no caption.
+ */
+export function FocusArtworkImage({ area, priority = false }: { area: FocusArea; priority?: boolean }) {
+  return <img src={focusArtworkFor(area)} alt="" width={1000} height={667} loading={priority ? 'eager' : 'lazy'} decoding="async" onError={(event) => { event.currentTarget.hidden = true }} />
+}
+
 export function FocusArtwork({ area, priority = false }: { area: FocusArea; priority?: boolean }) {
   const { t } = useI18n()
   return <figure className="focus-artwork">
-    <img src={artworkFor(area)} alt="" width={1000} height={667} loading={priority ? 'eager' : 'lazy'} decoding="async" onError={(event) => { event.currentTarget.hidden = true }} />
+    <FocusArtworkImage area={area} priority={priority} />
     <figcaption>{t('Concept illustration')}</figcaption>
   </figure>
 }

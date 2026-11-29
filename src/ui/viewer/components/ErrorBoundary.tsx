@@ -3,11 +3,12 @@ import { t } from '../../i18n';
 import { formatDate } from '../utils/formatters';
 import { CopyButton } from './CopyButton';
 import { WarningIcon } from './icons';
+import { BarFrame, PlaceBottomBar } from './Header';
 
 interface Props {
   children: ReactNode;
   /**
-   * Draws a minimal header (My Work and the logo) with the card. The outermost
+   * Draws the bar (BarFrame: the mark, My Work's places and Memory) with the card. The outermost
    * boundary needs it, because a crash there takes the real header down with it;
    * the boundary inside the page leaves the real header on screen.
    */
@@ -60,14 +61,14 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (!this.state.hasError) return this.props.children;
     const card = (
-      <main className="viewer-error-page" aria-labelledby="viewer-error-title">
-        <section className="viewer-error-card">
+      <main className="viewer-error-page mem-scroll" aria-labelledby="viewer-error-title">
+        <section className="viewer-error-card mem-panel">
           <p className="viewer-error-eyebrow"><WarningIcon size={18} />{t('The viewer stopped')}</p>
           <h2 id="viewer-error-title">{t('Something went wrong while showing your memories')}</h2>
           <p className="viewer-error-body">{t('Your saved memories are safe. This page hit an error while drawing the list.')}</p>
           <div className="viewer-error-actions">
-            <button type="button" className="btn-primary" onClick={() => window.location.reload()}>{t('Reload the viewer')}</button>
-            <a className="button-link" href="/">{t('Open My Work')}</a>
+            <button type="button" className="mem-btn mem-btn--primary" onClick={() => window.location.reload()}>{t('Reload the viewer')}</button>
+            <a className="mem-btn" href="/">{t('Open My Work')}</a>
           </div>
           <div className="viewer-error-details-row">
             <details className="viewer-error-details">
@@ -82,14 +83,9 @@ export class ErrorBoundary extends Component<Props, State> {
     if (!this.props.withHeader) return card;
     return (
       <>
-        <header className="header">
-          <a href="/" className="local-work-link">{t('My Work')}</a>
-          <h1 className="header-logo">
-            <span className="logomark-wrap"><img src="claude-mem-logomark.webp" alt="" className="logomark" /></span>
-            <span className="logo-text">claude-mem</span>
-          </h1>
-        </header>
+        <BarFrame />
         {card}
+        <PlaceBottomBar />
       </>
     );
   }

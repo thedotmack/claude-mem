@@ -23,7 +23,7 @@ const BASE = Date.UTC(2026, 10, 15, 23, 0, 0);
 // 47 minutes apart: a long list spans many days, so the day rail has marks to merge.
 const SPACING_MS = 47 * 60_000;
 
-/** Rows of very different heights (one-line prompts, long prompts, summaries with long sections), as in real history. */
+/** Rows of very different words (one-line prompts, long prompts, summaries with long sections), as in real history. */
 function row(kind: typeof kinds[number], index: number) {
   const id = index + 1;
   const at = BASE - (index * 3 + kinds.indexOf(kind)) * SPACING_MS;
@@ -50,7 +50,7 @@ const CAPTURE = `
 `;
 
 type Sample = { top: number; max: number };
-const sample = (page: DevToolsPage) => page.evaluate(`(() => { const f = document.querySelector('.feed'); return { top: f.scrollTop, max: f.scrollHeight - f.clientHeight }; })()`) as Promise<Sample>;
+const sample = (page: DevToolsPage) => page.evaluate(`(() => { const f = document.querySelector('.mem-feed'); return { top: f.scrollTop, max: f.scrollHeight - f.clientHeight }; })()`) as Promise<Sample>;
 
 /** Waits until the list has not moved for 600ms (or 10s pass), then returns where it stopped. */
 async function settled(page: DevToolsPage): Promise<Sample> {
@@ -79,22 +79,20 @@ async function press(page: DevToolsPage, key: 'Home' | 'End') {
 }
 
 async function jumpTo(page: DevToolsPage, where: 'bottom' | 'middle') {
-  await page.evaluate(`(() => { const f = document.querySelector('.feed'); f.scrollTop = ${where === 'bottom' ? 'f.scrollHeight' : 'f.scrollHeight / 2'}; })()`);
+  await page.evaluate(`(() => { const f = document.querySelector('.mem-feed'); f.scrollTop = ${where === 'bottom' ? 'f.scrollHeight' : 'f.scrollHeight / 2'}; })()`);
   // Let the window settle where it was put (rows drawn and measured) before the command under test.
   await settled(page);
   if (where === 'bottom') {
-    await page.evaluate(`(() => { const f = document.querySelector('.feed'); f.scrollTop = f.scrollHeight; })()`);
+    await page.evaluate(`(() => { const f = document.querySelector('.mem-feed'); f.scrollTop = f.scrollHeight; })()`);
     await settled(page);
   }
 }
 
-/** Click inside a card's left padding (nothing focusable there), the way a reader puts the page's keys on the list. */
+/** Click in the page's left margin beside the list (nothing focusable there), the way a reader puts the page's keys on the list. */
 async function clickIntoList(page: DevToolsPage) {
   const point = await page.evaluate(`(() => {
-    const feed = document.querySelector('.feed').getBoundingClientRect();
-    const card = [...document.querySelectorAll('.card')].find(c => { const r = c.getBoundingClientRect(); return r.bottom > feed.top + 100 && r.top < feed.bottom - 100; });
-    const r = card.getBoundingClientRect();
-    return { x: r.left + 8, y: Math.max(r.top, feed.top + 100) + 10 };
+    const feed = document.querySelector('.mem-feed').getBoundingClientRect();
+    return { x: feed.left + 20, y: feed.top + feed.height / 2 };
   })()`);
   await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: point.x, y: point.y, button: 'left', clickCount: 1 });
   await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x, y: point.y, button: 'left', clickCount: 1 });
@@ -106,11 +104,11 @@ async function runCommands(page: DevToolsPage, label: string) {
     await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion === 'reduce' ? 'reduce' : 'no-preference' }] });
 
     await jumpTo(page, 'bottom');
-    await clickAt(page, '.feed-position-top');
+    await clickAt(page, '.mem-position-top');
     results[`${motion} pinned Top`] = (await settled(page)).top;
 
     await jumpTo(page, 'bottom');
-    await clickAt(page, '.scroll-to-top');
+    await clickAt(page, '.mem-totop');
     results[`${motion} floating Top`] = (await settled(page)).top;
 
     await jumpTo(page, 'bottom');
@@ -123,7 +121,7 @@ async function runCommands(page: DevToolsPage, label: string) {
     await press(page, 'End');
     const end = await settled(page);
     results[`${motion} End short by`] = Math.max(0, end.max - end.top);
-    results[`${motion} End line in view`] = await page.evaluate(`(() => { const e = document.querySelector('.feed-ending--end'); if (!e) return false; const r = e.getBoundingClientRect(), f = document.querySelector('.feed').getBoundingClientRect(); return r.top < f.bottom && r.bottom > f.top; })()`);
+    results[`${motion} End line in view`] = await page.evaluate(`(() => { const e = document.querySelector('.mem-ending--end'); if (!e) return false; const r = e.getBoundingClientRect(), f = document.querySelector('.mem-feed').getBoundingClientRect(); return r.top < f.bottom && r.bottom > f.top; })()`);
   }
   const health = await page.evaluate(`({ boundary: !!document.querySelector('.viewer-error-card'), errors: window.__errors.slice(0, 3),
     stopped: window.__warnings.filter(text => text.includes('did not settle')).slice(0, 1) })`);
@@ -177,7 +175,7 @@ async function runCommands(page: DevToolsPage, label: string) {
     chrome = launchChrome(server.url.href, { remoteDebugging: true, profilePrefix: 'claude-mem-scroll-150-', extraFlags: [...UNTHROTTLED_TIMER_FLAGS, '--window-size=1440,900'] });
     await withTimeout(ready, 30_000, 'Scroll-command browser did not become ready');
     page = await connectToPage(chrome, server.url.href);
-    await page.evaluate(`new Promise(resolve => { const check = () => document.querySelector('.feed-ending--end') ? resolve(true) : setTimeout(check, 50); check(); })`);
+    await page.evaluate(`new Promise(resolve => { const check = () => document.querySelector('.mem-ending--end') ? resolve(true) : setTimeout(check, 50); check(); })`);
     expect(await page.evaluate(`({ rows: Number(document.querySelector('[aria-setsize]')?.getAttribute('aria-setsize') ?? 0), windowed: document.querySelector('[data-windowed]').dataset.windowed })`))
       .toEqual({ rows: PER_KIND * 3, windowed: 'true' });
     await runCommands(page, '150 rows');
@@ -219,10 +217,10 @@ async function runCommands(page: DevToolsPage, label: string) {
     chrome = launchChrome(server.url.href, { remoteDebugging: true, profilePrefix: 'claude-mem-scroll-4200-', extraFlags: [...UNTHROTTLED_TIMER_FLAGS, '--window-size=1440,900'] });
     await withTimeout(ready, 30_000, 'Long scroll-command browser did not become ready');
     page = await connectToPage(chrome, server.url.href);
-    await page.evaluate(`new Promise(resolve => { const check = () => document.querySelector('.feed-ending--end') ? resolve(true) : setTimeout(check, 50); check(); })`);
+    await page.evaluate(`new Promise(resolve => { const check = () => document.querySelector('.mem-ending--end') ? resolve(true) : setTimeout(check, 50); check(); })`);
     expect(await page.evaluate(`Number(document.querySelector('[aria-setsize]')?.getAttribute('aria-setsize') ?? 0)`)).toBe(PER_KIND * 3);
     // Days too close together on the rail are merged into one mark that says how many it holds.
-    const rail = await page.evaluate(`[...document.querySelectorAll('.feed-day-rail-mark')].map(mark => ({ text: mark.textContent, name: mark.getAttribute('aria-label') }))`);
+    const rail = await page.evaluate(`[...document.querySelectorAll('.mem-dayrail-mark')].map(mark => ({ text: mark.textContent, name: mark.getAttribute('aria-label') }))`);
     expect(rail.length).toBeGreaterThan(1);
     expect(rail.some((mark: { text: string; name: string | null }) => /\+\d+$/.test(mark.text) && /and \d+ more days$/.test(mark.name ?? ''))).toBe(true);
     await runCommands(page, '4,200 rows');

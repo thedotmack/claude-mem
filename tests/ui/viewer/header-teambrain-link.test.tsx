@@ -8,14 +8,10 @@ describe('viewer header TeamBrain link', () => {
   it('links to the TeamBrain start page', () => {
     const html = renderToStaticMarkup(
       <Header
-        projects={[]}
-        currentFilter=""
-        onFilterChange={() => {}}
         isProcessing={false}
-        queueDepth={0}
         themePreference="system"
         onThemeChange={() => {}}
-        onContextPreviewToggle={() => {}}
+        onNavigate={() => {}}
         showTeamBrainLink={true}
       />,
     );

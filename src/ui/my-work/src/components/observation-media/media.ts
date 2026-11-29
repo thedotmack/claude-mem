@@ -121,7 +121,7 @@ export function displayState(
 
 /**
  * Each display state's word, in the reader's language: the one table the strip, the viewer's first line and its
- * technical details take a state's word from. A ready image is "Saved", the word the legend and the viewer lead with
+ * technical details take a state's word from. A ready image is "Saved", the word the viewer leads with
  * (c-obs-media M: "Saved. The agent has not read this image.").
  */
 export const STATE_WORDS: Record<MediaDisplayState, (t: Translate) => string> = {

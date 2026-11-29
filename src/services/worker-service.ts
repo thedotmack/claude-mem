@@ -162,6 +162,9 @@ import {
   handleMCodeCommand
 } from './integrations/MCodeHooksInstaller.js';
 import {
+  handleMuseCodeCommand
+} from './integrations/MuseCodeHooksInstaller.js';
+import {
   handleAntigravityCliCommand,
   healStaleAntigravityHooksConfig
 } from './integrations/AntigravityCliHooksInstaller.js';
@@ -1881,7 +1884,7 @@ function printWorkerAliasHelp(): never {
 function printWorkerServiceUsage(): void {
   console.error('Usage: worker-service <command>');
   console.error('Commands: start, stop, restart, status, hook <platform> <event>, worker <command>, server <command>,');
-  console.error('  adopt, project, transcript, generate, clean, cleanup, cursor, grok, memory, kimi, aider, devin, zcode, mcode, antigravity-cli,');
+  console.error('  adopt, project, transcript, generate, clean, cleanup, cursor, grok, memory, kimi, aider, devin, zcode, mcode, muse-code, antigravity-cli,');
   console.error('  --daemon, --version, --help');
 }
 
@@ -2463,6 +2466,13 @@ export async function main() {
       const mcodeSubcommand = process.argv[3];
       const mcodeResult = await handleMCodeCommand(mcodeSubcommand, process.argv.slice(4));
       process.exit(mcodeResult);
+      break;
+    }
+
+    case 'muse-code': {
+      const museCodeSubcommand = process.argv[3];
+      const museCodeResult = await handleMuseCodeCommand(museCodeSubcommand, process.argv.slice(4));
+      process.exit(museCodeResult);
       break;
     }
 
