@@ -896,7 +896,15 @@ configure_memory_slot() {
 
   if [[ ! -f "$config_file" ]]; then
     info "Creating OpenClaw configuration with claude-mem memory slot..."
-    INSTALLER_CONFIG_FILE="$config_file" INSTALLER_WORKER_PORT="$WORKER_PORT" node -e "
+    INSTALLER_CONFIG_FILE="$config_file" INSTALLER_WORKER_PORT="${WORKER_PORT:-}" node -e "
+      // The resolved worker port (resolve_worker_port). Without one, the plugin
+      // uses its own default, which matches the worker's derived default.
+      const rawWorkerPort = process.env.INSTALLER_WORKER_PORT || '';
+      if (rawWorkerPort && !/^[0-9]+$/.test(rawWorkerPort)) {
+        console.error('Invalid worker port: ' + rawWorkerPort);
+        process.exit(1);
+      }
+      const workerPort = rawWorkerPort ? Number(rawWorkerPort) : undefined;
       const config = {
         plugins: {
           slots: { memory: 'claude-mem' },
@@ -904,7 +912,7 @@ configure_memory_slot() {
             'claude-mem': {
               enabled: true,
               config: {
-                workerPort: Number(process.env.INSTALLER_WORKER_PORT),
+                ...(workerPort === undefined ? {} : { workerPort }),
                 syncMemoryFile: true
               }
             }
@@ -919,9 +927,17 @@ configure_memory_slot() {
 
   info "Updating OpenClaw configuration to use claude-mem memory slot..."
 
-  INSTALLER_CONFIG_FILE="$config_file" INSTALLER_WORKER_PORT="$WORKER_PORT" node -e "
+  INSTALLER_CONFIG_FILE="$config_file" INSTALLER_WORKER_PORT="${WORKER_PORT:-}" node -e "
     const fs = require('fs');
     const configPath = process.env.INSTALLER_CONFIG_FILE;
+    // The resolved worker port (resolve_worker_port). Without one, the plugin
+    // uses its own default, which matches the worker's derived default.
+    const rawWorkerPort = process.env.INSTALLER_WORKER_PORT || '';
+    if (rawWorkerPort && !/^[0-9]+$/.test(rawWorkerPort)) {
+      console.error('Invalid worker port: ' + rawWorkerPort);
+      process.exit(1);
+    }
+    const workerPort = rawWorkerPort ? Number(rawWorkerPort) : undefined;
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
     // Ensure plugins structure exists
@@ -938,18 +954,21 @@ configure_memory_slot() {
       config.plugins.entries['claude-mem'] = {
         enabled: true,
         config: {
-          workerPort: Number(process.env.INSTALLER_WORKER_PORT),
+          ...(workerPort === undefined ? {} : { workerPort }),
           syncMemoryFile: true
         }
       };
     } else {
       config.plugins.entries['claude-mem'].enabled = true;
-      // Rewrite only the legacy port this installer itself used to seed, so a
-      // pre-#I-3 install does not keep pointing the plugin at a worker that
-      // never binds there. Any other value is the user's deliberate choice.
-      const entryConfig = config.plugins.entries['claude-mem'].config;
-      if (entryConfig && typeof entryConfig === 'object' && entryConfig.workerPort === 37777) {
-        entryConfig.workerPort = Number(process.env.INSTALLER_WORKER_PORT);
+      // Point the plugin at the resolved worker port when it names none, or
+      // names the 37777 older installers wrote whatever the worker's port was.
+      // Any other value is the user's deliberate choice.
+      if (workerPort !== undefined) {
+        const entry = config.plugins.entries['claude-mem'];
+        const entryConfig = entry.config && typeof entry.config === 'object' ? entry.config : (entry.config = {});
+        if (entryConfig.workerPort === undefined || entryConfig.workerPort === 37777) {
+          entryConfig.workerPort = workerPort;
+        }
       }
       // Remove unrecognized keys that cause OpenClaw config validation errors
       const allowedKeys = new Set(['enabled', 'config']);
@@ -1132,11 +1151,18 @@ write_settings() {
   INSTALLER_AI_PROVIDER="$AI_PROVIDER" \
   INSTALLER_AI_API_KEY="$AI_PROVIDER_API_KEY" \
   INSTALLER_SETTINGS_FILE="$settings_file" \
-  INSTALLER_WORKER_PORT="$WORKER_PORT" \
+  INSTALLER_WORKER_PORT="${WORKER_PORT:-}" \
   node -e "
     const fs = require('fs');
     const path = require('path');
     const homedir = require('os').homedir();
+    // The resolved worker port (resolve_worker_port). Without one the key is
+    // left out and the worker derives its own default.
+    const workerPort = process.env.INSTALLER_WORKER_PORT || '';
+    if (workerPort && !/^[0-9]+$/.test(workerPort)) {
+      console.error('Invalid worker port: ' + workerPort);
+      process.exit(1);
+    }
     const provider = process.env.INSTALLER_AI_PROVIDER;
     const apiKey = process.env.INSTALLER_AI_API_KEY || '';
     const settingsPath = process.env.INSTALLER_SETTINGS_FILE;
@@ -1145,7 +1171,7 @@ write_settings() {
     const defaults = {
       CLAUDE_MEM_MODEL: 'claude-sonnet-5',
       CLAUDE_MEM_CONTEXT_OBSERVATIONS: '50',
-      CLAUDE_MEM_WORKER_PORT: String(process.env.INSTALLER_WORKER_PORT),
+      ...(workerPort ? { CLAUDE_MEM_WORKER_PORT: workerPort } : {}),
       CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
       CLAUDE_MEM_SKIP_TOOLS: 'ListMcpResourcesTool,SlashCommand,Skill,TodoWrite,AskUserQuestion',
       CLAUDE_MEM_PROVIDER: 'claude',
