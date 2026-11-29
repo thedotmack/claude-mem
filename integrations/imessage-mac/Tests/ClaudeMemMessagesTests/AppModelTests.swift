@@ -198,6 +198,9 @@ final class AppModelTests: XCTestCase {
 
     @MainActor
     private func waitForSave(_ model: AppModel) async {
+        // 10 s (500 x 20 ms): the save spawns a child process, and on a loaded macOS CI runner it
+        // outlasted the old 2 s wait (main 730990b6, run 45894467282 attempt 1). A save that never
+        // finishes still fails the assert below.
         for _ in 0..<500 where !model.savingPicks.isEmpty {
             try? await Task.sleep(for: .milliseconds(20))
         }
