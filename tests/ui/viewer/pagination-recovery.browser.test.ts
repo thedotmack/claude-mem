@@ -47,7 +47,7 @@ for (const scenario of ['partial', 'empty-timeline', 'empty-session']) {
             const button = [...document.querySelectorAll('button')].find(b => b.textContent === 'Retry');
             const report = { retainedObservation: initial.includes('OWNED_OBSERVATION'),
               retainedSummary: initial.includes('OWNED_SUMMARY'), loading: initial.includes('Loading more...'),
-              retry: !!button, recovered: false, sessionView: !!document.querySelector('.session-detail-header') };
+              retry: !!button, recovered: false, sessionView: !!document.querySelector('nav[aria-label="Breadcrumb"] a[href="#/sessions"]') };
             if (button) {
               button.click(); await until(() => settled >= ${scenario === 'partial' ? 4 : 6}
                 && document.body.textContent.includes(${scenario === 'partial' ? "'OWNED_PROMPT'" : "'OWNED_OBSERVATION'"})

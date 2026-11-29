@@ -85,16 +85,16 @@ function words(seed: number, count: number): string {
     chrome = launchChrome(server.url.href, { remoteDebugging: true, profilePrefix: 'claude-mem-feed-jump-', extraFlags: [...UNTHROTTLED_TIMER_FLAGS, '--window-size=1440,900'] });
     await withTimeout(ready, 30_000, 'Jump-to-end browser did not become ready');
     page = await connectToPage(chrome, server.url.href);
-    await page.evaluate(`new Promise(resolve => { const check = () => document.querySelectorAll('.card').length ? resolve(true) : setTimeout(check, 50); check(); })`);
+    await page.evaluate(`new Promise(resolve => { const check = () => document.querySelectorAll('.mem-record').length ? resolve(true) : setTimeout(check, 50); check(); })`);
     for (let jump = 0; jump < JUMPS; jump++) {
-      await page.evaluate(`(() => { const feed = document.querySelector('.feed'); if (feed) feed.scrollTop = feed.scrollHeight; })()`);
+      await page.evaluate(`(() => { const feed = document.querySelector('.mem-feed'); if (feed) feed.scrollTop = feed.scrollHeight; })()`);
       await Bun.sleep(700);
       const state = await page.evaluate(`({
-        feed: !!document.querySelector('.feed'),
+        feed: !!document.querySelector('.mem-feed'),
         boundary: !!document.querySelector('.viewer-error-card'),
         windowed: document.querySelector('[data-windowed]')?.dataset.windowed ?? null,
         rows: Number(document.querySelector('[aria-setsize]')?.getAttribute('aria-setsize') ?? 0),
-        ended: !!document.querySelector('.feed-ending--end'),
+        ended: !!document.querySelector('.mem-ending--end'),
         errors: window.__errors.slice(0, 3),
         warnings: window.__warnings.filter(text => text.includes('did not settle')).slice(0, 1),
       })`);
