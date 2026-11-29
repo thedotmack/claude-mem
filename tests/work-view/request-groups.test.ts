@@ -713,6 +713,19 @@ describe('overall requests and progress reviews', () => {
   expect(trimmed.preferences[1].preference.endsWith('…')).toBe(true);
 });
 
+it('a story over its 30 preferences is refused, then keeps the 30 most supported on the retry, in the model order (#6568)', () => {
+  const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index < 2 ? 1 : 3, quotes: [] }));
+  // Three preferences seen once, room for one of them: the earliest listed is kept.
+  preferences[31].supportCount = 1;
+  const story = { narrative: 'Recap.', preferences };
+  expect(() => validateStory(story)).toThrow('preferences has 32 items; it must have at most 30.');
+  const trimmed = new Set<string>(), dropped = new Set<string>();
+  const saved = validateStory(trimStoryPreferences(story, trimmed, dropped));
+  expect(saved.preferences.map(preference => preference.preference)).toEqual(['Preference 0.', ...preferences.slice(2, 31).map(preference => preference.preference)]);
+  expect([...dropped]).toEqual(['preferences[1]', 'preferences[31]']);
+  expect(trimmed.size).toBe(0);
+});
+
   it('an over-cap story is refused with only the parts furthest over budget named', () => {
   const story = `Recap.\n\n${Array.from({ length: 10 }, (_, index) => `## Day ${index}\n${'word '.repeat(260)}\n`).join('')}`;
   expect(story.length).toBeGreaterThan(12000);
