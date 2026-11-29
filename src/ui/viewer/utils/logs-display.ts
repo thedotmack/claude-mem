@@ -1,6 +1,6 @@
 /**
- * The logs drawer's reading of the worker's log text (GET /api/logs): lines, their
- * level and component, the filters, the counts and what the list area shows.
+ * The Memory logs page's reading of the worker's log text (GET /api/logs): lines,
+ * their level and component, the filters, the counts and what the list area shows.
  * Pure, so tests/viewer/logs-display.test.ts can check it without a browser.
  */
 import { hasEveryWord } from './search';
@@ -10,8 +10,8 @@ export const LOG_LEVEL_KEYS = ['DEBUG', 'INFO', 'WARN', 'ERROR'] as const;
 export type LogLevel = (typeof LOG_LEVEL_KEYS)[number];
 
 /**
- * The components with a chip of their own. The logger has more components than
- * this; every other one (QUEUE, INGEST, CHROMA_SYNC, …) is filtered by OTHER.
+ * The components with a choice of their own under "Filter". The logger has more
+ * components than this; every other one (QUEUE, INGEST, CHROMA_SYNC, …) is filtered by OTHER.
  */
 export const LOG_COMPONENT_KEYS = ['HOOK', 'WORKER', 'SDK', 'PARSER', 'DB', 'SYSTEM', 'HTTP', 'SESSION', 'CHROMA', 'OTHER'] as const;
 export type LogComponent = (typeof LOG_COMPONENT_KEYS)[number];
@@ -80,15 +80,15 @@ export function parseLogText(text: string): ParsedLogLine[] {
   });
 }
 
-/** The chip that filters a component: its own, or Other. */
+/** The choice that filters a component: its own, or Other. */
 export function componentChip(component: string): LogComponent {
   return (LISTED_COMPONENTS.has(component) ? component : 'OTHER') as LogComponent;
 }
 
 /**
- * Entries per level in the loaded lines, whatever the filters, so the chips say
- * how many errors there are before anyone looks for them. A record counts once;
- * the stack or payload lines under it do not count again.
+ * Entries per level in the loaded lines, whatever the filters, so the severity
+ * control says how many errors there are before anyone looks for them. A record
+ * counts once; the stack or payload lines under it do not count again.
  */
 export function countLevels(lines: ParsedLogLine[]): Record<LogLevel, number> {
   const counts: Record<LogLevel, number> = { DEBUG: 0, INFO: 0, WARN: 0, ERROR: 0 };
@@ -98,19 +98,40 @@ export function countLevels(lines: ParsedLogLine[]): Record<LogLevel, number> {
   return counts;
 }
 
+/**
+ * The severity control in the page's first row (Codex D20): every level, the
+ * warnings, or the errors. One choice at a time; the page shows that choice's levels.
+ */
+export const LOG_SEVERITIES = ['all', 'warn', 'error'] as const;
+export type LogSeverity = (typeof LOG_SEVERITIES)[number];
+
+/** The levels each severity choice shows. */
+export const SEVERITY_LEVELS: Record<LogSeverity, readonly LogLevel[]> = {
+  all: LOG_LEVEL_KEYS,
+  warn: ['WARN'],
+  error: ['ERROR'],
+};
+
+/** A choice's count: its levels' entries, added up from countLevels (the one count per level). */
+export function severityCount(counts: Record<LogLevel, number>, severity: LogSeverity): number {
+  return SEVERITY_LEVELS[severity].reduce((sum, level) => sum + counts[level], 0);
+}
+
 export interface LogFilters {
   levels: ReadonlySet<LogLevel>;
   components: ReadonlySet<LogComponent>;
-  /** The Alignment chip: only lines tagged [ALIGNMENT], whatever the level and component chips say. */
+  /**
+   * "Show only session alignment logs": one more narrowing filter. It keeps only lines tagged [ALIGNMENT], and those
+   * still have to pass the severity and component choices, so the severity shown as chosen is always true of the list.
+   */
   alignmentOnly: boolean;
   query: string;
 }
 
 export function lineMatches(line: ParsedLogLine, filters: LogFilters): boolean {
-  if (filters.alignmentOnly) {
-    if (!line.raw.includes('[ALIGNMENT]')) return false;
-  } else if (!line.level || !line.component) {
-    // A line with no record above it cannot be placed: it shows only while every chip is on.
+  if (filters.alignmentOnly && !line.raw.includes('[ALIGNMENT]')) return false;
+  if (!line.level || !line.component) {
+    // A line with no record above it cannot be placed: it shows only while every level and component is on.
     if (filters.levels.size !== LOG_LEVEL_KEYS.length || filters.components.size !== LOG_COMPONENT_KEYS.length) return false;
   } else if (!filters.levels.has(line.level as LogLevel) || !filters.components.has(componentChip(line.component))) {
     return false;
@@ -119,10 +140,11 @@ export function lineMatches(line: ParsedLogLine, filters: LogFilters): boolean {
 }
 
 /**
- * What the drawer's list area shows. One writer: logsViewState() below.
+ * What the logs page's list area shows. One writer: logsViewState() below.
  *
  *   loading ──first read arrives──> loaded | empty
  *   loading ──first read fails────> failed ──Refresh──> loading
+ *   failed ──an auto-refresh tick, failing again──> failed (said once, not again on every tick)
  *   loaded ──filters hide every line──> no-match ──filters widen──> loaded
  *   loaded ──the search finds no line──> no-search-match ──search changes──> loaded
  *   loaded ──Clear logs──> empty
@@ -142,17 +164,20 @@ export const LOGS_VIEW_STATE_WORDS: Record<LogsViewState, ((t: (english: string)
   loading: t => t('Loading logs…'),
   failed: t => t('The logs could not be read.'),
   empty: t => t('No logs available yet.'),
-  'no-match': t => t('No logs match these filters. Select more levels or components.'),
+  'no-match': t => t('No logs match these filters. Choose All levels or change the filters under Filter.'),
   'no-search-match': t => t('No loaded line has these words. Change the search or clear it.'),
   loaded: null,
 };
 
 export function logsViewState({ hasRead, readFailed, isLoading, lineCount, shownCount, searching }: {
-  /** A read has succeeded since the drawer was first opened (or the logs were cleared). */
+  /** A read has succeeded since the page was first opened (or the logs were cleared). */
   hasRead: boolean;
   /** The last read failed. */
   readFailed: boolean;
-  /** A read is on its way (a retry after a failure shows as loading again). */
+  /**
+   * A read the reader asked for is on its way: the first read, or Refresh (a retry after a failure shows as loading
+   * again). An auto-refresh tick reads quietly and never sets this, so a failure stays said between ticks.
+   */
   isLoading: boolean;
   lineCount: number;
   shownCount: number;

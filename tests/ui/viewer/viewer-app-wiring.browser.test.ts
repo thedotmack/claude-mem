@@ -7,8 +7,8 @@ import {
 failOnCiWithoutChrome('CI requires Chrome for the classic viewer App wiring checks.');
 
 // The real App against a fake worker: the wiring that a component fixture cannot prove. "Show all in the timeline"
-// under a shortened Settings preview (F24), Top and Memory logs at 1024px (decision c), the session page's
-// "← Back to sessions" with the browser's Back (F21), its heading at 390px, its time span on focus and tap (L15),
+// under a shortened context preview (F24), Top and Memory logs at 1024px (decision c), the session page's one way
+// back (its breadcrumb) with the browser's Back (F21), its heading at 390px, its time span on focus and tap (L15),
 // and a timeline search that keeps "<n> times in a row" true (G2).
 
 const PROJECT = 'acme-project';
@@ -43,9 +43,11 @@ function serve(script: string) {
     if (url.pathname === '/stream') return new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'initial_load', projects: [PROJECT, 'other-project'] })}\n\n`));
     } }), { headers: { 'Content-Type': 'text/event-stream' } });
-    // 60 observations, enough to scroll a 1024px window; none of them says "continue".
+    // 60 observations, enough to scroll a 1024px window; none of them says "continue". The session's own read gets
+    // titles of its own, so a test can tell the session page's rows from rows left over from the timeline.
+    const forSession = url.searchParams.get('contentSessionId') === SESSION.contentSessionId;
     if (url.pathname === '/api/observations') return Response.json({ items: Array.from({ length: 60 }, (_, i) => ({ ...common(i + 1), type: 'discovery',
-      title: `Observation ${i + 1}`, subtitle: 'One line under the title', narrative: 'The narrative', text: null, facts: '["One fact"]',
+      title: `${forSession ? 'Session observation' : 'Observation'} ${i + 1}`, subtitle: 'One line under the title', narrative: 'The narrative', text: null, facts: '["One fact"]',
       concepts: '[]', files_read: '[]', files_modified: '[]', prompt_number: 1 })), hasMore: false });
     if (url.pathname === '/api/summaries') return Response.json({ items: [{ ...common(70), session_id: SESSION.contentSessionId, request: 'Ship the session page',
       investigated: 'Looked around', learned: 'Learned a thing', completed: 'Did a thing', next_steps: 'Do the next thing', notes: null }], hasMore: false });
@@ -82,7 +84,7 @@ async function openApp(width: number, height: number, profile: string): Promise<
     // Top scrolls at once instead of smoothly, so the test reads where it ends.
     await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     if (width < 500) await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: true });
-    await until(page, `document.querySelectorAll('.card').length >= 8`, 'the timeline cards');
+    await until(page, `document.querySelectorAll('.mem-record').length >= 8`, 'the timeline rows');
     return { server, chrome, page, requests };
   } catch (error) { await chrome.close(); server.stop(true); throw error; }
 }
@@ -104,28 +106,36 @@ async function until(page: DevToolsPage, expression: string, what: string): Prom
 const clickByText = (selector: string, text: string) =>
   `(() => { const target = [...document.querySelectorAll(${JSON.stringify(selector)})].find(element => element.textContent.trim() === ${JSON.stringify(text)}); target.click(); return true; })()`;
 
-(chromeExecutablePath ? it : it.skip)('"Show all in the timeline" under a shortened preview closes Settings and shows that project\'s timeline', async () => {
+/** Opens All types and chooses (or clears) one kind by its words. */
+const chooseType = (words: string) => `(async () => {
+  const trigger = document.querySelector('.mem-types-trigger');
+  if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+  await new Promise(requestAnimationFrame);
+  [...document.querySelectorAll('.mem-types-menu [role="menuitemcheckbox"]')].find(item => item.querySelector('.menu-item-label').textContent === ${JSON.stringify(words)}).click();
+  return true;
+})()`;
+
+(chromeExecutablePath ? it : it.skip)('"Show all in the timeline" under a shortened preview leaves the preview and shows that project\'s timeline', async () => {
   let opened: Opened | undefined;
   try {
     opened = await openApp(1440, 900, 'claude-mem-app-show-all-');
     const { page, requests } = opened;
-    // PR #6229 review: a search and a kind chosen on the timeline earlier must not hide what "Show all" opens.
-    await page.evaluate(`document.querySelector('.timeline-search input').focus()`);
+    // PR #6229 review: a search and a type chosen on the timeline earlier must not hide what "Show all" opens.
+    await page.evaluate(`document.querySelector('.mem-feed .mem-search input').focus()`);
     await page.send('Input.insertText', { text: 'continue' });
-    await page.evaluate(`[...document.querySelectorAll('.kind-chip')].find(chip => chip.textContent.trim().startsWith('Prompt')).click()`);
-    await until(page, `document.querySelectorAll('main.feed .observation-card').length === 0`, 'the search and the kind to hide the observations');
-    await page.evaluate(`document.querySelector('.settings-btn').click()`);
-    await until(page, `[...document.querySelectorAll('.terminal-note button')].some(button => button.textContent === 'Show all in the timeline')`,
+    await page.evaluate(chooseType('Prompt'));
+    await until(page, `document.querySelectorAll('.mem-feed .mem-record--observation').length === 0`, 'the search and the type to hide the observations');
+    await page.evaluate(`location.hash = '#/context-preview'`);
+    await until(page, `[...document.querySelectorAll('.context-preview-note button')].some(button => button.textContent === 'Show all in the timeline')`,
       'the shortened note with its Show all');
-    expect(await page.evaluate(`document.querySelector('.terminal-note').textContent.includes('Preview shortened.')`)).toBe(true);
-    await page.evaluate(clickByText('.terminal-note button', 'Show all in the timeline'));
-    await until(page, `!document.querySelector('.context-settings-modal')`, 'Settings to close');
-    await until(page, `document.querySelector('.project-picker-trigger')?.textContent.includes(${JSON.stringify(PROJECT)})`, 'the header filter on the project');
-    expect(await page.evaluate(`({ hash: location.hash, timeline: !!document.querySelector('main.feed') })`)).toEqual({ hash: '', timeline: true });
-    expect(await page.evaluate(`({ search: document.querySelector('.timeline-search input').value,
-      chosen: [...document.querySelectorAll('.kind-chip[aria-pressed="true"]')].map(chip => chip.textContent.trim().split(' ')[0]) })`))
-      .toEqual({ search: '', chosen: ['All'] });
-    await until(page, `document.querySelectorAll('main.feed .observation-card').length > 0`, "the project's observations");
+    expect(await page.evaluate(`document.querySelector('.context-preview-note').textContent.includes('Preview shortened.')`)).toBe(true);
+    await page.evaluate(clickByText('.context-preview-note button', 'Show all in the timeline'));
+    await until(page, `!document.querySelector('.context-preview-page')`, 'the preview to close');
+    await until(page, `document.querySelector('.project-picker-trigger')?.textContent.includes(${JSON.stringify(PROJECT)})`, 'the project filter on the project');
+    expect(await page.evaluate(`({ hash: location.hash, timeline: !!document.querySelector('main.mem-feed') })`)).toEqual({ hash: '#/', timeline: true });
+    expect(await page.evaluate(`({ search: document.querySelector('.mem-feed .mem-search input').value, types: document.querySelector('.mem-types-value').textContent })`))
+      .toEqual({ search: '', types: 'All types' });
+    await until(page, `document.querySelectorAll('.mem-feed .mem-record--observation').length > 0`, "the project's observations");
     const deadline = Date.now() + 10_000;
     while (!requests.some(line => line.startsWith('GET /api/observations') && line.includes(`project=${PROJECT}`))) {
       if (Date.now() > deadline) throw new Error('The timeline did not ask for the project');
@@ -134,55 +144,67 @@ const clickByText = (selector: string, text: string) =>
   } finally { await close(opened); }
 }, 90_000);
 
-(chromeExecutablePath ? it : it.skip)('at 1024px Top is in the pinned bar and Memory logs in "…", with the floating buttons hidden', async () => {
+(chromeExecutablePath ? it : it.skip)('at 1024px Top is in the pinned bar and Memory logs in "…", with the floating Top hidden', async () => {
   let opened: Opened | undefined;
   try {
     opened = await openApp(1024, 800, 'claude-mem-app-1024-');
     const { page } = opened;
-    expect(await page.evaluate(`({ width: innerWidth, logs: getComputedStyle(document.querySelector('.console-toggle-btn')).display })`))
-      .toEqual({ width: 1024, logs: 'none' });
+    expect(await page.evaluate(`({ width: innerWidth, logsButton: !!document.querySelector('.console-toggle-btn') })`)).toEqual({ width: 1024, logsButton: false });
     // Scrolled down, the floating Top is drawn but hidden at this width; the pinned bar shows the position and its
     // own Top, which goes back to the start.
-    await page.evaluate(`document.querySelector('main.feed').scrollTop = 2400`);
-    await until(page, `!document.querySelector('.feed-position-bar').hidden && !!document.querySelector('.scroll-to-top')`, 'the pinned bar');
-    expect(await page.evaluate(`({ floatingTop: getComputedStyle(document.querySelector('.scroll-to-top')).display,
-      barTop: document.querySelector('.feed-position-top').getBoundingClientRect().height })`)).toEqual({ floatingTop: 'none', barTop: expect.any(Number) });
-    expect(await page.evaluate(`document.querySelector('.feed-position-top').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(24);
-    await page.evaluate(`document.querySelector('.feed-position-top').click()`);
-    await until(page, `document.querySelector('main.feed').scrollTop === 0`, 'Top to reach the start');
-    // "…" holds Memory logs, which opens the drawer.
+    await page.evaluate(`document.querySelector('main.mem-feed').scrollTop = 2400`);
+    await until(page, `!document.querySelector('.mem-position-bar').hidden && !!document.querySelector('.mem-totop')`, 'the pinned bar');
+    expect(await page.evaluate(`getComputedStyle(document.querySelector('.mem-totop')).display`)).toBe('none');
+    expect(await page.evaluate(`document.querySelector('.mem-position-top').getBoundingClientRect().height`)).toBeGreaterThanOrEqual(24);
+    await page.evaluate(`document.querySelector('.mem-position-top').click()`);
+    await until(page, `document.querySelector('main.mem-feed').scrollTop === 0`, 'Top to reach the start');
+    // "…" holds Memory logs, which opens the logs page.
     await page.evaluate(`document.querySelector('.header-more').click()`);
     await until(page, `[...document.querySelectorAll('.header-menu [role="menuitem"]')].some(item => item.textContent.trim() === 'Memory logs' && item.getClientRects().length)`,
       'Memory logs in the menu');
     await page.evaluate(clickByText('.header-menu [role="menuitem"]', 'Memory logs'));
-    await until(page, `!!document.querySelector('.console-drawer')`, 'the logs drawer');
+    await until(page, `location.hash === '#/logs' && !!document.querySelector('.mem-logs-scroll')`, 'the logs page');
+    // The menu item stayed in the bar; focus moves to the new page's heading, so the next Tab starts in the page.
+    await until(page, `document.activeElement === document.querySelector('main h1')`, 'focus on the logs page heading');
+    expect(await page.evaluate(`document.activeElement.textContent`)).toBe('Memory logs');
   } finally { await close(opened); }
 }, 90_000);
 
 for (const width of [1440, 390]) {
-  (chromeExecutablePath ? it : it.skip)(`the session page says "← Back to sessions", the browser's Back works, and its heading leads (${width}px)`, async () => {
+  (chromeExecutablePath ? it : it.skip)(`the session page's breadcrumb goes back, the browser's Back works, and its heading leads (${width}px)`, async () => {
     let opened: Opened | undefined;
     try {
       opened = await openApp(width, width === 390 ? 844 : 900, `claude-mem-app-session-${width}-`);
       const { page } = opened;
+      // Every DOM change is checked before it can paint: the session page must never draw the timeline's rows.
+      await page.evaluate(`(() => {
+        window.sawTimelineRowsOnSession = false;
+        new MutationObserver(() => {
+          if (document.querySelector('main h1')?.textContent === 'Ship the session page'
+            && [...document.querySelectorAll('main.mem-feed .mem-record .mem-row-title')].some(title => /^Observation \\d/.test(title.textContent))) {
+            window.sawTimelineRowsOnSession = true;
+          }
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
+      })()`);
       await page.evaluate(`location.hash = '#/sessions/claude/session-1'`);
-      await until(page, `!!document.querySelector('.session-detail-title') && document.querySelector('.session-detail-title').textContent === 'Ship the session page'`,
-        'the session page');
-      await until(page, `document.querySelectorAll('main.feed .card-title').length > 0`, 'the session\'s cards');
+      await until(page, `document.querySelector('main h1')?.textContent === 'Ship the session page'`, 'the session page');
+      // A row only the session's own read returns, then the time span its rows give.
+      await until(page, `[...document.querySelectorAll('main.mem-feed .mem-record .mem-row-title')].some(title => title.textContent === 'Session observation 1')`,
+        'the session\'s own rows');
+      expect(await page.evaluate('window.sawTimelineRowsOnSession')).toBe(false);
+      await until(page, `!!document.querySelector('main .short-time[aria-label*=" – "]')`, 'the session\'s time span');
       const head = await page.evaluate(`(() => {
-        const back = document.querySelector('.session-detail-back');
+        const back = document.querySelector('nav[aria-label="Breadcrumb"] a[href="#/sessions"]');
         const size = selector => parseFloat(getComputedStyle(document.querySelector(selector)).fontSize);
         const box = back.getBoundingClientRect();
-        return { words: back.textContent, arrow: !!back.querySelector('svg'), href: back.getAttribute('href'), visible: box.width > 0 && box.height >= 24,
-          breadcrumb: !!document.querySelector('.session-breadcrumb'), heading: size('.session-detail-title'), card: size('main.feed .card-title') };
+        return { words: back.textContent, visible: box.width > 0 && box.height >= 24, heading: size('main h1'), row: size('main.mem-feed .mem-record .mem-row-title') };
       })()`);
-      expect(head).toEqual({ words: 'Back to sessions', arrow: true, href: '#/sessions', visible: true, breadcrumb: true,
-        heading: expect.any(Number), card: expect.any(Number) });
-      // F21: the page's heading is larger than a card title at every width.
-      expect(head.heading).toBeGreaterThan(head.card);
+      expect(head).toEqual({ words: 'Sessions', visible: true, heading: expect.any(Number), row: expect.any(Number) });
+      // F21: the page's heading is larger than a row title at every width.
+      expect(head.heading).toBeGreaterThan(head.row);
 
       // L15: the time span's full stamps open on focus and on tap too, not only on hover.
-      const span = `document.querySelector('.session-detail-span .short-time')`;
+      const span = `document.querySelector('main .short-time[aria-label*=" – "]')`;
       await page.evaluate(`${span}.focus()`);
       const focused = await page.evaluate(`({ tag: ${span}.tagName, full: ${span}.getAttribute('aria-label'), shown: ${span}.textContent,
         tooltip: getComputedStyle(${span}, '::after').content })`);
@@ -192,13 +214,15 @@ for (const width of [1440, 390]) {
       await page.evaluate(`${span}.click()`);
       expect(await page.evaluate(`({ pressed: ${span}.getAttribute('aria-pressed'), shown: ${span}.textContent })`)).toEqual({ pressed: 'true', shown: focused.full });
 
-      // "← Back to sessions" goes to the list; the browser's Back returns to the session and Back again to the list.
-      await page.evaluate(`document.querySelector('.session-detail-back').click()`);
-      await until(page, `location.hash === '#/sessions' && !!document.querySelector('.session-list')`, 'the Sessions list');
+      // The breadcrumb goes to the list; the browser's Back returns to the session and Back again to the timeline.
+      await page.evaluate(`document.querySelector('nav[aria-label="Breadcrumb"] a[href="#/sessions"]').click()`);
+      await until(page, `location.hash === '#/sessions' && !!document.querySelector('main.mem-sessions')`, 'the Sessions list');
+      // The breadcrumb left with its page; focus is on the list's heading, not dropped to the body.
+      await until(page, `document.activeElement === document.querySelector('main h1')`, 'focus on the Sessions heading');
       await page.evaluate(`history.back()`);
-      await until(page, `location.hash === '#/sessions/claude/session-1' && !!document.querySelector('.session-detail-title')`, 'the session page after Back');
+      await until(page, `location.hash === '#/sessions/claude/session-1' && document.querySelector('main h1')?.textContent === 'Ship the session page'`, 'the session page after Back');
       await page.evaluate(`history.back()`);
-      await until(page, `location.hash === '' && !!document.querySelector('main.feed') && !document.querySelector('.session-detail-title')`, 'the timeline after Back again');
+      await until(page, `location.hash === '' && !!document.querySelector('main.mem-feed') && document.querySelector('main h1')?.textContent === 'Memory timeline'`, 'the timeline after Back again');
     } finally { await close(opened); }
   }, 90_000);
 }
@@ -208,13 +232,14 @@ for (const width of [1440, 390]) {
   try {
     opened = await openApp(1440, 900, 'claude-mem-app-search-fold-');
     const { page } = opened;
+    const prompts = `({ rows: [...document.querySelectorAll('.mem-record--prompt .mem-row-title')].map(text => text.textContent),
+      folded: [...document.querySelectorAll('.mem-record--prompt .mem-row-meta')].filter(meta => meta.textContent.includes('times in a row')).length })`;
     // Unfiltered: "continue", "run tests", "continue" are three rows, none folded.
-    await until(page, `document.querySelectorAll('.prompt-card').length === 3`, 'the three prompts');
-    expect(await page.evaluate(`document.querySelectorAll('.prompt-repeat-chip').length`)).toBe(0);
-    await page.evaluate(`document.querySelector('.timeline-search input').focus()`);
+    await until(page, `document.querySelectorAll('.mem-record--prompt').length === 3`, 'the three prompts');
+    expect(await page.evaluate(prompts)).toEqual({ rows: ['continue', 'run tests', 'continue'], folded: 0 });
+    await page.evaluate(`document.querySelector('.mem-feed .mem-search input').focus()`);
     await page.send('Input.insertText', { text: 'continue' });
-    await until(page, `document.querySelector('.timeline-search-note')?.textContent.startsWith('2 of the')`, 'the search note');
-    expect(await page.evaluate(`({ rows: [...document.querySelectorAll('.prompt-card .prompt-text')].map(text => text.textContent),
-      chips: document.querySelectorAll('.prompt-repeat-chip').length })`)).toEqual({ rows: ['continue', 'continue'], chips: 0 });
+    await until(page, `document.querySelector('.mem-find-note')?.textContent.startsWith('2 of the')`, 'the search note');
+    expect(await page.evaluate(prompts)).toEqual({ rows: ['continue', 'continue'], folded: 0 });
   } finally { await close(opened); }
 }, 90_000);

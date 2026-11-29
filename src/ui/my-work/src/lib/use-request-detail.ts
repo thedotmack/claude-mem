@@ -1,5 +1,6 @@
-// The one read of a request's detail, for every screen that shows it: the request drawer (components/request-detail.tsx)
-// and the focus page's main card (components/focus-main-card.tsx). The compact overview leaves each request's evidence
+// The one read of a request's detail, for every screen that shows it: the request's page and its doors (pages/request.tsx;
+// the focus page's main card read it too until design pass Phase 8 took the card away, and the request drawer until
+// Phase 9 made the request a page). The compact overview leaves each request's evidence
 // out (conversations, records, deliverables), so a screen that shows them reads the detail of the version it has.
 import { useEffect, useRef, useState } from 'react'
 import type { Request } from '@/data'
@@ -10,7 +11,7 @@ import { useStore } from '@/store'
 type TimedRead = RequestDetailRead & { waitedMs?: number }
 
 /**
- * A request's detail, read by the drawer's rule (live/request-detail-state.ts requestDetailToShow): the version the
+ * A request's detail, read by the request page's rule (live/request-detail-state.ts requestDetailToShow): the version the
  * screen has is read once, and a newer version of the same request (a new captured prompt or observation gives it one)
  * keeps the last detail read on screen while its own read runs, then with that read's failure beside it if it fails. So
  * what the owner was doing there stays as they left it: open sections, the words typed in a reply box, the conversation

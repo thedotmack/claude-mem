@@ -10,11 +10,12 @@ import {
 failOnCiWithoutChrome('CI requires Chrome for the My Work toggle width regression.');
 
 /**
- * D b22 M462: a chosen View or Filter item shows a check and heavier text, and keeps the width it has when it is not
- * chosen, so the row does not shift on every switch. Measured on the real My Work page (pages/my-work.tsx on the sample
- * source) with the app's real stylesheet and its Geist font, at 1440 and at 390: every item is chosen once, and after
- * each choice every item's width is read. The chosen item's check must show and the others' must not, so hiding the
- * check cannot pass.
+ * D b22 M462: a chosen item of a toggle group (components/ui/toggle-group.tsx) shows a check and heavier text, and keeps
+ * the width it has when it is not chosen, so the row does not shift on every switch. Measured on the primitive itself,
+ * drawn as the focus area board drew its View and Filter groups until design pass Phase 8 took the board away (the
+ * primitive stays: the sample strip, My Rules' strength filter and the deliverables' kinds draw it), with the app's real
+ * stylesheet and its Geist font, at 1440 and at 390: every item is chosen once, and after each choice every item's width
+ * is read. The chosen item's check must show and the others' must not, so hiding the check cannot pass.
  */
 // The brief's limit: room for sub-pixel layout rounding only. The check and the heavier weight once added 19–23px.
 const WIDTH_TOLERANCE_PX = 0.5;
@@ -32,30 +33,34 @@ type ItemSamples = { label: string; chosen: number[]; notChosen: number[]; check
   const styles = css.build(scanner.scan());
   // The stylesheet's @font-face rules ask for ./files/<name>.woff2 (Geist and Geist Mono); widths depend on the font,
   // so the real files are served (myWorkFontResponse).
-  // The page imports its focus artwork (.webp) and the focus overview's stylesheet. Neither styles the toggles, and
-  // the one-file fixture bundle has nowhere to put them, so both load empty.
+  // The page imports its focus artwork (.webp) and the artwork's stylesheet (components/focus-artwork.css). Neither
+  // styles the toggles, and the one-file fixture bundle has nowhere to put them, so both load empty.
   const bundle = compileBrowserFixture(`
     import React from './src/ui/my-work/node_modules/react';
     import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
     import { MotionConfig } from './src/ui/my-work/node_modules/motion/react';
     import { TooltipProvider } from './src/ui/my-work/src/components/ui/tooltip';
-    import { MyWork } from './src/ui/my-work/src/pages/my-work';
-    import { sampleSource } from './src/ui/my-work/src/live/sample-source';
-    import { useStore } from './src/ui/my-work/src/store';
+    import { ToggleGroup, ToggleGroupItem } from './src/ui/my-work/src/components/ui/toggle-group';
     window.React = React;
     const reportFixtureError = (message) => fetch('/fixture-error', { method: 'POST', body: String(message) });
     window.addEventListener('error', (event) => reportFixtureError(event.error?.stack ?? event.message));
     window.addEventListener('unhandledrejection', (event) => reportFixtureError(event.reason?.stack ?? event.reason));
-    const ignore = () => {};
-    useStore.getState().startWorkSource(sampleSource);
+    // The two groups as the board drew them: View joined (spacing 0), Filter as chips (spacing 1), each item's count in it.
+    function Group({ name, spacing, labels }) {
+      const [value, setValue] = React.useState(labels[0]);
+      return <ToggleGroup type="single" variant="outline" size="sm" spacing={spacing} value={value} onValueChange={(next) => next && setValue(next)} aria-label={name}>
+        {labels.map((label, index) => <ToggleGroupItem key={label} value={label} className="px-3">{label}{spacing ? <span className="mono-number">{index * 7}</span> : null}</ToggleGroupItem>)}
+      </ToggleGroup>;
+    }
     // App.tsx mounts the page inside these two providers.
     createRoot(document.getElementById('root')).render(
-      <MotionConfig reducedMotion="user"><TooltipProvider delayDuration={150}><main style={{ padding: 16 }}>
-        <MyWork focusAreaId={null} onOpen={ignore} onOpenFocus={ignore} onOpenRules={ignore} />
+      <MotionConfig reducedMotion="user"><TooltipProvider delayDuration={150}><main style={{ padding: 16, display: 'flex', flexWrap: 'wrap', gap: 16 }}>
+        <Group name="View" spacing={0} labels={['Cards', 'List', 'By agent']} />
+        <Group name="Filter" spacing={1} labels={['All', 'Needs you', 'Working', 'Shipped']} />
       </main></TooltipProvider></MotionConfig>);
     const group = (name) => document.querySelector('[data-slot="toggle-group"][aria-label="' + name + '"]');
     const items = (name) => [...(group(name)?.querySelectorAll('[data-slot="toggle-group-item"]') ?? [])];
-    // Tell the runner once the sample work has loaded, both groups are drawn and the fonts they use have loaded.
+    // Tell the runner once both groups are drawn and the fonts they use have loaded.
     (function waitForGroups() {
       if (items('View').length > 0 && items('Filter').length > 0) document.fonts.ready.then(() => fetch('/fixture-ready'));
       else requestAnimationFrame(waitForGroups);
@@ -119,13 +124,13 @@ type ItemSamples = { label: string; chosen: number[]; notChosen: number[]; check
     expect(await page.evaluate('window.geistLoaded()')).toBe(true);
 
     const moved: string[] = [], checks: object[] = [], expectedChecks: object[] = [];
-    // 1440 is the review's desktop (17px root); 390 is its phone (16px root, 44px-tall items).
+    // 1440 is the review's desktop; 390 is its phone (44px-tall items). Both draw at the 16px root.
     for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
       await page.send('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 1, mobile: false });
       await page.settle();
       for (const [name, fewestItems] of [['View', 3], ['Filter', 4]] as const) {
         const samples: ItemSamples[] = await page.evaluate(`window.chooseEach(${JSON.stringify(name)})`);
-        // Cards, List, By agent; All, Needs you, Working, Shipped (Team and Closed only show with team work or closed requests).
+        // Cards, List, By agent; All, Needs you, Working, Shipped.
         expect(samples.length).toBeGreaterThanOrEqual(fewestItems);
         for (const { label, chosen, notChosen, checkWhenChosen, checkWhenNotChosen } of samples) {
           const item = `${viewport.width} ${name} "${label}"`;

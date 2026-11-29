@@ -8,10 +8,11 @@ export { feedItemKey };
 
 /** UI UX Pro Max `virtualize-lists`: recycle rows once a list passes 50 items. */
 export const FEED_WINDOW_THRESHOLD = 50;
-// Mean drawn row height on the owner's timeline with the folded cards (205px over 146 rows on 2026-11-16;
-// medians: observations 170, summaries 335, prompts 84). Rows are measured as soon as they are drawn.
-const ESTIMATED_HEIGHT = 205;
-// Five rows above and below the window (about 850px at the 170px median row): Tab and the arrow keys
+// A closed record row at 1440px: 17px padding, a 23px title line, 4px, a 20px meta line, 17px padding and its 1px
+// rule (the shared .mem-row sizes in viewer-template.html). Rows are measured as soon as they are drawn, so a title
+// that wraps or an opened row corrects this at once.
+const ESTIMATED_HEIGHT = 82;
+// Five rows above and below the window (about 410px at the 82px closed row): Tab and the arrow keys
 // land in drawn rows, and a fast flick shows rows rather than blank space before the next frame.
 const OVERSCAN = 5;
 /**
@@ -82,7 +83,7 @@ interface WindowedFeedProps<T> {
    * every row the key "undefined-undefined", so the rows collapsed into one key and shared one measured height.
    */
   itemKey: (item: T) => string;
-  /** A row's height before it is first drawn and measured; the timeline's mean card unless the list's rows differ. */
+  /** A row's height before it is first drawn and measured; the timeline's closed record row unless the list's rows differ. */
   estimatedHeight?: number;
   /** The list's accessible name; "Loaded memories" unless the list holds something else. */
   listLabel?: string;
@@ -110,7 +111,7 @@ function DayRail({ marks, offsets, total, viewportTop, onJump }: {
   useLayoutEffect(() => {
     const rail = railRef.current;
     if (!rail) return;
-    const mark = rail.querySelector<HTMLElement>('.feed-day-rail-mark');
+    const mark = rail.querySelector<HTMLElement>('.mem-dayrail-mark');
     const next = { height: rail.clientHeight, mark: mark?.offsetHeight || box.mark };
     if (next.height !== box.height || next.mark !== box.mark) setBox(next);
   });
@@ -122,23 +123,23 @@ function DayRail({ marks, offsets, total, viewportTop, onJump }: {
     else { groups.push({ mark, more: 0 }); lastPixel = pixel; }
   }
   return (
-    <nav ref={railRef} className="feed-day-rail" aria-label={t('Jump to a day')}>
+    <nav ref={railRef} className="mem-dayrail" aria-label={t('Jump to a day')}>
       {box.height > 0 && groups.map(({ mark, more }) => {
         const name = more ? interpolate(more === 1 ? t('{day} and {count} more day') : t('{day} and {count} more days'), { day: mark.label, count: more }) : undefined;
         return (
-          <button key={mark.index} type="button" className="feed-day-rail-mark" style={{ top: `${(offsets[mark.index] / total) * 100}%` }}
+          <button key={mark.index} type="button" className="mem-dayrail-mark" style={{ top: `${(offsets[mark.index] / total) * 100}%` }}
             aria-label={name} title={name} onClick={() => onJump(mark.index)}>
             {mark.label}
-            {more > 0 && <span className="feed-day-rail-more" aria-hidden="true">+{more}</span>}
+            {more > 0 && <span className="mem-dayrail-more" aria-hidden="true">+{more}</span>}
           </button>
         );
       })}
-      <span className="feed-day-rail-here" aria-hidden="true" style={{ top: `${Math.min(100, (viewportTop / total) * 100)}%` }} />
+      <span className="mem-dayrail-here" aria-hidden="true" style={{ top: `${Math.min(100, (viewportTop / total) * 100)}%` }} />
     </nav>
   );
 }
 
-/** Keeps loaded records in memory while mounting only the visible cards on long histories. */
+/** Keeps loaded records in memory while mounting only the visible rows on long histories. */
 function WindowedFeedList<T>({
   items, scrollRef, renderItem, onTopIndexChange, dayMarks, keepMounted,
   itemKey, estimatedHeight = ESTIMATED_HEIGHT, listLabel,
@@ -477,7 +478,14 @@ function WindowedFeedList<T>({
         else rows.current.delete(key);
       }}
       onFocusCapture={() => setFocusedKey(key)}
-      onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocusedKey(current => current === key ? null : current); }}>
+      onBlurCapture={event => {
+        // Focus moving to another row of the list: that row's focus names the new row. Clearing here would re-render
+        // first (focus events flush at once) and unmount the row focus is moving to, dropping focus to the page (the
+        // logs page's rows do the same).
+        const next = event.relatedTarget as Node | null;
+        if (next && event.currentTarget.parentElement?.contains(next)) return;
+        setFocusedKey(current => current === key ? null : current);
+      }}>
       {renderItem(items[index], index)}
     </div>);
     cursor = offsets[index + 1];
