@@ -9,6 +9,7 @@
 // prompts, and any title, summary, next step, ask or goal that repeats them), terminal lines, evidence links, work product,
 // conversations and machine names never leave.
 import { OTHER_FOCUS_AREA_ID, type FocusArea, type NextStepKind, type NextStepMissing, type Request } from '../data.ts'
+import { underStatus } from './card-groups.ts'
 import { repeatsOwnerWords } from './prompt-echo.ts'
 import { durationIn, type DurationUnit } from './running-time.ts'
 import { resolveFocusAreaId } from './to-focus-model.ts'
@@ -102,14 +103,9 @@ function sharedNextStep(request: Request): SharedRequest['next'] {
   return { who: request.next.who, text: repeatsTheOwnersWords ? NEXT_STEP_NOT_RECORDED : clip(text.trim() || NEXT_STEP_NOT_RECORDED, 300) }
 }
 
-/**
- * Each duration unit (live/running-time.ts) in the shared page's English, as the card wrote it before 16.0.0. The
- * shared page asks durationIn without `finishedRun`, so its payload stays the one it was ("Just started" under a
- * minute); `under-a-minute` has its English here for the day it does.
- */
+/** Each duration unit (live/running-time.ts) in the shared page's English, as the card wrote it before 16.0.0. */
 const SHARED_DURATION_WORDS: Record<DurationUnit, (count: number) => string> = {
   'just-started': () => 'Just started',
-  'under-a-minute': () => 'under a minute',
   minutes: (count) => `${count} min`,
   hours: (count) => `${count} hr`,
   days: (count) => `${count} day${count === 1 ? '' : 's'}`,
@@ -150,7 +146,7 @@ export function toSharedFocusPage(model: Pick<WorkModel, 'requests' | 'focusArea
       name: clip(area.name, 120),
       goal: area.goal && !repeatsOwnerWords(area.goal, ownWords(area)) ? clip(area.goal, 500) : null,
       done: area.status === 'done',
-      shipped: all.filter((request) => request.state === 'shipped').length,
+      shipped: all.filter(underStatus('shipped')).length,
       progress: { percent, reviewed: reviewed.length, total: all.length },
     },
     requests: open.slice(0, SHARED_REQUESTS_MAX).map((request) => ({
