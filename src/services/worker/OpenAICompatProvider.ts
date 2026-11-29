@@ -457,8 +457,13 @@ function textualEnvelopeStatus(envelope: ErrorEnvelope | null): number {
  * A model-refusal body vs. a credential/billing complaint. Both orders of
  * "revoked key" / "API key revoked" and any billing word belong to the second:
  * an auth_invalid is a real credential problem, not a bad model id.
+ *
+ * Only permanent wording counts. A refusal is remembered until the worker
+ * restarts, and the own-model path is on for every OpenAI-compatible user, so
+ * "unavailable" / "not available" stay out: providers also use them for
+ * temporary capacity errors, and remembering one would stop capture.
  */
-const MODEL_REFUSAL = /model[_\s-]*(?:access[_\s-]+is[_\s-]+disabled|not[_\s-]+(?:available|served|supported|found|enabled)|disabled|does[_\s-]+not[_\s-]+exist|unavailable)/i;
+const MODEL_REFUSAL = /model[_\s-]*(?:access[_\s-]+is[_\s-]+disabled|not[_\s-]+(?:served|supported|found|enabled)|disabled|does[_\s-]+not[_\s-]+exist)/i;
 /** A 404 that names a model ("model_not_found", "model `x` does not exist") rather than a missing route. */
 const MODEL_SPECIFIC_404 = /model[^\n]{0,120}(?:not[_\s-]+found|does[_\s-]+not[_\s-]+exist)/i;
 const CREDENTIAL_REFUSAL = /(?:invalid|revoked|expired|bad)[_\s-]+(?:api[_\s-]+)?key|(?:api[_\s-]+)?key[_\s-]+(?:is[_\s-]+)?(?:invalid|revoked|expired|bad)|unauthori[sz]ed|billing|credit|quota|insufficient/i;

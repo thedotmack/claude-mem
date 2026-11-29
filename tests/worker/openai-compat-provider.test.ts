@@ -1152,6 +1152,36 @@ describe('observer model resolution from the host config', () => {
     await refusedExplicitKeepsProvider('none');
   });
 
+  it('temporarily-unavailable-explicit-model-is-not-remembered-as-refused', async () => {
+    // "Unavailable" is also how providers word a temporary capacity error. It
+    // must not mark our own id refused until restart, or capture stops.
+    for (const status of [400, 403] as const) {
+      baseEnv();
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = 'custom';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://custom.example.com/v1';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'busy-explicit';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST = 'false';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'false';
+      resetQuotaCooldownsForTesting();
+
+      for (const message of ['The model is temporarily unavailable', 'Model not available right now, try again later']) {
+        const busy = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+          error: { message },
+        }), { status }));
+        try {
+          const failure = await ranQuery(resolveOpenAICompatConfig()).catch((error: unknown) => error);
+          expect((failure as { code?: string }).code).not.toBe(OWN_MODEL_NOT_SERVED_CODE);
+        } finally {
+          busy.mockRestore();
+        }
+        const config = resolveOpenAICompatConfig();
+        expect(config.model).toBe('busy-explicit');
+        expect(config.allModelsRefused).toBeUndefined();
+      }
+      resetQuotaCooldownsForTesting();
+    }
+  });
+
   /**
    * Greptile P1 (wave 3): a refused explicit id must stop masking the host
    * model. The next resolution follows usable explicit → host → default.
