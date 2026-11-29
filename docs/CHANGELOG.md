@@ -4,14 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [17.1.1] - 2026-11-29
 
-### Critical fixes
+## Critical fixes
 
 - **Pro, trial and TeamBrain seat accounts can finish setup on a Cloud Sync pairing** (#6531, thanks @Screddyice). On a computer with no Pro settings yet, setup offers only the Cloud Sync plans. When cmem.ai answered with a Pro account (paid, trial or complimentary) or a TeamBrain seat, the installer refused it with "The account did not return the selected Cloud Sync connection", so the checkout never finished. A complimentary Pro account hit this on every new machine. The installer now accepts that account's Cloud Sync connection and keeps your current memory provider. Hosted memory credentials are still never written or turned on by a Cloud Sync pairing.
 - **On Windows, the Pro checkout link opens whole** (#6536, thanks @DeryFerd). The installer opened links with `cmd /c start`, and `cmd.exe` cuts a URL at `&`, so the checkout page opened without its query string. Links now open through `explorer.exe` as one argument, and only `http:` and `https:` links are opened at all.
 
-### Fixes
+## Fixes
 
 - **Authored instructions survive a failed context write** (#6540, thanks @Afloat16). The Aider, MCP and Antigravity installers rewrote instruction files in place, so a full disk mid-write could cut a file down to its first line. The file is now written to a temporary copy and swapped in only when complete. Symbolic links and file permissions are kept.
 - **Advisor and deliverable capture read the whole transcript window** (#6541, thanks @Afloat16). A short read left zero bytes at the end of the window, so later advisor results and confirmed file writes were dropped. The reader now keeps reading until the window is full or the file ends.
@@ -33,12 +33,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   - Codex transcripts join their claude-mem session by the Codex session id, so their cost comes from the transcript instead of an estimate, and `--session <codex id>` finds them (#6582).
 - **Tests and CI**: a `npm run test:coverage` script on the fast lane (#6537, thanks @DeryFerd); the doctor, cleanup-v12_4_3 and hosted-intent suites pass on Windows (#6549, #6550, thanks @Lupin133).
 
-### Features
+## Features
 
 - **Muse Code support** (#6585, thanks @rochafialvin). `npx claude-mem install --ide muse-code` adds hooks and MCP recall to Muse Code. It captures prompts, tool calls, subagent work and turn summaries, injects context at session start and after compaction, and adds a file's memory timeline before a read. Tested on Muse Code 1.4.25 on macOS.
 - **Grouped work-state writes** (#6548, thanks @maxmad64bis). With `CLAUDE_MEM_WORK_STATE_BATCH_ENABLED=true`, `work_state_write` takes an `items` array of up to 25 entries in one call. Every entry is checked before the first write. It is off by default, so nothing changes unless you set it.
 
-### Contributors
+## Contributors
 
 Thank you to @Screddyice, @DeryFerd, @Afloat16, @harpreetkbadhan, @ZedingZhang, @vinirib, @Lupin133, @rochafialvin and @maxmad64bis for the work in this release.
 
