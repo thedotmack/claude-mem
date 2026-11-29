@@ -1,15 +1,8 @@
 import { getLocale, t } from '../../i18n';
+import { epochMs } from '../../epoch-ms';
 
-/**
- * Epoch values can arrive in seconds: a few hundred legacy rows were written
- * that way and everything since in milliseconds (the worker's rule,
- * src/shared/epoch-ms.ts and the SQL asMs fragment). This copy stays here
- * because the browser bundle imports nothing from the worker sources. 10^12 ms
- * ≈ 2001 and 10^12 s ≈ year 33658, so no plausible value is ambiguous.
- */
-export function epochMs(epoch: number): number {
-  return epoch < 1_000_000_000_000 ? epoch * 1000 : epoch;
-}
+// Epoch values can arrive in seconds (legacy rows); every formatter normalizes with the shared rule.
+export { epochMs };
 
 /** The full local stamp ("11/15/2026, 6:04:17 PM"): shown on hover, focus and tap, never as the line people scan. */
 export function formatDate(epoch: number): string {
@@ -18,7 +11,7 @@ export function formatDate(epoch: number): string {
 
 /**
  * The short local time people scan in a list: "6:07 pm" in English, the locale's own short time elsewhere.
- * `seconds` adds them ("6:07:12 pm") where things move by the second, as the logs drawer's "updated" time does.
+ * `seconds` adds them ("6:07:12 pm") where things move by the second, as the logs page's "updated" time does.
  */
 export function formatShortTime(epoch: number, { seconds = false }: { seconds?: boolean } = {}): string {
   const locale = getLocale();
