@@ -4,13 +4,23 @@ import { basename, dirname, extname, join } from 'node:path';
 import type { Readable } from 'node:stream';
 import { openPromise, type Entry } from 'yauzl';
 
-export interface ExportFile { name: string; value: unknown }
+export interface ExportFile {
+  name: string;
+  value: unknown;
+  /** JSONL lines that did not parse (a torn last line of a live transcript); set only when nonzero. */
+  skippedLines?: number;
+}
 
 const CHAT_FILE = /^conversations(?:[-_]\d+)?\.json$/;
 const NATIVE_FILE = /^[^/]+\.jsonl$/i;
 const PROJECT_FILE = /^projects\/[\w-]+\.json$/;
+// Memory bounds, not measurements: every selected file is buffered and parsed in memory before
+// replay, so these cap what one import can hold (abuse protection against a huge or crafted
+// export, such as a ZIP bomb). Hitting one stops the import with an error naming what to select.
 const MAX_FILE_BYTES = 256 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+// Abuse bound on ZIP entries and directory listings: many tiny entries cost memory and open handles
+// before any byte limit applies. Hitting it stops the import with an error.
 const MAX_SELECTED_FILES = 16_384;
 
 function isProjectFile(name: string): boolean {
@@ -39,13 +49,26 @@ async function parseFile(name: string, stream: Readable, remaining: number): Pro
     chunks.push(buf);
   }
   const raw = Buffer.concat(chunks, bytes).toString('utf8').replace(/^\uFEFF/, '');
+  // JSON.parse messages on newer runtimes can contain fragments of private chats, so none is rethrown.
+  if (/\.jsonl$/i.test(name)) {
+    // A transcript copied while its session was live can end in a half-written line.
+    // Skip and count each line that does not parse; a file with no parseable line is not a transcript.
+    const value: unknown[] = [];
+    let skippedLines = 0;
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        value.push(JSON.parse(line));
+      } catch {
+        skippedLines++;
+      }
+    }
+    if (!value.length && skippedLines) throw new Error(`Invalid JSON in ${name}.`);
+    return { file: skippedLines ? { name, value, skippedLines } : { name, value }, bytes };
+  }
   try {
-    const value = /\.jsonl$/i.test(name)
-      ? raw.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line))
-      : JSON.parse(raw);
-    return { file: { name, value }, bytes };
+    return { file: { name, value: JSON.parse(raw) }, bytes };
   } catch {
-    // JSON.parse messages on newer runtimes can contain fragments of private chats.
     throw new Error(`Invalid JSON in ${name}.`);
   }
 }

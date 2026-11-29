@@ -15,6 +15,10 @@ import { scanWindowStart } from '../prompt-import/index.js';
 import { nativeChats } from './native-sources.js';
 import { addMessage, type HistoricalChat, type HistoricalMessage } from './sources.js';
 
+// Memory bound, the same as an export file's: a session's rows are held in memory while it is read.
+// A larger session is counted in `unreadable`, which the preview reports.
+const MAX_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
+
 /** Only actual, existing paths inside this checkout are evidence of workspace membership. */
 export function workspaceScope(path: string, excluded: string) {
   if (!isAbsolute(path) || !statSync(path).isDirectory())
@@ -90,13 +94,19 @@ export async function readWorkspaceChats(workspace: string, now = Date.now()) {
       const rows: unknown[] = [];
       try {
         if (realpathSync(file.path) !== join(realpathSync(profile), relative(profile, file.path))) continue;
-        if (!lstatSync(file.path).isFile() || file.bytes > 256 * 1024 * 1024) {
+        if (!lstatSync(file.path).isFile() || file.bytes > MAX_TRANSCRIPT_BYTES) {
           unreadable++;
           continue;
         }
-        for await (const line of readLines(file.path, 256 * 1024 * 1024)) {
+        for await (const line of readLines(file.path, MAX_TRANSCRIPT_BYTES)) {
           if (!line.trim()) continue;
-          rows.push(JSON.parse(line));
+          // A live transcript can end in a half-written line. Skip and count that
+          // line; the session's complete lines are still its history.
+          try {
+            rows.push(JSON.parse(line));
+          } catch {
+            skipped++;
+          }
         }
       } catch {
         if (file.path.endsWith('.zst')) compressedSkipped++;

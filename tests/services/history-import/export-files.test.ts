@@ -68,6 +68,16 @@ describe('historical export file selection', () => {
     expect(await read(join(root, 'sample.jsonl'))).toEqual(await read(root));
   });
 
+  it('keeps the complete lines of a JSONL transcript whose last line was cut off, and counts the cut line', async () => {
+    await writeFile(join(root, 'live.jsonl'), '{"n":1}\n{"n":2}\n{"n":3,"te');
+    expect(await read(join(root, 'live.jsonl'))).toEqual([{name: 'live.jsonl', value: [{n: 1}, {n: 2}], skippedLines: 1}]);
+  });
+
+  it('still refuses a JSONL file with no parseable line', async () => {
+    await writeFile(join(root, 'notes.jsonl'), 'DO_NOT_ECHO_PRIVATE_TEXT\n');
+    await expect(read(join(root, 'notes.jsonl'))).rejects.toThrow(/^Invalid JSON in notes\.jsonl\.$/);
+  });
+
   it('reports malformed input without including private JSON fragments in errors', async () => {
     const file = join(root, 'sample.json');
     await writeFile(file, 'DO_NOT_ECHO_PRIVATE_TEXT');

@@ -1,5 +1,17 @@
 import { afterEach, expect, it } from 'bun:test';
-import { localChatObserver } from '../../../src/services/history-import/local-observer.js';
+import { localChatObserver, OLLAMA_TIMEOUTS_MS } from '../../../src/services/history-import/local-observer.js';
+import { IncompleteObserverOutputError } from '../../../src/services/history-import/replay.js';
+
+/** A loopback daemon with one installed local completion model; `generate` answers /api/generate. */
+function localDaemon(generate: () => Response | Promise<Response>) {
+  return Bun.serve({hostname: '127.0.0.1', port: 0, async fetch(req) {
+    const path = new URL(req.url).pathname;
+    if (path === '/api/tags') return Response.json({models: [{name: 'local-model'}]});
+    if (path === '/api/show') return Response.json({capabilities: ['completion'], model_info: {'general.architecture': 'transformer'}});
+    if (path === '/api/generate') return generate();
+    throw new Error('Unexpected request ' + path);
+  }});
+}
 
 const previousHost = process.env.OLLAMA_HOST;
 afterEach(() => {
@@ -47,4 +59,25 @@ it('does not send model requests through an environment proxy or follow redirect
     if (oldProxy === undefined) delete process.env.HTTP_PROXY; else process.env.HTTP_PROXY = oldProxy;
     endpoint.stop(true); proxy.stop(true);
   }
+});
+
+it('reports a reply cut at the output limit as incomplete output, not a failed request', async () => {
+  const endpoint = localDaemon(() => Response.json({response: '<observation><source_id>T1', done: true, done_reason: 'length'}));
+  try {
+    process.env.OLLAMA_HOST = String(endpoint.url);
+    const observer = await localChatObserver();
+    const reply = observer.observe('system', '{}');
+    await expect(reply).rejects.toBeInstanceOf(IncompleteObserverOutputError);
+  } finally { endpoint.stop(true); }
+});
+
+it('stops with an error naming the wait when local Ollama does not answer in time', async () => {
+  const endpoint = localDaemon(() => new Promise<Response>(() => {}));
+  try {
+    process.env.OLLAMA_HOST = String(endpoint.url);
+    const observer = await localChatObserver(undefined, {...OLLAMA_TIMEOUTS_MS, generate: 200});
+    const reply = observer.observe('system', '{}');
+    await expect(reply).rejects.toThrow('did not answer /api/generate within 0.2 seconds');
+    await expect(reply).rejects.not.toBeInstanceOf(IncompleteObserverOutputError);
+  } finally { endpoint.stop(true); }
 });

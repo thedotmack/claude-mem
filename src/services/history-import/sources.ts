@@ -100,7 +100,8 @@ export async function readChatExports(
   let skipped = 0;
   let sawChat = false;
   let sawEmptyExport = false;
-  for await (const { name, value } of readExportFiles(path)) {
+  for await (const { name, value, skippedLines } of readExportFiles(path)) {
+    skipped += skippedLines ?? 0;
     if (name === 'projects.json' || name.startsWith('projects/')) {
       const projects = Array.isArray(value) ? value : [value];
       for (const raw of projects.map(record)) {

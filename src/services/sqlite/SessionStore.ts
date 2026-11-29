@@ -361,7 +361,22 @@ export class SessionStore {
     this.ensureMergedIntoProjectCoveringIndexes();
     this.ensureNativePromptIdentity();
     this.ensureObservationFileIndex();
+    this.ensureHistoryReplayReceiptsTable();
     ensureMediaSchema(this.db);
+  }
+
+  /**
+   * v76: per-turn receipts for `claude-mem import chats --apply`. One row per
+   * source message that finished replay (stored or a genuine skip), keyed by the
+   * source message and a digest of its words, so a rerun resumes with no model
+   * call and a changed source turn is refused. Holds no transcript text or model
+   * output. Idempotent DDL, like v51/v75, so fresh and migrating DBs converge.
+   */
+  private ensureHistoryReplayReceiptsTable(): void {
+    this.db.run(`CREATE TABLE IF NOT EXISTS history_replay_receipts (
+      source_key TEXT PRIMARY KEY, source_digest TEXT NOT NULL, observation_ids TEXT NOT NULL
+    )`);
+    this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(76, new Date().toISOString());
   }
 
   /**

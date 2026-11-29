@@ -27,6 +27,11 @@ interface ReplayStore {
   commit(unit: ReplayUnit, observations: ParsedObservation[], model: string): ReplayReceipt;
 }
 
+/** The observer's reply was cut off (a length stop or an unfinished reply). The turn stays retryable. */
+export class IncompleteObserverOutputError extends Error {
+  override name = 'IncompleteObserverOutputError';
+}
+
 export interface ChatObserver {
   model: string;
   observe(system: string, evidence: string): Promise<string>;
@@ -82,15 +87,33 @@ const QUOTE_BLOCK = /<source_quote\s*>([\s\S]*?)<\/source_quote\s*>/gi;
 const ID_BLOCK = /<source_id\s*>([\s\S]*?)<\/source_id\s*>/gi;
 const TYPE_BLOCK = /<type\s*>([\s\S]*?)<\/type\s*>/gi;
 const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+// What an excerpt is: a quote of a few sentences, not a copy of the message. 320 graphemes
+// (2 KiB of UTF-8) is about three sentences, and it bounds each passage's share of the
+// prompt budget stated at NUM_CTX in local-observer.ts.
 const MAX_EXCERPT_GRAPHEMES = 320;
+const MAX_EXCERPT_BYTES = 2048;
+// A title is a one-line label; the whole excerpt is saved in facts, and a shortened title ends
+// in "…", so shortening loses nothing. 76 graphemes inside 'Assistant said “…”' is at most 95
+// characters, one line of a 100-column terminal index.
 const MAX_TITLE_EXCERPT_GRAPHEMES = 76;
 
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' });
+// Prompt budget (see NUM_CTX in local-observer.ts): 32 choices of at most 320 graphemes, and the
+// passages only repeat the current turn's own text. A longer turn offers its first and last 16;
+// its full text is still current.text, and a <source_quote> can cite any of it.
 const MAX_PASSAGES = 32;
+// Prompt budget, stated at NUM_CTX in local-observer.ts. Older context only resolves references.
+const CURRENT_TURN_CHARS = 8_000;
+const PREVIOUS_TURN_CHARS = 1_200;
+const PREVIOUS_TURNS = 4;
+const REMEMBERED_TITLES = 8;
+// One to four observations per source message, as the instructions ask: a message is one turn of
+// conversation, and a reply with more blocks is not a selection, so it is left unverified.
+const MAX_OBSERVATIONS_PER_TURN = 4;
 export interface SourcePassage { id: string; text: string }
 
 function fitsExcerpt(text: string): boolean {
-  return Buffer.byteLength(text, 'utf8') <= 2048 && [...graphemes.segment(text)].length <= MAX_EXCERPT_GRAPHEMES;
+  return Buffer.byteLength(text, 'utf8') <= MAX_EXCERPT_BYTES && [...graphemes.segment(text)].length <= MAX_EXCERPT_GRAPHEMES;
 }
 
 /** Segment original text so neither a display truncation marker nor a cut-off sentence can become evidence. */
@@ -129,7 +152,7 @@ export function observationsFromReply(reply: string, currentText: string, role: 
   if (/^<skip\s*\/>$/i.test(raw) || EXACT_MODE_SKIP.test(raw)) return [];
   const markup = maskXmlLiteralMarkup(raw);
   const blocks = [...markup.matchAll(new RegExp(OBSERVATION_BLOCK.source, 'gi'))];
-  if (!blocks.length || blocks.length > 4 || hasUnfinishedObservationBlock(raw)) return null;
+  if (!blocks.length || blocks.length > MAX_OBSERVATIONS_PER_TURN || hasUnfinishedObservationBlock(raw)) return null;
   const verified: ParsedObservation[] = [];
   for (const block of blocks) {
     const xml = raw.slice(block.index, block.index + block[0].length);
@@ -163,6 +186,7 @@ export function observationsFromReply(reply: string, currentText: string, role: 
   return verified;
 }
 
+
 /** Per-conversation reconstruction boundary: preceding turns and completed memories, then the one new event. */
 export async function replayHistoricalChats(chats: HistoricalChat[], store: ReplayStore,
   observerForRun: () => Promise<ChatObserver>, mode: ModeConfig, limit: number,
@@ -183,7 +207,9 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
         messageId: message.id, project: chat.project, projectId: chat.projectId, projectOrigin: chat.projectOrigin,
         at: message.timestampMs, sourceDigest: hash([chat.project, chat.projectId ?? null, message.role, message.timestampMs, text]),
       };
-      const event = { role: message.role, at: new Date(unit.at).toISOString(), text: truncatePromptText(text, 8_000) };
+      // Prompt budget (see NUM_CTX in local-observer.ts): 8,000 characters of the current turn, 1,200 of each
+      // of the 4 previous turns, and the 8 latest remembered titles. truncatePromptText marks what it elides.
+      const event = { role: message.role, at: new Date(unit.at).toISOString(), text: truncatePromptText(text, CURRENT_TURN_CHARS) };
       let receipt = store.lookup(unit.key, unit.sourceDigest);
       if (receipt) {
         existing++;
@@ -194,8 +220,15 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
           observer ??= await observerForRun();
           calls++;
           const passages = sourcePassages(text, event.text, turnNumber);
-          const raw = await observer.observe(system, JSON.stringify({ previous, remembered, current: { ...event, passages } }));
-          observations = observationsFromReply(raw, event.text, message.role, mode, text, passages);
+          let raw: string | null;
+          try {
+            raw = await observer.observe(system, JSON.stringify({ previous, remembered, current: { ...event, passages } }));
+          } catch (error) {
+            // A cut-off reply leaves only this turn unverified. Transport and model errors stop the run.
+            if (!(error instanceof IncompleteObserverOutputError)) throw error;
+            raw = null;
+          }
+          observations = raw === null ? null : observationsFromReply(raw, event.text, message.role, mode, text, passages);
         }
         if (observations === null) {
           // Leave the turn retryable. Its original words still belong to the next turn's conversation context.
@@ -210,10 +243,10 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
       if (receipt) {
         report(unit, receipt);
         remembered.push(...receipt.titles);
-        if (remembered.length > 8) remembered.splice(0, remembered.length - 8);
+        if (remembered.length > REMEMBERED_TITLES) remembered.splice(0, remembered.length - REMEMBERED_TITLES);
       }
-      previous.push({...event, text: truncatePromptText(text, 1_200)});
-      if (previous.length > 4) previous.shift();
+      previous.push({...event, text: truncatePromptText(text, PREVIOUS_TURN_CHARS)});
+      if (previous.length > PREVIOUS_TURNS) previous.shift();
     }
   }
   return {calls, stored, existing, skipped, unverified, limited: false};

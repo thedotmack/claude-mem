@@ -10,11 +10,8 @@ type ReceiptRow = { source_digest: string; observation_ids: string };
 
 /** Completed turns, including genuine observer skips. Contains no transcript or model output. */
 export class HistoryReplayStore {
-  constructor(private readonly store: SessionStore) {
-    store.db.run(`CREATE TABLE IF NOT EXISTS history_replay_receipts (
-      source_key TEXT PRIMARY KEY, source_digest TEXT NOT NULL, observation_ids TEXT NOT NULL
-    )`);
-  }
+  // The history_replay_receipts table is SessionStore migration v76.
+  constructor(private readonly store: SessionStore) {}
 
   lookup(key: string, sourceDigest?: string): ReplayReceipt | undefined {
     const row = this.store.db.query<ReceiptRow, [string]>(
