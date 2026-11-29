@@ -51,12 +51,12 @@ for (const key of ['Enter', 'Space'] as const) {
         await settle();
       };
       const renderDeadline = Date.now() + 10000;
-      while (!await evaluate('!!document.querySelector(".session-card")')) {
+      while (!await evaluate('!!document.querySelector(".mem-session-link")')) {
         if (Date.now() > renderDeadline) throw new Error('Session card did not render');
         await Bun.sleep(10);
       }
-      const triggerIcon = '.session-card-menu-trigger circle:first-child';
-      const hasMenu = () => evaluate('!!document.querySelector(".session-card-menu:not([hidden])")');
+      const triggerIcon = '.mem-session-menu-trigger circle:first-child';
+      const hasMenu = () => evaluate('!!document.querySelector(".mem-session-menu:not([hidden])")');
       await click(triggerIcon);
       const clickedOpen = await hasMenu();
       await click(triggerIcon);
@@ -69,27 +69,27 @@ for (const key of ['Enter', 'Space'] as const) {
 
       // The row's own control is a link to the session's address (F19: no button inside a button);
       // links activate with Enter, so Enter opens it whichever key this run exercises on the buttons.
-      const cardIsLink = await evaluate('document.querySelector(".session-card").tagName === "A" && document.querySelector(".session-card").getAttribute("href") === "#/sessions/claude/owned-session"');
-      const nestedControls = await evaluate('document.querySelectorAll(".session-card button, .session-card a").length');
-      await evaluate('document.querySelector(".session-card").focus()'); await press('Enter');
+      const cardIsLink = await evaluate('document.querySelector(".mem-session-link").tagName === "A" && document.querySelector(".mem-session-link").getAttribute("href") === "#/sessions/claude/owned-session"');
+      const nestedControls = await evaluate('document.querySelectorAll(".mem-session-link button, .mem-session-link a").length');
+      await evaluate('document.querySelector(".mem-session-link").focus()'); await press('Enter');
       const ownCardOpens = await evaluate('window.opens');
-      await evaluate('window.opens=0;document.querySelector(".session-card-menu-trigger").focus()');
+      await evaluate('window.opens=0;document.querySelector(".mem-session-menu-trigger").focus()');
       await press(key);
       const buttonOpens = await evaluate('window.opens');
       const menuOpened = await hasMenu();
       const firstItemFocused = await evaluate('document.activeElement?.getAttribute("role") === "menuitem" && document.activeElement.textContent.trim() === "Open"');
       await press('Escape');
       const escaped = !await hasMenu();
-      const restoredFocus = await evaluate('document.activeElement === document.querySelector(".session-card-menu-trigger")');
+      const restoredFocus = await evaluate('document.activeElement === document.querySelector(".mem-session-menu-trigger")');
       // Delete asks in the page how many memories go; the key on "Delete session…" opens the question, not the session.
-      await evaluate('document.querySelector(".session-card-menu-trigger").click()'); await settle();
-      await evaluate('window.opens=0;document.querySelector(".session-card-menu-item--danger").focus()');
+      await evaluate('document.querySelector(".mem-session-menu-trigger").click()'); await settle();
+      await evaluate('window.opens=0;document.querySelector(".mem-session-menu-item--danger").focus()');
       await press(key);
       const deleteOpens = await evaluate('window.opens');
-      const question = await evaluate('document.querySelector(".session-row .inline-confirm-question")?.textContent ?? null');
+      const question = await evaluate('document.querySelector(".mem-session-row .inline-confirm-question")?.textContent ?? null');
       const deletesBeforeConfirm = await evaluate('window.deletes');
       const cancelFocused = await evaluate('document.activeElement?.classList.contains("inline-confirm-cancel")');
-      await evaluate('document.querySelector(".session-row .inline-confirm-danger").focus()');
+      await evaluate('document.querySelector(".mem-session-row .inline-confirm-danger").focus()');
       await press(key);
       const deletes = await evaluate('window.deletes');
       expect({ clickedOpen, clickedClosed, outsideClosed, outsideFocused, cardIsLink, nestedControls, ownCardOpens, buttonOpens,

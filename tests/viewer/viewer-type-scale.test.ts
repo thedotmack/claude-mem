@@ -3,20 +3,20 @@ import { readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
 
 /**
- * F6 (page-16): the viewer's shell keeps to the token sheet at the top of viewer-template.html: six type sizes,
- * one sans and one monospace (Monaspace Radon for the logo word only), two breakpoints and one corner radius per
- * kind of element. A new size, face, width or radius has to be added to the sheet and to these lists together.
+ * F6 (page-16), restated by the design pass (Phase 11, one look with My Work): the viewer keeps to the token sheet at
+ * the top of viewer-template.html: its type sizes, Geist for words and Geist Mono for ids and logs (the logo word's
+ * Monaspace Radon is gone), My Work's three breakpoints and one corner radius per kind of element. A new size, face,
+ * width or radius has to be added to the sheet and to these lists together.
  */
 const template = readFileSync(join(import.meta.dir, '../../src/ui/viewer-template.html'), 'utf-8');
 const styles = template.match(/<style>([\s\S]*?)<\/style>/)![1].replace(/\/\*[\s\S]*?\*\//g, '');
 
-// 16 (not 15) is the owner's prompts and session titles, and every field on a touch screen: iOS Safari zooms the
-// page into a field whose text is under 16px.
-const TYPE_SIZES = ['12px', '13px', '14px', '16px', '18px', '26px'];
-const SANS = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Helvetica', 'Arial', sans-serif";
-const FONT_FAMILIES = ['inherit', 'var(--font-terminal)', SANS];
-const BREAKPOINTS = ['767px', '1100px'];
-const RADII = ['0', '4px', '6px', '8px', '999px'];
+// The sheet's sizes (Codex's design.css, as My Work uses them). 16 is the body and every field: iOS Safari zooms the
+// page into a field whose text is under 16px. The page title is clamp(38px, 3.55vw, 53px), 34px on a phone.
+const TYPE_SIZES = ['12px', '13px', '14px', '15px', '16px', '17px', '18px', '20px', '22px', '24px', '26px', '28px', '34px', 'clamp(38px, 3.55vw, 53px)'];
+const FONT_FAMILIES = ['inherit', 'var(--font-terminal)', 'var(--font-sans)'];
+const BREAKPOINTS = ['767px', '1023px', '1279px'];
+const RADII = ['0', '2px', '4px', '6px', '8px', '10px', '14px', '999px', '50%'];
 
 /** Every value of one CSS property in the stylesheet, without !important. */
 function values(property: string): string[] {
@@ -30,17 +30,16 @@ describe('viewer token sheet', () => {
     expect(off).toEqual([]);
   });
 
-  it('uses one sans and one monospace, with Monaspace Radon for the logo word only', () => {
-    const families = values('font-family');
-    const radon = families.filter(value => value.includes('Monaspace Radon'));
-    // @font-face declares it; .logo-text uses it.
-    expect(radon.length).toBe(2);
-    expect(styles).toMatch(/\.logo-text\s*\{[^}]*font-family:\s*'Monaspace Radon'/);
-    const off = families.filter(value => !FONT_FAMILIES.includes(value) && !value.includes('Monaspace Radon'));
+  it('uses Geist for words and Geist Mono for ids and logs, both from the sheet\'s two font tokens', () => {
+    // The two faces are declared once each per script range (@font-face) and named only by the tokens.
+    const declared = [...styles.matchAll(/@font-face\s*\{[^}]*font-family:\s*'([^']+)'/g)].map(match => match[1]);
+    expect([...new Set(declared)].sort()).toEqual(['Geist Mono Variable', 'Geist Variable']);
+    expect(styles).not.toContain('Monaspace');
+    const off = values('font-family').filter(value => !FONT_FAMILIES.includes(value) && !/^'Geist (Mono )?Variable'$/.test(value));
     expect(off).toEqual([]);
   });
 
-  it('has two breakpoints', () => {
+  it('switches at My Work\'s breakpoints only', () => {
     const widths = [...styles.matchAll(/@media[^{]*?(?:max|min)-width\s*:\s*(\d+px)/g)].map(match => match[1]);
     expect(widths.length).toBeGreaterThan(0);
     expect(widths.filter(width => !BREAKPOINTS.includes(width))).toEqual([]);

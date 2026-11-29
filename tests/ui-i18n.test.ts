@@ -26,6 +26,7 @@ import { viewerRu } from '../src/ui/i18n/viewer-ru.ts';
 import { myworkRu } from '../src/ui/i18n/mywork-ru.ts';
 import { setupRu } from '../src/ui/i18n/setup-ru.ts';
 import { settingsRu } from '../src/ui/i18n/settings-ru.ts';
+import { MEMORY_PLACE, MY_WORK_PLACES } from '../src/ui/app-places.ts';
 
 const UI_ROOT = fileURLToPath(new URL('../src/ui/', import.meta.url));
 
@@ -139,19 +140,32 @@ describe('UI language catalogs', () => {
     });
   }
 
-  it('the Turkish My Work catalog covers the same strings as the Chinese catalog', () => {
-    assert.deepEqual(Object.keys(myworkTr).sort(), Object.keys(myworkZh).sort());
+  it('the Turkish My Work catalog covers the same strings as the Chinese catalog, plus the viewer words it alone serves', () => {
+    // Turkish has only My Work's catalog (src/ui/i18n/core.ts), which the viewer reads too: it keeps the viewer's words My
+    // Work no longer uses (design pass Phase 8 removed My Work's last "Open"; SessionCardMenu still shows it).
+    const viewerOnly = ['Open'];
+    for (const words of viewerOnly) assert.ok(words in viewerZh && !(words in myworkZh), words);
+    assert.deepEqual(Object.keys(myworkTr).filter((words) => !viewerOnly.includes(words)).sort(), Object.keys(myworkZh).sort());
   });
 
   it('every literal t() call has a catalog entry', () => {
     assert.deepEqual(wordsMissingFrom({ ...viewerZh, ...myworkZh, ...setupZh, ...settingsZh }, ['viewer', 'my-work/src']), []);
   });
 
-  // Setup's own screens only: My Work's pages still have such calls without entries (their track's to fix).
-  it('every word a setup t() call picks with a ternary has a catalog entry', () => {
+  // The bar shows each place's words through t() from one list (src/ui/app-places.ts), which this check's literal
+  // search cannot see: every My Work catalog, Turkish included, has them.
+  it('every place in the bar has its words in every My Work catalog', () => {
+    const words = [...MY_WORK_PLACES.flatMap(place => [place.label, place.shortLabel]), MEMORY_PLACE.label];
+    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr })) {
+      assert.deepEqual(words.filter(word => !(word in catalog)), [], name);
+    }
+  });
+
+  // Setup's own screens and the memory viewer: My Work's pages still have such calls without entries (their track's to fix).
+  it('every word a setup or viewer t() call picks with a ternary has a catalog entry', () => {
     const catalog = { ...viewerZh, ...myworkZh, ...setupZh, ...settingsZh };
-    assert.deepEqual(conditionalTranslationKeys(join(UI_ROOT, 'my-work/src/setup')).filter(({ key }) => !(key in catalog))
-      .map(({ path, key }) => `${path}: ${key}`), []);
+    assert.deepEqual(['my-work/src/setup', 'viewer'].flatMap(folder => conditionalTranslationKeys(join(UI_ROOT, folder)))
+      .filter(({ key }) => !(key in catalog)).map(({ path, key }) => `${path}: ${key}`), []);
   });
 
   // Turkish reads the My Work catalog alone (core.ts), so words that only the setup or viewer catalogs carry, such as

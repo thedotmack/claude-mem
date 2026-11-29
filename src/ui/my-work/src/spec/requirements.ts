@@ -30,17 +30,17 @@ export const REQUIREMENTS: Requirement[] = [
   // 3. Layers and progressive disclosure
   { id: 'R3.1', section: '3', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the layer order is now focus areas (with Other), then requests, then request detail, then granular records. Replaced by R16.1 and R16.2.' },
   { id: 'R3.2', section: '3', kind: 'ui', text: 'Overall request: progress meter, dates, completion and the build story behind it.' },
-  { id: 'R3.3', section: '3', kind: 'ui', text: 'My Work is the live inbox of request cards.' },
+  { id: 'R3.3', section: '3', kind: 'ui', text: 'My Work is the live inbox of requests: Requests lists every one, as it arrives.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 8): the request cards left with the focus area page’s old board; every request is a row on Requests (Phase 5).' },
   { id: 'R3.4', section: '3', kind: 'ui', text: 'Request detail has sub-cards for the workstreams under one request.' },
   { id: 'R3.5', section: '3', kind: 'ui', text: 'Granular records are a small truncated list of work-state updates and observations together, secondary, rolling in live.' },
   { id: 'R3.6', section: '3', kind: 'ui', text: 'Detail pages stay simple.' },
   { id: 'R3.7', section: '3', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the goals page is gone; focus areas sit in the MY FOCUS rail above the pages. Replaced by R16.1.' },
 
   // 4. Views
-  { id: 'R4.1', section: '4', kind: 'ui', text: 'Cards view: portrait request cards.' },
+  { id: 'R4.1', section: '4', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 8): the Cards view left with the focus area page’s old board. An area opens into sub focus cards (Codex D04), and each request is one row (Requests, and an area’s lists).' },
   { id: 'R4.2', section: '4', kind: 'ui', text: 'List view with sorting.' },
   { id: 'R4.3', section: '4', kind: 'ui', text: 'By agent view: a card per agent with its icon and what it is working on, an outer view to the list.' },
-  { id: 'R4.4', section: '4, 15.2', kind: 'ui', text: 'Status board merged into List: each status is a line of split-flap tiles, as wide as its label, that flips when the status changes, like a train departures board.' },
+  { id: 'R4.4', section: '4, 15.2', kind: 'ui', text: 'A request’s status on the Team board’s rows is a line of split-flap tiles, as wide as its label, that flips when the status changes, like a train departures board.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 8): the List and its table left with the focus area page’s old board; the Team board’s rows keep the split-flap status.' },
   { id: 'R4.5', section: '4', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the month-by-month report moved to Past focus. Replaced by R16.7.' },
   { id: 'R4.6', section: '4', kind: 'ui', text: 'My Rules page: how I like to work, as if-then blocks.' },
 
@@ -48,12 +48,12 @@ export const REQUIREMENTS: Requirement[] = [
   { id: 'R5.1', section: '5', kind: 'ui', text: 'Icon of the agent doing the work.' },
   { id: 'R5.2', section: '5', kind: 'ui', text: 'Who asked (essential in team mode).' },
   { id: 'R5.3', section: '5', kind: 'ui', text: 'When it started.' },
-  { id: 'R5.4', section: '5', kind: 'ui', text: 'How long it has been going.' },
+  { id: 'R5.4', section: '5', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 9): a request is a page now, and its details say when it started and, once shipped, when it shipped, with no running time (Codex D07 takes elapsed time out from ahead of the next step; Phase 6 took the timers off Home’s rows).' },
   { id: 'R5.5', section: '5', kind: 'ui', text: 'What stage it is in.' },
   { id: 'R5.6', section: '5, 15.3', kind: 'ui', text: 'Ship estimate, only from measured pace ("at this pace, about Oct 24"), otherwise empty.' },
   { id: 'R5.7', section: '5, 15.4', kind: 'ui', text: 'After ship: Shipped state with follow-ups tagged Docs, Promo or Other; open follow-ups stay visible.' },
   { id: 'R5.8', section: '5', kind: 'ui', text: "What's next, and whose move: bot icon or human icon." },
-  { id: 'R5.9', section: '5', kind: 'ui', text: 'Progress meter on the card, with completion and dates.' },
+  { id: 'R5.9', section: '5', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 9): the progress meter left with the request drawer (the card left in Phase 8). A request is a page now, and its details give the percent its memory review read and when (R5.11), with when it started (R5.3) and, once shipped, when (Codex D07).' },
   { id: 'R5.10', section: '5', kind: 'ui', text: 'Work product attached as links (decks, PRs, pages), viewable from the request and goals.' },
   { id: 'R5.11', section: '5', kind: 'ui', text: 'Progress comes from a memory review, not guesses, and shows its evidence.' },
   { id: 'R5.12', section: '5', kind: 'ui', text: 'Deliverables (decks, reports, pages, files the agent made) are linked on the front of the card, one click to open; claude-mem keeps a copy in the project bucket.' },
@@ -68,11 +68,11 @@ export const REQUIREMENTS: Requirement[] = [
   { id: 'R7.1', section: '7', kind: 'ui', text: 'Performance and shipping velocity, in human terms, not a raw index.' },
   { id: 'R7.2', section: '7', kind: 'ui', text: 'A real narrative of the build story.' },
   { id: 'R7.3', section: '7', kind: 'ui', text: 'Preferences extracted for how I like to work feed self-learning (My Rules).' },
-  { id: 'R7.4', section: '7', kind: 'ui', text: 'Daily recap with milestone images or one hero image.' },
+  { id: 'R7.4', section: '7', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 8): the recap left the focus area page (its hero image was a sample placeholder; no daily image is made from real records). The build story is its own page (Phase 7).' },
 
   // 8. Where it lives
   { id: 'R8.1', section: '8', kind: 'ui', text: 'Replaces the localhost:377** viewer; fully local and live.' },
-  { id: 'R8.2', section: '8', kind: 'ui', text: 'Connect Claude.ai / Connect ChatGPT CTAs as the cloud sync funnel entry point.' },
+  { id: 'R8.2', section: '8', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 8): the sample’s Connect Claude.ai / Connect ChatGPT buttons sat in the area page’s recap, which left. The Cloud Sync offer and Workspace’s account link are the way to cloud sync.' },
   { id: 'R8.3', section: '8', kind: 'process', text: 'Ships as the flagship claude-mem 14.0.0+ open-source release.' },
   { id: 'R8.4', section: '8', kind: 'backend', text: 'PostHog telemetry on how agents adhere to work state.' },
 
@@ -107,19 +107,19 @@ export const REQUIREMENTS: Requirement[] = [
   { id: 'R13.5', section: '13.3', kind: 'backend', text: 'Groupings, titles, goals runs and rules sync as append-only records.' },
   { id: 'R13.6', section: '13.4', kind: 'backend', text: 'Turn work-state sync on, accounting for clients before 13.29.' },
   { id: 'R13.7', section: '13.5', kind: 'ui', text: 'Changes made on the web are written from a "web" device and pulled down by every machine.' },
-  { id: 'R13.8', section: '13.6', kind: 'ui', text: 'Freshness for each machine ("MacBook, synced 4 min ago").' },
+  { id: 'R13.8', section: '13.6', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 10): the per-machine freshness list ("MacBook, synced 4 min ago") was the sample\'s, in My Rules\' right rail, which went (Claude D13). Real data records only this computer; Machine and sync shows it and cloud sync.' },
 
   // 14. My Rules
   { id: 'R14.1', section: '14', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the nav is MY FOCUS (areas, Other, Suggested), then My Work, then My Rules. Replaced by R16.1.' },
-  { id: 'R14.2', section: '14', kind: 'ui', text: 'Learned rules not yet approved sit in a Suggested group under each scope.' },
+  { id: 'R14.2', section: '14', kind: 'ui', text: 'Learned rules not yet approved wait on My Rules\' Suggestions tab, one at a time with their scope, until the owner decides them.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 10): suggestions left each scope for a tab of their own (Codex D10); the strength chips went (Claude D15).' },
   { id: 'R14.3', section: '14', kind: 'ui', text: 'Rule block: When, Then, Why (dated quotes), Strength, Status.' },
-  { id: 'R14.4', section: '14', kind: 'ui', text: 'Replaced rules stay visible, marked with the rule and date that replaced them.' },
+  { id: 'R14.4', section: '14', kind: 'ui', text: 'Replaced rules stay reachable: the rule that replaced them lists them, with the date each was replaced, under Earlier versions.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 10): In use is one row per rule in use (Claude D16), so a replaced rule shows in the opened row of the rule that replaced it.' },
   { id: 'R14.5', section: '14', kind: 'ui', text: 'Grouped by scope: everywhere, then per product or project, then per situation.' },
   { id: 'R14.6', section: '14', kind: 'ui', text: 'Within a scope, rules the owner wrote or approved come first, grouped apart from learned ones.' },
   { id: 'R14.7', section: '14', kind: 'ui', text: 'Then sorted by strength (times seen × recency); newer wins a conflict.' },
   { id: 'R14.8', section: '14', kind: 'ui', text: 'Rules merge request-progress preferences and owner-goals "how they want work done"; source is shown.' },
   { id: 'R14.9', section: '14', kind: 'ui', text: 'Owner can approve, edit, turn off or add a rule.' },
-  { id: 'R14.10', section: '14', kind: 'ui', text: 'Refresh buttons on My Goals and My Rules: last run time, machine, progress and cost.', wireframe: 'Cost part dropped by the owner on Oct 20, 2026; last run time, machine and progress stay.' },
+  { id: 'R14.10', section: '14', kind: 'ui', text: 'Machine and sync’s Focus review shows when the owner-goals and request-progress runs last finished, on which machine, the review’s progress, and Review now.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 4): the refresh buttons on My Goals and My Rules became the one Focus review on Machine and sync. Cost part dropped by the owner on Oct 20, 2026.' },
   { id: 'R14.11', section: '14', kind: 'ui', text: 'On the web, Refresh queues a run for the next online machine.' },
   { id: 'R14.12', section: '14', kind: 'ui', text: 'request-progress gets a Refresh button too.' },
   { id: 'R14.13', section: '14', kind: 'ui', text: 'At home, Refresh runs on the local worker, which reads the Claude Code and Codex transcripts; the web cannot.' },
@@ -127,7 +127,7 @@ export const REQUIREMENTS: Requirement[] = [
 
   // 15. Decisions
   { id: 'D1', section: '15.1', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): the combined-progress rule (reviewed requests only) now applies to the area header, and the card chip names the area, Other, or Sorting…. Replaced by R16.2 and R16.5.' },
-  { id: 'D5', section: '15.5', kind: 'ui', text: 'Agent-only card shows terminal lines, a corner spinner with a one-word hover, then transforms to human text (any transform effect); static under reduced motion.' },
+  { id: 'D5', section: '15.5', kind: 'retired', text: 'Retired 2026-11-28 (My Work design pass, Phase 8): the request card that played an agent-only request’s lines into its human title left with the focus area page’s old board. A request still being named reads "New request, title being written" on its row (R2.6).' },
   { id: 'D6', section: '15.6', kind: 'process', text: 'Each Refresh shows its last run cost; My Rules shows the week’s title cost.', wireframe: 'Owner dropped generation-cost display on Oct 20, 2026: the spend is tiny next to the value. Not shown in the GUI.' },
   { id: 'D7', section: '15.7', kind: 'ui', text: 'Approved rules are written to ~/.claude-mem/MY-RULES.md and loaded with user-level instructions; never project files; approved only.' },
 
@@ -136,13 +136,13 @@ export const REQUIREMENTS: Requirement[] = [
   { id: 'R3.9', section: '3', kind: 'retired', text: 'Retired 2026-10-27 (My Focus): request progress rolls up into its focus area header; goals are one sentence on an area. Replaced by R16.2.' },
 
   // 16. My Focus (added 2026-10-27, append only): focus areas are the top level of My Work.
-  { id: 'R16.1', section: '16', kind: 'ui', text: 'The MY FOCUS rail sits above the pages: kept focus areas in priority order (the owner\'s order wins over the suggested one), each with how many requests in it need me, then Other, then "N suggested", then My Work and My Rules. Selecting an area filters My Work to it. On phones and the icon-only rail the same entries are a chip row above the cards.' },
-  { id: 'R16.2', section: '16', kind: 'ui', text: 'The area header: its goal sentence, combined progress of its reviewed requests (unreviewed ones named, not counted), what shipped, asks with no work yet as Not started rows with how often I asked and my quotes, and a menu to Rename, Edit goal, Merge into…, reorder and mark Done.' },
+  { id: 'R16.1', section: '16', kind: 'retired', text: 'Retired 2026-11-27 (My Work design pass, Phase 3): the MY FOCUS rail and its phone chip row are gone. One bar holds the places (src/ui/app-places.ts); focus areas, Other and Suggested are reached from Focus areas.' },
+  { id: 'R16.2', section: '16', kind: 'ui', text: 'A focus area’s page: its name, goal sentence and picture; its sub focus cards (or its list); asks with no work yet as Not started rows with the day asked and Copy prompt; "About this area" (why it is here, how often and when I asked, what shipped, sharing); and "Area options" to Rename, Edit goal, Merge into…, reorder, Share and mark Done.', wireframe: 'Reworded 2026-11-28 (My Work design pass, Phase 8; Claude D10, Codex D04): the combined progress, its footnote and "N of N requests reviewed" are gone, and the header’s words, sharing and menu moved to the page’s foot.' },
   { id: 'R16.3', section: '16', kind: 'ui', text: 'Other is a permanent bucket for requests that fit no area, with its own header; it is never an area.' },
   { id: 'R16.4', section: '16', kind: 'ui', text: 'Suggested areas wait in a decision queue with Keep, Rename, Merge and Dismiss; each decision can be undone, and a refresh never overrides it.' },
   { id: 'R16.5', section: '16', kind: 'ui', text: 'Each request shows its area chip: the area\'s name, Other, or "Sorting…" until a refresh places it.' },
   { id: 'R16.6', section: '16', kind: 'ui', text: 'Move to… on a request puts it in another area or Other; my move wins over any later automatic placement.' },
-  { id: 'R16.7', section: '16', kind: 'ui', text: 'Past focus, linked from the bottom of the rail, holds areas marked done and what I asked for most, month by month.' },
+  { id: 'R16.7', section: '16', kind: 'ui', text: 'Past focus holds areas marked done and what I asked for most, month by month.' },
 
   // 17. Shared focus page (added 2026-10-29, append only): share a focus area as a page people and agents comment on.
   { id: 'R17.1', section: '17', kind: 'ui', text: 'Share a focus area as a page by link (cmem.ai/focus/…), from the area menu; the area shows that it is shared.' },
@@ -152,7 +152,7 @@ export const REQUIREMENTS: Requirement[] = [
   { id: 'R17.5', section: '17', kind: 'backend', text: 'The shared page carries display text only: no prompts, quotes, transcripts, evidence links, files or machine names.', wireframe: 'to-shared-focus.ts builds the page; cmem.ai keeps only the shared shape (claude-mem-pro src/lib/focus-share/snapshot.ts).' },
 
   // 18. Account (added 2026-11-05, append only): the cloud viewer is where viewer accounts land, so billing is reachable from it.
-  { id: 'R18.1', section: '18', kind: 'ui', text: 'On the cloud viewer only, the bottom of the rail links "Account & billing" to cmem.ai/account. My Work served from this computer shows no such link.' },
+  { id: 'R18.1', section: '18', kind: 'ui', text: 'On the cloud viewer only, the Workspace page (the bar’s "…") links "Account & billing" to cmem.ai/account. My Work served from this computer shows no such link.' },
 ]
 
 export const REQUIREMENTS_BY_ID = new Map(REQUIREMENTS.map((requirement) => [requirement.id, requirement]))

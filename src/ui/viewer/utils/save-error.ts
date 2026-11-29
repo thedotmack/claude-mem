@@ -91,7 +91,13 @@ function extractTruncatedStringField(raw: string, field: 'error' | 'message'): s
   }
 }
 
-export async function describeSaveFailure(response: SaveErrorResponse): Promise<string> {
+/**
+ * Why the server refused a request, in its own words, on one line: the body's `error` and `message` (JSON, read up
+ * to 64 KB within 1 s each), else the status text, else "HTTP <status>". Over HTTP/2 a response has no status text,
+ * so the Fly host's gate (services/viewer-host/src/gate.ts, `{ error }` with no reason phrase) is said by its body.
+ * Cut to SAVE_ERROR_MAX_CHARS with an ellipsis, so the cut shows.
+ */
+export async function describeRefusedResponse(response: SaveErrorResponse): Promise<string> {
   let raw = '';
   try {
     raw = await readResponseText(response);
@@ -174,7 +180,11 @@ export async function describeSaveFailure(response: SaveErrorResponse): Promise<
     normalized = [...normalized].slice(0, SAVE_ERROR_MAX_CHARS - 1).join('') + '\u2026';
   }
 
-  console.error('Settings save failed:', response.status, normalized);
+  return normalized;
+}
 
-  return `\u2717 Error: ${normalized}`;
+export async function describeSaveFailure(response: SaveErrorResponse): Promise<string> {
+  const reason = await describeRefusedResponse(response);
+  console.error('Settings save failed:', response.status, reason);
+  return `\u2717 Error: ${reason}`;
 }

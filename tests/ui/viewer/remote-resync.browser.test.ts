@@ -36,7 +36,7 @@ for (const scope of ['project', 'session']) {
         }
       }
       const has = text => document.body.textContent.includes(text);
-      const scrollBottom = () => document.querySelector('.feed-content')?.lastElementChild?.scrollIntoView({block:'end'});
+      const scrollBottom = () => document.querySelector('.mem-feed .mem-page')?.lastElementChild?.scrollIntoView({block:'end'});
       (async () => {
         try {
           await fetch('/ready');
@@ -61,7 +61,7 @@ for (const scope of ['project', 'session']) {
           await fetch('/disconnect', {method:'POST'});
           await fetch('/offline-change', {method:'POST'});
           await until(() => has('OFFLINE_4_END') && !has('MEMORY_5_END') && !has('Loading more...'), 'reconnect catchup');
-          const titles = [...document.querySelectorAll('.card-title')].map(element => element.textContent);
+          const titles = [...document.querySelectorAll('.mem-record .mem-row-title')].map(element => element.textContent);
           await fetch('/result', {method:'POST', body:JSON.stringify({
             retained, refreshedTitle, older:has('MEMORY_150_END'), recovered:has('OFFLINE_4_END'),
             noDuplicates:titles.length >= 100 && titles.length === new Set(titles).size,
