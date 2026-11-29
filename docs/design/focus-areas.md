@@ -8,6 +8,8 @@ The hierarchy is **Focus Area → Sub focus → Request → Detail**. Each area 
 
 Reveal areas as their saved records arrive. Missing extraction results remain loading until the run ends; a finished empty result stays empty. Membership comes from recorded area IDs, never a title guess. Show real next actions and source evidence, and retain the existing request view when an area opens.
 
+Where a person meets them in My Work: Home shows the first three kept areas in the owner's order with "See all". The Focus areas page has three tabs: Current (the kept areas in priority order, a find box and a sort), Suggested (one suggested area at a time, with its goal and evidence, then keep, dismiss, rename or merge, and Undo) and Past focus (the saved months, newest first, then the areas marked done, and a link to the build story). An area's page leads with its name, goal and picture, then its sub focus cards or its list, its unstarted asks with Copy prompt, and at the foot "About this area" and "Area options". It shows no average percent and no review count. An empty area shows one line and one action, and Other lists its requests directly.
+
 Artwork makes areas recognizable. It should not obscure plain request cards, where the important questions remain: what is this, does it need me, and where is the result? One dominant action follows the current need. Recorded completion, an accessible output and verified delivery are distinct facts.
 
 ## Sub focuses
@@ -32,7 +34,7 @@ Generation should be explicit, cached by stable subject/content version and reus
 
 ## Recovered evidence and design limits
 
-The recovered October focus-area decisions established stable areas, owner-controlled priority, one home per request and goals as sentences rather than another grouping. The Task Atlas imagery investigation established stable subject art with live text and full/compact/off density. Later component studies favored a bounded focus rail, clear current location and plain request cards with one meaningful action.
+The recovered October focus-area decisions established stable areas, owner-controlled priority, one home per request and goals as sentences rather than another grouping. The Task Atlas imagery investigation established stable subject art with live text and full/compact/off density. Later component studies favored a bounded focus rail, clear current location and plain request cards with one meaningful action. The November 2026 design pass replaced the rail with one top bar on every page (Focus areas is one of its places) and the cards with one-line request rows.
 
 An older full-screen visual treatment was subsequently rejected; it is a historical reference rather than approved styling. This implementation should follow the current product's shell and preserve useful behavior while making the focus-area payoff visibly distinct.
 

@@ -37,7 +37,7 @@ type Translate = (english: string) => string;
  * - `first-prompt`: the session's first prompt as recorded (`first_prompt`). The app does not record who typed it (an
  *   agent's instructions can open a session), so its words say "First prompt", never whose.
  * - `project`: an older worker's row that says nothing about summaries keeps its 15.x name, the project (G19).
- * - `record`: none of those, so the session goes by its own record, "Session {short id}". "No summary yet" is never a name.
+ * - `record`: none of those, so the session goes by its own record, "Session {short id}". A missing summary is never a name.
  */
 export const SESSION_NAME_SOURCES = ['custom-title', 'summary', 'first-prompt', 'project', 'record'] as const;
 export type SessionNameSource = (typeof SESSION_NAME_SOURCES)[number];
