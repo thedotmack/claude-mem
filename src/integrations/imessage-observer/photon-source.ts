@@ -35,6 +35,7 @@ type PhotonMessageEvent = PhotonEventBase & {
   messageGuid?: string;
   content?: { text?: string };
   reaction?: { kind: string; emoji?: string };
+  targetPartIndex?: number;
 };
 type PhotonGroupEvent = PhotonEventBase & {
   change: { type: string; displayName?: string; participant?: PhotonAddress };
@@ -124,10 +125,13 @@ export function fromPhotonMessageEvent(event: PhotonMessageEvent): ObserverEvent
     case 'message.unsent':
       return event.messageGuid ? { ...base, type: 'unsent', messageGuid: event.messageGuid } : null;
     case 'message.reactionAdded':
+    case 'message.reactionRemoved':
       if (!event.messageGuid || !event.reaction) return null;
       return {
         ...base, type: 'reaction', messageGuid: event.messageGuid, sender, isFromMe: event.isFromMe,
         reaction: event.reaction.kind === 'emoji' ? event.reaction.emoji ?? 'emoji' : event.reaction.kind,
+        ...(event.type === 'message.reactionRemoved' ? { removed: true } : {}),
+        ...(event.targetPartIndex !== undefined ? { targetPartIndex: event.targetPartIndex } : {}),
       };
     default:
       return null;
@@ -153,17 +157,26 @@ export function fromPhotonGroupEvent(event: PhotonGroupEvent): ObserverEvent | n
  */
 async function* merge<T>(sources: AsyncIterable<T>[]): AsyncIterable<T> {
   const iterators = sources.map(source => source[Symbol.asyncIterator]());
-  const pending = new Map<number, Promise<{ index: number; result: IteratorResult<T> }>>();
+  type Delivery = { index: number; result: IteratorResult<T> } | { index: number; error: unknown };
+  const pending = new Map<number, Promise<void>>();
+  // One outstanding read per source bounds this queue. Record settlement
+  // order while the consumer is paused: racing already-settled promises
+  // again would favor the first subscription, even when another arrived first.
+  const ready: Delivery[] = [];
   const pull = (index: number) => {
-    const next = iterators[index]!.next().then(result => ({ index, result }));
-    // The race below sees a failure; this keeps the others from being unhandled.
-    next.catch(() => {});
+    const next = iterators[index]!.next().then(
+      result => { ready.push({ index, result }); },
+      error => { ready.push({ index, error }); },
+    );
     pending.set(index, next);
   };
   iterators.forEach((_, index) => pull(index));
   try {
     while (pending.size > 0) {
-      const { index, result } = await Promise.race(pending.values());
+      if (ready.length === 0) await Promise.race(pending.values());
+      const delivery = ready.shift()!;
+      if ('error' in delivery) throw delivery.error;
+      const { index, result } = delivery;
       // Each subscription is long lived. A clean EOF on either side makes
       // the pair incomplete even when its sibling has nothing new to emit.
       if (result.done) return;
@@ -332,3 +345,4 @@ export class PhotonSource implements MessageSource {
 async function* mapIterable<T, U>(source: AsyncIterable<T>, map: (value: T) => U): AsyncIterable<U> {
   for await (const value of source) yield map(value);
 }
+
