@@ -66,12 +66,15 @@ function nameLetters(name: string): string {
   return `${word[0].toUpperCase()}${next.toLowerCase()}`
 }
 
+/** Letters for a tool whose name rule would match another tool's: MiniMax Code and Muse Code are both "MC". */
+const TOOL_LETTERS: Partial<Record<string, string>> = { mcode: 'MM' }
+
 /** One mark per tool, the same on every screen (E12). Decorative: the tool's name always sits beside it. */
 export function ToolMark({ id, name, className }: { id: string; name: string; className?: string }) {
   const logo = TOOL_LOGOS[id]
   return (
     <span className={cn('tool-mark', !logo && 'is-letters', className)} aria-hidden="true">
-      {logo ? <img src={logo} alt="" width={64} height={64} /> : nameLetters(name)}
+      {logo ? <img src={logo} alt="" width={64} height={64} /> : TOOL_LETTERS[id] ?? nameLetters(name)}
     </span>
   )
 }
