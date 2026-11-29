@@ -587,7 +587,15 @@ const WORK_STATE_WRITE_FORMS: Record<BatchEnabled, McpToolDefinition> = (() => {
     },
   };
   return {
-    false: { ...base, handler: workStateWriteOnce },
+    false: {
+      ...base,
+      // Models often pass an array of tasks; the single form says plainly it takes one entry.
+      description: base.description.replace(
+        'Each call appends one entry to a list.',
+        'Each call appends exactly one entry to a list — one call per entry, not a batch of tasks. fields is an object of scalar values, not an array of tasks.',
+      ),
+      handler: workStateWriteOnce,
+    },
     true: {
       ...base,
       description: `${base.description.replace('fields (required).', 'plus exactly one of fields or items.')} Call once per entry, or pass \`items\` to append several entries in one call. \`fields\` is an object of scalar keys, not an array. Supply exactly one of \`fields\` or \`items\`.`,

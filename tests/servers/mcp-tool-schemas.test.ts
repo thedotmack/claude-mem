@@ -13,7 +13,7 @@ import { WORK_STATE_WRITE_ARGS_ERROR } from '../../src/shared/work-state-batch.j
 
 const mcpServerPath = fileURLToPath(new URL('../../src/servers/mcp-server.ts', import.meta.url));
 
-type ListedTool = { name: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] } };
+type ListedTool = { name: string; description?: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] } };
 
 /** tools/list and a work_state round trip from the real stdio server, against a stub worker. */
 async function withServer(
@@ -135,6 +135,12 @@ describe('MCP tool inputSchema declarations', () => {
     expect(tools.has('observation_context')).toBe(true);
     expect(required('observation_context')).toEqual([]);
   });
+
+  it('work_state_write description states one call per entry and fields as scalar values, not tasks', () => {
+    const description = tools.get('work_state_write')?.description ?? '';
+    expect(description).toContain('one call per entry');
+    expect(description).toContain('fields is an object of scalar values, not an array of tasks');
+  });
 });
 
 describe('work_state tools', () => {
@@ -169,6 +175,8 @@ describe('work_state_write grouped writes (opt-in)', () => {
       expect(tool.description).toContain('Call once per entry, or pass `items` to append several entries in one call.');
       expect(tool.description).toContain('`fields` is an object of scalar keys, not an array. Supply exactly one of `fields` or `items`.');
       expect(tool.description).toContain('Params: list (required), plus exactly one of fields or items.');
+      // The single-entry wording must not reach the form that accepts a batch.
+      expect(tool.description).not.toContain('not a batch of tasks');
       expect(tool.description).not.toContain('fields (required)');
     }, false, enabled);
   }, 30_000);
