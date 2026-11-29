@@ -1137,6 +1137,8 @@ var init_SettingsDefaultsManager = __esm({
         // Model id passed verbatim. Empty = the preset's default model.
         CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: "false",
         // opt-in: use the model selected in the host session
+        CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: "false",
+        // opt-in: read host configured model
         CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: "",
         CLAUDE_MEM_OPENAI_COMPAT_REASONING: "",
         // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
@@ -1183,6 +1185,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_WELCOME_HINT_ENABLED: "true",
         CLAUDE_MEM_WORK_STATE_ENABLED: "true",
         // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
+        CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: "false",
+        // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
         CLAUDE_MEM_AUTO_CLEAR_ENABLED: "false",
         // Claude Code mod (src/mods/auto-clear, in plugin/hooks/hooks-module.js): at CLAUDE_MEM_AUTO_CLEAR_PERCENT of the context window, Claude saves its work state, then /clear runs and a continuation prompt built from that save is sent ("continue" when the save left its blanks out). Off unless set to 'true'. Needs work state on
         CLAUDE_MEM_AUTO_CLEAR_PERCENT: "40",
@@ -1273,6 +1277,8 @@ var init_SettingsDefaultsManager = __esm({
         // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
         CLAUDE_MEM_CHROMA_MAX_THREADS: "0",
         // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
+        CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: "default",
+        // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
         // Embedding function used when creating the Chroma collection. 'default' is
         // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
         // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
@@ -3569,6 +3575,16 @@ var init_session_project = __esm({
   }
 });
 
+// src/services/work-view/request-limits.mjs
+var REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT;
+var init_request_limits = __esm({
+  "src/services/work-view/request-limits.mjs"() {
+    "use strict";
+    REQUEST_ASK_CHARS = 1200;
+    REQUEST_RECORD_LIMIT = 40;
+  }
+});
+
 // src/services/work-view/request-projection.mjs
 import { createHash as createHash4 } from "node:crypto";
 function requestMediaSummary(activity) {
@@ -3577,7 +3593,7 @@ function requestMediaSummary(activity) {
   if (!refs.size) return null;
   return { count: refs.size, preview: [...refs.values()].slice(0, REQUEST_MEDIA_PREVIEW_LIMIT) };
 }
-function requestText(value, max = 1200) {
+function requestText(value, max = REQUEST_ASK_CHARS) {
   if (typeof value !== "string") return null;
   const requestSection = value.match(/^\s*#{1,2}\s+My request\s*:\s*(?:\r?\n)?([\s\S]*)$/im);
   const text6 = (requestSection?.[1] ?? value).replace(/<(environment_context|instructions|system-reminder|turn_aborted|permissions|collaboration_mode|skills_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/^\s*#\s*AGENTS\.md instructions[^\n]*(?:\n|$)/gim, " ").replace(/<\/?pasted_content\b[^>]*>/gi, "").trim();
@@ -3832,7 +3848,7 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
     request.workstreams = [...streams.values()];
     request.agentIds.sort((a, b) => Number(subagentIds.has(a)) - Number(subagentIds.has(b)));
     for (const stream of request.workstreams) stream.activity = activityFor(stream.items, request.id, 20);
-    request.activity = activityFor(request.items, request.id, 40);
+    request.activity = activityFor(request.items, request.id, REQUEST_RECORD_LIMIT);
     const media = requestMediaSummary(request.activity);
     if (media) request.media = media;
     const metadata2 = (key) => request.items.map((item) => ({ item, record: item[key] })).filter(({ record: record2 }) => record2).sort((a, b) => (b.record.atEpoch ?? 0) - (a.record.atEpoch ?? 0));
@@ -3860,8 +3876,8 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
       }
       return [...unique.values()];
     };
-    const resources = collect("resources", "url"), classifications = collect("classifications", "text"), notes = collect("notes", "text");
-    request.afterShip = resources.length || classifications.length || notes.length ? { resources, classifications, notes } : null;
+    const resources = collect("resources", "url"), classifications = collect("classifications", "text"), notes2 = collect("notes", "text");
+    request.afterShip = resources.length || classifications.length || notes2.length ? { resources, classifications, notes: notes2 } : null;
     const cached2 = titleCache instanceof Map ? titleCache.get(request.id) : titleCache[request.id];
     const cachedTitle = typeof cached2 === "string" ? cached2.trim() : cached2 && cached2.source === request.original.source && cached2.sourceId != null && String(cached2.sourceId) === String(request.original.sourceId) && typeof cached2.title === "string" ? cached2.title.trim() : "";
     const groupTitle = request.groupId ? ledger?.groups?.groups?.[request.groupId]?.title?.trim() ?? "" : "";
@@ -3878,6 +3894,7 @@ var init_request_projection = __esm({
     init_CanonicalContent();
     init_work_product();
     init_session_project();
+    init_request_limits();
     REQUEST_MEDIA_PREVIEW_LIMIT = 4;
     ENGLISH_ACTION = /\b(?:make|build|create|implement|design|fix|investigate|audit|review|write|rewrite|show|see|find|search|explain|compare|help|convert|add|remove|update|rename|run|test|verify|deploy|analyze|analyse|read|tell|open|generate|ship|merge|commit|push|release|publish|set up|i want|i need|can you|could you|would you|how (?:can|do|does|is)|what (?:is|are|does|did)|why (?:is|are|does|did)|do we|do you|(?:is|are|seems?|looks?) (?:broken|failing|wrong)|doesn'?t work|not working)\b/i;
     IMPERATIVE_OPENING = /^(?:please\s+)?([a-z]{3,})\s+(?:the|this|that|these|those|all|every|each|my|our|your|its|it|them|any|some|a|an)\b/i;
@@ -4114,6 +4131,12 @@ var init_work_state_status = __esm({
 });
 
 // src/services/work-view/work-state-reduce.mjs
+function readWorkStateRows(database, { listName = null, columns = null } = {}) {
+  columns ??= new Set(database.prepare("PRAGMA table_info(work_state_entries)").all().map((column) => column.name));
+  const origin = ["origin_device_id", "origin_local_id"].filter((column) => columns.has(column));
+  const select = `SELECT id, project, list_name, fields, created_at_epoch${origin.length ? `, ${origin.join(", ")}` : ""} FROM work_state_entries`;
+  return listName === null ? database.prepare(`${select} WHERE NOT ${sharedWorkListSql("list_name")}`).all() : database.prepare(`${select} WHERE list_name = ?`).all(listName);
+}
 function reduceWorkState(entries, { currentProject, currentProjectScope = [], eventLimit = Infinity, localDeviceId: localDeviceId2 = "" } = {}) {
   entries = entries.filter((entry) => !isSharedWorkList(entry.list_name));
   const scope = new Set(currentProjectScope.map(normalizedKey));
@@ -4254,7 +4277,7 @@ var NAV_LABELS;
 var init_nav_words = __esm({
   "src/services/work-view/nav-words.mjs"() {
     "use strict";
-    NAV_LABELS = Object.freeze(["my focus", "my work", "my rules", "other", "suggested", "past focus", "monitor", "steer"]);
+    NAV_LABELS = Object.freeze(["my focus", "my work", "my rules", "other", "suggested", "past focus", "focus areas", "review stack"]);
   }
 });
 
@@ -4266,6 +4289,16 @@ function doneAtAfterChange({ statusBefore, doneAtBefore, statusAfter, changedAt 
 var init_focus_done_date = __esm({
   "src/services/work-view/focus-done-date.mjs"() {
     "use strict";
+  }
+});
+
+// src/services/work-view/sub-focus-rules.mjs
+var SUB_FOCUS_MIN_REQUESTS, SUB_FOCUS_MIN_CARDS;
+var init_sub_focus_rules = __esm({
+  "src/services/work-view/sub-focus-rules.mjs"() {
+    "use strict";
+    SUB_FOCUS_MIN_REQUESTS = 2;
+    SUB_FOCUS_MIN_CARDS = 2;
   }
 });
 
@@ -4281,12 +4314,19 @@ function buildFocusAreas(state, { localDeviceId: localDeviceId2 = null } = {}) {
   if (typeof state.entryCount === "number" && state.events.length !== state.entryCount) {
     throw new Error("My Focus needs every work-state row; the events were cut.");
   }
-  const areas = /* @__PURE__ */ new Map(), placements = /* @__PURE__ */ new Map();
+  const areas = /* @__PURE__ */ new Map(), placements = /* @__PURE__ */ new Map(), subFocusRows = /* @__PURE__ */ new Map(), subFocusPlacements = /* @__PURE__ */ new Map();
   let otherPassHash2 = null;
+  const subFocusPassHashes = /* @__PURE__ */ new Map();
+  const subFocusFailedHashes = /* @__PURE__ */ new Map();
   for (const event2 of [...state.events].reverse()) {
     if (!isMyFocusList(event2.listName)) continue;
     if (event2.task === null) {
-      if (localDeviceId2 !== null && event2.sourceOrder?.[1] === localDeviceId2 && Object.hasOwn(event2.fields, "other_pass_hash")) otherPassHash2 = text2(event2.fields.other_pass_hash) || null;
+      if (localDeviceId2 !== null && event2.sourceOrder?.[1] === localDeviceId2) {
+        if (Object.hasOwn(event2.fields, "other_pass_hash")) otherPassHash2 = text2(event2.fields.other_pass_hash) || null;
+        const passArea = text2(event2.fields.sub_focus_area_id);
+        if (passArea && Object.hasOwn(event2.fields, "sub_focus_pass_hash")) subFocusPassHashes.set(passArea, text2(event2.fields.sub_focus_pass_hash) || null);
+        if (passArea && Object.hasOwn(event2.fields, "sub_focus_failed_hash")) subFocusFailedHashes.set(passArea, text2(event2.fields.sub_focus_failed_hash) || null);
+      }
       continue;
     }
     if (event2.task.startsWith(FOCUS_AREA_TASK_PREFIX)) {
@@ -4311,8 +4351,43 @@ function buildFocusAreas(state, { localDeviceId: localDeviceId2 = null } = {}) {
       applyPatch(placement[placedBy].fields, event2.fields);
       placement[placedBy].device = event2.sourceOrder?.[1] ?? null;
       placements.set(anchor2, placement);
+    } else if (event2.task.startsWith(SUB_FOCUS_TASK_PREFIX)) {
+      const subFocusId = text2(event2.fields.sub_focus_id) || event2.task.slice(SUB_FOCUS_TASK_PREFIX.length);
+      const decidedBy = event2.fields.decided_by;
+      if (!SUB_FOCUS_DECIDED_BY.includes(decidedBy)) throw new Error(`Sub focus ${subFocusId} has an unknown writer: ${decidedBy}`);
+      const subFocus = subFocusRows.get(subFocusId) ?? { fields: {}, ownerDecided: false };
+      if (subFocus.ownerDecided && decidedBy === "system") continue;
+      const focusAreaId = subFocus.fields.focus_area_id;
+      applyPatch(subFocus.fields, event2.fields);
+      if (focusAreaId) subFocus.fields.focus_area_id = focusAreaId;
+      if (decidedBy === "owner") subFocus.ownerDecided = true;
+      subFocusRows.set(subFocusId, subFocus);
+    } else if (event2.task.startsWith(SUB_FOCUS_PLACEMENT_TASK_PREFIX)) {
+      const anchor2 = text2(event2.fields.anchor_conversation_key) || event2.task.slice(SUB_FOCUS_PLACEMENT_TASK_PREFIX.length);
+      const placedBy = event2.fields.placed_by;
+      if (!PLACEMENT_PLACED_BY.includes(placedBy)) throw new Error(`A sub focus placement has an unknown writer: ${placedBy}`);
+      const placement = subFocusPlacements.get(anchor2) ?? { owner: null, router: null };
+      placement[placedBy] ??= {};
+      applyPatch(placement[placedBy], event2.fields);
+      subFocusPlacements.set(anchor2, placement);
     }
   }
+  const subFocuses = [...subFocusRows].map(([subFocusId, { fields }]) => {
+    if (!text2(fields.name)) throw new Error(`Sub focus ${subFocusId} has no name.`);
+    const focusAreaId = text2(fields.focus_area_id);
+    if (!focusAreaId || focusAreaId === OTHER_FOCUS_AREA_ID) throw new Error(`Sub focus ${subFocusId} names no focus area it is in.`);
+    return { subFocusId, focusAreaId, name: text2(fields.name), decidedBy: fields.decided_by, mergedInto: text2(fields.merged_into) || null };
+  });
+  const subFocusById = new Map(subFocuses.map((subFocus) => [subFocus.subFocusId, subFocus]));
+  const resolveSubFocus = (subFocusId) => {
+    const seen = /* @__PURE__ */ new Set();
+    let subFocus = subFocusById.get(subFocusId);
+    while (subFocus?.mergedInto && !seen.has(subFocus.subFocusId)) {
+      seen.add(subFocus.subFocusId);
+      subFocus = subFocusById.get(subFocus.mergedInto);
+    }
+    return subFocus && !subFocus.mergedInto ? subFocus : null;
+  };
   const focusAreas = [...areas].map(([focusAreaId, { fields, savedAt, doneAt }]) => {
     if (!text2(fields.name)) throw new Error(`Focus area ${focusAreaId} has no name.`);
     if (!FOCUS_AREA_STATUSES.includes(fields.status)) throw new Error(`Focus area ${focusAreaId} has an unknown status: ${fields.status}`);
@@ -4330,7 +4405,8 @@ function buildFocusAreas(state, { localDeviceId: localDeviceId2 = null } = {}) {
       evidence: text2(fields.evidence) || null,
       decidedBy: fields.decided_by,
       savedAt,
-      doneAt
+      doneAt,
+      subFocuses: []
     };
   }).sort((a, b) => (a.ownerRank ?? Infinity) - (b.ownerRank ?? Infinity) || (a.priorityRank ?? Infinity) - (b.priorityRank ?? Infinity) || a.name.localeCompare(b.name));
   const byId = new Map(focusAreas.map((area) => [area.focusAreaId, area]));
@@ -4344,6 +4420,9 @@ function buildFocusAreas(state, { localDeviceId: localDeviceId2 = null } = {}) {
     }
     return area && !area.mergedInto && area.status !== "dismissed" ? area.focusAreaId : null;
   };
+  for (const { subFocusId, focusAreaId, name, decidedBy, mergedInto } of subFocuses) {
+    if (!mergedInto) byId.get(resolve4(focusAreaId))?.subFocuses.push({ subFocusId, name, decidedBy });
+  }
   const focusAreaIdByAnchor = /* @__PURE__ */ new Map();
   const placementsByAnchor = /* @__PURE__ */ new Map();
   const side = (written) => written && { focusAreaId: text2(written.fields.focus_area_id), basis: text2(written.fields.basis) || null, evidence: text2(written.fields.evidence) || null, device: written.device };
@@ -4352,7 +4431,24 @@ function buildFocusAreas(state, { localDeviceId: localDeviceId2 = null } = {}) {
     if (focusAreaId) focusAreaIdByAnchor.set(anchor2, focusAreaId);
     placementsByAnchor.set(anchor2, { owner: side(owner), router: side(router) });
   }
-  return { focusAreas, focusAreaIdByAnchor, placementsByAnchor, resolveFocusAreaId: resolve4, otherPassHash: otherPassHash2 };
+  const subFocusPlacementFor = (anchor2, focusAreaId) => {
+    const placement = subFocusPlacements.get(anchor2);
+    if (!placement || !focusAreaId || focusAreaId === OTHER_FOCUS_AREA_ID) return null;
+    for (const placedBy of ["owner", "router"]) {
+      const fields = placement[placedBy];
+      if (!fields || resolve4(text2(fields.focus_area_id)) !== focusAreaId) continue;
+      if (!text2(fields.sub_focus_id)) return { placedBy, subFocusId: null };
+      const subFocus = resolveSubFocus(text2(fields.sub_focus_id));
+      if (subFocus && resolve4(subFocus.focusAreaId) === focusAreaId) return { placedBy, subFocusId: subFocus.subFocusId };
+    }
+    return null;
+  };
+  const subFocusIdByAnchor = /* @__PURE__ */ new Map();
+  for (const anchor2 of subFocusPlacements.keys()) {
+    const subFocusId = subFocusPlacementFor(anchor2, focusAreaIdByAnchor.get(anchor2))?.subFocusId;
+    if (subFocusId) subFocusIdByAnchor.set(anchor2, subFocusId);
+  }
+  return { focusAreas, focusAreaIdByAnchor, placementsByAnchor, resolveFocusAreaId: resolve4, otherPassHash: otherPassHash2, subFocusIdByAnchor, subFocusPlacementFor, subFocusPassHashes, subFocusFailedHashes };
 }
 function readFocus(database, { localDeviceId: localDeviceId2 } = {}) {
   if (typeof localDeviceId2 !== "string") throw new TypeError(`readFocus needs the worker's sync device id ("" when cloud sync never started).`);
@@ -4363,14 +4459,15 @@ function anchorConversationKeyFor(request, ledger) {
   const anchor2 = (request.groupId ? ledger?.groups?.groups?.[request.groupId]?.anchor : null) || request.conversationKey;
   return typeof anchor2 === "string" && anchor2 ? anchor2 : null;
 }
-function placeRequests(humanRequests, focusAreaIdByAnchor, ledger) {
+function placeRequests(humanRequests, focusAreaIdByAnchor, ledger, subFocusIdByAnchor = /* @__PURE__ */ new Map()) {
   return humanRequests.map((request) => {
     const anchorConversationKey = anchorConversationKeyFor(request, ledger);
     const focusAreaId = anchorConversationKey ? focusAreaIdByAnchor.get(anchorConversationKey) : void 0;
-    return { ...request, anchorConversationKey, ...focusAreaId ? { focusAreaId } : {} };
+    const subFocusId = focusAreaId ? subFocusIdByAnchor.get(anchorConversationKey) : void 0;
+    return { ...request, anchorConversationKey, ...focusAreaId ? { focusAreaId } : {}, ...subFocusId ? { subFocusId } : {} };
   });
 }
-var MY_FOCUS_LIST, OTHER_FOCUS_AREA_ID, FOCUS_AREA_TASK_PREFIX, PLACEMENT_TASK_PREFIX, FOCUS_AREA_STATUSES, FOCUS_AREA_SOURCES, PROPOSAL_SOURCES, PROPOSAL_KINDS, FOCUS_AREA_DECIDED_BY, PLACEMENT_PLACED_BY, isMyFocusList, text2, rank, isPlaceableArea, isOwnerDismissedArea;
+var MY_FOCUS_LIST, OTHER_FOCUS_AREA_ID, FOCUS_AREA_TASK_PREFIX, PLACEMENT_TASK_PREFIX, FOCUS_AREA_STATUSES, FOCUS_AREA_SOURCES, PROPOSAL_SOURCES, PROPOSAL_KINDS, FOCUS_AREA_DECIDED_BY, PLACEMENT_PLACED_BY, SUB_FOCUS_TASK_PREFIX, SUB_FOCUS_PLACEMENT_TASK_PREFIX, SUB_FOCUS_DECIDED_BY, isMyFocusList, text2, rank, isPlaceableArea, isOwnerDismissedArea;
 var init_my_focus = __esm({
   "src/services/work-view/my-focus.mjs"() {
     "use strict";
@@ -4378,6 +4475,7 @@ var init_my_focus = __esm({
     init_work_state_reduce();
     init_nav_words();
     init_focus_done_date();
+    init_sub_focus_rules();
     MY_FOCUS_LIST = "my-focus";
     OTHER_FOCUS_AREA_ID = "other";
     FOCUS_AREA_TASK_PREFIX = "Focus area: ";
@@ -4388,6 +4486,9 @@ var init_my_focus = __esm({
     PROPOSAL_KINDS = Object.freeze(Object.keys(PROPOSAL_SOURCES));
     FOCUS_AREA_DECIDED_BY = ["owner", "system", "owner-restore"];
     PLACEMENT_PLACED_BY = ["router", "owner"];
+    SUB_FOCUS_TASK_PREFIX = "Sub focus: ";
+    SUB_FOCUS_PLACEMENT_TASK_PREFIX = "Sub focus placement: ";
+    SUB_FOCUS_DECIDED_BY = ["owner", "system"];
     isMyFocusList = (name) => name === MY_FOCUS_LIST;
     text2 = (value) => typeof value === "string" ? value.trim() : "";
     rank = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -4411,10 +4512,10 @@ function ledgerRelativeName(root, filePath, paths2 = path3) {
   if (!name || name === ".." || name.startsWith(`..${paths2.sep}`) || paths2.isAbsolute(name)) return null;
   return name.split(paths2.sep).join("/");
 }
-function beforeSharedFileWrite(filePath, value) {
+function beforeSharedFileWrite(filePath, value, options) {
   for (const [root, writer] of writers) {
     const name = ledgerRelativeName(root, filePath);
-    if (name) return writer(name, value);
+    if (name) return writer(name, value, options);
   }
   return null;
 }
@@ -4423,6 +4524,138 @@ var init_shared_file_hooks = __esm({
   "src/services/work-view/shared-file-hooks.mjs"() {
     "use strict";
     writers = /* @__PURE__ */ new Map();
+  }
+});
+
+// src/services/work-view/my-rules.mjs
+import { createHash as createHash5 } from "node:crypto";
+function parseQuoteLines(value, kind) {
+  if (typeof value !== "string") return [];
+  return value.split("\n").flatMap((line) => {
+    const match = /^(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)?\s*\|\s*(.+)$/.exec(line.trim());
+    if (!match) return [];
+    return [{ at: match[1] ? `${match[1].replace(" ", "T")}${match[1].length > 10 ? ":00Z" : ""}` : null, quote: match[2], kind }];
+  });
+}
+function suggestionsFromStory(story) {
+  const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
+  return preferences.filter((preference2) => text3(preference2?.preference)).map((preference2) => {
+    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text3(quote2?.quote));
+    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind }));
+    const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
+    return {
+      ruleId: ruleIdForPreference(preference2.preference),
+      scopeTier: "everywhere",
+      scopeName: "Everywhere",
+      // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
+      // would need a model call, which this view never makes; owner-goals' rules already carry their own.
+      when: text3(preference2.when),
+      then: story.source === "hosted-intent" ? String(preference2.preference) : text3(preference2.preference),
+      setBy: "learned",
+      status: "suggested",
+      kind: preference2.kind ?? "directive",
+      source: preference2.source === "owner-goals" ? "owner-goals" : "request-progress",
+      timesSeen: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
+      latestAt: latest.length ? new Date(Math.max(...latest)).toISOString() : story.writtenAt ?? null,
+      quotes,
+      replacedBy: null,
+      replacedAt: null,
+      savedAt: null
+    };
+  });
+}
+function buildRules(state, ledger) {
+  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
+  const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
+  const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
+  for (const task of ruleTasks) {
+    const fields = task.fields;
+    const ruleId = text3(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
+    const base = rules.get(ruleId) ?? {
+      ruleId,
+      scopeTier: "everywhere",
+      scopeName: "Everywhere",
+      when: "",
+      then: "",
+      setBy: "owner",
+      status: "on",
+      kind: "directive",
+      source: "you",
+      timesSeen: 1,
+      latestAt: null,
+      quotes: [],
+      replacedBy: null,
+      replacedAt: null,
+      savedAt: null
+    };
+    const scopeTier = RULE_SCOPE_TIERS.includes(fields.scope_tier) ? fields.scope_tier : base.scopeTier;
+    const savedQuotes = parseQuoteLines(fields.quotes, base.kind);
+    const quotesTotal = quoteCount(fields.quotes_total);
+    rules.set(ruleId, {
+      ...base,
+      scopeTier,
+      scopeName: scopeTier === "everywhere" ? "Everywhere" : text3(fields.scope_name) || base.scopeName,
+      when: typeof fields.when === "string" ? fields.when.trim() : base.when,
+      then: text3(fields.then) || base.then,
+      setBy: RULE_SET_BY.includes(fields.set_by) ? fields.set_by : base.setBy,
+      status: SAVED_RULE_STATUSES.includes(fields.status) ? fields.status : base.status,
+      source: text3(fields.source) || base.source,
+      timesSeen: count(fields.times_seen) ?? base.timesSeen,
+      latestAt: text3(fields.latest_at) || base.latestAt,
+      quotes: savedQuotes.length && !(quotesTotal > savedQuotes.length && base.quotes.length > savedQuotes.length) ? savedQuotes : base.quotes,
+      // The local story may still supply quotes that did not fit in the synced row.
+      quotesTotal: quotesTotal ?? (savedQuotes.length || base.quotes.length),
+      quotesOmitted: quotesTotal === null ? 0 : Math.max(0, quotesTotal - savedQuotes.length),
+      replacedBy: text3(fields.replaced_by) || null,
+      replacedAt: text3(fields.replaced_at) || null,
+      savedAt: task.updatedAt
+    });
+  }
+  const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
+  const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
+  for (const rule of shown) {
+    const id = ruleScopeId(rule.scopeTier, rule.scopeName);
+    if (!scopes.has(id)) scopes.set(id, { id, tier: rule.scopeTier, name: rule.scopeName });
+  }
+  const story = ledger?.story ?? null;
+  return {
+    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
+    ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
+    rulesLearning: story ? {
+      preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
+      newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
+      reviewsRead: Object.keys(ledger.progress ?? {}).length,
+      writtenAt: story.writtenAt ?? null
+    } : null
+  };
+}
+var MY_RULES_LIST, RULE_TASK_PREFIX, RULE_SCOPE_TIERS, RULE_SET_BY, SAVED_RULE_STATUSES, MAX_QUOTES, MAX_QUOTE_CHARS, isMyRulesList, ruleIdForPreference, text3, count, quoteCount, shortQuote, ruleScopeId;
+var init_my_rules = __esm({
+  "src/services/work-view/my-rules.mjs"() {
+    "use strict";
+    MY_RULES_LIST = "my-rules";
+    RULE_TASK_PREFIX = "Rule: ";
+    RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
+    RULE_SET_BY = ["owner", "approved", "learned"];
+    SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
+    MAX_QUOTES = 3;
+    MAX_QUOTE_CHARS = 200;
+    isMyRulesList = (name) => name === MY_RULES_LIST;
+    ruleIdForPreference = (preference2) => `pref_${createHash5("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
+    text3 = (value) => typeof value === "string" ? value.trim() : "";
+    count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
+    quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
+    shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}\u2026` : quote2;
+    ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
+  }
+});
+
+// src/services/work-view/progress-states.mjs
+var PROGRESS_STATES;
+var init_progress_states = __esm({
+  "src/services/work-view/progress-states.mjs"() {
+    "use strict";
+    PROGRESS_STATES = ["shipped", "in-progress", "stalled", "abandoned", "unknown"];
   }
 });
 
@@ -4824,8 +5057,9 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
   const skip = /* @__PURE__ */ new Set();
   const routed = [], unplaced = [];
   let working = ledger.groups;
+  let readHash = readHashOf(ledger, "request-groups.json");
   const persist = () => {
-    if (apply) writeJsonAtomic(join10(dir, "request-groups.json"), working);
+    if (apply) writeJsonAtomic(join10(dir, "request-groups.json"), working, { readHash });
   };
   for (; ; ) {
     const input2 = groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
@@ -4863,7 +5097,9 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
         continue;
       }
       if (apply) {
-        working = readLedger(dir).groups;
+        const current = readLedger(dir);
+        working = current.groups;
+        readHash = readHashOf(current, "request-groups.json");
         if (working.conversations[key] || working.ignored?.[key]) {
           skip.add(key);
           continue;
@@ -4991,7 +5227,7 @@ var init_request_judge = __esm({
 
 // src/services/work-view/request-groups.mjs
 import { createRequire } from "node:module";
-import { createHash as createHash5 } from "node:crypto";
+import { createHash as createHash6 } from "node:crypto";
 import { readFileSync as readFileSync9, readdirSync, statSync as statSync6 } from "node:fs";
 import { homedir as homedir9 } from "node:os";
 import { join as join11 } from "node:path";
@@ -5011,19 +5247,52 @@ function queryInChunks(database, values2, sqlFor, parametersFor = (chunk) => chu
   }
   return rows;
 }
+function sessionsOf(database, conversationKeys) {
+  const pairs = conversationKeys.map((key) => JSON.parse(key).slice(1));
+  return queryInChunks(database, pairs, (chunk) => `${SESSION_COLUMNS} WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => "(?, ?)").join(",")})`, (chunk) => chunk.flat(), 250);
+}
+function promptsOf(database, sessionIds, { fullAsks = false } = {}) {
+  const prompts = queryInChunks(database, [...new Set(sessionIds)], (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? "prompt_text" : "substr(prompt_text, 1, 1200) AS prompt_text"}, created_at_epoch
+    FROM user_prompts WHERE session_db_id IN (${placeholders(chunk)})`);
+  const bySession = /* @__PURE__ */ new Map();
+  for (const prompt of prompts) {
+    if (!bySession.has(prompt.session_db_id)) bySession.set(prompt.session_db_id, []);
+    bySession.get(prompt.session_db_id).push(prompt);
+  }
+  return bySession;
+}
+function openingAsk(session, prompts, excludedPromptIds) {
+  const own2 = prompts.filter((prompt) => !excludedPromptIds?.has(prompt.id));
+  const openingRejected = prompts.some((prompt) => excludedPromptIds?.has(prompt.id) && (prompt.prompt_number === 1 || prompt.prompt_text === session.user_prompt));
+  return { own: own2, original: conversationKey(session) ? originalFor(openingRejected ? { ...session, user_prompt: null } : session, own2) : null };
+}
+function shownGroupIds(ledger, database) {
+  const keys = Object.keys(ledger.groups.conversations).filter(isConversationKey);
+  const sessions = sessionsOf(database, keys);
+  const prompts = promptsOf(database, sessions.map((session) => session.id));
+  const recorded = /* @__PURE__ */ new Set(), asking = /* @__PURE__ */ new Set();
+  for (const session of sessions) {
+    const key = conversationKey(session);
+    recorded.add(key);
+    if (openingAsk(session, prompts.get(session.id) ?? [], ledger.agentWrittenPromptIds).original) asking.add(key);
+  }
+  const shown = /* @__PURE__ */ new Set();
+  for (const [key, groupId] of Object.entries(ledger.groups.conversations)) if (asking.has(key)) shown.add(groupId);
+  for (const [groupId, group] of Object.entries(ledger.groups.groups)) {
+    if (group.anchorAsk && !recorded.has(group.anchor) && !ledger.groups.ignored?.[group.anchor]) shown.add(groupId);
+  }
+  return shown;
+}
 function readCandidates(database, { sinceEpoch = 0, conversationKeys = null, fullAsks = false, recentAsks = false, excludedPromptIds = null }) {
-  const columns = "SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions";
-  const pairs = conversationKeys?.map((key) => JSON.parse(key).slice(1));
-  const stored = pairs ? queryInChunks(database, pairs, (chunk) => `${columns} WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => "(?, ?)").join(",")})`, (chunk) => chunk.flat(), 250) : database.prepare(`${columns} WHERE started_at_epoch >= ?
+  const stored = conversationKeys ? sessionsOf(database, conversationKeys) : database.prepare(`${SESSION_COLUMNS} WHERE started_at_epoch >= ?
         OR id IN (SELECT DISTINCT session_db_id FROM user_prompts WHERE created_at_epoch >= ?)
         OR id IN (SELECT DISTINCT session_db_id FROM tool_uses WHERE created_at_epoch >= ?)
         OR memory_session_id IN (SELECT DISTINCT memory_session_id FROM observations WHERE created_at_epoch >= ?)`).all(sinceEpoch, sinceEpoch, sinceEpoch, sinceEpoch);
   if (!stored.length) return [];
   const sessions = withDerivedProjects(database, stored);
   const ids = [...new Set(sessions.map((session) => session.id))];
-  const prompts = queryInChunks(database, ids, (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? "prompt_text" : "substr(prompt_text, 1, 1200) AS prompt_text"}, created_at_epoch
-    FROM user_prompts WHERE session_db_id IN (${placeholders(chunk)})`);
-  const writes = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, created_at_epoch FROM tool_uses
+  const promptsBySession = promptsOf(database, ids, { fullAsks });
+  const writes2 = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, created_at_epoch FROM tool_uses
     WHERE tool_name LIKE '%work_state_write%' AND session_db_id IN (${placeholders(chunk)})`);
   const observations = queryInChunks(database, ids, (chunk) => `SELECT s.id AS session_db_id, COUNT(*) AS count, MAX(o.created_at_epoch) AS last_epoch
     FROM observations o JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
@@ -5032,18 +5301,10 @@ function readCandidates(database, { sinceEpoch = 0, conversationKeys = null, ful
   const toolActivity = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, MAX(created_at_epoch) AS last_epoch FROM tool_uses
     WHERE session_db_id IN (${placeholders(chunk)}) GROUP BY session_db_id`);
   const lastToolUseBySession = new Map(toolActivity.map((row) => [row.session_db_id, row.last_epoch ?? 0]));
-  const promptsBySession = /* @__PURE__ */ new Map();
-  for (const prompt of prompts) {
-    if (!promptsBySession.has(prompt.session_db_id)) promptsBySession.set(prompt.session_db_id, []);
-    promptsBySession.get(prompt.session_db_id).push(prompt);
-  }
   const candidates = /* @__PURE__ */ new Map();
   for (const session of sessions) {
     const key = conversationKey(session);
-    const all = promptsBySession.get(session.id) ?? [];
-    const own2 = all.filter((prompt) => !excludedPromptIds?.has(prompt.id));
-    const openingRejected = all.some((prompt) => excludedPromptIds?.has(prompt.id) && (prompt.prompt_number === 1 || prompt.prompt_text === session.user_prompt));
-    const original = key ? originalFor(openingRejected ? { ...session, user_prompt: null } : session, own2) : null;
+    const { own: own2, original } = openingAsk(session, promptsBySession.get(session.id) ?? [], excludedPromptIds);
     if (!original) continue;
     own2.sort((a, b) => a.created_at_epoch - b.created_at_epoch || a.id - b.id);
     const lastPrompt = own2.at(-1)?.created_at_epoch ?? 0;
@@ -5066,7 +5327,7 @@ function readCandidates(database, { sinceEpoch = 0, conversationKeys = null, ful
     });
   }
   const bySession = new Map([...candidates.values()].map((candidate) => [candidate.sessionDbId, candidate]));
-  for (const write of writes) {
+  for (const write of writes2) {
     const candidate = bySession.get(write.session_db_id);
     if (!candidate) continue;
     let input2;
@@ -5151,19 +5412,23 @@ function readGoals(database) {
   })).sort((a, b) => GOAL_KINDS.indexOf(a.kind) - GOAL_KINDS.indexOf(b.kind) || (a.rank ?? Infinity) - (b.rank ?? Infinity));
   return { summary: listState.human_summary ?? null, generatedAt: listState.generated_at ?? null, mapPath: listState.map_path ?? null, goals };
 }
-function readJson(path4, fallback) {
+function readBytes(path4) {
   try {
-    return JSON.parse(readFileSync9(path4, "utf8"));
+    return readFileSync9(path4);
   } catch (error62) {
-    if (error62.code === "ENOENT") return fallback;
+    if (error62.code === "ENOENT") return null;
     throw error62;
   }
 }
-function writeJsonAtomic(path4, value) {
-  const finish = beforeSharedFileWrite(path4, value);
-  const stored = finish && Object.hasOwn(finish, "value") ? finish.value : value;
-  writeJsonFileAtomic(path4, stored, { mode: 384 });
-  finish?.();
+function readJson(path4, fallback, readHashes = null, name = null) {
+  const bytes2 = readBytes(path4);
+  if (readHashes) readHashes[name] = bytesHash(bytes2);
+  return bytes2 === null ? fallback : JSON.parse(bytes2.toString("utf8"));
+}
+function writeJsonAtomic(path4, value, { readHash } = {}) {
+  const finish = beforeSharedFileWrite(path4, value, readHash === void 0 ? void 0 : { readHash });
+  if (finish) finish();
+  else writeJsonFileAtomic(path4, value, { mode: 384 });
 }
 function applyGroupDecisions(stored, decisions, now = Date.now(), { projectOf = /* @__PURE__ */ new Map(), getProjectRoot = projectRoot } = {}) {
   if (!Array.isArray(decisions?.groups)) throw new TypeError("Decisions need a groups array.");
@@ -5345,6 +5610,12 @@ function validateProgress(entry, knownGroups, options = {}) {
   if (entry.state === "shipped" && (entry.percent !== 100 || !entry.shippedAt)) throw new TypeError("A shipped request needs percent 100 and shippedAt.");
   if (entry.state !== "shipped" && entry.shippedAt) throw new TypeError("Only a shipped request has shippedAt.");
   const milestones = reviewList(entry.milestones, 12, "milestones", options), preferences = reviewList(quotedPreferences(entry.preferences, options), 10, "preferences", options);
+  if (entry.ownerMove != null) {
+    if (typeof entry.ownerMove !== "object" || Array.isArray(entry.ownerMove)) throw new TypeError("ownerMove must be an object with what and since, or left out.");
+    if (CLOSED_STATES.has(entry.state)) throw new TypeError(`A request reviewed as ${entry.state} waits on no one; leave ownerMove out.`);
+    if (!isIsoOrNull(entry.ownerMove.since ?? null)) throw new TypeError("ownerMove.since must be an ISO date or null.");
+  }
+  const ownerMove = entry.ownerMove == null ? null : { what: text6(entry.ownerMove.what, 200, "ownerMove.what"), since: entry.ownerMove.since ?? null };
   return {
     groupId: entry.groupId,
     state: entry.state,
@@ -5364,6 +5635,7 @@ function validateProgress(entry, knownGroups, options = {}) {
       return { kind: preference2.kind, preference: text6(preference2.preference, 200, `preferences[${index}].preference`), quote: reviewQuote(preference2.quote, 300, `preferences[${index}].quote`, options), at: preference2.at ?? null };
     }),
     outcome: validateOutcome(entry.outcome, options),
+    ...ownerMove ? { ownerMove } : {},
     evidence: evidenceList(entry.evidence, 20),
     // What the reviewer actually saw: later activity or membership changes make it due again.
     reviewedThrough: new Date(Date.parse(basis.checkedThrough)).toISOString(),
@@ -5448,7 +5720,11 @@ function validateStory(story) {
     }))
   };
 }
-function storyInput(groups, reviews, story) {
+function dismissedRuleStatements(database, { localDeviceId: localDeviceId2 = "" } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId: localDeviceId2 });
+  return buildRules(state, null).rules.filter((rule) => rule.status === "dismissed").map((rule) => rule.then);
+}
+function storyInput(groups, reviews, story, dismissedRules) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ""));
   const previousNarrativeChars = story?.narrative?.length ?? 0;
   return {
@@ -5462,6 +5738,7 @@ function storyInput(groups, reviews, story) {
     previousParts: update ? storyParts(story.narrative) : [],
     mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
+    dismissedRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference2) => preference2?.source !== OWNER_GOALS_LIST) }
@@ -5476,7 +5753,8 @@ function readRefreshStatus(dir) {
   }
 }
 function readLedger(dir = LEDGER_DIR) {
-  const groups = readJson(join11(dir, "request-groups.json"), emptyGroups());
+  const readHashes = {};
+  const groups = readJson(join11(dir, "request-groups.json"), emptyGroups(), readHashes, "request-groups.json");
   const progress = {};
   let names = [];
   try {
@@ -5485,15 +5763,16 @@ function readLedger(dir = LEDGER_DIR) {
     if (error62.code !== "ENOENT") throw error62;
   }
   for (const name of names) {
-    const entry = readJson(join11(dir, "progress", name), null);
+    const entry = readJson(join11(dir, "progress", name), null, readHashes, `progress/${name}`);
     if (entry?.groupId && groups.groups[entry.groupId]) progress[entry.groupId] = { ...entry, title: groups.groups[entry.groupId].title };
   }
   return {
     groups,
     progress,
-    story: readJson(join11(dir, "story.json"), null),
+    story: readJson(join11(dir, "story.json"), null, readHashes, "story.json"),
     refresh: readRefreshStatus(dir),
-    agentWrittenPromptIds: new Set(readJson(join11(dir, AGENT_WRITTEN_PROMPTS_FILE), { promptIds: [] }).promptIds ?? [])
+    agentWrittenPromptIds: new Set(readJson(join11(dir, AGENT_WRITTEN_PROMPTS_FILE), { promptIds: [] }).promptIds ?? []),
+    readHashes
   };
 }
 function groupDetails(groupId, ledger, candidatesByKey) {
@@ -5546,7 +5825,7 @@ function requestRecord(ledger, groupId, asks, conversations) {
 }
 function basisForConversations(ledger, groupId, conversations, title = ledger.groups.groups[groupId].title) {
   const group = ledger.groups.groups[groupId];
-  return createHash5("sha256").update(JSON.stringify({ title, firstAsk: group.anchorAsk?.text ?? null, conversations })).digest("hex").slice(0, 16);
+  return createHash6("sha256").update(JSON.stringify({ title, firstAsk: group.anchorAsk?.text ?? null, conversations })).digest("hex").slice(0, 16);
 }
 function focusRequestIndex(ledger) {
   let byGroup;
@@ -5698,6 +5977,136 @@ function validateFocusAnswer(answer, input2, ledger, { other = false } = {}) {
     ...other ? { otherPassHash: otherPassHash(ledger, [...listed.keys()].filter((anchor2) => !held.has(anchor2)).map((anchor2) => listed.get(anchor2).groupId), requestIndex) } : {}
   };
 }
+function requestsByKeptArea(ledger, focus2, database) {
+  const shown = shownGroupIds(ledger, database);
+  const kept = new Map(focus2.focusAreas.filter((area) => area.status === "kept" && !area.mergedInto).map((area) => [area.focusAreaId, { area, groupIds: [], placedGroupIds: [] }]));
+  for (const [groupId, group] of Object.entries(ledger.groups.groups)) {
+    const entry = kept.get(focus2.focusAreaIdByAnchor.get(group.anchor));
+    if (!entry) continue;
+    entry.placedGroupIds.push(groupId);
+    if (shown.has(groupId)) entry.groupIds.push(groupId);
+  }
+  return [...kept.values()];
+}
+function subFocusAreas(ledger, focus2, database) {
+  const due = [], failed = [];
+  for (const entry of requestsByKeptArea(ledger, focus2, database)) {
+    if (entry.groupIds.length < SUB_FOCUS_AREA_MIN_REQUESTS) continue;
+    const hashes = [subFocusPassHash(ledger, entry.groupIds), subFocusPassHash(ledger, entry.placedGroupIds)];
+    if (hashes.includes(focus2.subFocusPassHashes.get(entry.area.focusAreaId))) continue;
+    (hashes.includes(focus2.subFocusFailedHashes.get(entry.area.focusAreaId)) ? failed : due).push(entry);
+  }
+  return { due, failed };
+}
+function subFocusInput(ledger, focus2, focusAreaId, database) {
+  const entry = requestsByKeptArea(ledger, focus2, database).find(({ area: area2 }) => area2.focusAreaId === focusAreaId);
+  if (!entry) throw new TypeError(`${focusAreaId} is not a kept focus area.`);
+  const { area, groupIds } = entry;
+  const anchorOf = (groupId) => ledger.groups.groups[groupId].anchor;
+  const record2 = (groupId) => ({ anchor: anchorOf(groupId), title: ledger.groups.groups[groupId].title, summary: ledger.progress[groupId]?.summary ?? null });
+  const decisions = groupIds.map((groupId) => ({ groupId, decided: focus2.subFocusPlacementFor(anchorOf(groupId), focusAreaId) }));
+  const held = /* @__PURE__ */ new Map();
+  for (const { decided } of decisions) if (decided?.subFocusId) held.set(decided.subFocusId, (held.get(decided.subFocusId) ?? 0) + 1);
+  const members3 = new Map(area.subFocuses.map((subFocus) => [subFocus.subFocusId, []]));
+  const requests = [], alreadyUngrouped = [];
+  for (const { groupId, decided } of decisions) {
+    if (decided?.placedBy === "owner") {
+      if (decided.subFocusId) members3.get(decided.subFocusId).push(record2(groupId));
+    } else if (decided?.subFocusId && held.get(decided.subFocusId) >= SUB_FOCUS_MIN_REQUESTS) members3.get(decided.subFocusId).push(record2(groupId));
+    else {
+      requests.push(record2(groupId));
+      if (decided && !decided.subFocusId) alreadyUngrouped.push(anchorOf(groupId));
+    }
+  }
+  return {
+    area: { focusAreaId, name: area.name, goal: area.goal },
+    subFocuses: area.subFocuses.map((subFocus) => ({ subFocusId: subFocus.subFocusId, name: subFocus.name, members: members3.get(subFocus.subFocusId) })),
+    requests,
+    alreadyUngrouped,
+    passHash: subFocusPassHash(ledger, groupIds)
+  };
+}
+function validateSubFocusAnswer(answer, input2, { coerce = false, recordPass = true, droppedNewGroups = /* @__PURE__ */ new Set() } = {}) {
+  for (const key of ["groups", "newGroups", "ungrouped"]) if (!Array.isArray(answer?.[key])) throw new TypeError(`The answer needs a ${key} array (empty when it has none).`);
+  const listed = new Set(input2.requests.map((request) => request.anchor));
+  const membersOf = new Map(input2.subFocuses.map((subFocus) => [subFocus.subFocusId, subFocus.members.length]));
+  const listedByName = new Map(input2.subFocuses.map((subFocus) => [subFocusNameKey(subFocus.name), subFocus.subFocusId]));
+  const refuse = (message) => {
+    if (!coerce) throw new TypeError(message);
+  };
+  const decided = /* @__PURE__ */ new Set();
+  const take = (anchors, label) => (Array.isArray(anchors) ? anchors : []).filter((anchor2, index) => {
+    if (!listed.has(anchor2)) {
+      refuse(`${label}[${index}] names ${JSON.stringify(anchor2)}, which was not asked about.`);
+      return false;
+    }
+    if (decided.has(anchor2)) {
+      refuse(`${label}[${index}] places ${anchor2} a second time; a request sits in one sub focus.`);
+      return false;
+    }
+    decided.add(anchor2);
+    return true;
+  });
+  const joining = /* @__PURE__ */ new Map();
+  const join14 = (subFocusId, anchors) => joining.set(subFocusId, [...joining.get(subFocusId) ?? [], ...anchors]);
+  const ungrouped = [], newSubFocuses = [];
+  for (const [index, group] of answer.groups.entries()) {
+    const label = `groups[${index}]`;
+    if (!membersOf.has(group?.subFocusId)) {
+      refuse(`${label} names ${JSON.stringify(group?.subFocusId)}, which is not a listed sub focus. Use an exact subFocusId from "subFocuses", or put the requests in "newGroups".`);
+      continue;
+    }
+    join14(group.subFocusId, take(group.anchors, `${label}.anchors`));
+  }
+  for (const [index, group] of answer.newGroups.entries()) {
+    const label = `newGroups[${index}]`;
+    let name;
+    try {
+      name = boundedText(group?.name, AREA_NAME_MAX, `${label}.name`);
+    } catch (error62) {
+      if (!coerce) throw error62;
+      droppedNewGroups.add(label);
+      continue;
+    }
+    const same = listedByName.get(subFocusNameKey(name));
+    if (same) refuse(`${label} is named "${name}", like the listed sub focus ${same}. Put its requests in "groups" with "subFocusId": "${same}" instead of making a second one.`);
+    const asked = Array.isArray(group.anchors) ? group.anchors.length : 0;
+    const anchors = take(group.anchors, `${label}.anchors`);
+    if (same) {
+      join14(same, anchors);
+      continue;
+    }
+    if (anchors.length < SUB_FOCUS_MIN_REQUESTS) {
+      if (anchors.length < asked) droppedNewGroups.add(label);
+      ungrouped.push(...anchors);
+    } else newSubFocuses.push({ name, anchorConversationKeys: anchors });
+  }
+  const placements = [];
+  for (const [subFocusId, anchors] of joining) {
+    if (membersOf.get(subFocusId) + anchors.length < SUB_FOCUS_MIN_REQUESTS) ungrouped.push(...anchors);
+    else placements.push(...anchors.map((anchor2) => ({ anchorConversationKey: anchor2, subFocusId })));
+  }
+  ungrouped.push(...take(answer.ungrouped, "ungrouped"));
+  const missing = [...listed].filter((anchor2) => !decided.has(anchor2));
+  if (missing.length && !coerce) throw new TypeError(`Decide every request asked about, in a sub focus or in "ungrouped"; missing ${missing.join(", ")}.`);
+  ungrouped.push(...missing);
+  const unchanged = new Set(input2.alreadyUngrouped);
+  return {
+    placements: [],
+    proposals: [],
+    subFocus: {
+      focusAreaId: input2.area.focusAreaId,
+      newSubFocuses,
+      placements: [...placements, ...ungrouped.filter((anchor2) => !unchanged.has(anchor2)).map((anchor2) => ({ anchorConversationKey: anchor2, subFocusId: null }))],
+      passHash: recordPass ? input2.passHash : null
+    }
+  };
+}
+function subFocusAnswerCounts(body) {
+  const placements = body.subFocus?.placements ?? [], newSubFocuses = body.subFocus?.newSubFocuses ?? [];
+  const inNew = newSubFocuses.reduce((total, group) => total + group.anchorConversationKeys.length, 0);
+  return { grouped: inNew + placements.filter((placement) => placement.subFocusId !== null).length, ungrouped: placements.filter((placement) => placement.subFocusId === null).length, newSubFocuses: newSubFocuses.length };
+}
 function hasPlaceholderTitle(group) {
   return copiesOpeningAsk(group.title, group.anchorAsk?.text ?? null);
 }
@@ -5722,7 +6131,18 @@ function refreshNeeds({ dir = LEDGER_DIR, database, now = Date.now(), days = 14,
   const queued = focusDue(ledger, focus2, localDeviceId2, requests);
   const otherHash = otherPassHash(ledger, routerOther(ledger, focus2, new Set(queued)), requests);
   const otherChanged = otherHash !== null && otherHash !== focus2.otherPassHash;
-  return { due: due.length, ungrouped, goalsStale, unplaced: queued.length, otherChanged, needed: Boolean(due.length || ungrouped || goalsStale || queued.length || otherChanged) };
+  const subFocus = subFocusAreas(ledger, focus2, database);
+  const subFocusDue = subFocus.due.length;
+  return {
+    due: due.length,
+    ungrouped,
+    goalsStale,
+    unplaced: queued.length,
+    otherChanged,
+    subFocusDue,
+    subFocusFailed: subFocus.failed.length,
+    needed: Boolean(due.length || ungrouped || goalsStale || queued.length || otherChanged || subFocusDue)
+  };
 }
 function readInput(source) {
   return JSON.parse(readFileSync9(source === "-" ? 0 : source, "utf8"));
@@ -5741,8 +6161,8 @@ function option(args, name, fallback) {
 function openDatabase() {
   const path4 = process.env.CLAUDE_MEM_DB ?? join11(DATA_DIR2, "claude-mem.db");
   statSync6(path4);
-  const { Database: Database2 } = createRequire(typeof __filename === "string" ? __filename : import.meta.url)("bun:sqlite");
-  const database = new Database2(path4, { readonly: true, create: false });
+  const { Database: Database3 } = createRequire(typeof __filename === "string" ? __filename : import.meta.url)("bun:sqlite");
+  const database = new Database3(path4, { readonly: true, create: false });
   database.exec("PRAGMA busy_timeout = 1500");
   return database;
 }
@@ -5824,7 +6244,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   if (command2 === "apply") {
     const ledger = readLedger(dir);
     const next = applyDecisions(ledger.groups, readInput(args[0] ?? "-"), { database: db(), now, excludedPromptIds: ledger.agentWrittenPromptIds });
-    writeJsonAtomic(join11(dir, "request-groups.json"), next);
+    writeJsonAtomic(join11(dir, "request-groups.json"), next, { readHash: readHashOf(ledger, "request-groups.json") });
     return print2({ groups: Object.keys(next.groups).length, conversations: Object.keys(next.conversations).length });
   }
   if (command2 === "pending" || command2 === "show") {
@@ -5862,7 +6282,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     const previous = ledger.progress[reviewed.groupId];
     const unchanged = previous && JSON.stringify(storyFacts(previous)) === JSON.stringify(storyFacts(reviewed));
     const entry = { ...reviewed, checkedAt, changedAt: unchanged ? previous.changedAt ?? previous.checkedAt : checkedAt, readings: appendReading(ledger.progress[reviewed.groupId], { at: checkedAt, percent: reviewed.percent }) };
-    writeJsonAtomic(join11(dir, "progress", `${entry.groupId}.json`), entry);
+    writeJsonAtomic(join11(dir, "progress", `${entry.groupId}.json`), entry, { readHash: readHashOf(ledger, `progress/${entry.groupId}.json`) });
     return print2({
       recorded: entry.groupId,
       state: entry.state,
@@ -5874,7 +6294,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   }
   if (command2 === "title-input") return print2(titleInput(readLedger(dir), db(), { limit: option(args, "limit", TITLE_BATCH) }));
   if (command2 === "record-titles") {
-    const { groups } = readLedger(dir);
+    const ledger = readLedger(dir), { groups } = ledger;
     const answer = readInput(args[0] ?? "-");
     if (!Array.isArray(answer?.titles)) throw new TypeError("The answer needs a titles array.");
     let titled = 0;
@@ -5889,7 +6309,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     }
     if (titled) {
       groups.updatedAt = iso3(now);
-      writeJsonAtomic(join11(dir, "request-groups.json"), groups);
+      writeJsonAtomic(join11(dir, "request-groups.json"), groups, { readHash: readHashOf(ledger, "request-groups.json") });
     }
     return print2({ titled, kept: answer.titles.length - titled });
   }
@@ -5900,14 +6320,17 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     return print2(storyInput(
       Object.keys(groups.groups).length,
       Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews,
-      story
+      story,
+      dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 })
     ));
   }
+  if (command2 === "dismissed-rules") return print2({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId: localDeviceId2 }) });
   if (command2 === "record-story") {
     const validated = validateStory(readInput(args[0] ?? "-"));
-    const fromOwnerGoals = (readLedger(dir).story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST);
+    const ledger = readLedger(dir);
+    const fromOwnerGoals = (ledger.story?.preferences ?? []).filter((preference2) => preference2?.source === OWNER_GOALS_LIST);
     const story = { ...validated, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso3(now) };
-    writeJsonAtomic(join11(dir, "story.json"), story);
+    writeJsonAtomic(join11(dir, "story.json"), story, { readHash: readHashOf(ledger, "story.json") });
     return print2({ recorded: "story", preferences: story.preferences.length });
   }
   const focusQuestion = () => {
@@ -5923,10 +6346,25 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
     const body = validateFocusAnswer(readInput(file2), input2, ledger, { other });
     return Promise.resolve(saveFocus2(body)).then((saved) => print2({ placed: saved.placed, proposed: saved.focusAreaIds.length, focusAreaIds: saved.focusAreaIds }));
   }
+  if (command2 === "sub-focus-input" || command2 === "record-sub-focus") {
+    const ledger = readLedger(dir), focus2 = readFocus(db(), { localDeviceId: requireDeviceId(localDeviceId2) });
+    const focusAreaId = textOption(args, "area");
+    if (command2 === "sub-focus-input") {
+      if (focusAreaId) return print2(subFocusInput(ledger, focus2, focusAreaId, db()));
+      const listed = ({ area, groupIds }) => ({ focusAreaId: area.focusAreaId, name: area.name, requests: groupIds.length });
+      const { due, failed } = subFocusAreas(ledger, focus2, db());
+      return print2({ due: due.map(listed), failed: failed.map(listed) });
+    }
+    if (!saveFocus2) throw new Error("record-sub-focus saves through the claude-mem worker, and none was given.");
+    if (!focusAreaId) throw new TypeError("record-sub-focus needs --area <focusAreaId>, the area sub-focus-input --area asked about.");
+    const file2 = args.filter((arg, index) => !arg.startsWith("--") && args[index - 1] !== "--area").at(-1) ?? "-";
+    const body = validateSubFocusAnswer(readInput(file2), subFocusInput(ledger, focus2, focusAreaId, db()));
+    return Promise.resolve(saveFocus2(body)).then(() => print2(subFocusAnswerCounts(body)));
+  }
   if (command2 === "refresh-needs") return print2(refreshNeeds({ dir, database: db(), now, days: option(args, "days", 14), localDeviceId: localDeviceId2 }));
-  throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|focus-input|record-focus|refresh-needs (see file header).");
+  throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).");
 }
-var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, PROGRESS_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH, CLOSED_STATES;
+var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -5934,8 +6372,12 @@ var init_request_groups = __esm({
     init_owner_goals();
     init_session_project();
     init_my_focus();
+    init_sub_focus_rules();
     init_shared_file_hooks();
     init_work_state_status();
+    init_work_state_reduce();
+    init_my_rules();
+    init_progress_states();
     init_atomic_json();
     init_request_projection();
     DATA_DIR2 = process.env.CLAUDE_MEM_DATA_DIR || join11(homedir9(), ".claude-mem");
@@ -5944,14 +6386,17 @@ var init_request_groups = __esm({
     DAY_MS2 = 864e5;
     GOALS_STALE_MS = DAY_MS2;
     MAX_CONVERSATIONS_PER_LINKING_LIST = 8;
-    PROGRESS_STATES = ["shipped", "in-progress", "stalled", "abandoned", "unknown"];
+    CLOSED_STATES = /* @__PURE__ */ new Set(["shipped", "abandoned"]);
     PREFERENCE_KINDS = ["directive", "correction", "praise", "frustration"];
     USAGE_LEVELS = ["in-use", "some-use", "no-evidence", "unknown"];
     VALUE_LEVELS = ["high", "medium", "low", "unclear"];
     LINK_KINDS = ["shared-work-list", "shared-request-id", "agent-judgment", "judge"];
     MAX_READINGS = 20;
     iso3 = (epoch2) => Number.isFinite(epoch2) && epoch2 > 0 ? new Date(epoch2).toISOString() : null;
-    groupIdFor = (anchorConversationKey) => `g_${createHash5("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
+    groupIdFor = (anchorConversationKey) => `g_${createHash6("sha256").update(anchorConversationKey).digest("hex").slice(0, 12)}`;
+    SESSION_COLUMNS = "SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions";
+    bytesHash = (bytes2) => bytes2 === null ? "missing" : createHash6("sha256").update(bytes2).digest("hex");
+    ledgerFileHash = (path4) => bytesHash(readBytes(path4));
     emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
     isIsoOrNull = (value) => value === null || typeof value === "string" && Number.isFinite(Date.parse(value));
     textTarget = (max) => Math.floor(max * 0.75 / 10) * 10;
@@ -5962,15 +6407,19 @@ var init_request_groups = __esm({
     STORY_CHAPTER_MIN_BUDGET = 300;
     STORY_CHARS_PER_WORD = 6;
     STORY_REFUSAL_PARTS = 6;
+    readHashOf = (ledger, name) => ledger.readHashes[name] ?? bytesHash(null);
     CONVERSATIONS_PER_QUERY = 400;
     records = (database, ledger, groupIds, requests) => {
       const asks = openingAsks(database, ledger, groupIds.flatMap(requests.conversations));
       return groupIds.map((groupId) => requestRecord(ledger, groupId, asks, requests.conversations(groupId)));
     };
-    otherPassHash = (ledger, groupIds, requests) => groupIds.length ? createHash5("sha256").update(JSON.stringify(groupIds.map((groupId) => [ledger.groups.groups[groupId].anchor, requests.basis(groupId)]).sort())).digest("hex").slice(0, 16) : null;
+    otherPassHash = (ledger, groupIds, requests) => groupIds.length ? createHash6("sha256").update(JSON.stringify(groupIds.map((groupId) => [ledger.groups.groups[groupId].anchor, requests.basis(groupId)]).sort())).digest("hex").slice(0, 16) : null;
     focusAreaRecord = (area) => ({ focusAreaId: area.focusAreaId, name: area.name, goal: area.goal, about: area.about, status: area.status });
     AREA_NAME_MAX = 80;
     AREA_SENTENCE_MAX = 300;
+    SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
+    subFocusPassHash = (ledger, groupIds) => createHash6("sha256").update(JSON.stringify(groupIds.map((groupId) => ledger.groups.groups[groupId].anchor).sort())).digest("hex").slice(0, 16);
+    subFocusNameKey = (name) => name.toLowerCase().replace(/\s+/g, "");
     requireDeviceId = (localDeviceId2) => {
       if (typeof localDeviceId2 !== "string") throw new TypeError(`My Focus needs the worker's sync device id ("" when cloud sync never started).`);
       return localDeviceId2;
@@ -5978,7 +6427,6 @@ var init_request_groups = __esm({
     GROUPING_BATCH = 20;
     FOCUS_BATCH = GROUPING_BATCH;
     TITLE_BATCH = GROUPING_BATCH;
-    CLOSED_STATES = /* @__PURE__ */ new Set(["shipped", "abandoned"]);
   }
 });
 
@@ -6141,7 +6589,7 @@ function withHarnessAuth(init, auth) {
 init_paths();
 init_SettingsDefaultsManager();
 init_request_groups();
-import { Database } from "bun:sqlite";
+import { Database as Database2 } from "bun:sqlite";
 import { existsSync as existsSync13 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
@@ -6153,125 +6601,7 @@ import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypt
 // src/services/work-view/agent-view.mjs
 init_request_projection();
 init_owner_goals();
-
-// src/services/work-view/my-rules.mjs
-import { createHash as createHash6 } from "node:crypto";
-var MY_RULES_LIST = "my-rules";
-var RULE_TASK_PREFIX = "Rule: ";
-var RULE_SCOPE_TIERS = ["everywhere", "project", "situation"];
-var RULE_SET_BY = ["owner", "approved", "learned"];
-var SAVED_RULE_STATUSES = ["on", "off", "replaced", "dismissed", "suggested"];
-var MAX_QUOTES = 3;
-var MAX_QUOTE_CHARS = 200;
-var isMyRulesList = (name) => name === MY_RULES_LIST;
-var ruleIdForPreference = (preference2) => `pref_${createHash6("sha256").update(String(preference2)).digest("hex").slice(0, 12)}`;
-var text3 = (value) => typeof value === "string" ? value.trim() : "";
-var count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
-var quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
-var shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}\u2026` : quote2;
-function parseQuoteLines(value, kind) {
-  if (typeof value !== "string") return [];
-  return value.split("\n").flatMap((line) => {
-    const match = /^(\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)?\s*\|\s*(.+)$/.exec(line.trim());
-    if (!match) return [];
-    return [{ at: match[1] ? `${match[1].replace(" ", "T")}${match[1].length > 10 ? ":00Z" : ""}` : null, quote: match[2], kind }];
-  });
-}
-var ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
-function suggestionsFromStory(story) {
-  const preferences = Array.isArray(story?.preferences) ? story.preferences : [];
-  return preferences.filter((preference2) => text3(preference2?.preference)).map((preference2) => {
-    const originalQuotes = (preference2.quotes ?? []).filter((quote2) => text3(quote2?.quote));
-    const quotes = (story.source === "hosted-intent" ? originalQuotes : originalQuotes.slice(0, MAX_QUOTES)).map((quote2) => ({ at: quote2.at ?? null, quote: story.source === "hosted-intent" ? String(quote2.quote) : shortQuote(text3(quote2.quote)), kind: preference2.kind }));
-    const latest = quotes.map((quote2) => Date.parse(quote2.at ?? "")).filter(Number.isFinite);
-    return {
-      ruleId: ruleIdForPreference(preference2.preference),
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
-      // Preferences are single sentences: the whole preference is the "then". Splitting a when out of it
-      // would need a model call, which this view never makes; owner-goals' rules already carry their own.
-      when: text3(preference2.when),
-      then: story.source === "hosted-intent" ? String(preference2.preference) : text3(preference2.preference),
-      setBy: "learned",
-      status: "suggested",
-      kind: preference2.kind ?? "directive",
-      source: preference2.source === "owner-goals" ? "owner-goals" : "request-progress",
-      timesSeen: Number.isInteger(preference2.supportCount) && preference2.supportCount > 0 ? preference2.supportCount : 1,
-      latestAt: latest.length ? new Date(Math.max(...latest)).toISOString() : story.writtenAt ?? null,
-      quotes,
-      replacedBy: null,
-      replacedAt: null,
-      savedAt: null
-    };
-  });
-}
-function buildRules(state, ledger) {
-  const rules = new Map(suggestionsFromStory(ledger?.story).map((rule) => [rule.ruleId, rule]));
-  const writeOrder = new Map((state.events ?? []).map((event2, index) => [event2.id, index]));
-  const ruleTasks = state.lists.filter((list2) => isMyRulesList(list2.name)).flatMap((list2) => list2.tasks).filter((task) => task.name.startsWith(RULE_TASK_PREFIX)).sort((a, b) => (a.updatedAtEpoch ?? 0) - (b.updatedAtEpoch ?? 0) || (writeOrder.get(b.latestEntryId) ?? 0) - (writeOrder.get(a.latestEntryId) ?? 0));
-  for (const task of ruleTasks) {
-    const fields = task.fields;
-    const ruleId = text3(fields.rule_id) || task.name.slice(RULE_TASK_PREFIX.length);
-    const base = rules.get(ruleId) ?? {
-      ruleId,
-      scopeTier: "everywhere",
-      scopeName: "Everywhere",
-      when: "",
-      then: "",
-      setBy: "owner",
-      status: "on",
-      kind: "directive",
-      source: "you",
-      timesSeen: 1,
-      latestAt: null,
-      quotes: [],
-      replacedBy: null,
-      replacedAt: null,
-      savedAt: null
-    };
-    const scopeTier = RULE_SCOPE_TIERS.includes(fields.scope_tier) ? fields.scope_tier : base.scopeTier;
-    const savedQuotes = parseQuoteLines(fields.quotes, base.kind);
-    const quotesTotal = quoteCount(fields.quotes_total);
-    rules.set(ruleId, {
-      ...base,
-      scopeTier,
-      scopeName: scopeTier === "everywhere" ? "Everywhere" : text3(fields.scope_name) || base.scopeName,
-      when: typeof fields.when === "string" ? fields.when.trim() : base.when,
-      then: text3(fields.then) || base.then,
-      setBy: RULE_SET_BY.includes(fields.set_by) ? fields.set_by : base.setBy,
-      status: SAVED_RULE_STATUSES.includes(fields.status) ? fields.status : base.status,
-      source: text3(fields.source) || base.source,
-      timesSeen: count(fields.times_seen) ?? base.timesSeen,
-      latestAt: text3(fields.latest_at) || base.latestAt,
-      quotes: savedQuotes.length && !(quotesTotal > savedQuotes.length && base.quotes.length > savedQuotes.length) ? savedQuotes : base.quotes,
-      // The local story may still supply quotes that did not fit in the synced row.
-      quotesTotal: quotesTotal ?? (savedQuotes.length || base.quotes.length),
-      quotesOmitted: quotesTotal === null ? 0 : Math.max(0, quotesTotal - savedQuotes.length),
-      replacedBy: text3(fields.replaced_by) || null,
-      replacedAt: text3(fields.replaced_at) || null,
-      savedAt: task.updatedAt
-    });
-  }
-  const shown = [...rules.values()].filter((rule) => rule.then && !(rule.setBy === "owner" && rule.status === "dismissed"));
-  const scopes = /* @__PURE__ */ new Map([["everywhere", { id: "everywhere", tier: "everywhere", name: "Everywhere" }]]);
-  for (const rule of shown) {
-    const id = ruleScopeId(rule.scopeTier, rule.scopeName);
-    if (!scopes.has(id)) scopes.set(id, { id, tier: rule.scopeTier, name: rule.scopeName });
-  }
-  const story = ledger?.story ?? null;
-  return {
-    rules: shown.map((rule) => ({ ...rule, scopeId: ruleScopeId(rule.scopeTier, rule.scopeName) })),
-    ruleScopes: [...scopes.values()].sort((a, b) => RULE_SCOPE_TIERS.indexOf(a.tier) - RULE_SCOPE_TIERS.indexOf(b.tier) || a.name.localeCompare(b.name)),
-    rulesLearning: story ? {
-      preferencesFound: Array.isArray(story.preferences) ? story.preferences.length : 0,
-      newSuggestions: shown.filter((rule) => rule.status === "suggested").length,
-      reviewsRead: Object.keys(ledger.progress ?? {}).length,
-      writtenAt: story.writtenAt ?? null
-    } : null
-  };
-}
-
-// src/services/work-view/agent-view.mjs
+init_my_rules();
 init_my_focus();
 init_work_product();
 
@@ -6328,6 +6658,7 @@ function observationMediaFromMetadata(metadataJson) {
 
 // src/services/work-view/work-state-labels.mjs
 init_my_focus();
+init_my_rules();
 init_owner_goals();
 init_request_judge();
 init_atomic_json();
@@ -6575,7 +6906,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     }
     const describe3 = (fields) => fields.flatMap((field) => recordedField(item, [field]).map((record2) => ({ text: compactText(record2.value, 600), field, atEpoch: record2.atEpoch, sourceRefs: record2.sourceRef ? [record2.sourceRef] : [] })));
     const classifications = describe3(["classification", "category", "tags"]);
-    const notes = describe3(["post_ship", "after_ship"]);
+    const notes2 = describe3(["post_ship", "after_ship"]);
     const status = recordedField(item, ["request_status"])[0] ?? null;
     const complete = recordedField(item, ["request_complete"], (value) => typeof value === "boolean")[0] ?? null;
     const workProduct = Object.keys({ ...item.list.fields, ...item.fields }).filter(isWorkProductField).flatMap((field) => {
@@ -6592,7 +6923,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
       stageSource: stage,
       requestStatusSource: status,
       requestCompleteSource: complete,
-      afterShip: resources.length || classifications.length || notes.length ? { resources, classifications, notes } : null
+      afterShip: resources.length || classifications.length || notes2.length ? { resources, classifications, notes: notes2 } : null
     };
   }
   const promptsByKey = /* @__PURE__ */ new Map();
@@ -6745,7 +7076,8 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
       url: `/api/work-view/evidence/work-state/${event2?.id ?? item.latestEntryId}`
     };
     group.work.push(entry);
-    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, kind: "work-state", title: entry.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
+    const writtenIn = session && event2 && linkedEvent?.id === event2.id ? conversationKey(session) : null;
+    addActivity(group, { id: `work-state:${event2?.id ?? item.latestEntryId}`, requestKey, conversationKey: writtenIn, kind: "work-state", title: entry.title, detail: outcome2?.text ?? progress?.text ?? next?.text ?? null, project: entry.project, at: entry.lastUpdateAt, atEpoch: entry.lastUpdateEpoch, sourceRef: entry.sourceRefs[0], url: entry.url });
   }
   const observationBuckets = /* @__PURE__ */ new Map();
   function observationBucket(group, observation, session, request, requestKey, key, { withSummary }) {
@@ -6782,7 +7114,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     const session = sessionsByMemory.get(observation.memory_session_id);
     const group = getGroup({ session, agentId: observation.agent_id, agentType: observation.agent_type, project: observation.project });
     const media = observation.media;
-    const observationActivity = { id: `observation:${observation.id}`, kind: "observation", title: compactText(observation.title, 160) ?? "Recorded observation", detail: compactText(observation.subtitle), project: observation.project, at: stamp(observation.created_at_epoch), atEpoch: observation.created_at_epoch, sourceRef: { kind: "observation", id: observation.id }, url: `/api/work-view/evidence/observation/${observation.id}`, ...media ? { media } : {} };
+    const observationActivity = { id: `observation:${observation.id}`, conversationKey: conversationKey(session), kind: "observation", title: compactText(observation.title, 160) ?? "Recorded observation", detail: compactText(observation.subtitle), project: observation.project, at: stamp(observation.created_at_epoch), atEpoch: observation.created_at_epoch, sourceRef: { kind: "observation", id: observation.id }, url: `/api/work-view/evidence/observation/${observation.id}`, ...media ? { media } : {} };
     if (!group.isSubagent) {
       const requestKey = confirmedRequestKey(session, observation.prompt_number);
       observationBucket(group, observation, session, requestFor(session, observation.prompt_number), requestKey, mainKey(group, observation), { withSummary: true });
@@ -6810,6 +7142,20 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     if (group.launch?.returnedAtEpoch) evidence2.push({ evidence: "agent-call-returned", atEpoch: group.launch.returnedAtEpoch, sourceRef: group.launch.shared ? null : { kind: "tool-use", id: group.launch.toolUseId } });
     return evidence2.filter((entry) => entry.atEpoch >= lastActive).sort((a, b) => b.atEpoch - a.atEpoch)[0] ?? null;
   }
+  const promptsBySessionId = /* @__PURE__ */ new Map();
+  for (const prompt of prompts) {
+    if (!promptsBySessionId.has(prompt.session_db_id)) promptsBySessionId.set(prompt.session_db_id, []);
+    promptsBySessionId.get(prompt.session_db_id).push(prompt);
+  }
+  const groupedSessionIds = new Set([...groups.values()].filter((group) => !group.isSubagent).map((group) => group.sessionId));
+  for (const session of sessions) {
+    if (session.id == null || groupedSessionIds.has(session.id)) continue;
+    if (ledger?.groups?.ignored?.[conversationKey(session)]) continue;
+    const own2 = promptsBySessionId.get(session.id) ?? [];
+    if (!originalFor(session, own2)) continue;
+    const group = getGroup({ session, agentId: null, agentType: null, project: session.project });
+    group.lastActivityEpoch = Math.max(group.lastActivityEpoch, session.started_at_epoch ?? 0, ...own2.map((prompt) => prompt.created_at_epoch ?? 0));
+  }
   const agents = [...groups.values()].map((group) => {
     const { lastActivityEpoch, ...publicGroup } = group;
     const age = Math.max(0, now - lastActivityEpoch);
@@ -6832,7 +7178,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
   }).sort((a, b) => String(b.presence.lastActivityAt ?? "").localeCompare(String(a.presence.lastActivityAt ?? "")));
   const recentActivity = activity.sort((a, b) => b.atEpoch - a.atEpoch).slice(0, activityLimit);
   const requestProjection = buildHumanRequests({ agents, recentActivity }, records2, { titleCache, ledger, onProductFile, localFiles, getProjectRoot });
-  const { focusAreas, focusAreaIdByAnchor } = buildFocusAreas(state);
+  const { focusAreas, focusAreaIdByAnchor, subFocusIdByAnchor } = buildFocusAreas(state);
   return {
     version: 1,
     generatedAt: stamp(now),
@@ -6845,7 +7191,7 @@ function buildAgentView(state, records2, { now = Date.now(), workLimit = 240, ac
     ...buildRules(state, ledger),
     ...requestProjection,
     focusAreas,
-    humanRequests: placeRequests(requestProjection.humanRequests, focusAreaIdByAnchor, ledger),
+    humanRequests: placeRequests(requestProjection.humanRequests, focusAreaIdByAnchor, ledger, subFocusIdByAnchor),
     coverage: { workRows: candidates.length, workLimit, linkedWork, ownerWork, unattributedWork, observations: observations.length, observationLimit: 300, summaries: summaries.length, livePresenceAvailable: false, summaryMethod: "bounded-recorded-text", fullHistoryUrl: "/viewer" }
   };
 }
@@ -26913,6 +27259,7 @@ function isReviewStackValue(kind, key, value, deleted = false) {
 }
 
 // src/services/work-view/shared-projection.mjs
+init_progress_states();
 var TABLES = { observation: "observations", summary: "session_summaries", prompt: "user_prompts", "work-state": "work_state_entries" };
 var SOURCE_KINDS = { "user-prompt": "prompt", "session-summary-request": "summary", "session-summary": "summary", "session-initial-request": "session", "work-state": "work-state", observation: "observation" };
 var values = (shared) => [...shared?.records?.values?.() ?? []];
@@ -27001,7 +27348,7 @@ function isSharedProjectionValue(kind, key, value, deleted = false, writer = voi
   if (kind === "ignored") return string4(value, 48e3);
   if (!object3(value)) return false;
   if (kind === "group") return object3(value.group) && string4(value.group.title, 120) && value.group.title.trim().length > 0 && conversation(value.group.anchor) && list(value.members, conversation) && value.members.length > 0 && new Set(value.members).size === value.members.length && value.members.includes(value.group.anchor) && optional2(value.group.projectRoot, (root) => string4(root, 2e3)) && optional2(value.group.rootNamed, (root) => typeof root === "boolean") && optional2(value.group.product, (product) => string4(product, 48e3)) && optional2(value.group.anchorAsk, (ask) => object3(ask) && string4(ask.text, 2e3) && optional2(ask.atEpoch, epoch)) && optional2(value.group.links, (links) => list(links, (link) => object3(link) && string4(link.kind, 80) && string4(link.evidence, 48e3) && list(link.conversations, conversation))) && optional2(value.suggestions, (suggestions) => object3(suggestions) && Object.entries(suggestions).every(([candidate, suggestion]) => conversation(candidate) && object3(suggestion) && suggestion.requestId === key && optional2(suggestion.confidence, (score) => typeof score === "number" && score >= 0 && score <= 1) && optional2(suggestion.evidence, (evidence2) => string4(evidence2, 4e3)) && optional2(suggestion.status, (status) => ["open", "joined", "declined", "dismissed"].includes(status))));
-  if (kind === "progress") return value.groupId === key && ["shipped", "in-progress", "stalled", "abandoned", "unknown"].includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome);
+  if (kind === "progress") return value.groupId === key && PROGRESS_STATES.includes(value.state) && Number.isInteger(value.percent) && value.percent >= 0 && value.percent <= 100 && ["summary", "narrative", "title"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "shippedAt", "lastActivityAt", "reviewedThrough", "checkedAt", "changedAt"].every((key2) => optional2(value[key2], date5)) && optional2(value.milestones, (milestones) => list(milestones, (item) => object3(item) && string4(item.text, 4e3) && optional2(item.at, date5) && optional2(item.evidence, evidence), 100)) && optional2(value.preferences, (preferences) => list(preferences, preference, 100)) && optional2(value.readings, (readings) => list(readings, (item) => object3(item) && date5(item.at) && Number.isInteger(item.percent) && item.percent >= 0 && item.percent <= 100, 100)) && optional2(value.reviewedConversations, (keys) => list(keys, conversation)) && optional2(value.coercedFields, (fields) => list(fields, (field) => string4(field, 200))) && optional2(value.evidence, evidence) && optional2(value.outcome, outcome) && optional2(value.ownerMove, (move) => object3(move) && string4(move.what, 200) && move.what.trim().length > 0 && optional2(move.since, date5));
   if (kind === "story") return optional2(value.narrative, (narrative) => string4(narrative, 48e3)) && list(value.preferences, preference, 100) && optional2(value.writtenAt, date5) && optional2(value.generatedAt, (at) => date5(at) || epoch(at)) && optional2(value.source, (source) => string4(source, 80));
   if (kind === "refresh") return value.originDeviceId === key && ["idle", "running", "ok", "failed", "waiting-for-agent"].includes(value.state) && ["reason", "agent", "result"].every((key2) => optional2(value[key2], (text6) => string4(text6, 12e3))) && ["startedAt", "finishedAt", "checkedAt"].every((key2) => optional2(value[key2], date5));
   if (kind === "exclusion") {
@@ -27193,7 +27540,7 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
     add("group", id, portableWorkValue(database, { group: portableGroup, members: members3, suggestions }, deviceId));
   }
   for (const [key, ignored] of Object.entries(ledger?.groups?.ignored ?? {})) add("ignored", key, portableWorkValue(database, ignored, deviceId));
-  for (const [id, progress] of Object.entries(ledger?.progress ?? {})) add("progress", id, portableWorkValue(database, pick2(progress, ["groupId", "state", "percent", "startedAt", "shippedAt", "lastActivityAt", "summary", "narrative", "milestones", "preferences", "outcome", "evidence", "reviewedThrough", "reviewedConversations", "coercedFields", "checkedAt", "changedAt", "readings", "title"]), deviceId));
+  for (const [id, progress] of Object.entries(ledger?.progress ?? {})) add("progress", id, portableWorkValue(database, pick2(progress, ["groupId", "state", "percent", "startedAt", "shippedAt", "lastActivityAt", "summary", "narrative", "milestones", "preferences", "outcome", "ownerMove", "evidence", "reviewedThrough", "reviewedConversations", "coercedFields", "checkedAt", "changedAt", "readings", "title"]), deviceId));
   if (ledger?.story) add("story", "current", portableWorkValue(database, pick2(ledger.story, ["narrative", "preferences", "writtenAt", "generatedAt", "source"]), deviceId));
   if (ledger?.refresh) {
     const fields = ["state", "reason", "agent", "result", "startedAt", "finishedAt", "checkedAt"];
@@ -27815,6 +28162,7 @@ function workStateRowsRevision(db, { where = "1", syncRev = true } = {}) {
   }
 }
 var sharedRecordReaders = /* @__PURE__ */ new WeakMap();
+var writeMark = (db) => `${db.query("PRAGMA data_version").get().data_version}:${db.query("SELECT total_changes() AS changes").get().changes}`;
 function createSharedRecordReader(db, options) {
   let kept = null;
   const revisionOf = () => {
@@ -27825,11 +28173,15 @@ function createSharedRecordReader(db, options) {
       throw error62;
     }
   };
+  const reads = { db, deviceId: options.deviceId, validateValue: options.validateValue ?? null, reviewStack: options.reviewStack, lastInTransaction: null };
   const reader = () => {
     if (db.inTransaction) {
       const revision = revisionOf();
-      return kept && revision !== null && revision === kept.revision ? kept.state : readSharedRecords(db, options);
+      const state = kept && revision !== null && revision === kept.revision ? kept.state : readSharedRecords(db, options);
+      reads.lastInTransaction = { state, mark: writeMark(db) };
+      return state;
     }
+    reads.lastInTransaction = null;
     return db.transaction(() => {
       const revision = revisionOf();
       if (kept && revision !== null && revision === kept.revision) return kept.state;
@@ -27838,10 +28190,10 @@ function createSharedRecordReader(db, options) {
       return state;
     })();
   };
-  sharedRecordReaders.set(reader, { db, deviceId: options.deviceId, validateValue: options.validateValue ?? null, reviewStack: options.reviewStack });
+  sharedRecordReaders.set(reader, reads);
   return reader;
 }
-function publishSharedRecords(db, { deviceId, project, updates, now = Date.now(), validateValue, reader }) {
+function publishSharedRecords(db, { deviceId, project, updates, now = Date.now(), validateValue, reader, readState }) {
   sharedWriter(deviceId);
   if (reader !== void 0) {
     const reads = sharedRecordReaders.get(reader);
@@ -27852,11 +28204,17 @@ function publishSharedRecords(db, { deviceId, project, updates, now = Date.now()
       throw new TypeError("Shared My Work: the reader excludes review stack updates");
     }
   }
+  if (readState !== void 0) {
+    const reads = reader === void 0 ? null : sharedRecordReaders.get(reader);
+    const last = reads?.lastInTransaction;
+    if (!last || !db.inTransaction || readState !== last.state || writeMark(db) !== last.mark) throw new TypeError("Shared My Work: readState must be what this reader returned in the open transaction, with nothing written since");
+    reads.lastInTransaction = null;
+  }
   if (typeof project !== "string" || !project.trim() || project.length > 1024) throw new TypeError("Shared My Work: invalid project");
   if (!Array.isArray(updates) || updates.length > SHARED_WORK_MAX_UPDATES) throw new RangeError("Shared My Work: too many updates");
   if (!Number.isSafeInteger(now) || now < 0 || !Number.isFinite(new Date(now).getTime())) throw new TypeError("Shared My Work: invalid timestamp");
   return db.transaction(() => {
-    const state = reader ? reader() : readSharedRecords(db, { deviceId, validateValue, reviewStack: "metadata" });
+    const state = readState ?? (reader ? reader() : readSharedRecords(db, { deviceId, validateValue, reviewStack: "metadata" }));
     const batchId = randomUUID2();
     const entries = [], seen = /* @__PURE__ */ new Set();
     for (const update of updates) {
@@ -27900,6 +28258,16 @@ function publishSharedRecords(db, { deviceId, project, updates, now = Date.now()
 init_shared_records();
 init_CanonicalContent();
 init_redaction();
+
+// src/services/worker/db-init-retry.ts
+init_logger();
+function isTransientSqliteBusy(error62) {
+  if (typeof error62 !== "object" || error62 === null) return false;
+  const code = error62.code;
+  return typeof code === "string" && /^SQLITE_BUSY(_|$)/.test(code);
+}
+
+// src/services/work-view/shared-ledger-adapter.mjs
 var digest2 = (value) => createHash9("sha256").update(canonicalJson(value ?? null)).digest("hex");
 var MAX_FILE_BYTES = 8 * 1024 * 1024;
 var fixedFiles = ["request-groups.json", "story.json", "refresh.json", "agent-written-prompts.json"];
@@ -27922,18 +28290,37 @@ function observedFileHash(path4) {
     return `unparsed:${createHash9("sha256").update(readFileSync10(path4)).digest("hex")}`;
   }
 }
-function rawWrite(path4, value) {
+function writeTemporary(path4, value) {
   mkdirSync4(join12(path4, ".."), { recursive: true });
   const temp = `${path4}.${randomUUID3()}.shared.tmp`;
   try {
     writeFileSync3(temp, `${JSON.stringify(value, null, 2)}
 `, { mode: 384, flag: "wx" });
+  } catch (error62) {
+    removeTemporary(temp);
+    throw error62;
+  }
+  return temp;
+}
+function removeTemporary(temp) {
+  try {
+    unlinkSync2(temp);
+  } catch {
+  }
+}
+function rawWrite(path4, value) {
+  const temp = writeTemporary(path4, value);
+  try {
     renameSync3(temp, path4);
   } finally {
-    try {
-      unlinkSync2(temp);
-    } catch {
-    }
+    removeTemporary(temp);
+  }
+}
+function removeFile(path4) {
+  try {
+    unlinkSync2(path4);
+  } catch (error62) {
+    if (error62.code !== "ENOENT") throw error62;
   }
 }
 var SharedLedgerAdapter = class {
@@ -28048,58 +28435,129 @@ var SharedLedgerAdapter = class {
     }
     return buildSharedProjectionUpdates(this.db, { ledger, deviceId: this.deviceId }).filter((update) => kinds.includes(update.kind) && (kinds[0] !== "progress" || update.key === name.slice(9, -5)));
   }
-  /** Stage canonical rows and their recovery intent without touching files or notifying observers. */
-  stageFile(name, value, { resolveKeys = [], resolutionBaseline } = {}) {
+  /** The shared record keys a write may not overwrite without an explicit resolution: the conflicts `shared` holds. */
+  conflictedKeys(shared) {
+    const { diagnostics } = applySharedProjection(this.db, shared, { ledger: this.localLedger(), deviceId: this.deviceId });
+    return new Set(diagnostics.conflicts.flatMap((entry) => entry.kind === "group-membership" ? entry.groups.map((group) => sharedRecordKey("group", group)) : [sharedRecordKey(entry.kind, entry.key)]));
+  }
+  /**
+   * Stage canonical rows and their recovery intent without touching files or notifying observers.
+   * The shared records and their conflicts are read before the write lock is taken: a cold read of them took 3.9 s on
+   * the owner's Mac (2,015 records, 2026-11-27), and every other writer, the worker included, waits while this
+   * transaction holds the lock. Under the lock the reader only checks that they did not change (about 0.2 s there) and
+   * reads them again only when another writer changed them meanwhile. Inside a caller's transaction nothing is cached,
+   * so the read stays inside. IMMEDIATE takes the lock before the first read, so a busy database makes this wait up to
+   * the connection's busy_timeout: a deferred transaction that reads and then writes fails at once with
+   * SQLITE_BUSY_SNAPSHOT when another connection committed in between, and SQLite never runs the busy handler for it
+   * (the reason SyncApply.applyOps takes its lock the same way). A refusal names the file and that nothing was saved.
+   * readHash: the hash of the file the caller built `value` from (request-groups.mjs readHashOf). Under the lock the write
+   * is refused when the file no longer has it, or another write's intent is still pending: that writer's decision is
+   * committed and `value` was built without it. The wait for the lock made this window seconds long; without the check the
+   * older value replaced the newer one (an owner's Join saved while a CLI apply waited). Each base is the record's hash as
+   * this file last held it, so the base check alone cannot see a write that also updated the bases.
+   */
+  stageFile(name, value, { resolveKeys = [], resolutionBaseline, readHash } = {}) {
     if (!fileKinds(name).length) return null;
     value = redactJsonStrings(value);
     const updates = this.updatesForFile(name, value);
+    let read = this.db.inTransaction ? null : this.shared();
+    let conflicted = read && this.conflictedKeys(read);
     let changed = null;
-    this.db.transaction(() => {
-      const prior = this.state(name);
-      const shared = this.shared();
-      const diagnostics = applySharedProjection(this.db, shared, { ledger: this.localLedger(), deviceId: this.deviceId }).diagnostics;
-      const conflicted = new Set(diagnostics.conflicts.flatMap((entry) => entry.kind === "group-membership" ? entry.groups.map((group) => sharedRecordKey("group", group)) : [sharedRecordKey(entry.kind, entry.key)]));
-      const resolving = new Set(resolveKeys.map((key) => sharedRecordKey("group", key)));
-      if (resolving.size && name !== "request-groups.json") throw new TypeError("Only explicit grouping decisions can resolve group conflicts");
-      if (resolving.size) {
-        if (!resolutionBaseline) throw new TypeError("Explicit grouping resolution requires its canonical baseline");
-        const baseline = new Map(this.updatesForFile(name, resolutionBaseline).filter((update) => update.kind === "group").map((update) => [sharedRecordKey(update.kind, update.key), sharedValueHash(update.kind, update.key, update.value, update.deleted)]));
-        const desired = new Map(updates.filter((update) => update.kind === "group").map((update) => [sharedRecordKey(update.kind, update.key), sharedValueHash(update.kind, update.key, update.value, update.deleted)]));
-        for (const key of /* @__PURE__ */ new Set([...baseline.keys(), ...desired.keys()])) {
-          if (!resolving.has(key) && baseline.get(key) !== desired.get(key)) throw new Error("Shared My Work: resolution changed an unrelated group");
+    try {
+      this.db.transaction(() => {
+        const prior = this.state(name);
+        if (readHash !== void 0 && (prior.pending_json !== null || ledgerFileHash(join12(this.directory, name)) !== readHash)) {
+          throw new Error(`Shared My Work: ${name} changed since this command read it (another writer saved a newer version${prior.pending_json !== null ? ", which is still being written to the file" : ""}), so this write was not saved: no shared record and no file were written. Run the command again.`);
         }
-      }
-      const nextKeys = new Set(updates.map((update) => sharedRecordKey(update.kind, update.key)));
-      const changes = updates.flatMap((update) => {
-        const key = sharedRecordKey(update.kind, update.key);
-        if (resolving.size && update.kind === "group" && !resolving.has(key)) return [];
-        const existing = shared.records.get(key);
-        if (conflicted.has(key) && !resolving.has(key)) {
-          throw new Error("Shared My Work has a conflicting decision; retained the local file");
+        const shared = this.shared();
+        if (shared !== read) {
+          read = shared;
+          conflicted = this.conflictedKeys(shared);
         }
-        return [{ ...update, expectedHash: resolving.has(key) ? existing?.hash ?? null : prior.bases[key] ?? null }];
-      });
-      for (const key of /* @__PURE__ */ new Set([...prior.keys, ...resolving])) if (!nextKeys.has(key)) {
-        const existing = shared.records.get(key);
-        if (existing) {
-          if (resolving.size && existing.kind === "group" && !resolving.has(key)) continue;
+        const resolving = new Set(resolveKeys.map((key) => sharedRecordKey("group", key)));
+        if (resolving.size && name !== "request-groups.json") throw new TypeError("Only explicit grouping decisions can resolve group conflicts");
+        if (resolving.size) {
+          if (!resolutionBaseline) throw new TypeError("Explicit grouping resolution requires its canonical baseline");
+          const baseline = new Map(this.updatesForFile(name, resolutionBaseline).filter((update) => update.kind === "group").map((update) => [sharedRecordKey(update.kind, update.key), sharedValueHash(update.kind, update.key, update.value, update.deleted)]));
+          const desired = new Map(updates.filter((update) => update.kind === "group").map((update) => [sharedRecordKey(update.kind, update.key), sharedValueHash(update.kind, update.key, update.value, update.deleted)]));
+          for (const key of /* @__PURE__ */ new Set([...baseline.keys(), ...desired.keys()])) {
+            if (!resolving.has(key) && baseline.get(key) !== desired.get(key)) throw new Error("Shared My Work: resolution changed an unrelated group");
+          }
+        }
+        const nextKeys = new Set(updates.map((update) => sharedRecordKey(update.kind, update.key)));
+        const changes = updates.flatMap((update) => {
+          const key = sharedRecordKey(update.kind, update.key);
+          if (resolving.size && update.kind === "group" && !resolving.has(key)) return [];
+          const existing = shared.records.get(key);
           if (conflicted.has(key) && !resolving.has(key)) {
-            if (existing.deleted) continue;
             throw new Error("Shared My Work has a conflicting decision; retained the local file");
           }
-          changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) ? existing.hash : prior.bases[key] ?? null });
+          return [{ ...update, expectedHash: resolving.has(key) ? existing?.hash ?? null : prior.bases[key] ?? null }];
+        });
+        for (const key of /* @__PURE__ */ new Set([...prior.keys, ...resolving])) if (!nextKeys.has(key)) {
+          const existing = shared.records.get(key);
+          if (existing) {
+            if (resolving.size && existing.kind === "group" && !resolving.has(key)) continue;
+            if (conflicted.has(key) && !resolving.has(key)) {
+              if (existing.deleted) continue;
+              throw new Error("Shared My Work has a conflicting decision; retained the local file");
+            }
+            changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) ? existing.hash : prior.bases[key] ?? null });
+          }
         }
-      }
-      for (const change of changes) {
-        const key = sharedRecordKey(change.kind, change.key);
-        const existing = shared.records.get(key);
-        if (!Object.hasOwn(prior.bases, key) && existing && sharedValueHash(change.kind, change.key, change.value, change.deleted) === (existing.valueHash ?? existing.hash)) change.expectedHash = existing.hash;
-      }
-      const result = publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project, updates: changes, validateValue: isSharedProjectionValue, reader: this.sharedReader() });
-      this.remember(name, value, updates, this.shared(), true, value === null);
-      if (result.changed) changed = { rules: changes.some((change) => change.kind === "story") };
-    })();
+        for (const change of changes) {
+          const key = sharedRecordKey(change.kind, change.key);
+          const existing = shared.records.get(key);
+          if (!Object.hasOwn(prior.bases, key) && existing && sharedValueHash(change.kind, change.key, change.value, change.deleted) === (existing.valueHash ?? existing.hash)) change.expectedHash = existing.hash;
+        }
+        const result = publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project, updates: changes, validateValue: isSharedProjectionValue, reader: this.sharedReader(), readState: shared });
+        this.remember(name, value, updates, this.shared(), true, value === null);
+        if (result.changed) changed = { rules: changes.some((change) => change.kind === "story") };
+      }).immediate();
+    } catch (error62) {
+      if (!isTransientSqliteBusy(error62)) throw error62;
+      throw Object.assign(new Error(`Shared My Work: another writer held the claude-mem database for longer than ${this.busyTimeoutMs()} ms (its busy_timeout), so ${name} was not saved: no shared record and no file were written. Run the command again.`, { cause: error62 }), { code: error62.code });
+    }
     return { name, value, updates, changed, notified: false };
+  }
+  /** How long this connection waits for another writer's lock (PRAGMA busy_timeout), for the refusal's wording. */
+  busyTimeoutMs() {
+    return this.db.prepare("PRAGMA busy_timeout").get()?.timeout ?? 0;
+  }
+  /**
+   * After stageFile committed: put the file in place and record it as written, in one IMMEDIATE transaction, and only
+   * while the recovery intent is still this write's. The rename is under the lock because two writers of one file rename
+   * in either order otherwise: when the older write's rename landed last, the newer one had already recorded its hash, so
+   * the reconciler read the older file as a new local edit and published it over the newer decision. The bytes go to a
+   * temp file before the lock, so the lock covers one rename and one UPDATE. A later writer's intent is never cleared:
+   * this write's temp file is removed, and that writer puts its own value in place. writeFile false (the reconciler's
+   * import of a file that already holds the value) only records it. The bases and keys stay as stageFile recorded them
+   * against the records its own publish left, which are what this file holds, so no shared record is read here.
+   * The decision is already durable when this runs, so it never throws: when the database stays busy past busy_timeout,
+   * or the temp file or the rename fails, nothing is renamed, the intent stays pending and the reconciler writes the file
+   * (finishPendingFile), as after a crash between the commit and the rename. 'pending' and its reason are returned
+   * instead, so a caller never repeats a decision that was saved.
+   */
+  finishWrite(stage, { writeFile = true } = {}) {
+    let temporary = null;
+    try {
+      const value = redactJsonStrings(stage.value);
+      const path4 = join12(this.directory, stage.name);
+      if (writeFile && value !== null) temporary = writeTemporary(path4, value);
+      this.db.transaction(() => {
+        if (this.state(stage.name).pending_json !== JSON.stringify(value)) return;
+        if (writeFile) {
+          if (temporary) renameSync3(temporary, path4);
+          else removeFile(path4);
+        }
+        this.db.prepare("UPDATE my_work_file_state SET observed_hash = ?, pending_json = NULL, pending_delete = 0 WHERE name = ?").run(digest2(value), stage.name);
+      }).immediate();
+      return { materialization: "complete" };
+    } catch (error62) {
+      return { materialization: "pending", reason: isTransientSqliteBusy(error62) ? `another writer held the claude-mem database for longer than ${this.busyTimeoutMs()} ms` : String(error62?.message ?? error62) };
+    } finally {
+      if (temporary) removeTemporary(temporary);
+    }
   }
   notifyCommitted(stage) {
     if (this.db.inTransaction) throw new Error("Shared My Work: the outer transaction has not committed");
@@ -28178,19 +28636,18 @@ var SharedLedgerAdapter = class {
       return pending;
     }).immediate();
   }
-  /** Called before an external writer replaces its file; finalization follows rename. */
+  /** Called when a writer replaces its file: commits the shared records, and returns the finish that writes the file
+   * (finishWrite). Its `value` is the redacted value the file will hold. */
   beforeWrite(name, value, options) {
     if (this.db.inTransaction) throw new Error("Shared My Work: stage file writes until the outer transaction commits");
     const stage = this.stageFile(name, value, options);
     if (!stage) return null;
     this.notifyCommitted(stage);
-    return Object.assign(() => this.remember(name, stage.value, stage.updates, this.shared(), false), { value: stage.value });
+    return Object.assign((finishOptions) => this.finishWrite(stage, finishOptions), { value: stage.value });
   }
   saveFile(name, value, options) {
     if (!fileKinds(name).length) throw new TypeError("Unsupported shared My Work file");
-    const finish = this.beforeWrite(name, value, options);
-    rawWrite(join12(this.directory, name), finish && Object.hasOwn(finish, "value") ? finish.value : value);
-    finish?.();
+    return this.beforeWrite(name, value, options)();
   }
   publish(updates) {
     let changed = 0;
@@ -28241,6 +28698,7 @@ var SharedLedgerAdapter = class {
     const signature = this.signature(captureActivity, dataVersion);
     if (signature === this.lastSignature && this.lastDiagnostic) return this.lastDiagnostic;
     this.errors = [];
+    let finishPending = false;
     const names = [.../* @__PURE__ */ new Set([...fixedFiles, ...this.db.prepare("SELECT name FROM my_work_file_state").all().map((row) => row.name)])];
     try {
       names.push(...readdirSync2(join12(this.directory, "progress")).filter((name) => /^g_[a-f0-9]{12}\.json$/.test(name)).map((name) => `progress/${name}`));
@@ -28249,14 +28707,14 @@ var SharedLedgerAdapter = class {
     }
     for (const name of names) {
       try {
-        let current = this.state(name).pending_json !== null ? this.finishPendingFile(name) : load(join12(this.directory, name));
+        const current = this.state(name).pending_json !== null ? this.finishPendingFile(name) : load(join12(this.directory, name));
         if ((current !== void 0 || this.state(name).observed_hash !== null) && digest2(current) !== this.state(name).observed_hash) {
           const finish = this.beforeWrite(name, current ?? null);
-          if (finish && Object.hasOwn(finish, "value") && digest2(current) !== digest2(finish.value)) {
-            rawWrite(join12(this.directory, name), finish.value);
-            current = finish.value;
+          const finished = finish?.({ writeFile: digest2(current) !== digest2(finish.value) });
+          if (finished?.materialization === "pending") {
+            finishPending = true;
+            this.errors.push({ file: name, message: `Saved; recording the local file is pending: ${finished.reason}` });
           }
-          finish?.();
         }
       } catch (error62) {
         this.errors.push({ file: name, message: String(error62.message) });
@@ -28339,7 +28797,7 @@ var SharedLedgerAdapter = class {
       this.storyHash = storyHash;
       this.sharedRevision = final.revision;
     }
-    this.lastSignature = projectionSuperseded || activityPublishFailed ? null : this.signature(captureActivity, dataVersion);
+    this.lastSignature = projectionSuperseded || activityPublishFailed || finishPending ? null : this.signature(captureActivity, dataVersion);
     const diagnostics = applySharedProjection(this.db, final, { ledger, deviceId: this.deviceId }).diagnostics;
     this.lastDiagnostic = { ...diagnostics, files: this.errors };
     return this.lastDiagnostic;
@@ -28361,24 +28819,37 @@ function validIdentity(value) {
   }
   return value;
 }
+function recordedIdentities(db, settingsPath, configuredId, pinned) {
+  const settingsId = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID;
+  const identities = new Set([pinned, configuredId, settingsId].filter((value) => Boolean(value)).map(validIdentity));
+  try {
+    const writers2 = db.query(`SELECT DISTINCT json_extract(fields, '$.writer') AS writer FROM work_state_entries
+      WHERE origin_device_id IS NULL AND ${sharedWorkListSql("list_name")} AND json_valid(fields)`).all();
+    for (const { writer } of writers2) {
+      if (typeof writer !== "string") throw new Error("Native shared work has an invalid device identity");
+      identities.add(validIdentity(writer));
+    }
+  } catch (error62) {
+    if (!/no such (table|column)/i.test(String(error62.message))) throw error62;
+  }
+  if (identities.size > 1) throw new Error("Local device identity conflicts with saved work; reconnect or restore the original identity before writing");
+  return { settingsId, identity: [...identities][0] };
+}
+var pinnedIdentity = (db) => db.query("SELECT device_id FROM local_work_view_identity WHERE singleton=1").get()?.device_id;
 function ensureLocalDeviceIdentity(db, settingsPath, configuredId = "") {
+  const confirmed = db.transaction(() => {
+    if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'local_work_view_identity'").get()) return null;
+    const pinned = pinnedIdentity(db);
+    if (!pinned) return null;
+    const { settingsId, identity } = recordedIdentities(db, settingsPath, configuredId, pinned);
+    return settingsId === pinned && identity === pinned ? pinned : null;
+  })();
+  if (confirmed) return confirmed;
   return db.transaction(() => {
     db.exec("CREATE TABLE IF NOT EXISTS local_work_view_identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), device_id TEXT NOT NULL)");
-    const pinned = db.query("SELECT device_id FROM local_work_view_identity WHERE singleton=1").get()?.device_id;
-    const settingsId = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID;
-    const identities = new Set([pinned, configuredId, settingsId].filter((value) => Boolean(value)).map(validIdentity));
-    try {
-      const writers2 = db.query(`SELECT DISTINCT json_extract(fields, '$.writer') AS writer FROM work_state_entries
-        WHERE origin_device_id IS NULL AND ${sharedWorkListSql("list_name")} AND json_valid(fields)`).all();
-      for (const { writer } of writers2) {
-        if (typeof writer !== "string") throw new Error("Native shared work has an invalid device identity");
-        identities.add(validIdentity(writer));
-      }
-    } catch (error62) {
-      if (!/no such (table|column)/i.test(String(error62.message))) throw error62;
-    }
-    if (identities.size > 1) throw new Error("Local device identity conflicts with saved work; reconnect or restore the original identity before writing");
-    const deviceId = [...identities][0] ?? randomUUID4();
+    const pinned = pinnedIdentity(db);
+    const { settingsId, identity } = recordedIdentities(db, settingsPath, configuredId, pinned);
+    const deviceId = identity ?? randomUUID4();
     if (settingsId !== deviceId) {
       const result = updateSettingsDocument(settingsPath, { CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: deviceId }, SettingsDefaultsManager.getAllDefaults());
       if (result.status === "refused") {
@@ -28394,6 +28865,11 @@ function ensureLocalDeviceIdentity(db, settingsPath, configuredId = "") {
     return deviceId;
   }).immediate();
 }
+
+// src/services/sqlite/connection.ts
+init_logger();
+import { Database } from "bun:sqlite";
+var SQLITE_BUSY_TIMEOUT_MS = 5e3;
 
 // src/services/work-view/request-groups-cli.mjs
 async function saveFocus(body) {
@@ -28413,13 +28889,45 @@ var settings = SettingsDefaultsManager.loadFromFile(join13(resolveDataDir(), "se
 var localDeviceId = settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? "";
 var sharedDatabase = null;
 var stopSharedWriter = null;
+var writes = [];
 var command = process.argv[2];
 var writesLedger = ["apply", "record-progress", "record-titles", "record-story"].includes(command) || command === "judge" && process.argv.includes("--apply");
-if (settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === "true" && writesLedger && existsSync13(join13(resolveDataDir(), "claude-mem.db"))) {
-  sharedDatabase = new Database(join13(resolveDataDir(), "claude-mem.db"), { readwrite: true, create: false });
-  localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join13(resolveDataDir(), "settings.json"), localDeviceId);
-  const adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join13(resolveDataDir(), "work-view"), deviceId: localDeviceId });
-  stopSharedWriter = registerSharedFileWriter(join13(resolveDataDir(), "work-view"), (name, value) => adapter.beforeWrite(name, value));
+function openSharedWriter() {
+  sharedDatabase = new Database2(join13(resolveDataDir(), "claude-mem.db"), { readwrite: true, create: false });
+  sharedDatabase.exec(`PRAGMA busy_timeout = ${SQLITE_BUSY_TIMEOUT_MS}`);
+  let adapter;
+  try {
+    localDeviceId = ensureLocalDeviceIdentity(sharedDatabase, join13(resolveDataDir(), "settings.json"), localDeviceId);
+    adapter = new SharedLedgerAdapter(sharedDatabase, { directory: join13(resolveDataDir(), "work-view"), deviceId: localDeviceId });
+  } catch (error62) {
+    if (!isTransientSqliteBusy(error62)) throw error62;
+    throw new Error(`Another writer held the claude-mem database for longer than ${SQLITE_BUSY_TIMEOUT_MS} ms while this command prepared its shared write (device identity and file-state table), so nothing was saved. Run the command again.`, { cause: error62 });
+  }
+  stopSharedWriter = registerSharedFileWriter(join13(resolveDataDir(), "work-view"), (name, value, options) => {
+    let finish;
+    try {
+      finish = adapter.beforeWrite(name, value, options);
+    } catch (error62) {
+      writes.push({ name, saved: false });
+      throw error62;
+    }
+    return finish && (() => {
+      const finished = finish();
+      writes.push({ name, saved: true, ...finished });
+      return finished;
+    });
+  });
+}
+function savedNotes(attempts, failed) {
+  const saved = attempts.filter((write) => write.saved), left = saved.filter((write) => write.materialization === "pending");
+  const names = (list2) => [...new Set(list2.map((write) => write.name))].join(", ");
+  const notes2 = [];
+  if (left.length) notes2.push(`Saved ${names(left)}; writing or recording the file is left for the claude-mem worker to finish (${[...new Set(left.map((write) => write.reason))].join("; ")}).`);
+  if (failed && saved.length) {
+    const refused = attempts.filter((write) => !write.saved);
+    notes2.push(`Saved before the failure: ${names(saved)} (${saved.length} ${saved.length === 1 ? "write" : "writes"}). Not saved: ${refused.length ? names(refused) : "what the command had not written yet"}. What was saved stays saved; run the command again for the rest.`);
+  } else if (left.length) notes2.push("Nothing needs to run again.");
+  return notes2.join("\n");
 }
 var output2 = "";
 var print = (value) => {
@@ -28427,6 +28935,7 @@ var print = (value) => {
 `;
 };
 try {
+  if (settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === "true" && writesLedger && existsSync13(join13(resolveDataDir(), "claude-mem.db"))) openSharedWriter();
   await runCli(process.argv.slice(2), { saveFocus, localDeviceId, print });
 } catch (error62) {
   console.error(error62.message);
@@ -28435,4 +28944,6 @@ try {
   stopSharedWriter?.();
   sharedDatabase?.close();
 }
+var notes = savedNotes(writes, process.exitCode === 1);
+if (notes) console.error(notes);
 if (output2) await new Promise((resolve4, reject) => process.stdout.write(output2, (error62) => error62 ? reject(error62) : resolve4()));

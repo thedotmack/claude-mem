@@ -179,6 +179,38 @@ class Rollup(Fixture):
         self.assertAlmostEqual(r["unmatched_transcripts"]["usd"], round(fable_usd(100, 10), 2))
         self.assertEqual(r["totals"]["tokens"]["input"], 1000 + 1000 + CS4["inp"] + 100)
 
+    def _add_session_started_before_window(self, with_evidence=True):
+        import sqlite3
+        with closing(sqlite3.connect(self.dbp)) as db:
+            _db.add_session(db, "cs5", "m5", "long", ms(-3, 9), status="active", user_prompt="keep the long refactor going")
+            _db.add_obs(db, "m5", "long", "discovery", "read before the window", 900, ms(-3, 9.5))
+            if with_evidence:
+                _db.add_obs(db, "m5", "long", "change", "refactor step landed", 400, ms(1, 15.2))
+                _db.add_prompt(db, "cs5", 7, "next refactor step", ms(1, 15))
+            db.commit()
+
+    def test_session_started_before_window_keeps_its_line_item(self):
+        self._add_session_started_before_window()
+        r, _, _ = self.build(rows=self.rows + [row("cs5", ms(1, 15.1), file="/t/l.jsonl")])
+        li = {x["session_ids"][0]: x for x in r["line_items"]}
+        self.assertIn("m5", li)
+        self.assertFalse(li["m5"].get("orphan")); self.assertTrue(li["m5"]["has_transcript"])
+        self.assertEqual(li["m5"]["agent_calls"], 1); self.assertAlmostEqual(li["m5"]["cost_estimated"], round(fable_usd(), 2))
+        self.assertEqual(li["m5"]["observations"], 1)                      # only the in-window observation is evidence
+        self.assertEqual(li["m5"]["date_pt"], "2026-09-19")                # the first day it worked in the window
+        self.assertNotIn("cs5", {s["session"] for s in r["unmatched_transcripts"]["sessions"]})
+
+    def test_session_started_before_window_found_by_transcript_alone(self):
+        self._add_session_started_before_window(with_evidence=False)
+        r, _, _ = self.build(rows=self.rows + [row("cs5", ms(2, 10), file="/t/l.jsonl")])
+        li = {x["session_ids"][0]: x for x in r["line_items"]}
+        self.assertTrue(li["m5"]["has_transcript"]); self.assertEqual(li["m5"]["date_pt"], "2026-09-20")
+
+    def test_session_idle_in_window_stays_out(self):
+        self._add_session_started_before_window(with_evidence=False)
+        r, _, _ = self.build()
+        self.assertNotIn("m5", {x["session_ids"][0] for x in r["line_items"]})
+
     def test_devices_labeled_never_uuid(self):
         r, ev, review = self.build()
         self.assertEqual([d["device"] for d in r["devices"]], ["local", "remote-1"])

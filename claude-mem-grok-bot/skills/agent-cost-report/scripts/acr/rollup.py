@@ -39,6 +39,12 @@ def _ts_ms(iso):
     return int(dt.datetime.fromisoformat(iso).timestamp() * 1000)
 
 
+def _first_in_window(started_ms, stamps, scope):
+    """The day a line item belongs to: its start, or its first activity in the window when it started earlier."""
+    if scope.S is None or started_ms >= scope.S: return started_ms
+    return min((x for x in stamps if scope.S <= x < scope.E), default=scope.S)
+
+
 def status_of(e, s):
     if e["ship_titles"]: return "shipped"
     if e["completed_sums"]: return "completed"
@@ -57,7 +63,8 @@ def waste_split(li):
 
 def build(usage, prices, db, scope, window_block, now=None, use_gh=True, gh=wins.gh_pr_view, remote=wins.git_remote, behavior=True, classify=None, rules_dir=None, glob_pattern=None, device_exports=(), precision=None, wins_repos=wins.WINS_REPOS, gh_list=wins.gh_merged_prs):
     now = now or period.now_pt(); pricer = costs.Pricer(prices)
-    sess = evidence.load_sessions(db, scope)
+    in_window = [r["session"] for r in usage["rows"] if scope.S is not None and scope.S <= _ts_ms(r["ts"]) < scope.E]
+    sess = evidence.load_sessions(db, scope, transcript_sessions=in_window)
     ev, dev_labels, counts, obs_unpriced = evidence.load_evidence(db, scope, sess, pricer.observer_input_rate)
     for m, tok in obs_unpriced.items(): pricer.unpriced[m]["observer"]["tokens"] += tok
     rows = usage["rows"]
@@ -92,7 +99,7 @@ def build(usage, prices, db, scope, window_block, now=None, use_gh=True, gh=wins
                   model=model, model_prices_usd_per_mtok=costs.price_block(pricer.rate(model)) if model else None,
                   cost_basis="estimated_usage" if has_tx else "extrapolated", label_source="keyword", device=devs,
                   recommended_action="", confidence=("high" if has_tx and status in FINISHED and not t["unpriced_calls"] else "medium" if has_tx else "low"),
-                  date_pt=evidence.day_pt(s["started_at_epoch"]), active_minutes=round(active, 1), has_transcript=has_tx,
+                  date_pt=evidence.day_pt(_first_in_window(s["started_at_epoch"], stamps, scope)), active_minutes=round(active, 1), has_transcript=has_tx,
                   trivial=(e["obs"] == 0 and not has_tx and active < 1), platform=s["platform_source"], session_status=s["status"],
                   observations=e["obs"], summaries=e["sums"], ship_events=len(set(e["ship_titles"])), ship_titles=sorted(set(e["ship_titles"])),
                   notes=(f"{status.replace('_', ' ')}; {e['obs']} observations, {e['sums']} summaries, {len(e['prompts'])} prompts; "

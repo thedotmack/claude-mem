@@ -1,8 +1,19 @@
-// The build story as My Work's recap and sheet draw it (pages/my-work.tsx TodayPanel, StorySheet): its chapters with
-// their headings, the date at the front of a heading, and the three numbers both lead with. Pure, with .ts imports, so
+// The build story as its page draws it (pages/build-story.tsx; an area's recap drew it until design pass Phase 8): its chapters with
+// their headings, the date at the front of a heading, and the two numbers both lead with. Pure, with .ts imports, so
 // `node --test` loads it and the worker's mapper can share the types.
 import { needsYou, type Request } from '../data.ts'
 import type { BuildStory, StoryChapter } from './work-data-source.ts'
+
+/** Dated entries the Build story page's panel names, newest first: three, as a focus area's recap and Codex's build story panel name. */
+export const LATEST_ENTRIES = 3
+
+/**
+ * Learned rules the Build story page names before "Review in My Rules"; the rest are counted beside the button, and all
+ * of them are in My Rules. Four: measured on the owner's data on the page (2026-11-28, 42 learned rules), the section
+ * from its heading to the button is 343px at 1440×900 and 511px at 390×844 with four, inside one screen with By date's
+ * heading next; with all 42 it was 2,519px and 4,459px, about three and five screens before By date.
+ */
+export const STORY_LEARNED_NAMED = 4
 
 /**
  * The story's chapters in the order request-progress wrote them (oldest first, so the last is the newest). A worker
@@ -31,6 +42,14 @@ const DATED_HEADING = new RegExp(`^(${MONTH} \\d{1,2}(?:\\s?[–-]\\s?(?:${MONTH
 export function datedHeading(heading: string): { date: string | null; title: string } {
   const match = DATED_HEADING.exec(heading.trim())
   return match ? { date: match[1], title: match[2] } : { date: null, title: heading.trim() }
+}
+
+/**
+ * The chapters whose heading starts with a date, newest first (the story is written oldest first): a focus area's recap
+ * and the Build story page's latest entries lead with the first of them.
+ */
+export function datedChaptersNewestFirst(chapters: readonly StoryChapter[]): (StoryChapter & { heading: string })[] {
+  return chapters.filter((chapter): chapter is StoryChapter & { heading: string } => chapter.heading !== null && datedHeading(chapter.heading).date !== null).reverse()
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -74,7 +93,7 @@ export function storyHeadingInReaderClock(date: string, writtenAtIso: string | n
 }
 
 /**
- * The numbers the recap and the sheet lead with (c-work-today-panel, c-work-story-sheet), counted from the requests
+ * The numbers the recap and the Build story page lead with (c-work-today-panel, c-work-story-sheet), counted from the requests
  * on the page: waiting on you, and still open (working or idle, and not closed). The plan's third number, requests
  * shipped within the story's period, is left out, because it cannot be derived: the story carries only its narrative
  * and when it was written (work-view-api-types.ts WorkViewBuildStory), no period, and counting every shipped request
@@ -86,16 +105,4 @@ export function storyNumbers(requests: readonly Request[]): { waiting: number; s
     waiting: open.filter(needsYou).length,
     stillOpen: open.filter((request) => request.state === 'working' || request.state === 'idle').length,
   }
-}
-
-/** UI UX Pro Max line-length-control: 60 to 75 characters a line. A recap line longer than 75 ends in an ellipsis. */
-export const RECAP_LINE_MAX_CHARACTERS = 75
-
-/** Cut at the last word boundary that fits, with an ellipsis; the whole line stays in the sheet. */
-export function fitLine(text: string, max = RECAP_LINE_MAX_CHARACTERS): string {
-  const trimmed = text.trim()
-  if (trimmed.length <= max) return trimmed
-  const cut = trimmed.slice(0, max - 1)
-  const boundary = cut.lastIndexOf(' ')
-  return `${(boundary > 0 ? cut.slice(0, boundary) : cut).replace(/[,:;\-–\s]+$/, '')}…`
 }

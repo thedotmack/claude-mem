@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { bucketFileAvailable, copyCoversSource, fileUrl, mergeProducts, productsFromDeliverable, productsFromObservation, productsFromToolUse, servableFile } from './work-product.mjs';
 import { NO_PROJECT, projectRoot } from './session-project.mjs';
+import { REQUEST_ASK_CHARS, REQUEST_RECORD_LIMIT } from './request-limits.mjs';
 
 // The card shows at most four thumbnails: the card strip in both existing
 // galleries shows four (MAX_CARD_THUMBNAILS in src/ui/viewer/utils/media.ts,
@@ -20,7 +21,7 @@ export function requestMediaSummary(activity) {
   return { count: refs.size, preview: [...refs.values()].slice(0, REQUEST_MEDIA_PREVIEW_LIMIT) };
 }
 
-export function requestText(value, max = 1200) {
+export function requestText(value, max = REQUEST_ASK_CHARS) {
   if (typeof value !== 'string') return null;
   const requestSection = value.match(/^\s*#{1,2}\s+My request\s*:\s*(?:\r?\n)?([\s\S]*)$/im);
   const text = (requestSection?.[1] ?? value)
@@ -372,7 +373,9 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
     // The conversation's own agent leads; a subagent it launched only helps.
     request.agentIds.sort((a, b) => Number(subagentIds.has(a)) - Number(subagentIds.has(b)));
     for (const stream of request.workstreams) stream.activity = activityFor(stream.items, request.id, 20);
-    request.activity = activityFor(request.items, request.id, 40);
+    // Its newest records only, a bound on its share of the snapshot and its detail (request-limits.mjs, which gives the
+    // measurement and how My Work says the cap was reached).
+    request.activity = activityFor(request.items, request.id, REQUEST_RECORD_LIMIT);
     // Counted over the same rows the drawer lists, so the card's count is the number of images the drawer can show.
     const media = requestMediaSummary(request.activity);
     if (media) request.media = media;

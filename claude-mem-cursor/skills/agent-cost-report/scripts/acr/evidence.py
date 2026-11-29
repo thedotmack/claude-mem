@@ -9,6 +9,7 @@ Queries select named columns with a window or id filter; nothing loads a whole t
 import collections
 import datetime as dt
 import hashlib
+import json
 import re
 
 from .period import PT
@@ -51,16 +52,27 @@ def session_key(r):
     return r["memory_session_id"] or f"nomem-{r['id']}"
 
 
-def load_sessions(db, scope):
-    """copied from weekly_report.py:45-47 (period), extended with the --session / --project scopes."""
+def load_sessions(db, scope, transcript_sessions=()):
+    """copied from weekly_report.py:45-47 (period), extended with the --session / --project scopes.
+
+    A period or project run takes every session that worked inside the window, not only the ones
+    that started in it: a long session started earlier is in scope when it has a prompt, observation
+    or summary in the window, or when `transcript_sessions` (content session ids with transcript
+    replies in the window) names it."""
     cols = ", ".join(SESSION_COLS)
     if scope.kind == "session":
         sql, args = f"select {cols} from sdk_sessions where content_session_id=?", (scope.session,)
-    elif scope.kind == "project":   # a project and its worktrees (`<repo>/<worktree>`, src/utils/project-name.ts:100-125)
-        sql, args = (f"select {cols} from sdk_sessions where started_at_epoch>=? and started_at_epoch<? and (project=? or project like ?)",
-                     (scope.S, scope.E, scope.project, scope.project + "/%"))
     else:
-        sql, args = f"select {cols} from sdk_sessions where started_at_epoch>=? and started_at_epoch<?", (scope.S, scope.E)
+        active = ("started_at_epoch<? and (started_at_epoch>=?"
+                  " or content_session_id in (select content_session_id from user_prompts where created_at_epoch>=? and created_at_epoch<?)"
+                  " or memory_session_id in (select memory_session_id from observations where created_at_epoch>=? and created_at_epoch<?)"
+                  " or memory_session_id in (select memory_session_id from session_summaries where created_at_epoch>=? and created_at_epoch<?)"
+                  " or content_session_id in (select value from json_each(?)))")
+        args = (scope.E, scope.S) + (scope.S, scope.E) * 3 + (json.dumps(sorted(set(transcript_sessions))),)
+        if scope.kind == "project":   # a project and its worktrees (`<repo>/<worktree>`, src/utils/project-name.ts:100-125)
+            sql, args = f"select {cols} from sdk_sessions where {active} and (project=? or project like ?)", args + (scope.project, scope.project + "/%")
+        else:
+            sql = f"select {cols} from sdk_sessions where {active}"
     sess = {}
     for r in db.execute(sql, args):
         d = dict(r); sess[session_key(d)] = d

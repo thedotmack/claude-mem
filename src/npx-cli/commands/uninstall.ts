@@ -621,6 +621,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallZCode } = await import('../../services/integrations/ZCodeHooksInstaller.js');
       return uninstallZCode();
     }},
+    { label: 'Muse Code hooks + MCP', fn: async () => {
+      const { uninstallMuseCode } = await import('../../services/integrations/MuseCodeHooksInstaller.js');
+      return uninstallMuseCode();
+    }},
     { label: 'OMP hooks', fn: async () => {
       const { uninstallOmpHooks } = await import('../../services/integrations/OmpHooksInstaller.js');
       return uninstallOmpHooks();

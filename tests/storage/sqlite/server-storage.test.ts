@@ -160,6 +160,29 @@ describe('server-owned sqlite storage boundary', () => {
     });
   });
 
+  it('bounds the active API-key prefix lookup like the Postgres one', () => {
+    withDb(db => {
+      const projects = new ProjectsRepository(db);
+      const auth = new AuthRepository(db);
+      const project = projects.create({ name: 'Prefix bound' });
+      const teamId = 'team-prefix';
+      db.prepare("INSERT INTO teams (id, name, created_at_epoch, updated_at_epoch) VALUES (?, 'Prefix', 0, 0)").run(teamId);
+
+      for (let i = 0; i < 10; i++) {
+        auth.createApiKey({
+          teamId,
+          projectId: project.id,
+          name: `key-${i}`,
+          keyHash: `hash-${i}`,
+          prefix: 'sk-shared',
+          scopes: ['memory:read']
+        });
+      }
+
+      expect(auth.listActiveApiKeysByPrefix('sk-shared')).toHaveLength(8);
+    });
+  });
+
   it('does not require legacy worker tables to use server-owned repositories', () => {
     withDb(db => {
       const projects = new ProjectsRepository(db);
@@ -267,6 +290,26 @@ describe('server-owned sqlite storage boundary', () => {
   it('degrades malformed JSON fields to empty values', () => {
     expect(parseJsonObject('{not-json')).toEqual({});
     expect(parseJsonArray('{not-json')).toEqual([]);
+  });
+
+  it('does not log the malformed column value when JSON parsing fails', () => {
+    const warnSpy = spyOn(logger, 'warn');
+    try {
+      expect(parseJsonObject('{"marker":"serde-secret"} trailing')).toEqual({});
+      expect(parseJsonArray('["serde-secret"] trailing')).toEqual([]);
+      // Unquoted tokens end up in the parse error message itself.
+      expect(parseJsonObject('{"marker": serde-secret}')).toEqual({});
+      expect(parseJsonArray('[serde-secret]')).toEqual([]);
+      expect(warnSpy).toHaveBeenCalled();
+      for (const call of warnSpy.mock.calls) {
+        const logged = call
+          .map(arg => (arg instanceof Error ? `${arg.message} ${arg.stack}` : JSON.stringify(arg)))
+          .join(' ');
+        expect(logged).not.toContain('serde-secret');
+      }
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 
   it('treats FTS5 operator words as literal search terms', () => {
