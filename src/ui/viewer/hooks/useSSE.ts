@@ -56,7 +56,6 @@ export function useSSE(handlers: StreamHandlers) {
   const [prompts, setPrompts] = useState<UserPrompt[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [queueDepth, setQueueDepth] = useState(0);
   const [isConnected, setIsConnected] = useState(false);
   const [syncStatus, setSyncStatus] = useState(() => presentSync(null, null, performance.now()));
   const eventSourceRef = useRef<EventSource | null>(null);
@@ -153,9 +152,8 @@ export function useSSE(handlers: StreamHandlers) {
         if (!response.ok) return;
         const status = await response.json();
         if (!closed && !controller.signal.aborted && version === processingVersion
-          && typeof status.isProcessing === 'boolean' && Number.isSafeInteger(status.queueDepth) && status.queueDepth >= 0) {
+          && typeof status.isProcessing === 'boolean') {
           setIsProcessing(status.isProcessing);
-          setQueueDepth(status.queueDepth);
         }
       } catch {
         // Keep the last known status through a temporary worker outage.
@@ -275,9 +273,8 @@ export function useSSE(handlers: StreamHandlers) {
           case 'processing_status':
             if (typeof data.isProcessing === 'boolean') {
               processingVersion++;
-              console.log('[SSE] Processing status:', data.isProcessing, 'Queue depth:', data.queueDepth);
+              console.log('[SSE] Processing status:', data.isProcessing);
               setIsProcessing(data.isProcessing);
-              setQueueDepth(data.queueDepth || 0);
             }
             break;
         }
@@ -319,7 +316,6 @@ export function useSSE(handlers: StreamHandlers) {
     prompts,
     projects,
     isProcessing,
-    queueDepth,
     isConnected,
     syncStatus,
     captureLiveVersion,

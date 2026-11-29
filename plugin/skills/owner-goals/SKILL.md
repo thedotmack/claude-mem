@@ -15,7 +15,7 @@ Each one carries the owner's own words with the date and time they typed them.
 
 **Language.** Write the map, every title, goal and rule, and the human summary in the human language most of the owner's prompts are written in, ignoring code, file paths, URLs, repository and product names. Quotes stay exact. When updating saved goals, a kept item keeps its title and a kept rule its wording (see below), so the requests linked to it and the owner's decisions in My Rules stay attached; only new items and new text follow this.
 
-`${CLAUDE_SKILL_DIR}` is the folder holding this file. The scripts use the Python 3 standard library.
+`${CLAUDE_SKILL_DIR}` is the folder holding this file. The scripts use the Python 3 standard library; the rejected rules are read with `bun` (installed with claude-mem) by the request-progress skill's CLI beside this one.
 
 Use Python 3.9 or newer. On Windows, replace `python3` below with `python -X utf8` (or `py -3 -X utf8` when using the Python launcher); the Microsoft Store `python3` alias is not an installed interpreter.
 
@@ -44,6 +44,12 @@ First save the focus areas already in My Focus, so the map can say which of them
 python3 "${CLAUDE_SKILL_DIR}/scripts/save_goals.py" --print-focus-areas > "<folder>/focus-areas.json"
 ```
 
+Then save the rules the owner rejected in My Rules, so no rule written here proposes one of them again:
+
+```bash
+bun "${CLAUDE_SKILL_DIR}/../request-progress/scripts/request-groups.mjs" dismissed-rules > "<folder>/dismissed-rules.json"
+```
+
 `owner-prompts.md` is large, so a subagent reads it. Give it this task, with the paths filled in:
 
 > Read `<folder>/owner-prompts.md` in full. It holds only prompts the owner typed. Write `<folder>/owner-map.md`, a map of what the owner wants and cares about, with these sections:
@@ -66,6 +72,8 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/save_goals.py" --print-focus-areas > "<fold
 > 3. Could you ask for things *inside* it? Then it is a **focus area**.
 >
 > A statement that holds two parts is split. "Ship everything end to end without me publishing" is a focus area (releases) and a rule (carry work through release without the owner publishing). Each part gets its own quotes. A statement is never saved as two kinds of the same thing: an ask is never also an area, and a rule is never also an ask.
+>
+> `<folder>/dismissed-rules.json` lists, under `dismissedRules`, the rules the owner rejected in My Rules. Never write one of them as a rule again, in any wording: a rule that says the same thing reworded, narrowed, widened or merged into another is that rejected rule. Leave it out.
 >
 > `<folder>/focus-areas.json` lists the focus areas already saved. For each focus area you write, judge whether it is one of those, whatever its name, and set `matches` to that area's `focusAreaId`, or to `null` when none is. Two of your areas never match the same saved area. Never match by name alone.
 >
@@ -92,11 +100,12 @@ python3 "${CLAUDE_SKILL_DIR}/scripts/save_goals.py" --print-focus-areas > "<fold
 
 ## Or update the saved goals
 
-When Goals were saved before (the saved `owner-goals.json`, or `work_state_read` with `list: "owner-goals"`), update them instead of mapping the whole window again. In step 1, add `--since "<YYYY-MM-DD HH:MM>"`, the saved `generated_at` as a local minute: the script also writes `new-owner-prompts.md` with only the prompts from that minute on. If it holds no prompts, save the saved goals again with a new `generated_at`. Otherwise save `focus-areas.json` as in step 2, read only `new-owner-prompts.md` and update the saved goals JSON:
+When Goals were saved before (the saved `owner-goals.json`, or `work_state_read` with `list: "owner-goals"`), update them instead of mapping the whole window again. In step 1, add `--since "<YYYY-MM-DD HH:MM>"`, the saved `generated_at` as a local minute: the script also writes `new-owner-prompts.md` with only the prompts from that minute on. If it holds no prompts, save the saved goals again with a new `generated_at`. Otherwise save `focus-areas.json` and `dismissed-rules.json` as in step 2, read only `new-owner-prompts.md` and update the saved goals JSON:
 
 - put each new statement through the three tests, in order; re-rank focus areas by recency × repetition × intensity, add new focus areas, asks and rules, and drop what the new prompts show is done or replaced;
 - keep each kept item's `title` exactly as it was, so the requests already linked to it stay linked; a goal that really changed gets a new title;
 - keep each kept rule's `when` and `then` exactly as they were, so the owner's decisions on it in My Rules stay attached;
+- never add a rule that `dismissed-rules.json` lists, in any wording (see step 2);
 - keep each kept focus area's `matches`, and set it for new ones from `focus-areas.json`;
 - add new quotes (newest first, two to four per item) copied exactly from `new-owner-prompts.md`, keep the older quotes as they are, and update `latest_at`, `times_asked` and `human_summary`.
 

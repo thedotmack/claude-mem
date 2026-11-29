@@ -19,15 +19,20 @@ import {
   readViewerTemplateHtml, UNTHROTTLED_TIMER_FLAGS,
 } from '../tests/helpers/chrome-devtools.js';
 
-/** Actual source/store and all RequestCards; no synthetic model or reduced card count. */
+/**
+ * Actual source/store, the Machine and sync page (pages/machine-sync.tsx: its Live feed row carries the feed's own
+ * state, its status line the cloud copy's) and a request row (components/request-rows.tsx RequestListRow) for every
+ * request; no synthetic model or reduced row count.
+ */
 export function compileMatrixWorkBrowser(hosted = false): string {
   return compileBrowserFixture(`
         import React from './src/ui/my-work/node_modules/react';
         import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
         import { createLocalSource } from './src/ui/my-work/src/live/local-source';
         import { useStore } from './src/ui/my-work/src/store';
-        import { LiveIndicator } from './src/ui/my-work/src/components/bits';
-        import { RequestCard } from './src/ui/my-work/src/components/request-card';
+        import { RequestListRow } from './src/ui/my-work/src/components/request-rows';
+        import { MachineAndSync } from './src/ui/my-work/src/pages/machine-sync';
+        import { useRequestHref } from './src/ui/my-work/src/lib/place-link';
         import { TooltipProvider } from './src/ui/my-work/src/components/ui/tooltip';
         window.React = React;
         const started = performance.now();
@@ -45,9 +50,9 @@ export function compileMatrixWorkBrowser(hosted = false): string {
         const subscribe = source.subscribeToLiveUpdates;
         source.subscribeToLiveUpdates = (onModel, onConnection) => subscribe(model => { if (metrics.sourceReadyMs === null) metrics.sourceReadyMs = performance.now() - started; onModel(model); }, onConnection);
         window.matrixStop = useStore.getState().startWorkSource(source);
-        function Fixture() { const load = useStore(state => state.work.load);
+        function Fixture() { const load = useStore(state => state.work.load); const hrefOf = useRequestHref();
           React.useEffect(() => { if (load.state === 'loaded' && metrics.firstUsefulMs === null) requestAnimationFrame(() => requestAnimationFrame(() => { if (metrics.firstUsefulMs === null) metrics.firstUsefulMs = window.matrixUseful = performance.now() - started; })); }, [load]);
-          return load.state === 'loaded' ? <TooltipProvider><LiveIndicator />{load.model.requests.map(request => <article key={request.id} data-matrix-request={request.id}><h2>{request.title}</h2><RequestCard request={request} onOpen={() => {}} onOpenFocus={() => {}} /></article>)}</TooltipProvider> : <p>Loading</p>; }
+          return load.state === 'loaded' ? <TooltipProvider><MachineAndSync /><ul>{load.model.requests.map(request => <li key={request.id} data-matrix-request={request.id}><RequestListRow request={request} href={hrefOf(request.id)} onOpen={() => {}} /></li>)}</ul></TooltipProvider> : <p>Loading</p>; }
         createRoot(document.getElementById('root')).render(<Fixture />);
       `);
 }

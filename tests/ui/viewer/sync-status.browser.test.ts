@@ -10,16 +10,18 @@ failOnCiWithoutChrome('CI requires Chrome for the viewer sync-status regression.
   const bundle = compileBrowserFixture(`
     import React from 'react';
     import { createRoot } from 'react-dom/client';
-    import { Header } from './src/ui/viewer/components/Header';
     import { useSSE } from './src/ui/viewer/hooks/useSSE';
+    import { t } from './src/ui/i18n';
     const nativeFetch = window.fetch.bind(window);
     window.fetch = (input, init) => new URL(String(input), location.href).origin !== location.origin
       ? Promise.resolve(Response.json({stargazers_count:0})) : nativeFetch(input, init);
+    // Memory's bar no longer shows the sync state (design pass Phase 11: it is on My Work's Machine and sync page); the
+    // stream still composes it, and the timeline's Cloud Sync offer reads it. This draws what the stream reports.
     function Screen() {
       const stream = useSSE({ onItemDeleted() {}, onSessionDeleted() {}, onLiveItem() {} });
-      return <Header projects={[]} currentFilter="" onFilterChange={() => {}} isProcessing={false} queueDepth={0}
-        themePreference="system" onThemeChange={() => {}} onContextPreviewToggle={() => {}}
-        isConnected={stream.isConnected} syncStatus={stream.syncStatus} />;
+      return <span data-sync-state={stream.syncStatus.state}>
+        {stream.isConnected ? t('Feed connected') : t('Feed disconnected')} · {t(stream.syncStatus.label)}
+      </span>;
     }
     createRoot(document.getElementById('root')).render(<Screen />);
     async function until(predicate) {

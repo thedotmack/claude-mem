@@ -44,7 +44,7 @@ export function memoryCount(rows: FeedItem[], repeats: Map<string, unknown[]>): 
 
 /**
  * The one counting rule for the timeline: memories, not drawn rows. A prompt
- * folded into "<n> times in a row" still counts each time, so the kind chips, the
+ * folded into "<n> times in a row" still counts each time, so the All types menu, the
  * "<n> of <m>" line, the pinned bar and the end line all count the same things.
  * Returns, for each row, how many memories come before it.
  */
@@ -68,7 +68,7 @@ type Translate = (english: string) => string;
  *   first-load | loading ──page fails────> failed ──Retry──> loading
  *   null ──end scrolls into view──> loading        more ──"Load older …"──> loading
  *
- * `first-load`: nothing is loaded yet (the timeline draws placeholder cards). `null`: more rows load by themselves
+ * `first-load`: nothing is loaded yet (the timeline draws placeholder rows). `null`: more rows load by themselves
  * when the end scrolls into view, so only the invisible trigger is drawn. `more`: the same point while a filter or
  * search is on; the reader asks for the next page with a button (under the empty words when no loaded row matches).
  * `empty`: no rows and nothing more to load. `no-match`: a filter or search hides every loaded row, and nothing more
@@ -112,9 +112,9 @@ export function feedEnding({ rowCount, loadedCount = rowCount, isLoading, hasMor
 }
 
 /**
- * Every searchable word of a feed row: what its card shows, so a word read on a card is found. An observation's
- * Facts view (facts, concepts, files read and modified) counts, as a summary's sections do, and so does every row's
- * "#id" (an observation's footer, a summary's "Session #id", a prompt's time details).
+ * Every searchable word of a feed row: what its row shows, opened or not, so a word read on a record is found. An
+ * observation's facts, concepts and files count, as a summary's sections do, and so does every row's "#id" (shown
+ * when the row is opened).
  */
 function searchableText(item: FeedItem): string {
   const parts = item.itemType === 'observation'

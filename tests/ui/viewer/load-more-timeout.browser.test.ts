@@ -38,8 +38,8 @@ failOnCiWithoutChrome('CI requires Chrome for the load-more timeout regression (
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     }
-    const retryLine = () => document.querySelector('.feed-ending--failed');
-    const retryButton = () => [...document.querySelectorAll('.feed-ending--failed button')].find(button => button.textContent === 'Retry');
+    const retryLine = () => document.querySelector('.mem-ending--failed');
+    const retryButton = () => [...document.querySelectorAll('.mem-ending--failed button')].find(button => button.textContent === 'Retry');
     const loaded = () => Number(document.querySelector('[aria-setsize]')?.getAttribute('aria-setsize') ?? 0);
     (async () => {
       try {
@@ -48,8 +48,8 @@ failOnCiWithoutChrome('CI requires Chrome for the load-more timeout regression (
         // Reach the end of the list: the next page is requested and the worker never answers it.
         // The end-of-list marker is drawn only once the summaries and prompts pages have answered too (App.tsx
         // isLoading), which on a busy machine can come after the observation rows show.
-        await until(() => !!document.querySelector('.feed-sentinel'), 'end-of-list marker');
-        document.querySelector('.feed-sentinel').scrollIntoView({ block: 'end' });
+        await until(() => !!document.querySelector('.mem-sentinel'), 'end-of-list marker');
+        document.querySelector('.mem-sentinel').scrollIntoView({ block: 'end' });
         await until(() => !!retryButton(), 'timeout line', ${PAGINATION_REQUEST_TIMEOUT_MS + 6000});
         const timedOut = retryLine().textContent;
         // Memory changes on the busy worker; the newest rows refresh successfully.
@@ -128,8 +128,8 @@ failOnCiWithoutChrome('CI requires Chrome for the load-more timeout regression (
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     }
-    const failedLine = () => document.querySelector('.feed-ending--failed');
-    const retryButton = () => [...document.querySelectorAll('.feed-ending--failed button')].find(button => button.textContent === 'Retry');
+    const failedLine = () => document.querySelector('.mem-ending--failed');
+    const retryButton = () => [...document.querySelectorAll('.mem-ending--failed button')].find(button => button.textContent === 'Retry');
     const loaded = () => Number(document.querySelector('[aria-setsize]')?.getAttribute('aria-setsize') ?? 0);
     const state = async () => (await originalFetch('/state')).json();
     (async () => {
@@ -139,8 +139,8 @@ failOnCiWithoutChrome('CI requires Chrome for the load-more timeout regression (
         // Reach the end: the older page is asked for, and the worker holds it.
         // The end-of-list marker is drawn only once the summaries and prompts pages have answered too (App.tsx
         // isLoading), which on a busy machine can come after the observation rows show.
-        await until(() => !!document.querySelector('.feed-sentinel'), 'end-of-list marker');
-        document.querySelector('.feed-sentinel').scrollIntoView({ block: 'end' });
+        await until(() => !!document.querySelector('.mem-sentinel'), 'end-of-list marker');
+        document.querySelector('.mem-sentinel').scrollIntoView({ block: 'end' });
         for (let tries = 0; tries < 400 && (await state()).olderPageAttempts < 1; tries++) await new Promise(resolve => setTimeout(resolve, 20));
         // Memory changes while that page is on its way; then its late error arrives.
         await originalFetch('/emit-change');
@@ -151,7 +151,7 @@ failOnCiWithoutChrome('CI requires Chrome for the load-more timeout regression (
         const failed = failedLine().textContent;
         // G17: the plain sentence shows; the server's reason is folded under Details, in monospace.
         const details = failedLine().querySelector('details');
-        const parts = { plain: failedLine().querySelector('.feed-ending-plain')?.textContent ?? null, visible: failedLine().innerText,
+        const parts = { plain: failedLine().querySelector('.mem-ending-plain')?.textContent ?? null, visible: failedLine().innerText,
           folded: details ? !details.open : null, summary: details?.querySelector('summary')?.textContent ?? null,
           reason: details?.querySelector('pre')?.textContent ?? null, font: details ? getComputedStyle(details.querySelector('pre')).fontFamily : null };
         // A later change refreshes the newest rows; the failure stays.
