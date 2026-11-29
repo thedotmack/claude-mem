@@ -161,11 +161,11 @@ describe('UI language catalogs', () => {
     }
   });
 
-  // Setup's own screens only: My Work's pages still have such calls without entries (their track's to fix).
-  it('every word a setup t() call picks with a ternary has a catalog entry', () => {
+  // Setup's own screens and the memory viewer: My Work's pages still have such calls without entries (their track's to fix).
+  it('every word a setup or viewer t() call picks with a ternary has a catalog entry', () => {
     const catalog = { ...viewerZh, ...myworkZh, ...setupZh, ...settingsZh };
-    assert.deepEqual(conditionalTranslationKeys(join(UI_ROOT, 'my-work/src/setup')).filter(({ key }) => !(key in catalog))
-      .map(({ path, key }) => `${path}: ${key}`), []);
+    assert.deepEqual(['my-work/src/setup', 'viewer'].flatMap(folder => conditionalTranslationKeys(join(UI_ROOT, folder)))
+      .filter(({ key }) => !(key in catalog)).map(({ path, key }) => `${path}: ${key}`), []);
   });
 
   // Turkish reads the My Work catalog alone (core.ts), so words that only the setup or viewer catalogs carry, such as

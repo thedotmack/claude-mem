@@ -69,7 +69,7 @@ for (const scope of ['project', 'session']) {
           };
           const deadline = Date.now() + 2500;
           while (!document.body.textContent.includes('A_NEXT_PAGE') && Date.now() < deadline) {
-            document.querySelector('.feed-content')?.lastElementChild?.scrollIntoView({ block: 'end' });
+            document.querySelector('.mem-feed .mem-page')?.lastElementChild?.scrollIntoView({ block: 'end' });
             await new Promise(resolve => setTimeout(resolve, 20));
           }
           report.continued = document.body.textContent.includes('A_NEXT_PAGE');

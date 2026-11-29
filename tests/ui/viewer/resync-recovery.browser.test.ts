@@ -20,7 +20,7 @@ failOnCiWithoutChrome('CI requires Chrome for bounded resync recovery.');
       [...document.querySelectorAll('button')].find(b=>b.textContent==='Refresh latest memories').click();
       await until(()=>has('NEW_1200_END') && has('Showing the newest memories.') && !document.querySelector('[role="alert"]'),'reset');
       const resetWorked = !has('OLD_1_END');
-      document.querySelector('.feed-content').lastElementChild.scrollIntoView({block:'end'});
+      document.querySelector('.mem-feed .mem-page').lastElementChild.scrollIntoView({block:'end'});
       await until(()=>has('NEW_1150_END'),'older after reset');
       await fetch('/result',{method:'POST',body:JSON.stringify({keptOld,resetWorked,older:true})});
     }catch(error){await fetch('/result',{method:'POST',body:JSON.stringify({failure:String(error)})});}})();

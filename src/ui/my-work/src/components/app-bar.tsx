@@ -136,7 +136,7 @@ function BrandLink() {
     <Req ids={['R10.4']}>
       <a href={href} onClick={placeLinkPress(() => useStore.getState().goToPage('work'))}
         className="touch-target-size inline-flex shrink-0 items-center gap-2 rounded-lg text-brand-phone whitespace-nowrap text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 lg:gap-2.5 lg:text-brand">
-        <CmemMark className="size-7 text-[#D86441] lg:size-8.5" />
+        <CmemMark className="size-7 text-brand-mark lg:size-8.5" />
         <span>claude-mem</span>
       </a>
     </Req>

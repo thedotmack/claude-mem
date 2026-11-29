@@ -12,6 +12,7 @@ import type { UsageReport } from '../live/usage.ts'
 import type { RuleSaveResult, WorkDataSource, WorkModel } from '../live/work-data-source.ts'
 import { createBoundStore } from './create-store.ts'
 import { OLDEST_MIGRATED_PREFERENCES_VERSION, PREFERENCES_STORAGE_KEY, PREFERENCES_VERSION } from './preferences.ts'
+import { THEME_CHOICE_STORAGE_KEY } from '../lib/theme.ts'
 import { activePlace, NO_PAGE_DETAILS, readRoute, REQUESTS_GROUPINGS, themeChoiceInUse, writeRoute } from './slices/view-slice.ts'
 import { CARD_GROUPS } from '../live/card-groups.ts'
 import { FOCUS_AREA_ORDERS } from '../live/focus-overview.ts'
@@ -23,7 +24,7 @@ import { conversationKey } from '../live/conversation-continuation.ts'
 import { NOT_SORTED_AREA, requestsAreaChoices } from '../live/requests-areas.ts'
 import { OTHER_FOCUS_AREA_ID } from '../data.ts'
 import type { FocusChangeRecord, StoreEnvironment } from './store-types.ts'
-import { MY_WORK_PLACES } from '../../../app-places.ts'
+import { FIND_WORK_PLACE, MY_WORK_PLACES } from '../../../app-places.ts'
 import { WORK_VIEW_SECTIONS } from '../../../../shared/work-view-pages.ts'
 
 /**
@@ -827,6 +828,9 @@ describe('where the person is', () => {
 
   it('each place opens the page its address names, and the bar marks the place each page sits under', () => {
     for (const place of MY_WORK_PLACES) assert.equal(readRoute(new URL(place.address, 'http://localhost/')).section, place.id, place.label)
+    // Memory's bar links to Find work by the address app-places gives it (design pass Phase 11): this page's own address.
+    assert.equal(readRoute(new URL(FIND_WORK_PLACE.address, 'http://localhost/')).section, 'find')
+    assert.equal(writeRoute(new URL('http://localhost/'), { section: 'find', openRequest: null, ...NO_PAGE_DETAILS }).href, new URL(FIND_WORK_PLACE.address, 'http://localhost/').href)
     const marked = (href: string) => { const route = readRoute(new URL(href)); return activePlace({ ...route, openRequest: route.requestId ? { id: route.requestId, fromLiveFeed: null, fallback: null } : null }) }
     // Focus areas' tabs and the Build story page reached from Past focus sit under Focus areas (design pass Phase 7).
     assert.deepEqual(['/', '/?view=focus', '/?view=suggested', '/?view=past-focus', '/?view=build-story', '/?focus=fa-sync', '/?focus=other', '/?view=requests', '/?view=review-stack', '/?view=rules&tab=dismissed']
@@ -1168,7 +1172,7 @@ describe('display preferences', () => {
     first.getState().setFocusArtwork('off')
     first.getState().goToPage('rules')
     const saved = JSON.parse(storage.items.get('claude-mem:my-work:preferences')!)
-    assert.deepEqual(saved.state, { sort: 'progress', focusArtwork: 'off', theme: 'system' })
+    assert.deepEqual(saved.state, { sort: 'progress', focusArtwork: 'off' }, 'the theme is saved apart, for My Work and Memory alike')
     const next = testStore({ storage }).store.getState().view
     assert.deepEqual([next.sort, next.focusArtwork, next.section], ['progress', 'off', 'work'])
   })
@@ -1206,7 +1210,7 @@ describe('display preferences', () => {
 
   it('G8: the theme is one saved choice; ?theme= wins for the visit, and choosing one in the menu saves it and drops ?theme=', () => {
     const storage = memoryStorage()
-    const saved = () => JSON.parse(storage.items.get('claude-mem:my-work:preferences')!).state.theme
+    const saved = () => storage.items.get(THEME_CHOICE_STORAGE_KEY) ?? null
     const first = testStore({ storage })
     assert.equal(themeChoiceInUse(first.store.getState().view), 'system', 'nothing saved: follow the system')
     first.store.getState().setTheme('dark')
@@ -1227,6 +1231,52 @@ describe('display preferences', () => {
     assert.deepEqual(visit.urls.at(-1), { href: 'http://localhost/', replace: true })
     assert.equal(saved(), 'system')
     assert.equal(themeChoiceInUse(visit.store.getState().view), 'system', 'a choice in the menu replaces the address theme')
+  })
+
+  it('Phase 11: the theme is saved under the key Memory reads, never in the display preferences', () => {
+    const storage = memoryStorage()
+    const { store } = testStore({ storage })
+    assert.equal(storage.items.get(THEME_CHOICE_STORAGE_KEY), undefined, 'starting writes nothing: the key stays empty until a choice')
+    store.getState().setTheme('dark')
+    store.getState().setSort('started')
+    assert.equal(storage.items.get(THEME_CHOICE_STORAGE_KEY), 'dark')
+    assert.equal('theme' in JSON.parse(storage.items.get(PREFERENCES_STORAGE_KEY)!).state, false)
+    // A choice Memory saved is My Work's on its next load.
+    storage.items.set(THEME_CHOICE_STORAGE_KEY, 'light')
+    assert.equal(themeChoiceInUse(testStore({ storage }).store.getState().view), 'light')
+  })
+
+  it('Phase 11: moves the theme it saved in the display preferences to the shared key once, when that key is empty', () => {
+    const storage = memoryStorage({ [PREFERENCES_STORAGE_KEY]: JSON.stringify({ version: PREFERENCES_VERSION, state: { sort: 'started', focusArtwork: 'off', theme: 'dark' } }) })
+    const first = testStore({ storage }).store
+    assert.deepEqual([first.getState().view.theme, storage.items.get(THEME_CHOICE_STORAGE_KEY)], ['dark', 'dark'], 'moved, so Memory has it too')
+    // The next save of the preferences leaves the old theme out, so it is never read from there again.
+    first.getState().setSort('progress')
+    assert.deepEqual(JSON.parse(storage.items.get(PREFERENCES_STORAGE_KEY)!).state, { sort: 'progress', focusArtwork: 'off' })
+    // Read once: a choice made in Memory afterwards wins, the old value no longer being anywhere to win over it.
+    storage.items.set(THEME_CHOICE_STORAGE_KEY, 'system')
+    assert.equal(testStore({ storage }).store.getState().view.theme, 'system')
+    // Every version the store migrates holds the theme in the same meaning; any other version is not read.
+    for (let version = OLDEST_MIGRATED_PREFERENCES_VERSION; version <= PREFERENCES_VERSION; version++) {
+      const old = memoryStorage({ [PREFERENCES_STORAGE_KEY]: JSON.stringify({ version, state: { theme: 'light' } }) })
+      assert.deepEqual([testStore({ storage: old }).store.getState().view.theme, old.items.get(THEME_CHOICE_STORAGE_KEY)], ['light', 'light'], `version ${version}`)
+    }
+    for (const version of [OLDEST_MIGRATED_PREFERENCES_VERSION - 1, PREFERENCES_VERSION + 1]) {
+      const unread = memoryStorage({ [PREFERENCES_STORAGE_KEY]: JSON.stringify({ version, state: { theme: 'light' } }) })
+      assert.deepEqual([testStore({ storage: unread }).store.getState().view.theme, unread.items.get(THEME_CHOICE_STORAGE_KEY)], ['system', undefined], `version ${version}`)
+    }
+  })
+
+  it('Phase 11: the shared key wins over a theme the display preferences still hold, and is left as it is', () => {
+    const storage = memoryStorage({
+      [THEME_CHOICE_STORAGE_KEY]: 'light',
+      [PREFERENCES_STORAGE_KEY]: JSON.stringify({ version: PREFERENCES_VERSION, state: { theme: 'dark' } }),
+    })
+    assert.equal(testStore({ storage }).store.getState().view.theme, 'light')
+    assert.equal(storage.items.get(THEME_CHOICE_STORAGE_KEY), 'light')
+    // A value in the shared key that is not a choice counts as none saved: the old preference is moved over it.
+    const unknown = memoryStorage({ [THEME_CHOICE_STORAGE_KEY]: 'sepia', [PREFERENCES_STORAGE_KEY]: JSON.stringify({ version: PREFERENCES_VERSION, state: { theme: 'dark' } }) })
+    assert.deepEqual([testStore({ storage: unknown }).store.getState().view.theme, unknown.items.get(THEME_CHOICE_STORAGE_KEY)], ['dark', 'dark'])
   })
 
   it('keeps existing preferences when artwork density is absent and remembers turning artwork off', () => {

@@ -9,7 +9,7 @@ import {
   type DevToolsPage, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
 import { THEME_PRE_PAINT_SCRIPT } from '../../../src/ui/my-work/src/lib/theme-pre-paint';
-import { THEME_CHOICES } from '../../../src/ui/my-work/src/lib/theme';
+import { THEME_CHOICE_STORAGE_KEY, THEME_CHOICES } from '../../../src/ui/my-work/src/lib/theme';
 import { FOCUS_AREAS_TABS, PAGE_FRAME } from '../../../src/ui/my-work/src/lib/page-frame';
 import { FIND_RESULT_GROUPS } from '../../../src/ui/my-work/src/live/find-work';
 import { WORK_VIEW_SECTIONS } from '../../../src/shared/work-view-pages';
@@ -251,7 +251,8 @@ beforeAll(async () => {
     };
     window.visibleIn = (selector) => [...document.querySelectorAll(selector)].filter(visible);
     window.isDark = () => document.documentElement.classList.contains('dark');
-    window.savedTheme = () => JSON.parse(localStorage.getItem('claude-mem:my-work:preferences') ?? '{}').state?.theme ?? null;
+    // The theme is saved under the key My Work and Memory share (src/ui/theme-choice.ts), not with the preferences.
+    window.savedTheme = () => localStorage.getItem(${JSON.stringify(THEME_CHOICE_STORAGE_KEY)});
     // The pinned bottom bar's edges, and where the page's own content ends.
     window.bottomBar = () => {
       const bar = document.querySelector('[data-slot="bottom-bar"]');
@@ -583,10 +584,10 @@ async function chooseInWorkspace(row: string, option: string) {
     // The bar's links carry it while it lasts, so a place opened in a new tab keeps the visit's theme.
     const linkThemes = `[...document.querySelectorAll('[data-slot="app-bar"] a[href]')].filter((link) => link.getAttribute('href') !== ${JSON.stringify(MEMORY_PLACE.address)}).map((link) => new URL(link.href).searchParams.get('theme'))`;
     expect(new Set(await page!.evaluate(linkThemes))).toEqual(new Set(['dark']));
-    // persist saves the preferences on every change; an unrelated one saves them without the address's theme.
+    // persist saves the preferences on every change; an unrelated one saves no theme, the address's least of all.
     await page!.evaluate("window.store.getState().setSort('started')");
     await page!.settle();
-    expect(await page!.evaluate('[window.isDark(), window.savedTheme()]')).toEqual([true, 'system']);
+    expect(await page!.evaluate('[window.isDark(), window.savedTheme()]')).toEqual([true, null]);
     // A choice on Workspace is the person's own: saved, and the address stops overriding it.
     await openWorkspace();
     expect(await page!.evaluate(`[...document.querySelectorAll('main [data-workspace-row] > button')].find((button) => button.textContent.trim().startsWith('Theme')).textContent`)).toContain('Dark mode');

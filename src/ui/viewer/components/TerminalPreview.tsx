@@ -1,16 +1,16 @@
-import React, { useMemo, useRef, useLayoutEffect, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import AnsiToHtml from 'ansi-to-html';
 import DOMPurify from 'dompurify';
 import { useI18n } from '../../i18n';
 import { previewFacts, type PreviewShortening } from '../utils/settings-preview';
 import { CopyButton } from './CopyButton';
-import { InfoIcon } from './icons';
+import { CheckIcon, InfoIcon } from './icons';
 
 interface TerminalPreviewProps {
   content: string;
   isLoading?: boolean;
   className?: string;
-  /** What the preview shows, e.g. "claude · my-project", on the strip above the text. */
+  /** What the preview shows, e.g. "claude · my-project": the text's accessible name (the page's selects show it). */
   label?: string;
   /** Shown with the shortened note: opens everything the preview left out somewhere it can all be read. */
   onShowAll?: () => void;
@@ -21,7 +21,7 @@ interface TerminalPreviewProps {
  * human preview with these ANSI colours (src/services/context/types.ts): cyan day headings, yellow summary
  * rows, magenta "Previously", red warnings, gray and dim details. On the preview's well (--color-bg-primary)
  * each token below is held to 4.5:1 in both themes by tests/viewer/viewer-token-contrast.test.ts (the log
- * tokens are the logs drawer's terminal palette) and by tests/viewer/settings-dialog.test.ts.
+ * tokens are the logs page's terminal palette) and by tests/viewer/settings-dialog.test.ts.
  */
 const ANSI_THEME_COLOURS: Record<number, string> = {
   0: 'var(--color-text-primary)', 1: 'var(--color-log-error)', 2: 'var(--color-log-success)', 3: 'var(--color-log-warn)',
@@ -47,15 +47,10 @@ const SHORTENED_WORDS: Record<PreviewShortening, (t: (english: string) => string
 
 export function TerminalPreview({ content, isLoading = false, className = '', label, onShowAll }: TerminalPreviewProps) {
   const { t } = useI18n();
-  const preRef = useRef<HTMLPreElement>(null);
-  const scrollTopRef = useRef(0);
   const [wordWrap, setWordWrap] = useState(true);
   const facts = useMemo(() => previewFacts(content), [content]);
 
   const html = useMemo(() => {
-    if (preRef.current) {
-      scrollTopRef.current = preRef.current.scrollTop;
-    }
     if (!facts.body) return '';
     const convertedHtml = ansiConverter.toHtml(facts.body);
     return DOMPurify.sanitize(convertedHtml, {
@@ -66,46 +61,38 @@ export function TerminalPreview({ content, isLoading = false, className = '', la
     });
   }, [facts.body]);
 
-  useLayoutEffect(() => {
-    if (preRef.current && scrollTopRef.current > 0) {
-      preRef.current.scrollTop = scrollTopRef.current;
-    }
-  }, [html]);
-
   return (
-    <div className={`terminal-preview${className ? ` ${className}` : ''}`}>
-      <div className="terminal-strip">
-        <span className="terminal-strip-label">{label}</span>
-        <span className="terminal-strip-actions">
-          <button type="button" className="terminal-strip-btn" aria-pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
-            {t('Wrap lines')}
-          </button>
-          <CopyButton text={() => facts.plainText} label={t('Copy')} className="terminal-strip-btn" />
-        </span>
+    <div className={`context-preview${className ? ` ${className}` : ''}`}>
+      <div className="mem-footeracts context-preview-tools">
+        <button type="button" className="mem-btn context-preview-wrap" aria-pressed={wordWrap} onClick={() => setWordWrap(!wordWrap)}>
+          {/* The check says the lines wrap; aria-pressed says it to a screen reader. */}
+          {wordWrap && <CheckIcon size={18} />}
+          {t('Wrap lines')}
+        </button>
+        <CopyButton text={() => facts.plainText} label={t('Copy preview')} className="mem-btn" />
       </div>
 
-      {isLoading ? (
-        <div className="terminal-loading">{t('Loading preview...')}</div>
-      ) : (
-        <div className="terminal-body">
-          {/* Focusable so the keyboard can scroll it; named so a screen reader says what it is. */}
+      <div className="context-preview-box">
+        {isLoading ? (
+          <div className="context-preview-loading" role="status">{t('Loading preview...')}</div>
+        ) : (
+          // Focusable so the keyboard can scroll it sideways when lines do not wrap; named so a screen reader says what it is.
           <pre
-            ref={preRef}
-            className={`terminal-text${wordWrap ? ' terminal-text--wrap' : ''}`}
+            className={`context-preview-text${wordWrap ? ' context-preview-text--wrap' : ''}`}
             tabIndex={0}
             aria-label={label ? `${t('Saved context preview')}: ${label}` : t('Saved context preview')}
             dangerouslySetInnerHTML={{ __html: html }}
           />
-        </div>
-      )}
+        )}
 
-      {!isLoading && facts.shortened && (
-        <div className="terminal-note">
-          <InfoIcon size={16} />
-          <span>{SHORTENED_WORDS[facts.shortened](t)}</span>
-          {onShowAll && <button type="button" className="link-button" onClick={onShowAll}>{t('Show all in the timeline')}</button>}
-        </div>
-      )}
+        {!isLoading && facts.shortened && (
+          <div className="context-preview-note">
+            <InfoIcon size={16} />
+            <span>{SHORTENED_WORDS[facts.shortened](t)}</span>
+            {onShowAll && <button type="button" className="mem-textbtn" onClick={onShowAll}>{t('Show all in the timeline')}</button>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

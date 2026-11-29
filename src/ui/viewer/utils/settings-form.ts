@@ -1,8 +1,9 @@
 import type { Settings } from '../types';
 
 /**
- * The Settings dialog's sections, in list order. One definition: the section list, the panels and the
- * words for each (SECTION_WORDS in ContextSettingsModal.tsx, a Record over this type) take it from here.
+ * Memory settings' categories, in list order. One definition: the addresses (#/settings/<category>, memory-route.ts),
+ * the column and the phone's select, the panels and the words for each (SECTION_WORDS in ContextSettingsModal.tsx, a
+ * Record over this type) take it from here.
  * One section shows at a time; the others stay one click away in the list.
  */
 export const SETTINGS_SECTIONS = ['loading', 'display', 'context', 'images', 'backups', 'provider', 'fallbacks', 'advanced'] as const;
@@ -24,7 +25,7 @@ export const SETTING_RANGES = {
 export type RangedSetting = keyof typeof SETTING_RANGES;
 
 /**
- * What the dialog's footer says about the form. One writer: settingsFooterState() below; the dialog words
+ * What the settings page's footer says about the form. One writer: settingsFooterState() below; the page words
  * each state through FOOTER_WORDS, a Record<SettingsFooterState, …> in ContextSettingsModal.tsx.
  *
  *   loading ──GET answers──> clean ──a field changes──> dirty ──Save──> saving ──saved──> saved
@@ -40,7 +41,7 @@ export function settingsFooterState({ isLoaded, loadError, isSaving, changedCoun
   isSaving: boolean;
   /** How many settings the form changed and did not save yet. */
   changedCount: number;
-  /** When this dialog last saw a save succeed with nothing changed since; null otherwise. */
+  /** When the settings pages last saw a save succeed with nothing changed since; null otherwise (useSettingsDraft). */
   savedAt: number | null;
 }): SettingsFooterState {
   if (!isLoaded) return loadError ? 'load-failed' : 'loading';

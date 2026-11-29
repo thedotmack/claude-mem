@@ -40,8 +40,14 @@ export const MEMORY_PLACE = { label: 'Memory', address: '/viewer' } as const
 
 /**
  * Memory's own pages that My Work links to: its settings (the Workspace page) and its search of loaded memories with
- * the words typed in Find work. The memory viewer opens its timeline for any address it does not read yet; reading
- * these two is design pass Phase 11's (`#/settings/<section>` and `#/?find=<words>`).
+ * the words typed in Find work. The memory viewer reads both (src/ui/viewer/utils/memory-route.ts: `#/settings`, which
+ * opens the first category, and `#/?find=<words>`, which opens the timeline with the words in its find box).
  */
 export const MEMORY_SETTINGS_ADDRESS = `${MEMORY_PLACE.address}#/settings`
 export const memoryFindAddress = (words: string): string => `${MEMORY_PLACE.address}#/?find=${encodeURIComponent(words)}`
+
+/**
+ * Find work, My Work's page (`?view=find`), as the memory viewer's bar links to it: Memory draws the same bar, and its
+ * Find work opens My Work's page (a full page load). Its words go through t() like the places'.
+ */
+export const FIND_WORK_PLACE = { label: 'Find work', address: '/?view=find' } as const

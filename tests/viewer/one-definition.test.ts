@@ -15,7 +15,7 @@ const sources = files(VIEWER).map(path => ({ path: relative(VIEWER, path), text:
 const where = (pattern: RegExp) => sources.filter(({ text }) => pattern.test(text)).map(({ path }) => path).sort();
 
 describe('one definition each', () => {
-  it('one word-search rule for the timeline, a session page, the Sessions list, the project picker and the logs drawer', () => {
+  it('one word-search rule for the timeline, a session page, the Sessions list, the project picker and the logs page', () => {
     expect(where(/\.every\(\s*word\s*=>/)).toEqual(['utils/search.ts']);
     expect(where(/function (lineHasWords|matchesWords)\b/)).toEqual([]);
   });
@@ -24,7 +24,7 @@ describe('one definition each', () => {
     expect(where(/function isPlainClick\b/)).toEqual(['utils/links.ts']);
   });
 
-  it('one short-time formatter, the logs drawer\'s seconds included', () => {
+  it('one short-time formatter, the logs page\'s seconds included', () => {
     expect(where(/toLocaleTimeString\(/)).toEqual(['utils/formatters.ts']);
     expect(where(/\bformatClockTime\b/)).toEqual([]);
   });
@@ -37,13 +37,9 @@ describe('one definition each', () => {
     expect(readFileSync(join(VIEWER, 'hooks/useFeedItemDelete.ts'), 'utf-8')).toMatch(/One writer: useDeletes/);
   });
 
-  it('one row-window threshold for the timeline, session pages, the Sessions list and the logs drawer', () => {
+  it('one row-window threshold for the timeline, session pages, the Sessions list and the logs page', () => {
     expect(where(/THRESHOLD = \d/)).toEqual(['components/WindowedFeed.tsx']);
-    expect(readFileSync(join(VIEWER, 'components/LogsModal.tsx'), 'utf-8')).toMatch(/import \{ FEED_WINDOW_THRESHOLD \} from '\.\/WindowedFeed'/);
-  });
-
-  it('one row-overflow watcher for every sideways row with a hidden scrollbar', () => {
-    expect(where(/new ResizeObserver\(update\)/)).toEqual(['hooks/useRowOverflow.ts']);
+    expect(readFileSync(join(VIEWER, 'components/LogsPage.tsx'), 'utf-8')).toMatch(/import \{ FEED_WINDOW_THRESHOLD \} from '\.\/WindowedFeed'/);
   });
 
   it('no prop that nothing passes', () => {

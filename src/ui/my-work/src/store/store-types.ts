@@ -150,7 +150,7 @@ export interface ViewState {
   /** Sample mode's place and TeamBrain switches. Outside sample mode the place comes from the source. */
   workspace: Workspace
   showSpec: boolean
-  /** Decision G8: the person's own choice, saved with the display preferences. */
+  /** Decision G8: the person's own choice, saved for My Work and Memory alike (src/ui/theme-choice.ts). */
   theme: ThemeChoice
   /**
    * `?theme=` in the address this visit opened with: it wins over `theme` for this visit only and is never saved (G8),

@@ -226,6 +226,7 @@
     --color-accent-border: var(--accent-border);
     --color-place-active: var(--place-active);
     --color-place-active-foreground: var(--place-active-foreground);
+    --color-brand-mark: var(--brand-mark);
     /* A sub focus card with work moving (design pass Phase 8; design.css `.subcard.highlight`): Codex's --greenbg, which is
        the active place's fill, at 37% over the card, in both themes. Its edge is the goal family's (Codex's --leadline). */
     --color-sub-card-highlight: color-mix(in srgb, var(--place-active) 37%, var(--card));
@@ -253,7 +254,7 @@
 /*
  * One visual language (My Work design pass, Phase 3; Codex D21): Codex's ink-and-paper palette with one green action
  * colour, copied from its design.css (codex-astra/.review/design.css lines 3-4) into these token names. The orange brain
- * mark keeps its own colour (components/brand.tsx). Mapping: --bg to --background; --paper to --card and --popover;
+ * mark keeps its own colour (--brand-mark). Mapping: --bg to --background; --paper to --card and --popover;
  * --alt to --muted, --secondary and --accent; --ink to --foreground; --muted to --muted-foreground; --line to --border;
  * --button and --onbutton to --primary and --primary-foreground; --focus to --ring; --green and --greenbg to the active
  * place (--place-active) and to working; --amber and --amberbg to attention (your move); --purple to done-not-checked;
@@ -363,6 +364,9 @@
     --image-viewer-backdrop: rgb(17 22 18 / 0.7);
     /* What Dialog dims the page with: the same darkest green-black, lighter, so the page stays readable. */
     --overlay-dim: rgb(17 22 18 / 0.4);
+    /* The brain mark's own orange beside the product name, the same in both themes and in Memory (viewer-template.html
+       --color-brand-mark); the mark fills with currentColor (src/ui/brand-mark.ts). */
+    --brand-mark: #d86441;
 }
 
 .dark {
@@ -455,6 +459,7 @@
     --image-viewer-backdrop: rgb(17 22 18 / 0.75);
     /* Stronger in dark, where the page is already dark. */
     --overlay-dim: rgb(17 22 18 / 0.6);
+    --brand-mark: #d86441;
 }
 
 @layer base {

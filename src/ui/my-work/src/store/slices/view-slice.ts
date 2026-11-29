@@ -8,7 +8,7 @@ import { isRequestPart } from '../../live/request-page.ts'
 import { isRulesTab, OPENING_RULES_TAB } from '../../live/rules-page.ts'
 import { FOCUS_AREA_ORDERS } from '../../live/focus-overview.ts'
 import { MONTH_ORDERS } from '../../live/past-focus.ts'
-import { isThemeChoice, type ThemeChoice } from '../../lib/theme.ts'
+import { isThemeChoice, savedThemeChoice, saveThemeChoice, type ThemeChoice } from '../../lib/theme.ts'
 import { requestsAreaChoices, type RequestsArea } from '../../live/requests-areas.ts'
 import { resolveFocusAreaId } from '../../live/to-focus-model.ts'
 import { usageReport } from '../../live/usage.ts'
@@ -329,8 +329,8 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
       scrollAsk: openingScroll ? scrollAsk(openingScroll) : null,
       workspace: { mode: 'home', team: false, connected: false },
       showSpec: false,
-      // The saved choice replaces this when there is one (create-store.ts merge); `?theme=` sits beside it.
-      theme: 'system',
+      // The choice saved for My Work and Memory (src/ui/theme-choice.ts), else the system; `?theme=` sits beside it.
+      theme: savedThemeChoice(environment.storage ?? undefined),
       themeForThisVisit: route.theme,
       sort: 'attention',
       // The areas' pictures open compact (page-01): on Home's and Focus areas' cards, an area's header and Find work.
@@ -519,6 +519,8 @@ export const createViewSlice = (environment: StoreEnvironment): SliceCreator<Vie
         url.searchParams.delete('theme')
         environment.writeUrl(url, true)
       }
+      // Saved under the key Memory reads too, so Memory opens in it (design pass Phase 11).
+      saveThemeChoice(theme, environment.storage ?? undefined)
       set((state) => { state.view.theme = theme; state.view.themeForThisVisit = null })
     },
     setSort: (sort) => set((state) => { state.view.sort = sort }),

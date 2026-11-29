@@ -55,7 +55,7 @@ export const SYNC_VIEWER_SENTENCES = {
   unconfirmed: 'Cloud freshness has not been confirmed.',
 } as const;
 
-/** The short label for each sync state (the classic viewer's header and My Work's Machine and sync page word it by t()). */
+/** The short label for each sync state (My Work's Machine and sync page words it by t(); Memory's bar shows no sync state). */
 export const SYNC_STATE_LABELS: Record<SyncStatusForDisplay['state'], string> = {
   unconfigured: 'Cloud sync off', unknown: 'Cloud freshness unknown', current: 'Cloud data current',
   'catching-up': 'Cloud catching up', paused: 'Cloud sync paused', offline: 'Cloud sync unavailable',
@@ -75,8 +75,8 @@ function joinSyncDetail(parts: SyncDetailParts, t: (english: string) => string):
 }
 
 /**
- * The sync state's full words in the reader's language (`t`): the one rule for them, which the classic viewer's
- * header and My Work's Machine and sync page both take, as presentSync takes it for the English `detail`. A presentation
+ * The sync state's full words in the reader's language (`t`): the one rule for them, which My Work's Machine and sync
+ * page takes, as presentSync takes it for the English `detail`. A presentation
  * built without its parts (detailParts) keeps its English detail as it is.
  */
 export function syncDetailWords(sync: Pick<SyncPresentation, 'detail' | 'detailParts'>, t: (english: string) => string): string {
