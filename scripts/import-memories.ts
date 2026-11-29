@@ -3,7 +3,7 @@
 import { existsSync } from 'fs';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../src/shared/paths.js';
-import { formatHostForUrl } from '../src/shared/worker-url.js';
+import { formatHostForUrl, normalizeWorkerBaseUrl } from '../src/shared/worker-url.js';
 import { readJsonFileWithBom } from '../src/shared/atomic-json.js';
 import { WORKER_JSON_BODY_LIMIT_BYTES } from '../src/shared/worker-http-limits.js';
 import { normalizePlatformSource } from '../src/shared/platform-source.js';
@@ -13,13 +13,22 @@ const workerSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
 // 127.0.0.1 (#2992); a raw process.env read here would bypass both.
 const WORKER_HOST = workerSettings.CLAUDE_MEM_WORKER_HOST;
 const WORKER_PORT = process.env.CLAUDE_MEM_WORKER_PORT || workerSettings.CLAUDE_MEM_WORKER_PORT;
-const WORKER_URL = `http://${formatHostForUrl(WORKER_HOST)}:${WORKER_PORT}`;
+
+// An explicit CLAUDE_MEM_WORKER_URL wins over host and port, and an invalid
+// one fails instead of silently pointing the transfer at a different worker
+// (#6528) — the shared client's getWorkerBaseUrl has the same rule. Host and
+// port supply the base only when the URL is unset. Pure, so every request in
+// one run resolves the same base from the module-level settings snapshot.
+function workerUrl(): string {
+  return normalizeWorkerBaseUrl(workerSettings.CLAUDE_MEM_WORKER_URL)
+    || `http://${formatHostForUrl(WORKER_HOST)}:${WORKER_PORT}`;
+}
 
 const IMPORT_KINDS = ['sessions', 'summaries', 'observations', 'prompts'] as const;
 type ImportKind = typeof IMPORT_KINDS[number];
 
 async function postImport(body: string) {
-  const response = await fetch(`${WORKER_URL}/api/import`, {
+  const response = await fetch(`${workerUrl()}/api/import`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
   });
   if (!response.ok) {
@@ -128,13 +137,24 @@ async function importMemories(inputFile: string) {
   console.log(`   • ${exportData.totalPrompts} prompts`);
   console.log('');
 
+  // The readiness check is the first request, so the explicit URL is resolved
+  // here: an invalid CLAUDE_MEM_WORKER_URL stops the transfer before anything
+  // is sent, with the reason on screen instead of a fallback to host and port.
+  let workerBase: string;
   try {
-    const healthCheck = await fetch(`${WORKER_URL}/api/stats`);
+    workerBase = workerUrl();
+  } catch (error) {
+    console.error(`❌ ${(error as Error).message}`);
+    process.exit(1);
+  }
+
+  try {
+    const healthCheck = await fetch(`${workerBase}/api/stats`);
     if (!healthCheck.ok) {
       throw new Error('Worker not responding');
     }
   } catch (error) {
-    console.error(`❌ Worker not running at ${WORKER_URL}`);
+    console.error(`❌ Worker not running at ${workerBase}`);
     console.error('   Please ensure the claude-mem worker is running.');
     process.exit(1);
   }
