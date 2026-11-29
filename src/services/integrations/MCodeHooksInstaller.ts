@@ -172,26 +172,41 @@ export function uninstallMCode(dataDir: string = mcodeDataDir()): number {
   }
 }
 
-export function checkMCodeStatus(dataDir: string = mcodeDataDir()): number {
+/**
+ * What `claude-mem mcode status` reports; readMCodeStatus is its one writer.
+ * Only `installed` means capture and recall can work.
+ */
+export type MCodeStatus = 'installed' | 'disabled' | 'not-installed' | 'unreadable';
+
+export const MCODE_STATUS_LABELS: Record<MCodeStatus, string> = {
+  installed: 'installed',
+  disabled: 'disabled, "enabled" is not true so MiniMax Code does not run them',
+  'not-installed': 'not installed',
+  unreadable: 'unreadable config',
+};
+
+export function readMCodeStatus(dataDir: string = mcodeDataDir()): { status: MCodeStatus; detail?: string } {
   const hooksPath = path.join(dataDir, 'hooks.json');
+  let file: MCodeHooksFile;
   try {
-    const file = readHooksFile(hooksPath);
-    const installed = Object.values(file.hooks ?? {}).some((rules) => Array.isArray(rules)
-      && rules.some((rule) => Array.isArray(rule?.hooks) && rule.hooks.some(isClaudeMemMCodeHook)));
-    if (!installed) {
-      console.log('  MiniMax Code hooks: not installed');
-      return 1;
-    }
-    if (file.enabled !== true) {
-      console.log(`  MiniMax Code hooks: disabled, "enabled" is not true in ${hooksPath}`);
-      return 1;
-    }
-    console.log(`  MiniMax Code hooks: installed (${hooksPath})`);
-    return 0;
+    file = readHooksFile(hooksPath);
   } catch (error) {
-    console.error(`  MiniMax Code hooks: unreadable config (${(error as Error).message})`);
-    return 1;
+    return { status: 'unreadable', detail: (error as Error).message };
   }
+  const installed = Object.values(file.hooks ?? {}).some((rules) => Array.isArray(rules)
+    && rules.some((rule) => Array.isArray(rule?.hooks) && rule.hooks.some(isClaudeMemMCodeHook)));
+  if (!installed) return { status: 'not-installed' };
+  // MiniMax Code runs no hooks unless this is true; a missing key means off.
+  if (file.enabled !== true) return { status: 'disabled', detail: hooksPath };
+  return { status: 'installed', detail: hooksPath };
+}
+
+export function checkMCodeStatus(dataDir: string = mcodeDataDir()): number {
+  const { status, detail } = readMCodeStatus(dataDir);
+  const line = `  MiniMax Code hooks: ${MCODE_STATUS_LABELS[status]}${detail ? ` (${detail})` : ''}`;
+  if (status === 'unreadable') console.error(line);
+  else console.log(line);
+  return status === 'installed' ? 0 : 1;
 }
 
 export async function handleMCodeCommand(subcommand: string | undefined, _args: string[]): Promise<number> {

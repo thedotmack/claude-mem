@@ -8,6 +8,7 @@ import {
   installMCode,
   isClaudeMemMCodeHook,
   mcodeDataDir,
+  readMCodeStatus,
   uninstallMCode,
 } from '../../src/services/integrations/MCodeHooksInstaller.js';
 
@@ -110,5 +111,38 @@ describe('installMCode / uninstallMCode', () => {
     expect(installMCode(dataDir)).toBe(1);
     expect(readFileSync(hooksFile, 'utf-8')).toBe('[]');
     expect(String(error.mock.calls[0]?.[0])).toContain('refusing to overwrite');
+  });
+});
+
+describe('readMCodeStatus', () => {
+  test('installed after an install into an empty data dir', () => {
+    quiet();
+    const dataDir = scratchDataDir();
+    expect(installMCode(dataDir)).toBe(0);
+    expect(readMCodeStatus(dataDir).status).toBe('installed');
+  });
+
+  test.each([
+    ['false', false],
+    ['not a boolean', 'true'],
+  ])('disabled when "enabled" is %s, which install keeps', (_label, enabled) => {
+    quiet();
+    const dataDir = scratchDataDir();
+    write(path.join(dataDir, 'hooks.json'), { enabled, hooks: {} });
+    expect(installMCode(dataDir)).toBe(0);
+    expect(readMCodeStatus(dataDir)).toEqual({ status: 'disabled', detail: path.join(dataDir, 'hooks.json') });
+  });
+
+  test('not installed with no hooks.json, or with only user hooks', () => {
+    const dataDir = scratchDataDir();
+    expect(readMCodeStatus(dataDir).status).toBe('not-installed');
+    write(path.join(dataDir, 'hooks.json'), { enabled: true, hooks: { PostToolUse: [USER_HOOK] } });
+    expect(readMCodeStatus(dataDir).status).toBe('not-installed');
+  });
+
+  test('unreadable when hooks.json is not a JSON object', () => {
+    const dataDir = scratchDataDir();
+    writeFileSync(path.join(dataDir, 'hooks.json'), '[]');
+    expect(readMCodeStatus(dataDir).status).toBe('unreadable');
   });
 });

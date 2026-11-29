@@ -503,12 +503,25 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
         title: 'MiniMax Code: installing hooks + MCP',
         task: async (message) => {
           message('Loading MiniMax Code installer…');
-          const { installMCode } = await import('../../services/integrations/MCodeHooksInstaller.js');
+          const { installMCode, readMCodeStatus } = await import('../../services/integrations/MCodeHooksInstaller.js');
           message('Installing MiniMax Code hooks + MCP…');
           const { result, output } = await bufferConsole(async () => installMCode());
           if (result !== 0) {
             recordFailure('MiniMax Code: hooks + MCP installation failed', output);
             return `MiniMax Code: hooks + MCP installation failed ${styleText('red', 'FAIL')}`;
+          }
+          // The installer keeps a user's "enabled": false, and its warning is
+          // buffered away, so ask the status function like the ZCode task does.
+          if (readMCodeStatus().status === 'disabled') {
+            installerError(ErrorSeverity.WARN_CONTINUE, {
+              component: 'mcode',
+              ide: 'mcode',
+              phase: 'ide-install',
+              cause: new Error('MiniMax Code hooks installed, but "enabled" is false in hooks.json.'),
+              remediation: 'Set "enabled": true in ~/.minimax/hooks.json (or $MINIMAX_DATA_DIR/hooks.json), then start a new MiniMax Code session.',
+              details: output,
+            }, summary);
+            return `MiniMax Code: hooks + MCP installed, but hooks are disabled ${styleText('yellow', '!')}`;
           }
           return `MiniMax Code: hooks + MCP installed ${styleText('green', 'OK')}`;
         },
