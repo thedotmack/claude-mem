@@ -1,5 +1,6 @@
 
 import type { CorpusFile, CorpusObservation, CorpusFilter } from './types.js';
+import { epochMs } from '../../../shared/epoch-ms.js';
 
 export class CorpusRenderer {
   renderCorpus(corpus: CorpusFile): string {
@@ -32,7 +33,7 @@ export class CorpusRenderer {
   renderObservation(observation: CorpusObservation): string {
     const lines: string[] = [];
 
-    const dateStr = new Date(observation.created_at_epoch).toISOString().split('T')[0];
+    const dateStr = new Date(epochMs(observation.created_at_epoch)).toISOString().split('T')[0];
     lines.push(`## [${observation.type.toUpperCase()}] ${observation.title} (#${observation.id})`);
     lines.push(`*${dateStr}* | Project: ${observation.project}`);
 

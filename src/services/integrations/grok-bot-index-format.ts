@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs';
 import path from 'path';
 import { formatTime, compactTime } from '../../shared/timeline-formatting.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { ModeManager } from '../domain/ModeManager.js';
 import { fencedLine, sanitizeUntrustedText, stripUnsafeChars, truncateCodePoints } from './grok-bot-untrusted-text.mjs';
 
@@ -106,7 +107,7 @@ export function indexFactLine(
   maxChars: number,
   tier: GrokBotIndexTier,
 ): string {
-  const time = compactTime(formatTime(obs.created_at_epoch));
+  const time = compactTime(formatTime(epochMs(obs.created_at_epoch)));
   return fencedLine(`${factLead(date, tier)}${obs.id} `, `${time} ${typeIcon(obs.type)} ${obs.title || 'Untitled'}`, maxChars);
 }
 
@@ -129,7 +130,7 @@ export function mergeIndexObservations(
   const seen = new Set<number>();
   const merged: GrokBotIndexObservation[] = [];
   const newestFirst = (rows: GrokBotIndexObservation[]) =>
-    [...rows].sort((a, b) => b.created_at_epoch - a.created_at_epoch);
+    [...rows].sort((a, b) => epochMs(b.created_at_epoch) - epochMs(a.created_at_epoch));
   for (const row of [...newestFirst(seatRows), ...newestFirst(houseRows)]) {
     if (merged.length >= size) break;
     if (seen.has(row.id)) continue;
