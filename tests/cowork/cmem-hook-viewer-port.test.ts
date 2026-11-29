@@ -8,10 +8,9 @@
 // way, on both branches of the rule.
 import { describe, expect, it } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join, resolve, win32 } from 'node:path';
-import { homedir } from 'node:os';
 import { getDefaultWorkerPort } from '../../src/shared/install-port.js';
 
 const HOOK = join(import.meta.dir, '../../cowork/scripts/cmem-hook.mjs');
@@ -32,15 +31,10 @@ function loadViewerPort(): () => number {
   }
   if (end === -1) throw new Error('viewerPort body not balanced');
   // The function body references the shim's imports as bare identifiers; the
-  // test provides the same node built-ins under the same names.
-  const globals = globalThis as Record<string, unknown>;
-  globals.readFileSync = readFileSync;
-  globals.join = join;
-  globals.resolve = resolve;
-  globals.win32 = win32;
-  globals.createHash = createHash;
-  globals.homedir = homedir;
-  return new Function(`${source.slice(start, end)}\nreturn viewerPort;`)() as () => number;
+  // test passes the same node built-ins in under the same names.
+  const imports = { readFileSync, join, resolve, win32, createHash, homedir };
+  const build = new Function(...Object.keys(imports), `${source.slice(start, end)}\nreturn viewerPort;`);
+  return build(...Object.values(imports)) as () => number;
 }
 
 describe('cowork shim viewerPort parity with the worker default', () => {
@@ -82,8 +76,8 @@ describe('cowork shim viewerPort parity with the worker default', () => {
     try {
       process.env.CLAUDE_MEM_DATA_DIR = home;
       process.env.HOME = home;
-      mkdirSync(join(home, '.claude-mem'), { recursive: true });
-      writeFileSync(join(home, '.claude-mem', 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: '45679' }));
+      // The shim reads settings.json from the data folder, as the worker does.
+      writeFileSync(join(home, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: '45679' }));
       Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
       Object.defineProperty(process, 'getuid', { value: undefined, configurable: true, writable: true });
       const viewerPort = loadViewerPort();
