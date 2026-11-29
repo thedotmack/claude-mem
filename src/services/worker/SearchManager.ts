@@ -520,6 +520,13 @@ export class SearchManager {
     let sessions: SessionSummarySearchResult[] = [];
     let prompts: UserPromptSearchResult[] = [];
     let chromaFailed = false;
+    // A keyword read (observations, sessions or prompts) threw, in either the
+    // FTS5-only path or the FTS5 fallback after a Chroma error. Whatever rows
+    // were collected before the throw stay in the answer, so the JSON body
+    // names the failure — a consumer archiving the response (the export CLI)
+    // must be able to tell a failed read from a genuine zero-match search.
+    // Interactive text callers keep their empty answer by design.
+    let keywordReadFailed = false;
     let chromaSupplementStrategy: StrategySearchResult['strategy'] = 'chroma';
     let chromaFailureReason: { message: string; isConnectionError: boolean } | null = null;
 
@@ -616,6 +623,7 @@ export class SearchManager {
         } catch (ftsError) {
           const ftsErrorObject = ftsError instanceof Error ? ftsError : new Error(String(ftsError));
           logger.error('WORKER', 'FTS5 fallback search failed after a Chroma error', {}, ftsErrorObject);
+          keywordReadFailed = true;
         }
       }
 
@@ -683,6 +691,7 @@ export class SearchManager {
         const errorObject = ftsError instanceof Error ? ftsError : new Error(String(ftsError));
         logger.error('WORKER', 'FTS5 fallback search failed', {}, errorObject);
         chromaFailed = true;
+        keywordReadFailed = true;
       }
     }
 
@@ -734,7 +743,10 @@ export class SearchManager {
         sessions,
         prompts,
         totalResults,
-        query: query || ''
+        query: query || '',
+        // Present only on a failed keyword read, so success shapes stay
+        // byte-identical for consumers that assert on them.
+        ...(keywordReadFailed ? { keywordReadFailed: true } : {})
       };
     }
 

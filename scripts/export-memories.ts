@@ -115,6 +115,16 @@ export async function exportMemories(query: string, outputFile: string, project?
     return response.json();
   });
 
+  // A failed keyword read still answers HTTP 200 with the rows collected
+  // before the throw (SearchManager keeps the empty answer for interactive
+  // callers by design). Publishing those rows here would atomically replace
+  // a good archive with a silently partial or empty one, so refuse before
+  // any write: the previous file stays byte for byte and the run exits
+  // nonzero. A genuine zero-match search carries no flag and still exports.
+  if (searchData.keywordReadFailed === true) {
+    throw new Error('The worker reported a failed keyword read for this search; refusing to replace the existing export with partial results');
+  }
+
   const observations: ObservationRecord[] = searchData.observations || [];
   const summaries: SessionSummaryRecord[] = searchData.sessions || [];
   const prompts: Array<UserPromptRecord & { id?: number; memory_session_id?: string | null }> = searchData.prompts || [];
