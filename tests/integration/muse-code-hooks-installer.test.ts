@@ -61,7 +61,7 @@ const withInstallPaths = (overrides: Record<string, unknown>, run: () => void) =
 
 const BUN = '/usr/local/bin/bun';
 const WORKER = '/plugin/scripts/worker-service.cjs';
-const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionEnd'];
+const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionEnd'];
 const USER_HOOK = { matcher: 'bash', hooks: [{ type: 'command', command: '/usr/bin/audit --log', timeout: 5 }] };
 const USER_WORKER_HOOK = { matcher: '*', hooks: [{ type: 'command', command: `echo "${WORKER}" start` }] };
 
@@ -74,7 +74,7 @@ describe('museCodeSettingsPath', () => {
 describe('Muse Code hook building and merge', () => {
   const ours = buildMuseCodeHooks(BUN, WORKER);
 
-  test('registers quoted command hooks with matcher * and timeouts in seconds', () => {
+  test('registers quoted command hooks with their matcher and timeouts in seconds', () => {
     expect(Object.keys(ours)).toEqual(EVENTS);
     const hooks = Object.values(ours).flatMap((rules) => rules.map((rule) => ({ matcher: rule.matcher, ...rule.hooks[0] })));
     const run = (suffix: string) => `"${BUN}" "${WORKER}" ${suffix}`;
@@ -82,6 +82,7 @@ describe('Muse Code hook building and merge', () => {
       { matcher: '*', type: 'command', command: run('start'), timeout: 60 },
       { matcher: '*', type: 'command', command: run('hook muse-code context'), timeout: 60 },
       { matcher: '*', type: 'command', command: run('hook muse-code session-init'), timeout: 15 },
+      { matcher: '^read_file$', type: 'command', command: run('hook muse-code file-context'), timeout: 15 },
       { matcher: '*', type: 'command', command: run('hook muse-code observation'), timeout: 120 },
       { matcher: '*', type: 'command', command: run('hook muse-code observation'), timeout: 120 },
       { matcher: '*', type: 'command', command: run('hook muse-code summarize'), timeout: 120 },
@@ -107,6 +108,9 @@ describe('Muse Code hook building and merge', () => {
       `echo "${WORKER}" start`,
       `"${BUN}" "${WORKER}" hook muse-code observation --extra`,
       `"${BUN}" "${WORKER}" hook zcode observation`,
+      `"${BUN}" "${WORKER}" hook muse-code file-context-x`,
+      `"${BUN}" "${WORKER}" hook kimi file-context`,
+      `echo "${WORKER}" hook muse-code file-context`,
       `"${BUN}" "${WORKER}" stop`,
       `"/usr/bin/node" "${WORKER}" start`,
       `"${BUN}" "/tmp/worker-service.cjs" start`,
@@ -202,6 +206,35 @@ describe('installMuseCode', () => {
     expect(JSON.stringify(hooks)).not.toContain('/old/plugin');
   });
 
+  test('keeps a user PreToolUse hook first and writes ours after it; uninstall drops only ours', () => {
+    quiet();
+    const settingsPath = scratchSettingsPath();
+    writeSettings(settingsPath, { hooks: { PreToolUse: [USER_HOOK] } });
+    expect(installMuseCode(settingsPath)).toBe(0);
+    const pre = readSettings(settingsPath).hooks.PreToolUse;
+    expect(pre).toHaveLength(2);
+    expect(pre[0]).toEqual(USER_HOOK);
+    expect(pre[1].matcher).toBe('^read_file$');
+    expect(pre[1].hooks[0].command).toEndWith('hook muse-code file-context');
+    expect(pre[1].hooks[0].timeout).toBe(15);
+    expect(uninstallMuseCode(settingsPath)).toBe(0);
+    expect(readSettings(settingsPath).hooks).toEqual({ PreToolUse: [USER_HOOK] });
+  });
+
+  test('upgrades a Phase 1 install in place: incomplete, then installed without duplicates', () => {
+    quiet();
+    const settingsPath = scratchSettingsPath();
+    const phase1 = buildMuseCodeHooks(BUN, WORKER);
+    delete phase1.PreToolUse;
+    writeSettings(settingsPath, { hooks: phase1, mcpServers: { 'claude-mem': { command: 'node' } } });
+    expect(readMuseCodeStatus(settingsPath)).toEqual({ status: 'incomplete', detail: 'missing PreToolUse' });
+    expect(installMuseCode(settingsPath)).toBe(0);
+    expect(readMuseCodeStatus(settingsPath).status).toBe('installed');
+    const hooks = readSettings(settingsPath).hooks;
+    expect(hooks.PreToolUse).toHaveLength(1);
+    expect(hooks.SessionStart).toHaveLength(2);
+  });
+
   test('refuses settings that are not usable JSON objects and leaves the file byte-equal with no backup', () => {
     quiet();
     const settingsPath = scratchSettingsPath();
@@ -217,10 +250,10 @@ describe('installMuseCode', () => {
     quiet();
     const settingsPath = scratchSettingsPath();
     const emptyRule = { matcher: '*', hooks: [] };
-    writeSettings(settingsPath, { hooks: { PreToolUse: [], PostToolUse: [emptyRule] } });
+    writeSettings(settingsPath, { hooks: { PreCompact: [], PostToolUse: [emptyRule] } });
     expect(installMuseCode(settingsPath)).toBe(0);
     const hooks = readSettings(settingsPath).hooks;
-    expect(hooks.PreToolUse).toEqual([]);
+    expect(hooks.PreCompact).toEqual([]);
     expect(hooks.PostToolUse[0]).toEqual(emptyRule);
     expect(hooks.PostToolUse).toHaveLength(2);
     const text = readFileSync(settingsPath, 'utf-8');
@@ -243,9 +276,9 @@ describe('installMuseCode', () => {
   test('leaves a non-array value on an event it does not write untouched', () => {
     quiet();
     const settingsPath = scratchSettingsPath();
-    writeSettings(settingsPath, { hooks: { PreToolUse: 'abc' } });
+    writeSettings(settingsPath, { hooks: { PreCompact: 'abc' } });
     expect(installMuseCode(settingsPath)).toBe(0);
-    expect(readSettings(settingsPath).hooks.PreToolUse).toBe('abc');
+    expect(readSettings(settingsPath).hooks.PreCompact).toBe('abc');
   });
 
   test('quotes a worker path with spaces and recognises it on status and uninstall', () => {

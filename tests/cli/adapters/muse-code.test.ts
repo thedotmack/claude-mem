@@ -152,6 +152,20 @@ describe('museCodeAdapter tool names and inputs', () => {
     expect(input.toolInput).toEqual({ path: 'notes.txt', file_path: `${PROJECT}/notes.txt` });
   });
 
+  test('a PreToolUse read_file maps to Read with a file_path under cwd', () => {
+    const input = normalize('PreToolUseReadRelative');
+    expect(input.toolName).toBe('Read');
+    expect(input.nativeToolName).toBe('read_file');
+    expect(input.toolInput).toEqual({ path: 'src/big.ts', file_path: `${PROJECT}/src/big.ts` });
+  });
+
+  test('apply_patch is not mapped and passes unchanged', () => {
+    const input = normalize('PostToolUseEdit', { tool_name: 'apply_patch' });
+    expect(input.toolName).toBe('apply_patch');
+    expect(input.nativeToolName).toBeUndefined();
+    expect((input.toolInput as any).file_path).toBeUndefined();
+  });
+
   test('read_file with an absolute path keeps it as file_path', () => {
     expect((normalize('PostToolUseReadAbsolute').toolInput as any).file_path).toBe('/Users/example/projects/outside/other.txt');
   });
@@ -290,5 +304,12 @@ describe('museCodeAdapter.formatOutput', () => {
     const result = { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: 'memory' } };
     expect(museCodeAdapter.formatOutput(result)).toEqual(claudeCodeAdapter.formatOutput(result));
     expect(museCodeAdapter.formatOutput({})).toEqual({});
+  });
+
+  test.each(['PreToolUse'])('passes a %s additionalContext through byte-equal, with no permissionDecision', (hookEventName) => {
+    const additionalContext = 'line one\r\nline two\n| table |\n';
+    const output = museCodeAdapter.formatOutput({ hookSpecificOutput: { hookEventName, additionalContext } } as any);
+    expect(output).toEqual({ hookSpecificOutput: { hookEventName, additionalContext } });
+    expect(JSON.stringify(output)).not.toContain('permissionDecision');
   });
 });

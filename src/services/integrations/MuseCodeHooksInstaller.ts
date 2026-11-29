@@ -11,8 +11,9 @@
  *
  * User level only: these hooks run in every folder, trusted or not. A project
  * `.muse/hooks.json` or a Muse plugin bundle next to them would run every
- * hook twice. No PreToolUse rule yet: its output can deny or rewrite tool
- * calls (#5085), and the File Read Gate for Muse is a separate change.
+ * hook twice. The PreToolUse rule gives read context only and never denies:
+ * the gate's deny text names Claude Code's MCP tools, and Muse loads MCP only
+ * in a trusted folder, so a deny could send the model to tools it lacks.
  * Muse may write the file at the same moment; the atomic write means the
  * last writer wins, as with ZCode.
  */
@@ -53,13 +54,14 @@ export function museCodeSettingsPath(): string {
 /** The Muse events claude-mem has a handler for; timeouts are in seconds. */
 export function buildMuseCodeHooks(bunPath: string, workerPath: string): MuseCodeHooks {
   const run = (suffix: string) => `"${bunPath}" "${workerPath}" ${suffix}`;
-  const rule = (suffix: string, timeout: number): MuseCodeHookRule => ({
-    matcher: '*',
+  const rule = (suffix: string, timeout: number, matcher = '*'): MuseCodeHookRule => ({
+    matcher,
     hooks: [{ type: 'command', command: run(suffix), timeout }],
   });
   return {
     SessionStart: [rule('start', 60), rule('hook muse-code context', 60)],
     UserPromptSubmit: [rule('hook muse-code session-init', 15)],
+    PreToolUse: [rule('hook muse-code file-context', 15, '^read_file$')],
     PostToolUse: [rule('hook muse-code observation', 120)],
     PostToolUseFailure: [rule('hook muse-code observation', 120)],
     Stop: [rule('hook muse-code summarize', 120)],
@@ -71,7 +73,7 @@ export function buildMuseCodeHooks(bunPath: string, workerPath: string): MuseCod
 // Ours only in the exact shape buildMuseCodeHooks writes: a quoted Bun runtime,
 // the quoted plugin worker, then one of our subcommands. A command that merely
 // mentions the worker (`echo "/tmp/worker-service.cjs" start`) is the user's.
-const OWN_COMMAND = /^"(?:[^"]*[\\/])?bun(?:\.exe)?" "[^"]*[\\/]scripts[\\/]worker-service\.cjs" (start|hook muse-code (?:context|session-init|observation|summarize|subagent-stop|session-end))$/;
+const OWN_COMMAND = /^"(?:[^"]*[\\/])?bun(?:\.exe)?" "[^"]*[\\/]scripts[\\/]worker-service\.cjs" (start|hook muse-code (?:context|session-init|file-context|observation|summarize|subagent-stop|session-end))$/;
 
 export function isClaudeMemMuseCodeCommand(hook: MuseCodeHookCommand): boolean {
   return hook?.type === 'command' && typeof hook.command === 'string' && OWN_COMMAND.test(hook.command);

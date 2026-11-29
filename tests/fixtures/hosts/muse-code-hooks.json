@@ -32,6 +32,10 @@
       "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
       "payload": {"hook_event_name":"PostToolUseFailure","tool_name":"read_file","tool_input":{"path":"missing-file.txt"},"tool_use_id":"call_00000000000000000000000000000004","error":"tool failed: No such file or directory (os error 2); requested relative path \"missing-file.txt\"; resolved candidate \"/Users/example/projects/muse-test-project/missing-file.txt\"; Active Workspace Root \"/Users/example/projects/muse-test-project\". Relative paths resolve from the Active Workspace Root.","is_interrupt":false,"duration_ms":7,"session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
     },
+    "PreToolUseReadRelative": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PreToolUse","tool_name":"read_file","tool_input":{"path":"src/big.ts"},"tool_use_id":"call_00000000000000000000000000000011","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
     "PreToolUseReadTilde": {
       "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
       "payload": {"hook_event_name":"PreToolUse","tool_name":"read_file","tool_input":{"path":"~/.zshrc"},"tool_use_id":"call_00000000000000000000000000000005","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}

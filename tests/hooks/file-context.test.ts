@@ -777,6 +777,18 @@ describe('fileContextHandler — File Read Gate', () => {
     expect(reason).toMatch(new RegExp(`^${GATED_OBSERVATION_ID} \\S+ \\S+ Rate table refactor$`, 'm'));
   });
 
+  it('gives a Muse Code whole-file Read of a gated file the timeline as context and never denies; a second Read adds nothing', async () => {
+    answerWithFileHistory();
+
+    const first = await fileContextHandler.execute(claudeCodeRead({ file_path: gatedFile }, { platform: 'muse-code', sessionId: 'sess-muse' }));
+    const second = await fileContextHandler.execute(claudeCodeRead({ file_path: gatedFile }, { platform: 'muse-code', sessionId: 'sess-muse' }));
+
+    expectContextNotDeny(first);
+    expect(first.hookSpecificOutput!.additionalContext).toContain('Rate table refactor');
+    expect(second.hookSpecificOutput).toBeUndefined();
+    expect(workerFallbackCalls[0].url).toContain('platformSource=muse-code');
+  });
+
   it('does not deny a code file under FILE_READ_GATE_DENY_MIN_BYTES — the timeline is context', async () => {
     answerWithFileHistory();
     const mediumFile = join(tmpDir, 'medium-rate-table.ts');
@@ -1047,6 +1059,7 @@ describe('shouldDenyFullFileRead', () => {
     type NotGatedCase = [string, NormalizedHookInput, { absolutePath: string; fileStatVerified: boolean; fileSizeBytes: number } | null, string | undefined, boolean];
     const notGated: NotGatedCase[] = [
       ['codex platform', wholeFileRead({ platform: 'codex', toolInput: limited }), statVerifiedHistory(gatedFile), 'true', true],
+      ['muse-code platform', wholeFileRead({ platform: 'muse-code', toolInput: limited }), statVerifiedHistory(gatedFile), 'true', true],
       ['Qwen Code transcript', wholeFileRead({ transcriptPath: '/home/dot/.qwen/tmp/abc123/chats/session.json', toolInput: limited }), statVerifiedHistory(gatedFile), 'true', true],
       ['gate off', wholeFileRead({ toolInput: limited }), statVerifiedHistory(gatedFile), 'false', true],
       ['subagent', wholeFileRead({ agentId: 'subagent-1', toolInput: limited }), statVerifiedHistory(gatedFile), 'true', true],
