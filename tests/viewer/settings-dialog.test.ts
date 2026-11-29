@@ -176,7 +176,7 @@ describe('the preview\'s ANSI palette is the theme', () => {
   });
 });
 
-describe('the Settings dialog\'s words are in Track B\'s own catalogs', () => {
+describe('the settings pages\' words are in Track B\'s own catalogs', () => {
   /** Every literal t('…') key in a file (as tests/ui-i18n.test.ts finds them). */
   const literalKeys = (path: string): string[] => {
     const source = ts.createSourceFile(path, readFileSync(path, 'utf-8'), ts.ScriptTarget.Latest, true);
@@ -190,7 +190,8 @@ describe('the Settings dialog\'s words are in Track B\'s own catalogs', () => {
     visit(source);
     return keys;
   };
-  const files = ['src/ui/viewer/components/ContextSettingsModal.tsx', 'src/ui/viewer/components/TerminalPreview.tsx'];
+  const files = ['src/ui/viewer/components/ContextSettingsModal.tsx', 'src/ui/viewer/components/ContextPreviewPage.tsx',
+    'src/ui/viewer/components/TerminalPreview.tsx'];
 
   it('has an entry for every word in the viewer or settings catalog of each language, not only in My Work\'s', () => {
     const keys = [...new Set(files.flatMap(file => literalKeys(join(REPO, file))))];

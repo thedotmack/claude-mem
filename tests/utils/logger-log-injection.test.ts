@@ -9,7 +9,7 @@ import { paths } from '../../src/shared/paths.js';
  * reaches `logger.info` through `formatTool`, through a context value, and as a
  * plain string payload. A raw line break in any of those split one record into
  * two, and the second one — a complete `[timestamp] [LEVEL] [COMPONENT]` line —
- * parses as a genuine entry in the viewer (LogsModal.parseLogLine) with an
+ * parses as a genuine entry in the viewer (logs-display.ts parseLogText) with an
  * attacker-chosen level and timestamp.
  *
  * Drives the real logger and reads back today's file, following the convention

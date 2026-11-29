@@ -6,7 +6,7 @@ import {
 
 failOnCiWithoutChrome('CI requires Chrome for selected category clearing.');
 
-(chromeExecutablePath ? it : it.skip)('can clear the selected category after deleting its last memory', async () => {
+(chromeExecutablePath ? it : it.skip)('can clear the type chosen in All types after deleting its last memory', async () => {
   const bundle = compileBrowserFixture(`
     import React from 'react';
     import { createRoot } from 'react-dom/client';
@@ -14,7 +14,6 @@ failOnCiWithoutChrome('CI requires Chrome for selected category clearing.');
     import { setStoredWelcomeDismissed } from './src/ui/viewer/components/WelcomeCard';
     setStoredWelcomeDismissed(true);
     window.confirm = () => { throw new Error('The viewer must not use the browser confirm box'); };
-    location.hash = '#/sessions/claude/owned-session';
     createRoot(document.getElementById('root')).render(<App />);
     async function until(predicate) {
       const deadline = Date.now() + 6000;
@@ -23,30 +22,42 @@ failOnCiWithoutChrome('CI requires Chrome for selected category clearing.');
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     }
-    const titles = () => [...document.querySelectorAll('.card-title')].map(node => node.textContent);
+    const titles = () => [...document.querySelectorAll('.mem-record .mem-row-title')].map(node => node.textContent);
+    // The All types menu, opened; each kind is a checkbox item with its words and its count.
+    async function typesMenu() {
+      const trigger = document.querySelector('.mem-types-trigger');
+      if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+      await until(() => trigger.getAttribute('aria-expanded') === 'true');
+      return [...document.querySelectorAll('.mem-types-menu [role="menuitemcheckbox"]')];
+    }
+    const kind = (items, words) => items.find(item => item.querySelector('.menu-item-label').textContent === words);
     (async () => {
       try {
         await until(() => titles().length === 2);
-        document.querySelector('[title="Filter to Bugfix"]').click();
+        kind(await typesMenu(), 'Bugfix').click();
         await until(() => titles().length === 1 && titles()[0] === 'OWNED_BUGFIX');
-        // Delete through the card's "…" menu and its in-page question (no browser confirm box).
-        document.querySelector('.observation-card .card-menu-trigger').click();
-        await until(() => document.querySelector('.menu-button--open'));
-        [...document.querySelectorAll('.observation-card [role="menuitem"]')].find(item => item.textContent.includes('Delete')).click();
+        // Delete through the opened row's Record actions and its in-page question (no browser confirm box).
+        document.querySelector('.mem-record--observation .mem-record-row').click();
+        await until(() => document.querySelector('.mem-record-menu'));
+        document.querySelector('.mem-record-menu').click();
+        await until(() => document.querySelector('.mem-record .menu-button--open'));
+        [...document.querySelectorAll('.mem-record--observation [role="menuitem"]')].find(item => item.textContent.includes('Delete')).click();
         await until(() => document.querySelector('.inline-confirm-danger'));
         document.querySelector('.inline-confirm-danger').click();
         await until(() => !document.body.textContent.includes('OWNED_BUGFIX'));
         const afterDelete = titles();
-        const chip = document.querySelector('[title="Filter to Bugfix"]');
-        const selected = chip?.getAttribute('aria-pressed') === 'true';
-        const zeroLabel = chip?.textContent === 'Bugfix 0';
-        const unrelatedEmptyChip = !!document.querySelector('[title="Filter to Feature"]');
-        if (chip) {
-          chip.click();
+        const items = await typesMenu();
+        const bugfix = kind(items, 'Bugfix');
+        const selected = bugfix?.getAttribute('aria-checked') === 'true';
+        const zeroLabel = bugfix?.querySelector('.menu-item-hint').textContent === '0';
+        const unrelatedEmptyChip = !!kind(items, 'Feature');
+        const button = document.querySelector('.mem-types-value').textContent;
+        if (bugfix) {
+          bugfix.click();
           await until(() => titles().includes('OWNED_DISCOVERY'));
         }
         await fetch('/result', { method: 'POST', body: JSON.stringify({ afterDelete, selected, zeroLabel,
-          unrelatedEmptyChip, afterClear: titles() }) });
+          unrelatedEmptyChip, button, afterClear: titles(), cleared: document.querySelector('.mem-types-value').textContent }) });
       } catch (error) { await fetch('/result', { method: 'POST', body: JSON.stringify({ failure: String(error) }) }); }
     })();
   `);
@@ -82,8 +93,9 @@ failOnCiWithoutChrome('CI requires Chrome for selected category clearing.');
     const actual = await withTimeout(result, 30000, 'Owned selected category fixture timed out');
     console.log('SELECTED_CATEGORY_PROOF', JSON.stringify(actual));
     expect(deletes).toBe(1);
+    // The chosen kind stays in the menu, checked, at 0, so it can be cleared; a kind with no rows is not offered.
     expect(actual).toEqual({ afterDelete: [], selected: true, zeroLabel: true, unrelatedEmptyChip: false,
-      afterClear: ['OWNED_DISCOVERY'] });
+      button: 'Bugfix', afterClear: ['OWNED_DISCOVERY'], cleared: 'All types' });
   } finally {
     await chrome?.close(); server.stop(true);
   }

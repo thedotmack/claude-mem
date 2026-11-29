@@ -7,12 +7,17 @@ import { setLocale } from '../../../src/ui/i18n/core';
 import { formatPromptDay, formatPromptTime } from '../../../src/ui/my-work/src/lib/prompt-time';
 import { clockDay } from '../../../src/ui/my-work/src/lib/display-time';
 import { SWIPE_DECIDES_AT_PX, swipeDirection, swipeToDecide } from '../../../src/ui/my-work/src/lib/swipe-to-decide';
+import { crumbOf, FOCUS_AREAS_TABS, PAGE_FRAME } from '../../../src/ui/my-work/src/lib/page-frame';
+import { activePlace } from '../../../src/ui/my-work/src/store/slices/view-slice';
+import { WORK_VIEW_SECTIONS } from '../../../src/shared/work-view-pages';
 
 /**
- * Phase 7 fix round (pro-max-v16): the pieces of My Rules, Suggested areas and Past focus that need no browser. Quote
- * times on the 12-hour clock, the done day through the shared formatter, a swipe that decides only when it goes
- * sideways, a decision card that honours Alert's variant, the citation's words in the reader's language, and no page
- * class giving a control its 44px (the Button primitive owns that, plan rule 6).
+ * Phase 7 fix round (pro-max-v16), and design pass Phase 7 (Focus areas' tabs): the pieces of My Rules, Focus areas'
+ * Suggested and Past focus tabs and the Build story page that need no browser. Quote times on the 12-hour clock, the
+ * done day through the shared formatter, a swipe that decides only when it goes sideways, a decision card that honours
+ * Alert's variant, the citation's words in the reader's language, Focus areas' tabs as pages under the bar's Focus
+ * areas, and no page class giving a control its 44px (the Button primitive owns that, plan rule 6). The month list's
+ * orders and the done areas' order are src/ui/my-work/src/live/past-focus.test.ts.
  */
 const MY_WORK = resolve(import.meta.dir, '../../../src/ui/my-work');
 
@@ -152,9 +157,35 @@ describe('the citation’s own words follow the reader’s language (rule 4)', (
   });
 });
 
+describe('Focus areas\' tabs are pages of their own under the bar\'s Focus areas (design pass Phase 7)', () => {
+  it('each tab is a page id, marks Focus areas in the bar and is the view\'s heading', () => {
+    for (const tab of FOCUS_AREAS_TABS) {
+      expect(WORK_VIEW_SECTIONS).toContain(tab);
+      expect(activePlace({ section: tab, focusChoice: null })).toBe('focus');
+      expect(PAGE_FRAME[tab].headingFocusTarget).toBe(true);
+    }
+    // Current is the bar's Focus areas itself.
+    expect(FOCUS_AREAS_TABS[0]).toBe(activePlace({ section: FOCUS_AREAS_TABS[0], focusChoice: null }));
+  });
+
+  it('Build story is a reading page reached from Past focus, under Focus areas', () => {
+    expect(crumbOf({ section: 'build-story', requestsBy: null })).toBe(FOCUS_AREAS_TABS[2]);
+    expect(activePlace({ section: 'build-story', focusChoice: null })).toBe('focus');
+    expect(PAGE_FRAME['build-story'].column).toBe('reading');
+  });
+});
+
+describe('My Rules is one page in the compact column under the bar\'s My Rules, whatever its tab (design pass Phase 10)', () => {
+  it('sits in the compact column with the failure line under its title, its h1 the view\'s heading, and marks My Rules', () => {
+    expect(PAGE_FRAME.rules).toEqual({ column: 'compact', reviewLine: true, headingFocusTarget: true });
+    expect(crumbOf({ section: 'rules', requestsBy: null })).toBeNull();
+    expect(activePlace({ section: 'rules', focusChoice: null })).toBe('rules');
+  });
+});
+
 describe('the Button primitive owns the 44px touch size (plan rule 6; anti-pattern L2)', () => {
   it('no Phase 7 page gives a control its 44px with a page class', () => {
-    const pages = ['my-rules.tsx', 'suggested-areas.tsx', 'past-focus.tsx'];
+    const pages = ['my-rules.tsx', 'focus-areas.tsx', 'focus-areas-suggested.tsx', 'focus-areas-past.tsx', 'build-story.tsx'];
     const found = pages.flatMap((page) => readFileSync(resolve(MY_WORK, 'src/pages', page), 'utf8').split('\n')
       .map((line, index) => ({ page, line: index + 1, match: /(?<![\w-])(?:min-h-11|h-11|size-11|min-w-11|min-h-\[44px\]|h-\[44px\])(?![\w-])/.exec(line)?.[0] }))
       .filter((entry) => entry.match));

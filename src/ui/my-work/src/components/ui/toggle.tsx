@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { cva, type VariantProps } from "class-variance-authority"
-import { cn } from "cn"
+import { cn } from "@/lib/utils"
 import { CheckIcon } from "lucide-react"
 import { Toggle as TogglePrimitive } from "radix-ui"
 
@@ -14,12 +14,13 @@ import { Toggle as TogglePrimitive } from "radix-ui"
  * semibold glyphs are wider (a label grew 0.8–1.4px), and a stroke changes no width. Side by side at 1x and 3x, in
  * both themes, 0.5px reads closest to semibold at these 13–15px sizes. An unchosen outline item has the ≥3:1
  * control edge (F455). `sm` and `default` keep their look with a 44×44 hit area (F477); on touch every size renders
- * ≥44px (touch-target-size). Sizes carry no min-width: a plain min-w utility would beat the touch rule, and the
+ * ≥44px (touch-target-size), at once: its transition leaves sizes out (`transition`, not `transition-all`; PR #6587
+ * CI). Sizes carry no min-width: a plain min-w utility would beat the touch rule, and the
  * padding already makes an icon-only item as wide as the old minimum. Disabled keeps pointer events so the
  * not-allowed cursor shows (G16). --toggle-check is the check's size: the size-4 / size-3.5 other icons get.
  */
 const toggleVariants = cva(
-  "group/toggle relative isolate inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-transparent text-sm font-medium whitespace-nowrap transition-all outline-none touch-target-size text-muted-foreground [--toggle-check:--spacing(4)] hover-enabled:bg-muted hover-enabled:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-[state=on]:border-muted-foreground data-[state=on]:bg-muted data-[state=on]:text-foreground data-[state=on]:[-webkit-text-stroke-width:0.5px] dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/toggle relative isolate inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg border border-transparent text-sm font-medium whitespace-nowrap transition outline-none touch-target-size text-muted-foreground [--toggle-check:--spacing(4)] hover-enabled:bg-muted hover-enabled:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-[state=on]:border-muted-foreground data-[state=on]:bg-muted data-[state=on]:text-foreground data-[state=on]:[-webkit-text-stroke-width:0.5px] dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {

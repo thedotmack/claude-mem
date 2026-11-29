@@ -14,7 +14,7 @@ import {
   conversationReadFailureView, buttonLabelsKeepingTheirWidth, conversationControlNames, conversationRouteFailureSentence, focusAfterSendOrStop, folderPathForDisplay, isContinuableConversation,
   sentenceAroundFolder, readConversationContinuationAnswer, readConversationContinuationNotice, readConversationExchangeAnswer, readOpenedInAppAnswer,
   resumeCommandCopyFailureWords, unreachableWorkerSentence, unreadableAnswerSentence, type ButtonLabelInPlace, type ContinuationWords,
-  CONVERSATION_CALL_FAILURE_WORDS, REPLY_CARD_STATES, conversationIdChip, conversationKey, conversationNaming, defaultReplyConversation, folderPathsCutAtFolders, replyCardState,
+  CONVERSATION_CALL_FAILURE_WORDS, REPLY_CARD_STATES, conversationIdChip, conversationKey, conversationNaming, folderPathsCutAtFolders, isConversationKey, replyCardState,
 } from './conversation-continuation.ts'
 import { legacyUntitledConversationTitle } from './to-work-model.ts'
 import { createLocalSource } from './local-source.ts'
@@ -246,7 +246,7 @@ describe('what a row shows when a read of its conversation failed', () => {
   })
 })
 
-describe('what a conversation\'s message box, Send, Stop and "Reply here" are called for a screen reader', () => {
+describe('what a conversation\'s message box, Send and Stop are called for a screen reader', () => {
   const inEnglish = (words: ContinuationWords) => interpolate(words.english, words.values)
   // As the row names a conversation (conversationNaming, worded in the page's language): its name, then its id chip.
   const untitled = 'Claude Code conversation 0a1b2c3d'
@@ -258,8 +258,7 @@ describe('what a conversation\'s message box, Send, Stop and "Reply here" are ca
     assert.equal(inEnglish(first.messageBox), 'Your reply to Claude Code conversation 0a1b2c3d')
     assert.equal(inEnglish(first.sendButton), 'Send to Claude Code conversation 0a1b2c3d')
     assert.equal(inEnglish(first.stopButton), 'Stop the turn in Claude Code conversation 0a1b2c3d')
-    assert.equal(inEnglish(first.replyHere), 'Reply here to Claude Code conversation 0a1b2c3d')
-    for (const control of ['messageBox', 'sendButton', 'stopButton', 'replyHere'] as const) {
+    for (const control of ['messageBox', 'sendButton', 'stopButton'] as const) {
       assert.notEqual(inEnglish(first[control]), inEnglish(second[control]), control)
       // The mapper's English for an untitled conversation never names a control (rule 4).
       assert.doesNotMatch(inEnglish(first[control]), /“Conversation /, control)
@@ -281,7 +280,7 @@ describe('what a conversation\'s message box, Send, Stop and "Reply here" are ca
     const names = conversationControlNames(untitled)
     // Someone who speaks to their computer says the words they see, so a name holds them (WCAG 2.5.3, label in name).
     const shown: Array<[label: string, name: ContinuationWords]> = [
-      ['Your reply', names.messageBox], ['Send', names.sendButton], ['Stop', names.stopButton], ['Reply here', names.replyHere],
+      ['Your reply', names.messageBox], ['Send', names.sendButton], ['Stop', names.stopButton],
     ]
     for (const [label, name] of shown) assert.ok(name.english.startsWith(`${label} `), name.english)
     for (const [locale, catalog] of Object.entries({ 'zh-CN': myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr })) {
@@ -637,13 +636,11 @@ describe('the reply card', () => {
     assert.equal(replyCardState({ conversationIsContinuable: true, read: read(runsInRecordedFolder), readFailed: true, sending: false }), IDLE)
   })
 
-  it('answers the first conversation it can continue, else the first listed (G19: no worker sends activity times yet)', () => {
-    const gemini = { tool: 'Gemini', at: 'Oct 20', title: 'Forecast', platform: 'gemini', conversationSessionId: SESSION }
+  it('keys a conversation by its platform and session id, and knows that shape in an address (design pass Phase 9: ?session=)', () => {
     const claude = { tool: 'Claude Code', at: 'Oct 20', title: 'Fix it', platform: 'claude', conversationSessionId: OTHER_SESSION }
-    assert.equal(defaultReplyConversation([gemini, claude]), claude)
-    assert.equal(defaultReplyConversation([gemini]), gemini)
-    assert.equal(defaultReplyConversation([]), undefined)
     assert.equal(conversationKey(claude), JSON.stringify(['claude', OTHER_SESSION]))
+    assert.equal(isConversationKey(conversationKey(claude)), true)
+    for (const value of [null, '', 'claude', '["claude"]', '["claude",""]', '["claude",1]', '["a","b","c"]', '{"a":1}', 'not json']) assert.equal(isConversationKey(value), false, String(value))
   })
 
   it('names a conversation by its recorded title, or by its tool when none is recorded (the mapper sends null), with its id as a chip', () => {
