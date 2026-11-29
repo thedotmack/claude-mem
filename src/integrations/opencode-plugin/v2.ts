@@ -42,7 +42,6 @@ import {
   MAX_ENRICHMENT_CHARS,
   parseValidationIssues,
   renderKeyList,
-  toolKeyNames,
   type ValidationIssue,
 } from "./tool-call-guidance.js";
 import { createCore, type ClaudeMemCore, type CoreContext } from "./core.js";
@@ -58,8 +57,6 @@ export interface V2ToolExecuteAfterEvent {
   status?: string;
   tool?: string;
   sessionID?: string;
-  agent?: string;
-  id?: string;
   info?: { name?: string; input?: unknown };
   input?: Record<string, unknown>;
   args?: Record<string, unknown>;
@@ -83,7 +80,6 @@ export interface V2PromptEvent {
 
 export interface V2ContextEvent {
   sessionID: string;
-  agent: string;
   system: Array<{ type: string; text?: string }>;
 }
 
@@ -122,11 +118,12 @@ const RESUBSCRIBE_DELAY_MS = 10_000;
 const OBSERVER_MODEL_READ_TIMEOUT_MS = 250;
 
 // Bounds the per-session reply cache on a long-lived server, as core.ts
-// bounds its session maps. The same bound applies to the transient raw-key map.
+// bounds its session maps.
 const MAX_TRACKED_SESSIONS = 1000;
 
-// A Code Mode script is scanned, never executed; oversized scripts are skipped.
-const MAX_CODE_CHARS = 8 * 1024;
+// Abuse bound: the host's "Arguments provided" block is JSON-parsed only for
+// its top-level key names, so a block past this size is not parsed at all.
+const MAX_PROVIDED_ARGUMENTS_CHARS = 8 * 1024;
 
 /** The slice of the V2 context this adapter uses. Every member is optional so
  * a beta API change degrades to a no-op instead of failing the whole load. */
@@ -149,8 +146,6 @@ export interface OpenCodePluginContextV2 extends CoreContext {
         callback: (event: V2ToolExecuteAfterEvent) => Promise<void> | void,
       ): Promise<V2Registration>;
     };
-    /** The host's tool catalog, used to recover a schema for Code Mode calls. */
-    list?: () => Promise<Array<{ id: string; name?: string; input?: unknown }>>;
     transform?: (
       callback: (editor: {
         add(tool: {
@@ -297,288 +292,14 @@ export function missingRequiredKeys(schema: unknown, input: Record<string, unkno
 }
 
 /**
- * Top-level keys of a literal object argument. Nested values are skipped by
- * depth, and a computed or non-literal member never yields a name. An
- * unterminated argument is discarded rather than guessed at.
- */
-function literalObjectKeys(code: string, open: number): string[] | undefined {
-  const keys: string[] = [];
-  let depth = 1;
-  let atStart = true;
-  let candidate: string | undefined;
-  let quoted = false;
-  for (let index = open + 1; index < code.length; index++) {
-    const char = code[index];
-    if (char === "'" || char === '"' || char === "`") {
-      const quote = char;
-      let value = "";
-      index++;
-      while (index < code.length && code[index] !== quote) {
-        if (code[index] === "\\") {
-          index++;
-          if (index >= code.length) return undefined;
-        }
-        value += code[index];
-        index++;
-      }
-      if (index >= code.length) return undefined;
-      if (depth === 1 && atStart) {
-        candidate = value;
-        quoted = true;
-      }
-      atStart = false;
-      continue;
-    }
-    if (char === "{" || char === "[" || char === "(") {
-      if (char === "{" && depth === 1) atStart = true;
-      else {
-        atStart = false;
-        candidate = undefined;
-      }
-      depth++;
-      continue;
-    }
-    if (char === "}" || char === "]" || char === ")") {
-      depth--;
-      if (depth === 0) return keys;
-      atStart = false;
-      candidate = undefined;
-      continue;
-    }
-    if (depth !== 1 || /\s/.test(char)) continue;
-    if (char === ",") {
-      atStart = true;
-      candidate = undefined;
-      quoted = false;
-      continue;
-    }
-    if (char === ":") {
-      if (candidate !== undefined && (quoted || /^[A-Za-z_$][\w$]*$/.test(candidate))) keys.push(candidate);
-      candidate = undefined;
-      quoted = false;
-      atStart = false;
-      continue;
-    }
-    if (atStart && /[A-Za-z_$]/.test(char)) {
-      let end = index + 1;
-      while (end < code.length && /[\w$]/.test(code[end])) end++;
-      candidate = code.slice(index, end);
-      quoted = false;
-      atStart = false;
-      index = end - 1;
-      continue;
-    }
-    candidate = undefined;
-    quoted = false;
-  }
-  return undefined;
-}
-
-const REGEX_AFTER_KEYWORDS = new Set([
-  "return", "throw", "case", "delete", "typeof", "void", "instanceof",
-  "in", "of", "new", "yield", "await", "else", "do",
-]);
-
-const REGEX_AFTER_BLOCK_KEYWORDS = new Set(["if", "while", "for", "switch", "catch", "with"]);
-
-/**
- * A closing bracket can also precede an expression: `if (flag) /re/`. Walk
- * back over the already-masked prefix so a `)` inside a string or comment
- * cannot skew the depth, then accept only a structural keyword read from the
- * original script. A call or a parenthesized calculation stays a division;
- * no opener means division.
- */
-function startsAfterControlBlock(
-  masked: string[], original: string, at: number, open: string, close: string,
-): boolean {
-  let depth = 0;
-  let index = at;
-  while (index >= 0) {
-    const char = masked[index];
-    if (char === close) depth++;
-    else if (char === open) {
-      depth--;
-      if (depth === 0) break;
-    }
-    index--;
-  }
-  if (index < 0) return false;
-  let wordEnd = index - 1;
-  while (wordEnd >= 0 && /\s/.test(original[wordEnd])) wordEnd--;
-  let wordStart = wordEnd;
-  while (wordStart >= 0 && /[\w$]/.test(original[wordStart])) wordStart--;
-  return REGEX_AFTER_BLOCK_KEYWORDS.has(original.slice(wordStart + 1, wordEnd + 1));
-}
-
-/**
- * A `/` opens a regex literal only where an expression can start. The token
- * test reads the already-masked prefix, so quotes and comments cannot masquerade
- * as code; keyword text is read from the original. After an operand — an
- * identifier, a number, a closing bracket, a quote, a template or an increment —
- * it is division and must stay readable.
- */
-function startsRegexLiteral(masked: string[], original: string, at: number): boolean {
-  let previous = at - 1;
-  while (previous >= 0 && /\s/.test(masked[previous])) previous--;
-  if (previous < 0) return true;
-  const char = masked[previous];
-  if ((char === "+" || char === "-") && masked[previous - 1] === char) return false;
-  if ("([{,;:=!?&|+-*%<>~^".includes(char)) return true;
-  if (/[A-Za-z_$]/.test(char)) {
-    let start = previous;
-    while (start > 0 && /[\w$]/.test(masked[start - 1])) start--;
-    return REGEX_AFTER_KEYWORDS.has(original.slice(start, previous + 1));
-  }
-  if (char === ")" || char === "}") {
-    return startsAfterControlBlock(masked, original, previous, char === ")" ? "(" : "{", char);
-  }
-  return false;
-}
-
-/** Index just past a regex literal's closing `/`, or undefined if unterminated. */
-function regexEnd(code: string, at: number): number | undefined {
-  let index = at + 1;
-  let inClass = false;
-  while (index < code.length) {
-    const char = code[index];
-    if (char === "\n" || char === "\r") return undefined;
-    if (char === "\\") { index += 2; continue; }
-    if (char === "[") { inClass = true; index++; continue; }
-    if (char === "]") { inClass = false; index++; continue; }
-    if (char === "/" && !inClass) return index + 1;
-    index++;
-  }
-  return undefined;
-}
-
-/**
- * Same-length copy of a script with comments, regex literals and string
- * contents blanked, so a call written in prose is never mistaken for a live
- * call. Quoted bracket members stay readable because they are path segments
- * the call matcher must see, and `${...}` expressions stay readable because
- * they are code. Indexes are unchanged, so keys can still be read from the
- * original script.
- */
-function maskNonCode(code: string): string {
-  const out = code.split("");
-  const blank = (start: number, end: number): void => {
-    for (let at = start; at < end; at++) {
-      if (out[at] !== "\n" && out[at] !== "\r") out[at] = " ";
-    }
-  };
-  type Frame = { type: "template" | "expr"; depth: number };
-  const stack: Frame[] = [];
-  let index = 0;
-  while (index < code.length) {
-    const char = code[index];
-    const next = code[index + 1];
-    const top = stack[stack.length - 1];
-    if (top?.type === "template") {
-      if (char === "\\") { blank(index, Math.min(index + 2, code.length)); index += 2; continue; }
-      if (char === "$" && next === "{") { stack.push({ type: "expr", depth: 0 }); index += 2; continue; }
-      if (char === "`") { stack.pop(); index++; continue; }
-      blank(index, index + 1);
-      index++;
-      continue;
-    }
-    if (char === "/" && next === "/") {
-      const start = index;
-      index += 2;
-      while (index < code.length && code[index] !== "\n" && code[index] !== "\r") index++;
-      blank(start, index);
-      continue;
-    }
-    if (char === "/" && next === "*") {
-      const start = index;
-      index += 2;
-      while (index < code.length && !(code[index] === "*" && code[index + 1] === "/")) index++;
-      if (index < code.length) index += 2;
-      blank(start, index);
-      continue;
-    }
-    // A regex is consumed whole, before any quote or `//` inside it can start
-    // a string or comment. `/` stays literal inside `[...]` and `\/` is escaped;
-    // an unterminated `/` is left alone instead of eating the rest of the line.
-    if (char === "/" && next !== "/" && next !== "*" && startsRegexLiteral(out, code, index)) {
-      const end = regexEnd(code, index);
-      if (end !== undefined) {
-        let afterFlags = end;
-        while (afterFlags < code.length && /[A-Za-z]/.test(code[afterFlags])) afterFlags++;
-        blank(index, afterFlags);
-        index = afterFlags;
-        continue;
-      }
-    }
-    if (char === "'" || char === '"') {
-      const quote = char;
-      const start = index;
-      index++;
-      while (index < code.length && code[index] !== quote) {
-        if (code[index] === "\\") index += 2;
-        else index++;
-      }
-      if (index < code.length) index++;
-      let left = start - 1;
-      while (left >= 0 && /\s/.test(code[left])) left--;
-      let right = index;
-      while (right < code.length && /\s/.test(code[right])) right++;
-      const bracketMember = code[left] === "[" && code[right] === "]"
-        && /^[\w.$-]+$/.test(code.slice(start + 1, index - 1));
-      if (!bracketMember) blank(start + 1, index - 1);
-      continue;
-    }
-    if (char === "`") { stack.push({ type: "template", depth: 0 }); index++; continue; }
-    if (top?.type === "expr") {
-      if (char === "{") top.depth++;
-      else if (char === "}" && top.depth > 0) top.depth--;
-      else if (char === "}") stack.pop();
-    }
-    index++;
-  }
-  return out.join("");
-}
-
-/**
- * Names the top-level keys of literal object arguments passed to claude-mem
- * tools inside a Code Mode script. The script is scanned as text: it is never
- * evaluated, repaired or replayed, and no argument value is retained. Calls
- * in comments or strings are masked out before matching. A non-literal
- * argument, a computed key, an unrelated tool or an oversized script yields no
- * names.
- */
-export function extractRawKeyNames(code: string): string[] {
-  if (typeof code !== "string" || !code || code.length > MAX_CODE_CHARS) return [];
-  const names: unknown[] = [];
-  const masked = maskNonCode(code);
-  const calls = /\btools\b((?:\s*(?:\.\s*[A-Za-z_$][\w$]*|\[\s*['"][^'"]+['"]\s*\]))+)\s*\(/g;
-  const segments = /(\.\s*([A-Za-z_$][\w$]*)|\[\s*['"]([^'"]+)['"]\s*\])/g;
-  for (let call = calls.exec(masked); call !== null; call = calls.exec(masked)) {
-    const path = call[1] ?? "";
-    const parts: string[] = [];
-    segments.lastIndex = 0;
-    for (let part = segments.exec(path); part !== null; part = segments.exec(path)) {
-      const name = part[2] ?? part[3];
-      if (name) parts.push(name);
-    }
-    if (parts.length === 0 || !isClaudeMemTool(parts.join("."))) continue;
-    let cursor = call.index + call[0].length;
-    while (cursor < masked.length && /\s/.test(masked[cursor])) cursor++;
-    if (masked[cursor] !== "{") continue;
-    const keys = literalObjectKeys(code, cursor);
-    if (keys) names.push(...keys);
-  }
-  return toolKeyNames(names);
-}
-
-/**
  * Enriches the error the model sees in the same turn, after `core.captureTool`
- * has stored the host's original message. Literal schema guidance, the raw
- * names of a Code Mode script and undeclared argument names are appended to
- * the existing message under one bound. The error object and every other
+ * has stored the host's original message. Literal schema guidance and
+ * undeclared argument names are appended to the existing message under one
+ * bound. The error object and every other
  * event field keep their identity; no input is repaired or replayed and no
  * argument value is logged.
  */
-export function enrichValidationError(event: V2ToolExecuteAfterEvent, rawNames: string[]): boolean {
+export function enrichValidationError(event: V2ToolExecuteAfterEvent): boolean {
   if (event.status !== "error") return false;
   const error = event.error;
   if (!error || typeof error !== "object" || typeof error.message !== "string") return false;
@@ -598,11 +319,10 @@ export function enrichValidationError(event: V2ToolExecuteAfterEvent, rawNames: 
   const kept = ranked.slice(0, 3);
 
   const lines: string[] = [];
-  // Guidance comes from literal schema fields only; a direct call needs no
-  // raw-name claim. The primary key is the first kept issue or the raw name.
-  // It goes first: the single truncation bound must never cut the most
-  // actionable instruction after a long list of issues.
-  const primary = kept[0]?.path ?? rawNames.find((name) => typeof name === "string");
+  // Guidance comes from literal schema fields only. The primary key is the
+  // first kept issue. It goes first: the single truncation bound must never
+  // cut the most actionable instruction after a long list of issues.
+  const primary = kept[0]?.path;
   if (tool && primary) {
     const [entry] = guidanceForPaths(schema, [primary]);
     if (entry?.type) {
@@ -622,7 +342,7 @@ export function enrichValidationError(event: V2ToolExecuteAfterEvent, rawNames: 
   const start = original.indexOf(header);
   if (start >= 0) {
     const rest = original.slice(start + header.length);
-    const block = rest.length <= MAX_CODE_CHARS ? rest.split(/\n\s*\n/, 1)[0] : "";
+    const block = rest.length <= MAX_PROVIDED_ARGUMENTS_CHARS ? rest.split(/\n\s*\n/, 1)[0] : "";
     if (block) {
       try {
         const provided: unknown = JSON.parse(block);
@@ -641,9 +361,6 @@ export function enrichValidationError(event: V2ToolExecuteAfterEvent, rawNames: 
       }
     }
   }
-
-  const raw = renderKeyList(rawNames);
-  if (raw) lines.push(`Raw keys from execute: ${raw}`);
 
   if (lines.length === 0) return false;
   // One emission bound; the host's prefix stays untouched and ours goes last.
@@ -716,31 +433,6 @@ export async function setupV2(
   // arrive without a location, so this is how the bus tells this checkout's
   // sessions from another location's on the same server.
   const replyBySessionId = new Map<string, string>();
-  // Key names from an outer `execute` script, waiting for the nested tool's
-  // `execute.after`. Names only, bounded like the reply cache, and consumed at
-  // most once; no bus, no id correlation, no file or POST.
-  const rawNamesBySessionAgent = new Map<string, string[]>();
-  const rawKey = (sessionID: string, agent: string): string => `${sessionID}\u0000${agent}`;
-  const rememberRawNames = (sessionID: string, agent: string, names: string[]): void => {
-    if (!sessionID) return;
-    const key = rawKey(sessionID, agent);
-    // A later script with no literal call must not inherit the previous one's
-    // names: replace the entry, including with an empty one that drops it.
-    if (names.length === 0) { rawNamesBySessionAgent.delete(key); return; }
-    if (!rawNamesBySessionAgent.has(key) && rawNamesBySessionAgent.size >= MAX_TRACKED_SESSIONS) {
-      const oldest = rawNamesBySessionAgent.keys().next().value;
-      if (oldest !== undefined) rawNamesBySessionAgent.delete(oldest);
-    }
-    // The extractor already sorted and bounded the names. No read at `before`:
-    // the map is consumed only by the nested `execute.after`.
-    rawNamesBySessionAgent.set(key, names);
-  };
-  const forgetRawNames = (sessionID: string): void => {
-    const prefix = `${sessionID}\u0000`;
-    for (const key of rawNamesBySessionAgent.keys()) {
-      if (key.startsWith(prefix)) rawNamesBySessionAgent.delete(key);
-    }
-  };
   const trackSession = (sessionID: string): void => {
     if (replyBySessionId.has(sessionID)) return;
     if (replyBySessionId.size >= MAX_TRACKED_SESSIONS) {
@@ -772,39 +464,14 @@ export async function setupV2(
     const hook = toolDomain.hook.bind(toolDomain);
     try {
       registrations.push(await hook("execute.before", async (event: V2ToolExecuteBeforeEvent) => {
+        // Trace only: never enrich or mutate the event at this hook.
         if (!event?.sessionID) return;
-        // Only the outer `execute` call carries the script. Deposit names here;
-        // never enrich or mutate the event at this hook. Another tool's `code`
-        // (a shell command grepping source, for instance) is not a script.
-        if (event.tool === "execute") {
-          const code = (event.input as Record<string, unknown> | undefined)?.code;
-          if (typeof code === "string") {
-            rememberRawNames(event.sessionID, event.agent ?? "", extractRawKeyNames(code));
-          }
-        }
         const named = event.info?.name ?? event.tool;
         if (!isClaudeMemTool(event.tool) && !WORK_STATE_WRITE_TOOL.test(named ?? "")) return;
         const input = (event.input ?? {}) as Record<string, unknown>;
-        // A normal call carries its schema in info.input; reading the catalog is
-        // only the Code Mode fallback for a call with no info. A beta host may
-        // reject that read: degrade to no schema (and therefore no warning) rather
-        // than throwing out of the callback.
-        const infoSchema = event.info?.input;
-        let schema: unknown = infoSchema;
-        if (infoSchema === undefined) {
-          try {
-            const catalog = (await toolDomain.list?.()) ?? [];
-            const last = event.tool.split(".").at(-1);
-            schema = catalog.find((tool) =>
-              tool.id === event.tool
-              || tool.id === last
-              || tool.name === last
-              || tool.id.replace(/[._]/g, "_").endsWith(`_${last}`)
-            )?.input;
-          } catch {
-            // Best effort: a catalog refusal is not a tool-call failure.
-          }
-        }
+        // The call carries its schema in info.input; with none there is no
+        // literal required list to check, and therefore no warning.
+        const schema: unknown = event.info?.input;
         const missing = missingRequiredKeys(schema, input);
         if (missing.length === 0) return; // before validation: the call may still be repaired or refused by policy
         const sorted = missing.sort();
@@ -828,21 +495,8 @@ export async function setupV2(
         const sessionID = event.sessionID;
         let tool = event.tool;
         if (!sessionID || !tool) return;
-        // The outer execute deposits names at `before`; when it finishes, its
-        // nested after hooks have run. Drop anything they did not consume so a
-        // later direct call cannot inherit this script's keys.
-        if (tool === "execute") rawNamesBySessionAgent.delete(rawKey(sessionID, event.agent ?? ""));
-        // The nested tool's after is the one consumer of the script's names:
-        // read on error, purge on any recognized status so no stale name can
-        // reach a later direct call. The outer execute after is never read.
         const named = event.info?.name ?? tool;
         const claudeMemCall = isClaudeMemTool(tool) || WORK_STATE_WRITE_TOOL.test(named ?? "");
-        let rawNames: string[] = [];
-        if (claudeMemCall) {
-          const key = rawKey(sessionID, event.agent ?? "");
-          if (event.status === "error") rawNames = rawNamesBySessionAgent.get(key) ?? [];
-          rawNamesBySessionAgent.delete(key);
-        }
         trackSession(sessionID);
         // Current V2 built-ins use these names; the core keeps V1's vocabulary.
         if (tool === "patch") tool = "apply_patch";
@@ -869,10 +523,9 @@ export async function setupV2(
           ...(tool !== event.tool ? { nativeToolName: event.tool } : {}),
         });
         // The observation above holds the host's original error; enrich only
-        // the event the model sees, after capture. A direct call has no raw
-        // names but still gets shape guidance from its own schema.
+        // the event the model sees, after capture, with its own schema's guidance.
         if (event.status === "error" && claudeMemCall) {
-          enrichValidationError(event, rawNames);
+          enrichValidationError(event);
         }
       }),
     );
@@ -985,21 +638,16 @@ export async function setupV2(
     switch (event.type) {
       case "session.deleted":
         replyBySessionId.delete(sessionID);
-        forgetRawNames(sessionID);
         core.forgetSession(sessionID);
         return;
       case "session.text.ended":
-        // A turn has several text.ended events and one can precede the nested
-        // after, so this is not a safe place to purge pending raw names.
         if (replyBySessionId.has(sessionID) && typeof event.data?.text === "string") {
           replyBySessionId.set(sessionID, event.data.text);
         }
         return;
-      // V1's session.idle: the turn (or compaction) finished. The nested after
-      // precedes execution.succeeded, so a name still here has no consumer.
+      // V1's session.idle: the turn finished.
       case "session.execution.succeeded":
       case "session.compaction.ended":
-        forgetRawNames(sessionID);
         if (replyBySessionId.has(sessionID)) summarize(sessionID);
         return;
       default:
@@ -1023,7 +671,6 @@ export async function setupV2(
 
   return async () => {
     cleanupController.abort();
-    rawNamesBySessionAgent.clear();
     await disposeRegistrations();
   };
 }

@@ -17,13 +17,12 @@ describe("toolKeyNames", () => {
     expect(toolKeyNames([])).toEqual([]);
   });
 
-  it("never leaks a value through any of the five name paths", () => {
+  it("never leaks a value through any of the four name paths", () => {
     const trap = "do-not-log";
     const schema = { type: "object", properties: { fields: { type: "object" }, status: { type: "string" } }, required: ["fields", "status"] };
     const fromParser = parseValidationIssues(`Invalid arguments for tool "x":\n- status: ${trap}\n`).map((issue) => issue.path);
     const paths: Array<{ label: string; values: unknown[] }> = [
       { label: "missingRequiredKeys", values: missingRequiredKeys(schema, { fields: trap, status: trap }) },
-      { label: "raw Code Mode extractor", values: ["items", "fields"] },
       { label: "parsed validation issues", values: fromParser },
       { label: "enriched error", values: ["fields", "status"] },
       { label: "hint", values: ["fields", "status"] },
