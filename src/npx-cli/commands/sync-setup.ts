@@ -77,6 +77,8 @@ async function approveExistingAccount(expected: string | undefined, configured: 
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const importCounts = z.object({
   eligible: count, confirmed: count, queued: count, failed: count, skippedSources: count, detectedAgents: z.array(z.string()),
+  // Absent from workers that predate the bounded sync wait.
+  syncWaitTimedOut: z.boolean().optional(),
 });
 
 export function importSummary(data: z.infer<typeof importCounts>): string {
@@ -84,7 +86,9 @@ export function importSummary(data: z.infer<typeof importCounts>): string {
   const counts = data.eligible === 0 ? 'No attributable prompts in this workspace during the last 30 days.'
     : `${data.eligible} eligible prompts. ${data.confirmed} confirmed synced, ${data.queued} queued, ${data.failed} failed.`;
   return [counts, data.detectedAgents.length === 0 ? 'No supported transcript source was detected on this computer.' : '',
-    data.skippedSources ? `${data.skippedSources} sources could not be read.` : ''].filter(Boolean).join(' ');
+    data.skippedSources ? `${data.skippedSources} sources could not be read.` : '',
+    data.syncWaitTimedOut ? 'Cloud Sync was still sending when setup stopped waiting; the queued prompts keep syncing in the background.' : '',
+  ].filter(Boolean).join(' ');
 }
 
 export async function runSyncCommand(argv: string[]): Promise<number> {
@@ -115,7 +119,12 @@ export async function runSyncCommand(argv: string[]): Promise<number> {
   const account = hasPersonalConnection && values.account ? values.account : await approveExistingAccount(values.account, configured, managed);
   console.log('Checking this workspace’s last 30 days of prompts…');
   const response = await workerHttpRequest('/api/sync/setup/import-prompts', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspace, expectedAccount: account }), timeoutMs: 0,
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspace, expectedAccount: account }),
+    // No client deadline on purpose: the import is a local scan of the last 30 days of
+    // transcripts, whose length depends on how much history is on disk, and the worker
+    // bounds its only network wait (WORKSPACE_IMPORT_SYNC_WAIT_MS). Ctrl-C stops waiting;
+    // the worker finishes the import, and a rerun for the same workspace joins it.
+    timeoutMs: 0,
   });
   if (!response.ok) {
     if (response.status === 404) throw new Error('Update your local worker with npx claude-mem@latest update, then run sync setup again.');

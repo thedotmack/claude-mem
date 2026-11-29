@@ -7,6 +7,15 @@ import type { SessionStore } from '../sqlite/SessionStore.js';
 import type { CloudSync } from '../sync/CloudSync.js';
 import { scanOwnerPrompts, scanWindowStart } from './index.js';
 import { HOOK_MATCH_WINDOW_MS } from './setup-scan.js';
+import { logger } from '../../utils/logger.js';
+
+/**
+ * How long setup waits for the hub to acknowledge the imported prompts before
+ * it reports. Setup is an interactive command, so the wait is bounded; rows not
+ * acknowledged by then stay queued, the normal flush loop keeps sending them,
+ * and the report counts them as queued and says the wait ran out.
+ */
+export const WORKSPACE_IMPORT_SYNC_WAIT_MS = 120_000;
 
 /** Filesystem identity scopes consent. Display names and remote URLs can be shared by unrelated checkouts. */
 export function workspacePromptMatcher(requested: string): (candidate: string | null) => boolean {
@@ -44,8 +53,8 @@ export function workspacePromptMatcher(requested: string): (candidate: string | 
 export async function importWorkspacePrompts(
   workspace: string, expectedAccount: string,
   store: Pick<SessionStore, 'importWorkspaceSyncPrompt' | 'workspacePromptSyncCounts'>,
-  sync: Pick<CloudSync, 'workspaceSyncAccount' | 'statusWithHubProbe' | 'flush'>,
-  scan = scanOwnerPrompts, now = Date.now(),
+  sync: Pick<CloudSync, 'workspaceSyncAccount' | 'statusWithHubProbe' | 'flushUntilIdle'>,
+  scan = scanOwnerPrompts, now = Date.now(), syncWaitMs = WORKSPACE_IMPORT_SYNC_WAIT_MS,
 ) {
   if (sync.workspaceSyncAccount() !== expectedAccount) {
     throw new AppError('The worker is paired with a different account. Approve this device for the account that completed checkout.', 409);
@@ -63,6 +72,7 @@ export async function importWorkspacePrompts(
   });
   const ids = new Set<number>();
   const claimedHookRowIds = new Set<number>();
+  let syncWaitTimedOut = false;
   try {
     for (const prompt of result.ownerPrompts) {
       const id = store.importWorkspaceSyncPrompt({
@@ -74,10 +84,15 @@ export async function importWorkspacePrompts(
     }
   } finally {
     // A partial failure still drains the exact rows already approved. Re-running preserves their IDs.
-    if (ids.size) await sync.flush();
+    if (ids.size && !await sync.flushUntilIdle(syncWaitMs)) {
+      syncWaitTimedOut = true;
+      logger.warn('CLOUD_SYNC', 'Workspace prompt import: the hub had not acknowledged every prompt when the wait ran out; the rest stay queued', {
+        prompts: ids.size, waitMs: syncWaitMs,
+      });
+    }
   }
   return {
-    eligible: ids.size, ...store.workspacePromptSyncCounts(ids),
+    eligible: ids.size, ...store.workspacePromptSyncCounts(ids), syncWaitTimedOut,
     detectedAgents: result.agents.filter(agent => agent.detected).map(agent => agent.label),
     skippedSources: result.skippedSources.length,
   };

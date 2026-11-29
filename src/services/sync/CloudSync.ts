@@ -667,6 +667,8 @@ export class CloudSync {
   private ackedOpsThisFlush = 0;
   private flushing = false;
   private flushAgainRequested = false;
+  /** The running flush, so a caller can wait for it instead of only marking a re-run. */
+  private flushRun: Promise<void> | null = null;
   private stopped = false;
   private lastFlushAt: number | null = null;
   private lastError: string | null = null;
@@ -848,6 +850,37 @@ export class CloudSync {
       this.flushAgainRequested = true;
       return;
     }
+    const run = this.runFlush();
+    this.flushRun = run;
+    try {
+      await run;
+    } finally {
+      if (this.flushRun === run) this.flushRun = null;
+    }
+  }
+
+  /**
+   * Flush and wait until the drain that covers rows written before this call
+   * has finished. flush() returns at once while another flush runs (it only
+   * marks a re-run), so a caller reporting what the hub acknowledged would read
+   * the counts too early. The running flush re-runs its drain loop for that
+   * mark before it settles, so awaiting it covers the rows. Returns false when
+   * `deadlineMs` passed first; the flush keeps going and the rows stay queued.
+   */
+  async flushUntilIdle(deadlineMs: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const deadline = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), deadlineMs); });
+    try {
+      const running = this.flushRun;
+      if (running) this.flushAgainRequested = true;
+      const drained = running ?? this.flush();
+      return await Promise.race([drained.then(() => true as const), deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async runFlush(): Promise<void> {
     this.flushing = true;
     // A hub draining a backlog under contention (projection_busy) acks some
     // requests and refuses the next. That is progress, not a failing hub, so

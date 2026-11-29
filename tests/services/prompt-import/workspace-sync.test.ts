@@ -52,14 +52,20 @@ describe('paid workspace prompt import', () => {
     const cloud = {
       workspaceSyncAccount: () => 'account-a',
       statusWithHubProbe: async () => ({ hub: { reachable: true }, authError: null } as CloudSyncStatus),
-      flush: mock(async () => {}),
+      flushUntilIdle: mock(async (_deadlineMs: number) => true),
     };
     const report = await importWorkspacePrompts(project, 'account-a', store, cloud,
       opts => scanOwnerPrompts({ ...opts, agents: ['claude-code'], excludedProjects: '', homeDirectory: home }), now);
     expect(stored).toEqual(['Plan the next release', 'Write release notes']);
-    expect(report).toEqual({ eligible: 2, queued: 1, confirmed: 1, failed: 0, detectedAgents: ['Claude Code'], skippedSources: 0 });
-    expect(cloud.flush).toHaveBeenCalledTimes(1);
+    expect(report).toEqual({ eligible: 2, queued: 1, confirmed: 1, failed: 0, syncWaitTimedOut: false, detectedAgents: ['Claude Code'], skippedSources: 0 });
+    expect(cloud.flushUntilIdle).toHaveBeenCalledTimes(1);
     await expect(importWorkspacePrompts(project, 'wrong', store, cloud)).rejects.toThrow('different account');
     expect(stored).toHaveLength(2);
+
+    // The hub had not acknowledged everything by the deadline: the report says so.
+    cloud.flushUntilIdle.mockImplementationOnce(async () => false);
+    const late = await importWorkspacePrompts(project, 'account-a', store, cloud,
+      opts => scanOwnerPrompts({ ...opts, agents: ['claude-code'], excludedProjects: '', homeDirectory: home }), now);
+    expect(late.syncWaitTimedOut).toBe(true);
   });
 });

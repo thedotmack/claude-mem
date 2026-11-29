@@ -10,6 +10,7 @@ it('reports exactly what the worker confirmed and keeps workspace data out of th
   const data = { eligible: 5, queued: 2, confirmed: 2, failed: 1, skippedSources: 1, detectedAgents: ['Claude Code'], promptText: 'private text' };
   expect(importSummary(data)).toBe('5 eligible prompts. 2 confirmed synced, 2 queued, 1 failed. 1 sources could not be read.');
   expect(() => importSummary({ ...data, confirmed: -1 })).toThrow('incomplete import counts');
+  expect(importSummary({ ...data, syncWaitTimedOut: true })).toContain('still sending when setup stopped waiting');
 });
 
 it('distinguishes a missing local source from an empty workspace', () => {
