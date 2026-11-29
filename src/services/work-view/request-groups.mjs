@@ -487,6 +487,10 @@ const STORY_CHAPTER_MIN_BUDGET = 300;
 const STORY_CHARS_PER_WORD = 6;
 // Parts a refusal names, furthest over budget first, so the message stays short.
 const STORY_REFUSAL_PARTS = 6;
+// How many preferences the story keeps. First-pass strict (validateStory), so the
+// writer can correct an oversized list itself; on the retry trimStoryPreferences
+// keeps this many, the way it trims an over-cap preference text.
+export const STORY_PREFERENCES_MAX = 30;
 
 /** The story split at its `## ` chapter headings: the recap first, then each chapter with its heading. */
 function storyPieces(narrative) {
@@ -542,16 +546,24 @@ export function storyParts(narrative) {
 /** On the story's one retry, a preference over its 200-character cap is cut to the cap (at a word boundary, with an
  * ellipsis) instead of refused again: one preference a character over otherwise fails the whole story and its other
  * preferences. The narrative keeps its own refusal, which asks for a condensed rewrite. Each trimmed preference's label
- * is added to `coercedFields`, so the refresh can report the trim instead of cutting silently. */
+ * is added to `coercedFields`, so the refresh can report the trim instead of cutting silently. A retry that still
+ * lists more than the story keeps is cut to the cap too: the count is a bound like any other, and an answer that
+ * ignores it would fail the story a second time on the count alone (#6568, a refresh lost to
+ * "preferences has 32 items"). The first STORY_PREFERENCES_MAX are kept, the way validateStory slices each
+ * preference's quotes, and every dropped item is reported through `coercedFields`. */
 export function trimStoryPreferences(story, coercedFields = new Set()) {
   if (!Array.isArray(story?.preferences)) return story;
   const options = { coerce: true, coercedFields };
-  return { ...story, preferences: story.preferences.map((preference, index) => typeof preference?.preference === 'string' && preference.preference.trim()
-    ? { ...preference, preference: reviewText(preference.preference, 200, `preferences[${index}].preference`, options) } : preference) };
+  const preferences = story.preferences.map((preference, index) => typeof preference?.preference === 'string' && preference.preference.trim()
+    ? { ...preference, preference: reviewText(preference.preference, 200, `preferences[${index}].preference`, options) } : preference);
+  for (let index = STORY_PREFERENCES_MAX; index < preferences.length; index++) coercedFields.add(`preferences[${index}] dropped (over the ${STORY_PREFERENCES_MAX} cap)`);
+  const kept = preferences.length > STORY_PREFERENCES_MAX ? preferences.slice(0, STORY_PREFERENCES_MAX) : preferences;
+  const unchanged = kept.length === story.preferences.length && kept.every((preference, index) => preference === story.preferences[index]);
+  return unchanged ? story : { ...story, preferences: kept };
 }
 
 export function validateStory(story) {
-  const preferences = boundedList(story?.preferences, 30, 'preferences');
+  const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, 'preferences');
   // The refusal names the target and the parts furthest over budget, so the retry condenses toward the target
   // instead of landing just under the cap again.
   const narrativeChars = typeof story?.narrative === 'string' ? story.narrative.length : 0;

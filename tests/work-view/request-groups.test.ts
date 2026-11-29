@@ -713,6 +713,32 @@ describe('overall requests and progress reviews', () => {
   expect(trimmed.preferences[1].preference.endsWith('…')).toBe(true);
 });
 
+  it('a retry that still lists more preferences than the story keeps is cut to the cap and the drops reported', () => {
+  // The story step's retry trims what it can instead of failing again; the item count is a bound like any
+  // other, so 31+ preferences must not lose the whole story on the count alone (#6568).
+  const items = (count: number) => Array.from({ length: count }, (_, index) => ({ preference: `Item ${index}.`, kind: 'directive', supportCount: 1, quotes: [] }));
+  const story = { narrative: 'Recap.', preferences: items(32) };
+  expect(() => validateStory(story)).toThrow('preferences has 32 items; it must have at most 30. Keep the 30 that matter most.');
+  const dropped = new Set<string>();
+  const trimmed = validateStory(trimStoryPreferences(story, dropped));
+  expect(trimmed.preferences).toHaveLength(30);
+  expect(trimmed.preferences[0].preference).toBe('Item 0.');
+  expect(trimmed.preferences[29].preference).toBe('Item 29.');
+  expect([...dropped]).toEqual([
+    'preferences[30] dropped (over the 30 cap)',
+    'preferences[31] dropped (over the 30 cap)',
+  ]);
+});
+
+  it('a retry at or under the preference cap is untouched except for over-cap texts', () => {
+  const items = (count: number) => Array.from({ length: count }, (_, index) => ({ preference: `Item ${index}.`, kind: 'directive', supportCount: 1, quotes: [] }));
+  const story = { narrative: 'Recap.', preferences: items(30) };
+  const dropped = new Set<string>();
+  const trimmed = trimStoryPreferences(story, dropped);
+  expect(trimmed.preferences).toHaveLength(30);
+  expect(dropped.size).toBe(0);
+});
+
   it('an over-cap story is refused with only the parts furthest over budget named', () => {
   const story = `Recap.\n\n${Array.from({ length: 10 }, (_, index) => `## Day ${index}\n${'word '.repeat(260)}\n`).join('')}`;
   expect(story.length).toBeGreaterThan(12000);
