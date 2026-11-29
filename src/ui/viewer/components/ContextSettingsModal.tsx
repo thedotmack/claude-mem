@@ -1,15 +1,12 @@
 import { OPENAI_COMPAT_REASONING_EFFORTS, QUOTA_FALLBACK_OPTIONS, type QuotaFallbackOption } from '../../provider-options.js';
-import React, { useState, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import React, { useState, useCallback, useId, useLayoutEffect, useRef } from 'react';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
-import { useDialogFocus } from '../hooks/useDialogFocus';
-import { useRowOverflow } from '../hooks/useRowOverflow';
 import type { SaveOutcome, SaveStatus } from '../hooks/useSettings';
+import { replaceAddress, type SettingsDraft } from '../hooks/useSettingsDraft';
 import type { Settings } from '../types';
-import { TerminalPreview } from './TerminalPreview';
 import { InlineConfirm } from './InlineConfirm';
-import { CheckCircleIcon, EyeIcon, EyeOffIcon, LockIcon, WarningIcon, XIcon } from './icons';
-import { useContextPreview } from '../hooks/useContextPreview';
+import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon, EyeIcon, EyeOffIcon, LockIcon, WarningIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { DEFAULT_SETTINGS } from '../constants/settings';
 import { isClaudeMemObserverBaseUrl } from '../utils/observer-endpoint';
@@ -17,14 +14,16 @@ import { claudeProviderOptionLabel } from '../utils/claude-auth-method';
 import { OPENAI_COMPAT_PRESET_OPTIONS, openAICompatPresetOption } from '../constants/openai-compat-presets';
 import { formatCount, formatShortTime } from '../utils/formatters';
 import {
-  SETTINGS_SECTIONS, SETTING_RANGES, changedSettingKeys, outOfRange, settingsFooterState,
+  SETTINGS_SECTIONS, SETTING_RANGES, outOfRange, settingsFooterState,
   type RangedSetting, type SettingsFooterState, type SettingsSection,
 } from '../utils/settings-form';
-import { previewFacts } from '../utils/settings-preview';
+import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
+import { isPlainClick } from '../utils/links';
 
-interface ContextSettingsModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+interface SettingsPageProps {
+  /** The category shown, from the address (#/settings/<category>). */
+  section: SettingsSection;
+  /** The saved settings. The fields edit the draft (`draft.values`), held in App by useSettingsDraft. */
   settings: Settings;
   /** False until GET /api/settings succeeds; `settings` holds defaults until then. */
   isLoaded: boolean;
@@ -35,14 +34,13 @@ interface ContextSettingsModalProps {
   isSaving: boolean;
   /** How the last save ended (useSettings is its one writer). */
   saveStatus: SaveStatus;
-  /** Opens the timeline on a project: where a shortened preview's left-out observations can all be read. */
-  onShowInTimeline?: (project: string) => void;
+  draft: SettingsDraft;
 }
 
 type Translate = (english: string) => string;
 
 /** Each section's name in the list and its heading and line in the panel. Literal t() keys, so tests/ui-i18n.test.ts sees them. */
-const SECTION_WORDS: Record<SettingsSection, { title: (t: Translate) => string; description: (t: Translate) => string }> = {
+export const SECTION_WORDS: Record<SettingsSection, { title: (t: Translate) => string; description: (t: Translate) => string }> = {
   loading: { title: t => t('Loading'), description: t => t('How many observations to inject') },
   display: { title: t => t('Display'), description: t => t('What to show in context tables') },
   context: { title: t => t('Context'), description: t => t('What else a session gets from memory') },
@@ -77,21 +75,6 @@ const SAVE_OUTCOME_WORDS: Record<SaveOutcome, ((t: Translate) => string) | null>
   saved: null,
   failed: t => t('Could not save settings.'),
 };
-
-/**
- * The template's one breakpoint for the section list (viewer-template.html, "Under 1100px: the sections become a row
- * of tabs"): at 1100px and below the tabs are drawn as one row, above it as a column. The tablist announces which
- * (aria-orientation); the arrow keys take all four directions either way (onTabKeyDown).
- */
-const SETTINGS_TABS_ROW_QUERY = '(max-width: 1100px)';
-
-function subscribeToSettingsTabsRow(onChange: () => void): () => void {
-  const query = window.matchMedia(SETTINGS_TABS_ROW_QUERY);
-  query.addEventListener('change', onChange);
-  return () => query.removeEventListener('change', onChange);
-}
-
-const settingsTabsAreRow = () => window.matchMedia(SETTINGS_TABS_ROW_QUERY).matches;
 
 /** The props a field's control takes from its FormField: the id its label names, and what describes it. */
 interface FieldControl {
@@ -272,9 +255,50 @@ function BackupStatusPanel() {
   );
 }
 
-export function ContextSettingsModal({
-  isOpen,
-  onClose,
+/** The question asked in the page before the settings pages are left with unsaved changes (useSettingsDraft asks it). */
+export function LeaveQuestion({ draft }: { draft: SettingsDraft }) {
+  const { t } = useI18n();
+  if (!draft.leaveQuestion) return null;
+  const count = draft.changedKeys.length;
+  return (
+    <InlineConfirm
+      question={count === 1
+        ? t('Leave without saving? Your 1 unsaved change will be lost.')
+        : interpolate(t('Leave without saving? Your {count} unsaved changes will be lost.'), { count: formatCount(count) })}
+      confirmLabel={t('Discard changes')}
+      busyLabel={t('Discard changes')}
+      busy={false}
+      onConfirm={draft.discardAndLeave}
+      onCancel={draft.keepEditing}
+    />
+  );
+}
+
+/**
+ * What a category's name adds after it: Images says whether images are kept (#5426), once the saved settings are read.
+ * `keepImages` is null before then, when the form holds defaults that must not be presented as this install's.
+ */
+export function categoryHint(section: SettingsSection, keepImages: boolean | null, t: Translate): string | null {
+  return section === 'images' && keepImages !== null ? (keepImages ? t('On') : t('Off')) : null;
+}
+
+/** A category's name as the phone's select shows it, with its hint. */
+export function categoryLabel(section: SettingsSection, keepImages: boolean | null, t: Translate): string {
+  const title = SECTION_WORDS[section].title(t);
+  const hint = categoryHint(section, keepImages, t);
+  return hint ? `${title} · ${hint}` : title;
+}
+
+/**
+ * Memory settings as a page (#/settings/<category>; design pass Phase 11, Codex D19, Claude D20), not a dialog over
+ * the timeline. One category at a time, chosen in a column on a desktop and in a select on a phone (the template's
+ * 767px breakpoint draws one or the other); a choice replaces the address, so Back leaves the settings rather than
+ * stepping through the categories. The saved context preview is its own page, one link from every category, under the
+ * column on a desktop and beside the select on a phone. The draft, its save state and the leave question live in App
+ * (useSettingsDraft), so the trip to the preview keeps them; the breadcrumb and Cancel ask it before leaving.
+ */
+export function SettingsPage({
+  section: activeSection,
   settings,
   isLoaded,
   loadError,
@@ -282,83 +306,17 @@ export function ContextSettingsModal({
   onSave,
   isSaving,
   saveStatus,
-  onShowInTimeline,
-}: ContextSettingsModalProps) {
-  const dialogRef = useDialogFocus(isOpen);
+  draft,
+}: SettingsPageProps) {
   const { t } = useI18n();
   const idPrefix = useId();
-  const [formState, setFormState] = useState<Settings>(settings);
-  const [activeSection, setActiveSection] = useState<SettingsSection>('loading');
-  // When this dialog saw the last save succeed; cleared by the next change and when the dialog closes.
-  const [savedAt, setSavedAt] = useState<number | null>(null);
-  // The in-page question asked when the dialog is closed with unsaved changes, and what to do after it closes.
-  const [closeQuestion, setCloseQuestion] = useState<{ then?: () => void; returnFocus: HTMLElement | null } | null>(null);
-  const tabRefs = useRef(new Map<SettingsSection, HTMLButtonElement>());
-  // At 1100px and below the section list is one sideways row with its scrollbar hidden: its cut edge fades out.
-  const { rowRef: navRowRef, className: navOverflowClass } = useRowOverflow();
-  // The direction the tabs are drawn in, kept current as the window changes width. A render without a window (the
-  // unit tests' static render) takes the desktop column.
-  const tabsOrientation = useSyncExternalStore(subscribeToSettingsTabsRow, settingsTabsAreRow, () => false) ? 'horizontal' : 'vertical';
-  // The failed save the person has moved past: they edited back to no changes, or closed and opened the dialog
-  // again. Its words go; a later failed save is a new one and shows. useSettings stays the outcome's one writer.
-  const [setAsideFailure, setSetAsideFailure] = useState<SaveStatus | null>(null);
-  const columnRef = useRef<HTMLFieldSetElement>(null);
-  const focusAfterQuestionRef = useRef<HTMLElement | null>(null);
+  const formState = draft.values;
+  const { updateSetting, toggleBoolean, changedKeys, savedAt } = draft;
   // From the saved settings, not the form: the field stays editable while a
   // user types any other URL, and read-only for the observer's own endpoint.
   const observerManagesBaseUrl = isClaudeMemObserverBaseUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL);
-
-  useEffect(() => {
-    setFormState(settings);
-  }, [settings]);
-
-  const {
-    preview,
-    isLoading,
-    error,
-    projects,
-    sources,
-    selectedSource,
-    setSelectedSource,
-    selectedProject,
-    setSelectedProject
-  } = useContextPreview(formState);
-
-  const changedKeys = useMemo(() => changedSettingKeys(formState, settings), [formState, settings]);
   const isDirty = changedKeys.length > 0;
-  const saveSucceeded = saveStatus.outcome === 'saved';
-  const failureWords = !isSaving && saveStatus !== setAsideFailure ? SAVE_OUTCOME_WORDS[saveStatus.outcome]?.(t) ?? null : null;
-
-  useEffect(() => { if (saveSucceeded) setSavedAt(Date.now()); }, [saveSucceeded]);
-  useEffect(() => { if (isDirty) setSavedAt(null); }, [isDirty]);
-  // Edited back to no changes after a refused save: "Could not save settings." no longer describes the form.
-  useEffect(() => { if (!isDirty && saveStatus.outcome === 'failed') setSetAsideFailure(saveStatus); }, [isDirty, saveStatus]);
-  useEffect(() => {
-    if (isOpen) return;
-    setSavedAt(null);
-    setCloseQuestion(null);
-  }, [isOpen]);
-  // Opened again: an old failed save stays behind (before paint, so it never flashes).
-  useLayoutEffect(() => {
-    if (isOpen) setSetAsideFailure(saveStatus);
-    // Only on opening; saveStatus is read as it is then.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
-  // "Keep editing" puts focus back where it was before the question took the footer.
-  useEffect(() => {
-    if (closeQuestion || !focusAfterQuestionRef.current) return;
-    const target = focusAfterQuestionRef.current;
-    focusAfterQuestionRef.current = null;
-    if (target.isConnected) target.focus();
-  }, [closeQuestion]);
-
-  const updateSetting = useCallback((key: keyof Settings, value: string) => {
-    setFormState(previous => ({ ...previous, [key]: value }));
-  }, []);
-
-  const toggleBoolean = useCallback((key: keyof Settings) => {
-    setFormState(previous => ({ ...previous, [key]: previous[key] === 'true' ? 'false' : 'true' }));
-  }, []);
+  const failureWords = !isSaving && saveStatus !== draft.setAsideFailure ? SAVE_OUTCOME_WORDS[saveStatus.outcome]?.(t) ?? null : null;
 
   /** Saves the changed settings; a dimmed Save (nothing changed) does nothing. */
   const handleSave = useCallback(() => {
@@ -366,97 +324,25 @@ export function ContextSettingsModal({
     onSave(formState);
   }, [formState, isDirty, onSave]);
 
-  /** Closes, or asks first when changes would be lost (in the page, never the browser's confirm box). */
-  const requestClose = useCallback((then?: () => void) => {
-    if (isDirty && !isSaving) {
-      setCloseQuestion(previous => previous ?? {
-        then,
-        returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
-      });
-      return;
-    }
-    onClose();
-    then?.();
-  }, [isDirty, isSaving, onClose]);
-
-  const discardAndClose = useCallback(() => {
-    const then = closeQuestion?.then;
-    setCloseQuestion(null);
-    setFormState(settings);
-    onClose();
-    then?.();
-  }, [closeQuestion, settings, onClose]);
-
-  const keepEditing = useCallback(() => {
-    focusAfterQuestionRef.current = closeQuestion?.returnFocus ?? null;
-    setCloseQuestion(null);
-  }, [closeQuestion]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleEsc = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') requestClose();
-    };
-    window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [isOpen, requestClose]);
-
-  // The tab a key chose, brought into view once it is drawn as chosen: its bold label is wider, so placing it before
-  // that render leaves its end under the row's edge fade (2px on Linux CI). A new object each time, so pressing the
-  // key for the tab already chosen still brings it back.
-  const [tabToReveal, setTabToReveal] = useState<{ section: SettingsSection } | null>(null);
-  const selectSection = useCallback((section: SettingsSection, focus = false) => {
-    setActiveSection(section);
-    if (columnRef.current) columnRef.current.scrollTop = 0;
-    if (!focus) return;
-    tabRefs.current.get(section)?.focus({ preventScroll: true });
-    setTabToReveal({ section });
-  }, []);
-  useLayoutEffect(() => {
-    // In the sideways row (1100px and below) the tab comes clear of the row's edge fade: scrollIntoView keeps the
-    // row's scroll-padding (.scroll-more-before/after, 56px), which focus's own scrolling does not.
-    if (tabToReveal) tabRefs.current.get(tabToReveal.section)?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [tabToReveal]);
-
-  /** The section list is a tab list, a column or a row (tabsOrientation): any arrow, Home and End move and choose. */
-  const onTabKeyDown = (event: React.KeyboardEvent, section: SettingsSection) => {
-    const index = SETTINGS_SECTIONS.indexOf(section);
-    let next: number;
-    switch (event.key) {
-      case 'ArrowDown': case 'ArrowRight': next = index + 1; break;
-      case 'ArrowUp': case 'ArrowLeft': next = index - 1; break;
-      case 'Home': next = 0; break;
-      case 'End': next = SETTINGS_SECTIONS.length - 1; break;
-      default: return;
-    }
+  /** A category chosen in the column or the select replaces the address (one history entry for the settings). */
+  const chooseCategory = (section: SettingsSection) => replaceAddress(settingsHash(section));
+  /** A link out of the settings asks first when changes would be lost, before the address moves (useSettingsDraft). */
+  const leaveByLink = (hash: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (!isPlainClick(event)) return;
     event.preventDefault();
-    selectSection(SETTINGS_SECTIONS[(next + SETTINGS_SECTIONS.length) % SETTINGS_SECTIONS.length], true);
+    draft.requestLeave(hash);
   };
-
-  const facts = useMemo(() => previewFacts(preview), [preview]);
-
-  if (!isOpen) return null;
+  // Another category opens at its heading: the page stays mounted between categories, scrolled where the last one was.
+  const mainRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => { mainRef.current?.scrollTo({ top: 0 }); }, [activeSection]);
 
   const footerState = settingsFooterState({ isLoaded, loadError, isSaving, changedCount: changedKeys.length, savedAt });
   const footerWords = FOOTER_WORDS[footerState](t, { changed: changedKeys.length, savedAt });
   const footerLineId = `${idPrefix}-footer-line`;
-  const sourceId = `${idPrefix}-source`;
-  const projectId = `${idPrefix}-project`;
-  // '' is the "All sources" choice, as null is before the first choice: both read "All sources" on the strip.
-  const previewLabel = [selectedSource || t('All sources'), selectedProject].filter(Boolean).join(' · ');
-  // Only for a preview that arrived: before the first read (300 ms after a choice) it would read "0 characters".
-  const showPreviewSize = !isLoading && !error && !!selectedProject && preview !== '';
-  const previewSize = showPreviewSize ? [
-    interpolate(t('{count} characters'), { count: formatCount(facts.characters) }),
-    interpolate(facts.shortened
-      ? (facts.observations === 1 ? t('{count} observation shown') : t('{count} observations shown'))
-      : (facts.observations === 1 ? t('{count} observation') : t('{count} observations')),
-    { count: formatCount(facts.observations) }),
-  ].join(' · ') : null;
-  const showAllInTimeline = onShowInTimeline && selectedProject
-    ? () => requestClose(() => onShowInTimeline(selectedProject))
-    : undefined;
+  const categorySelectId = `${idPrefix}-category`;
   const keepImages = formState.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true';
+  // Before the saved settings are read the form holds defaults: the category list says nothing about them until then.
+  const imagesKeptHint = isLoaded ? keepImages : null;
   const presetOption = openAICompatPresetOption(formState.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
   // The placeholder must follow the implicit default, which may come from the override or the preset.
   const defaultOverride = (formState.CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL ?? '').trim();
@@ -467,14 +353,13 @@ export function ContextSettingsModal({
   const panel = (section: SettingsSection, children: React.ReactNode) => (
     <section
       key={section}
-      role="tabpanel"
       id={`${idPrefix}-panel-${section}`}
-      aria-labelledby={`${idPrefix}-tab-${section}`}
+      aria-labelledby={`${idPrefix}-heading-${section}`}
       hidden={activeSection !== section}
-      className="settings-panel"
+      className="mem-panel settings-category-panel"
     >
-      <div className="settings-panel-heading">
-        <h3>{SECTION_WORDS[section].title(t)}</h3>
+      <div className="settings-category-heading">
+        <h2 className="mem-panel-title" id={`${idPrefix}-heading-${section}`}>{SECTION_WORDS[section].title(t)}</h2>
         <p>{SECTION_WORDS[section].description(t)}</p>
       </div>
       {children}
@@ -482,46 +367,62 @@ export function ContextSettingsModal({
   );
 
   return (
-    <div className="modal-backdrop settings-backdrop" onClick={() => requestClose()}>
-      <div ref={dialogRef} tabIndex={-1} className="context-settings-modal" role="dialog" aria-modal="true" aria-labelledby="memory-settings-title" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header">
-          <div className="settings-heading"><h2 id="memory-settings-title">{t('Settings')}</h2><p>{t('Choose the context your next session receives.')}</p></div>
-          <button
-            type="button"
-            onClick={() => requestClose()}
-            className="modal-close-btn settings-close-btn"
-            title={t('Close (Esc)')}
-            aria-label={t('Close settings')}
-          >
-            <XIcon size={18} />
-          </button>
-        </div>
+    <main ref={mainRef} className="mem-scroll settings-page" aria-labelledby={`${idPrefix}-title`}>
+      <div className="mem-page mem-page--reading">
+        <nav className="mem-crumbs" aria-label={t('Breadcrumb')}>
+          <a href={timelineHash()} onClick={leaveByLink(timelineHash())}><ChevronLeftIcon size={14} />{t('Memory')}</a>
+        </nav>
+        <header className="mem-pagehead">
+          <h1 className="mem-title" id={`${idPrefix}-title`} tabIndex={-1}>{t('Memory settings')}</h1>
+          <p className="mem-leadtext">{t('Choose the context your next session receives.')}</p>
+        </header>
 
-        <div className="modal-body">
-          <div ref={navRowRef} className={`settings-nav${navOverflowClass}`} role="tablist" aria-orientation={tabsOrientation} aria-label={t('Settings sections')}>
-            {SETTINGS_SECTIONS.map(section => (
-              <button
-                key={section}
-                ref={element => { if (element) tabRefs.current.set(section, element); else tabRefs.current.delete(section); }}
-                type="button"
-                role="tab"
-                id={`${idPrefix}-tab-${section}`}
-                aria-selected={activeSection === section}
-                aria-controls={`${idPrefix}-panel-${section}`}
-                tabIndex={activeSection === section ? 0 : -1}
-                className={`settings-nav-tab${activeSection === section ? ' settings-nav-tab--active' : ''}`}
-                onClick={() => selectSection(section)}
-                onKeyDown={event => onTabKeyDown(event, section)}
-              >
-                <span className="settings-nav-label">{SECTION_WORDS[section].title(t)}</span>
-                {/* Images are kept by default (#5426), so whether they are is in view from the list itself. */}
-                {section === 'images' && <span className="settings-nav-hint">{keepImages ? t('On') : t('Off')}</span>}
-              </button>
-            ))}
+        <div className="settings-layout">
+          {/* The categories and the preview: a column on a desktop; at 767px and below the select takes the column's
+              place, with the preview beside it. */}
+          <div className="settings-side">
+            <nav className="settings-categories" aria-label={t('Settings category')}>
+              <ul>
+                {SETTINGS_SECTIONS.map(section => {
+                  const hint = categoryHint(section, imagesKeptHint, t);
+                  return (
+                    <li key={section}>
+                      <a
+                        href={settingsHash(section)}
+                        aria-current={activeSection === section ? 'page' : undefined}
+                        onClick={event => {
+                          if (!isPlainClick(event)) return;
+                          event.preventDefault();
+                          chooseCategory(section);
+                        }}
+                      >
+                        <span>{SECTION_WORDS[section].title(t)}</span>
+                        {/* Images are kept by default (#5426), so whether they are is in view from the list itself. */}
+                        {hint && <span className="settings-category-hint">{hint}</span>}
+                      </a>
+                    </li>
+                  );
+                })}
+              </ul>
+            </nav>
+            <div className="mem-formrow settings-category-select">
+              <label htmlFor={categorySelectId}>{t('Settings category')}</label>
+              <select id={categorySelectId} className="mem-select" value={activeSection}
+                onChange={event => chooseCategory(event.target.value as SettingsSection)}>
+                {SETTINGS_SECTIONS.map(section => <option key={section} value={section}>{categoryLabel(section, imagesKeptHint, t)}</option>)}
+              </select>
+            </div>
+            <section className="settings-preview-link" aria-labelledby={`${idPrefix}-preview`}>
+              <h2 className="settings-preview-link-title" id={`${idPrefix}-preview`}>{t('Saved context preview')}</h2>
+              <p className="visually-hidden" id={`${idPrefix}-preview-text`}>{t('See what the saved settings include for a source and project.')}</p>
+              <a className="mem-textbtn" href={contextPreviewHash()} aria-describedby={`${idPrefix}-preview-text`}>
+                {t('Open preview')}<ArrowRightIcon size={18} />
+              </a>
+            </section>
           </div>
 
           {/* Before the initial load the form holds defaults; saving them would overwrite settings.json. */}
-          <fieldset ref={columnRef} className="settings-column" disabled={isSaving || !isLoaded}
+          <fieldset className="settings-column" disabled={isSaving || !isLoaded}
             style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
             {panel('loading', <>
               <NumberField
@@ -1018,59 +919,24 @@ export function ContextSettingsModal({
               />
             </>)}
           </fieldset>
-
-          <div className="preview-column">
-            <div className="settings-preview-heading">
-              <h3>{t('Saved context preview')}</h3>
-              {previewSize && <p className="preview-size">{previewSize}</p>}
-            </div>
-            <p className="settings-preview-note">{t('Preview the saved configuration for the selected source and project.')}</p>
-            {/* The two choices scope the preview below them, not the settings. */}
-            <div className="preview-selectors">
-              <div className="preview-field">
-                <label htmlFor={sourceId}>{t('Source:')}</label>
-                <select id={sourceId} value={selectedSource || ''} onChange={(e) => setSelectedSource(e.target.value)} disabled={sources.length === 0}>
-                  <option value="">{t('All sources')}</option>
-                  {sources.map(source => (
-                    <option key={source} value={source}>{source}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="preview-field">
-                <label htmlFor={projectId}>{t('Project:')}</label>
-                <select id={projectId} value={selectedProject || ''} onChange={(e) => setSelectedProject(e.target.value)} disabled={projects.length === 0}>
-                  {projects.map(project => (
-                    <option key={project} value={project}>{project}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="preview-content">
-              {error ? (
-                <div className="preview-error" role="alert">
-                  {interpolate(t('Error loading preview: {error}'), { error })}
-                </div>
-              ) : (
-                <TerminalPreview content={preview} isLoading={isLoading} label={previewLabel} onShowAll={showAllInTimeline} />
-              )}
-            </div>
-          </div>
         </div>
 
-        <div className="modal-footer">
-          {closeQuestion && (
-            <InlineConfirm
-              question={changedKeys.length === 1
-                ? t('Close without saving? Your 1 unsaved change will be lost.')
-                : interpolate(t('Close without saving? Your {count} unsaved changes will be lost.'), { count: formatCount(changedKeys.length) })}
-              confirmLabel={t('Discard changes')}
-              busyLabel={t('Discard changes')}
-              busy={false}
-              onConfirm={discardAndClose}
-              onCancel={keepEditing}
-            />
-          )}
-          <div className="settings-footer-main" hidden={!!closeQuestion}>
+        {/* Stays in view at the foot of the window however long the category is, as the dialog's footer did. */}
+        <footer className="settings-footer">
+          <LeaveQuestion draft={draft} />
+          <div className="mem-footeracts settings-footer-acts" hidden={!!draft.leaveQuestion}>
+            <button
+              type="button"
+              className="mem-btn mem-btn--primary save-btn"
+              onClick={handleSave}
+              disabled={isSaving || !isLoaded}
+              aria-disabled={!isDirty || undefined}
+              aria-describedby={footerLineId}
+            >
+              {isSaving ? t('Saving...') : t('Save settings')}
+            </button>
+            {/* Leaving asks first when changes would be lost (useSettingsDraft). */}
+            <a className="mem-textbtn settings-cancel" href={timelineHash()} onClick={leaveByLink(timelineHash())}>{t('Cancel')}</a>
             <div className="settings-footer-state" id={footerLineId}>
               {(footerState === 'clean' || footerState === 'dirty') && (
                 <p className={`settings-changes settings-changes--${footerState}`}>{footerWords}</p>
@@ -1078,7 +944,8 @@ export function ContextSettingsModal({
               <div className="save-status" role="status" aria-live="polite">
                 {footerState === 'loading' && <span>{footerWords}</span>}
                 {footerState === 'load-failed' && (
-                  // G17: the plain words, the raw cause folded under Details in monospace, then Retry.
+                  // G17: the plain words, the raw cause folded under Details in monospace, then Retry. A refused read
+                  // (the Fly host's gate refuses /api/settings) lands here: the fields stay disabled on their defaults.
                   <span className="error" role="alert">
                     {footerWords}
                     {loadError && (
@@ -1087,7 +954,7 @@ export function ContextSettingsModal({
                         <pre>{loadError}</pre>
                       </details>
                     )}
-                    <button type="button" onClick={onRetryLoad}>{t('Retry')}</button>
+                    <button type="button" className="mem-btn" onClick={onRetryLoad}>{t('Retry')}</button>
                   </span>
                 )}
                 {footerState === 'saving' && <span>{footerWords}</span>}
@@ -1105,20 +972,9 @@ export function ContextSettingsModal({
                 )}
               </div>
             </div>
-            <button type="button" className="settings-cancel-btn" onClick={() => requestClose()}>{t('Cancel')}</button>
-            <button
-              type="button"
-              className="save-btn btn-primary"
-              onClick={handleSave}
-              disabled={isSaving || !isLoaded}
-              aria-disabled={!isDirty || undefined}
-              aria-describedby={footerLineId}
-            >
-              {isSaving ? t('Saving...') : t('Save settings')}
-            </button>
           </div>
-        </div>
+        </footer>
       </div>
-    </div>
+    </main>
   );
 }

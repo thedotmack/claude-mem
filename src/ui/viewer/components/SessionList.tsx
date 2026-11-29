@@ -4,7 +4,7 @@ import { translateViewerError } from '../../i18n/errors';
 import { SessionCatalogEntry } from '../types';
 import { SessionCard } from './SessionCard';
 import { WindowedFeed } from './WindowedFeed';
-import { SearchIcon, StackIcon, WarningIcon } from './icons';
+import { MessagesSquareIcon, SearchIcon, WarningIcon } from './icons';
 import { catalogEntryRef, matchesSessionSearch, sessionKey, type SessionRef } from '../utils/sessions';
 import { UI } from '../constants/ui';
 import { formatCount, formatDayLabel, localDayKey } from '../utils/formatters';
@@ -27,8 +27,9 @@ export const SESSION_LIST_ENDING_WORDS: Record<FeedEnding, (t: (english: string)
 };
 
 /**
- * A row before it is first drawn, with its 8px gap: measured on the owner's 100 newest sessions (2026-11-16),
- * rows are 67px with a one-line title and 88px with two at 1440, 89-110px at 390. Drawn rows are measured.
+ * A row before it is first drawn. Measured on the owner's newest sessions in this design (2026-11-29): at 1440 a row
+ * is 82px with a one-line name and 105px with two (161px with a day heading over it); at 390, 95-138px. Drawn rows are
+ * measured.
  */
 const ESTIMATED_SESSION_ROW_HEIGHT = 84;
 
@@ -36,6 +37,8 @@ const rowKey = (entry: SessionCatalogEntry) => sessionKey(catalogEntryRef(entry)
 
 interface SessionListProps {
   header: React.ReactNode;
+  /** The All projects picker, beside "Find a session" (the timeline's own, from App). */
+  projectPicker?: React.ReactNode;
   sessions: SessionCatalogEntry[];
   isLoading: boolean;
   hasMore: boolean;
@@ -56,7 +59,7 @@ interface SessionListProps {
 }
 
 export function SessionList({
-  header, sessions, isLoading, hasMore, loadError, canRetry = true, offsetCapReachedAt = null,
+  header, projectPicker, sessions, isLoading, hasMore, loadError, canRetry = true, offsetCapReachedAt = null,
   projectFilter = '', onClearProjectFilter, onOpen, onDelete, onLoadMore, onRefreshLatest,
 }: SessionListProps) {
   const { t } = useI18n();
@@ -102,7 +105,11 @@ export function SessionList({
     const ref = catalogEntryRef(session);
     return (
       <>
-        {dayStarts.has(index) && <h3 className="feed-day session-day">{formatDayLabel(session.started_at_epoch)}</h3>}
+        {dayStarts.has(index) && (
+          <div className={`mem-sectionline mem-session-day${index === 0 ? ' mem-session-day--first' : ''}`}>
+            <h2 className="mem-section-title">{formatDayLabel(session.started_at_epoch)}</h2>
+          </div>
+        )}
         <SessionCard
           session={session}
           deletion={deletes.forKey(sessionKey(ref), signal => onDelete(ref, signal))}
@@ -114,82 +121,85 @@ export function SessionList({
   };
 
   return (
-    <main className="session-list" ref={listRef} aria-label={t('Saved sessions')}>
-      <div className="session-list-content">
+    <main className="mem-scroll mem-sessions" ref={listRef} aria-label={t('Saved sessions')}>
+      <div className="mem-page">
         {header}
-        {sessions.length > 0 && (
-          <div className="session-search-field">
-            <label className="session-search-label" htmlFor="session-search">{t('Find a session')}</label>
-            <div className="timeline-search session-search">
-              <SearchIcon size={16} />
-              <input id="session-search" type="search" value={query} onChange={event => setQuery(event.target.value)} />
-            </div>
-            {searching && (
-              <p className="timeline-search-note" role="status">
-                {interpolate(t('{count} of the {total} loaded sessions match. Older sessions are not searched until they load.'), {
-                  count: formatCount(shown.length), total: formatCount(sessions.length),
-                })}
-              </p>
-            )}
-          </div>
+        <div className="mem-toolbar">
+          {sessions.length > 0 && (
+            <label className="mem-search">
+              <SearchIcon size={18} />
+              <span className="visually-hidden">{t('Find a session')}</span>
+              <input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder={t('Find a session')} />
+            </label>
+          )}
+          {projectPicker}
+        </div>
+        {searching && sessions.length > 0 && (
+          <p className="mem-meta mem-find-note" role="status">
+            {interpolate(t('{count} of the {total} loaded sessions match. Older sessions are not searched until they load.'), {
+              count: formatCount(shown.length), total: formatCount(sessions.length),
+            })}
+          </p>
         )}
         {shown.length > 0 && (
           <WindowedFeed items={shown} itemKey={rowKey} scrollRef={listRef} renderItem={renderRow}
             estimatedHeight={ESTIMATED_SESSION_ROW_HEIGHT} keepMounted={deletes.active} listLabel={t('Loaded sessions')} />
         )}
         {(ending === 'first-load' || ending === 'loading') && (
-          <div className="feed-ending feed-ending--loading" role="status">
+          <div className="mem-ending mem-ending--loading" role="status">
             <span className="spinner" aria-hidden="true" />
             {SESSION_LIST_ENDING_WORDS[ending](t)}
           </div>
         )}
         {shown.length === 0 && (ending === 'empty' || ending === 'no-match' || ending === 'more') && (
-          <div className="memory-empty-state session-list-empty">
-            <StackIcon size={40} />
+          <div className="mem-panel mem-empty mem-sessions-empty">
+            <span className="mem-mark" aria-hidden="true"><MessagesSquareIcon size={20} /></span>
             {noMatch ? (
               <>
-                <h3>{SESSION_LIST_ENDING_WORDS['no-match'](t)}</h3>
-                <p>{t('Only loaded sessions are searched.')}</p>
+                <h2 className="mem-empty-title">{SESSION_LIST_ENDING_WORDS['no-match'](t)}</h2>
+                <p className="mem-meta">{t('Only loaded sessions are searched.')}</p>
               </>
             ) : (
               <>
-                <h3>{SESSION_LIST_ENDING_WORDS.empty(t)}</h3>
-                <p>{t('Sessions appear as work is captured. Try another project if a filter is selected.')}</p>
-                {projectFilter && <p className="memory-empty-detail">{interpolate(t('Project filter: {project}'), { project: projectFilter })}</p>}
+                <h2 className="mem-empty-title">{SESSION_LIST_ENDING_WORDS.empty(t)}</h2>
+                <p className="mem-meta">{t('Sessions appear as work is captured. Try another project if a filter is selected.')}</p>
+                {projectFilter && <p className="mem-meta mem-empty-detail">{interpolate(t('Project filter: {project}'), { project: projectFilter })}</p>}
               </>
             )}
-            <div className="memory-empty-actions">
-              {searching && <button type="button" onClick={() => setQuery('')}>{t('Clear search')}</button>}
-              {!searching && projectFilter && onClearProjectFilter && <button type="button" onClick={onClearProjectFilter}>{t('Show all projects')}</button>}
-              {ending === 'more' && <button type="button" onClick={onLoadMore}>{SESSION_LIST_ENDING_WORDS.more(t)}</button>}
-            </div>
+            {(searching || (projectFilter && onClearProjectFilter) || ending === 'more') && (
+              <div className="mem-footeracts">
+                {searching && <button type="button" className="mem-btn" onClick={() => setQuery('')}>{t('Clear search')}</button>}
+                {!searching && projectFilter && onClearProjectFilter && <button type="button" className="mem-btn" onClick={onClearProjectFilter}>{t('Show all projects')}</button>}
+                {ending === 'more' && <button type="button" className="mem-btn" onClick={onLoadMore}>{SESSION_LIST_ENDING_WORDS.more(t)}</button>}
+              </div>
+            )}
           </div>
         )}
         {ending === 'failed' && loadError && (
           // G17: the plain words, the raw reason folded under Details in monospace, then Retry.
-          <div className="feed-ending feed-ending--failed" role="alert">
+          <div className="mem-ending mem-ending--failed" role="alert">
             <WarningIcon size={18} />
-            <div className="feed-ending-text">
-              <p className="feed-ending-plain">{SESSION_LIST_ENDING_WORDS.failed(t)}</p>
-              <details className="feed-ending-details">
+            <div className="mem-ending-text">
+              <p className="mem-ending-plain">{SESSION_LIST_ENDING_WORDS.failed(t)}</p>
+              <details className="mem-ending-details">
                 <summary>{t('Details')}</summary>
                 <pre>{translateViewerError(loadError, t)}</pre>
               </details>
             </div>
-            {canRetry && <button type="button" onClick={onLoadMore}>{t('Retry')}</button>}
-            {onRefreshLatest && <button type="button" onClick={onRefreshLatest}>{t('Refresh latest sessions')}</button>}
+            {canRetry && <button type="button" className="mem-btn" onClick={onLoadMore}>{t('Retry')}</button>}
+            {onRefreshLatest && <button type="button" className="mem-btn" onClick={onRefreshLatest}>{t('Refresh latest sessions')}</button>}
           </div>
         )}
         {/* Older sessions still load by themselves at the end of the list (C14); the button says so and works by keyboard. */}
         {(ending === null || ending === 'more') && shown.length > 0 && (
-          <div className="feed-ending session-list-more">
-            <span className="session-list-loaded">{loadedLine}</span>
-            <button type="button" onClick={onLoadMore}>{SESSION_LIST_ENDING_WORDS.more(t)}</button>
+          <div className="mem-ending mem-sessions-more">
+            <span className="mem-sessions-loaded">{loadedLine}</span>
+            <button type="button" className="mem-btn" onClick={onLoadMore}>{SESSION_LIST_ENDING_WORDS.more(t)}</button>
           </div>
         )}
-        {ending === null && <div ref={loadMoreRef} className="feed-sentinel" aria-hidden="true" />}
+        {ending === null && <div ref={loadMoreRef} className="mem-sentinel" aria-hidden="true" />}
         {ending === 'end' && shown.length > 0 && (
-          <div className="feed-ending feed-ending--end">
+          <div className="mem-ending mem-ending--end">
             {offsetCapReachedAt !== null
               ? interpolate(t('This list stops at the newest {count} items. Filter by project to see older ones.'), { count: formatCount(offsetCapReachedAt) })
               : <>{SESSION_LIST_ENDING_WORDS.end(t)} · {loadedLine}</>}

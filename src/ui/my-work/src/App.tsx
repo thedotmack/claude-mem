@@ -1,30 +1,37 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { MotionConfig } from 'motion/react'
-import { CreditCardIcon, CrosshairIcon, FlaskConicalIcon, GalleryVerticalEndIcon, InboxIcon, ListChecksIcon } from 'lucide-react'
-import { interpolate, useI18n } from '@/lib/i18n'
+import { FlaskConicalIcon } from 'lucide-react'
+import { useI18n } from '@/lib/i18n'
 import { useAppliedTheme } from '@/lib/use-applied-theme'
+import { crumbOf, PAGE_FRAME, type PageColumn } from '@/lib/page-frame'
+import { areaShown } from '@/live/area-page'
+import { requestsHeading } from '@/lib/requests-heading'
+import { runScrollAsk } from '@/lib/scroll-ask'
 import { Button } from '@/components/ui/button'
-import { RequestDrawerLoading, RequestDrawerSheet } from '@/components/request-drawer'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-import { ActivePill, ClassicViewerLink, DeviceFreshness, LiveIndicator, ReadAfterSaveNotice } from '@/components/bits'
-import { AppBrand, ShellGrid, ShellLoading, ShellReadError } from '@/components/app-shell'
-import { HeaderMenu } from '@/components/header-menu'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { ReadAfterSaveNotice } from '@/components/bits'
+import { pageHeading } from '@/components/app-bar'
+import { MAIN_SPACING, ShellFrame, ShellLoading, ShellReadError } from '@/components/app-shell'
+import { focusReturnFallback, focusReturnTarget, isShownOnPage } from '@/components/ui/interaction-behavior'
+import type { RequestPart } from '@/live/request-page'
+import type { ReturnedFrom } from '@/pages/request'
+import { PageCrumb } from '@/components/page-crumb'
+import { ReviewFailedLine } from '@/components/review-failed-line'
 import { CloudTrialBanner } from '@/components/cloud-trial-banner'
 import { WorkViewOfferBanner } from '@/components/work-view-offer-banner'
 import { CloudTrialGuide } from '@/components/cloud-trial-guide'
 import { sharedViewerOwner } from '@/live/shared-viewer-session'
 import { useCloudTrial } from '@/live/use-cloud-trial'
-import { Navbar, NavBody } from '@/components/aceternity/resizable-navbar'
-import { Notch } from '@/components/aceternity/notch'
 import { StickyBanner } from '@/components/aceternity/sticky-banner'
-import { FocusChipRow, FocusRail, PastFocusLink, SIDE_NAV_PILL } from '@/components/focus-nav'
-import { cn } from '@/lib/utils'
-import { MyWork } from '@/pages/my-work'
+import { FocusAreaPage } from '@/pages/focus-area'
+import { FocusAreas } from '@/pages/focus-areas'
+import { HomeDate, MyWork } from '@/pages/my-work'
+import { Requests } from '@/pages/requests'
 import { Req } from '@/spec/req'
 import { Spinner } from '@/components/ui/spinner'
-import { needsYou, OTHER_FOCUS_AREA_ID } from '@/data'
-import { ACTIVE_SOURCE, useStore, useWorkModel, useWorkspace, type FocusSelection, type NavPage } from '@/store'
+import { OTHER_FOCUS_AREA_ID, requestTitle } from '@/data'
+import { ACTIVE_SOURCE, useStore, useWorkModel, useWorkspace, type Section } from '@/store'
 import { shownFocusAreaId, themeChoiceInUse } from '@/store/slices/view-slice'
 import { focusSharesAreADemonstration, useFocusSharesLoader } from '@/live/focus-shares'
 import { isServedFromCloud } from '@/live/served-from'
@@ -33,80 +40,15 @@ import { cloudSyncConfiguredIn } from '@/live/work-view-offers'
 import { MediaSourceContext } from '@/components/observation-media/ObsMedia'
 import { SAMPLE_MEDIA_SOURCE } from '@/components/observation-media/sample-media'
 import { workerMediaSource } from '@/components/observation-media/worker-media-source'
-/** MY FOCUS sits above these: its areas, Other and Suggested (focus-nav.tsx). Past focus is at the bottom of the rail. */
-const PAGES: { id: NavPage; label: string; icon: typeof InboxIcon; section: string }[] = [
-  { id: 'work', label: 'My Work', icon: InboxIcon, section: 'Monitor' },
-  { id: 'review-stack', label: 'Review Stack', icon: GalleryVerticalEndIcon, section: 'Monitor' },
-  { id: 'rules', label: 'My Rules', icon: ListChecksIcon, section: 'Steer' },
-]
-const NAV_SECTIONS = [...new Set(PAGES.map((entry) => entry.section))]
-/** Billing, cancel, card and synced devices live on cmem.ai; viewer accounts land here and have no other way there. */
-const ACCOUNT_AND_BILLING_URL = 'https://cmem.ai/account'
-
-/**
- * Small rounded icon tile behind each nav icon. Its edge shows in every state at ≥3:1 (c-shell-nav-tile: the hairline
- * was 1.66:1): the control edge at rest, the accent text colour when selected. No tile shadow of its own, so cards and
- * panels keep the only two shadows (F elevation-consistent).
- */
-function NavTile({ icon: Icon, active }: { icon: typeof InboxIcon; active: boolean }) {
-  return (
-    <span className={cn('relative flex size-7 shrink-0 items-center justify-center rounded-lg border bg-card', active ? 'border-accent-foreground text-primary' : 'border-control-edge text-muted-foreground')}>
-      <Icon className="size-4" />
-    </span>
-  )
-}
-
-/**
- * A page row of the rail. 46.75px tall where the rail shows only tiles (768–1023px): a 44px hit area
- * (c-shell-nav-tile); on touch the Button's own rule keeps every row at 44px or more.
- */
-const RAIL_PAGE_ROW_CLASS_NAME = 'relative flex h-11 w-full items-center gap-2.5 rounded-[10px] px-1.5 text-[0.9rem] transition-colors lg:h-10'
-
-/**
- * Bottom of the rail, cloud viewer only (R18.1); local My Work has no cmem.ai account to manage. The same row as the
- * pages above it: its name stays where the rail shows only the tile, and a tooltip names it there on hover and focus.
- */
-function AccountAndBillingLink() {
-  const { t } = useI18n()
-  if (!isServedFromCloud(window.location.hostname)) return null
-  return (
-    <Req ids={['R18.1']}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button asChild variant="bare" className={cn(RAIL_PAGE_ROW_CLASS_NAME, 'text-foreground/85 hover:bg-card/70')}>
-            <a href={ACCOUNT_AND_BILLING_URL}>
-              <NavTile icon={CreditCardIcon} active={false} />
-              <span className="relative hidden lg:inline">{t('Account & billing')}</span>
-              <span className="sr-only lg:hidden">{t('Account & billing')}</span>
-            </a>
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent side="right" className="lg:hidden">{t('Account & billing')}</TooltipContent>
-      </Tooltip>
-    </Req>
-  )
-}
-
-/**
- * The header bar: full width at the top of the page, a floating pill once the page scrolls (`Navbar` passes
- * `visible`). The pill holds the logo, the page name, Live, how many need you, the machines and the menu, and nothing
- * sticks out of it at any width (c-shell-resizable-navbar). `children` draws for the bar or the pill.
- */
-function HeaderBody({ visible, children }: { visible?: boolean; children: (pill: boolean) => ReactNode }) {
-  return (
-    // Phones: the pill is 2rem narrower than the bar, so it trims its padding and gaps, and the page title gives way first.
-    <NavBody visible={visible} className={cn('flex h-14 max-w-[1440px] gap-3 bg-card/95 px-4 py-0 md:px-6', visible ? 'header-pill gap-1.5 border border-border/70 px-2.5 md:gap-3 md:px-6' : 'rounded-none border-b border-border/70')}>
-      {children(!!visible)}
-    </NavBody>
-  )
-}
 
 const SetupPage = lazy(() => import('@/setup/setup-page'))
 const MyRules = lazy(() => import('@/pages/my-rules').then(module => ({ default: module.MyRules })))
 const ReviewStack = lazy(() => import('@/pages/review-stack'))
-const SuggestedAreas = lazy(() => import('@/pages/suggested-areas').then(module => ({ default: module.SuggestedAreas })))
-const PastFocus = lazy(() => import('@/pages/past-focus').then(module => ({ default: module.PastFocus })))
-const RequestDetail = lazy(() => import('@/components/request-detail').then(module => ({ default: module.RequestDetail })))
+const BuildStory = lazy(() => import('@/pages/build-story').then(module => ({ default: module.BuildStory })))
+const FindWork = lazy(() => import('@/pages/find-work').then(module => ({ default: module.FindWork })))
+const Workspace = lazy(() => import('@/pages/workspace').then(module => ({ default: module.Workspace })))
+const MachineAndSync = lazy(() => import('@/pages/machine-sync').then(module => ({ default: module.MachineAndSync })))
+const RequestPage = lazy(() => import('@/pages/request').then(module => ({ default: module.RequestPage })))
 
 /** The shell remains usable while a secondary page's code arrives. */
 function PageLoading({ label }: { label: string }) {
@@ -116,13 +58,54 @@ function PageLoading({ label }: { label: string }) {
   </section>
 }
 
+/** Which of a request's pages is shown: the request, a door (`part`) or one session on its Conversation (`session`). */
+interface RequestPlace { requestId: string | null; part: RequestPart | null; session: string | null }
+const samePlace = (a: RequestPlace, b: RequestPlace) => a.requestId === b.requestId && a.part === b.part && a.session === b.session
+
 /**
- * Opening a request responds immediately, including focus trapping and a working close control: the drawer's own frame
- * and loading shape (components/request-drawer.tsx), while its code arrives. It keeps what opened the drawer, so focus
- * goes back there when the drawer closes (F 344).
+ * Where focus goes as a request's page, one of its doors or a session takes the place of what was shown, or leaves it
+ * (design pass Phase 9; WCAG 2.4.3): the control pressed went with the page it sat in, so focus would fall to the page
+ * body. Never over a control the person already moved to, and never scrolling: the window stays where the move put it.
+ * - Into a request's page: its heading takes focus as it draws (pages/request.tsx PageTitle, told by `arrivedByAMove`
+ *   that the page arrived by a move, not on the first draw). Back to the request from one of its doors, that door
+ *   instead; back to Conversation from one of its sessions, that session's row (`returnedFrom`).
+ * - Back out of it: the control that opened it, read as the request opened (the page it was opened from stays drawn
+ *   under the request's page, so that control is still there, with that page's "Show more" pages and open folds);
+ *   else the row that opens that request on the page shown now; else that page's heading
+ *   (ui/interaction-behavior.ts focusReturnFallback).
  */
-function RequestDetailLoading({ title, onClose }: { title: string; onClose: () => void }) {
-  return <RequestDrawerSheet onClose={onClose}><RequestDrawerLoading title={title} /></RequestDrawerSheet>
+function useFocusFollowsTheRequestPage(place: RequestPlace): { arrivedByAMove: boolean; returnedFrom: ReturnedFrom | null } {
+  const shown = useRef(place)
+  const opener = useRef<HTMLElement | null>(null)
+  const [firstPlace] = useState(place)
+  const [moved, setMoved] = useState(false)
+  // React's way to follow a value while rendering: once the place differs from the first one drawn, every request page
+  // after it arrived by a move.
+  if (!moved && !samePlace(place, firstPlace)) setMoved(true)
+  const before = shown.current
+  // Read while the request's page is about to be drawn, before the page it came from is hidden: the control pressed
+  // still has focus then.
+  if (place.requestId !== null && before.requestId === null && opener.current === null) opener.current = focusReturnTarget(document.activeElement)
+  const { requestId, part, session } = place
+  const returnedFrom = useMemo<ReturnedFrom | null>(() => {
+    if (requestId === null || before.requestId !== requestId) return null
+    if (before.part !== null && part === null) return { door: before.part }
+    if (before.part === 'conversation' && before.session !== null && part === 'conversation' && session === null) return { session: before.session }
+    return null
+  }, [requestId, part, session, before.requestId, before.part, before.session])
+  useEffect(() => {
+    const left = shown.current
+    const now = { requestId, part, session }
+    if (samePlace(left, now)) return
+    shown.current = now
+    if (requestId !== null || left.requestId === null) return
+    const pressed = opener.current
+    opener.current = null
+    if (document.activeElement !== null && document.activeElement !== document.body) return
+    const target = pressed?.isConnected && isShownOnPage(pressed) ? pressed : focusReturnFallback(left.requestId)
+    target?.focus({ preventScroll: true })
+  }, [requestId, part, session])
+  return { arrivedByAMove: moved, returnedFrom }
 }
 
 export default function App() {
@@ -132,8 +115,8 @@ export default function App() {
   // A `?theme=` address for this visit, else the person's saved choice (G8); the address one is never saved.
   const theme = useStore((state) => themeChoiceInUse(state.view))
   const finishSetup = useStore.use.finishSetup()
-  // G8: one theme for every screen, the loading and failed ones included; setup keeps its own light canvas.
-  useAppliedTheme(theme, page === 'setup')
+  // G8: one theme for every screen, the loading and failed ones and setup included.
+  useAppliedTheme(theme)
   // Once per mount, read from the store at effect time. Depending on the action
   // identity re-posted an open whenever that function was replaced.
   useEffect(() => { useStore.getState().reportOpen() }, [])
@@ -156,6 +139,7 @@ export default function App() {
  */
 function WorkApp() {
   const load = useStore((state) => state.work.load)
+  const section = useStore((state) => state.view.section)
   const startWorkSource = useStore.use.startWorkSource()
   const retryWorkRead = useStore.use.retryWorkRead()
   // "Try again" leaves the page with the failed screen, so the screen that answers the retry takes focus: the next
@@ -163,8 +147,24 @@ function WorkApp() {
   const [retried, setRetried] = useState(false)
   useEffect(() => startWorkSource(ACTIVE_SOURCE), [startWorkSource])
   if (load.state === 'loaded') return <LoadedApp focusMainOnMount={retried} />
+  if (section === 'workspace') return <WorkspaceBeforeLoad />
   if (load.state === 'loading') return <ShellLoading />
   return <ShellReadError cause={load.error} focusRetry={retried} onRetry={() => { setRetried(true); void retryWorkRead() }} />
+}
+
+/**
+ * Workspace before the work has loaded, or while it cannot be read: it reads no work (theme, language, Memory's own
+ * pages, help), so "…" opens it on the loading and failed screens too, and the person can still change the theme or
+ * the language and reach Memory while the worker does not answer. Any other page goes back to the screen it waits on.
+ */
+function WorkspaceBeforeLoad() {
+  const { t } = useI18n()
+  const heading = pageHeading('workspace', t)
+  return (
+    <ShellFrame heading={heading} column={PAGE_FRAME.workspace.column}>
+      <Suspense fallback={<PageLoading label={heading} />}><Workspace /></Suspense>
+    </ShellFrame>
+  )
 }
 
 /** The same page without `?source=sample`: the person's own work. */
@@ -193,188 +193,109 @@ function LoadedApp({ focusMainOnMount = false }: { focusMainOnMount?: boolean })
   const view = useStore((state) => state.view.section)
   const focusChoice = useStore((state) => state.view.focusChoice)
   const openRequest = useStore((state) => state.view.openRequest)
-  const homeAnchor = useStore((state) => state.view.homeAnchor)
-  const homeAnchorRequest = useStore((state) => state.view.homeAnchorRequest)
+  const scrollAsk = useStore((state) => state.view.scrollAsk)
+  const requestsStatus = useStore((state) => state.view.requestsStatus)
+  const requestsBy = useStore((state) => state.view.requestsBy)
+  const requestPart = useStore((state) => state.view.requestPart)
+  const requestSession = useStore((state) => state.view.requestSession)
   const workspace = useWorkspace()
-  const { goToPage, goToFocus, goToHome, selectFocus, openRequestDrawer, closeRequestDrawer, setWorkspace, playSampleDemo } = useStore.getState()
+  const { setWorkspace, playSampleDemo } = useStore.getState()
+  const areaTab = useStore((state) => state.view.areaTab)
+  const areaSub = useStore((state) => state.view.areaSub)
   const focusAreaId = shownFocusAreaId({ section: 'work', focusChoice }, focusAreas)
-  const yourMoveCount = requests.filter(needsYou).length
-  // The drawer always shows the current record of today's requests; an older goal-only request shows as it was passed.
+  // A request's page always shows the current record of today's requests; an older goal-only request shows as it was
+  // passed. It is drawn in place of the page it was opened from, whose address it keeps (store/slices/view-slice.ts).
   const liveOpenRequest = openRequest ? requests.find((request) => request.id === openRequest.id) ?? (openRequest.fromLiveFeed === false ? openRequest.fallback : null) : null
+  const requestArrival = useFocusFollowsTheRequestPage({ requestId: liveOpenRequest?.id ?? null, part: liveOpenRequest ? requestPart : null, session: liveOpenRequest ? requestSession : null })
   // The demo flip is sample data; it never runs against real requests.
   useEffect(() => (sample ? playSampleDemo() : undefined), [sample, playSampleDemo])
-  // Each ask for a home anchor scrolls to it once the page has drawn it (an address opened with one, or a link to it).
-  // Back and Forward restore the scroll position themselves and do not count as an ask.
-  useEffect(() => {
-    if (!homeAnchorRequest) return
-    const target = document.getElementById(homeAnchorRequest.anchor)
-    if (!target) { console.warn(`[my-work] home anchor #${homeAnchorRequest.anchor} is not on the page`); return }
-    target.scrollIntoView({ block: 'start' })
-  }, [homeAnchorRequest])
-  const selected: FocusSelection = view === 'suggested' || view === 'past-focus' ? { kind: view } : view === 'work' && focusAreaId ? { kind: 'area', focusAreaId } : null
-  const pageActive = (id: NavPage) => view === id && !(id === 'work' && focusAreaId)
-  const onHome = view === 'work' && !focusAreaId
-  const focusTitle = focusAreaId === OTHER_FOCUS_AREA_ID ? t('Other') : focusAreas.find((area) => area.id === focusAreaId)?.name
-  const heading = view === 'suggested' ? t('Suggested') : view === 'past-focus' ? t('Past focus') : view === 'work' && focusTitle ? focusTitle : t(PAGES.find((entry) => entry.id === view)!.label)
-  // A rail or bottom-bar page entry: My Work goes to every request on the home page (`/#all-requests`), so it has an
-  // address apart from "Focus overview" (`/`, page-02 deep-linking).
-  const openPage = (id: NavPage) => id === 'work' ? goToHome('all-requests') : goToPage(id)
-  const showAllAreas = () => goToHome('focus-areas')
-  // Focus covers the focus views and the home page's focus board.
-  const bottomItems = [
-    { id: 'work', label: 'My Work', icon: InboxIcon, current: onHome && homeAnchor !== 'focus-areas', open: () => openPage('work'), count: yourMoveCount },
-    { id: 'focus', label: 'Focus', icon: CrosshairIcon, current: selected !== null || (onHome && homeAnchor === 'focus-areas'), open: showAllAreas, count: 0 },
-    { id: 'review-stack', label: 'Review', icon: GalleryVerticalEndIcon, current: view === 'review-stack', open: () => openPage('review-stack'), count: 0 },
-    { id: 'rules', label: 'My Rules', icon: ListChecksIcon, current: view === 'rules', open: () => openPage('rules'), count: 0 },
-  ]
+  // Each move's scroll, once its page has drawn: a new page from its top, Back and Forward where the person left it
+  // (once the page is tall enough to reach it). The next move's ask stops a wait that is still on.
+  useLayoutEffect(() => scrollAsk ? runScrollAsk(scrollAsk.target) : undefined, [scrollAsk])
+  const onHome = view === 'work' && !focusAreaId && !liveOpenRequest
+  // A focus area's page (or Other's) is My Work's `work` section with an area chosen.
+  const onAreaPage = view === 'work' && focusAreaId !== null && !liveOpenRequest
+  // A focus area's page draws its own h1 in its head (pages/focus-area.tsx); the frame's heading names it while it loads.
+  // Its column follows Codex: the whole page for its sub focus cards, the compact column for a list (live/area-page.ts
+  // says which the address shows).
+  const area = useMemo(() => focusAreaId === null ? null : areaShown(focusAreaId, focusAreas, requests, areaTab, areaSub), [focusAreaId, focusAreas, requests, areaTab, areaSub])
+  const areaName = focusAreaId === OTHER_FOCUS_AREA_ID ? t('Other') : area?.area?.name
+  const areaColumn: PageColumn = area && area.requests.cards.length > 0 && area.tab === null && area.sub === null ? 'page' : 'compact'
+  // Requests is headed by its status tab or its grouping ("Idle requests", "Requests by agent").
+  const heading = liveOpenRequest ? requestTitle(liveOpenRequest, t) : onAreaPage ? areaName ?? pageHeading('focus', t)
+    : view === 'requests' ? requestsHeading({ requestsStatus, requestsBy }, t) : pageHeading(view, t)
+  const frame = PAGE_FRAME[view]
+  const crumb = liveOpenRequest ? null : crumbOf({ section: view, requestsBy })
+  // A request's page and its doors sit in the compact column, one session in the reading column (Codex's request
+  // mockups); each draws its own crumbs and h1 (pages/request.tsx).
+  const column: PageColumn = liveOpenRequest ? (requestSession !== null ? 'reading' : 'compact') : onAreaPage ? areaColumn : frame.column ?? 'page'
+  // What each page shows. Focus areas' three tabs are one page (pages/focus-areas.tsx), drawn at the same place for each,
+  // so moving between its tabs keeps the page and its tabs.
+  const page: Record<Section, () => ReactNode> = {
+    // Keyed by its area, so a list's words and filter, and an opened "About this area", start fresh on each area.
+    work: () => focusAreaId ? <FocusAreaPage key={focusAreaId} focusAreaId={focusAreaId} /> : <MyWork />,
+    focus: () => <FocusAreas tab="focus" />,
+    requests: () => <Requests />,
+    'build-story': () => <BuildStory />,
+    workspace: () => <Workspace />,
+    machine: () => <MachineAndSync />,
+    find: () => <FindWork />,
+    suggested: () => <FocusAreas tab="suggested" />,
+    'past-focus': () => <FocusAreas tab="past-focus" />,
+    rules: () => <MyRules />,
+    'review-stack': () => sample
+      ? <Button asChild variant="outline"><a href={ownDataHref()}>{t('Open my Review Stack')}</a></Button>
+      : <ReviewStack />,
+  }
+
+  const above = (
+    <>
+      {owner && trial.trialEndsAt && <CloudTrialBanner owner={owner} trialEndsAt={trial.trialEndsAt} />}
+      {workViewOffer.offer && <WorkViewOfferBanner offer={workViewOffer.offer} onDismiss={workViewOffer.dismiss} onViewPlans={workViewOffer.viewPlans} />}
+      {/* The demonstration strip and its At home / On the go switch belong to the sample workspace. */}
+      {sample && (
+        <StickyBanner hideOnScroll className="min-h-0 flex-wrap justify-start gap-x-3 gap-y-1.5 border-b border-border/70 bg-card/85 px-4 py-1.5 pr-12 text-xs whitespace-nowrap backdrop-blur-md md:px-6 md:pr-10">
+          <span className="inline-flex items-center gap-1.5 font-medium"><FlaskConicalIcon aria-hidden="true" className="size-4 text-muted-foreground" />{t('Sample data · not your work')}</span>
+          <Req ids={['R13.1']}>
+            <ToggleGroup type="single" size="sm" variant="outline" spacing={1} className="flex-nowrap" value={workspace.mode} onValueChange={(mode) => mode && setWorkspace({ mode: mode as 'home' | 'web', connected: mode === 'web' || workspace.connected })}>
+              <ToggleGroupItem value="home" className="text-xs">{t('At home')}<span className="hidden md:inline">{t('· localhost:37777')}</span></ToggleGroupItem>
+              <ToggleGroupItem value="web" className="text-xs">{t('On the go')}<span className="hidden md:inline">{t('· cmem.ai')}</span></ToggleGroupItem>
+            </ToggleGroup>
+          </Req>
+          <Button asChild variant="outline" size="sm" className="text-xs"><a href={ownDataHref()}>{t('Use my data')}</a></Button>
+        </StickyBanner>
+      )}
+    </>
+  )
 
   return (
     <MotionConfig reducedMotion="user">
       {/* Images come from the worker (this machine's, or the hosted one behind work.cmem.ai); sample mode draws fixtures. */}
       <MediaSourceContext.Provider value={sample ? SAMPLE_MEDIA_SOURCE : workerMediaSource}>
         <TooltipProvider delayDuration={150}>
-          <Req ids={['R10.3', 'R10.2']} className="min-h-svh">
-            {/* `data-slot="work-shell"` turns on the scroll padding in index.css that keeps a focused control clear of the
-                header and the phone's bottom bar (c-shell-resizable-navbar, c-shell-notch F focus-not-obscured). */}
-            <div data-slot="work-shell" className="min-h-svh pb-[calc(6rem+env(safe-area-inset-bottom))] text-foreground md:pb-0">
-              {/* The first Tab stop (c-shell-resizable-navbar F skip-links), as in setup (setup-page.tsx). */}
-              <a href="#main-content" className="sr-only rounded-lg border border-control-edge bg-card px-4 py-2.5 text-sm font-medium text-foreground shadow-popover outline-none focus:not-sr-only focus:fixed focus:top-3 focus:left-4 focus:z-[200] focus-visible:ring-3 focus-visible:ring-ring/50">
-                {t('Skip to content')}
-              </a>
-              {owner && trial.trialEndsAt && <CloudTrialBanner owner={owner} trialEndsAt={trial.trialEndsAt} />}
-              {workViewOffer.offer && <WorkViewOfferBanner offer={workViewOffer.offer} onDismiss={workViewOffer.dismiss} onViewPlans={workViewOffer.viewPlans} />}
-              {/* The demonstration strip and its At home / On the go switch belong to the sample workspace. */}
-              {sample && (
-                <StickyBanner hideOnScroll className="min-h-0 flex-wrap justify-start gap-x-3 gap-y-1.5 border-b border-border/70 bg-card/85 px-4 py-1.5 pr-12 text-xs whitespace-nowrap backdrop-blur-md md:px-6 md:pr-10">
-                  <span className="inline-flex items-center gap-1.5 font-medium"><FlaskConicalIcon aria-hidden="true" className="size-4 text-muted-foreground" />{t('Sample data · not your work')}</span>
-                  <Req ids={['R13.1']}>
-                    <ToggleGroup type="single" size="sm" variant="outline" spacing={1} className="flex-nowrap" value={workspace.mode} onValueChange={(mode) => mode && setWorkspace({ mode: mode as 'home' | 'web', connected: mode === 'web' || workspace.connected })}>
-                      <ToggleGroupItem value="home" className="text-xs">{t('At home')}<span className="hidden md:inline">{t('· localhost:37777')}</span></ToggleGroupItem>
-                      <ToggleGroupItem value="web" className="text-xs">{t('On the go')}<span className="hidden md:inline">{t('· cmem.ai')}</span></ToggleGroupItem>
-                    </ToggleGroup>
-                  </Req>
-                  <Button asChild variant="outline" size="sm" className="text-xs"><a href={ownDataHref()}>{t('Use my data')}</a></Button>
-                </StickyBanner>
+          {/* R8.1: My Work at the worker's own address, read from this computer's worker and its live feed. */}
+          <Req ids={['R10.3', 'R10.2', 'R8.1']} className="min-h-svh">
+            {/* A focus area's page has its own head: its h1 (the view heading) and the failure line in it (pages/focus-area.tsx). */}
+            <ShellFrame above={above} heading={heading} headingInPage={onAreaPage || liveOpenRequest !== null} mainRef={mainRef}
+              headingFocusTarget={frame.headingFocusTarget && !onAreaPage && !liveOpenRequest} column={column} aboveHeading={crumb && <PageCrumb to={crumb} />}
+              headingAside={onHome && <HomeDate />}
+              belowHeading={frame.reviewLine && !onAreaPage && !liveOpenRequest && <ReviewFailedLine />}>
+              {onHome && trial.onboarding && <CloudTrialGuide key={trial.onboarding.startedAt} startedAt={trial.onboarding.startedAt} />}
+              {/* A save whose follow-up read failed, on whichever page made it (store work.readAfterSaveFailure). */}
+              <ReadAfterSaveNotice />
+              {/* A request's page, keyed by the request, so another request's page starts fresh (its detail read, its open
+                  folds). It comes first, so it is the page's first h1. */}
+              {liveOpenRequest && (
+                <Suspense fallback={<PageLoading label={heading} />}>
+                  <RequestPage key={liveOpenRequest.id} request={liveOpenRequest} arrivedByAMove={requestArrival.arrivedByAMove} returnedFrom={requestArrival.returnedFrom} />
+                </Suspense>
               )}
-
-              <header className="contents">
-                <Navbar className="top-0 z-30">
-                  <HeaderBody>
-                    {(pill) => (
-                      <>
-                        <Req ids={['R10.4']}><AppBrand /></Req>
-                        {/* The page's one h1, visible at every width (page-02 F heading-hierarchy: it was hidden from md up). */}
-                        <h1 className="min-w-0 truncate text-lg font-semibold tracking-tight whitespace-nowrap md:border-l md:border-border/70 md:pl-3 md:text-[0.95rem] [.header-pill_&]:text-base md:[.header-pill_&]:text-[0.95rem]">{heading}</h1>
-                        <div className="ml-auto flex shrink-0 items-center gap-1 md:gap-2">
-                          <LiveIndicator />
-                          {/* The pill says how many need you (c-shell-resizable-navbar M); the top of the page shows them. */}
-                          {pill && yourMoveCount > 0 && (
-                            <span className="hidden items-center gap-1.5 text-xs text-muted-foreground md:inline-flex">
-                              <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground tabular">{yourMoveCount}</span>
-                              {t('need you')}
-                            </span>
-                          )}
-                          <DeviceFreshness />
-                          {!pill && <ClassicViewerLink />}
-                          <HeaderMenu classicViewerInBar={!pill} />
-                        </div>
-                      </>
-                    )}
-                  </HeaderBody>
-                </Navbar>
-              </header>
-
-              {/* The loading and failed screens draw the same grid (app-shell.tsx), so the page keeps its shape. */}
-              <ShellGrid>
-                <Req ids={['R16.1']} className="hidden md:block">
-                  <nav aria-label={t('Pages')} className="sticky top-20 hidden max-h-[calc(100svh-6rem)] space-y-5 self-start overflow-y-auto md:block">
-                    <div className="hidden lg:block"><FocusRail selected={selected} onSelect={selectFocus} onShowAllAreas={showAllAreas} /></div>
-                    {NAV_SECTIONS.map((section) => (
-                      <div key={section} className="space-y-0.5">
-                        <p className="section-label hidden px-2 pb-1 lg:block">{t(section)}</p>
-                        {PAGES.filter((entry) => entry.section === section).map(({ id, label, icon }) => {
-                          const count = id === 'work' ? yourMoveCount : 0
-                          return (
-                            <Tooltip key={id}>
-                              <TooltipTrigger asChild>
-                                <Button variant="bare" onClick={() => openPage(id)} aria-current={pageActive(id) ? 'page' : undefined}
-                                  className={cn(RAIL_PAGE_ROW_CLASS_NAME, pageActive(id) ? 'font-medium text-accent-foreground' : 'text-foreground/85 hover:bg-card/70')}>
-                                  {pageActive(id) && <ActivePill layoutId={SIDE_NAV_PILL} look="rail" />}
-                                  <NavTile icon={icon} active={pageActive(id)} />
-                                  <span className="relative hidden lg:inline">{t(label)}</span>
-                                  {/* Where the rail shows only tiles, the page's name is still the button's name. */}
-                                  <span className="sr-only lg:hidden">{t(label)}</span>
-                                  {/* A compact count, as the tile mockup draws it: the 184px rail has no room for words beside
-                                      "My Work" (the focus rows above carry them). */}
-                                  {count > 0 && <span className="absolute top-0.5 right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground tabular lg:relative lg:top-auto lg:right-auto lg:ml-auto lg:h-5 lg:min-w-5 lg:text-[11px]">{count}<span className="sr-only"> {t('need you')}</span></span>}
-                                </Button>
-                              </TooltipTrigger>
-                              {/* Where the rail shows only tiles, the tooltip names the page with its count. */}
-                              <TooltipContent side="right" className="lg:hidden">
-                                {t(label)}{count > 0 && <> · {interpolate(t('{count} need you'), { count })}</>}
-                              </TooltipContent>
-                            </Tooltip>
-                          )
-                        })}
-                      </div>
-                    ))}
-                    <div className="hidden border-t border-border/70 pt-3 lg:block"><PastFocusLink selected={selected} onSelect={selectFocus} /></div>
-                    <AccountAndBillingLink />
-                  </nav>
-                </Req>
-
-                <main ref={mainRef} id="main-content" tabIndex={-1} className="min-w-0 space-y-4 outline-none md:space-y-5">
-                  {onHome && trial.onboarding && <CloudTrialGuide key={trial.onboarding.startedAt} startedAt={trial.onboarding.startedAt} />}
-                  {view !== 'review-stack' && <FocusChipRow selected={selected} onSelect={selectFocus} onShowAllAreas={showAllAreas} />}
-                  {/* A save whose follow-up read failed, on whichever page made it (store work.readAfterSaveFailure). */}
-                  <ReadAfterSaveNotice />
-                  <Suspense fallback={<PageLoading label={heading} />}>
-                    {view === 'work' && <MyWork focusAreaId={focusAreaId} onOpen={openRequestDrawer} onReply={(request) => openRequestDrawer(request, { reply: true })} onOpenFocus={goToFocus} onOpenRules={() => goToPage('rules')} />}
-                    {view === 'suggested' && <SuggestedAreas onOpenFocus={goToFocus} />}
-                    {view === 'past-focus' && <PastFocus onOpenFocus={goToFocus} />}
-                    {view === 'rules' && <MyRules />}
-                    {view === 'review-stack' && (sample
-                      ? <Button asChild variant="outline"><a href={ownDataHref()}>{t('Open my Review Stack')}</a></Button>
-                      : <ReviewStack />)}
-                  </Suspense>
-                </main>
-              </ShellGrid>
-
-              {/* Phones: pinned to the bottom edge with the safe area inside it, so the page (its 6rem bottom padding) ends
-                  above it; labels 12px; and a third place, Focus (c-shell-notch). */}
-              <Req ids={['R11.1']} className="md:hidden">
-                <nav aria-label={t('Pages')} className="relative z-30 md:hidden">
-                  <Notch
-                    pinned
-                    reveal={false}
-                    showSelectedValue={false}
-                    showDividers={false}
-                    className="border-x-0 border-t border-b-0 border-border/70 bg-card/95 shadow-none ring-0"
-                    itemClassName="relative h-[60px] min-w-0 flex-1 flex-col justify-center gap-1 rounded-xl px-2 text-xs text-muted-foreground outline-none hover:bg-accent/40 hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
-                    items={bottomItems.map(({ id, label, icon: Icon, current, open, count }) => ({
-                      id,
-                      currentPage: current,
-                      options: [{ id, label: t(label) }],
-                      onChange: open,
-                      label: (
-                        <>
-                          {current && <ActivePill layoutId="bottom-nav-active-pill" look="outline" className="rounded-xl" />}
-                          <span className={cn('relative flex flex-col items-center gap-1', current ? 'font-semibold text-accent-foreground' : 'text-muted-foreground')}>
-                            <NavTile icon={Icon} active={current} />{t(label)}
-                          </span>
-                          {count > 0 && <span className="absolute top-1.5 left-[calc(50%+6px)] flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground tabular">{count}<span className="sr-only"> {t('need you')}</span></span>}
-                        </>
-                      ),
-                    }))}
-                  />
-                </nav>
-              </Req>
-
-              {/* Always mounted: its code loads after first paint, and closing keeps the loaded detail for a reopen. */}
-              <Suspense fallback={liveOpenRequest ? <RequestDetailLoading title={liveOpenRequest.title ?? liveOpenRequest.resolvesTo?.title ?? t('Untitled request')} onClose={closeRequestDrawer} /> : null}>
-                <RequestDetail request={liveOpenRequest} onClose={closeRequestDrawer} onOpenFocus={goToFocus} />
-              </Suspense>
-            </div>
+              {/* The page the request was opened from stays drawn under it, hidden and inert, so Back brings it back as it
+                  was left: its loaded "Show more" pages, its open folds, the row pressed, and so where it was scrolled. */}
+              <div hidden={liveOpenRequest !== null} inert={liveOpenRequest !== null} className={MAIN_SPACING}>
+                <Suspense fallback={<PageLoading label={heading} />}>{page[view]()}</Suspense>
+              </div>
+            </ShellFrame>
           </Req>
         </TooltipProvider>
       </MediaSourceContext.Provider>

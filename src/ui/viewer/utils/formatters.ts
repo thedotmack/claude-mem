@@ -7,7 +7,7 @@ export function formatDate(epoch: number): string {
 
 /**
  * The short local time people scan in a list: "6:07 pm" in English, the locale's own short time elsewhere.
- * `seconds` adds them ("6:07:12 pm") where things move by the second, as the logs drawer's "updated" time does.
+ * `seconds` adds them ("6:07:12 pm") where things move by the second, as the logs page's "updated" time does.
  */
 export function formatShortTime(epoch: number, { seconds = false }: { seconds?: boolean } = {}): string {
   const locale = getLocale();
