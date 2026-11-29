@@ -73,16 +73,16 @@ For issues, skip the maintainer-authored ones: the `[plan-NN]` masters and the M
 
 On a first run, that is all of them.
 
-**Test baseline.** Take it once per run, before landing anything. Use a clean `origin/main` worktree and the same Bun as CI (`bun-version: latest`), because an older local Bun can fail subprocess tests that CI passes. If local Bun is behind, run every suite in the run (baseline, per-PR and gate) as `npx -y bun@<latest> test …`. `npm view bun version` gives the latest version.
+**Test baseline.** Take it once per run, before landing anything. Use a clean `origin/main` worktree and the same Bun as CI (`bun-version: latest`), because an older local Bun can fail subprocess tests that CI passes. If local Bun is behind, run every suite in the run (baseline, per-PR and gate) as `npx -y bun@<latest> scripts/test-lanes.ts fast`. `npm view bun version` gives the latest version. Run only the fast lane locally: the integration lane (all 70 real-Chrome browser tests, tree-sitter builds, end-to-end installs) runs in CI on every PR, and every merge already waits for CI.
 
 ```bash
 bun install && npm run build
-env -u CLAUDE_MEM_LLM_TIMEOUT_MS bun test tests > "$RUN/baseline-suite.log" 2>&1; echo "suite exit $?"
+env -u CLAUDE_MEM_LLM_TIMEOUT_MS bun scripts/test-lanes.ts fast > "$RUN/baseline-suite.log" 2>&1; echo "suite exit $?"
 grep -E '^\(fail\)' "$RUN/baseline-suite.log" | sed -E 's/ \[[0-9.]+m?s\]$//' | sort -u > "$RUN/baseline-failures.txt"
-tail -n 40 "$RUN/baseline-suite.log" | grep -E '^ *[0-9]+ pass$|^ *[0-9]+ fail$|^Ran [0-9]+ tests across'
+grep -E '^\[test-lanes\]|^Ran [0-9]+ tests across [0-9]+ files' "$RUN/baseline-suite.log"
 ```
 
-The last command must print the suite's own summary: `N pass`, `N fail` and `Ran N tests across M files`, with M close to the number of test files. If it prints nothing, the run died before finishing (a crash, a timeout, a missing dependency) and an empty `baseline-failures.txt` means nothing. Stop, fix the cause, and take the baseline again; never land PRs against an incomplete one. A nonzero exit on its own is not that: failing tests exit nonzero, and some Bun versions crash at exit after printing the summary. The `sed` drops each failure's timing so the lists compare line for line.
+The last command must print the lane line (`[test-lanes] fast: F files in B bun test run(s)`) and one `Ran N tests across M files` line for each of the B runs, with the Ms adding up to F. (Tests that start their own one-file runs print `across 1 file`, which the plural skips.) If one is missing, that run died before finishing (a crash, a timeout, a missing dependency) and an empty `baseline-failures.txt` means nothing. Stop, fix the cause, and take the baseline again; never land PRs against an incomplete one. A nonzero exit on its own is not that: failing tests exit nonzero, and some Bun versions crash at exit after printing the summary. The `sed` drops each failure's timing so the lists compare line for line.
 
 ## 2. Triage each new PR (read-only)
 
@@ -179,7 +179,7 @@ If the PR changed any of them, restore them with `git checkout origin/main -- <p
 1. Run `npm run typecheck`.
 2. Commit everything first. Then run `npm run build` (the bundle-size guardrail) and leave its output in place for steps 3–5, so tests that load built bundles run the PR's code, not main's.
 3. Run the PR's targeted tests.
-4. For any non-trivial change, run `env -u CLAUDE_MEM_LLM_TIMEOUT_MS bun test tests` and compare it with `$RUN/baseline-failures.txt`. For a failure that isn't in the baseline, re-run that file alone first. If it passes alone and in CI, it was load from parallel suites. If it still fails, it's the PR's to fix.
+4. For any non-trivial change, run `env -u CLAUDE_MEM_LLM_TIMEOUT_MS bun scripts/test-lanes.ts fast` and compare it with `$RUN/baseline-failures.txt`. For a failure that isn't in the baseline, re-run that file alone first. If it passes alone and in CI, it was load from parallel suites. If it still fails, it's the PR's to fix.
 5. If `openclaw/` is touched, run `bun test openclaw`.
 6. Then run `git checkout -- plugin/` and `git clean -fd -- plugin/`, so build output is never committed. Do this before any further commit too. The checkout alone leaves untracked output behind, such as `plugin/scripts/work-view-read-worker.cjs` and `plugin/ui/work-view/assets/*`. Stage files by name, not with `git add -A`.
 7. A PR that adds a SessionStore migration takes the next free schema version on main at merge time. Two PRs raced for one version during the sweep.
@@ -277,7 +277,7 @@ Make them warm, specific and short: name the person, and say what changed for us
 1. **Ledger.** Add a row for every merge, close, hold, block, skip and issue action, as it happens.
 2. **Roster.** Add new merged human authors to `$STATE/ROSTER.md`: login, public name (the squash commit's author), PRs and short SHAs. Add co-author-only credits from `Co-authored-by` trailers, then recount the totals. One person can have two git identities; map them to one login.
 3. **Gate.** After the run's last merge, verify in a fresh `origin/main` worktree:
-   - typecheck, build, and the full suite against the baseline;
+   - typecheck, build, and the fast lane against the baseline;
    - `git log <run-start>..origin/main --format='%h %an %s' -- 'plugin/scripts/*.cjs' 'plugin/scripts/*.map' plugin/sqlite plugin/ui plugin/package.json plugin/skills/request-progress/scripts/request-groups.mjs CHANGELOG.md` lists no contributor PR. A hand-written `.cjs` like `worker-wrapper.cjs` is fine, and so are the owner's own UI builds.
    - `git log <run-start>..origin/main --format='%an' | sort | uniq -c` shows contributors, not only the maintainer.
 
