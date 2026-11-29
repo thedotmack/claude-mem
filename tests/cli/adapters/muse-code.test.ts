@@ -306,7 +306,7 @@ describe('museCodeAdapter.formatOutput', () => {
     expect(museCodeAdapter.formatOutput({})).toEqual({});
   });
 
-  test.each(['PreToolUse'])('passes a %s additionalContext through byte-equal, with no permissionDecision', (hookEventName) => {
+  test.each(['PreToolUse', 'SubagentStart'])('passes a %s additionalContext through byte-equal, with no permissionDecision', (hookEventName) => {
     const additionalContext = 'line one\r\nline two\n| table |\n';
     const output = museCodeAdapter.formatOutput({ hookSpecificOutput: { hookEventName, additionalContext } } as any);
     expect(output).toEqual({ hookSpecificOutput: { hookEventName, additionalContext } });

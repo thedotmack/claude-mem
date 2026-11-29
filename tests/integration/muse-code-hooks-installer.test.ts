@@ -61,7 +61,7 @@ const withInstallPaths = (overrides: Record<string, unknown>, run: () => void) =
 
 const BUN = '/usr/local/bin/bun';
 const WORKER = '/plugin/scripts/worker-service.cjs';
-const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionEnd'];
+const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStart', 'SubagentStop', 'SessionEnd'];
 const USER_HOOK = { matcher: 'bash', hooks: [{ type: 'command', command: '/usr/bin/audit --log', timeout: 5 }] };
 const USER_WORKER_HOOK = { matcher: '*', hooks: [{ type: 'command', command: `echo "${WORKER}" start` }] };
 
@@ -86,6 +86,7 @@ describe('Muse Code hook building and merge', () => {
       { matcher: '*', type: 'command', command: run('hook muse-code observation'), timeout: 120 },
       { matcher: '*', type: 'command', command: run('hook muse-code observation'), timeout: 120 },
       { matcher: '*', type: 'command', command: run('hook muse-code summarize'), timeout: 120 },
+      { matcher: '*', type: 'command', command: run('hook muse-code subagent-context'), timeout: 20 },
       { matcher: '*', type: 'command', command: run('hook muse-code subagent-stop'), timeout: 30 },
       { matcher: '*', type: 'command', command: run('hook muse-code session-end'), timeout: 30 },
     ]);
@@ -217,6 +218,7 @@ describe('installMuseCode', () => {
     expect(pre[1].matcher).toBe('^read_file$');
     expect(pre[1].hooks[0].command).toEndWith('hook muse-code file-context');
     expect(pre[1].hooks[0].timeout).toBe(15);
+    expect(readSettings(settingsPath).hooks.SubagentStart[0].hooks[0].command).toEndWith('hook muse-code subagent-context');
     expect(uninstallMuseCode(settingsPath)).toBe(0);
     expect(readSettings(settingsPath).hooks).toEqual({ PreToolUse: [USER_HOOK] });
   });
@@ -226,12 +228,14 @@ describe('installMuseCode', () => {
     const settingsPath = scratchSettingsPath();
     const phase1 = buildMuseCodeHooks(BUN, WORKER);
     delete phase1.PreToolUse;
+    delete phase1.SubagentStart;
     writeSettings(settingsPath, { hooks: phase1, mcpServers: { 'claude-mem': { command: 'node' } } });
-    expect(readMuseCodeStatus(settingsPath)).toEqual({ status: 'incomplete', detail: 'missing PreToolUse' });
+    expect(readMuseCodeStatus(settingsPath)).toEqual({ status: 'incomplete', detail: 'missing PreToolUse, SubagentStart' });
     expect(installMuseCode(settingsPath)).toBe(0);
     expect(readMuseCodeStatus(settingsPath).status).toBe('installed');
     const hooks = readSettings(settingsPath).hooks;
     expect(hooks.PreToolUse).toHaveLength(1);
+    expect(hooks.SubagentStart).toHaveLength(1);
     expect(hooks.SessionStart).toHaveLength(2);
   });
 
