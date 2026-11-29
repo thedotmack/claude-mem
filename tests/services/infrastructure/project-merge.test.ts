@@ -2,7 +2,7 @@
 // memory into another without rewriting any row, and the fold travels to every
 // device through cloud sync as a remap_project op.
 import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import * as realChromaMcpManager from '../../../src/services/sync/ChromaMcpManager.js';
@@ -19,11 +19,16 @@ mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
 
 import { mergeProjectInto } from '../../../src/services/infrastructure/ProjectMerge.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { removeTempDir } from '../../helpers/temp-dir.js';
 
 let tempRoot: string | undefined;
 
-afterEach(() => {
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+afterEach(async () => {
+  if (tempRoot) {
+    // Unfinalized SQLite statements keep the files open on Windows until GC.
+    Bun.gc(true);
+    await removeTempDir(tempRoot);
+  }
   tempRoot = undefined;
 });
 
