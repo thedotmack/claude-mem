@@ -1,4 +1,8 @@
 export const MY_RULES_LIST: 'my-rules';
+/** Who set a saved rule, every value the worker records. */
+export const RULE_SET_BY: readonly SavedRule['setBy'][];
+/** Every status a saved rule can have. */
+export const SAVED_RULE_STATUSES: readonly SavedRule['status'][];
 export function isMyRulesList(name: unknown): boolean;
 export function ruleIdForPreference(preference: string): string;
 export interface SavedRule {
@@ -13,5 +17,7 @@ export interface SavedRule {
   replacedBy: string | null; replacedAt: string | null; savedAt: string | null;
 }
 export function ruleRowFields(rule: Omit<SavedRule, 'scopeId' | 'kind' | 'savedAt'>): Record<string, string | number | null>;
+/** The row that puts a learned rule back in Suggestions: its words, when, scope and source kept; its evidence cleared. */
+export function restoredSuggestionRowFields(rule: Pick<SavedRule, 'ruleId' | 'scopeTier' | 'scopeName' | 'when' | 'then' | 'source' | 'replacedBy' | 'replacedAt'>): Record<string, string | null>;
 /** `importLine` (an `@path` line) is appended after the rules, so Claude Code loads that file with them. */
 export function renderRulesFile(rules: SavedRule[], now?: number, options?: { importLine?: string }): { markdown: string; approvedCount: number };

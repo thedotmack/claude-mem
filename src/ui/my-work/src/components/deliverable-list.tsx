@@ -27,11 +27,12 @@ const FILTER_WORDS: Record<DeliverableFilter, (t: Translate) => string> = {
 }
 
 /**
- * A request's deliverables, as the drawer lists them (c-bits-product-link, c-request-detail): the things a person opens
+ * A request's deliverables, as its Deliverables page lists them (and its Records' Repository its branches and commits;
+ * pages/request.tsx; c-bits-product-link, c-request-detail): the things a person opens
  * first, commits folded into one row with their count, and filters (All, Docs and pages, Code) with counts when the
  * list holds both groups. Each row has its kind as a word in a fixed column and its name wrapping in full. A row that
  * opens something is a link to a new tab and shows the new-tab mark; a row with nothing to open looks plain and offers
- * Copy. Nothing is dropped: every item is one click away. Self-contained, so either drawer layout can mount it (rule 12).
+ * Copy. Nothing is dropped: every item is one click away. Self-contained, so any page can mount it (rule 12).
  */
 export function DeliverableList({ products }: { products: readonly Product[] }) {
   const { t } = useI18n()

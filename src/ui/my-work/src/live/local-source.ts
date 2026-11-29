@@ -1,6 +1,6 @@
 // The claude-mem worker on this computer (localhost:37777). In Vite dev the /api proxy reaches it; served by the
 // worker, /api is the same origin. Initial load joins the compact event stream; a bounded HTTP fallback handles
-// workers without that stream. Complete request evidence is fetched only when its drawer opens.
+// workers without that stream. Complete request evidence is fetched only when its page opens.
 // The cloud viewer (claude-mem services/viewer-host) serves this same page from a worker that pulls the owner's
 // synced devices, behind a sign-in gate: same API, same origin. Off loopback the source says 'cloud', so the
 // page names where its work comes from and where a change is saved.

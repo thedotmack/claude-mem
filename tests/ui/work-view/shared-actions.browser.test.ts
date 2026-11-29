@@ -3,6 +3,10 @@ import {
   FIXTURE_PAGE_HTML, UNTHROTTLED_TIMER_FLAGS, chromeExecutablePath, compileBrowserFixture,
   failOnCiWithoutChrome, htmlResponse, launchChrome, scriptResponse, withTimeout, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
+import { requestPart } from '../../helpers/request-parts';
+
+/** The door this file opens, from the one list (live/request-page.ts REQUEST_PARTS). */
+const DELIVERABLES = requestPart('deliverables');
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the shared action regression.');
 
@@ -10,7 +14,7 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the shared action regr
   const bundle = compileBrowserFixture(`
     import React from './src/ui/my-work/node_modules/react';
     import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
-    import { RequestDetail } from './src/ui/my-work/src/components/request-detail';
+    import { RequestPage } from './src/ui/my-work/src/pages/request';
     import { TooltipProvider } from './src/ui/my-work/src/components/ui/tooltip';
     import { sampleSource } from './src/ui/my-work/src/live/sample-source';
     import { useStore } from './src/ui/my-work/src/store';
@@ -33,19 +37,24 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the shared action regr
           setRequestChecked: async (...args) => { reviewCalls++; reviewArgs ??= args; model = { ...model, requests: [{ ...model.requests[0], state: reviewCalls === 1 ? 'your-move' : 'needs-check', checkedAt: reviewCalls === 1 ? 'now' : undefined, contentFingerprint: reviewCalls === 1 ? 'evidence-read' : 'new-evidence', review: { mode: 'shared', hash: 'new-review', available: true, pending: true, conflict: reviewCalls === 3 } }] }; return { outcome: 'saved', model, save: { scope: 'shared', state: 'queued' } }; },
           answerRequestSuggestion: async (...args) => { suggestionCalls.push(args); if (suggestionCalls.length === 2) model = { ...model, requests: [{ ...model.requests[0], suggestion: { ...model.requests[0].suggestion, sharedConflict: false } }] }; return { model, save: { scope: 'shared', state: 'queued', ...(suggestionCalls.length === 2 ? { localMaterialization: 'pending' } : {}) } }; } };
         const stop = useStore.getState().startWorkSource(source);
+        // The request's page is open (design pass Phase 9), so its doors lead to their own pages.
+        useStore.getState().openRequestPage(model.requests[0]);
         function Fixture() {
           const load = useStore(state => state.work.load);
-          return load.state === 'loaded' ? <TooltipProvider><RequestDetail request={load.model.requests[0]} onClose={() => {}} onOpenFocus={() => {}} /></TooltipProvider> : null;
+          return load.state === 'loaded' ? <TooltipProvider><RequestPage request={load.model.requests[0]} /></TooltipProvider> : null;
         }
         createRoot(document.getElementById('root')).render(<Fixture />);
-        // Deliverables is one of the drawer's folds (page-05): opened, it lists the files.
-        await until(() => [...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].some(row => row.textContent.startsWith('Deliverables')));
-        [...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')].find(row => row.textContent.startsWith('Deliverables')).click();
+        // Deliverables is one of the request's doors: its page lists the files.
+        await until(() => document.querySelector('[data-request-door=${JSON.stringify(DELIVERABLES)}]'));
+        document.querySelector('[data-request-door=${JSON.stringify(DELIVERABLES)}]').click();
         await until(() => document.body.textContent.includes('origin-report.pdf'));
         const file = [...document.querySelectorAll('span')].find(node => node.textContent === 'origin-report.pdf');
         const originHasNoLink = !file.closest('a');
         const publicLink = [...document.querySelectorAll('a')].find(node => node.textContent.includes('Published PR'))?.getAttribute('href');
         const originalComputerShown = document.body.textContent.includes('check the original computer');
+        // Back to the request, where its decisions are.
+        history.back();
+        await until(() => document.querySelector('[data-request-part="request"]'));
         // A save button lays every state's label in one place and shows one (aceternity/stateful-button.tsx): read that one.
         const shownLabel = button => button.querySelector('[data-stateful-label]:not(.invisible)')?.textContent ?? button.textContent;
         const findButton = label => [...document.querySelectorAll('button')].find(button => shownLabel(button) === label);

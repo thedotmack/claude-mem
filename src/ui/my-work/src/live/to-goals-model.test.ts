@@ -8,7 +8,9 @@ import type { WorkViewGoalList, WorkViewSnapshot } from './work-view-api-types.t
 
 const appRoot = new URL('../../', import.meta.url)
 const readJson = <T>(path: string) => JSON.parse(readFileSync(new URL(path, appRoot), 'utf8')) as T
-const baseSnapshot = readJson<WorkViewSnapshot>('test-fixtures/work-view-snapshot.trimmed.json')
+// The trimmed fixture's own my-focus area (design pass Phase 8) is left out: these runs are read with no area kept, so
+// any area on the model would have come from the owner-goals run, which never makes one.
+const { focusAreas: _servedAreas, ...baseSnapshot } = readJson<WorkViewSnapshot>('test-fixtures/work-view-snapshot.trimmed.json')
 const scrubbedGoals = readJson<{ goals: WorkViewGoalList; goalHistory: WorkViewGoalList[] }>('test-fixtures/work-view-goals.scrubbed.json')
 const now = Date.parse(baseSnapshot.generatedAt)
 const mapWithGoals = (goals: Partial<Pick<WorkViewSnapshot, 'goals' | 'goalHistory'>>) => toWorkModel({ ...baseSnapshot, ...goals }, now)
