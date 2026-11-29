@@ -4,8 +4,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
-import { getDefaultWorkerPort } from '../../src/shared/install-port.js';
-import { clearPortCache, getWorkerPort } from '../../src/shared/worker-utils.js';
+import { InvalidWorkerPortError } from '../../src/shared/install-port.js';
+import { clearPortCache, getWorkerBaseUrl, getWorkerPort } from '../../src/shared/worker-utils.js';
 import { logger } from '../../src/utils/logger.js';
 // Evaluate paths.ts before any per-test env override, exactly as
 // worker-utils-timeout.test.ts does: paths.ts freezes DATA_DIR at first
@@ -15,18 +15,27 @@ import '../../src/shared/paths.js';
 describe('worker-utils invalid worker port resolution', () => {
   let tempDir: string;
   const originalDataDir = process.env.CLAUDE_MEM_DATA_DIR;
+  const originalPort = process.env.CLAUDE_MEM_WORKER_PORT;
+  const originalUrl = process.env.CLAUDE_MEM_WORKER_URL;
 
   beforeEach(() => {
     tempDir = join(tmpdir(), `worker-port-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     mkdirSync(tempDir, { recursive: true });
     process.env.CLAUDE_MEM_DATA_DIR = tempDir;
+    delete process.env.CLAUDE_MEM_WORKER_PORT;
+    delete process.env.CLAUDE_MEM_WORKER_URL;
     mock.restore();
   });
 
   afterEach(() => {
     mock.restore();
+    clearPortCache();
     if (originalDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
     else process.env.CLAUDE_MEM_DATA_DIR = originalDataDir;
+    if (originalPort === undefined) delete process.env.CLAUDE_MEM_WORKER_PORT;
+    else process.env.CLAUDE_MEM_WORKER_PORT = originalPort;
+    if (originalUrl === undefined) delete process.env.CLAUDE_MEM_WORKER_URL;
+    else process.env.CLAUDE_MEM_WORKER_URL = originalUrl;
     rmSync(tempDir, { recursive: true, force: true });
   });
 
@@ -37,60 +46,51 @@ describe('worker-utils invalid worker port resolution', () => {
     writeFileSync(join(tempDir, 'settings.json'), JSON.stringify(settings, null, 2), 'utf-8');
   }
 
-  function expectedFallback(): number {
-    return getDefaultWorkerPort(tempDir);
+  for (const invalid of ['abc', '37700abc', 80, 70000, true] as const) {
+    for (const readOnly of [false, true]) {
+      it(`refuses ${JSON.stringify(invalid)} instead of using another port (readOnly ${readOnly})`, () => {
+        writeSettings(invalid);
+        const warnSpy = spyOn(logger, 'warn');
+        clearPortCache();
+
+        expect(() => getWorkerPort({ readOnly })).toThrow(InvalidWorkerPortError);
+        expect(() => getWorkerPort({ readOnly })).toThrow(
+          `CLAUDE_MEM_WORKER_PORT must be a whole number from 1024 to 65535 (got "${String(invalid)}")`,
+        );
+        // Nothing was cached: a later call refuses again rather than reusing a port.
+        expect(() => getWorkerPort({ readOnly })).toThrow(InvalidWorkerPortError);
+        // A read-only caller must not write the data folder, and the logger writes there.
+        expect(warnSpy).not.toHaveBeenCalled();
+      });
+    }
   }
 
-  it('warns once and falls back to the derived default when the port is not a number', () => {
-    writeSettings('abc');
-    const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+  it('refuses an invalid environment override the same way', () => {
+    writeSettings('39000');
+    process.env.CLAUDE_MEM_WORKER_PORT = 'not-a-port';
     clearPortCache();
 
-    expect(getWorkerPort()).toBe(expectedFallback());
-    expect(warnSpy).toHaveBeenCalledWith(
-      'SYSTEM',
-      'Invalid CLAUDE_MEM_WORKER_PORT, using the default install port',
-      expect.objectContaining({ value: 'abc', fallbackPort: expectedFallback() })
-    );
-
-    // The one-time warning does not fire again for the same process.
-    clearPortCache();
-    getWorkerPort();
-    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(() => getWorkerPort()).toThrow(InvalidWorkerPortError);
+    expect(() => getWorkerBaseUrl({ readOnly: true })).toThrow(InvalidWorkerPortError);
   });
 
-  it('rejects trailing garbage instead of parsing the numeric prefix', () => {
-    writeSettings('37700abc');
-    spyOn(logger, 'warn').mockImplementation(() => {});
-    clearPortCache();
-
-    expect(getWorkerPort()).toBe(expectedFallback());
-  });
-
-  it('falls back on out-of-range and non-numeric-typed values', () => {
-    spyOn(logger, 'warn').mockImplementation(() => {});
-    for (const invalid of [80, 70000, true]) {
-      writeSettings(invalid);
-      clearPortCache();
-      expect(getWorkerPort()).toBe(expectedFallback());
-    }
-  });
-
-  it('still resolves a valid string port, including the JSON number form', () => {
+  it('resolves a valid string port and the JSON number form', () => {
     writeSettings('39000');
     clearPortCache();
     expect(getWorkerPort()).toBe(39000);
+    expect(getWorkerPort({ readOnly: true })).toBe(39000);
 
     writeSettings(39001);
     clearPortCache();
     expect(getWorkerPort()).toBe(39001);
+    expect(getWorkerPort({ readOnly: true })).toBe(39001);
   });
 
-  it('falls back on the readOnly diagnostic path instead of returning NaN', () => {
-    writeSettings('not-a-port');
-    spyOn(logger, 'warn').mockImplementation(() => {});
+  it('does not consult the port when CLAUDE_MEM_WORKER_URL names the worker', () => {
+    writeSettings('abc');
+    process.env.CLAUDE_MEM_WORKER_URL = 'http://127.0.0.1:41000';
     clearPortCache();
 
-    expect(getWorkerPort({ readOnly: true })).toBe(expectedFallback());
+    expect(getWorkerBaseUrl({ readOnly: true })).toBe('http://127.0.0.1:41000');
   });
 });

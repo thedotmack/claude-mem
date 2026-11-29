@@ -6,7 +6,7 @@ import { logger } from "../utils/logger.js";
 import { HOOK_TIMEOUTS, defaultSessionInitRequestTimeoutMs, getTimeout, maxSessionInitRequestTimeoutMs } from "./hook-constants.js";
 import { readSseEvents } from "./sse-reader.js";
 import { SettingsDefaultsManager, type SettingsDefaults } from "./SettingsDefaultsManager.js";
-import { getDefaultWorkerPort, parseWorkerPortValue } from "./install-port.js";
+import { InvalidWorkerPortError, parseWorkerPortValue } from "./install-port.js";
 import { MARKETPLACE_ROOT, DATA_DIR, resolveDataDir } from "./paths.js";
 import { loadFromFileOnce } from "./hook-settings.js";
 import { isWorkerAutostartDisabled } from "./worker-autostart.js";
@@ -392,8 +392,7 @@ function readSettingsBackedTimeout(
   return defaultValue;
 }
 
-let warnedInvalidWorkerPort = false;
-
+/** The configured worker port. Throws InvalidWorkerPortError rather than using another port. */
 export function getWorkerPort(options: { readOnly?: boolean } = {}): number {
   if (!options.readOnly && cachedPort !== null) {
     return cachedPort;
@@ -402,22 +401,11 @@ export function getWorkerPort(options: { readOnly?: boolean } = {}): number {
   const rawPort = getWorkerSettings(options).CLAUDE_MEM_WORKER_PORT;
   const port = parseWorkerPortValue(rawPort);
   if (port === null) {
-    // A hand-edited settings.json or env override can carry an invalid port.
-    // Never use it as-is: parseInt('abc') is NaN, and a NaN port poisons
-    // every worker URL as http://127.0.0.1:NaN/... which reads as an
-    // unreachable worker (and "37700abc" previously parsed as 37700, eating
-    // the typo silently). Fall back to the derived install default instead,
-    // with a one-time warning so the bad value stays visible in the log.
-    const fallbackPort = getDefaultWorkerPort(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'));
-    if (!warnedInvalidWorkerPort) {
-      warnedInvalidWorkerPort = true;
-      logger.warn('SYSTEM', 'Invalid CLAUDE_MEM_WORKER_PORT, using the default install port', {
-        value: rawPort,
-        fallbackPort,
-      });
-    }
-    if (!options.readOnly) cachedPort = fallbackPort;
-    return fallbackPort;
+    // parseInt would turn "abc" into NaN and "37700abc" into 37700; a fallback
+    // port would move this client away from the worker everyone else reaches.
+    throw new InvalidWorkerPortError(
+      `CLAUDE_MEM_WORKER_PORT must be a whole number from 1024 to 65535 (got "${String(rawPort)}")`,
+    );
   }
   if (!options.readOnly) cachedPort = port;
   return port;
@@ -969,7 +957,7 @@ async function readWorkerReadyStream(budgetMs: number): Promise<ReadyStreamRead>
       absoluteCapMs: Math.max(1, budgetMs),
     });
   } catch (error: unknown) {
-    if (error instanceof InvalidWorkerUrlError) throw error;
+    if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) throw error;
     if (isIdleTimeoutError(error)) return { outcome: 'unresponsive', detail: 'no response headers within the idle window' };
     if (isAbsoluteCapTimeoutError(error)) return { outcome: 'still_booting', detail: 'budget spent before response headers' };
     logger.debug('SYSTEM', 'Worker /api/ready connection failed', {
@@ -1337,7 +1325,7 @@ async function isWorkerPortAlive(deadline: number = Number.POSITIVE_INFINITY): P
   try {
     healthy = await isWorkerHealthy(Math.min(HEALTH_CHECK_TIMEOUT_MS, remainingMs));
   } catch (error: unknown) {
-    if (error instanceof InvalidWorkerUrlError) throw error;
+    if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) throw error;
     logger.debug('SYSTEM', 'Worker health check threw', {
       error: error instanceof Error ? error.message : String(error),
     });

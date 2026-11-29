@@ -76,6 +76,11 @@ export function getDefaultWorkerPort(dataDir?: string, options?: { platform?: No
   return WORKER_PORT_BASE + getInstallPortOffset(dataDir, options);
 }
 
+/** CLAUDE_MEM_WORKER_PORT is set but unusable. Never replaced by another port. */
+export class InvalidWorkerPortError extends Error {
+  override name = 'InvalidWorkerPortError';
+}
+
 /**
  * Validate a persisted or env-overridden worker port value. Returns the port
  * as a whole number within the same bounds the HTTP settings write path
