@@ -575,26 +575,26 @@ async function mcpRpc(methodName, params, id) {
 }
 
 function viewerPort() {
-  // the worker port lives in claude-mem's own config (env wins, as in claude-mem);
-  // the formula below is only the worker's own default for installs that never
-  // set one. It must match src/shared/install-port.ts: the user id where there
-  // is one, else a hash of the resolved data folder — Windows has no getuid, so
-  // the plain 37700 + uid fallback pointed at a port where nothing listens
-  // (#5415, #6477) and the printed viewer link was dead there.
+  // Match the local worker's data directory, settings precedence, and default port.
   const envPort = Number(process.env.CLAUDE_MEM_WORKER_PORT);
   if (Number.isFinite(envPort) && envPort > 0) return envPort;
+  const home = homedir();
+  const rawData = process.env.CLAUDE_MEM_DATA_DIR || join(home, '.claude-mem');
+  const data = rawData === '~' ? home : rawData.startsWith('~/') || (process.platform === 'win32' && rawData.startsWith('~\\'))
+    ? join(home, rawData.slice(2)) : rawData;
   try {
-    const st = JSON.parse(readFileSync(join(process.env.HOME || '', '.claude-mem', 'settings.json'), 'utf8'));
+    const doc = JSON.parse(readFileSync(join(data, 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
+    const nested = doc?.env;
+    const st = nested && typeof nested === 'object' && !Array.isArray(nested)
+      && Object.keys(nested).some(key => key.startsWith('CLAUDE_MEM_')) ? nested : doc;
     const p = Number(st.CLAUDE_MEM_WORKER_PORT ?? st.workerPort ?? st.worker_port ?? st.port ?? (st.worker && st.worker.port));
     if (Number.isFinite(p) && p > 0) return p;
-  } catch { /* no local settings — use the worker's own default formula */ }
-  try {
-    const uid = process.getuid?.() ?? null;
-    if (uid !== null) return 37700 + (((uid % 100) + 100) % 100);
-    const dataDir = process.env.CLAUDE_MEM_DATA_DIR || join(homedir(), '.claude-mem');
-    const folder = process.platform === 'win32' ? win32.resolve(dataDir).toLowerCase() : resolve(dataDir);
-    return 37700 + (createHash('sha256').update(folder, 'utf8').digest().readUInt32BE(0) % 100);
-  } catch { return 37700; }
+  } catch { /* no local settings — use default formula */ }
+  let uid = null;
+  try { uid = process.getuid?.() ?? null; } catch { /* no uid */ }
+  if (uid !== null) return 37700 + (((uid % 100) + 100) % 100);
+  const folder = process.platform === 'win32' ? win32.resolve(data).toLowerCase() : resolve(data);
+  return 37700 + (createHash('sha256').update(folder, 'utf8').digest().readUInt32BE(0) % 100);
 }
 
 // Local-first: on a machine with a local claude-mem install this plugin does

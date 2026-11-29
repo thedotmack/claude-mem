@@ -5,7 +5,7 @@ import { uiMessage, renderUiMessage, type UiMessage } from '../../../../ui-messa
 import { toSetupFailure, type MemoryResult, type SetupFailure } from '../setup-data'
 import { keptNoteText } from '../setup-search'
 import { capText, prefersReducedMotion } from '../format'
-import { CutNotice, SetupActions, SetupButton, SetupError, type SetupBack } from './shared'
+import { CutNotice, SETUP_TITLE_CLASS, SetupActions, SetupButton, SetupError, type SetupBack } from './shared'
 
 const formatDay = (day: string, locale: string) => new Date(`${day}T12:00:00Z`).toLocaleDateString(locale, { month: 'short', day: 'numeric', year: 'numeric' })
 
@@ -128,7 +128,7 @@ export function WorkspaceScreen({ suggestions, back, search, keepNote, forgetNot
   return (
     <section aria-labelledby="workspace-title" className={searched ? 'has-results' : undefined}>
       <div className="page-heading">
-        <h1 id="workspace-title" tabIndex={-1}>{t('Hi, I remember stuff so you don’t have to.')}</h1>
+        <h1 id="workspace-title" tabIndex={-1} className={SETUP_TITLE_CLASS}>{t('Hi, I remember stuff so you don’t have to.')}</h1>
         <p className="lead">{t('Everything you’ve done in Claude-Mem is right here at your fingertips.')}</p>
       </div>
       <form ref={formRef} className="workspace-search" onSubmit={submit}>

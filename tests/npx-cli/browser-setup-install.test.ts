@@ -200,7 +200,7 @@ const realSpawnSync = childProcess.spawnSync;
 const opened: string[] = [];
 const questionsAtOpen: string[][] = [];
 const spawnSyncSpy = spyOn(childProcess, 'spawnSync').mockImplementation(((command: string, args: string[], options: any) => {
-  if (['open', 'xdg-open', 'cmd'].includes(command)) {
+  if (['open', 'xdg-open', 'cmd', 'explorer.exe'].includes(command)) {
     opened.push(args[args.length - 1]);
     questionsAtOpen.push([...questions]);
     return { status: 0 } as any;

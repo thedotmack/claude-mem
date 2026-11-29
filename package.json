@@ -1,6 +1,6 @@
 {
   "name": "claude-mem",
-  "version": "17.0.2",
+  "version": "17.1.1",
   "description": "Persistent memory for AI coding agents: the next session starts where the last one left off. Works with Claude Code, Codex, Cursor, OpenCode and more.",
   "keywords": [
     "claude",
@@ -122,6 +122,7 @@
     "test": "bun scripts/test-lanes.ts fast",
     "test:integration": "bun scripts/test-lanes.ts integration",
     "test:all": "bun scripts/test-lanes.ts all",
+    "test:coverage": "bun scripts/test-lanes.ts fast --coverage",
     "test:lanes:check": "bun scripts/test-lanes.ts check",
     "test:sqlite": "bun test tests/sqlite/",
     "test:agents": "bun test tests/worker/agents/",

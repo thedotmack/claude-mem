@@ -9,14 +9,80 @@ progress, next steps, and finished results into one readable place.
 
 The panel runs locally and reads your saved memory database. It does not require
 a cloud account, a new model call, or an internet connection to show your work.
-The original memory timeline, sessions, settings and console remain under
-**Memory & settings**, at `/viewer` on the same worker.
+The memory timeline, sessions, settings and logs are under **Memory**, at
+`/viewer` on the same worker. Memory, setup and My Work share one top bar, one
+set of colours and one theme choice.
 
 Opening the panel and switching between its pages are the only things it
 reports: two anonymous [telemetry](/telemetry) counts (`work_view_opened`,
 `work_view_switched`) that carry the page name and nothing else. They never
 include your requests, prompts, observations or file paths, and
 `npx claude-mem telemetry disable` turns the counts off.
+
+## Finding your way
+
+Every page has the same top bar: **My Work**, **Focus areas**, **Requests**,
+**Review Stack** and **My Rules**, then **Find work**, **Memory** and **…**. On a
+phone the places sit in a bottom bar. The bar still works while the worker is
+slow. If your work cannot be read, the page says **Local work couldn't load**,
+names what did not answer, and offers **Try again** and **Open Memory**.
+
+- **My Work** answers one question first: how many requests are waiting on you.
+  It reads "3 requests are waiting on you." or "No request is marked as waiting
+  on you." The first waiting request leads, with the thing you have to do. The
+  rest are under **Also waiting on you**, then **Also working**, then your first
+  three focus areas with **See all**. When nothing waits on you, the working
+  request with the newest review leads.
+- **Find work** (Cmd K or Ctrl K) searches the focus areas, requests and rules in
+  use that the page has already loaded, so typing sends nothing. Results are
+  grouped by what they open. The last row, **Search loaded memories**, opens the
+  same words in Memory.
+- **…** opens **Workspace**: theme, language and focus area artwork; Machine and
+  sync, the Memory viewer and Memory settings; Team view, help and feedback, and
+  developer options.
+- **Machine and sync** shows this computer's memory source and live feed, cloud
+  sync, the last focus review, the worker version and the last learning run.
+  When the last review failed, a page shows one line under its title, "Review
+  failed at …", and **Review details** opens Machine and sync. No status chip
+  sits in the bar.
+
+Each page and each tab has its own address, so Back returns to the same tab,
+filter and scroll position.
+
+## Focus areas and sub focuses
+
+**Focus areas** has three tabs. **Current** lists your areas in your priority
+order, with a find box and a sort. **Suggested** shows one suggested area at a
+time with its goal and the evidence for it: **Keep area**, **Dismiss**, rename or
+merge, with **Undo** after a choice. **Past focus** lists the saved months,
+newest first, then the areas you marked done, and links to the **Build story**.
+
+A focus area's page opens into **sub focus** cards when the area has at least two
+sub focuses: one card per subject, each with one of its requests by name and how
+many it holds. Requests that fit no sub focus are under **More in**, followed by
+the area's name, and **All requests** lists the whole area with status tabs. An area with fewer
+sub focuses opens straight to its list. An empty area shows one line and **Find
+a request to move here**. **Other** lists the requests that fit no focus area.
+Asks that have not started are listed on their own with **Copy prompt**, which
+copies your own words. **About this area** and **Area options** (rename, edit the
+goal, reorder, merge, share, mark done) sit at the foot.
+
+The app makes the sub focuses itself. During a refresh, an area with at least
+four requests gets one question to the light model: which of its requests
+belong together. The answer is checked before it is saved: a group needs two or
+more requests, and a request sits in at most one group. The question is asked
+again only when the set of requests in that area changes. On a sub focus page,
+**…** offers **Rename** and **Merge into**, and each row offers **Move to another
+sub focus**. A later pass never overrides your edit.
+
+## Requests
+
+**Requests** lists every request, one line each: its name, its focus area (or
+"Not sorted yet") and its state. Tabs with counts filter by state: **All**,
+**Needs you**, **Working**, **Idle** and **Shipped**. **Find a request** filters
+by title and summary, **Filter and sort** chooses an area, closed requests and
+the order, and **By agent** groups requests by the agent that worked on them,
+with **Agent not recorded** for the rest. Long lists show 50 rows at a time.
 
 ## Browser setup and your prompts
 
@@ -36,21 +102,32 @@ scripts, so copied instructions in languages such as Chinese, Japanese, Arabic
 and Russian can be recognized without discarding the words that distinguish
 your own request. The Python owner-goals export uses the same normalization.
 
-## Working, ready and checked
+## Working, waiting and checked
 
-- **In progress** means the latest saved work state says work is underway. It is
+- **Working** means the latest saved work state says work is underway. It is
   not a live-presence signal or a promise that an agent is currently running.
-- **Needs you** appears when recorded work explicitly asks for human input.
-  Open the handoff, inspect the original request and evidence, then continue in
-  the agent conversation where the work is happening.
-- **Ready to check** means the parent request was explicitly reported complete.
-  A finished subtask or a closed agent session does not finish its parent.
+- **Your move** appears when recorded work explicitly asks for human input.
+  It also appears when the latest progress review found the request waiting on
+  you to confirm, reply, review, decide or merge, and nothing new has been
+  recorded since that review. The review records the one thing you have to do,
+  and the request page shows that sentence first. Open the conversation, read
+  the original request and evidence, then continue in the agent conversation
+  where the work is happening.
+- **Done, not checked** means the parent request was explicitly reported
+  complete. A finished subtask or a closed agent session does not finish its
+  parent. **Needs you** counts these together with **Your move**.
 - **Checked** means you pressed **Mark checked** for that version of the result.
-  It records your review of the request. **Undo** is available on a checked card.
-- **No recent update** means no newer activity has been recorded for six hours.
+  It records your review of the request. **Undo** is available after a check.
+- **Idle** means no newer activity has been recorded for six hours, and
+  **Shipped** means the work was reviewed or recorded as shipped.
+
+Only reviews written from now on record when a request waits on you. A request
+reviewed before that shows as waiting on you after its next review, which
+happens when it has new activity; older requests are not re-reviewed on their
+own.
 
 A new substantive source update invalidates an older check. If the request is
-still reported complete, it returns to **Ready to check**. If it has reopened,
+still reported complete, it returns to **Done, not checked**. If it has reopened,
 the recorded work status is shown instead. For local-only My Work, Checked
 markers live in the private `work-view-reviews.db` sidecar in the claude-mem
 data directory. With shared Work View enabled, the versioned check can sync
@@ -101,25 +178,38 @@ The panel shows new local data as soon as it arrives. Applied cards preserve
 their existing order. Timestamps refresh without rebuilding the card you are
 reading.
 
-**Local updates connected** describes the local data connection, separately from
-cloud sync. If the connection or source fails, the panel keeps its last received
-work visible and shows the interruption. It never animates a saved work status
-as proof of agent activity.
+**Live feed** on **Machine and sync** describes the local data connection,
+separately from cloud sync. If the connection or source fails, the panel keeps
+its last received work visible and shows the interruption. It never animates a
+saved work status as proof of agent activity.
 
-## Requests and source evidence
+## A request's page
 
-Open a request to see its original human ask, recorded follow-ups, result and
-source records. **Copy handoff** copies the goal, recorded state, next step and
-recent updates so you can continue in the agent you choose. It never sends or
-assigns work; if clipboard access is unavailable, select the displayed text.
+Opening a request opens its own page. The breadcrumb names its focus area and sub
+focus, whichever page you came from. Under the name and summary, the first box
+says whose move it is: **Your move** with the recorded sentence, **Agent's move**
+with the recorded next step, or **Shipped** with what is ready. **Request
+details** beside it lists progress, the last review, the agent and the dates.
+
+Below, three doors open the rest, each with its count:
+
+- **Conversation** lists the linked sessions. With several, you choose one before
+  anything can be sent; with one, the door opens it. A session shows your
+  original words in full, then the reply box, **Open in** the agent's app and
+  **Copy resume command**. The reply box appears only there.
+- **Records** holds work-state updates, observations, sources and workstreams,
+  then the repository's branches and commits.
+- **Deliverables** lists the files, documents, pages, pull requests and links the
+  work produced. A pull request reads "#number · title" and a release link names
+  its release. For a shipped request this door comes first.
+
 A captured conversation normally forms one request; explicit
 `request_id` fields can distinguish independent goals. The panel does not guess
 that two unrelated conversations describe the same request.
 
-Records without a proven human request remain under **work records need a linked
-human request**. The live view loads a bounded recent slice; use **Memory &
-settings** for the full saved history. Search and the time filter scope the cards,
-state counts and **Your next move** together. When several projects are loaded, use the project selector to narrow that same view. **Other states** includes blocked, queued, quiet and unknown work; each card retains its recorded state label.
+Records without a proven human request are counted on **Machine and sync**
+("work records aren't linked to a request yet"). The live view loads a bounded
+recent slice; use **Memory** for the full saved history.
 
 For iMessage group conversations, Claude-Mem Messages can save new notes in a
 project for each chat using Messages on your Mac or an authorized Photon line.
@@ -128,8 +218,7 @@ project for each chat using Messages on your Mac or an authorized Photon line.
 ## Deliverables
 
 Ask for a deck, a report, an HTML page, an image or any other file, and it is
-one click away on the front of the request's card under **Deliverables**, with
-the full list in the request drawer under **What came out of it**.
+listed behind the **Deliverables** door on the request's page.
 
 When an agent stops, claude-mem's Stop hook copies what the turn made for you
 into the project's **deliverables bucket**, `~/.claude-mem/deliverables/<project>/`,
@@ -180,22 +269,12 @@ Your local viewer continues to work without it.
 
 ## Work with your team
 
-Switch from **My Work** to **TeamBrain** to view shared work. Personal requests
-and local review notes remain in My Work. TeamBrain reads the shared board for
-your selected team using your existing sync connection.
+Turn on **Team view** in **Workspace** to show **Requests** as a board with one
+column per person who asked, with overlapping work called out. Personal requests
+and local review notes remain in My Work. When you are the only person on the
+board, it says so and offers **Start team plan**, which opens the team setup and
+plan page.
 
-If this install has not joined a team, choose **Set up TeamBrain** to open the
-team setup and plan page. To join with an invitation, run
-`npx claude-mem teambrain join <invite-link>`, approve the device, and choose
-which projects to share. Opening the TeamBrain tab does not enable sharing.
-
-The connected panel shows your actual membership, whether you are broadcasting,
-the shared project's open lists and tasks, and linked collision or delegation
-findings. These are **shared work lists**, not inferred human requests. Local
-Checked notes do not appear on them.
-
-Shared updates wait while you read, and the panel refreshes only while its tab
-is open and visible. If access is revoked or a team stops, the shared board is
-cleared. A temporary connection failure keeps the last received board with a
-visible error. **Team workspace & sharing settings** opens the full cloud page
-for membership, invitations, billing and explicit sharing changes.
+To join with an invitation, run `npx claude-mem teambrain join <invite-link>`,
+approve the device, and choose which projects to share. Turning on Team view
+does not enable sharing. [TeamBrain](/usage/teambrain) covers teams in full.

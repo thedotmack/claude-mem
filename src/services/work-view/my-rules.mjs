@@ -153,6 +153,26 @@ export function ruleRowFields(rule) {
   return fields;
 }
 
+/**
+ * The row that puts a learned rule back in Suggestions (My Rules' restore-suggestion: Undo on Dismissed, Undo of a
+ * decision): the rule as its saved row has it (its words, when, scope and source), learned and suggested again, so it
+ * comes back with its words even when the story no longer lists it (the story step and owner-goals are told to leave a
+ * rejected rule out). Only its evidence is cleared (count, latest time, quotes and their total): a story preference
+ * with the same id supplies them again (buildRules); without one it reads as said once, with no quotes.
+ */
+export function restoredSuggestionRowFields(rule) {
+  const fields = {
+    task: ruleTaskName(rule.ruleId), rule_id: rule.ruleId,
+    scope_tier: rule.scopeTier, scope_name: rule.scopeTier === 'everywhere' ? 'Everywhere' : rule.scopeName,
+    when: rule.when ?? '', then: rule.then, set_by: 'learned', status: 'suggested', source: rule.source,
+    replaced_by: rule.replacedBy ?? null, replaced_at: rule.replacedAt ?? null,
+    times_seen: null, latest_at: null, quotes: null, quotes_total: null,
+  };
+  // One work-state write is at most 2000 characters of JSON (WorkStateRoutes), as ruleRowFields keeps it.
+  if (JSON.stringify(fields).length > 2000) throw new RangeError('This rule is too long to save. Shorten it.');
+  return fields;
+}
+
 /** Strength (§14): times seen × how recent. */
 function strength(rule, now) {
   const latest = Date.parse(rule.latestAt ?? '');

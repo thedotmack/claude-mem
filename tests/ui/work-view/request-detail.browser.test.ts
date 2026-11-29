@@ -3,14 +3,18 @@ import {
   FIXTURE_PAGE_HTML, UNTHROTTLED_TIMER_FLAGS, chromeExecutablePath, compileBrowserFixture,
   failOnCiWithoutChrome, htmlResponse, launchChrome, scriptResponse, withTimeout, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
+import { requestPart } from '../../helpers/request-parts';
+
+/** The door this file opens, from the one list (live/request-page.ts REQUEST_PARTS). */
+const DELIVERABLES = requestPart('deliverables');
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the lazy request detail regression.');
 
-(chromeExecutablePath ? it : it.skip)('loads request detail on open, cancels on close, retries errors, and keeps current summary fields', async () => {
+(chromeExecutablePath ? it : it.skip)('a request\'s page loads its detail as it opens, cancels the read when the page is left, retries errors, and keeps current summary fields', async () => {
   const bundle = compileBrowserFixture(`
     import React, { useState } from './src/ui/my-work/node_modules/react';
     import { createRoot } from './src/ui/my-work/node_modules/react-dom/client';
-    import { RequestDetail } from './src/ui/my-work/src/components/request-detail';
+    import { RequestPage } from './src/ui/my-work/src/pages/request';
     import { TooltipProvider } from './src/ui/my-work/src/components/ui/tooltip';
     import { sampleSource } from './src/ui/my-work/src/live/sample-source';
     import { useStore } from './src/ui/my-work/src/store';
@@ -18,11 +22,9 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the lazy request detai
     window.React = React;
     window.addEventListener('error', event => fetch('/result', { method: 'POST', body: JSON.stringify({ error: event.message }) }));
     let phase = 'initial';
-    // The full detail's one deliverable, as the folded Deliverables row counts it (page-05: the fold shows its count by kind
-    // while closed); the compact summary has none.
-    const deliverablesCount = () => [...document.querySelectorAll('[data-slot="collapsible-fold-trigger"]')]
-      .find(row => row.textContent.startsWith('Deliverables'))?.querySelector('[data-slot="fold-trigger-count"]')?.textContent ?? null;
-    const hasDetail = () => deliverablesCount() === '1 doc';
+    // The full detail's one deliverable, as the request page's Deliverables door counts it (design pass Phase 9); the
+    // compact summary has none, so its page has no such door.
+    const hasDetail = () => document.querySelector('[data-request-door=${JSON.stringify(DELIVERABLES)}]')?.textContent.includes('1 work product') ?? false;
     async function until(test) {
       const end = Date.now() + 7000;
       while (!test()) {
@@ -47,12 +49,13 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the lazy request detai
         function Fixture() {
           const [request, set] = useState(compact);
           setRequest = set;
-          return <TooltipProvider><RequestDetail request={request} onClose={() => set(null)} onOpenFocus={() => {}} /></TooltipProvider>;
+          return <TooltipProvider>{request && <RequestPage key={request.id} request={request} />}</TooltipProvider>;
         }
         createRoot(document.getElementById('root')).render(<Fixture />);
         await until(() => document.body.textContent.includes('Loading request detail'));
         const didWait = !hasDetail();
-        document.querySelector('[data-slot="sheet-close"]').click();
+        // The page is left (the person went elsewhere): its read is cancelled.
+        setRequest(null);
         phase = 'first-close';
         await until(() => aborted === 1);
         setRequest(compact);
@@ -73,14 +76,14 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the lazy request detai
         const stableCalls = calls;
         setRequest({ ...compact, detailRevision: 'b'.repeat(64), contentFingerprint: 'b'.repeat(64) });
         phase = 'next-version';
-        // The drawer has drawn the next version's card (its title is the card's again), and the fourth load is in flight.
+        // The page has drawn the next version's summary (its title is the list's again), and the fourth load is in flight.
         await until(() => calls === 4 && !document.body.textContent.includes('RENAMED_CURRENT_REQUEST'));
-        // The fourth load never answers, so nothing else changes the drawer before it is closed. React draws what that
+        // The fourth load never answers, so nothing else changes the page before it is left. React draws what that
         // load's start set (the empty read of the next version) in its next scheduler task, well within this wait.
         await new Promise(resolve => setTimeout(resolve, 50));
         const keptPreviousDetailWhileNextVersionLoads = hasDetail()
           && !document.body.textContent.includes('Loading request detail');
-        document.querySelector('[data-slot="sheet-close"]').click();
+        setRequest(null);
         await until(() => aborted === 2);
         stop();
         await fetch('/result', { method: 'POST', body: JSON.stringify({ didWait, aborted, causeFolded, keptDetail, stableCalls, keptPreviousDetailWhileNextVersionLoads }) });

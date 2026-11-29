@@ -2,33 +2,67 @@ import {
   compileBrowserFixture, connectToPage, launchChrome, readViewerTemplateStyles,
   scriptResponse, withTimeout, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
+import { settingsHash } from '../../../src/ui/viewer/utils/memory-route';
 
+/** Where every settings fixture opens: the settings page on its first category, as the bar's "…" > Settings does. */
+export const SETTINGS_START_HASH = settingsHash('loading');
+
+/**
+ * The settings and preview pages wired as App wires them: useSettings, the draft held above both pages
+ * (useSettingsDraft, called before the page's own hashchange listener as in App), Memory's bar with its "…" menu going
+ * through the draft's requestLeave, and a page switch on the address. Any other address draws `#left-settings` with the
+ * view's name, so a test can see that the settings were left. A star count read this minute is kept, so opening the
+ * menu never asks GitHub.
+ */
 export function compileSettingsFixture(script = "fetch('/ready');"): string {
   return compileBrowserFixture(`
-    import React, { useState } from 'react';
+    import React, { useEffect, useState } from 'react';
     import { createRoot } from 'react-dom/client';
-    import { ContextSettingsModal } from './src/ui/viewer/components/ContextSettingsModal';
+    import { Header } from './src/ui/viewer/components/Header';
+    import { starCountStorageKey } from './src/ui/viewer/hooks/useGitHubStars';
+    import { SettingsPage } from './src/ui/viewer/components/ContextSettingsModal';
+    import { ContextPreviewPage } from './src/ui/viewer/components/ContextPreviewPage';
     import { useSettings } from './src/ui/viewer/hooks/useSettings';
-    window.closes = 0; window.timelineProjects = [];
-    // The dialog asks in the page; the browser's own confirm box must never open.
+    import { useSettingsDraft } from './src/ui/viewer/hooks/useSettingsDraft';
+    import { parseViewRoute } from './src/ui/viewer/utils/memory-route';
+    window.timelineProjects = [];
+    // The pages ask in the page; the browser's own confirm box must never open.
     window.confirm = () => { throw new Error('window.confirm was called'); };
+    localStorage.setItem(starCountStorageKey('thedotmack', 'claude-mem'), JSON.stringify({ count: 1, readAt: Date.now() }));
+    function Page({ route, state, draft }) {
+      if (route.view === 'settings') {
+        return <SettingsPage section={route.section} settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError}
+          onRetryLoad={state.reload} onSave={state.saveSettings} isSaving={state.isSaving} saveStatus={state.saveStatus} draft={draft} />;
+      }
+      if (route.view === 'context-preview') {
+        return <ContextPreviewPage draft={draft} onShowInTimeline={project => window.timelineProjects.push(project)} />;
+      }
+      return <p id="left-settings">{route.view}</p>;
+    }
     function Fixture() {
       const state = useSettings();
-      const [open, setOpen] = useState(true);
-      window.reopenSettings = () => setOpen(true);
-      return <ContextSettingsModal isOpen={open} onClose={() => { window.closes++; setOpen(false); }} onSave={state.saveSettings}
-        settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError}
-        onRetryLoad={state.reload} isSaving={state.isSaving} saveStatus={state.saveStatus}
-        onShowInTimeline={project => window.timelineProjects.push(project)} />;
+      const [route, setRoute] = useState(() => parseViewRoute(window.location.hash));
+      const draft = useSettingsDraft(state, route);
+      useEffect(() => {
+        const onHashChange = () => setRoute(parseViewRoute(window.location.hash));
+        window.addEventListener('hashchange', onHashChange);
+        return () => window.removeEventListener('hashchange', onHashChange);
+      }, []);
+      return (
+        <>
+          <Header isProcessing={false} themePreference="system" onThemeChange={() => {}} onNavigate={draft.requestLeave} />
+          <Page route={route} state={state} draft={draft} />
+        </>
+      );
     }
     createRoot(document.getElementById('root')).render(<Fixture />);
     ${script}
   `);
 }
 
-/** In-page expression: click the Settings section tab named `name` (one section shows at a time). */
+/** In-page expression: choose the settings category named `name` in the desktop column (one category shows at a time). */
 export const showSection = (name: string) =>
-  `[...document.querySelectorAll('[role="tab"]')].find(tab => tab.querySelector('.settings-nav-label')?.textContent === ${JSON.stringify(name)}).click()`;
+  `[...document.querySelectorAll('.settings-categories a')].find(link => link.firstElementChild?.textContent === ${JSON.stringify(name)}).click()`;
 
 export function settingsFixtureHtml(): string {
   return '<style>' + readViewerTemplateStyles() + '</style><div id="root"></div><script src="/fixture.js"></script>';
@@ -59,8 +93,9 @@ export function serveSettingsFixture(options: {
   return { server, ready };
 }
 
+/** Opens the fixture server at `url` on the settings page (SETTINGS_START_HASH). */
 export async function launchSettingsFixture(url: string, ready: Promise<void>, profilePrefix: string, extraFlags?: string[]) {
-  const chrome = launchChrome(url, { profilePrefix, extraFlags, remoteDebugging: true });
+  const chrome = launchChrome(url + SETTINGS_START_HASH, { profilePrefix, extraFlags, remoteDebugging: true });
   try {
     await withTimeout(ready, 30000, 'Owned browser did not become ready');
     return chrome;
@@ -68,10 +103,10 @@ export async function launchSettingsFixture(url: string, ready: Promise<void>, p
 }
 
 export async function connectLoadedSettings(chrome: OwnedChrome, url: string, timeoutMs = 10000) {
-  const page = await connectToPage(chrome, url);
+  const page = await connectToPage(chrome, url + SETTINGS_START_HASH);
   try {
     const deadline = Date.now() + timeoutMs;
-    // The settings fieldset stays disabled until GET /api/settings succeeds (the section tabs never are).
+    // The settings fieldset stays disabled until GET /api/settings succeeds (the category links never are).
     while (!await page.evaluate('!!document.querySelector("fieldset.settings-column:not(:disabled)")')) {
       if (Date.now() > deadline) throw new Error('Settings did not load');
       await Bun.sleep(10);

@@ -6,7 +6,7 @@ import { pathToFileURL } from 'url';
 import { SettingsDefaultsManager } from '../src/shared/SettingsDefaultsManager.js';
 import { resolveDataDir } from '../src/shared/paths.js';
 import { writeJsonFileAtomic } from '../src/shared/atomic-json.js';
-import { formatHostForUrl } from '../src/shared/worker-url.js';
+import { formatHostForUrl, normalizeWorkerBaseUrl } from '../src/shared/worker-url.js';
 import type {
   ObservationRecord,
   SdkSessionRecord,
@@ -94,14 +94,15 @@ export async function exportMemories(query: string, outputFile: string, project?
   const settings = SettingsDefaultsManager.loadFromFile(join(resolveDataDir(), 'settings.json'), true, {
     warn: stdioTarget === process.stderr.fd ? progress : undefined,
   });
-  const port = parseWorkerPort(settings.CLAUDE_MEM_WORKER_PORT);
-  const baseUrl = `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${port}`;
+  const baseUrl = normalizeWorkerBaseUrl(settings.CLAUDE_MEM_WORKER_URL)
+    || `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${parseWorkerPort(settings.CLAUDE_MEM_WORKER_PORT)}`;
 
   progress(`🔍 Searching for: "${query}"${project ? ` (project: ${project})` : ' (all projects)'}`);
 
   const params = new URLSearchParams({
     query,
-    format: 'json',
+    // Filter-only reads already propagate errors. Keyword reads need the worker's strict export format.
+    format: query ? 'export' : 'json',
     limit: '999999',
     // Exports include saved history, independent of interactive search recency.
     // The explicit range also permits the documented empty-query full export.
@@ -114,6 +115,10 @@ export async function exportMemories(query: string, outputFile: string, project?
     if (!response.ok) throw new Error(`Failed to search: ${response.status} ${response.statusText}`);
     return response.json();
   });
+  // Older workers answer unknown formats with a text result, even when the read failed.
+  if (query && !Array.isArray(searchData?.observations)) {
+    throw new Error('Failed to search: expected structured keyword export results. Update the worker and retry.');
+  }
 
   const observations: ObservationRecord[] = searchData.observations || [];
   const summaries: SessionSummaryRecord[] = searchData.sessions || [];

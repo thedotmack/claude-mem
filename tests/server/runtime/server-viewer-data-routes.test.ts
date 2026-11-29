@@ -18,6 +18,8 @@ import { quoteIdentifier, newApiKey } from '../../sdk/pg-isolation.js';
 import type { Summary } from '../../../src/ui/viewer/types.js';
 import { processSessionSummaryResponse } from '../../../src/server/generation/processGeneratedResponse.js';
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
+import { MEDIA_PROMPT_PLACEHOLDER } from '../../../src/services/sqlite/prompt-storage.js';
+import { SESSION_FIRST_PROMPT_MAX_CHARS } from '../../../src/shared/session-first-prompt.js';
 
 const testDatabaseUrl = process.env.CLAUDE_MEM_TEST_POSTGRES_URL;
 
@@ -321,7 +323,11 @@ describe('ServerViewerRoutes data endpoints', () => {
       content_session_id: 'content-session-1',
       project: 'repo-a',
       platform_source: 'codex',
-      custom_title: 'Fix the login redirect',
+      // The opening prompt is served as itself, apart from the title, so the viewer labels it as the session's first
+      // prompt; no summary title is read here, and it says so (null), so the viewer never takes the row for an older worker's.
+      custom_title: null,
+      summary_title: null,
+      first_prompt: 'Fix the login redirect',
       item_count: 2,
     })]);
 
@@ -333,6 +339,29 @@ describe('ServerViewerRoutes data endpoints', () => {
 
     const status = await (await get('/api/processing-status', teamKey)).json();
     expect(status).toEqual({ isProcessing: false, queueDepth: 0 });
+  });
+
+  it('serves a session\'s title and opening prompt apart: the prompt trimmed, cut, and null for the [media prompt] stand-in', async () => {
+    const project = await storage.projects.create({ teamId, name: 'prompt-project' });
+    const longPrompt = `${'Explain the session catalog '.repeat(10)}in detail`;
+    for (const [contentSessionId, metadata] of [
+      ['titled', { project: 'prompts', title: 'Set title', prompt: 'Opening ask under a title' }],
+      ['long', { project: 'prompts', prompt: `  \n${longPrompt}` }],
+      ['media', { project: 'prompts', prompt: MEDIA_PROMPT_PLACEHOLDER }],
+      ['none', { project: 'prompts' }],
+    ] as const) {
+      await storage.sessions.create({ projectId: project.id, teamId, contentSessionId, platformSource: 'claude', metadata });
+    }
+    await startServer();
+
+    const sessions = await (await get('/api/sessions?project=prompts', teamKey)).json() as { sessions: Array<Record<string, unknown>> };
+    const byId = Object.fromEntries(sessions.sessions.map(row => [row.content_session_id, [row.custom_title, row.first_prompt]]));
+    expect(byId).toEqual({
+      titled: ['Set title', 'Opening ask under a title'],
+      long: [null, `${longPrompt.slice(0, SESSION_FIRST_PROMPT_MAX_CHARS - 1).trimEnd()}…`],
+      media: [null, null],
+      none: [null, null],
+    });
   });
 
   it('exposes the saved body of a summary salvaged from observation XML', async () => {
