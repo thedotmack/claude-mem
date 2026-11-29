@@ -13,6 +13,7 @@ import { parseJsonArray, parseJsonObject } from '../../../src/storage/sqlite/ser
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { _resetRedactionConfigCache } from '../../../src/utils/redaction.js';
 import { logger } from '../../../src/utils/logger.js';
+import { removeTempDir } from '../../helpers/temp-dir.js';
 
 interface TableNameRow {
   name: string;
@@ -390,7 +391,7 @@ describe('server-owned sqlite storage boundary', () => {
     });
   });
 
-  it('backfills platform_source on existing memory items from their sessions', () => {
+  it('backfills platform_source on existing memory items from their sessions', async () => {
     // Use a temp file (not :memory:) so a fresh connection re-runs the schema
     // ensure — mirroring a worker restart after upgrade.
     const fs = require('fs');
@@ -424,7 +425,9 @@ describe('server-owned sqlite storage boundary', () => {
         db.close();
       }
     } finally {
-      fs.unlinkSync(tmp);
+      // Unfinalized SQLite statements keep the files open on Windows until GC.
+      Bun.gc(true);
+      await removeTempDir(tmp);
     }
   });
 
