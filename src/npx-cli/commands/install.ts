@@ -178,6 +178,7 @@ import { isInstallRunByAutoUpdate } from '../../shared/auto-update-install-run.j
 import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
 import { detectInstalledIDEs } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
+import { isSafeBrowserUrl } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
 import { claudeCodeVersionTooOldWarning, detectClaudeCodeVersion } from '../install/claude-code-version.js';
@@ -1423,11 +1424,14 @@ async function bootstrapAndPersistServerApiKey(): Promise<void> {
  * user clicks it themselves.
  */
 export function openBrowser(url: string): void {
+  if (!isSafeBrowserUrl(url)) return;
   try {
     if (process.platform === 'darwin') {
       spawnSync('open', [url], { stdio: 'ignore' });
     } else if (process.platform === 'win32') {
-      spawnSync('cmd', ['/c', 'start', '', url], { stdio: 'ignore' });
+      // explorer.exe receives the URL as one argument and does not re-parse it
+      // as a shell command, so an `&` in the URL cannot start a second command.
+      spawnSync('explorer.exe', [url], { stdio: 'ignore' });
     } else {
       spawnSync('xdg-open', [url], { stdio: 'ignore' });
     }
@@ -1544,7 +1548,9 @@ export async function promptProvider(
     // A sync-only account (Cloud Sync or a TeamBrain seat) gets no CMEM Pro
     // observer. Its sync connection is already saved; the observer and the
     // provider settings stay exactly as they are, and no staged or earlier
-    // gateway key is promoted in their place.
+    // gateway key is promoted in their place. This pairing comes from a plain sign-in
+    // (requireInstallerOAuthLogin), never a Cloud-only one, so readyForPairing keeps a Pro
+    // or trial memory key here and a memory-less delivery is Cloud Sync or a seat.
     if (!enrollment.memory) {
       if (enrollment.plan === 'cloud_sync') {
         log.info(`Cloud Sync is connected. Memory keeps its current provider (${initialProvider}). Hosted tokens are available separately at https://cmem.ai/hosted-tokens.`);
@@ -2391,11 +2397,19 @@ export async function waitForInstallerPairing(
   }
 }
 
-/** A Cloud-only intent must never stage or activate a customer's separate hosted memory credentials. */
-function pairingAcceptsReady(pairing: InstallerOAuthPairing, ready: TrialReadyResult): boolean {
-  if (!pairing.cloudSyncOffer || (ready.plan === 'cloud_sync' && !ready.memory)) return true;
+/**
+ * What a ready delivery may write for this pairing, or null to refuse it. A Cloud-only intent must never stage or
+ * activate a customer's separate hosted memory credentials. A CMEM Pro account (paid, trial or complimentary) or a
+ * TeamBrain seat that signs in on a Cloud-only pairing gets here when this machine has no Pro settings yet, since
+ * setup then offers only Cloud Sync. Both include Cloud Sync, so the sync connection is kept and any observer
+ * credentials are dropped. A seat that unexpectedly carries a memory key is refused.
+ */
+function readyForPairing(pairing: InstallerOAuthPairing, ready: TrialReadyResult): TrialReadyResult | null {
+  if (!pairing.cloudSyncOffer || (ready.plan === 'cloud_sync' && !ready.memory)) return ready;
+  if (ready.plan === 'pro' || ready.plan === 'trial') return { ...ready, memory: null };
+  if (ready.plan === 'teambrain_seat' && !ready.memory) return ready;
   log.error('The account did not return the selected Cloud Sync connection. Your existing memory provider was kept.');
-  return false;
+  return null;
 }
 
 /**
@@ -2403,7 +2417,10 @@ function pairingAcceptsReady(pairing: InstallerOAuthPairing, ready: TrialReadyRe
  * The hub's independent work_state capability still gates every reserved record.
  */
 function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResult): boolean {
-  const selectedWorkView = pairing.cloudSyncOffer && pairing.shareWorkView && result.plan === 'cloud_sync' && !result.memory;
+  // Callers pass readyForPairing's result, so on a Cloud-only pairing this is a sync connection with no hosted
+  // memory key: Cloud Sync itself, or a Pro, trial or TeamBrain seat plan that includes it.
+  const selectedWorkView = pairing.cloudSyncOffer && pairing.shareWorkView && !result.memory
+    && (result.plan === 'cloud_sync' || result.plan === 'pro' || result.plan === 'trial' || result.plan === 'teambrain_seat');
   const canonicalHub = result.hubUrl.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL;
   const configuredHub = process.env.CLAUDE_MEM_CLOUD_SYNC_HUB_URL;
   return mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, target => {
@@ -2423,9 +2440,10 @@ export async function completeInstallerOAuthLogin(
   const result = await waitForInstallerPairing(pairing, 'login', version);
   if (!result) return false;
   if (result.kind === 'ready') {
-    if (!pairingAcceptsReady(pairing, result)) return false;
-    if (!saveReadyPairing(pairing, result)) return false;
-    pairing.delivered = result;
+    const accepted = readyForPairing(pairing, result);
+    if (!accepted) return false;
+    if (!saveReadyPairing(pairing, accepted)) return false;
+    pairing.delivered = accepted;
   }
   log.success('OAuth login complete.');
   await captureCliEvent('installer_oauth_completed', { version });
@@ -2532,7 +2550,7 @@ export async function completeCmemTrialPairing(
    */
   { opened = false, superseded }: { opened?: boolean; superseded?: () => Promise<boolean> } = {},
 ): Promise<TrialReadyResult | null> {
-  if (pairing.delivered) return pairingAcceptsReady(pairing, pairing.delivered) ? pairing.delivered : null;
+  if (pairing.delivered) return readyForPairing(pairing, pairing.delivered);
 
   if (!opened) {
     noteDeviceCode(pairing);
@@ -2550,25 +2568,30 @@ export async function completeCmemTrialPairing(
 
   const result = await waitForInstallerPairing(pairing, 'enrollment', version, { superseded });
   if (!result || result.kind !== 'ready') return null;
-  if (!pairingAcceptsReady(pairing, result)) return null;
+  const accepted = readyForPairing(pairing, result);
+  if (!accepted) return null;
 
-  const wrote = saveReadyPairing(pairing, result);
+  const wrote = saveReadyPairing(pairing, accepted);
   if (!wrote) {
     log.error(`Could not save the one-time ${pairing.cloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro'} credentials.`);
     return null;
   }
-  pairing.delivered = result;
+  pairing.delivered = accepted;
   // A sync-only account (Cloud Sync or a TeamBrain seat) has no CMEM Pro to announce, and
   // no gateway key whose fallback a fresh delivery would clear.
-  if (result.memory) {
+  if (accepted.memory) {
     clearProFallback();
     log.success(`CMEM Pro ${PRO_TRIAL_LABEL} active.`);
     await captureCliEvent('trial_activated', { version });
-  } else if (result.plan === 'cloud_sync') {
+  } else if (accepted.plan === 'cloud_sync') {
     log.success('Cloud Sync connected. Memory keeps your existing provider.');
     log.info(`Open your private Work View: ${PRIVATE_WORK_VIEW_URL}`);
+  } else if (pairing.cloudSyncOffer && (accepted.plan === 'pro' || accepted.plan === 'trial')) {
+    log.success('Cloud Sync connected through your CMEM Pro plan. Memory keeps your existing provider.');
+  } else if (pairing.cloudSyncOffer && accepted.plan === 'teambrain_seat') {
+    log.success('Cloud Sync connected through your TeamBrain seat. Memory keeps your existing provider.');
   }
-  return result;
+  return accepted;
 }
 
 // --- Email opt-in ------------------------------------------------------------
