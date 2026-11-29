@@ -898,6 +898,14 @@ The most recent N observations (set by Count) show their full narrative or facts
 
 Token economics help you understand the value of cached observations vs. re-reading files.
 
+Work investment is what the observer spent on the turn that stored the
+observation. When one turn stores several observations, they share that cost:
+each row shows its share, split evenly with any remainder on the first rows, so
+the rows of a turn add up to what the turn cost. A turn that cost 100 tokens and
+stored three observations shows 34, 33 and 33. Observations stored before this
+change keep the whole turn's cost on every row, so totals that include them read
+higher than the work actually done.
+
 Read cost is an estimate at four characters per token, rounded up for each
 observation. It counts the stored title, subtitle, narrative and facts JSON once;
 missing fields add no content. The setup Token Savings page uses the same estimate.
