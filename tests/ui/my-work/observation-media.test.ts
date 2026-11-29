@@ -214,9 +214,10 @@ describe('server-rendered gallery', () => {
     expect(html.match(/class="[^"]*\bobs-media-thumb\b[^"]*"/g)).toHaveLength(4);
     expect(html).toContain('>+2 more</button>');
     expect(html).toContain('6 images');
-    // How many the agent has not read, in words, and what the corner ring means (c-obs-media).
+    // How many the agent has not read, in words (c-obs-media); the sentence explaining the corner ring went with the
+    // request page's Deliverables (design pass Phase 9): the count and each image's own name say it.
     expect(html).toContain('6 not read by the agent');
-    expect(html).toContain('A ring in the corner marks an image the agent has not read.');
+    expect(html).not.toContain('A ring in the corner');
     expect(html).toContain('Open image 1 of 6 (event1_image1): Checking…, not read by the agent');
     // No pixels before readiness is known, and never a storage or file path.
     expect(html).not.toContain('<img');

@@ -8,7 +8,7 @@ interface ScrollToTopProps {
   onTop?: () => void;
 }
 
-// The page heading and filter bar are about 300px tall at 1440; past that the top of the list is out of view.
+// The page heading, tabs and toolbar are about 300px tall at 1440; past that the top of the list is out of view.
 const SHOW_AFTER_PX = 300;
 
 /** Smooth, unless the reader asked the system for reduced motion. */
@@ -22,7 +22,10 @@ export function scrollToStart(target: HTMLElement): void {
   target.scrollTo({ top: 0, behavior: scrollBehaviorForReader() });
 }
 
-/** A neutral round button, the twin of the logs button: the position itself is in the bar pinned over the list. */
+/**
+ * A round Top button at the window's foot on a wide window; the bar pinned over the list has its own Top at every
+ * width, and below 1280px it is the only one (viewer-template.html, the timeline block).
+ */
 export function ScrollToTop({ targetRef, onTop }: ScrollToTopProps) {
   const { t } = useI18n();
   const [isVisible, setIsVisible] = useState(false);
@@ -44,7 +47,7 @@ export function ScrollToTop({ targetRef, onTop }: ScrollToTopProps) {
         if (onTop) onTop();
         else if (targetRef.current) scrollToStart(targetRef.current);
       }}
-      className="scroll-to-top"
+      className="mem-totop"
       aria-label={t('Scroll to top')}
       title={t('Scroll to top')}
     >
