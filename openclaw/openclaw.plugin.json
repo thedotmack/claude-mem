@@ -30,8 +30,7 @@
       },
       "workerPort": {
         "type": "number",
-        "default": 37777,
-        "description": "Port for Claude-Mem worker service"
+        "description": "Port for Claude-Mem worker service. Defaults to the worker's own default, 37700 + (uid % 100)."
       },
       "workerHost": {
         "type": "string",
