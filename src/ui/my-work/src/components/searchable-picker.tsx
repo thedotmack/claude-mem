@@ -1,15 +1,11 @@
 // A long choice as a searchable list (plan decision G15, D b16 M 333): Popover + Command, the shadcn combobox pattern,
-// with group labels and a count. Move to… (31 focus areas on real data) and the reply card's conversation picker past
-// SEARCHABLE_CHOICES_AFTER conversations use it; a short choice stays a Select.
+// with group labels and a count. A request's "Move to a focus area" (31 focus areas on real data) uses it.
 import { Fragment, useState, type ReactNode } from 'react'
 import { ChevronDownIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
-
-/** G15: "Long, searchable choices (Move to…, 31 areas; any list over ~10) use Popover + Command." Ten or fewer stay a Select. */
-export const SEARCHABLE_CHOICES_AFTER = 10
 
 /** One choice: what it says, and the words a search finds it by (its value is never shown or searched). */
 export interface SearchableChoice { value: string; label: ReactNode; searchWords: string[] }
@@ -27,7 +23,7 @@ const matchesSearchWords = (_value: string, search: string, searchWords: string[
 /**
  * The trigger is an outlined Button (36px at the desktop size, 44px on touch by the Button's own rule, rule 6) that
  * shows `trigger`; give it an id and put a visible label beside it with htmlFor (F 270). The list opens in a modal
- * popover: inside the request drawer, which is itself modal, only the topmost layer may scroll, so a non-modal list
+ * popover: inside a modal layer (a dialog, a side panel) only the topmost layer may scroll, so a non-modal list
  * there could not be scrolled with a wheel. `countLine` sits under the list ("31 areas · type to narrow").
  * The trigger is one line, so words too long for it are cut there: `triggerTitle` gives them whole as its hover text,
  * and a screen reader hears them too (rule 5: a cut says what it hides; fix round L5). In the list, choices wrap whole.

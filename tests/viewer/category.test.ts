@@ -6,7 +6,7 @@ import {
   categoryOf,
   countByCategory,
 } from '../../src/ui/viewer/utils/category';
-import { KIND_CHIP_WORDS } from '../../src/ui/viewer/components/CategoryFilter';
+import { KIND_LOOK, MARK_TONES } from '../../src/ui/viewer/components/RecordKind';
 import { viewerZh } from '../../src/ui/i18n/viewer-zh';
 import { FeedItem } from '../../src/ui/viewer/types';
 
@@ -74,20 +74,32 @@ describe('countByCategory', () => {
   });
 });
 
-describe('kind chip words', () => {
+describe('each kind\'s words, tint and mark (KIND_LOOK)', () => {
   const english = (source: string) => source;
-  it('keeps the English words the chips always had', () => {
-    expect(KIND_CHIP_WORDS.bugfix(english)).toBe('Bugfix');
-    expect(KIND_CHIP_WORDS.discovery(english)).toBe('Discovery');
-    expect(KIND_CHIP_WORDS.security_alert(english)).toBe('Security Alert');
-    expect(KIND_CHIP_WORDS.security_note(english)).toBe('Security Note');
+  it('keeps the English words the kinds always had', () => {
+    expect(KIND_LOOK.bugfix.words(english)).toBe('Bugfix');
+    expect(KIND_LOOK.discovery.words(english)).toBe('Discovery');
+    expect(KIND_LOOK.security_alert.words(english)).toBe('Security Alert');
+    expect(KIND_LOOK.security_note.words(english)).toBe('Security Note');
+    expect(KIND_LOOK.prompt.words(english)).toBe('Prompt');
+    expect(KIND_LOOK.summary.words(english)).toBe('Summary');
   });
 
   it('says every kind in the reader\'s language', () => {
     const chinese = (source: string) => viewerZh[source] ?? source;
     for (const category of CATEGORY_ORDER) {
-      const word = KIND_CHIP_WORDS[category](english);
-      expect(KIND_CHIP_WORDS[category](chinese)).not.toBe(word);
+      const word = KIND_LOOK[category].words(english);
+      expect(KIND_LOOK[category].words(chinese)).not.toBe(word);
+    }
+  });
+
+  it('gives every kind a mark and a tint from the shared mem-mark tones', () => {
+    // Codex D17's pairs: the blue document for a discovery, the purple pen for a feature.
+    expect(KIND_LOOK.discovery.tone).toBe('blue');
+    expect(KIND_LOOK.feature.tone).toBe('purple');
+    for (const category of CATEGORY_ORDER) {
+      expect(MARK_TONES).toContain(KIND_LOOK[category].tone);
+      expect(typeof KIND_LOOK[category].mark).toBe('function');
     }
   });
 });

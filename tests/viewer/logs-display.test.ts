@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 import {
-  LOG_COMPONENT_KEYS, LOG_LEVEL_KEYS, LOGS_VIEW_STATES, LOGS_VIEW_STATE_WORDS, componentChip, countLevels,
-  lineMatches, logFileName, logsViewState, parseLogText, timeOfDay, type LogFilters,
+  LOG_COMPONENT_KEYS, LOG_LEVEL_KEYS, LOG_SEVERITIES, LOGS_VIEW_STATES, LOGS_VIEW_STATE_WORDS, SEVERITY_LEVELS, componentChip,
+  countLevels, lineMatches, logFileName, logsViewState, parseLogText, severityCount, timeOfDay, type LogFilters,
 } from '../../src/ui/viewer/utils/logs-display';
 import { hasEveryWord } from '../../src/ui/viewer/utils/search';
 import { formatShortTime } from '../../src/ui/viewer/utils/formatters';
+import { describeRefusedResponse } from '../../src/ui/viewer/utils/save-error';
+import { isAllowed, json as gateJson } from '../../services/viewer-host/src/gate';
 
 const record = (time: string, level: string, component: string, message: string) => `[2026-11-16 ${time}] [${level.padEnd(5)}] [${component.padEnd(6)}] ${message}`;
 
@@ -20,7 +22,7 @@ const TEXT = [
 
 const allOn = (): LogFilters => ({ levels: new Set(LOG_LEVEL_KEYS), components: new Set(LOG_COMPONENT_KEYS), alignmentOnly: false, query: '' });
 
-describe('logs drawer: reading the log text', () => {
+describe('logs page: reading the log text', () => {
   it('gives a stack or payload line its record\'s level and component, and leaves a line before any record without them', () => {
     const lines = parseLogText(TEXT);
     expect(lines).toHaveLength(7);
@@ -49,23 +51,32 @@ describe('logs drawer: reading the log text', () => {
     expect(countLevels(parseLogText(TEXT))).toEqual({ DEBUG: 1, INFO: 1, WARN: 1, ERROR: 1 });
   });
 
-  it('files a component without a chip of its own under Other', () => {
+  it('counts each severity choice from the one count per level: every entry, the warnings, the errors', () => {
+    const counts = countLevels(parseLogText(TEXT));
+    expect(LOG_SEVERITIES.map(severity => severityCount(counts, severity))).toEqual([4, 1, 1]);
+    expect(severityCount({ DEBUG: 3, INFO: 900, WARN: 27, ERROR: 2 }, 'all')).toBe(932);
+    // "All levels" is every level the logger writes, one list, not a second one typed here.
+    expect(SEVERITY_LEVELS.all).toBe(LOG_LEVEL_KEYS);
+    expect([SEVERITY_LEVELS.warn, SEVERITY_LEVELS.error]).toEqual([['WARN'], ['ERROR']]);
+  });
+
+  it('files a component without a choice of its own under Other', () => {
     expect(componentChip('QUEUE')).toBe('OTHER');
     expect(componentChip('CHROMA_SYNC')).toBe('OTHER');
     expect(componentChip('WORKER')).toBe('WORKER');
   });
 });
 
-describe('logs drawer: filters and search', () => {
+describe('logs page: filters and search', () => {
   const lines = parseLogText(TEXT);
   const shown = (filters: Partial<LogFilters>) => lines.filter(line => lineMatches(line, { ...allOn(), ...filters })).map(line => line.raw);
 
-  it('shows every line, the orphan too, while every chip is on', () => {
+  it('shows every line, the orphan too, while every level and component is on', () => {
     expect(shown({})).toHaveLength(7);
   });
 
-  it('keeps a record\'s stack lines with it and hides the orphan once a chip is off', () => {
-    const errorsOnly = shown({ levels: new Set(['ERROR'] as const) });
+  it('keeps a record\'s stack lines with it and hides the orphan once a level or component is off', () => {
+    const errorsOnly = shown({ levels: new Set(SEVERITY_LEVELS.error) });
     expect(errorsOnly).toEqual(lines.slice(1, 4).map(line => line.raw));
     expect(shown({ components: new Set(['OTHER'] as const) })).toEqual([lines[4].raw]);
   });
@@ -76,14 +87,34 @@ describe('logs drawer: filters and search', () => {
     expect(hasEveryWord('Queue depth 69', '  depth   QUEUE ')).toBe(true);
   });
 
-  it('the Alignment chip shows only [ALIGNMENT] lines, whatever the other chips say', () => {
-    const text = [record('18:00:00.000', 'INFO', 'WORKER', '[ALIGNMENT] aligned'), record('18:00:00.001', 'INFO', 'WORKER', 'plain')].join('\n');
+  it('"Show only session alignment logs" narrows like the other filters: [ALIGNMENT] lines that the severity and components also let through', () => {
+    const text = [
+      record('18:00:00.000', 'INFO', 'WORKER', '[ALIGNMENT] aligned info'),
+      record('18:00:00.001', 'INFO', 'WORKER', 'plain'),
+      record('18:00:00.002', 'ERROR', 'SESSION', '[ALIGNMENT] aligned error'),
+    ].join('\n');
     const parsed = parseLogText(text);
-    expect(parsed.filter(line => lineMatches(line, { ...allOn(), levels: new Set(), alignmentOnly: true })).map(line => line.raw)).toEqual([parsed[0].raw]);
+    const kept = (filters: Partial<LogFilters>) => parsed.filter(line => lineMatches(line, { ...allOn(), alignmentOnly: true, ...filters })).map(line => line.raw);
+    expect(kept({})).toEqual([parsed[0].raw, parsed[2].raw]);
+    // "Errors" chosen: only the alignment error, never the info line the severity hides.
+    expect(kept({ levels: new Set(SEVERITY_LEVELS.error) })).toEqual([parsed[2].raw]);
+    expect(kept({ components: new Set(['WORKER'] as const) })).toEqual([parsed[0].raw]);
+    expect(kept({ levels: new Set() })).toEqual([]);
   });
 });
 
-describe('logs drawer: what the list area shows (B3)', () => {
+describe('logs page: a refused read says why', () => {
+  it('says the Fly host gate\'s own reason from its body, and the status when a refusal has no words (HTTP/2 has no status text)', async () => {
+    // The gate's own refusal of GET /api/logs: 403, a JSON { error } body, no status text.
+    expect(isAllowed('GET', '/api/logs')).toBe(false);
+    const refusal = gateJson(403, { error: 'This works only on your own computer.' });
+    expect(refusal.statusText).toBe('');
+    expect(await describeRefusedResponse(refusal)).toBe('This works only on your own computer.');
+    expect(await describeRefusedResponse(new Response('', { status: 403 }))).toBe('HTTP 403');
+  });
+});
+
+describe('logs page: what the list area shows (B3)', () => {
   const state = (overrides: Partial<Parameters<typeof logsViewState>[0]>) => logsViewState({
     hasRead: true, readFailed: false, isLoading: false, lineCount: 10, shownCount: 10, searching: false, ...overrides,
   });
@@ -94,6 +125,7 @@ describe('logs drawer: what the list area shows (B3)', () => {
   });
 
   it('says the read failed only after it failed, and loading again while a retry runs', () => {
+    // An auto-refresh tick never sets isLoading, so a failing tick leaves 'failed' as it is.
     expect(state({ hasRead: false, readFailed: true, lineCount: 0, shownCount: 0 })).toBe('failed');
     expect(state({ hasRead: false, readFailed: true, isLoading: true, lineCount: 0, shownCount: 0 })).toBe('loading');
   });
@@ -119,7 +151,7 @@ describe('logs drawer: what the list area shows (B3)', () => {
   });
 });
 
-describe('logs drawer: small words', () => {
+describe('logs page: small words', () => {
   it('shows the time of day of a stamp and the file name of a path', () => {
     expect(timeOfDay('2026-11-16 18:12:41.118')).toBe('18:12:41.118');
     expect(logFileName('/Users/someone/.claude-mem/logs/claude-mem-2026-11-16.log')).toBe('claude-mem-2026-11-16.log');

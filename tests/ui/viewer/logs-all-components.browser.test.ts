@@ -7,7 +7,7 @@ import {
   type OwnedChrome,
 } from '../../helpers/chrome-devtools';
 
-(chromeExecutablePath ? it : it.skip)('shows producer logs without a chip of their own under Other, through narrower filters', async () => {
+(chromeExecutablePath ? it : it.skip)('shows producer logs without a choice of their own under Other, through narrower filters', async () => {
   const owned = mkdtempSync(join(tmpdir(), 'claude-mem-log-filter-'));
   let chrome: OwnedChrome | undefined;
   let server: ReturnType<typeof Bun.serve> | undefined;
@@ -28,44 +28,47 @@ import {
     const bundle = compileBrowserFixture(`
         import React from 'react';
         import { createRoot } from 'react-dom/client';
-        import { LogsDrawer } from './src/ui/viewer/components/LogsModal';
-        createRoot(document.getElementById('root')).render(<LogsDrawer isOpen={true} onClose={() => {}} />);
+        import { LogsPage } from './src/ui/viewer/components/LogsPage';
+        createRoot(document.getElementById('root')).render(<LogsPage />);
         async function settle() { for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame); }
-        function messages() { return [...document.querySelectorAll('.log-message')].map(x => x.textContent); }
-        function chips(section) { return { active: section.querySelectorAll('.console-filter-chip.active').length, action: section.querySelector('.console-filter-action').title }; }
-        function section(label) { return [...document.querySelectorAll('.console-filter-section')].find(x => x.textContent.startsWith(label)); }
+        function messages() { return [...document.querySelectorAll('.mem-log-message')].map(x => x.textContent); }
+        // The component tick boxes behind Filter, their Select all / Select none, and the severity control.
+        function component(words) { return [...document.querySelectorAll('.mem-logs-choices label')].find(x => x.textContent === words).querySelector('input'); }
+        function selectAll() { return document.querySelector('.mem-logs-select'); }
+        function components() { return { active: document.querySelectorAll('.mem-logs-choices input:checked').length, action: selectAll().textContent }; }
+        function severity(words) { return [...document.querySelectorAll('.mem-logs-level')].find(x => x.textContent.startsWith(words)); }
+        function pressed() { return [...document.querySelectorAll('.mem-logs-level')].map(x => x.getAttribute('aria-checked')); }
         (async () => {
           try {
             const deadline = Date.now() + 6000;
-            while (!document.querySelector('.log-message')) {
+            while (!document.querySelector('.mem-log-message')) {
               if (Date.now() > deadline) throw new Error('Logs did not load');
               await new Promise(resolve => setTimeout(resolve, 10));
             }
             await settle();
             const report = { initial: messages() };
-            const components = section('Components:');
-            components.querySelector('.console-filter-action').click(); await settle();
+            document.querySelector('.mem-logs-filter').click(); await settle();
+            selectAll().click(); await settle();
             report.none = messages();
-            components.querySelector('[title="Worker"]').click(); await settle();
+            component('Worker').click(); await settle();
             report.worker = messages();
-            components.querySelector('[title="Worker"]').click(); await settle();
-            components.querySelector('[title="Other"]').click(); await settle();
+            component('Worker').click(); await settle();
+            component('Other').click(); await settle();
             report.other = messages();
-            components.querySelector('[title="Other"]').click(); await settle();
-            components.querySelector('.console-filter-action').click(); await settle();
+            component('Other').click(); await settle();
+            selectAll().click(); await settle();
             report.all = messages();
-            components.querySelector('[title="Hook"]').click(); await settle();
+            component('Hook').click(); await settle();
             report.withoutHook = messages();
-            report.componentsPartial = chips(components);
-            components.querySelector('.console-filter-action').click(); await settle();
-            report.componentsAll = chips(components);
-            const levels = section('Levels:');
-            levels.querySelector('[title="Info"]').click(); await settle();
+            report.componentsPartial = components();
+            selectAll().click(); await settle();
+            report.componentsAll = components();
+            severity('Errors').click(); await settle();
             report.error = messages();
-            report.levelsPartial = chips(levels);
-            levels.querySelector('.console-filter-action').click(); await settle();
-            report.levelsAll = chips(levels);
-            section('Quick:').querySelector('button').click(); await settle();
+            report.errorsPressed = pressed();
+            severity('All levels').click(); await settle();
+            report.allPressed = pressed();
+            document.querySelector('.mem-logs-alignment input').click(); await settle();
             report.alignment = messages();
             await fetch('/result', { method: 'POST', body: JSON.stringify(report) });
           } catch (error) { await fetch('/result', { method: 'POST', body: JSON.stringify({ failure: String(error) }) }); }
@@ -86,10 +89,10 @@ import {
     const all = ['OWNED_SEARCH', 'OWNED_QUEUE', 'OWNED_INGEST', 'OWNED_WORKER', 'OWNED_ALIGNMENT'];
     expect(received).toEqual({
       initial: all, none: [], worker: ['OWNED_WORKER', 'OWNED_ALIGNMENT'],
-      // Components without a chip of their own sit under Other, and stay visible while another chip is off.
+      // Components without a choice of their own sit under Other, and stay visible while another component is off.
       other: ['OWNED_SEARCH', 'OWNED_QUEUE', 'OWNED_INGEST'],
       componentsPartial: { active: 9, action: 'Select all' }, componentsAll: { active: 10, action: 'Select none' },
-      levelsPartial: { active: 3, action: 'Select all' }, levelsAll: { active: 4, action: 'Select none' },
+      errorsPressed: ['false', 'false', 'true'], allPressed: ['true', 'false', 'false'],
       all, withoutHook: all, error: ['OWNED_INGEST'], alignment: ['OWNED_ALIGNMENT'],
     });
   } finally {

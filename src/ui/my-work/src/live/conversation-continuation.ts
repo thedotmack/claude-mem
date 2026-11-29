@@ -50,13 +50,18 @@ export function continuationEventConcernsConversation(event: ConversationContinu
 export const conversationKey = (conversation: ConversationIdentity) => JSON.stringify([conversation.platform, conversation.conversationSessionId])
 
 /**
- * Which conversation the reply card answers when it opens (c-conversation-continue; plan decision G19): the first listed
- * that this page can offer to continue, else the first listed. The plan's choice is the latest by activity time where
- * the data has one; no worker sends a conversation's activity time yet (a request carries its conversation keys alone,
- * work-view-api-types.ts WorkViewHumanRequest), so the order the worker lists them in decides.
+ * Whether a value has the shape conversationKey writes (two words, a platform and a session id): what an address's
+ * `?session=` must hold to name a session at all. Whether the request lists it is the request page's to say.
  */
-export function defaultReplyConversation<Conversation extends ConversationIdentity>(conversations: readonly Conversation[]): Conversation | undefined {
-  return conversations.find((conversation) => isContinuableConversation(conversation)) ?? conversations[0]
+export function isConversationKey(value: string | null): value is string {
+  if (!value) return false
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return Array.isArray(parsed) && parsed.length === 2 && parsed.every((part) => typeof part === 'string' && part !== '')
+  } catch {
+    // Not JSON at all: a value no conversation key has.
+    return false
+  }
 }
 
 /** How a conversation is named on its row and in the reply card's picker (conversationNaming). */
@@ -284,7 +289,7 @@ export interface ConversationReadFailureView {
   sentence: string
   /** The worker's sentence, or why the worker could not be reached, as it is: folded under Details. */
   failureText: string
-  /** The button's words: the drawer's own "Try again". */
+  /** The button's words: the request page's own "Try again". */
   tryAgainLabel: string
   /** The button's words while the read it asked for is on its way. */
   tryingAgainLabel: string
@@ -323,16 +328,15 @@ export function conversationReadFailureView(readFailure: string | null, isTrying
 const SESSION_ID_END = /.{8}$/
 const sessionIdEndOf = (conversationSessionId: string) => conversationSessionId.match(SESSION_ID_END)?.[0] ?? conversationSessionId
 
-/** What a conversation's message box, Send, Stop and "Reply here" are called for a screen reader. */
-export interface ConversationControlNames { messageBox: ContinuationWords; sendButton: ContinuationWords; stopButton: ContinuationWords; replyHere: ContinuationWords }
+/** What a conversation's message box, Send and Stop are called for a screen reader. */
+export interface ConversationControlNames { messageBox: ContinuationWords; sendButton: ContinuationWords; stopButton: ContinuationWords }
 
 /**
- * What a conversation's message box, Send, Stop and "Reply here" are called for a screen reader (fix round L6, Q13). A
- * request can list several conversations, each with its own box, Send, Stop and row, so each name says which one it
- * acts on, the way its row names it: `conversationName` is conversationNaming's name in the page's language (the
- * recorded title, or "{tool} conversation") and its id chip, which tells it from every other listed conversation, so two
- * names never read alike. Each name starts with the words its control shows ("Your reply", "Send", "Stop", "Reply
- * here"), which stay as they are (WCAG 2.5.3, label in name).
+ * What a conversation's message box, Send and Stop are called for a screen reader (fix round L6, Q13). A request can
+ * list several conversations, so each name says which one it acts on, the way its row names it: `conversationName` is
+ * conversationNaming's name in the page's language (the recorded title, or "{tool} conversation") and its id chip,
+ * which tells it from every other listed conversation, so two names never read alike. Each name starts with the words
+ * its control shows ("Your reply", "Send", "Stop"), which stay as they are (WCAG 2.5.3, label in name).
  */
 export function conversationControlNames(conversationName: string): ConversationControlNames {
   const values = { conversation: conversationName }
@@ -340,7 +344,6 @@ export function conversationControlNames(conversationName: string): Conversation
     messageBox: { english: 'Your reply to {conversation}', values },
     sendButton: { english: 'Send to {conversation}', values },
     stopButton: { english: 'Stop the turn in {conversation}', values },
-    replyHere: { english: 'Reply here to {conversation}', values },
   }
 }
 
