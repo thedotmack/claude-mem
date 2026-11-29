@@ -5,9 +5,10 @@ import platform
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import _paths
-from acr import period, transcripts
+from acr import behavior, period, transcripts
 from acr.period import PT
 
 
@@ -118,6 +119,29 @@ class Collector(unittest.TestCase):
         rows = [r for r in doc["rows"] if r["src"] == "codex" and r["session"] == "rollout-boundary.jsonl"]
         self.assertEqual([(r["input"], r["cache_read"], r["output"]) for r in rows], [(30000, 20000, 10000), (10000, 0, 1000)])
         self.assertEqual(sum(r["input"] + r["cache_read"] for r in rows), 360000 - 300000)   # only in-window growth, never the pre-window 300k
+
+    def _add_observer_transcripts(self):
+        """Two observer-session transcripts for a data dir of /data/cm: the observer-sessions dir and one subfolder."""
+        src = os.path.join(self.tmp, "projects", "-workspace-proj-a", "sess-aaaa.jsonl")
+        for folder, sid in (("-data-cm-observer-sessions", "obs-1"), ("-data-cm-observer-sessions--812", "obs-2")):
+            d = os.path.join(self.tmp, "projects", folder); os.makedirs(d); self.addCleanup(shutil.rmtree, d)
+            with open(src) as fh, open(os.path.join(d, f"{sid}.jsonl"), "w") as out:
+                out.write(fh.read().replace("sess-aaaa", sid).replace('"msg_', f'"{sid}_msg_'))
+
+    @mock.patch.dict(os.environ, {"CLAUDE_MEM_DATA_DIR": "/data/cm"})
+    def test_observer_session_transcripts_are_not_agent_usage(self):
+        before = self.collect()["rows"]
+        self._add_observer_transcripts()
+        rows = self.collect()["rows"]
+        self.assertFalse({"obs-1", "obs-2"} & {r["session"] for r in rows})
+        self.assertEqual(len(rows), len(before))
+
+    @mock.patch.dict(os.environ, {"CLAUDE_MEM_DATA_DIR": "/data/cm"})
+    def test_behavior_scan_skips_observer_session_transcripts(self):
+        self._add_observer_transcripts()
+        sessions, _ = behavior.scan(None, None, pattern=self.claude_glob)
+        self.assertIn("sess-aaaa", sessions)
+        self.assertFalse({"obs-1", "obs-2"} & set(sessions))
 
     def test_session_filter_has_no_period_filter(self):
         block = period.session_block("sess-aaaa", now=self.now)

@@ -11,7 +11,6 @@ Field names were verified on box transcripts 2026-09-25 (plan 2B.7): assistant l
 """
 import collections
 import datetime as dt
-import glob
 import hashlib
 import json
 import os
@@ -140,8 +139,7 @@ def scan(s_ms, e_ms, session=None, pattern=transcripts.CLAUDE_GLOB):
     Returns {sessionId: {entrypoint, turns: {key: turn}, users: [user event], files}}.
     A turn = one assistant API reply keyed (message.id, requestId) with its text, tool_uses and usage."""
     s_dt = dt.datetime.fromtimestamp(s_ms / 1000, PT) if s_ms is not None else None
-    files = [f for f in glob.glob(os.path.expanduser(pattern), recursive=True)
-             if s_dt is None or dt.datetime.fromtimestamp(os.path.getmtime(f), PT) >= s_dt]
+    files = transcripts.claude_files(s_dt, pattern)
     sessions = collections.defaultdict(new_session)
     for f in files:
         with open(f, encoding="utf-8", errors="ignore") as fh:
