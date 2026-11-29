@@ -63,11 +63,11 @@ To pin a model:
 }
 ```
 
-Rate limits depend on the model and whether billing is on in Google Cloud. Claude-mem spaces requests when billing is off. To turn off that extra throttle after you enable Google billing:
+Rate limits depend on the model and whether billing is on in Google Cloud. Claude-mem spaces requests when billing is off. To turn off that extra throttle after you enable Google billing, set the key the worker reads ([Gemini provider](/usage/gemini-provider) has the full table):
 
 ```json
 {
-  "CLAUDE_MEM_GEMINI_BILLING_ENABLED": true
+  "CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED": "false"
 }
 ```
 
