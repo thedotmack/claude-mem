@@ -547,6 +547,33 @@ const VIEWER_OPEN = SAMPLE_REQUESTS.filter((request) => request.focusAreaId === 
   // About 2s here (2026-11-28); 60s for a slow CI runner.
 }, 60_000);
 
+/**
+ * A desktop window that becomes a touch phone (narrowed under 48rem, or a tablet's keyboard taken off) has every
+ * control at 44px the moment it changes: the touch rule's size is never animated in. PR #6587 CI (2026-11-29): Chrome
+ * on Linux first drew the page at 780px, where the quiet links and the area's foot buttons are 36px, and the switch to
+ * the phone ran the Button base's 150ms `transition-all` on min-height, so they measured 36–43.9px. A Mac's headless
+ * window is 756px, under 48rem, so they were 44px from the first draw and nothing moved. This test starts at 1440px.
+ */
+(chromeExecutablePath ? it : it.skip)('a desktop window that becomes a touch phone has every control 44px at once: no control animates its size', async () => {
+  await openFixture('source=sample', { width: 1440, height: 900 });
+  try {
+    // On the desktop the quiet links are under 44px, so the switch changes their size.
+    const desktop = await page!.evaluate(`[...document.querySelectorAll('nav[aria-label="More of your work"] a')].map((link) => link.getBoundingClientRect().height)`);
+    expect(desktop.length).toBeGreaterThan(0);
+    for (const height of desktop) expect(height).toBeLessThan(44);
+    await page!.send('Emulation.setDeviceMetricsOverride', { width: PHONE.width, height: PHONE.height, deviceScaleFactor: 1, mobile: true });
+    await page!.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    // Read at once, with no frame waited for: a size transition would still be at its start.
+    const phone = await page!.evaluate(`({
+      small: [...document.querySelectorAll('main a[href], main button')].filter((element) => { const box = element.getBoundingClientRect(); return box.width > 0 && (box.height < 44 || box.width < 44); }).map((element) => element.textContent.trim()),
+      sizeTransitions: document.getAnimations().filter((animation) => /^(min-|max-)?(width|height)$/.test(animation.transitionProperty ?? '')).map((animation) => animation.effect.target.textContent.trim() + ': ' + animation.transitionProperty),
+    })`);
+    expect(phone).toEqual({ small: [], sizeTransitions: [] });
+    expect(fixtureErrors).toEqual([]);
+  } finally { await closeFixture(); }
+  // About 1s here (2026-11-29); 60s for a slow CI runner.
+}, 60_000);
+
 (chromeExecutablePath ? it : it.skip)('the Build story page reads its UTC times in the reader’s own zone, in the page’s twelve-hour notation; a range of days stays as written', async () => {
   // The page's entries: a UTC time in the reader's zone, and the range of days as written. (An area's recap read them
   // too until design pass Phase 8 took the recap off the area's page.)
