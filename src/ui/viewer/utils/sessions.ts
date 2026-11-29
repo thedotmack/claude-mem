@@ -1,4 +1,5 @@
 import type { SessionCatalogEntry, StreamEvent } from '../types';
+import { interpolate } from '../../i18n';
 import { API_ENDPOINTS } from '../constants/api';
 import { hasEveryWord } from './search';
 import { DELETE_REQUEST_TIMEOUT_MS, describeDeleteStopped, sendDelete } from './feed-deletion';
@@ -26,23 +27,63 @@ export function catalogEntryRef(entry: SessionCatalogEntry): SessionRef {
   return { platformSource: entry.platform_source, contentSessionId: entry.content_session_id };
 }
 
+type Translate = (english: string) => string;
+
 /**
- * What a session is called, the one rule for the list and the session page (the list used `||` and the page
- * `??`, so an empty custom title read differently on the two). In order: the session's custom title, which an
- * integration sets on purpose (dsh-plugin's customTitle, a synced set_title), then the newest summary's request
- * (from the catalog, or `loadedSummary` from the rows the page has loaded) where there is none. `null` means
- * "No summary yet". An older worker sends no `summary_title` at all; then a row with no custom title keeps its
- * 15.x title, the project name, instead of reading as unsummarized (G19).
+ * Where a session's name comes from, in the order sessionName (the one writer) tries them. The one list: the words for
+ * each are SESSION_NAME_SOURCE_WORDS, and the tests take the list from here.
+ * - `custom-title`: a title set on purpose (dsh-plugin's customTitle, a synced set_title, the server runtime's title).
+ * - `summary`: the request of the session's newest summary.
+ * - `first-prompt`: the session's first prompt as recorded (`first_prompt`). The app does not record who typed it (an
+ *   agent's instructions can open a session), so its words say "First prompt", never whose.
+ * - `project`: an older worker's row that says nothing about summaries keeps its 15.x name, the project (G19).
+ * - `record`: none of those, so the session goes by its own record, "Session {short id}". A missing summary is never a name.
  */
-export function sessionTitle(
-  entry: Pick<SessionCatalogEntry, 'summary_title' | 'custom_title' | 'project'> | null | undefined,
+export const SESSION_NAME_SOURCES = ['custom-title', 'summary', 'first-prompt', 'project', 'record'] as const;
+export type SessionNameSource = (typeof SESSION_NAME_SOURCES)[number];
+
+/**
+ * What each source is called, under a Sessions row's title and over a session page's heading, so a reader can tell a
+ * summary from a first prompt from a bare record. Literal t() keys, so tests/viewer/viewer-catalogs.test.ts checks each.
+ */
+export const SESSION_NAME_SOURCE_WORDS: Record<SessionNameSource, (t: Translate) => string> = {
+  'custom-title': t => t('Custom title'),
+  summary: t => t('Saved summary'),
+  'first-prompt': t => t('First prompt'),
+  project: t => t('Project name'),
+  record: t => t('From a record'),
+};
+
+/** A session's name and where it came from. For `record` the title is the short id; sessionNameText words it. */
+export interface SessionName {
+  title: string;
+  source: SessionNameSource;
+}
+
+/**
+ * What a session is called: the one rule for the list and the session page. In order: its custom title, the newest
+ * summary's request (from the catalog, or `loadedSummary` from the rows the session page has loaded), its first
+ * prompt, then the session's own record. An older worker sends no `summary_title` at all; then a row with none of the
+ * first three keeps its 15.x name, the project, instead of reading as a bare record (G19).
+ */
+export function sessionName(
+  contentSessionId: string,
+  entry: Pick<SessionCatalogEntry, 'summary_title' | 'custom_title' | 'first_prompt' | 'project'> | null | undefined,
   loadedSummary?: string | null,
-): string | null {
+): SessionName {
   const custom = entry?.custom_title?.trim();
-  if (custom) return custom;
+  if (custom) return { title: custom, source: 'custom-title' };
   const summary = entry?.summary_title?.trim() || loadedSummary?.trim();
-  if (summary) return summary;
-  return entry && entry.summary_title === undefined ? entry.project : null;
+  if (summary) return { title: summary, source: 'summary' };
+  const prompt = entry?.first_prompt?.trim();
+  if (prompt) return { title: prompt, source: 'first-prompt' };
+  if (entry && entry.summary_title === undefined && entry.project) return { title: entry.project, source: 'project' };
+  return { title: shortSessionId(contentSessionId), source: 'record' };
+}
+
+/** The words a name shows: its title, or "Session {id}" with the short id for a session named by its record. */
+export function sessionNameText(name: SessionName, t: Translate): string {
+  return name.source === 'record' ? interpolate(t('Session {id}'), { id: name.title }) : name.title;
 }
 
 /**
@@ -55,9 +96,9 @@ export function shortSessionId(contentSessionId: string): string {
   return contentSessionId.length > SHORT_SESSION_ID_LENGTH ? contentSessionId.slice(0, SHORT_SESSION_ID_LENGTH) : contentSessionId;
 }
 
-/** True when every word of the query is in the session's title, project, tool or id, in any case (hasEveryWord). */
+/** True when every word of the query is in the session's title, first prompt, project, tool or id, in any case (hasEveryWord). */
 export function matchesSessionSearch(entry: SessionCatalogEntry, query: string): boolean {
-  const text = [entry.summary_title, entry.custom_title, entry.project, entry.platform_source, entry.content_session_id]
+  const text = [entry.summary_title, entry.custom_title, entry.first_prompt, entry.project, entry.platform_source, entry.content_session_id]
     .filter(Boolean).join('\n');
   return hasEveryWord(text, query);
 }
@@ -87,38 +128,6 @@ export function sessionRefOf(row: SessionScopedRow): SessionRef | null {
   const contentSessionId = row.content_session_id ?? row.session_id;
   if (!contentSessionId) return null;
   return { platformSource: row.platform_source || 'claude', contentSessionId };
-}
-
-export type ViewRoute =
-  | { view: 'timeline' }
-  | { view: 'sessions' }
-  | { view: 'session'; session: SessionRef };
-
-const SESSIONS_HASH = '#/sessions';
-
-export function sessionsHash(): string {
-  return SESSIONS_HASH;
-}
-
-export function sessionHash(ref: SessionRef): string {
-  return `${SESSIONS_HASH}/${encodeURIComponent(ref.platformSource)}/${encodeURIComponent(ref.contentSessionId)}`;
-}
-
-/** `#/sessions` is the list, `#/sessions/<platform>/<id>` one session; anything else is the timeline. */
-export function parseViewRoute(hash: string): ViewRoute {
-  if (hash === SESSIONS_HASH) return { view: 'sessions' };
-  if (!hash.startsWith(`${SESSIONS_HASH}/`)) return { view: 'timeline' };
-  const parts = hash.slice(SESSIONS_HASH.length + 1).split('/');
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return { view: 'sessions' };
-  try {
-    return {
-      view: 'session',
-      session: { platformSource: decodeURIComponent(parts[0]), contentSessionId: decodeURIComponent(parts[1]) },
-    };
-  } catch {
-    // A hand-edited hash with broken percent-encoding: fall back to the list.
-    return { view: 'sessions' };
-  }
 }
 
 /** User-facing reason for a refused session delete, by the worker's status code. */

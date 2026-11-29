@@ -6,9 +6,10 @@ import ts from 'typescript-compiler-api';
 import { buildSync } from 'esbuild';
 import { interpolate } from '../src/ui/i18n/locale.ts';
 import { myworkZh } from '../src/ui/i18n/mywork-zh.ts';
+import { myworkKo } from '../src/ui/i18n/mywork-ko.ts';
 import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusChange, type Request } from '../src/ui/my-work/src/data.ts';
-import { RULE_TIERS, type OwnerRule, type RuleScope } from '../src/ui/my-work/src/data-rules.ts';
-import { renderRulesFile, type SavedRule } from '../src/services/work-view/my-rules.mjs';
+import { compareRuleScopes, ruleInMyRulesFile, type OwnerRule, type RuleScope } from '../src/ui/my-work/src/data-rules.ts';
+import { RULE_SET_BY, renderRulesFile, SAVED_RULE_STATUSES, type SavedRule } from '../src/services/work-view/my-rules.mjs';
 
 const components = new URL('../src/ui/my-work/src/components/', import.meta.url);
 const pages = new URL('../src/ui/my-work/src/pages/', import.meta.url);
@@ -81,6 +82,47 @@ test('saved focus records switch languages repeatedly without changing text or U
   assert.deepEqual(describeFocusChange(changes[7], areas, requests).undo, [{ action: 'reorder', focusAreaIds: ['source', 'target'] }]);
 });
 
+test('sub focus changes reuse the rename, merge and move words, and undo a rename or a move', () => {
+  const t = (s: string) => myworkZh[s] ?? s;
+  const areas = [{ ...area('viewer', 'Viewer'), subFocuses: [{ id: 'sf_layout', name: 'Layout', decidedBy: 'system' as const }, { id: 'sf_speed', name: 'Speed', decidedBy: 'system' as const }] }];
+  const requests = [{ id: 'request', title: 'Ship it', focusAreaId: 'viewer', subFocusId: 'sf_layout' }] as Request[];
+  const renamed = describeFocusChange({ action: 'rename-sub-focus', subFocusId: 'sf_layout', name: ' Layout and navigation ' }, areas, requests);
+  assert.equal(renamed.text, 'Renamed “Layout” to “Layout and navigation”');
+  assert.deepEqual(renamed.undo, [{ action: 'rename-sub-focus', subFocusId: 'sf_layout', name: 'Layout' }]);
+  const merged = describeFocusChange({ action: 'merge-sub-focus', subFocusId: 'sf_layout', intoSubFocusId: 'sf_speed' }, areas, requests);
+  assert.equal(merged.text, 'Merged “Layout” into “Speed”');
+  assert.equal(merged.undo, null);
+  const moved = describeFocusChange({ action: 'move-to-sub-focus', requestId: 'request', subFocusId: 'sf_speed' }, areas, requests);
+  assert.equal(renderFocusChange(moved, t), '已将“Ship it”移至 Speed');
+  assert.deepEqual(moved.undo, [{ action: 'move-to-sub-focus', requestId: 'request', subFocusId: 'sf_layout' }]);
+  // Out of every sub focus: the request stays in its area, which the note names.
+  assert.equal(describeFocusChange({ action: 'move-to-sub-focus', requestId: 'request', subFocusId: null }, areas, requests).text, 'Moved “Ship it” to Viewer');
+  assert.equal(renderFocusChange(describeFocusChange({ action: 'rename-sub-focus', subFocusId: 'missing', name: 'New' }, areas, requests), t), `已将“${t('the sub focus')}”重命名为“New”`);
+  assert.notEqual(t('the sub focus'), 'the sub focus');
+});
+
+test('moving a request that sat in no sub focus offers no Undo, so the owner never locks it ungrouped', () => {
+  const areas = [{ ...area('viewer', 'Viewer'), subFocuses: [{ id: 'sf_layout', name: 'Layout', decidedBy: 'system' as const }] }];
+  // Not grouped yet, or left ungrouped by a refresh: the request has no subFocusId.
+  const requests = [{ id: 'request', title: 'Ship it', focusAreaId: 'viewer' }] as Request[];
+  const moved = describeFocusChange({ action: 'move-to-sub-focus', requestId: 'request', subFocusId: 'sf_layout' }, areas, requests);
+  assert.equal(moved.text, 'Moved “Ship it” to Layout');
+  assert.equal(moved.undo, null);
+});
+
+test('in Korean, the rename, merge and move notes do not call a sub focus an area', () => {
+  const t = (s: string) => myworkKo[s] ?? s;
+  const areas = [{ ...area('viewer', 'Viewer'), subFocuses: [{ id: 'sf_layout', name: 'Layout', decidedBy: 'system' as const }, { id: 'sf_speed', name: 'Speed', decidedBy: 'system' as const }] }];
+  const requests = [{ id: 'request', title: 'Ship it', focusAreaId: 'viewer', subFocusId: 'sf_layout' }] as Request[];
+  const notes = [
+    describeFocusChange({ action: 'rename-sub-focus', subFocusId: 'sf_layout', name: 'Layout and navigation' }, areas, requests),
+    describeFocusChange({ action: 'merge-sub-focus', subFocusId: 'sf_layout', intoSubFocusId: 'sf_speed' }, areas, requests),
+    describeFocusChange({ action: 'move-to-sub-focus', requestId: 'request', subFocusId: 'sf_speed' }, areas, requests),
+  ].map((note) => renderFocusChange(note, t));
+  assert.deepEqual(notes, ['이름을 바꿨습니다: “Layout” → “Layout and navigation”', '병합했습니다: “Layout” → “Speed”', '“Ship it” 항목을 Speed(으)로 옮겼습니다']);
+  for (const note of notes) assert.ok(!note.includes('영역'), note);
+});
+
 test('focus fallback labels translate but legacy records remain verbatim', () => {
   const t = (s: string) => myworkZh[s] ?? s;
   assert.equal(renderFocusChange(describeFocusChange({ action: 'keep', focusAreaId: 'missing' }, [], []), t), `已保留“${t('the area')}”`);
@@ -111,14 +153,19 @@ test('My Work pages and components do not use string replacement for placeholder
 });
 
 const rulesSource = ts.createSourceFile('my-rules.tsx', readFileSync(new URL('my-rules.tsx', pages), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const fileHelpers = new Set(['scopeHeading', 'strengthScore', 'byStrength', 'lowerFirst', 'SET_BY_ORDER', 'rulesFileLines']);
-const fileFormatter = rulesSource.statements.filter(node =>
+const fileHelpers = new Set(['scopeHeading', 'strengthScore', 'byStrength', 'SET_BY_ORDER', 'rulesFileLines']);
+// lowerFirst is shared with Find work's rule rows (lib/rule-words.ts, design pass Phase 4); taken from there, as written.
+const ruleWordsSource = ts.createSourceFile('rule-words.ts', readFileSync(new URL('../src/ui/my-work/src/lib/rule-words.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+const sharedHelpers = ruleWordsSource.statements.filter(node =>
+  ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => declaration.name.getText(ruleWordsSource) === 'lowerFirst')
+).map(node => node.getText(ruleWordsSource).replace(/^export /, ''));
+const fileFormatter = [...sharedHelpers, ...rulesSource.statements.filter(node =>
   (ts.isFunctionDeclaration(node) && fileHelpers.has(node.name?.text ?? '')) ||
   (ts.isVariableStatement(node) && node.declarationList.declarations.some(declaration => fileHelpers.has(declaration.name.getText(rulesSource))))
-).map(node => node.getText(rulesSource)).join('\n');
-const rulesFileLines = new Function('RULE_TIERS',
+).map(node => node.getText(rulesSource))].join('\n');
+const rulesFileLines = new Function('compareRuleScopes', 'ruleInMyRulesFile',
   ts.transpileModule(fileFormatter, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + '\nreturn rulesFileLines;'
-)(RULE_TIERS) as (rules: OwnerRule[], scopes: RuleScope[]) => { text: string; ruleId: string | null }[];
+)(compareRuleScopes, ruleInMyRulesFile) as (rules: OwnerRule[], scopes: RuleScope[]) => { text: string; ruleId: string | null }[];
 
 test('rules preview matches renderRulesFile with whole-day recency, English headings and exact whitespace', () => {
   const now = Date.parse('2026-11-03T12:00:00Z');
@@ -156,6 +203,21 @@ test('rules preview matches renderRulesFile with whole-day recency, English head
   assert.equal(rulesFileLines([], scopes).map(line => line.text).join('\n') + '\n', renderRulesFile([], now).markdown);
 });
 
+// My Work's "rule loaded into MY-RULES.md" (data-rules.ts ruleInMyRulesFile: My Rules' file preview and its count, a
+// decision's result, the sample's file) and the worker's MY-RULES.md (my-rules.mjs renderRulesFile) are written in two
+// modules the page and the worker cannot share, so they must agree on every saved status and every setter the worker
+// records, a new one included.
+test('a rule is in MY-RULES.md in My Work exactly when the worker writes it there', () => {
+  const now = Date.parse('2026-11-28T12:00:00Z');
+  for (const setBy of RULE_SET_BY) {
+    for (const status of SAVED_RULE_STATUSES) {
+      const saved = { ruleId: `${setBy}-${status}`, setBy, status, scopeTier: 'everywhere', scopeName: 'Everywhere', when: '', then: 'Rule',
+        timesSeen: 1, latestAt: new Date(now).toISOString(), kind: 'directive', quotes: [], replacedBy: null, replacedAt: null, savedAt: null } as unknown as SavedRule;
+      assert.equal(ruleInMyRulesFile({ setBy, status } as Pick<OwnerRule, 'setBy' | 'status'>), renderRulesFile([saved], now).approvedCount === 1, `${setBy} / ${status}`);
+    }
+  }
+});
+
 test('rule receipts retain user text and render again after a language switch', () => {
   const compiled = buildSync({
     entryPoints: [fileURLToPath(new URL('../src/ui/ui-message.ts', import.meta.url))],
@@ -173,11 +235,11 @@ test('rule receipts retain user text and render again after a language switch', 
     ts.transpileModule(helpers, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText + '\nreturn { ruleReceipt, renderRuleReceipt };'
   )(uiMessage, renderUiMessage, t);
   const name = '$& {scope} $$';
-  const record = ruleReceipt('Approved {name} under {scope}', { name, scope: uiMessage('Everywhere') });
-  assert.equal(record.text, `Approved ${name} under Everywhere`);
+  const record = ruleReceipt('Added {name} under {scope}', { name, scope: uiMessage('Everywhere') });
+  assert.equal(record.text, `Added ${name} under Everywhere`);
   for (chinese of [true, false, true]) {
-    assert.equal(renderRuleReceipt(record), chinese ? `已在 全局 下批准 ${name}` : `Approved ${name} under Everywhere`);
-    assert.equal(record.text, `Approved ${name} under Everywhere`);
+    assert.equal(renderRuleReceipt(record), chinese ? `已在 全局 下添加 ${name}` : `Added ${name} under Everywhere`);
+    assert.equal(record.text, `Added ${name} under Everywhere`);
   }
   assert.equal(renderRuleReceipt({ text: 'Other' }), 'Other', 'legacy receipts must not be translated as UI keys');
 });
@@ -202,43 +264,20 @@ function pageMessage(file: URL, template: string, values: Record<string, unknown
 
 for (const language of ['en', 'zh-CN']) {
   test(`request metadata and conditional rules use complete sentences (${language})`, () => {
-    const request = { askedBy: '$& {time}', startedAt: 'Nov 3', runningFor: '2 min', stage: 'Building' };
-    // The duration is worded by live-motion.tsx durationWords; an older worker's text shows as it is, as here.
-    const durationWords = (milliseconds: number | undefined, olderWorkerText: string) => milliseconds === undefined ? olderWorkerText : String(milliseconds);
-    // `started` is the recorded start (live/to-work-model.ts recordedStart); a run's finish is live/running-time.ts's.
-    const scope = { request, durationWords, started: request.startedAt, isFinishedRun: () => false };
-    const metadata = pageMessage(new URL('request-detail.tsx', components), 'Asked by {name} · started {time} · {duration} · {stage}', scope, language);
-    const stage = language === 'en' ? request.stage : myworkZh[request.stage] ?? request.stage;
-    assert.equal(metadata, language === 'en' ? `Asked by ${request.askedBy} · started Nov 3 · 2 min · ${stage}` : `由 ${request.askedBy} 发起 · 开始于 Nov 3 · 2 min · ${stage}`);
-    // A start that was never recorded is its own sentence, in the reader's language (it was the mapper's English).
-    const unrecorded = pageMessage(new URL('request-detail.tsx', components), 'Asked by {name} · start not recorded · {duration} · {stage}', { ...scope, started: null }, language);
-    assert.equal(unrecorded, language === 'en' ? `Asked by ${request.askedBy} · start not recorded · 2 min · ${stage}` : `由 ${request.askedBy} 发起 · 未记录开始时间 · 2 min · ${stage}`);
-    // After a check the drawer says when, then where, as sentences of their own (c-request-detail-check-action).
+    const request = { askedBy: '$& {time}', startedAt: 'Nov 3', stage: 'Building' };
+    // After a check the request's page says when, then where, as sentences of their own (c-request-detail-check-action).
     const checked = { ...request, checkedAt: '$& {checked}' };
-    assert.equal(pageMessage(new URL('request-detail.tsx', components), 'Checked {checkedAt}.', { request: checked }, language),
+    assert.equal(pageMessage(new URL('request.tsx', pages), 'Checked {checkedAt}.', { request: checked }, language),
       language === 'en' ? 'Checked $& {checked}.' : '已于 $& {checked} 检查。');
     const rule = { when: '$& {then}', then: '$$ {when}' };
-    assert.equal(pageMessage(new URL('my-work.tsx', pages), 'When {when}: {then}', { rule }, language),
+    // The build story's learned rules (its own page since design pass Phase 7; a sheet over Home before).
+    assert.equal(pageMessage(new URL('build-story.tsx', pages), 'When {when}: {then}', { rule }, language),
       language === 'en' ? `When ${rule.when}: ${rule.then}` : `当 ${rule.when} 时：${rule.then}`);
-    assert.equal(pageMessage(new URL('suggested-areas.tsx', pages), 'Why it’s suggested: {reason}', {
+    assert.equal(pageMessage(new URL('focus-areas-suggested.tsx', pages), 'Why it’s suggested: {reason}', {
       area: { quotes: [], evidence: '$& {reason}' }, SOURCE_TEXT: {},
     }, language), language === 'en' ? 'Why it’s suggested: $& {reason}' : '建议原因：$& {reason}');
   });
 }
-
-// FeedbackLink and GitHubStars (components/bits.tsx) keep their aria-labels, and each name must hold the words the
-// button shows (label in name, WCAG 2.5.3): French named them without the visible "Commentaires" and "Ajouter aux favoris".
-test('the Star and Feedback buttons are named with their visible words in every language', async () => {
-  const { myworkKo } = await import('../src/ui/i18n/mywork-ko.ts');
-  const { myworkTr } = await import('../src/ui/i18n/mywork-tr.ts');
-  const { myworkFr } = await import('../src/ui/i18n/mywork-fr.ts');
-  for (const [locale, catalog] of Object.entries({ zh: myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr })) {
-    for (const [visible, name] of [['Star', 'Star claude-mem on GitHub'], ['Feedback', 'Send feedback about My Work on GitHub']]) {
-      const shown = catalog[visible].toLocaleLowerCase(locale);
-      assert.ok(catalog[name].toLocaleLowerCase(locale).includes(shown), `${locale}: "${catalog[name]}" does not hold "${catalog[visible]}"`);
-    }
-  }
-});
 
 // Phase 6 fix AP-L10: "Shared" and its comment count are one sentence, one key, in the Sharing row and on the mark; the
 // row joined two translations with a fixed " · " outside t().

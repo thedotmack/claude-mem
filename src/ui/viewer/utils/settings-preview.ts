@@ -42,7 +42,7 @@ function findShorteningNote(content: string): { start: number; end: number; shor
   return null;
 }
 
-/** Exact counts of what the context preview returned; nothing is estimated. The dialog moves the note under the text. */
+/** Exact counts of what the context preview returned; nothing is estimated. The preview page moves the note under the text. */
 export function previewFacts(content: string): PreviewFacts {
   const note = findShorteningNote(content);
   const body = note ? content.slice(0, note.start) + (note.start > 0 ? '\n' : '') + content.slice(note.end) : content;

@@ -24,7 +24,7 @@ export type ChainOfThoughtProps = ComponentProps<"div"> & {
 };
 
 /**
- * One fold (the build story in the drawer, c-ai-chain-of-thought). The header and the content share one Collapsible,
+ * One fold (a request's history, c-ai-chain-of-thought). The header and the content share one Collapsible,
  * so the header's button names what it opens (aria-controls) and says whether it is open; the vendor gave each its
  * own Collapsible kept in step through a context, so the button pointed at nothing.
  */
@@ -133,7 +133,7 @@ export const ChainOfThoughtStep = memo(
 
 /**
  * How many of the newest steps show before the rest fold: the review's build story mockup shows the newest five of
- * eleven steps (after/c-ai-chain-of-thought.png), and the drawer's Latest records shows its newest five too.
+ * eleven steps (after/c-ai-chain-of-thought.png), and a request's Latest records shows its newest five too.
  */
 const NEWEST_STEPS_SHOWN = 5;
 
