@@ -135,7 +135,7 @@ A moving timestamp is the real proof that storage recovered.
 
 ### Work Keeps Expiring
 
-A rising `expiredObserverInputs` means more sessions are producing work than the observer can batch. Reduce the number of parallel sessions or raise the observer limits in settings, rather than triggering recovery repeatedly.
+A rising `expiredObserverInputs` means more sessions are producing work than the observer can batch. Reduce the number of parallel sessions or, on the Claude provider, raise `CLAUDE_MEM_MAX_CONCURRENT_AGENTS` (default `2`) so more sessions can run an observer at once, rather than triggering recovery repeatedly.
 
 ## See Also
 

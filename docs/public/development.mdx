@@ -524,10 +524,10 @@ Before releasing:
    - Observation processing (summaries generated)
    - MCP search tools (search returns results)
    - Viewer UI (loads at the worker URL)
-   - Manual recovery (stuck messages recovered)
+   - Manual recovery (`POST /api/processing` restarts a stalled live session)
 
 3. **Test edge cases**:
-   - Worker crash recovery
+   - Worker restart (nothing is replayed after a restart)
    - Database locks
    - Port conflicts
    - Large databases

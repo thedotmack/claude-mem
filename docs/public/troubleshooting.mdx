@@ -332,50 +332,39 @@ Add that to `~/.claude/settings.json` (or export the variable in your shell). To
 
 ### Manual Recovery for Stuck Observations
 
-**Symptoms**: Observations stuck in processing queue after worker crash or restart, no new summaries appearing despite worker running.
+**Symptoms**: The worker is running, but `/api/processing-status` shows buffered work that is not moving, observations are saved but no summaries appear, or `lastSuccessfulStoreAt` is old.
 
-**Background**: As of v5.x, automatic queue recovery on worker startup is disabled. Users must manually trigger recovery to maintain explicit control over reprocessing and prevent unexpected duplicate observations.
+**Background**: Live work is buffered in memory and is never replayed automatically. A crash or restart loses whatever was buffered, so recovery cannot bring that work back; the Claude Code transcript JSONL remains the only record of it. Recovery only helps a running worker whose buffered work is not moving. See [Manual Recovery](usage/manual-recovery) for the full guide.
 
 **Solutions**:
 
 #### Option 1: Use CLI Recovery Tool (Recommended)
 
-The interactive CLI tool provides the safest and most user-friendly recovery experience:
-
 ```bash
-# Check queue status and prompt for recovery
+# Check status and prompt before recovering
 bun scripts/check-pending-queue.ts
 
-# Auto-process without prompting
+# Recover without prompting
 bun scripts/check-pending-queue.ts --process
-
-# Process up to 5 sessions
-bun scripts/check-pending-queue.ts --process --limit 5
 ```
 
 **What it does**:
-- ✅ Checks worker health before proceeding
-- ✅ Shows detailed queue summary (pending, processing, failed, stuck)
-- ✅ Groups messages by session with age and status breakdown
-- ✅ Prompts user to confirm processing (unless `--process` flag used)
-- ✅ Shows recently processed messages for feedback
+- Checks worker health before proceeding
+- Reads `/api/processing-status` and prints whether work is in flight and the queue depth
+- Exits if nothing is queued
+- Asks before it triggers processing (unless `--process` is passed), then prints the worker's reply
 
-**Interactive Example**:
+**Example**:
 ```
-Worker is healthy ✓
+=== Claude-Mem Pending Queue Status ===
+
+Worker status: Running at http://127.0.0.1:<your worker port>
 
 Queue Summary:
-  Pending: 12 messages
-  Processing: 2 messages (1 stuck)
-  Failed: 0 messages
-  Recently Processed: 5 messages in last 30 minutes
+  Processing: yes
+  Queue depth: 3
 
-Sessions with pending work: 3
-  Session 44: 5 pending, 1 processing (age: 2m)
-  Session 45: 4 pending, 1 processing (age: 7m - STUCK)
-  Session 46: 2 pending
-
-Would you like to process these pending queues? (y/n)
+Trigger processing for 3 queued items? [y/N]:
 ```
 
 #### Option 2: Use HTTP API Directly
@@ -411,22 +400,20 @@ For automation or scripting scenarios:
 #### Recovery Strategy
 
 **When to use manual recovery**:
-- After worker crashes or unexpected restarts
-- When observations appear saved but no summaries generated
-- When queue status shows stuck messages (processing >5 minutes)
-- After system crashes or forced shutdowns
+- `/api/processing-status` shows work that is not moving
+- Observations are being saved but no summaries appear
+- `lastSuccessfulStoreAt` is old while the worker still reports healthy
 
 **Best practices**:
-1. Always check queue status before triggering recovery
-2. Use the CLI tool for interactive sessions (provides feedback)
-3. Use the HTTP API for automation/scripting
-4. Start with a low session limit (5-10) to avoid overwhelming the worker
-5. Monitor worker logs during recovery: `npm run worker:logs`
-6. Check recently processed messages to confirm recovery worked
+1. Check status before triggering recovery
+2. Use the CLI tool for interactive sessions and the HTTP API for scripts
+3. Recover one burst at a time: trigger once, watch `queueDepth` fall, then decide whether to trigger again
+4. Monitor worker logs during recovery: `npm run worker:logs`
+5. Verify with `lastSuccessfulStoreAt`: a moving timestamp is the real proof that storage recovered
 
 #### Troubleshooting Recovery Issues
 
-If recovery fails or messages remain stuck:
+If recovery fails or buffered work still does not move:
 
 1. **Verify worker is healthy**:
    ```bash
