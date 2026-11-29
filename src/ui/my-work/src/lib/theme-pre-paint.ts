@@ -17,17 +17,16 @@ const DARK: ResolvedTheme = 'dark'
 export const THEME_PRE_PAINT_MARK = '<!-- theme-pre-paint -->'
 
 /**
- * G8 order: a known `?theme=` for this visit, then the saved choice, then the system. The install funnel (`?setup=1`)
- * is light only. The saved choice is the one both apps save (src/ui/theme-choice.ts); when none is saved there, the one
- * My Work saved in its display preferences before (lib/theme.ts savedThemeChoice, which moves it to the shared key),
- * read from the versions the store migrates (OLDEST_MIGRATED_PREFERENCES_VERSION up to PREFERENCES_VERSION; the theme
- * means the same in each) and dropped from any other, so the first frame and the app agree. Saved values that cannot
+ * G8 order: a known `?theme=` for this visit, then the saved choice, then the system, on every page, the install funnel
+ * (`?setup=1`) included (design pass Phase 12: setup follows the theme). The saved choice is the one both apps save
+ * (src/ui/theme-choice.ts); when none is saved there, the one My Work saved in its display preferences before
+ * (lib/theme.ts savedThemeChoice, which moves it to the shared key), read from the versions the store migrates
+ * (OLDEST_MIGRATED_PREFERENCES_VERSION up to PREFERENCES_VERSION; the theme means the same in each) and dropped from any other, so the first frame and the app agree. Saved values that cannot
  * be read (blocked storage, broken JSON) leave the system's theme and say why in the console; the store then starts
  * from the same defaults.
  */
 export const THEME_PRE_PAINT_SCRIPT = `(function (choices, followsSystem, dark, themeKey, preferencesKey, oldest, version) {
   var params = new URLSearchParams(location.search)
-  if (params.get('setup') === '1') return
   var choice = params.get('theme')
   if (choices.indexOf(choice) < 0) {
     choice = followsSystem

@@ -28,10 +28,19 @@ export function focusArtworkFor(area: FocusArea) {
   return bySubject(area.name.toLowerCase()) ?? bySubject((area.goal ?? '').toLowerCase()) ?? workspace
 }
 
+/**
+ * The illustration itself, decorative (the area's name always sits beside it): its own pixel size, loaded when near the
+ * screen unless `priority`, and hidden if the file fails, so a broken image never shows. Setup's Reveal rows draw it in a
+ * small tile with no caption.
+ */
+export function FocusArtworkImage({ area, priority = false }: { area: FocusArea; priority?: boolean }) {
+  return <img src={focusArtworkFor(area)} alt="" width={1000} height={667} loading={priority ? 'eager' : 'lazy'} decoding="async" onError={(event) => { event.currentTarget.hidden = true }} />
+}
+
 export function FocusArtwork({ area, priority = false }: { area: FocusArea; priority?: boolean }) {
   const { t } = useI18n()
   return <figure className="focus-artwork">
-    <img src={focusArtworkFor(area)} alt="" width={1000} height={667} loading={priority ? 'eager' : 'lazy'} decoding="async" onError={(event) => { event.currentTarget.hidden = true }} />
+    <FocusArtworkImage area={area} priority={priority} />
     <figcaption>{t('Concept illustration')}</figcaption>
   </figure>
 }

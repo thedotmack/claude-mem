@@ -9,7 +9,6 @@
     <!-- Decision G8: vite.config.ts puts the pre-paint theme script (src/lib/theme-pre-paint.ts) here, in dev and in the build. -->
     <script>(function (choices, followsSystem, dark, themeKey, preferencesKey, oldest, version) {
   var params = new URLSearchParams(location.search)
-  if (params.get('setup') === '1') return
   var choice = params.get('theme')
   if (choices.indexOf(choice) < 0) {
     choice = followsSystem
@@ -27,15 +26,16 @@
   var resolved = choice === followsSystem ? (matchMedia('(prefers-color-scheme: dark)').matches ? dark : null) : choice
   if (resolved === dark) document.documentElement.classList.add('dark')
 })(["system","light","dark"], "system", "dark", "claude-mem-theme", "claude-mem:my-work:preferences", 1, 2)</script>
-    <script type="module" crossorigin src="/work-view/assets/index-CjvBdbvS.js"></script>
+    <script type="module" crossorigin src="/work-view/assets/index-CJ9rDAEA.js"></script>
     <link rel="modulepreload" crossorigin href="/work-view/assets/parse-sse-frame-D5k0FsMm.js">
-    <link rel="modulepreload" crossorigin href="/work-view/assets/served-from-Bzhp5iNw.js">
-    <link rel="modulepreload" crossorigin href="/work-view/assets/local-source-jIwAC61c.js">
-    <link rel="modulepreload" crossorigin href="/work-view/assets/focus-overview-C8_TLWJO.js">
-    <link rel="modulepreload" crossorigin href="/work-view/assets/brand-DV-Vdt9F.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/served-from-BfQ8yE_Q.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/local-source-CnOR-hsS.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/focus-overview-D4qG_2oh.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/brand-BLPZvxxK.js">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/chevron-down-CVU8MxMp.js">
     <link rel="modulepreload" crossorigin href="/work-view/assets/data-goals-CevvOf4d.js">
-    <link rel="modulepreload" crossorigin href="/work-view/assets/req-D1wogdFg.js">
-    <link rel="stylesheet" crossorigin href="/work-view/assets/index-CAdwdwPb.css">
+    <link rel="modulepreload" crossorigin href="/work-view/assets/req-Cf52DE0i.js">
+    <link rel="stylesheet" crossorigin href="/work-view/assets/index-D13eBfxB.css">
   </head>
   <body>
     <div id="root"></div>

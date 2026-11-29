@@ -9,7 +9,7 @@ import { CopyText, PageHeading, PrivateWorkViewLink, SetupActions, SetupButton, 
 function CopyUrl({ toolName }: { toolName: string }) {
   const { t } = useI18n()
   return <CopyText text={CMEM_MCP_URL} label={t('Copy URL')} buttonLabel={interpolate(t('Copy CMEM URL for {toolName}'), { toolName })}
-    copiedStatus={t('URL copied.')} notCopiedStatus={t('Select and copy the URL above.')} className="connection-copy" statusClassName="connection-status" />
+    copiedStatus={t('URL copied.')} notCopiedStatus={t('Select and copy the URL above.')} className="connection-copy" valueClassName="font-terminal" statusClassName="connection-status" />
 }
 
 /** On The Go: how each picked tool reads the cloud memory (PROTO renderConnectionDetails, CONNECTOR-EVIDENCE.md). */
@@ -20,7 +20,7 @@ function Connection({ tool, open }: { tool: SetupTool; open: boolean }) {
       <CollapsibleFoldTrigger className="connection-trigger"><span className="connection-title"><ToolMark id={tool.id} name={tool.name} />{interpolate(t('{toolName} setup'), { toolName: tool.name })}</span></CollapsibleFoldTrigger>
       <CollapsibleContent className="connection-body">
         {tool.steps && <ol>{tool.steps.map((step) => <li key={step}>{t(step)}</li>)}</ol>}
-        {tool.commands && <ol className="connection-commands">{tool.commands.map((command) => <li key={command}><code>{command}</code></li>)}</ol>}
+        {tool.commands && <ol className="connection-commands">{tool.commands.map((command) => <li key={command}><code className="font-terminal">{command}</code></li>)}</ol>}
         <CopyUrl toolName={tool.name} />
         {tool.guide && <a className="connection-guide" href={tool.guide.href} target="_blank" rel="noopener noreferrer">{t(tool.guide.label)}<ExternalLinkIcon aria-hidden="true" /></a>}
       </CollapsibleContent>
@@ -101,7 +101,7 @@ function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
   const { t } = useI18n()
   const [permission, setPermission] = useState(false)
   return (
-    <section className="panel is-memory history-panel" aria-labelledby="history-title">
+    <section className="panel history-panel" aria-labelledby="history-title">
       <h2 id="history-title">{t('Bring your existing memory')}</h2>
       <p>{t('Add memories Claude-Mem already saved for your projects to your account.')}</p>
       {status === 'complete' ? <ImportReceipt result={result} /> : (
@@ -123,7 +123,7 @@ function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
             <span>{t('Add saved memories from all my projects to my CMEM account.')}</span>
           </label>
           <div className="history-actions">
-            {/* Outlined: the screen's one navy button is Continue. Dimmed, it still reads at 4.5:1 and says what it waits for. */}
+            {/* Outlined: the screen's one filled button is Continue. Dimmed, it still reads at 4.5:1 and says what it waits for. */}
             <SetupButton look="outline" className="import-button" aria-disabled={!permission || undefined} aria-describedby={permission ? undefined : 'history-import-hint'} onClick={onImport}>{t('Add saved memories')}</SetupButton>
             {!permission && <p id="history-import-hint" className="setup-hint"><InfoIcon aria-hidden="true" />{t('Tick the box above to turn this on.')}</p>}
           </div>

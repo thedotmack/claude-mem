@@ -26,7 +26,7 @@ failOnCiWithoutChrome('CI requires Chrome for the My Work shell regressions.');
  * - the bar draws on the loading and failed screens too, its places, Find work, Memory and "…" working, and Try again
  *   keeps focus; "…" opens Workspace there, whose Theme and Language work while the work cannot be read;
  * - Workspace: one choice open at a time; G8: Theme there changes <html> and is saved, System follows the OS, setup
- *   stays light, and a `?theme=` address lasts the visit without being saved; no star count is asked of GitHub;
+ *   follows the same theme, and a `?theme=` address lasts the visit without being saved; no star count is asked of GitHub;
  * - Find work: Cmd K (Ctrl K) opens it from any page, typing finds focus areas, requests and rules in use, the arrow
  *   keys move, Enter opens the marked result, the words live in the address, and how many it found is read out; it
  *   works at 390px; Cmd K does nothing while a dialog is open, so a typed edit survives it;
@@ -600,7 +600,7 @@ async function chooseInWorkspace(row: string, option: string) {
   // 1–2s here (2026-11-16); 30s for a slow CI runner.
 }, 30_000);
 
-(chromeExecutablePath ? it : it.skip)('G8: Theme on Workspace changes the page and is saved; System follows the OS; setup stays light', async () => {
+(chromeExecutablePath ? it : it.skip)('G8: Theme on Workspace changes the page and is saved; System follows the OS; setup follows it too', async () => {
   await openShell();
   try {
     await desktop();
@@ -616,11 +616,17 @@ async function chooseInWorkspace(row: string, option: string) {
     // "System" follows the operating system when it changes, with no reload.
     await page!.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
     await waitFor('window.isDark()', 'the page to follow the system to dark');
-    // Setup is light whatever the theme: opening it removes the dark class (it has its own light canvas).
+    // Setup follows the same theme (design pass Phase 12: setup looks like the app): opening it keeps the dark class, and
+    // it follows the system when that changes, as My Work does.
     await page!.evaluate('window.store.getState().startSetup()');
-    await waitFor('!window.isDark()', 'setup to draw light');
+    await page!.settle();
+    expect(await page!.evaluate('window.isDark()')).toBe(true);
+    await page!.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+    await waitFor('!window.isDark()', 'setup to follow the system to light');
+    await page!.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    await waitFor('window.isDark()', 'setup to follow the system back to dark');
     await page!.evaluate('window.store.getState().finishSetup()');
-    await waitFor('window.isDark()', 'My Work to come back dark');
+    await waitFor('window.isDark()', 'My Work to stay dark');
     await page!.send('Emulation.setEmulatedMedia', { features: [] });
     expect(fixtureErrors).toEqual([]);
   } finally { await closeShell(); }

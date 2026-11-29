@@ -1,614 +1,535 @@
 /*
- * Install funnel. Ported from PROTO finish-setup-revision-09 (memory-choice.html inline styles + finish-setup.css),
- * then sized to the pass5 screen PNGs and the UI UX Pro Max setup review (plan Phase 8). Scoped to .cmem-setup so My
- * Work keeps its own warm theme. The funnel is the PROTO white canvas: light only, violet accents, Hanken Grotesk,
- * one dark navy button per screen.
+ * Install funnel, in My Work's look (design pass Phase 12; Codex D15, D16, D21, Claude D21). Every colour is a My Work
+ * token (src/ui/my-work/src/index.css), so setup follows the theme like every other page: light, dark, or the system's.
+ * Type is My Work's Geist (index.css sets it on <html>), the h1 takes My Work's page title classes (shared.tsx
+ * SETUP_TITLE_CLASS) and the sizes and spacing below are Codex's setup screens (codex-astra/.review/design.css:
+ * `.setuptop`, `.setupmain`, `.steps`, `.btn`, `.textbtn`, `.panel`, `.notice`, `.listrow`, `.choice`, `.pricelead`,
+ * `.fact`). Scoped to .cmem-setup. Setup sets no token of its own.
  */
-@font-face {
-  font-family: "Hanken Grotesk";
-  src: url("./assets/HankenGrotesk-wght.ttf") format("truetype");
-  font-style: normal;
-  font-weight: 100 900;
-  font-display: swap;
-}
-
 .cmem-setup {
-  --ink: #151822;
-  /* Secondary text (7.9:1 on white). Not My Work's --muted, which is a fill: no primitive drawn here uses bg-muted. */
-  --muted: #4c5267;
-  --metadata: #656c80;
-  --violet: #4b46c8;
-  --violet-bright: #5b57e6;
-  /* Decorative lines only. */
-  --line: #dbe0eb;
-  --lavender-line: #c9ccf2;
-  /* Edges of controls and state marks: 4.1:1 on white, 3.6:1 on the violet tint (plan rule 7). */
-  --edge: #767c91;
-  --focus: #6854c8;
-  --tint: #eef0fe;
-  --navy: #1c2030;
-  --danger: #922837;
-  --memory-surface: radial-gradient(ellipse at 12% 12%, rgba(215, 231, 255, .62), transparent 68%), radial-gradient(ellipse at 88% 76%, rgba(222, 221, 253, .5), transparent 72%), linear-gradient(135deg, #f5f8ff, #f0f3ff 56%, #f8faff);
-  --grain: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20width%3D%27180%27%20height%3D%27180%27%3E%3Cfilter%20id%3D%27grain%27%3E%3CfeTurbulence%20type%3D%27fractalNoise%27%20baseFrequency%3D%27.72%27%20numOctaves%3D%273%27%20stitchTiles%3D%27stitch%27%2F%3E%3CfeColorMatrix%20type%3D%27saturate%27%20values%3D%270%27%2F%3E%3C%2Ffilter%3E%3Crect%20width%3D%27100%25%27%20height%3D%27100%25%27%20filter%3D%27url%28%23grain%29%27%20opacity%3D%27.7%27%2F%3E%3C%2Fsvg%3E");
-  /*
-   * The shared primitives drawn here (Button, the fold row, Alert, Spinner) read My Work's tokens. Inside setup they
-   * take this light palette whatever theme My Work is in, so a fold or an alert never turns dark on this white page.
-   */
-  --background: #fff;
-  --foreground: var(--ink);
-  --card: #fff;
-  --card-foreground: var(--ink);
-  --muted-foreground: #4c5267;
-  --surface: var(--tint);
-  --border: var(--line);
-  --control-edge: var(--edge);
-  --ring: var(--focus);
-  --destructive: var(--danger);
   position: relative;
   display: flow-root;
   min-height: 100svh;
-  color: var(--ink);
-  color-scheme: light;
-  background:
-    radial-gradient(900px 640px at 100% 0%, rgba(224, 228, 255, .55), transparent 70%),
-    radial-gradient(760px 620px at 0% 92%, rgba(222, 226, 255, .5), transparent 70%),
-    #fff;
-  font: 16px/1.55 "Hanken Grotesk", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  -webkit-font-smoothing: antialiased;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 16px;
+  line-height: 1.54;
 }
-.cmem-setup :where(button, input, textarea, a) { font: inherit; color: inherit; }
+.cmem-setup :where(button, input, textarea, a, select) { font: inherit; color: inherit; }
 .cmem-setup :where(button) { cursor: pointer; }
-.cmem-setup :where(a) { color: var(--violet); text-underline-offset: 4px; }
+.cmem-setup :where(a) { color: var(--accent-foreground); text-underline-offset: 4px; }
 .cmem-setup :where(h1, h2, h3, p) { margin: 0; }
 .cmem-setup h1:focus { outline: 0; }
-/* One focus look in setup: a 3px violet ring set off by 4px. The primitives' own ring is turned off here, so a
-   control never draws two. */
-.cmem-setup :is(button, a, input, textarea, summary, select):focus-visible { outline: 3px solid var(--focus); outline-offset: 4px; }
+/* One focus look in setup, Codex's: a 3px ring in the focus colour set off by 4px. The primitives' own ring is turned
+   off here, so a control never draws two. */
+.cmem-setup :is(button, a, input, textarea, summary, select):focus-visible { outline: 3px solid var(--ring); outline-offset: 4px; }
 .cmem-setup :is([data-slot="button"], [data-slot="collapsible-fold-trigger"]):focus-visible { box-shadow: none; }
 .cmem-setup .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-.cmem-setup .skip { position: fixed; left: 20px; top: 12px; z-index: 20; padding: 10px 16px; background: #fff; transform: translateY(-160%); }
+.cmem-setup .skip { position: fixed; left: 12px; top: 12px; z-index: 50; padding: 10px 16px; border-radius: 8px; background: var(--card); color: var(--foreground); transform: translateY(-180%); }
 .cmem-setup .skip:focus { transform: none; }
 .cmem-setup .tabular { font-variant-numeric: tabular-nums; }
 
-/* Header: brain mark, the five-step bar on every screen, the language menu. */
-.setup-header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 24px; padding: 14px 28px; border-bottom: 1px solid rgba(219, 224, 235, .7); }
-.setup-header .brand { display: flex; width: 48px; height: 48px; color: #d86441; }
-.setup-header .brand svg { width: 100%; height: 100%; }
-.setup-header-actions { justify-self: end; display: flex; align-items: center; gap: 12px; }
-/* 44px tall at every width (E1, touch-target-size); its edge is a control edge. */
-.setup-lang-select { min-height: 44px; padding: 8px 36px 8px 14px; border-radius: 10px; border: 1px solid var(--edge); background: #fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23151822' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 14px center; color: var(--ink); font-size: 16px; cursor: pointer; appearance: none; }
+/* The bar (Codex `.setuptop`): the brain mark and the product's name on the left, the language choice on the right. */
+.setup-header { height: 72px; border-bottom: 1px solid var(--border); background: var(--card); }
+.setup-header-inner { display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 100%; max-width: 1380px; margin: 0 auto; padding: 0 46px; }
+/* The brand (components/brand.tsx BrandName) in a 44px row, as the bar's link home holds it. */
+.setup-brand { display: inline-flex; align-items: center; min-height: 44px; }
+/* The language choice in the bar's utility look (Codex `.utility`): its mark, the language, a chevron, 44px tall. */
+.setup-lang { position: relative; display: inline-flex; align-items: center; border-radius: 7px; color: var(--muted-foreground); }
+.setup-lang:hover { background: var(--muted); color: var(--foreground); }
+.setup-lang > svg { position: absolute; top: 50%; width: 17px; height: 17px; transform: translateY(-50%); pointer-events: none; }
+.setup-lang > svg:first-child { left: 8px; }
+.setup-lang > svg:last-child { right: 8px; width: 15px; height: 15px; }
+.setup-lang-select { min-height: 44px; padding: 0 30px 0 32px; border: 0; border-radius: 7px; background: transparent; font-size: 14px; cursor: pointer; appearance: none; field-sizing: content; }
+.setup-lang-select option { background: var(--popover); color: var(--popover-foreground); }
 
-.step-bar ol { list-style: none; display: flex; margin: 0; padding: 0; }
-.step-bar li { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; width: clamp(84px, 9vw, 140px); color: var(--muted); font-size: 16px; line-height: 1.25; text-align: center; }
-/* The line between two marks: violet once the step before it is done, a light decorative line otherwise. */
-.step-bar li + li::before { content: ""; position: absolute; top: 12px; right: calc(50% + 18px); width: calc(100% - 36px); height: 2px; border-radius: 2px; background: var(--line); }
-.step-bar li[data-state="done"] + li::before { background: var(--violet); }
-/* State marks, ≥3:1 on the header (plan rule 7): done is a filled tick (E10 slip: filled, not outlined), current a
-   violet ring with a dot, upcoming an empty ring in the control edge. */
-.step-mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--edge); background: #fff; color: #fff; }
-.step-mark svg { width: 14px; height: 14px; }
-.step-bar li[data-state="done"] .step-mark { border-color: var(--violet); background: var(--violet); }
-.step-bar li[data-state="current"] .step-mark { border-color: var(--violet); box-shadow: inset 0 0 0 5px #fff; background: var(--violet); }
-.step-bar li[data-state="current"] { color: var(--violet); font-weight: 650; }
-.step-bar li[data-state="done"] { color: var(--ink); }
-.step-count { display: none; }
-
-.setup-main { width: min(1180px, calc(100% - 64px)); margin: 22px auto 40px; }
+/* The page column (Codex `.setupmain`): 850px with 56px sides. Screens that hold grids keep their own widths. */
+.setup-main { width: 100%; max-width: 850px; margin: 0 auto; padding: 46px 56px 64px; }
 .setup-main:focus { outline: 0; }
+.setup-main.step-install { max-width: 1152px; }
+.setup-main.step-finish-setup { max-width: 1296px; }
+.setup-main.step-import { max-width: 912px; }
+.setup-main.step-workspace { max-width: 1112px; }
 .setup-main.is-centered .page-heading { text-align: center; }
-.setup-main.is-centered .page-heading .lead { max-width: 940px; margin-inline: auto; }
-/* One title size and one lead size per width on every screen (E12): about 40px on desktop, 28px on phones; the lead
-   is never under 16px. */
-.page-heading { margin-bottom: 22px; }
-.page-heading h1 { font-size: clamp(28px, 3vw, 40px); font-weight: 650; line-height: 1.12; letter-spacing: -.03em; text-wrap: balance; }
-.page-heading .lead { margin-top: 10px; color: var(--muted); font-size: clamp(17px, 1.45vw, 20px); line-height: 1.45; }
+.setup-main.is-centered .page-heading .lead { margin-inline: auto; }
 
-/* Buttons. setup.css draws them over the shared Button's `bare` variant (shared.tsx SetupButton). */
-.cmem-setup .primary { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 52px; padding: 10px 30px; border: 1px solid var(--navy); border-radius: 999px; background: var(--navy); color: #fff; font-size: 18px; font-weight: 550; line-height: 1.25; text-align: center; white-space: normal; text-decoration: none; box-shadow: 0 6px 18px rgba(28, 32, 48, .18); }
-.cmem-setup .primary:not([aria-disabled="true"], :disabled, [aria-busy="true"]):hover { background: #2a2f42; }
-/* Dimmed (G16): readable at 6.1:1 rather than faded, the not-allowed cursor, and a line beside it saying what it waits for. */
-.cmem-setup .primary:is([aria-disabled="true"], :disabled) { border-color: #d5d8e3; background: #e3e5ee; color: #4c5267; box-shadow: none; opacity: 1; cursor: not-allowed; }
+/* The five steps (Codex `.steps`): a numbered mark and the name, a short line between; the current one filled green.
+   Marks keep a ≥3:1 edge (plan rule 7) and their number is 14px, setup's smallest text. */
+.step-bar ol { display: flex; flex-wrap: wrap; align-items: center; row-gap: 8px; margin: 0 0 30px; padding: 0; list-style: none; }
+.step-bar li { display: inline-flex; align-items: center; gap: 7px; color: var(--muted-foreground); font-size: 14px; line-height: 1.4; }
+.step-bar li:not(:last-child)::after { content: ""; width: 32px; height: 1px; margin: 0 10px 0 5px; background: var(--border); }
+.step-mark { display: grid; flex: none; place-items: center; width: 25px; height: 25px; border: 1px solid var(--control-edge); border-radius: 50%; font-size: 14px; font-weight: 540; line-height: 1; }
+.step-mark svg { width: 14px; height: 14px; stroke-width: 2.5; }
+.step-bar li[data-state="current"] { color: var(--accent-foreground); font-weight: 620; }
+.step-bar li[data-state="current"] .step-mark { border-color: var(--accent-foreground); background: var(--accent-foreground); color: var(--background); }
+
+/* Every screen's title block (Codex `.pagehead`, `.leadtext`); the h1's type is My Work's page title. */
+.page-heading { margin-bottom: 23px; }
+.page-heading h1 { margin-bottom: 10px; text-wrap: pretty; }
+.page-heading h1:last-child { margin-bottom: 0; }
+.page-heading .lead { max-width: 65ch; color: var(--muted-foreground); font-size: 18px; line-height: 1.53; }
+
+/* Buttons (shared.tsx SetupButton, over the shared Button's `bare` variant): Codex's `.btn.primary`, `.btn` and `.textbtn`. */
+.cmem-setup :is(.primary, .secondary) { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 9px 16px; border: 1px solid; border-radius: 8px; font-size: 15px; font-weight: 570; line-height: 1.25; text-align: center; white-space: normal; text-decoration: none; }
+.cmem-setup .primary { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); box-shadow: var(--primary-shadow); }
+.cmem-setup .primary:not([aria-disabled="true"], :disabled, [aria-busy="true"]):hover { border-color: var(--primary-deep); background: var(--primary-deep); }
+/* Dimmed (G16): readable rather than faded, the not-allowed cursor, and a line beside it saying what it waits for. */
+.cmem-setup .primary:is([aria-disabled="true"], :disabled) { border-color: var(--border); background: var(--muted); color: var(--muted-foreground); box-shadow: none; opacity: 1; cursor: not-allowed; }
 .cmem-setup .primary[aria-busy="true"] { opacity: .85; cursor: progress; }
-.cmem-setup :is(.primary, .secondary, .text-action) svg { width: 20px; height: 20px; flex: none; }
-.cmem-setup .secondary { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 52px; padding: 10px 24px; border: 1px solid var(--edge); border-radius: 999px; background: #fff; color: var(--ink); font-size: 17px; line-height: 1.25; text-align: center; white-space: normal; text-decoration: none; }
-.cmem-setup .secondary:not([aria-disabled="true"], :disabled):hover { border-color: var(--violet); color: var(--violet); }
-.cmem-setup .secondary:is([aria-disabled="true"], :disabled) { border-color: #c7cbd8; border-style: dashed; color: #4c5267; opacity: 1; cursor: not-allowed; }
-.cmem-setup .text-action { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 4px; border: 0; background: none; color: var(--muted); font-size: 17px; text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 4px; }
-.cmem-setup .text-action:not([aria-disabled="true"], :disabled):hover { color: var(--ink); text-decoration-color: currentColor; }
-.cmem-setup .text-action:is([aria-disabled="true"], :disabled) { opacity: 1; color: #656c80; cursor: not-allowed; }
+.cmem-setup .secondary { border-color: var(--control-edge); background: var(--card); color: var(--foreground); box-shadow: var(--control-shadow); }
+.cmem-setup .secondary:not([aria-disabled="true"], :disabled):hover { background: var(--muted); }
+.cmem-setup .secondary:is([aria-disabled="true"], :disabled) { border-style: dashed; color: var(--muted-foreground); box-shadow: none; opacity: 1; cursor: not-allowed; }
+.cmem-setup .text-action { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 5px; border: 0; border-radius: 8px; background: none; color: var(--accent-foreground); font-size: 15px; font-weight: 570; text-decoration: none; }
+.cmem-setup .text-action:not([aria-disabled="true"], :disabled):hover { background: var(--place-active); }
+.cmem-setup .text-action:is([aria-disabled="true"], :disabled) { opacity: 1; color: var(--muted-foreground); cursor: not-allowed; }
+.cmem-setup :is(.primary, .secondary, .text-action) svg { width: 18px; height: 18px; flex: none; }
 .cmem-setup [data-slot="button"] [data-slot="button-spinner"] { width: 18px; height: 18px; }
 
-/* Every screen's bottom row (plan Phase 8): Back on the left in one slate style; the waiting line, an outlined button
-   and the one navy button on the right. */
-.setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-top: 24px; }
-.setup-actions-forward { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 12px 16px; margin-left: auto; }
-.cmem-setup .setup-back { color: var(--muted); font-weight: 500; text-decoration: none; }
-.cmem-setup .setup-back:not([aria-disabled="true"]):hover { color: var(--ink); text-decoration: underline; }
-.setup-waiting { max-width: 360px; color: var(--muted); font-size: 15px; line-height: 1.4; text-align: right; }
-.setup-actions.is-bar { padding-top: 20px; border-top: 1px solid var(--line); }
-.reveal-trial { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+/* Every screen's bottom row (Codex `.footeracts`): the way forward, then Back, then the waiting line and quiet links. */
+/* A refused storage choice scrolls its screen's row into view (shared.tsx SetupRefusal); the margin keeps a gap under it
+   rather than the window's edge. */
+.setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 22px; scroll-margin-bottom: 24px; }
+.setup-actions-forward { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.setup-actions-forward:empty { display: none; }
+/* The install's reinstall choice keeps the row's left; its button goes to the right. */
+.setup-actions-start { flex: 1 1 auto; min-width: 0; }
+.setup-waiting { max-width: 360px; color: var(--muted-foreground); font-size: 15px; line-height: 1.4; }
+.reveal-trial { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--border); }
 .reveal-trial p { margin: 0 0 4px; font-weight: 600; }
-.reveal-trial small { color: var(--muted); font-size: 0.9375rem; }
-.reveal-trial .setup-actions { margin-top: 12px; }
+.reveal-trial small { color: var(--muted-foreground); font-size: 15px; }
+.reveal-trial .setup-actions { margin-top: 14px; }
+/* A refused storage choice, right above the button that sends it again (shared.tsx SetupRefusal). */
+.setup-refusal { margin-top: 18px; }
+.setup-refusal .setup-error { margin: 0; }
 /* A hint under a choice that turns a button on (D6). */
-.setup-hint { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; color: var(--muted); font-size: 15px; line-height: 1.4; }
+.setup-hint { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; color: var(--muted-foreground); font-size: 15px; line-height: 1.4; }
 .setup-hint svg { flex: none; width: 18px; height: 18px; margin-top: 1px; }
 
 /* Keep mounted details hidden while their fold is closed. */
 .cmem-setup [data-slot="collapsible-content"][data-state="closed"] { display: none; }
 /* The shared fold row in setup's type: 16px label, a 14px count (the primitive's 12px count is under the 14px floor). */
-.cmem-setup [data-slot="collapsible-fold-trigger"] { font-size: 16px; font-weight: 550; color: var(--ink); }
-.cmem-setup [data-slot="fold-trigger-count"] { font-size: 14px; color: var(--muted); }
+.cmem-setup [data-slot="collapsible-fold-trigger"] { font-size: 16px; font-weight: 550; color: var(--foreground); }
+.cmem-setup [data-slot="fold-trigger-count"] { font-size: 14px; color: var(--muted-foreground); }
 
-/* Failures (G17): what failed and what to check, then the raw words folded under Details in monospace. */
-.cmem-setup .setup-error { margin: 0 0 20px; padding: 14px 18px; border-color: var(--danger); background: #fff; font-size: 15px; text-align: left; }
-.cmem-setup .setup-error [data-slot="alert-title"] { color: var(--danger); font-size: 17px; font-weight: 650; }
-.cmem-setup .setup-error [data-slot="alert-description"] { color: var(--muted); font-size: 15px; text-wrap: pretty; }
-.cmem-setup .setup-error [data-slot="alert-kind-icon"] { width: 20px; height: 20px; color: var(--danger); }
+/* Failures (G17), in Codex's notice look (`.notice`: an amber bar at the left): what failed and what to check, then the
+   raw words folded under Details in monospace. The alert's kind word ("Error:") is still read first. */
+.cmem-setup .setup-error { margin: 0 0 20px; padding: 12px 16px; border: 0; border-left: 3px solid var(--attention-foreground); border-radius: 0 9px 9px 0; background: var(--attention); color: var(--attention-foreground); font-size: 15px; text-align: left; }
+.cmem-setup .setup-error [data-slot="alert-title"] { color: var(--attention-foreground); font-size: 15px; font-weight: 600; }
+.cmem-setup .setup-error [data-slot="alert-description"] { color: var(--foreground); font-size: 15px; text-wrap: pretty; }
+.cmem-setup .setup-error [data-slot="alert-kind-icon"] { width: 18px; height: 18px; color: var(--attention-foreground); }
 .setup-error-details { margin-top: 10px; }
 .setup-error-details [data-slot="collapsible-fold-trigger"] { width: auto; min-height: 44px; font-size: 15px; }
-.setup-error-detail pre { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #f6f7fc; color: var(--ink); font: 14px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Its monospace face is My Work's (`font-terminal`, shared.tsx). */
+.setup-error-detail pre { margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .panel .setup-error { margin: 20px 0 0; }
 
-.panel { position: relative; isolation: isolate; border: 1px solid var(--line); border-radius: 22px; background: #fff; padding: 26px 30px; }
-.panel.is-memory { border-color: var(--lavender-line); background: var(--memory-surface); }
-.panel.is-memory::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; opacity: .03; mix-blend-mode: multiply; background-image: var(--grain); }
+/* Codex `.panel`: paper, a line, 14px corners, its one soft shadow. */
+.panel { position: relative; padding: 25px 28px; border: 1px solid var(--border); border-radius: 14px; background: var(--card); box-shadow: var(--panel-shadow); }
 
 /* One mark per tool (E12): the maker's logo, or the name's letters in a neutral tile. */
 .tool-mark { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 9px; }
 .tool-mark img { width: 30px; height: 30px; object-fit: contain; }
-.tool-mark.is-letters { border: 1px solid var(--edge); background: #f3f4f9; color: var(--ink); font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
+.tool-mark.is-letters { border: 1px solid var(--control-edge); background: var(--muted); color: var(--foreground); font-size: 14px; font-weight: 650; letter-spacing: -.01em; }
 
-/* Scan. */
-.step-scan .page-heading { margin-bottom: 24px; }
-.scan-panel { width: min(860px, 100%); margin: 0 auto; padding: 40px 52px 32px; text-align: left; }
-/* DottedGlowBackground (absolute, inset 0): still and faint behind the content (C1), faded out where the text sits. */
-.scan-dots { z-index: -1; overflow: hidden; border-radius: inherit; pointer-events: none; mask-image: radial-gradient(ellipse 70% 65% at 50% 50%, transparent 40%, #000 100%); }
-.scan-agents { list-style: none; margin: 0 0 32px; padding: 0; display: grid; gap: 18px; }
-.scan-agents li { display: grid; grid-template-columns: 32px 36px 1fr auto; align-items: center; gap: 14px; font-size: 20px; line-height: 1.3; }
-.scan-agents .check { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--violet); color: #fff; }
-.scan-agents .check svg { width: 18px; height: 18px; }
-.scan-agents .detected { color: var(--muted); }
-.scan-agents .count { color: var(--muted); font-size: 18px; }
-.scan-agents .cannot-run .check { background: var(--muted); }
-.scan-agents .scan-agent-note { grid-column: 3 / -1; color: var(--muted); font-size: 16px; line-height: 1.4; }
-.scan-meter { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 24px; }
-/* The track is a control edge on the light panel (rule 7: tracks ≥3:1). */
-.scan-meter progress { appearance: none; display: block; width: 100%; height: 16px; border: 1px solid var(--edge); border-radius: 999px; overflow: hidden; background: #e6e8fb; }
-.scan-meter progress::-webkit-progress-bar { background: #e6e8fb; border-radius: 999px; }
-.scan-meter progress::-webkit-progress-value { background: var(--violet); border-radius: 999px; }
-.scan-meter progress::-moz-progress-bar { background: var(--violet); border-radius: 999px; }
-.scan-percent { font-size: 20px; }
-.scan-status { margin-top: 16px; color: var(--muted); font-size: 18px; }
+/* Scan. A stopped scan's outcome, its two ways on and the usage tick box stay in the one panel (Codex D15). */
+.scan-agents { display: grid; gap: 14px; margin: 0 0 24px; padding: 0; list-style: none; }
+.scan-agents li { display: grid; grid-template-columns: 26px 36px 1fr auto; align-items: center; gap: 12px; font-size: 17px; line-height: 1.35; }
+.scan-agents .check { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--primary); color: var(--primary-foreground); }
+.scan-agents .check svg { width: 15px; height: 15px; }
+.scan-agents .detected { color: var(--muted-foreground); }
+.scan-agents .count { color: var(--muted-foreground); font-size: 15px; }
+.scan-agents .cannot-run .check { background: var(--muted-foreground); color: var(--card); }
+.scan-agents .scan-agent-note { grid-column: 3 / -1; color: var(--muted-foreground); font-size: 15px; line-height: 1.4; }
+.scan-meter { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 18px; }
+/* The track is a control edge on the panel (rule 7: tracks ≥3:1). */
+.scan-meter progress { display: block; width: 100%; height: 10px; border: 1px solid var(--control-edge); border-radius: 999px; overflow: hidden; background: var(--muted); appearance: none; }
+.scan-meter progress::-webkit-progress-bar { border-radius: 999px; background: var(--muted); }
+.scan-meter progress::-webkit-progress-value { border-radius: 999px; background: var(--primary); }
+.scan-meter progress::-moz-progress-bar { border-radius: 999px; background: var(--primary); }
+.scan-percent { font-size: 17px; }
+.scan-status { margin-top: 14px; color: var(--muted-foreground); font-size: 16px; }
+.scan-meter + .scan-outcome, .scan-agents + .scan-outcome, .scan-status + .scan-outcome { margin-top: 20px; }
+.scan-outcome .setup-error { margin: 0; }
+.scan-recovery { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
 /* The sharing choice is a full 44px row with a second line saying what is shared (E3), under a divider. */
-.scan-improve-product { display: flex; align-items: flex-start; gap: 14px; min-height: 44px; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); cursor: pointer; }
-.scan-improve-product input { flex: none; width: 22px; height: 22px; margin: 1px 0 0; accent-color: var(--violet); }
-.scan-improve-product strong { display: block; font-size: 16px; font-weight: 550; }
-.scan-improve-product small { display: block; margin-top: 2px; color: var(--muted); font-size: 15px; line-height: 1.4; }
+.scan-improve-product { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); cursor: pointer; }
+.scan-improve-product input { flex: none; width: 19px; height: 19px; margin: 2px 0 0; accent-color: var(--accent-foreground); }
+.scan-improve-product strong { display: block; font-size: 16px; font-weight: 500; }
+.scan-improve-product small { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 15px; line-height: 1.44; }
 .scan-improve-product:has(input:disabled) { cursor: default; }
-.scan-consent { margin-top: 18px; padding: 16px 22px; border: 1px solid #d9dcfb; border-radius: 16px; background: #fff; font-size: 17px; line-height: 1.5; }
-.scan-consent-notice { margin-top: 10px; color: var(--muted); font-size: 16px; }
-.scan-consent-details { margin-top: 12px; color: var(--muted); font-size: 15px; }
+.scan-consent { margin-top: 18px; padding: 16px 20px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); font-size: 16px; line-height: 1.5; }
+.scan-consent-notice { margin-top: 10px; color: var(--muted-foreground); font-size: 15px; }
+.scan-consent-details { margin-top: 12px; color: var(--muted-foreground); font-size: 15px; }
 .scan-consent-details [data-slot="collapsible-fold-trigger"] { width: auto; font-size: 15px; }
 .scan-consent-details p { margin-top: 8px; }
-.scan-consent-agents { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 4px; }
+.scan-consent-agents { display: grid; gap: 4px; margin: 14px 0 0; padding: 0; list-style: none; }
 .scan-consent-agents label { display: flex; align-items: center; gap: 12px; min-height: 44px; cursor: pointer; }
-.scan-consent-agents input { flex: none; width: 20px; height: 20px; accent-color: var(--violet); }
+.scan-consent-agents input { flex: none; width: 19px; height: 19px; accent-color: var(--accent-foreground); }
 
 /* Agent installation, before the memory scan. */
-.setup-main.step-install { width: min(1040px, calc(100% - 64px)); }
 .install-form { text-align: left; }
 .install-form .panel { padding: 24px 26px; }
 .install-form fieldset { min-width: 0; margin: 0; }
 .install-section-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
-.install-section-heading h2 { font-size: 21px; font-weight: 650; }
-.install-section-heading > span, .install-help { color: var(--muted); font-size: 15px; }
+.install-section-heading h2 { font-size: 21px; font-weight: 575; letter-spacing: -.03em; }
+.install-section-heading > span, .install-help { color: var(--muted-foreground); font-size: 15px; }
 .install-section-heading > span { white-space: nowrap; }
 /* The search has a visible label and a bordered field at least 44px tall (E2). */
 .install-search-label { display: block; margin: 16px 0 6px; font-size: 16px; font-weight: 550; }
-.install-search { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; padding: 0 14px; border: 1px solid var(--edge); border-radius: 10px; background: #fff; }
-.install-search svg { flex: none; width: 18px; height: 18px; color: var(--muted); }
-.install-search input { width: 100%; min-height: 46px; border: 0; outline: 0; background: transparent; font-size: 16px; }
-.install-search:focus-within { outline: 3px solid var(--focus); outline-offset: 3px; }
+.install-search { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; padding: 0 13px; border: 1px solid var(--control-edge); border-radius: 9px; background: var(--card); }
+.install-search svg { flex: none; width: 18px; height: 18px; color: var(--muted-foreground); }
+.install-search input { width: 100%; min-height: 46px; border: 0; background: transparent; font-size: 16px; }
+/* The field's box draws the one focus ring, so the input inside draws none. */
+.install-search:focus-within { outline: 3px solid var(--ring); outline-offset: 2px; }
+.cmem-setup .install-search input:focus-visible { outline: 0; }
 .install-agent-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 /* 64px rows with 14px hints (E2). */
-.install-agent { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: #fff; cursor: pointer; }
-.install-agent:has(input:checked) { border-color: var(--violet); background: var(--tint); }
-.install-agent input, .install-option input { flex: none; width: 20px; height: 20px; accent-color: var(--violet); }
+.install-agent { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); cursor: pointer; }
+.install-agent:has(input:checked) { border-color: var(--accent-foreground); background: var(--place-active); }
+.install-agent input, .install-option input { flex: none; width: 19px; height: 19px; accent-color: var(--accent-foreground); }
 .install-agent-text { min-width: 0; }
 .install-agent strong { display: block; font-size: 16px; font-weight: 600; line-height: 1.3; }
-.install-agent small { display: block; color: var(--muted); font-size: 14px; line-height: 1.35; }
-.install-detected { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 2px 8px; border-radius: 999px; background: #e3e5fb; color: var(--violet); font-size: 14px; font-weight: 550; white-space: nowrap; }
+.install-agent small { display: block; color: var(--muted-foreground); font-size: 14px; line-height: 1.35; }
+.install-detected { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; padding: 2px 8px; border-radius: 999px; background: var(--place-active); color: var(--place-active-foreground); font-size: 14px; font-weight: 550; white-space: nowrap; }
 .install-detected svg { width: 14px; height: 14px; }
 .install-form .install-options { margin-top: 16px; padding: 8px 10px; }
 .install-options > [data-slot="collapsible-fold-trigger"] { border-color: transparent; font-size: 18px; }
 .install-options-body { padding: 0 12px 12px; }
 .install-options fieldset { margin-top: 22px; padding: 0; border: 0; }
-.install-options legend { margin-bottom: 8px; font-size: 17px; font-weight: 650; }
+.install-options legend { margin-bottom: 8px; font-size: 17px; font-weight: 600; }
 .install-option { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; cursor: pointer; }
 .install-option input { margin-top: 2px; }
 .install-option strong { display: block; font-size: 16px; font-weight: 600; }
-.install-option small { display: block; margin-top: 2px; color: var(--muted); font-size: 14px; line-height: 1.45; }
-.install-option em { margin-left: 8px; color: var(--muted); font-size: 14px; font-style: normal; font-weight: 400; }
+.install-option small { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 14px; line-height: 1.45; }
+.install-option em { margin-left: 8px; color: var(--muted-foreground); font-size: 14px; font-style: normal; font-weight: 400; }
 .install-option:has(input:disabled) { cursor: default; }
 .install-host { margin-top: 20px; }
 .install-skill-actions { display: flex; gap: 18px; margin: 8px 0; }
-.install-skill-actions .text-action { font-size: 15px; }
 .install-skill-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 28px; max-height: 320px; overflow-y: auto; padding: 8px 4px; }
 .install-options fieldset > .install-option { margin-top: 14px; }
 .install-model { display: grid; gap: 6px; max-width: 430px; font-size: 16px; }
-.install-model select, .install-model input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--edge); border-radius: 8px; background: #fff; font: inherit; }
-.install-model small { color: var(--muted); font-size: 14px; }
-.setup-actions-start { min-width: 0; }
-.install-reinstall { align-items: center; font-size: 17px; }
-.setup-actions-start .setup-hint { margin: 0 0 0 32px; }
-.install-loading, .install-progress { display: grid; justify-items: center; gap: 18px; color: var(--muted); }
+.install-model select, .install-model input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--control-edge); border-radius: 7px; background: var(--card); font: inherit; }
+.install-model small { color: var(--muted-foreground); font-size: 14px; }
+.install-reinstall { align-items: center; font-size: 16px; }
+.setup-actions-start .setup-hint { margin: 0 0 0 31px; }
+.install-loading, .install-progress { display: grid; justify-items: center; gap: 18px; color: var(--muted-foreground); }
 .install-loading { display: flex; justify-content: center; align-items: center; gap: 10px; margin-top: 36px; }
 .install-progress { max-width: 620px; margin: auto; }
-.install-progress > svg { width: 30px; height: 30px; color: var(--violet); }
+.install-progress > svg { width: 30px; height: 30px; color: var(--accent-foreground); }
 .install-progress ul { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 24px; margin: 0; padding: 0; list-style: none; }
-.install-progress li { display: flex; align-items: center; gap: 6px; color: var(--ink); font-size: 16px; }
-.install-progress li svg { width: 16px; height: 16px; color: var(--violet); }
+.install-progress li { display: flex; align-items: center; gap: 6px; color: var(--foreground); font-size: 16px; }
+.install-progress li svg { width: 16px; height: 16px; color: var(--accent-foreground); }
 .install-ready ul { display: flex; flex-wrap: wrap; gap: 10px 28px; margin: 0; padding: 0; list-style: none; }
 .install-ready li { display: flex; align-items: center; gap: 8px; font-size: 17px; }
-.install-ready li svg { width: 18px; height: 18px; color: var(--violet); }
-.tool-error { margin-top: 12px; color: var(--danger); font-size: 15px; }
+.install-ready li svg { width: 18px; height: 18px; color: var(--accent-foreground); }
+.tool-error { margin-top: 12px; color: var(--destructive); font-size: 15px; }
 @media (max-width: 850px) {
   .install-agent-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-/* Reveal: the focus areas as rows (E4), the line of links, the bottom bar. */
-.setup-main.step-reveal { width: min(1180px, calc(100% - 64px)); }
-.reveal-areas { margin-top: 4px; text-align: left; }
-.reveal-areas > h2 { margin-bottom: 12px; color: var(--muted); font-size: 15px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
-.reveal-search { display: block; max-width: 380px; margin-bottom: 12px; }
-.reveal-search input { width: 100%; min-height: 44px; padding: 8px 12px; border: 1px solid var(--edge); border-radius: 10px; background: #fff; font-size: 16px; }
-.reveal-area-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
-.reveal-area { border: 1px solid var(--line); border-radius: 16px; background: #fff; }
-.reveal-area-row { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto auto; align-items: center; gap: 18px; padding: 12px 18px 12px 12px; }
-/* A 64px thumbnail of the area's own picture; its caption stays in My Work. */
-.reveal-thumb { display: block; width: 64px; height: 64px; overflow: hidden; border-radius: 12px; background: #f2eae0; }
-.reveal-thumb figure { margin: 0; width: 100%; height: 100%; }
+/* Reveal: the found areas as rows (Codex `.listrow` in setup-found), each opening its work in place. */
+.reveal-area-list { margin: 0; padding: 0; border-top: 1px solid var(--border); list-style: none; }
+.reveal-area { border-bottom: 1px solid var(--border); }
+.reveal-area-heading { font: inherit; }
+.reveal-area-row { display: flex; align-items: center; gap: 16px; width: 100%; min-height: 44px; padding: 17px 4px; border: 0; border-radius: 2px; background: none; color: inherit; text-align: left; cursor: pointer; }
+.reveal-area-row:hover { background: var(--muted); }
+.cmem-setup .reveal-area-row:focus-visible { outline-offset: 2px; }
+/* A 40px tile of the area's own picture (Codex's row tile); its caption stays in My Work. */
+.reveal-thumb { display: block; flex: none; width: 40px; height: 40px; overflow: hidden; border-radius: 11px; background: var(--muted); }
 .reveal-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.reveal-thumb figcaption { display: none; }
-.reveal-area-text h3 { font-size: 19px; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
-.reveal-area-text p { margin-top: 2px; color: var(--muted); font-size: 16px; line-height: 1.4; }
-/* "Explore this focus": a quiet text action under the line (E4), never a filled button; 44px tall like every control. */
-.cmem-setup .reveal-explore { margin-left: -4px; color: var(--violet); font-size: 16px; }
-.cmem-setup .reveal-explore svg { width: 16px; height: 16px; }
-/* A desktop pointer needs 24px (plan rule 6, WCAG 2.5.8), not setup's 44px text action: at 44px the four rows pushed
-   the bottom row to 932px of 900 at 1440×900 (measured 2026-11-16). Touch and phone widths keep 44px: no screen that
-   meets the primitive's touch-target-size conditions (coarse pointer, or under 48rem) meets this one. */
-@media (pointer: fine) and (min-width: 48rem) {
-  .cmem-setup .reveal-explore { min-height: 24px; padding-block: 0; }
-}
-.reveal-chips { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-.reveal-chip { padding: 3px 10px; border: 1px solid #d5d8e6; border-radius: 999px; background: #f4f5fa; color: #3f4459; font-size: 14px; white-space: nowrap; }
-.reveal-chip.is-attention { border-color: #e7b8bf; background: #fdeef0; color: var(--danger); }
-.reveal-chip.is-working { border-color: #c4c6f4; background: #eceefe; color: #3b37a8; }
-.reveal-evidence-trigger { width: auto; }
-.reveal-evidence { margin: 0 18px 0 94px; padding: 4px 0 16px; color: var(--muted); font-size: 16px; line-height: 1.55; }
+.reveal-area-text { display: grid; flex: 1; gap: 4px; min-width: 0; }
+.reveal-area-name { overflow-wrap: anywhere; }
+.reveal-area-meta { display: flex; flex-wrap: wrap; gap: 7px; color: var(--muted-foreground); font-size: 14px; line-height: 1.42; }
+.reveal-area-meta .is-attention { color: var(--attention-foreground); font-weight: 560; }
+.reveal-area-chevron { flex: none; width: 18px; height: 18px; color: var(--muted-foreground); }
+.reveal-area-row[data-state="open"] .reveal-area-chevron { transform: rotate(90deg); }
+.reveal-evidence { padding: 0 4px 18px 60px; color: var(--muted-foreground); font-size: 15px; line-height: 1.55; }
 .reveal-evidence > * + * { margin-top: 8px; }
-.reveal-evidence blockquote { margin: 0; padding-left: 12px; border-left: 2px solid var(--lavender-line); color: var(--ink); }
-.reveal-evidence cite { display: block; color: var(--metadata); font-size: 14px; font-style: normal; }
+.reveal-evidence blockquote { margin: 0; padding-left: 14px; border-left: 2px solid var(--goal-border); color: var(--foreground); }
+.reveal-evidence cite { display: block; margin-top: 4px; color: var(--muted-foreground); font-size: 14px; font-style: normal; }
 .reveal-evidence ul { margin: 0; padding-left: 20px; }
-.reveal-next { color: var(--ink); font-weight: 550; }
-.reveal-links { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 2px 18px; margin-top: 12px; color: var(--muted); font-size: 16px; }
-.reveal-links .text-action { color: var(--violet); text-decoration-color: currentColor; font-size: 16px; }
+.reveal-goal, .reveal-next { color: var(--foreground); }
+.reveal-next { font-weight: 550; }
+.reveal-links { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; margin-top: 8px; }
 /* The requests "still being sorted" opens below the line of links. */
-.reveal-sorting-list { max-width: 860px; margin: 8px auto 0; padding: 12px 16px 12px 36px; border-top: 1px solid var(--line); color: var(--muted); font-size: 16px; text-align: left; }
+.reveal-sorting-list { margin: 8px 0 0; padding: 12px 16px 12px 36px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 16px; }
 .reveal-sorting-list > li + li { margin-top: 6px; }
-.reveal-more-trigger svg { width: 18px; height: 18px; transition: transform .2s; }
-.reveal-more-trigger[data-state="open"] svg { transform: rotate(90deg); }
-.reveal-more-body { max-width: 860px; margin: 8px auto 0; padding: 12px 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 16px; text-align: left; }
-.reveal-more-body > * + * { margin-top: 10px; }
-.reveal-more-body blockquote { margin: 0; padding-left: 12px; border-left: 2px solid var(--lavender-line); color: var(--ink); }
-.reveal-areas-empty { padding: 20px; border: 1px dashed var(--line); border-radius: 14px; color: var(--muted); font-size: 16px; }
-.reveal-notice { margin-bottom: 14px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 16px; text-align: left; }
+.reveal-areas-empty { padding: 20px; border: 1px dashed var(--border); border-radius: 12px; color: var(--muted-foreground); font-size: 16px; }
+/* Codex `.notice`: an amber bar at the left, under the headline. */
+.reveal-notice { margin: 0 0 15px; padding: 10px 15px; border-left: 3px solid var(--attention-foreground); border-radius: 0 9px 9px 0; background: var(--attention); color: var(--attention-foreground); font-size: 15px; }
 @media (prefers-reduced-motion: no-preference) {
   .reveal-area { animation: setup-land .35s ease-out; }
+  .reveal-area-chevron { transition: transform .2s; }
 }
 /* Prompts only (no agent can run setup yet). */
-.reveal-sets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; text-align: left; }
-.reveal-set h2 { margin-bottom: 14px; font-size: 21px; font-weight: 650; letter-spacing: -.015em; }
-.reveal-set ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
-.reveal-card { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; padding: 16px 18px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
-.reveal-card .lead-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--tint); color: var(--violet); font-size: 18px; font-weight: 600; }
+.reveal-sets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.reveal-set h2 { margin-bottom: 14px; font-size: 21px; font-weight: 575; letter-spacing: -.03em; }
+.reveal-set ol { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.reveal-card { display: grid; grid-template-columns: auto 1fr; align-items: start; gap: 12px; padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.reveal-card .lead-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px; background: var(--place-active); color: var(--place-active-foreground); font-size: 18px; font-weight: 600; }
 .reveal-card .title { font-size: 17px; font-weight: 550; line-height: 1.4; }
-.reveal-card .meta { margin-top: 4px; color: var(--metadata); font-size: 14px; }
-.reveal-card .quote { margin-top: 6px; color: var(--muted); font-size: 16px; font-style: italic; }
+.reveal-card .meta { margin-top: 4px; color: var(--muted-foreground); font-size: 14px; }
+.reveal-card .quote { margin-top: 6px; color: var(--muted-foreground); font-size: 16px; font-style: italic; }
 @media (prefers-reduced-motion: no-preference) {
   .reveal-set.is-landed ol { animation: setup-land .45s cubic-bezier(.22, .8, .2, 1); }
 }
 @keyframes setup-land { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 
-/* Storage choice (PROTO #route-choice): two radio cards with four plain looks (E13). */
-.step-choice .page-heading { margin-bottom: 24px; }
-.memory-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 520px)); gap: 28px; justify-content: center; border: 0; margin: 0; padding: 0; min-width: 0; }
-.memory-card { position: relative; display: flex; flex-direction: column; min-width: 0; border: 1px solid #c7cbd8; border-radius: 22px; background: #fff; text-align: center; cursor: pointer; }
-.memory-card:hover { border-color: #8f95aa; background: #f8f8fe; }
-.memory-card:has(.memory-radio:focus-visible) { outline: 3px solid var(--focus); outline-offset: 4px; }
-.memory-card:has(.memory-radio:checked) { border: 2px solid var(--violet); background: var(--tint); }
-.memory-card.is-go:not(:has(.memory-radio:checked)) { background: #fafbff; }
-.memory-card-marks { position: absolute; inset: 16px 16px auto 16px; z-index: 3; display: flex; align-items: center; justify-content: space-between; pointer-events: none; }
-.radio-mark { display: grid; place-items: center; width: 28px; height: 28px; border: 2px solid var(--edge); border-radius: 50%; background: #fff; color: transparent; }
-.radio-mark svg { width: 16px; height: 16px; }
-.memory-card:has(.memory-radio:checked) .radio-mark { border-color: var(--violet); background: var(--violet); color: #fff; }
-.selected-badge { visibility: hidden; padding: 3px 12px; border-radius: 999px; background: var(--violet); color: #fff; font-size: 14px; font-weight: 600; }
-.memory-card:has(.memory-radio:checked) .selected-badge { visibility: visible; }
-/* The pictures keep their size from the start (E5 content-jumping): the box is fixed and tinted until they load. */
-.memory-art { position: relative; display: block; width: 100%; height: 220px; margin-top: 52px; }
-.memory-artwork { display: block; width: 100%; height: 100%; object-fit: contain; }
-.memory-art-home::before { content: ""; position: absolute; inset: 16px 40px; background: radial-gradient(ellipse at 50% 55%, rgba(248, 196, 150, .55), rgba(252, 228, 205, .3) 45%, transparent 76%); filter: blur(22px); pointer-events: none; }
-.memory-art-home > .memory-artwork { position: relative; z-index: 1; }
-.memory-art-go > .memory-artwork { position: absolute; z-index: 1; width: min(200px, 44%); height: 100%; left: 50%; top: 0; transform: translateX(-50%); }
-.agent-orbit { position: absolute; inset: 0; z-index: 1; margin: 0; padding: 0; list-style: none; }
-.agent { position: absolute; display: flex; flex-direction: column; align-items: center; gap: 2px; width: 24%; transform: translate(-50%, -50%); font-size: 14px; line-height: 1.25; color: #343a4e; }
-.agent span { white-space: nowrap; }
-.agent img { display: block; width: 34px; height: 34px; object-fit: contain; filter: drop-shadow(0 1px 2px rgba(40, 54, 91, .12)); }
-.agent:nth-child(odd) { left: 15%; }
-.agent:nth-child(even) { left: 85%; }
-.agent:nth-child(1), .agent:nth-child(2) { top: 12%; }
-.agent:nth-child(3), .agent:nth-child(4) { top: 37%; }
-.agent:nth-child(5), .agent:nth-child(6) { top: 62%; }
-.agent:nth-child(7), .agent:nth-child(8) { top: 87%; }
-.card-copy { display: flex; flex-direction: column; align-items: center; padding: 6px 28px 22px; }
-.card-title { font-size: 26px; font-weight: 650; line-height: 1.2; letter-spacing: -.02em; }
-.card-price { margin-top: 2px; color: var(--muted); font-size: 18px; }
-.card-gets { display: grid; gap: 6px; margin-top: 14px; color: var(--ink); font-size: 16px; line-height: 1.35; text-align: left; }
-.card-gets > span { display: flex; align-items: flex-start; gap: 10px; }
-.card-gets svg { flex: none; width: 18px; height: 18px; margin-top: 1px; color: var(--violet); }
-.cloud-sync-offers { max-width: 1068px; min-width: 0; margin: 22px auto 0; padding: 14px 18px; border: 1px solid var(--line); border-radius: 16px; text-align: left; }
-.cloud-sync-offers legend { padding: 0 6px; font-size: 18px; font-weight: 600; }
-.cloud-sync-offer { display: flex; gap: 12px; align-items: center; min-height: 44px; padding: 8px; border-radius: 8px; cursor: pointer; font-size: 16px; line-height: 1.4; }
-.cloud-sync-offer:has(input:checked) { background: var(--tint); }
-.cloud-sync-offer:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
-.cloud-sync-offer input { flex: none; width: 18px; height: 18px; accent-color: var(--violet); }
-.cloud-sync-offers p { margin: 8px; color: var(--muted); font-size: 15px; line-height: 1.5; }
+/* Storage choice (Codex `.storage`, `.choice`): two options side by side, the chosen one in green; stacked on a phone. */
+.memory-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.memory-card { display: grid; align-content: start; gap: 8px; padding: 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); cursor: pointer; }
+.memory-card:hover { border-color: var(--control-edge); }
+.memory-card:has(.memory-radio:checked) { padding: 17px; border: 2px solid var(--accent-foreground); background: var(--place-active); }
+.memory-card:has(.memory-radio:focus-visible) { outline: 3px solid var(--ring); outline-offset: 4px; }
+.cmem-setup .memory-radio:focus-visible { outline: 0; }
+.memory-card-head { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+.memory-radio { flex: none; width: 19px; height: 19px; margin: 0; accent-color: var(--accent-foreground); }
+.memory-card-head svg { flex: none; width: 20px; height: 20px; color: var(--muted-foreground); }
+.card-title { font-size: 17px; font-weight: 620; letter-spacing: -.015em; }
+.card-price { font-size: 16px; font-weight: 565; }
+.card-gets { display: grid; gap: 4px; color: var(--foreground); font-size: 15px; line-height: 1.4; }
+.card-gets > span { display: flex; align-items: flex-start; gap: 8px; }
+.card-gets svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--accent-foreground); }
+.cloud-sync-offers { min-width: 0; margin: 16px 0 0; padding: 14px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.cloud-sync-offers legend { padding: 0 6px; font-size: 16px; font-weight: 600; }
+.cloud-sync-offer { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 8px; border-radius: 8px; font-size: 15px; line-height: 1.4; cursor: pointer; }
+.cloud-sync-offer:has(input:checked) { background: var(--place-active); }
+/* The plan's row draws the one focus ring, so its radio draws none. */
+.cloud-sync-offer:has(input:focus-visible) { outline: 3px solid var(--ring); outline-offset: 2px; }
+.cmem-setup .cloud-sync-offer input:focus-visible { outline: 0; }
+.cloud-sync-offer input { flex: none; width: 18px; height: 18px; accent-color: var(--accent-foreground); }
+.cloud-sync-offers p { margin: 6px 8px; color: var(--muted-foreground); font-size: 15px; line-height: 1.45; }
 
-.cmem-setup .existing-plan { display: flex; flex-direction: column; align-items: center; width: 100%; margin-top: 16px; padding: 10px 24px; border-radius: 18px; font-size: 17px; line-height: 1.4; }
-.existing-plan small { color: var(--metadata); font-size: 15px; }
-
-/* Checkout (PROTO #route-checkout-pro): "Due today" first and largest (E7). */
-.setup-main.step-checkout { width: min(1180px, calc(100% - 64px)); }
-.checkout-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 20px; align-items: start; }
-.checkout-receipt { padding: 14px 32px 20px; }
+/* Checkout (Codex's price screen): "Due today" first and largest, the plan's lines under a rule, then the hand-off:
+   beside the receipt on a desktop (as 17.0.2 laid it), so the screen's button stays on the first 1440 × 900 screen
+   whatever the hand-off holds; under it at 850px and narrower. */
+.setup-main.step-checkout { max-width: 1152px; }
+.checkout-grid { display: grid; gap: 16px; }
+@media (min-width: 851px) {
+  .checkout-grid { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); align-items: start; }
+}
 .receipt { margin: 0; }
-.receipt div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 14px; padding: 10px 0; border-bottom: 1px solid #dde1ee; }
-.receipt dt { font-size: 18px; }
-.receipt dd { margin: 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
-.receipt s { margin-right: 14px; color: var(--metadata); font-weight: 400; text-decoration-thickness: 1px; }
-.receipt .free { color: #4b1fe0; }
-.receipt .due { padding: 14px 0; }
-.receipt .due dt, .receipt .due dd { font-size: 26px; font-weight: 700; }
-.checkout-notes { margin-top: 14px; color: var(--muted); font-size: 16px; line-height: 1.5; }
+.receipt div { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 14px; }
+.receipt div:last-child { border-bottom: 0; }
+.receipt dd { margin: 0; color: var(--foreground); font-weight: 555; font-variant-numeric: tabular-nums; text-align: right; }
+.receipt s { margin-right: 10px; color: var(--muted-foreground); font-weight: 400; text-decoration-thickness: 1px; }
+.receipt .free { color: var(--accent-foreground); }
+.receipt .due { display: block; padding: 0; border: 0; }
+.receipt .due dt { font-size: 14px; font-weight: 540; }
+.receipt .due dd { margin: 6px 0 13px; font-size: 40px; font-weight: 600; line-height: 1; letter-spacing: -.04em; text-align: left; }
+.receipt-lines { margin-top: 20px; border-top: 1px solid var(--border); }
+.checkout-notes { color: var(--foreground); font-size: 16px; line-height: 1.5; }
 .checkout-notes p + p { margin-top: 6px; }
-.checkout-terms { margin-top: 12px; color: var(--muted); font-size: 16px; }
+.checkout-terms { margin-top: 12px; color: var(--muted-foreground); font-size: 15px; }
 .checkout-terms [data-slot="collapsible-fold-trigger"] { width: auto; }
-.checkout-terms ul { margin: 10px 0 0; padding-left: 22px; display: grid; gap: 6px; font-size: 15px; }
-.checkout-handoff { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 24px 26px; text-align: left; }
-.checkout-art { width: 120px; height: auto; }
-.checkout-handoff h2 { font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
-.checkout-handoff p { color: var(--muted); font-size: 17px; }
-.checkout-handoff .checkout-status { display: flex; align-items: center; gap: 10px; color: var(--ink); font-size: 17px; font-weight: 550; }
-.checkout-spinner { width: 20px; height: 20px; color: var(--violet); }
+.checkout-terms ul { display: grid; gap: 6px; margin: 10px 0 0; padding-left: 22px; }
+.checkout-handoff { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.checkout-handoff h2 { font-size: 22px; font-weight: 575; letter-spacing: -.034em; }
+.checkout-handoff p { color: var(--muted-foreground); font-size: 16px; }
+.checkout-handoff .checkout-status { display: flex; align-items: center; gap: 10px; color: var(--foreground); font-size: 16px; font-weight: 550; }
+.checkout-spinner { width: 20px; height: 20px; color: var(--accent-foreground); }
 .checkout-handoff .setup-error { margin: 6px 0 0; }
 /* The device code beside "Waiting for this device to connect…": large monospace, with Finish Setup's copy button look. */
-.device-code { align-self: stretch; display: grid; gap: 8px; margin-top: 4px; }
-.checkout-handoff .device-code-label { color: var(--ink); font-size: 15px; font-weight: 600; }
-.device-code-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
-.device-code-value { padding: 8px 16px; border: 1px solid var(--line); border-radius: 10px; background: #f6f7fc; color: var(--ink); font: 600 30px/1.2 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .08em; white-space: nowrap; }
-.device-code-row .secondary { min-height: 44px; border-radius: 12px; font-size: 16px; }
+.device-code { display: grid; align-self: stretch; gap: 8px; margin-top: 4px; }
+.checkout-handoff .device-code-label { color: var(--foreground); font-size: 15px; font-weight: 600; }
+.device-code-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.device-code-value { padding: 8px 16px; border: 1px solid var(--border); border-radius: 9px; background: var(--muted); color: var(--foreground); font-size: 28px; font-weight: 600; line-height: 1.2; letter-spacing: .08em; white-space: nowrap; }
 .checkout-handoff .device-code-hint { font-size: 15px; }
 .checkout-handoff .device-code-status { min-height: 1.4em; font-size: 14px; }
 
 /* Finish Setup (PROTO #route-finish-setup): connected tools apart from the ones that can be added (E8). */
-.setup-main.step-finish-setup { width: min(1180px, calc(100% - 64px)); }
-.finish-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; align-items: start; }
+.finish-grid { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 22px; }
 .finish-grid.has-history { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
 .finish-tools { padding: 18px 18px 16px; }
-.finish-tools fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-.finish-tools legend { margin: 0 0 6px; padding: 0; font-size: 21px; font-weight: 650; letter-spacing: -.015em; }
-.finish-group { margin: 8px 0 6px; color: var(--muted); font-size: 14px; font-weight: 650; letter-spacing: .06em; text-transform: uppercase; }
-.tool-connected { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; }
-.tool-connected li { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px; border-radius: 12px; background: #f1f2fb; font-size: 17px; font-weight: 550; }
-.tool-installed { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 14px; font-weight: 400; }
-.tool-installed svg { width: 14px; height: 14px; color: var(--violet); }
+.finish-tools fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.finish-tools legend { margin: 0 0 6px; padding: 0; font-size: 21px; font-weight: 575; letter-spacing: -.03em; }
+.finish-group { margin: 8px 0 6px; color: var(--muted-foreground); font-size: 14px; font-weight: 620; letter-spacing: .06em; text-transform: uppercase; }
+.tool-connected { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.tool-connected li { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px; border-radius: 12px; background: var(--muted); font-size: 17px; font-weight: 550; }
+.tool-installed { display: flex; align-items: center; gap: 4px; color: var(--muted-foreground); font-size: 14px; font-weight: 400; }
+.tool-installed svg { width: 14px; height: 14px; color: var(--accent-foreground); }
 .tool-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
-.tool-option { display: grid; grid-template-columns: 26px 36px 1fr; align-items: center; gap: 12px; min-height: 48px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 12px; background: #fff; cursor: pointer; font-size: 17px; font-weight: 550; }
-.tool-option:has(input:checked) { border-color: #c8cdf1; background: #eef0fd; }
-.tool-option:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 3px; }
+.tool-option { display: grid; grid-template-columns: 26px 36px 1fr; align-items: center; gap: 12px; min-height: 48px; padding: 6px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); font-size: 17px; font-weight: 550; cursor: pointer; }
+.tool-option:has(input:checked) { border-color: var(--accent-border); background: var(--place-active); }
+.tool-option:has(input:focus-visible) { outline: 3px solid var(--ring); outline-offset: 3px; }
 .tool-option input { position: absolute; opacity: 0; pointer-events: none; }
-.tool-option .tick { display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid var(--edge); border-radius: 6px; color: #fff; }
+.tool-option .tick { display: grid; place-items: center; width: 24px; height: 24px; border: 2px solid var(--control-edge); border-radius: 6px; color: var(--primary-foreground); }
 .tool-option .tick svg { width: 16px; height: 16px; visibility: hidden; }
-.tool-option:has(input:checked) .tick { border-color: var(--violet-bright); background: var(--violet-bright); }
+.tool-option:has(input:checked) .tick { border-color: var(--primary); background: var(--primary); }
 .tool-option:has(input:checked) .tick svg { visibility: visible; }
 .connections { display: grid; gap: 8px; margin-top: 10px; }
-.connection { border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.connection { border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .connection > [data-slot="collapsible-fold-trigger"] { border-color: transparent; font-size: 17px; }
 .connection-title { display: flex; align-items: center; gap: 12px; }
 .connection-title .tool-mark { width: 30px; height: 30px; }
 .connection-title .tool-mark img { width: 26px; height: 26px; }
 /* The copy status and the guide link share the last line, so the status appearing moves nothing. */
-.connection-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row dense; column-gap: 16px; padding: 0 20px 12px; color: var(--muted); font-size: 16px; }
+.connection-body { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row dense; column-gap: 16px; padding: 0 20px 12px; color: var(--muted-foreground); font-size: 16px; }
 .connection-body > :is(ol, .connection-copy) { grid-column: 1 / -1; }
 .connection-body > .connection-status { grid-column: 2; align-self: center; }
 .connection-body > .connection-guide { grid-column: 1; justify-self: start; }
-.connection-body ol { margin: 2px 0 10px; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 4px; }
-.connection-body ol li { display: grid; grid-template-columns: 26px 1fr; gap: 14px; align-items: center; counter-increment: step; }
-.connection-body ol li::before { content: counter(step); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: #e9ecf8; color: var(--ink); font-size: 14px; }
-.connection-body code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 15px; color: var(--ink); overflow-wrap: anywhere; }
-.connection-copy { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: center; margin-top: 8px; }
-.connection-copy code { display: block; padding: 8px 14px; border: 1px solid var(--line); border-radius: 10px; background: #f6f7fc; font-size: 16px; }
-.connection-copy .secondary { min-height: 44px; border-radius: 12px; font-size: 16px; }
+.connection-body ol { display: grid; gap: 4px; margin: 2px 0 10px; padding: 0; list-style: none; counter-reset: step; }
+.connection-body ol li { display: grid; grid-template-columns: 26px 1fr; align-items: center; gap: 14px; counter-increment: step; }
+.connection-body ol li::before { content: counter(step); display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--muted); color: var(--foreground); font-size: 14px; }
+/* Its monospace face is My Work's (`font-terminal`, finish-setup-screen.tsx). */
+.connection-body code { color: var(--foreground); font-size: 15px; overflow-wrap: anywhere; }
+.connection-copy { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 14px; margin-top: 8px; }
+.connection-copy code { display: block; padding: 8px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--muted); font-size: 16px; }
 .connection-body .connection-commands { margin: 12px 0 12px; }
 .connection-body .connection-commands li::before { content: none; }
 .connection-body .connection-commands li { grid-template-columns: 1fr; gap: 0; }
-.connection-status { color: var(--muted); font-size: 14px; }
+.connection-status { color: var(--muted-foreground); font-size: 14px; }
 /* The guide link is a 44px target (E8). */
 .connection-guide { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; font-size: 16px; }
 .connection-guide svg { width: 16px; height: 16px; }
 .history-panel { padding: 24px 24px 22px; }
-.history-panel h2 { font-size: 21px; font-weight: 650; letter-spacing: -.015em; }
-.history-panel > p { margin-top: 8px; color: var(--muted); font-size: 16px; line-height: 1.5; }
-.history-count { margin-top: 16px; padding: 12px 18px; border: 1px solid #e0e4f2; border-radius: 12px; background: rgba(255, 255, 255, .6); font-size: 17px; font-weight: 550; }
-.history-permission { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; margin-top: 18px; color: #2b3043; font-size: 16px; cursor: pointer; }
-.history-permission input { width: 22px; height: 22px; margin: 1px 0 0; flex: none; accent-color: var(--violet); }
+.history-panel h2 { font-size: 21px; font-weight: 575; letter-spacing: -.03em; }
+.history-panel > p { margin-top: 8px; color: var(--muted-foreground); font-size: 16px; line-height: 1.5; }
+.history-count { margin-top: 16px; padding: 12px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--muted); font-size: 17px; font-weight: 550; }
+.history-permission { display: flex; align-items: flex-start; gap: 12px; min-height: 44px; margin-top: 18px; color: var(--foreground); font-size: 16px; cursor: pointer; }
+.history-permission input { flex: none; width: 19px; height: 19px; margin: 2px 0 0; accent-color: var(--accent-foreground); }
 .history-actions { display: flex; flex-direction: column; align-items: stretch; gap: 6px; margin-top: 14px; }
 .history-actions .setup-hint { margin-top: 0; }
-.history-actions .text-action { align-self: flex-start; color: var(--violet); text-decoration-color: currentColor; }
+.history-actions .text-action { align-self: flex-start; }
 .history-done { margin-top: 16px; font-size: 17px; }
 /* What a run that skipped some memories says they were: the quieter second line of the receipt. */
-.history-done .history-done-rest { margin-top: 4px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+.history-done .history-done-rest { margin-top: 4px; color: var(--muted-foreground); font-size: 15px; line-height: 1.45; }
 /* A run found running after a reload: its line, and Stop beside it (under it on a phone). */
 .history-running { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-top: 16px; }
 .history-running .history-done { margin-top: 0; }
 /* A run the person stopped (E9): a quiet status, not an error, at the hint size so Finish Setup's bottom row stays on
    the first 1440×900 screen (the panel must not outgrow the tools column beside it). */
-.history-stopped { margin-top: 14px; color: var(--muted); font-size: 15px; line-height: 1.45; }
+.history-stopped { margin-top: 14px; color: var(--muted-foreground); font-size: 15px; line-height: 1.45; }
 .history-stopped p + p { margin-top: 4px; }
-.history-stopped-title { color: var(--ink); font-size: 16px; font-weight: 650; }
+.history-stopped-title { color: var(--foreground); font-size: 16px; font-weight: 620; }
 
 /* Import (PROTO #route-import). */
-.setup-main.step-import { width: min(800px, calc(100% - 64px)); }
 .import-panel { padding: 28px 32px; }
 .import-status { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
-.import-status .scan-status { color: var(--ink); font-size: 18px; font-weight: 600; }
-.import-count { color: var(--muted); font-size: 17px; }
+.import-status .scan-status { color: var(--foreground); font-size: 18px; font-weight: 600; }
+.import-count { color: var(--muted-foreground); font-size: 17px; }
 .import-panel .setup-hint { margin-top: 14px; }
 
-/* Launch (PROTO #route-launch): the picked tools joined to the brain (E10). */
+/* Launch (PROTO #route-launch): the picked tools joined to the brain (E10), in the brain mark's own orange. */
 .setup-main.step-launch { text-align: center; }
 .launch-stage { display: grid; justify-items: center; gap: 26px; margin: 12px 0 28px; }
 .launch-tools { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 22px; margin: 0; padding: 0 0 28px; list-style: none; }
-.launch-tools::after { content: ""; position: absolute; left: 50%; bottom: 0; width: 2px; height: 22px; background: var(--lavender-line); transform: translateX(-50%); }
-.launch-tools li { display: grid; justify-items: center; gap: 6px; color: var(--muted); font-size: 14px; }
-.launch-tools .tool-mark { width: 64px; height: 64px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+.launch-tools::after { content: ""; position: absolute; left: 50%; bottom: 0; width: 2px; height: 22px; background: var(--border); transform: translateX(-50%); }
+.launch-tools li { display: grid; justify-items: center; gap: 6px; color: var(--muted-foreground); font-size: 14px; }
+.launch-tools .tool-mark { width: 64px; height: 64px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); }
 .launch-tools .tool-mark img { width: 40px; height: 40px; }
-.launch-tools .tool-mark.is-letters { border-color: var(--edge); font-size: 20px; }
-.launch-brain { display: block; width: 96px; height: 96px; color: #d86441; }
+.launch-tools .tool-mark.is-letters { border-color: var(--control-edge); font-size: 20px; }
+.launch-brain { display: block; width: 96px; height: 96px; color: var(--brand-mark); }
 .step-launch .page-heading { margin-bottom: 8px; }
 .step-launch .setup-actions { justify-content: center; }
-.step-launch .setup-actions-forward { margin-left: 0; }
 
 /* What's next? (PROTO #route-workspace). */
-.setup-main.step-workspace { width: min(1000px, calc(100% - 64px)); }
 .step-workspace:has(> .has-results) .page-heading { text-align: left; }
 .step-workspace:has(> .has-results) .page-heading .lead { margin-inline: 0; }
 .workspace-search { text-align: left; }
 /* A visible label above the field, 18px field text, an outlined Search (E11). */
-.workspace-label { display: block; margin-bottom: 8px; font-size: 19px; font-weight: 650; }
-.workspace-field { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 8px 8px 8px 18px; border: 1.5px solid #6c70e6; border-radius: 18px; background: var(--memory-surface); box-shadow: 0 6px 24px rgba(75, 70, 200, .08); }
-.workspace-field > svg { flex: none; width: 22px; height: 22px; color: var(--muted); }
-.workspace-field input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; color: var(--ink); font-size: 18px; text-overflow: ellipsis; }
+.workspace-label { display: block; margin-bottom: 8px; font-size: 19px; font-weight: 600; }
+.workspace-field { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 8px 8px 8px 18px; border: 1px solid var(--control-edge); border-radius: 14px; background: var(--card); box-shadow: var(--control-shadow); }
+.workspace-field > svg { flex: none; width: 22px; height: 22px; color: var(--muted-foreground); }
+.workspace-field input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; color: var(--foreground); font-size: 18px; text-overflow: ellipsis; }
 .workspace-field input:focus-visible { outline: 0; }
-.workspace-field:has(input:focus-visible) { outline: 3px solid var(--focus); outline-offset: 4px; }
-.workspace-field input::placeholder { color: #6a6f8f; opacity: 1; }
-.workspace-field .secondary { min-height: 46px; padding: 8px 22px; border-radius: 12px; }
+.workspace-field:has(input:focus-visible) { outline: 3px solid var(--ring); outline-offset: 4px; }
+.workspace-field input::placeholder { color: var(--muted-foreground); opacity: 1; }
+.workspace-field .secondary { min-height: 46px; padding: 8px 22px; }
 .query-options { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 24px; }
-.query-options button { min-height: 48px; max-width: 100%; padding: 8px 22px; border: 1px solid var(--edge); border-radius: 999px; background: rgba(255, 255, 255, .8); color: #3f4459; font-size: 17px; line-height: 1.35; text-align: left; white-space: normal; }
-.query-options button:hover { border-color: var(--violet); color: var(--violet); }
-.workspace-status { margin-top: 22px; color: var(--muted); font-size: 17px; }
+.query-options button { max-width: 100%; min-height: 48px; padding: 8px 22px; border: 1px solid var(--control-edge); border-radius: 999px; background: var(--card); color: var(--foreground); font-size: 16px; line-height: 1.35; text-align: left; white-space: normal; }
+.query-options button:hover { background: var(--muted); }
+.workspace-status { margin-top: 22px; color: var(--muted-foreground); font-size: 17px; }
 .has-results .workspace-status { text-align: left; }
 .workspace-results, .kept-notes { display: grid; gap: 14px; margin-top: 14px; text-align: left; }
-.notes-title { margin: 24px 0 0; color: var(--muted); font-size: 19px; font-weight: 550; text-align: left; }
-.workspace-card { padding: 18px 22px 12px; border-color: #dfe3f0; }
-.workspace-card h2 { font-size: 20px; font-weight: 650; letter-spacing: -.015em; }
-.workspace-card .body { margin-top: 6px; color: #3d4270; font-size: 16px; line-height: 1.5; }
+.notes-title { margin: 24px 0 0; color: var(--muted-foreground); font-size: 19px; font-weight: 550; text-align: left; }
+.workspace-card { padding: 18px 22px 12px; }
+.workspace-card h2 { font-size: 20px; font-weight: 575; letter-spacing: -.03em; }
+.workspace-card .body { margin-top: 6px; color: var(--muted-foreground); font-size: 16px; line-height: 1.5; }
 .workspace-card .footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 20px; margin-top: 6px; }
-.workspace-card .source { color: var(--metadata); font-size: 15px; }
+.workspace-card .source { color: var(--muted-foreground); font-size: 15px; }
 .workspace-card .card-actions { display: flex; align-items: center; gap: 16px; margin-left: auto; }
-.workspace-card .card-actions .text-action { color: var(--violet); text-decoration-color: currentColor; }
-.workspace-card .card-actions .secondary { min-height: 44px; padding: 6px 20px; border-radius: 12px; font-size: 16px; }
-.workspace-card textarea { display: block; width: 100%; min-height: 72px; margin-top: 14px; padding: 14px 16px; border: 1px solid var(--edge); border-radius: 10px; background: #fff; font-size: 17px; line-height: 1.5; resize: vertical; }
+.workspace-card textarea { display: block; width: 100%; min-height: 72px; margin-top: 14px; padding: 14px 16px; border: 1px solid var(--control-edge); border-radius: 9px; background: var(--card); font-size: 17px; line-height: 1.5; resize: vertical; }
 .workspace-card .setup-error, .step-workspace .setup-error { margin-top: 14px; }
 
-/* Tablet. */
+/* Tablet (Codex's 1100px and 850px steps). */
 @media (max-width: 1100px) {
-  .reveal-sets { grid-template-columns: 1fr; max-width: 640px; margin-inline: auto; }
-  .checkout-grid, .finish-grid.has-history { grid-template-columns: 1fr; }
-  .reveal-area-row { grid-template-columns: 64px minmax(0, 1fr) auto; }
-  .reveal-chips { grid-column: 2 / -1; justify-content: flex-start; }
-  .reveal-evidence-trigger { grid-column: 2 / -1; justify-self: start; }
+  .setup-header-inner { padding: 0 26px; }
+  .setup-main { padding-inline: 38px; }
+  .finish-grid.has-history { grid-template-columns: 1fr; }
 }
 @media (max-width: 850px) {
-  .setup-header { grid-template-columns: auto 1fr; padding: 12px 20px; row-gap: 10px; }
-  .setup-header .step-bar { grid-column: 1 / -1; grid-row: 2; justify-self: center; }
-  .memory-cards { grid-template-columns: 1fr; gap: 20px; max-width: 480px; margin-inline: auto; }
-  .scan-panel { padding: 28px 24px; }
+  .step-bar li:not(:last-child)::after { width: 18px; margin-inline: 3px; }
   .tool-options { grid-template-columns: 1fr; }
 }
 
-/* Phone (PROTO max-width:560px block): the header is one row (logo, the bar's marks with the current step, the
-   language menu), every control stays at least 44px tall, and no text is under 14px. */
-@media (max-width: 560px) {
-  .setup-header { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; padding: 10px 16px; }
-  .setup-header .step-bar { grid-column: auto; grid-row: auto; justify-self: center; }
-  .setup-header .brand { width: 34px; height: 34px; }
-  .setup-lang-select { max-width: 116px; padding-right: 30px; background-position: right 10px center; font-size: 15px; }
-  .step-bar li { width: 26px; gap: 0; font-size: 14px; }
-  .step-bar li + li::before { top: 8px; right: calc(50% + 9px); width: 14px; }
-  .step-bar ol { gap: 6px; }
-  .step-mark { width: 18px; height: 18px; }
-  .step-mark svg { width: 11px; height: 11px; }
-  .step-bar li[data-state="current"] .step-mark { box-shadow: inset 0 0 0 3px #fff; }
-  .step-bar .step-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
-  .step-count { display: block; margin-top: 4px; color: var(--violet); font-size: 14px; font-weight: 600; line-height: 1.2; text-align: center; }
-  .setup-main, .setup-main.step-install, .setup-main.step-reveal, .setup-main.step-checkout, .setup-main.step-finish-setup, .setup-main.step-import, .setup-main.step-workspace { width: calc(100% - 32px); margin: 20px auto 32px; }
-  .page-heading { margin-bottom: 20px; }
-  .cmem-setup .primary { min-height: 50px; padding: 10px 20px; font-size: 17px; }
-  .cmem-setup .secondary { min-height: 48px; font-size: 16px; }
-  .setup-actions :is(.primary, .secondary), .history-actions .secondary, .history-running .secondary { width: 100%; }
-  /* Back keeps its own line at the top of the row; the forward buttons stack full width under it. */
-  .setup-actions { flex-direction: column; align-items: stretch; gap: 10px; margin-top: 22px; }
-  .setup-actions-forward { flex-direction: column; align-items: stretch; margin-left: 0; gap: 10px; }
+/* Phone (Codex's 680px step): a 57px bar, 18px page sides, the step names under their marks, the options stacked, the
+   bottom row's buttons sharing one line. Every control stays at least 44px tall and no text is under 14px. */
+@media (max-width: 680px) {
+  .setup-header { height: 57px; }
+  .setup-header-inner { gap: 8px; padding: 0 18px; }
+  .setup-main, .setup-main.step-install, .setup-main.step-checkout, .setup-main.step-finish-setup, .setup-main.step-import, .setup-main.step-workspace { max-width: none; padding: 24px 18px 30px; }
+  .step-bar ol { flex-wrap: nowrap; align-items: flex-start; justify-content: space-between; gap: 6px; margin-bottom: 18px; }
+  .step-bar li { flex: 1 1 0; flex-direction: column; gap: 4px; min-width: 0; text-align: center; }
+  /* Only the current step's name shows (the others are hidden below), whole on one line: its column takes the room it
+     needs, so no name breaks inside a word ("Инструменты", "Ferramentas" are wider than a fifth of 354px). */
+  .step-bar li[data-state="current"] { flex: 1 0 auto; white-space: nowrap; }
+  /* Kept for screen readers, hidden on the phone's narrow screen: the step names other than the current one, and the
+     three lines of the storage option not chosen (two compact options, Codex D16). */
+  .step-bar li:not([data-state="current"]) .step-name,
+  .memory-card:not(:has(.memory-radio:checked)) .card-gets { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .step-bar li:not(:last-child)::after { display: none; }
+  .step-mark { width: 22px; height: 22px; }
+  .page-heading { margin-bottom: 18px; }
+  .page-heading h1 { margin-bottom: 8px; }
+  .page-heading .lead { font-size: 16px; line-height: 1.52; }
+  .setup-actions :is(.primary, .secondary), .setup-actions-forward, .scan-recovery > * { flex: 1 1 auto; }
+  .setup-actions-start { flex-basis: 100%; }
+  .history-actions .secondary, .history-running .secondary { width: 100%; }
   .install-form > .setup-actions {
     position: sticky;
     bottom: 0;
     z-index: 2;
-    margin-inline: -16px;
-    padding: 10px 16px max(10px, env(safe-area-inset-bottom));
-    border-top: 1px solid var(--line);
+    margin-inline: -18px;
+    padding: 10px 18px max(10px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--border);
     background: var(--background);
   }
   .install-form :is(input, select, button) { scroll-margin-bottom: 84px; }
-  .cmem-setup .setup-back { align-self: flex-start; }
-  .setup-waiting { max-width: none; text-align: left; }
-  .panel { padding: 18px; border-radius: 18px; }
+  .setup-waiting { max-width: none; }
+  .panel { padding: 18px; border-radius: 12px; }
   .install-form .panel { padding: 18px; }
   .install-agent-options, .install-skill-options { grid-template-columns: 1fr; }
   .install-skill-options { max-height: 360px; }
   /* The folded row's summary takes its own line under the label. */
   .install-options > [data-slot="collapsible-fold-trigger"] { flex-wrap: wrap; }
   .install-options [data-slot="fold-trigger-count"] { flex-basis: 100%; padding-left: 24px; }
-  .scan-panel { padding: 22px 18px; }
-  .scan-agents { gap: 12px; margin-bottom: 24px; }
-  .scan-agents li { grid-template-columns: 26px 32px 1fr; gap: 10px; font-size: 17px; }
-  .scan-agents .check { width: 26px; height: 26px; }
-  .scan-agents .check svg { width: 15px; height: 15px; }
+  .scan-agents { gap: 12px; margin-bottom: 20px; }
+  .scan-agents li { grid-template-columns: 26px 32px 1fr; gap: 10px; font-size: 16px; }
   .scan-agents .count { grid-column: 3; margin-top: -8px; font-size: 15px; }
   .scan-meter { gap: 12px; }
-  .scan-percent { font-size: 17px; }
-  .scan-status { font-size: 16px; }
-  /* The thumbnail stays 64px on phones (E4); the name sits beside it, not under it. */
-  .reveal-area-row { grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding: 10px; }
-  .reveal-chips, .reveal-evidence-trigger { grid-column: 1 / -1; }
-  .reveal-evidence { margin: 0 12px; }
-  .memory-cards { gap: 16px; max-width: 420px; }
-  .memory-art { height: 190px; }
-  /* The tool names around the phone are 14px at the least (E5); the card's line names them again. */
-  .agent img { width: 28px; height: 28px; }
-  .card-copy { padding: 4px 18px 18px; }
-  .card-title { font-size: 23px; }
-  .card-price { font-size: 16px; }
-  .checkout-receipt { padding: 8px 18px 18px; }
-  .receipt dt, .receipt dd { font-size: 16px; }
-  .receipt .due dt, .receipt .due dd { font-size: 21px; }
-  .receipt s { margin-right: 8px; }
-  .checkout-notes, .checkout-terms { font-size: 15px; }
-  .checkout-handoff h2 { font-size: 19px; }
-  .checkout-handoff p { font-size: 16px; }
-  .device-code-value { font-size: 24px; padding: 8px 12px; }
+  .scan-percent { font-size: 16px; }
+  .scan-status { font-size: 15px; }
+  .reveal-area-row { gap: 12px; padding: 13px 2px; }
+  /* Tighter above the trial, so its button is whole on the first 390 × 844 screen with the sample's three rows. */
+  .reveal-trial { margin-top: 16px; padding-top: 14px; }
+  .reveal-evidence { padding-left: 54px; }
+  .reveal-sets { grid-template-columns: 1fr; }
+  /* Two compact options, so the chosen one and its button are on the first 390 × 844 screen (Codex D16): the option not
+     chosen keeps its name and price (its three lines are hidden above), and the line on what Cloud Sync syncs shows in
+     the plan choice in the compact size. */
+  .memory-cards { grid-template-columns: 1fr; gap: 9px; }
+  .memory-card { gap: 5px; padding: 13px 15px; }
+  .memory-card:has(.memory-radio:checked) { padding: 12px 14px; }
+  /* The whole card is the option's tap target (at least 100px tall), so its first row needs no 44px of its own. */
+  .memory-card-head { min-height: 0; }
+  .cloud-sync-offers .cloud-sync-about { margin: 2px 8px 4px; font-size: 14px; line-height: 1.4; }
+  .cloud-sync-offers p { margin-block: 4px; }
+  .card-gets { font-size: 14px; }
+  .cloud-sync-offers { margin-top: 12px; padding: 10px 12px; }
+  .receipt .due dd { font-size: 34px; }
+  .checkout-handoff h2 { font-size: 20px; }
+  .device-code-value { padding: 8px 12px; font-size: 24px; }
   .finish-tools { padding: 16px 14px 14px; }
   .finish-tools legend { font-size: 19px; }
   .tool-option { grid-template-columns: 24px 32px 1fr; gap: 10px; font-size: 16px; }
@@ -620,12 +541,12 @@
   .connection-copy code { font-size: 14px; }
   .history-panel h2 { font-size: 19px; }
   .history-panel > p, .history-permission { font-size: 15px; }
-  .history-count { font-size: 15px; padding: 12px 14px; }
-  .workspace-field { flex-wrap: wrap; padding: 8px 10px; border-radius: 16px; }
+  .history-count { padding: 12px 14px; font-size: 15px; }
+  .workspace-field { flex-wrap: wrap; padding: 8px 10px; border-radius: 12px; }
   .workspace-field input { flex-basis: calc(100% - 40px); }
   .workspace-field .secondary { width: 100%; }
   .query-options { gap: 8px; margin-top: 18px; }
-  .query-options button { min-height: 44px; padding: 8px 16px; font-size: 15px; border-radius: 20px; }
+  .query-options button { min-height: 44px; padding: 8px 16px; border-radius: 20px; font-size: 15px; }
   .workspace-status { font-size: 15px; }
   .workspace-card { padding: 16px 16px 12px; }
   .workspace-card h2 { font-size: 18px; }
@@ -636,5 +557,4 @@
 
 @media (prefers-reduced-motion: reduce) {
   .cmem-setup *, .cmem-setup *::before, .cmem-setup *::after { scroll-behavior: auto !important; }
-  .reveal-more-trigger svg { transition: none; }
 }

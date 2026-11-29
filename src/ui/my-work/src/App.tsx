@@ -115,8 +115,8 @@ export default function App() {
   // A `?theme=` address for this visit, else the person's saved choice (G8); the address one is never saved.
   const theme = useStore((state) => themeChoiceInUse(state.view))
   const finishSetup = useStore.use.finishSetup()
-  // G8: one theme for every screen, the loading and failed ones included; setup keeps its own light canvas.
-  useAppliedTheme(theme, page === 'setup')
+  // G8: one theme for every screen, the loading and failed ones and setup included.
+  useAppliedTheme(theme)
   // Once per mount, read from the store at effect time. Depending on the action
   // identity re-posted an open whenever that function was replaced.
   useEffect(() => { useStore.getState().reportOpen() }, [])

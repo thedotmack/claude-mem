@@ -1,23 +1,21 @@
-// The Reveal's three sets, read from the live work view snapshot as the extraction saves each one: goals (owner-goals),
-// then work (request groups), then rules (the build story's preferences). Nothing is invented: a set the run has not
-// reached yet is `null` (placeholders), and a finished run leaves an empty set empty.
+// The Reveal's sets, read from the live work view snapshot as the extraction saves each one: the focus areas and
+// requests its rows draw, and how many goals (owner-goals), request groups and rules (the build story's preferences)
+// were saved. The Reveal shows none of those three since design pass Phase 12 (they live in the app); it reads their
+// counts only to tell a scan that found nothing from one still being extracted. Nothing is invented: a set the run has
+// not reached yet is `null`, and a finished run leaves an empty set empty.
 import type { WorkViewRefreshState, WorkViewSnapshot } from '../live/work-view-api-types.ts'
 import { nextStepShown, toWorkModel } from '../live/to-work-model.ts'
 import { nextStepWords } from '../live/next-step-words.ts'
 import type { FocusArea, Request } from '../data.ts'
 
-/** data.ts AgentTool, spelled out so this file (and its node test) needs no app alias. */
-type AgentTool = 'claude' | 'codex' | 'gemini' | 'other'
-
-/** One overall request. New installs have no progress readings, so `progressPercent` is absent and no bar shows. */
-export interface RevealWork { id: string; title: string; agent: AgentTool; lastActiveAt: string; progressPercent?: number }
-export interface RevealGoal { id: string; rank: number; title: string; timesAsked: number; latestAt: string }
-export interface RevealRule { id: string; text: string; quote: string; quotedAt: string }
-/** `null` while that set is still being extracted. */
+/** Each count is `null` while that set is still being extracted. */
 export interface RevealSets {
-  goals: RevealGoal[] | null
-  work: RevealWork[] | null
-  rules: RevealRule[] | null
+  /** Goals the owner-goals run saved. */
+  goalCount: number | null
+  /** Request groups the run saved (the Reveal waits on these before it says an area has no work). */
+  workCount: number | null
+  /** Learned rules the owner can still see (on or suggested), each with a quote. */
+  ruleCount: number | null
   /** The same recorded areas, owner words and ordering used in My Work. Null until areas land or extraction ends. */
   focusAreas?: FocusArea[] | null
   /** Real requests with their recorded area placement; a title is never used to guess membership. */
@@ -43,7 +41,6 @@ export type SnapshotWithSetup = WorkViewSnapshot & {
   story?: { groups?: number; story: unknown } | null
 }
 
-const SHOWN = 5
 const pad = (value: number) => String(value).padStart(2, '0')
 
 /** `MM-DD HH:MM` in local time, the stamp formatPromptDay reads. */
@@ -54,12 +51,6 @@ export function promptStamp(at: string | number | null | undefined): string {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-/** Goal stamps are already the typed minute, `YYYY-MM-DD HH:MM` or a bare day. */
-const goalStamp = (at: string | null) => (at && /^\d{4}-\d{2}-\d{2}/.test(at) ? at.slice(5) : '')
-
-const toolFor = (platformSource: string | null | undefined): AgentTool =>
-  platformSource === 'claude' ? 'claude' : platformSource === 'codex' ? 'codex' : platformSource?.startsWith('gemini') ? 'gemini' : 'other'
-
 const RULE_SHOWN_STATUSES = new Set(['on', 'suggested'])
 
 export function revealFromSnapshot(snapshot: SnapshotWithSetup): RevealSets {
@@ -69,33 +60,16 @@ export function revealFromSnapshot(snapshot: SnapshotWithSetup): RevealSets {
   // An empty list is also present before extraction has found anything. Keep it loading until the run ends;
   // once an area is saved it can surface immediately, without waiting for work or rules to finish.
   const focusAreas = workModel.focusAreas.length ? workModel.focusAreas : finished ? [] : null
-
-  const goals: RevealGoal[] | null = snapshot.goals
-    ? [...snapshot.goals.areas].sort((left, right) => (left.rank ?? Infinity) - (right.rank ?? Infinity)).slice(0, SHOWN)
-      .map((item, index) => ({ id: item.id, rank: item.rank ?? index + 1, title: item.title, timesAsked: item.timesAsked ?? item.evidence.length, latestAt: goalStamp(item.latestAt) }))
-    : null
-
+  // A set the run has not reached yet stays loading until the run ends, then counts as empty.
+  const landed = (count: number | null) => count ?? (finished ? 0 : null)
   // Work comes from the request groups themselves, so a new install (prompts only, no observations) has it too.
-  const groups = snapshot.setup?.work ?? null
-  const work: RevealWork[] | null = groups
-    ? groups.slice(0, SHOWN).map((group) => ({
-      id: group.groupId,
-      title: group.title,
-      agent: toolFor(group.platform),
-      lastActiveAt: promptStamp(group.lastActiveAt),
-      // A review without evidence (every new install) has no percent: no bar.
-      ...(group.progressPercent !== null ? { progressPercent: group.progressPercent } : {}),
-    }))
-    : null
-
-  const learned = (snapshot.rules ?? []).filter((rule) => RULE_SHOWN_STATUSES.has(rule.status) && rule.quotes.length)
-  const rules: RevealRule[] | null = snapshot.story?.story || learned.length
-    ? [...learned].sort((left, right) => right.timesSeen - left.timesSeen).slice(0, SHOWN)
-      .map((rule) => ({ id: rule.ruleId, text: rule.when ? `${rule.when}: ${rule.then}` : rule.then, quote: rule.quotes[0].quote, quotedAt: promptStamp(rule.quotes[0].at) }))
-    : null
-
+  const groups = snapshot.setup?.work
+  // Rules land with the story; dismissed rules and unquoted ones do not count.
+  const learned = (snapshot.rules ?? []).filter((rule) => RULE_SHOWN_STATUSES.has(rule.status) && rule.quotes.length).length
   return {
-    goals: goals ?? (finished ? [] : null), work: work ?? (finished ? [] : null), rules: rules ?? (finished ? [] : null),
+    goalCount: landed(snapshot.goals ? snapshot.goals.areas.length : null),
+    workCount: landed(groups ? groups.length : null),
+    ruleCount: landed(snapshot.story?.story || learned ? learned : null),
     focusAreas, requests: workModel.requests, requestReadErrorCount: workModel.requestReadErrors.length,
   }
 }

@@ -1,5 +1,5 @@
 import { ArrowLeftIcon, CopyIcon, ExternalLinkIcon, InfoIcon } from 'lucide-react'
-import { useState, type ComponentProps, type ReactNode } from 'react'
+import { useEffect, useState, type ComponentProps, type ReactNode, type Ref, type RefObject } from 'react'
 import { SaveButton } from '@/components/save-button'
 import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -23,11 +23,18 @@ export function PrivateWorkViewLink() {
   </a>
 }
 
-/** Every screen's title block: one title size and one lead size per width (setup.css). The page moves focus to the h1. */
+/**
+ * A setup screen's title in My Work's page title type (design pass Phase 12: setup looks like the app): the same
+ * classes My Work's pages give their h1 (components/app-shell.tsx), 34px on a phone and clamp(38px, 3.55vw, 53px) from
+ * 768px. Screens that draw their own title block (launch, workspace) use it too.
+ */
+export const SETUP_TITLE_CLASS = 'text-page-title-phone md:text-page-title'
+
+/** Every screen's title block: one title size and one lead size per width. The page moves focus to the h1. */
 export function PageHeading({ id, title, lead }: { id: string; title: ReactNode; lead?: ReactNode }) {
   return (
     <div className="page-heading">
-      <h1 id={id} tabIndex={-1}>{title}</h1>
+      <h1 id={id} tabIndex={-1} className={SETUP_TITLE_CLASS}>{title}</h1>
       {lead && <p className="lead">{lead}</p>}
     </div>
   )
@@ -69,13 +76,14 @@ export function ToolMark({ id, name, className }: { id: string; name: string; cl
   )
 }
 
-/** The look of a setup button: the screen's one navy button, an outlined one, or quiet text. */
+/** The look of a setup button: the screen's one filled button, an outlined one, or quiet text. */
 type SetupButtonLook = 'primary' | 'outline' | 'text'
 const SETUP_BUTTON_CLASS: Record<SetupButtonLook, string> = { primary: 'primary', outline: 'secondary', text: 'text-action' }
 
 /**
- * The shared Button (its touch size, cursors, aria-disabled and busy behaviour) in the setup palette: `bare` drops
- * My Work's own look and setup.css draws the navy, outlined or text one.
+ * The shared Button (its touch size, cursors, aria-disabled and busy behaviour): `bare` drops the primitive's own look
+ * and setup.css draws the filled, outlined or text one from My Work's tokens, as Codex draws its `.btn.primary`, `.btn`
+ * and `.textbtn` (design pass Phase 12).
  */
 export function SetupButton({ look = 'primary', className, type = 'button', ...props }: ComponentProps<typeof Button> & { look?: SetupButtonLook }) {
   return <Button type={type} variant="bare" className={cn(SETUP_BUTTON_CLASS[look], className)} {...props} />
@@ -97,32 +105,50 @@ const BACK_WAIT_WORDS: Record<SetupBackWait, string> = {
 export interface SetupBack { onBack: () => void; waitsFor: SetupBackWait | null }
 
 /**
- * Every screen's bottom row (plan Phase 8): Back on the left, always in the same slate style; on the right the line
- * saying what a dimmed button waits for, an optional outlined button, and the screen's one navy button.
+ * Every screen's bottom row, in Codex's order (design pass Phase 12, design.css `.footeracts`): the screen's way forward
+ * first (its one filled button, then any outlined one), then Back in one outlined style, then the line saying what a
+ * dimmed button waits for, then the screen's quiet text links (`after`). Left-aligned; on a phone the buttons share the
+ * row and the links wrap under them.
  */
-export function SetupActions({ back, start, waiting, className, children }: {
+export function SetupActions({ back, start, waiting, after, className, children, ref }: {
   back?: SetupBack | null
   /** What the first screen, which has no Back, keeps on the row's left (the install's reinstall choice). */
   start?: ReactNode
-  waiting?: ReactNode; className?: string; children?: ReactNode
+  waiting?: ReactNode
+  /** Quiet text links after Back ("Annual or local setup"). */
+  after?: ReactNode
+  className?: string; children?: ReactNode
+  /** The row itself, for a screen that scrolls it into view (SetupRefusal). */
+  ref?: Ref<HTMLDivElement>
 }) {
   const { t } = useI18n()
   const line = waiting ?? (back?.waitsFor ? t(BACK_WAIT_WORDS[back.waitsFor]) : null)
   return (
-    <div className={cn('setup-actions', className)}>
+    <div ref={ref} className={cn('setup-actions', className)}>
       {start && <div className="setup-actions-start">{start}</div>}
+      <div className="setup-actions-forward">{children}</div>
       {back && (
-        <SetupButton look="text" className="setup-back" onClick={back.onBack}
+        <SetupButton look="outline" className="setup-back" onClick={back.onBack}
           aria-disabled={back.waitsFor ? true : undefined} aria-describedby={back.waitsFor && line ? SETUP_WAITING_LINE_ID : undefined}>
           <ArrowLeftIcon aria-hidden="true" />{t('Back')}
         </SetupButton>
       )}
-      <div className="setup-actions-forward">
-        {line && <p id={SETUP_WAITING_LINE_ID} className="setup-waiting">{line}</p>}
-        {children}
-      </div>
+      {line && <p id={SETUP_WAITING_LINE_ID} className="setup-waiting">{line}</p>}
+      {after}
     </div>
   )
+}
+
+/**
+ * A refused hand-off on the screen that sends it again (setup-page.tsx HandOffFailure 'screen'): the page's alert, drawn
+ * right above that screen's bottom row, whose button then says "Retry saving choice" (design pass Phase 12, Codex D16).
+ * The alert lands where the button was and pushes the row down, below the first screen at 390 × 844 and at 1440 × 900
+ * (measured 2026-11-29 on the sample), so when it appears the page scrolls just far enough to show `row` again (the
+ * screen passes its bottom row, SetupActions' `ref`): the outcome and its one retry are on screen together.
+ */
+export function SetupRefusal({ row, children }: { row: RefObject<HTMLElement | null>; children: ReactNode }) {
+  useEffect(() => { row.current?.scrollIntoView({ block: 'nearest' }) }, [row])
+  return <div className="setup-refusal">{children}</div>
 }
 
 /**
@@ -155,7 +181,7 @@ export function SetupError({ title, check, failure, detail = failure?.detail, ac
           <Collapsible className="setup-error-details">
             <CollapsibleFoldTrigger>{t('Details')}</CollapsibleFoldTrigger>
             {/* forceMount: the raw words stay in the document while folded (hidden), as a closed <details> kept them. */}
-            <CollapsibleContent forceMount className="setup-error-detail"><pre>{detail}</pre></CollapsibleContent>
+            <CollapsibleContent forceMount className="setup-error-detail"><pre className="font-terminal">{detail}</pre></CollapsibleContent>
           </Collapsible>
         )}
       </AlertDescription>

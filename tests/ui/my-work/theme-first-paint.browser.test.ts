@@ -23,7 +23,7 @@ failOnCiWithoutChrome('CI requires Chrome for the My Work first-paint theme regr
  * the first frame and the app agree: choices saved under the key My Work and Memory share (src/ui/theme-choice.ts,
  * design pass Phase 11), `?theme=`, unreadable or unknown values, and, while that key holds no choice, the theme My Work
  * saved in its display preferences before (kept from the versions the store migrates, dropped from others; a choice in
- * the shared key wins over it), and setup, which stays light.
+ * the shared key wins over it), and setup, which follows the same theme (design pass Phase 12).
  */
 const INDEX_HTML = resolve(REPOSITORY_ROOT, 'src/ui/my-work/index.html');
 const BUILT_INDEX_HTML = resolve(REPOSITORY_ROOT, 'plugin/ui/work-view/index.html');
@@ -45,11 +45,10 @@ function storeTheme(saved: string | null, shared: string | null, query: string, 
     href: () => href, writeUrl: () => {}, reportsUsage: false, sendUsage: () => {}, scrollToTop: () => {}, savedScrollY: () => null,
     storage: { getItem: (key) => items.get(key) ?? null, setItem: (key, value) => { items.set(key, value); }, removeItem: (key) => { items.delete(key); } },
   });
-  const { page } = store.getState().view;
-  return page === 'setup' ? 'light' : resolveTheme(themeChoiceInUse(store.getState().view), systemDark);
+  return resolveTheme(themeChoiceInUse(store.getState().view), systemDark);
 }
 
-(chromeExecutablePath ? it : it.skip)('the theme is on <html> in the first frame, as the store will draw it, for every case; setup stays light', async () => {
+(chromeExecutablePath ? it : it.skip)('the theme is on <html> in the first frame, as the store will draw it, for every case; setup follows it too', async () => {
   // The page has one mark where the script goes, and the build writes the script there from its one definition.
   const source = readFileSync(INDEX_HTML, 'utf8');
   expect(source.split(THEME_PRE_PAINT_MARK).length).toBe(2);
@@ -150,9 +149,13 @@ function storeTheme(saved: string | null, shared: string | null, query: string, 
       // An unknown ?theme= leaves the saved choice.
       cases.push({ query: '?theme=sepia', saved: preferences(other), shared: null, system, expected: other });
       cases.push({ query: '?theme=sepia', saved: null, shared: other, system, expected: other });
-      // The install funnel is light only, whatever the address, the saved choice or the system says.
-      cases.push({ query: '?setup=1&theme=dark', saved: preferences('dark'), shared: null, system, expected: 'light' });
-      cases.push({ query: '?setup=1', saved: null, shared: 'dark', system, expected: 'light' });
+      // The install funnel follows the same order as every page (design pass Phase 12): the address, then the saved choice
+      // in the shared key or the old preferences, then the system.
+      cases.push({ query: '?setup=1&theme=dark', saved: preferences('light'), shared: null, system, expected: 'dark' });
+      cases.push({ query: '?setup=1&theme=light', saved: null, shared: 'dark', system, expected: 'light' });
+      cases.push({ query: '?setup=1', saved: null, shared: 'dark', system, expected: 'dark' });
+      cases.push({ query: '?setup=1', saved: preferences('light'), shared: null, system, expected: 'light' });
+      cases.push({ query: '?setup=1', saved: null, shared: null, system, expected: system });
     }
     for (const { query, saved, shared, system, expected } of cases) {
       const frame = await firstFrame(query, saved, shared, system);

@@ -16,7 +16,7 @@ import { useStore, type Section } from '@/store'
 import { activePlace } from '@/store/slices/view-slice'
 import { MEMORY_PLACE, MY_WORK_PLACE_IDS, MY_WORK_PLACES, myWorkPlace, type MyWorkPlace, type MyWorkPlaceId } from '../../../app-places'
 import type { Translate } from './bits'
-import { CmemMark } from './brand'
+import { BrandName } from './brand'
 
 /** Each place's mark in the phone's bottom bar (Codex's phone mockups; Review Stack keeps the mark it had). */
 const PLACE_ICON: Record<MyWorkPlaceId, LucideIcon> = {
@@ -135,9 +135,8 @@ function BrandLink() {
   return (
     <Req ids={['R10.4']}>
       <a href={href} onClick={placeLinkPress(() => useStore.getState().goToPage('work'))}
-        className="touch-target-size inline-flex shrink-0 items-center gap-2 rounded-lg text-brand-phone whitespace-nowrap text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50 lg:gap-2.5 lg:text-brand">
-        <CmemMark className="size-7 text-brand-mark lg:size-8.5" />
-        <span>claude-mem</span>
+        className="touch-target-size inline-flex shrink-0 items-center rounded-lg text-foreground outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+        <BrandName />
       </a>
     </Req>
   )

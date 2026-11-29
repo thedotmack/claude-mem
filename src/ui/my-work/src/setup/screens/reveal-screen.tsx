@@ -1,33 +1,28 @@
-import { useId, useMemo, useState, type ReactNode } from 'react'
-import { ArrowRightIcon, ChevronRightIcon } from 'lucide-react'
-import { FocusArtwork } from '@/components/focus-artwork'
-import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Fragment, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ArrowRightIcon, ChevronRightIcon, RotateCwIcon } from 'lucide-react'
+import { FocusArtworkImage } from '@/components/focus-artwork'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { needsYou, type Request } from '@/data'
 import { formatPromptDay } from '@/lib/prompt-time'
 import { displayTime } from '@/lib/display-time'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { focusOverview, type FocusOverviewRow } from '@/live/focus-overview'
+import { DEFAULT_CLOUD_SYNC_OFFER } from '../../../../../shared/setup-funnel.ts'
 import type { RevealSets, SetupExtraction, SetupRecentPrompt, SetupScanAgent } from '../setup-data'
 import { promptStamp, recordedNextStepText } from '../setup-reveal'
-import { joinNames } from '../format'
-import { PageHeading, SetupActions, SetupButton, ToolMark, type SetupBack } from './shared'
+import { joinNames, offerPriceWords } from '../format'
+import { PageHeading, SetupActions, SetupButton, SetupRefusal, ToolMark, type SetupBack } from './shared'
 
-// The rows below repeat the selection My Work's focus board made (first areas, show all, suggested, search) so setup
-// can draw rows instead of its scaled-down board. The board was deleted in design pass Phase 7 (Focus areas lists every
-// kept area on its Current tab); the numbers stay setup's own, each with its reason.
+// The rows below repeat the selection My Work's focus board made (first areas, show all) so setup can draw rows instead
+// of its scaled-down board. The board was deleted in design pass Phase 7 (Focus areas lists every kept area on its
+// Current tab); the numbers stay setup's own, each with its reason.
 
 /**
- * Kept areas before "Show all <n> focus areas", the four My Work's board first showed. Reason (content-priority): at
- * 1440×900 a row is 100px with 10px between (measured 2026-11-16, sample data), and with four rows the bottom row ends
- * at 856px of 900; a fifth would push Continue off the first screen.
+ * Areas before "Show all <n> focus areas": three, as Codex's setup-found screen lists. Reason (content-priority):
+ * measured 2026-11-29 on the sample at 1440×900, the headline takes two rows and a row is 82px, so with three rows the
+ * trial's buttons end at about 850px of 900; a fourth row pushed them to 933px, off the first screen.
  */
-const FOCUS_OVERVIEW_FIRST_AREAS = 4
-/**
- * A search box past this many areas. It matched My Work's home board until the design pass (Phase 4) moved finding an
- * area to Find work; the reason is setup's own. Reason (search-accessible): eight rows take 870px at 1440 (same
- * measurement), the most that fit one 900px screen; past that, finding an area by eye takes scrolling.
- */
-const FOCUS_OVERVIEW_SEARCH_PAST = 8
+export const FOCUS_OVERVIEW_FIRST_AREAS = 3
 /**
  * Requests named in an area's folded work, and in the "still being sorted" list, before "<n> more in My Work": three,
  * as My Work's board card named. Reason (progressive-disclosure): the fold previews the work and counts the rest, which
@@ -85,41 +80,51 @@ function PromptsOnly({ agents, recentPrompts }: { agents: SetupScanAgent[]; rece
   )
 }
 
+/** One fact on an area's row: its words, and the tone of the fact that needs the person. */
+interface AreaFact { words: string; attention?: boolean }
+
 /**
- * One focus area as a row (E4): a small version of its picture, the name, one line, the counts, and its work folded.
- * "Explore this focus" stays as a quiet action under the line; in setup it opens the same work as the fold, as it did
- * on My Work's board here before (there is no area page to open during setup).
+ * One focus area as a row (design pass Phase 12, Codex's `.listrow` in setup-found): a small version of its picture, the
+ * name and its recorded counts. The whole row opens the area's work in place, as the card does in Claude D21 (there is
+ * no area page to open during setup): no "Explore this focus" or "Work & evidence" button of its own. The row is the
+ * fold's button inside the area's heading, so its name stays a heading and the row is one 44px+ target.
  */
 function AreaRow({ row, workLoading, incomplete }: { row: FocusOverviewRow; workLoading: boolean; incomplete: boolean }) {
   const { t } = useI18n()
-  const headingId = useId()
   const { area, requests: work, needsYou: waiting, working: moving } = row
   const active = work.filter((request) => !request.closed)
   const next = active.find(needsYou) ?? active.find((request) => request.state === 'working')
   const nextText = next ? recordedNextStepText(next, t) : null
+  // Requests already linked to this area count even while others are still being connected or could not be read.
+  const facts: AreaFact[] = [
+    ...(area.status === 'suggested' ? [{ words: t('Suggested focus') }] : []),
+    { words: workLoading && active.length === 0 ? t('Connecting work…') : interpolate(active.length === 1 ? t('{count} request') : t('{count} requests'), { count: active.length }) },
+    ...(waiting > 0 ? [{ words: interpolate(waiting === 1 ? t('{count} needs you') : t('{count} need you'), { count: waiting }), attention: true }] : []),
+    ...(moving > 0 ? [{ words: interpolate(t('{count} working'), { count: moving }) }] : []),
+    ...(incomplete ? [{ words: t('Some work could not be read') }] : []),
+  ]
   return (
     <li className="reveal-area">
       <Collapsible>
-        <div className="reveal-area-row">
-          <span className="reveal-thumb" aria-hidden="true"><FocusArtwork area={area} /></span>
-          <div className="reveal-area-text">
-            <h3 id={headingId}>{area.name}</h3>
-            <p>{area.goal ?? area.about ?? t('A recurring thread in your work.')}</p>
-            <CollapsibleTrigger asChild>
-              <SetupButton look="text" className="reveal-explore" aria-describedby={headingId}>{t('Explore this focus')}<ArrowRightIcon aria-hidden="true" /></SetupButton>
-            </CollapsibleTrigger>
-          </div>
-          <div className="reveal-chips">
-            {area.status === 'suggested' && <span className="reveal-chip">{t('Suggested focus')}</span>}
-            {waiting > 0 && <span className="reveal-chip is-attention">{interpolate(waiting === 1 ? t('{count} needs you') : t('{count} need you'), { count: waiting })}</span>}
-            {moving > 0 && <span className="reveal-chip is-working">{interpolate(t('{count} working'), { count: moving })}</span>}
-            {/* Requests already linked to this area count even while others are still being connected or could not be read. */}
-            {workLoading && active.length === 0 ? <span className="reveal-chip">{t('Connecting work…')}</span> : <span className="reveal-chip">{interpolate(active.length === 1 ? t('{count} request') : t('{count} requests'), { count: active.length })}</span>}
-            {incomplete && <span className="reveal-chip">{t('Some work could not be read')}</span>}
-          </div>
-          <CollapsibleFoldTrigger className="reveal-evidence-trigger" aria-describedby={headingId}>{t('Work & evidence')}</CollapsibleFoldTrigger>
-        </div>
+        <h3 className="reveal-area-heading">
+          <CollapsibleTrigger className="reveal-area-row">
+            <span className="reveal-thumb" aria-hidden="true">
+              <FocusArtworkImage area={area} />
+            </span>
+            <span className="reveal-area-text">
+              <span className="reveal-area-name text-row-title">{area.name}</span>
+              <span className="reveal-area-meta tabular">
+                {facts.map((fact, index) => <Fragment key={fact.words}>
+                  {index > 0 && <span className="reveal-area-sep" aria-hidden="true">·</span>}
+                  <span className={fact.attention ? 'is-attention' : undefined}>{fact.words}</span>
+                </Fragment>)}
+              </span>
+            </span>
+            <ChevronRightIcon className="reveal-area-chevron" aria-hidden="true" />
+          </CollapsibleTrigger>
+        </h3>
         <CollapsibleContent className="reveal-evidence">
+          <p className="reveal-goal">{area.goal ?? area.about ?? t('A recurring thread in your work.')}</p>
           {area.quotes[0] && <blockquote>“{area.quotes[0].quote}”<cite>{displayTime(formatPromptDay(area.quotes[0].at))}</cite></blockquote>}
           {!area.quotes.length && area.evidence && <p>{area.evidence}</p>}
           {area.timesAsked !== null && <p>{interpolate(t('Mentioned {count} times in the reviewed prompts'), { count: area.timesAsked })}</p>}
@@ -134,55 +139,42 @@ function AreaRow({ row, workLoading, incomplete }: { row: FocusOverviewRow; work
 }
 
 /**
- * The same saved areas as My Work, as rows (E4). Reading them never starts inference. Built here rather than through
- * My Work's overview, so this screen can drop the scaled-down board without changing the home page.
+ * The areas this scan found, as rows (design pass Phase 12, Codex D15): the first ones in the owner's order, "Show all
+ * {count} focus areas", and the requests still being sorted. The kept areas when there are any, else the suggested ones
+ * (a first scan suggests every area it finds). Finding an area, the suggested areas beside kept ones and "What else came
+ * through" live in the app. Reading them never starts inference.
  */
-function FocusAreaRows({ reveal, loading, workLoading, incomplete, emptyMessage, more }: {
-  reveal: RevealSets; loading: boolean; workLoading: boolean; incomplete: boolean; emptyMessage?: string
-  /** The last link on the line under the rows ("What else came through"). */
-  more?: ReactNode
+function FocusAreaRows({ listed, sorting, loading, workLoading, incomplete, emptyMessage }: {
+  listed: FocusOverviewRow[]; sorting: Request[]; loading: boolean; workLoading: boolean; incomplete: boolean; emptyMessage?: string
 }) {
   const { t } = useI18n()
   const sortingIds = useId()
   const [showAll, setShowAll] = useState(false)
-  const [showSuggestions, setShowSuggestions] = useState(false)
   const [showSorting, setShowSorting] = useState(false)
-  const [query, setQuery] = useState('')
-  const overview = useMemo(() => focusOverview(reveal.focusAreas ?? [], reveal.requests ?? []), [reveal.focusAreas, reveal.requests])
-  // The board's selection: kept areas first, suggested ones on request, both searched.
-  const searching = query.trim().length > 0
-  const matches = ({ area }: FocusOverviewRow) => `${area.name} ${area.goal ?? ''} ${area.about ?? ''}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())
-  const kept = searching ? overview.areas.filter(matches) : showAll ? overview.areas : overview.areas.slice(0, FOCUS_OVERVIEW_FIRST_AREAS)
-  const suggested = searching ? overview.suggested.filter(matches) : overview.suggested
-  const visible = overview.areas.length && !showSuggestions && !searching ? kept : [...kept, ...suggested]
-  const sorting = overview.sorting.filter((request) => !request.closed)
+  const visible = showAll ? listed : listed.slice(0, FOCUS_OVERVIEW_FIRST_AREAS)
+  const showAllLink = listed.length > FOCUS_OVERVIEW_FIRST_AREAS
   return (
     <section className="reveal-areas" aria-labelledby="reveal-areas-heading" aria-busy={loading}>
-      <h2 id="reveal-areas-heading">{t('Your focus areas')}{overview.areas.length > 0 && <span className="tabular"> · {overview.areas.length}</span>}</h2>
-      {overview.areas.length + overview.suggested.length > FOCUS_OVERVIEW_SEARCH_PAST && (
-        <label className="reveal-search"><span className="sr-only">{t('Find a focus area')}</span><input type="search" placeholder={t('Find a focus area…')} value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-      )}
+      <h2 id="reveal-areas-heading" className="sr-only">{t('Your focus areas')}</h2>
       {loading && visible.length === 0 ? <div className="reveal-areas-empty" role="status"><p>{t('Finding the threads in your work…')}</p></div>
-        : visible.length === 0 ? <p className="reveal-areas-empty">{searching ? t('No focus areas match your search.') : emptyMessage ?? t('No focus areas found in this scan. You can continue setup and review your work later.')}</p>
+        : visible.length === 0 ? <p className="reveal-areas-empty">{emptyMessage ?? t('No focus areas found in this scan. You can continue setup and review your work later.')}</p>
           : <ol className="reveal-area-list">{visible.map((row) => <AreaRow key={row.area.id} row={row} workLoading={workLoading} incomplete={incomplete} />)}</ol>}
-      <div className="reveal-links">
-        {!searching && overview.areas.length > FOCUS_OVERVIEW_FIRST_AREAS && <SetupButton look="text" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? t('Show priority areas') : interpolate(t('Show all {count} focus areas'), { count: overview.areas.length })}</SetupButton>}
-        {overview.areas.length > 0 && overview.suggested.length > 0 && <SetupButton look="text" aria-expanded={showSuggestions} onClick={() => setShowSuggestions(!showSuggestions)}>{interpolate(showSuggestions ? t('Hide {count} suggested areas') : t('Explore {count} suggested areas'), { count: overview.suggested.length })}</SetupButton>}
+      {(showAllLink || sorting.length > 0) && <div className="reveal-links">
+        {showAllLink && <SetupButton look="text" aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>{showAll ? t('Show priority areas') : interpolate(t('Show all {count} focus areas'), { count: listed.length })}</SetupButton>}
         {/* A link like the others on this line: it opens the requests not in a focus area yet, below the line. */}
         {sorting.length > 0 && (
           <SetupButton look="text" id={`${sortingIds}-trigger`} className="reveal-sorting" aria-expanded={showSorting} aria-controls={`${sortingIds}-list`} onClick={() => setShowSorting(!showSorting)}>
             <span className="tabular">{interpolate(t('{count} still being sorted'), { count: sorting.length })}</span>
           </SetupButton>
         )}
-        {more}
-      </div>
+      </div>}
       {showSorting && sorting.length > 0 && <NamedRequests id={`${sortingIds}-list`} aria-labelledby={`${sortingIds}-trigger`} className="reveal-sorting-list" requests={sorting} />}
     </section>
   )
 }
 
 /** The first payoff is the same saved focus areas as My Work. Areas and their work land independently. */
-export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recentPrompts, hostedNotice, scanComplete = false, installedAgentCount = 0, skipped = false, back, onContinue, onStartTrial, busy }: {
+export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recentPrompts, hostedNotice, scanComplete = false, installedAgentCount = 0, skipped = false, back, onContinue, onStartTrial, busy, refusal }: {
   agents: SetupScanAgent[]; reveal: RevealSets; extraction: SetupExtraction | null; uploadedAgents: string[] | null; recentPrompts: SetupRecentPrompt[]; hostedNotice?: string | null
   scanComplete?: boolean
   installedAgentCount?: number
@@ -192,6 +184,11 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
   onContinue: () => void
   onStartTrial?: () => void
   busy?: boolean
+  /**
+   * The trial's storage choice could not be saved: the page's alert (setup-page.tsx), shown right above the trial's
+   * button, which sends it again ("Retry saving choice").
+   */
+  refusal?: ReactNode
 }) {
   const { t, locale } = useI18n()
   // The results came only from the tools the person chose to upload.
@@ -199,14 +196,20 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
   const promptCount = withPrompts.reduce((sum, agent) => sum + agent.prompts, 0)
   // The person kept everything local and no earlier run left results: say that instead of promising knowledge that
   // was never built. This reads the recorded answer, because an upload can also come back with nothing to show.
-  const hasResults = !!(reveal.focusAreas?.length || reveal.goals?.length || reveal.work?.length || reveal.rules?.length || reveal.requests?.length)
+  const hasResults = !!(reveal.focusAreas?.length || reveal.goalCount || reveal.workCount || reveal.ruleCount || reveal.requests?.length)
   const promptsOnly = extraction?.state === 'waiting-for-agent' && !hasResults
   const finished = extraction?.state === 'ok' || extraction?.state === 'failed'
   const hasHistory = agents.some(agent => agent.prompts > 0) || recentPrompts.length > 0
   const keptLocal = uploadedAgents?.length === 0 && hasHistory && !hasResults
   const freshInstall = scanComplete && !hasHistory && !hasResults && !reveal.requestReadErrorCount
     && extraction?.state !== 'running' && extraction?.state !== 'failed'
-  const hasDetails = !!(reveal.work?.length || reveal.rules?.length || (!reveal.focusAreas?.length && reveal.goals?.length) || reveal.requestReadErrorCount)
+  const overview = useMemo(() => focusOverview(reveal.focusAreas ?? [], reveal.requests ?? []), [reveal.focusAreas, reveal.requests])
+  // The kept areas when there are any, else the suggested ones (FocusAreaRows); the headline counts the same rows.
+  const listed = overview.areas.length ? overview.areas : overview.suggested
+  const incomplete = (reveal.requestReadErrorCount ?? 0) > 0
+  // The trial the button starts is the default offer (setup-page.tsx), so its words take that offer's price.
+  const trialOfferWords = offerPriceWords(DEFAULT_CLOUD_SYNC_OFFER)
+  const trialRow = useRef<HTMLDivElement>(null)
   const firstArea = reveal.focusAreas?.find(area => area.name.trim())?.name
   const nextSessionCopy = freshInstall
     ? t('With Cloud Sync, your next agent can pick up where you left off, even on another device.')
@@ -216,15 +219,18 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
       <p>{firstArea ? interpolate(t('Pick up {area} in another agent or on another device.'), { area: firstArea })
         : hasResults || promptCount > 0 ? t('Pick up this work in another agent or on another device.')
         : nextSessionCopy}</p>
-      <small>{t('No card needed for your first 30 days. Continue for $12/month if you choose.')}{' '}
+      <small>{interpolate(t('No card needed for your first {days} days. Continue for {price}/month if you choose.'), trialOfferWords)}{' '}
         {t('Sync saved prompts, memories and summaries to your private account, along with Work View groups, progress, reviews and published links.')}</small>
-      <SetupActions back={back}>
-        <SetupButton busy={busy} onClick={onStartTrial}>{t('Try Cloud Sync free for 30 days')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
-        <SetupButton look="text" disabled={busy} onClick={onContinue}>{t('Annual or local setup')}</SetupButton>
+      {refusal && <SetupRefusal row={trialRow}>{refusal}</SetupRefusal>}
+      <SetupActions ref={trialRow} back={back} after={<SetupButton look="text" disabled={busy} onClick={onContinue}>{t('Annual or local setup')}</SetupButton>}>
+        <SetupButton busy={busy} onClick={onStartTrial}>
+          {refusal ? <><RotateCwIcon aria-hidden="true" />{t('Retry saving choice')}</>
+            : <>{interpolate(t('Try Cloud Sync free for {days} days'), trialOfferWords)} <ArrowRightIcon aria-hidden="true" /></>}
+        </SetupButton>
       </SetupActions>
     </div>
   ) : (
-    <SetupActions back={back} className="is-bar">
+    <SetupActions back={back}>
       <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>
     </SetupActions>
   )
@@ -253,34 +259,23 @@ export function RevealScreen({ agents, reveal, extraction, uploadedAgents, recen
       })
     : undefined
 
+  // The takeaway (design pass Phase 12, Claude D21): how many focus areas the scan found, once there are any.
+  const title = listed.length > 0
+    ? interpolate(listed.length === 1 ? t('We found {count} focus area in your work.') : t('We found {count} focus areas in your work.'), { count: listed.length })
+    : t('Your recent work')
+  // The areas, "Show all", and the way on, right under the headline in every case (design pass Phase 12, Codex D15).
   return (
     <section aria-labelledby="reveal-title">
-      <PageHeading id="reveal-title" title={t('Your recent work')}
-        lead={hostedNotice ? undefined : leadText} />
+      <PageHeading id="reveal-title" title={title} lead={hostedNotice ? undefined : leadText} />
       {hostedNotice && <p className="scan-status" role="status">{t(hostedNotice)}</p>}
-      {onStartTrial && continueRow}
       {extraction?.state === 'failed' && <p className="reveal-notice" role="status">{t('Couldn’t finish connecting your work. You can continue with what’s here.')}</p>}
+      {incomplete && <p className="reveal-notice" role="status">{t('Some requests could not be read. The work shown may be incomplete.')}</p>}
       {promptsOnly && <p className="reveal-notice" role="status">{t('Your conversations are saved. Focus areas need an available agent; you can continue setup now.')}</p>}
-      {promptsOnly ? <PromptsOnly agents={withPrompts} recentPrompts={recentPrompts} /> : (
-        // One line of links under the rows (E4); "What else came through" opens its fold below that line.
-        <Collapsible className="reveal-more">
-          <FocusAreaRows reveal={reveal} loading={reveal.focusAreas == null && !finished}
-            workLoading={reveal.work === null && !finished} incomplete={(reveal.requestReadErrorCount ?? 0) > 0}
-            emptyMessage={!finished ? undefined : extraction?.state === 'failed' ? t('No focus areas were saved before this stopped. Continue setup to use your saved conversations.') : t('No focus areas found in this scan. You can continue setup and review your work later.')}
-            more={hasDetails && <CollapsibleTrigger asChild>
-              <SetupButton look="text" className="reveal-more-trigger"><ChevronRightIcon aria-hidden="true" />{t('What else came through')}</SetupButton>
-            </CollapsibleTrigger>} />
-          {/* Kept in the page while folded (hidden), as the closed <details> kept it. */}
-          {hasDetails && <CollapsibleContent forceMount className="reveal-more-body">
-            <p>{t('A selection of requests and preferences from your conversations.')}</p>
-            {(reveal.requestReadErrorCount ?? 0) > 0 && <p role="status">{t('Some requests could not be read. The work shown may be incomplete.')}</p>}
-            {reveal.work?.map((work) => <p key={work.id}>{work.title}</p>)}
-            {reveal.rules?.map((rule) => <blockquote key={rule.id}>{rule.text}<p>“{rule.quote}” · {displayTime(formatPromptDay(rule.quotedAt))}</p></blockquote>)}
-            {!reveal.focusAreas?.length && reveal.goals?.map((goal) => <p key={goal.id}>{goal.title}</p>)}
-          </CollapsibleContent>}
-        </Collapsible>
-      )}
-      {!onStartTrial && continueRow}
+      {promptsOnly ? <PromptsOnly agents={withPrompts} recentPrompts={recentPrompts} />
+        : <FocusAreaRows listed={listed} sorting={overview.sorting.filter((request) => !request.closed)} loading={reveal.focusAreas == null && !finished}
+          workLoading={reveal.workCount === null && !finished} incomplete={incomplete}
+          emptyMessage={!finished ? undefined : extraction?.state === 'failed' ? t('No focus areas were saved before this stopped. Continue setup to use your saved conversations.') : t('No focus areas found in this scan. You can continue setup and review your work later.')} />}
+      {continueRow}
     </section>
   )
 }
