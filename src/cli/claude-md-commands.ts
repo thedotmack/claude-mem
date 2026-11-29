@@ -13,6 +13,7 @@ import {
 import { execSync } from 'child_process';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
 import { formatTime, groupByDate, parseJsonArray } from '../shared/timeline-formatting.js';
+import { epochMs } from '../shared/epoch-ms.js';
 import { isDirectChild, normalizePath } from '../shared/path-utils.js';
 import { logger } from '../utils/logger.js';
 import { getProjectContext } from '../utils/project-name.js';
@@ -327,7 +328,7 @@ function formatObservationsForClaudeMd(observations: ObservationRow[], isFolderC
 
       let lastTime = '';
       for (const obs of fileObs) {
-        const time = formatTime(obs.created_at_epoch);
+        const time = formatTime(epochMs(obs.created_at_epoch));
         const timeDisplay = time === lastTime ? '"' : time;
         lastTime = time;
 
