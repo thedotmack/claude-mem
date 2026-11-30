@@ -24,7 +24,7 @@
  * `bun build --compile` binary (process.argv[0..1] is runtime + entry in both).
  */
 import { spawn, type SpawnOptions } from 'child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { basename, dirname, join, resolve } from 'path';
 import { LAUNCHER_PROTOCOL } from './launcher-protocol.js';
@@ -237,8 +237,8 @@ function collectStdin(): Promise<Buffer | null> {
 /**
  * Issue #2188: an empty hook payload once got masked by a `|| '{}'` fallback,
  * hiding broken-shell captures. Surface it on stderr, persist it to
- * runner-errors.log, and drop the CAPTURE_BROKEN marker the next session-start
- * hint reads. Exit 0: the marker file, not the exit code, is the durable signal.
+ * runner-errors.log. Exit 0: the log entry, not the exit code, is the durable
+ * record.
  */
 function reportEmptyStdinAndExit(stdinData: Buffer | null, workerScriptPath: string, pluginRoot: string): never {
   // expandHome, as in neutralBunSpawnCwd: a `~/x` data dir must not become a
@@ -267,8 +267,6 @@ function reportEmptyStdinAndExit(stdinData: Buffer | null, workerScriptPath: str
     const logsDir = join(dataDir, 'logs');
     mkdirSync(logsDir, { recursive: true });
     appendFileSync(join(logsDir, 'runner-errors.log'), diagnostic + '\n\n');
-    mkdirSync(dataDir, { recursive: true });
-    writeFileSync(join(dataDir, 'CAPTURE_BROKEN'), diagnostic + '\n');
   } catch (writeError) {
     process.stderr.write(`[claude-mem-launcher] failed to persist diagnostic: ${writeError instanceof Error ? writeError.message : writeError}\n`);
   }

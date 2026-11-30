@@ -25,7 +25,8 @@ it('records an empty stdin payload under a ~-relative CLAUDE_MEM_DATA_DIR in hom
       encoding: 'utf-8',
     });
     expect(result.stderr).toContain('empty stdin payload received — issue #2188');
-    expect(readFileSync(join(home, 'tilde-data', 'CAPTURE_BROKEN'), 'utf-8')).toContain('issue #2188');
+    expect(readFileSync(join(home, 'tilde-data', 'logs', 'runner-errors.log'), 'utf-8')).toContain('issue #2188');
+    expect(existsSync(join(home, 'tilde-data', 'CAPTURE_BROKEN'))).toBe(false);
     expect(existsSync(join(project, '~'))).toBe(false);
   } finally {
     rmSync(root, { recursive: true, force: true });
