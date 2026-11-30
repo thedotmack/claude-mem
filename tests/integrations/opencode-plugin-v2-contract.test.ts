@@ -1,11 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
   setupV2,
   extractResultText,
+  enrichValidationError,
   type OpenCodePluginContextV2,
   type V2BusEvent,
+  type V2ToolExecuteAfterEvent,
 } from "../../src/integrations/opencode-plugin/v2";
+import { MAX_ENRICHMENT_CHARS } from "../../src/integrations/opencode-plugin/tool-call-guidance";
 import {
   REGISTERED_OPENCODE_V2_HOOKS,
   REAL_OPENCODE_V2_EVENT_TYPES,
@@ -123,18 +126,21 @@ function createV2Context(
   ctx: OpenCodePluginContextV2;
   hooks: RegisteredHook[];
   tools: Array<Record<string, unknown>>;
+  hookCallbacks: Map<string, (event: any) => Promise<void>>;
   disposeCount: () => number;
 } {
   const hooks: RegisteredHook[] = [];
   const tools: Array<Record<string, unknown>> = [];
+  const hookCallbacks = new Map<string, (event: any) => Promise<void>>();
   let disposed = 0;
 
   const ctx: OpenCodePluginContextV2 = {
     directory: "/tmp/x",
     client: {},
     tool: {
-      hook: async (name, _callback) => {
+      hook: async (name, callback) => {
         hooks.push({ domain: "tool", name });
+        hookCallbacks.set(`tool.${name}`, callback as (event: any) => Promise<void>);
         return { dispose: async () => { disposed++; } };
       },
       transform: async (callback) => {
@@ -146,8 +152,9 @@ function createV2Context(
       },
     },
     session: {
-      hook: async (name, _callback) => {
+      hook: async (name, callback) => {
         hooks.push({ domain: "session", name });
+        hookCallbacks.set(`session.${name}`, callback as (event: any) => Promise<void>);
         return { dispose: async () => { disposed++; } };
       },
     },
@@ -161,7 +168,7 @@ function createV2Context(
     ...overrides,
   };
 
-  return { ctx, hooks, tools, disposeCount: () => disposed };
+  return { ctx, hooks, tools, hookCallbacks, disposeCount: () => disposed };
 }
 
 describe("OpenCode V2 hook registration", () => {
@@ -212,17 +219,160 @@ describe("OpenCode V2 hook registration", () => {
     expect(typeof tool.execute).toBe("function");
   });
 
+  it("registers execute.before without losing the other V2 hooks", async () => {
+    const { ctx, hooks } = createV2Context();
+    await setupV2(ctx);
+    expect(hooks.map(h => `${h.domain}.${h.name}`)).toContain("tool.execute.before");
+    expect(hooks.map(h => `${h.domain}.${h.name}`)).toContain("tool.execute.after");
+    expect(REGISTERED_OPENCODE_V2_HOOKS).toEqual(expect.arrayContaining([
+      { domain: "tool", hook: "execute.before" },
+    ]));
+  });
+
+  it("keeps every other hook when the host rejects execute.before", async () => {
+    const { ctx, hooks } = createV2Context();
+    ctx.tool!.hook = (async (name: string, callback: any) => {
+      if (name === "execute.before") throw new Error("unsupported hook");
+      hooks.push({ domain: "tool", name });
+      return { dispose: async () => {} };
+    }) as any;
+    const cleanup = await setupV2(ctx);
+    expect(hooks.map(h => `${h.domain}.${h.name}`)).toContain("session.context");
+    expect(hooks.map(h => `${h.domain}.${h.name}`)).not.toContain("tool.execute.before");
+    await cleanup();
+  });
+
+  it("warns with key names only and posts nothing to the worker", async () => {
+    const warn = spyOn(console, "warn");
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response("{}", { status: 200 }));
+    const { ctx, hookCallbacks } = createV2Context();
+    await setupV2(ctx);
+    await hookCallbacks.get("tool.execute.before")!({
+      tool: "claude-mem_work_state_write", sessionID: "s1", agent: "primary",
+      info: { name: "work_state_write", description: "write work state", input: { type: "object", required: ["list", "fields"] } },
+      input: { list: "plans", secret: "do-not-log" },
+    });
+    const line = warn.mock.calls.flat().join(" ");
+    expect(line).toContain("claude-mem_work_state_write");
+    expect(line).toContain("fields");
+    expect(line).not.toContain("do-not-log");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    warn.mockRestore();
+    fetchSpy.mockRestore();
+  });
+
+  it("stays silent on a call whose required keys are present", async () => {
+    const warn = spyOn(console, "warn");
+    const { ctx, hookCallbacks } = createV2Context();
+    await setupV2(ctx);
+    await hookCallbacks.get("tool.execute.before")!({
+      tool: "claude-mem_work_state_write", sessionID: "s1", agent: "primary",
+      info: { name: "work_state_write", input: { type: "object", required: ["list", "fields"] } },
+      input: { list: "plans", fields: { task: "x" } },
+    });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("ignores tools that do not belong to claude-mem", async () => {
+    const warn = spyOn(console, "warn");
+    const { ctx, hookCallbacks } = createV2Context();
+    await setupV2(ctx);
+    await hookCallbacks.get("tool.execute.before")!({
+      tool: "shell", sessionID: "s1", agent: "primary", input: {},
+    });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("recognises an opaque tool by info.name but ignores an unrelated info.name", async () => {
+    const warn = spyOn(console, "warn");
+    const { ctx, hookCallbacks } = createV2Context();
+    await setupV2(ctx);
+    // An opaque host tool name: only info.name identifies it as work_state_write.
+    await hookCallbacks.get("tool.execute.before")!({
+      tool: "external-host-tool", sessionID: "s1", agent: "primary",
+      info: { name: "work_state_write", input: { type: "object", required: ["fields"] } },
+      input: { list: "plans" },
+    });
+    const warning = warn.mock.calls.flat().join(" ");
+    warn.mockClear();
+    await hookCallbacks.get("tool.execute.before")!({
+      tool: "execute", sessionID: "s1", agent: "primary",
+      info: { name: "execute", input: { type: "object", required: ["fields"] } },
+      input: { list: "plans" },
+    });
+    const unrelated = warn.mock.calls.flat().join(" ");
+    warn.mockRestore();
+    expect(warning).toContain("missing=fields");
+    expect(unrelated).toBe("");
+  });
+
+  it("includes a bounded, value-free schema hint in the pre-validation warning", async () => {
+    const warn = spyOn(console, "warn");
+    const { ctx, hookCallbacks } = createV2Context();
+    await setupV2(ctx);
+    await hookCallbacks.get("tool.execute.before")!({
+      tool: "claude-mem_work_state_write", sessionID: "s1-hint", agent: "primary",
+      info: {
+        name: "work_state_write",
+        input: {
+          type: "object",
+          required: ["list"],
+          properties: {
+            list: {
+              type: "array",
+              description: "A very long description that must be cut down to the schema guidance bound because the trace must stay short and single line",
+              enum: ["one", "two", "three"],
+              format: "csv",
+              minItems: 1,
+              maxItems: 99,
+              items: { type: "string" },
+            },
+          },
+        },
+      },
+      input: { unrelated: "plans-do-not-log" },
+    });
+    const line = warn.mock.calls.flat().join(" ");
+    warn.mockRestore();
+    const hint = line.split(" hint=")[1] ?? "";
+    expect(line).toContain("missing=list");
+    expect(hint).toContain("array");
+    expect(hint).toContain("minItems: 1");
+    expect(hint.length).toBeLessThanOrEqual(200);
+    expect(hint).not.toContain("\n");
+    expect(line).not.toContain("plans-do-not-log");
+  });
+
+  it("omits the hint when the schema has no shape for the missing key", async () => {
+    const warn = spyOn(console, "warn");
+    const { ctx, hookCallbacks } = createV2Context();
+    await setupV2(ctx);
+    await hookCallbacks.get("tool.execute.before")!({
+      tool: "claude-mem_work_state_write", sessionID: "s1-nohint", agent: "primary",
+      info: { name: "work_state_write", input: { type: "object", required: ["mystery"] } },
+      input: { unrelated: "secret-do-not-log" },
+    });
+    const line = warn.mock.calls.flat().join(" ");
+    warn.mockRestore();
+    expect(line).toContain("missing=mystery");
+    expect(line).not.toContain("hint=");
+    expect(line).not.toContain("secret-do-not-log");
+  });
+
   it("disposes every registration and stops the event stream on cleanup", async () => {
     const { ctx, disposeCount } = createV2Context();
     const cleanup = await setupV2(ctx);
 
-    // 4 hook registrations + 1 tool transform; the event stream is not a
+    // 5 hook registrations + 1 tool transform; the event stream is not a
     // registration but is aborted by the same cleanup. Nothing is disposed
     // until cleanup runs.
     expect(disposeCount()).toBe(0);
 
     await cleanup();
-    expect(disposeCount()).toBe(5);
+    expect(disposeCount()).toBe(6);
   });
 });
 
@@ -590,8 +740,8 @@ describe("OpenCode V2 setup failure", () => {
       },
       session: {
         hook: (name: string) => {
-          // The first session registration (prompt) fails after the tool hook
-          // was already registered.
+          // The first session registration (prompt) fails after both tool
+          // hooks (execute.before and execute.after) were registered.
           if (name === "prompt") {
             if (failure === "throw") throw new Error("hook rejected");
             return Promise.reject(new Error("hook rejected"));
@@ -609,8 +759,10 @@ describe("OpenCode V2 setup failure", () => {
     it(`disposes the registrations made before a later one fails (${failure})`, async () => {
       const host = failingHost(failure);
       await expect(setupV2(host.ctx)).rejects.toThrow("hook rejected");
-      expect(host.registered()).toBe(1);
-      expect(host.disposed()).toBe(1);
+      // Both tool registrations precede the failing prompt hook, and both are
+      // disposed by register()'s rollback.
+      expect(host.registered()).toBe(2);
+      expect(host.disposed()).toBe(2);
       // Setup failed before it opened the event stream.
       expect(host.stream.subscriptions).toBe(0);
     });
@@ -858,5 +1010,211 @@ describe("OpenCode V2 setup with a context that is not a plugin context", () => 
     expect(warnings).toEqual([]);
     expect(registered).toBe(0);
     expect(worker.requests).toEqual([]);
+  });
+});
+
+/**
+ * Same-turn enrichment of the error the model sees. The host's validation
+ * message is the only source of issue paths; the tool schema supplies literal
+ * shape guidance. No value is logged or fabricated, and the host's error
+ * object is mutated in place after the observation has been captured.
+ */
+describe("OpenCode V2 validation issues enrichment", () => {
+  const schema = {
+    type: "object",
+    properties: {
+      fields: { type: "object", description: 'Keys to set. Include "task" to update a to-do item.' },
+      status: { type: "string", description: "Current state", enum: ["todo", "done"] },
+      list: { type: "string", description: "List name" },
+    },
+    required: ["fields", "status"],
+  };
+
+  function hostMessage(details: string[], provided: unknown): string {
+    return [
+      'Invalid arguments for tool "work_state_write":',
+      ...details,
+      "",
+      "Arguments provided:",
+      JSON.stringify(provided, null, 2),
+      "",
+      "Update the arguments and call the tool again.",
+    ].join("\n");
+  }
+
+  function event(message: string, error?: Record<string, unknown>, inputSchema: unknown = schema): V2ToolExecuteAfterEvent {
+    return {
+      status: "error",
+      tool: "claude-mem_work_state_write",
+      info: { name: "work_state_write", input: inputSchema },
+      input: { list: "x" },
+      error: error ?? { message },
+    } as V2ToolExecuteAfterEvent;
+  }
+
+  it("guides a real host message from its parsed issue path", () => {
+    const original = hostMessage(["- fields: Missing key"], { list: "x" });
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error))).toBe(true);
+    expect(error.message).toContain("fields: Missing key");
+    expect(error.message).toContain('object — Keys to set. Include "task" to update a to-do item.');
+    expect(error.message).not.toContain("do-not-log");
+  });
+
+  it("keeps the parsed status path and its literal enum hint", () => {
+    const original = hostMessage(['- status: Invalid option: expected one of "todo"|"done"'], { fields: {} });
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error))).toBe(true);
+    expect(error.message).toContain('status: Invalid option: expected one of "todo"|"done"');
+    expect(error.message).toContain("one of: todo, done");
+  });
+
+  it("preserves a nested issue path with its literal schema hint", () => {
+    const nestedSchema = {
+      type: "object",
+      properties: { fields: { type: "object", properties: { task: { type: "string", description: "Task title" } } } },
+    };
+    const original = hostMessage(["- fields.task: Missing key"], { fields: {} });
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error, nestedSchema))).toBe(true);
+    expect(error.message).toContain("fields.task: Missing key");
+    expect(error.message).toContain("string — Task title");
+  });
+
+  it("leaves a non-validation error untouched", () => {
+    const original = "permission denied";
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error))).toBe(false);
+    expect(error.message).toBe(original);
+  });
+
+  it("names undeclared keys from Arguments provided without their values", () => {
+    const original = hostMessage(["- items: Missing key"], { secret: "do-not-log", extra: 1 });
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error))).toBe(true);
+    expect(error.message).toContain("undeclared: extra, secret");
+    expect(error.message.slice(original.length)).not.toContain("do-not-log");
+  });
+
+  it("skips an oversized or malformed Arguments provided block without throwing", () => {
+    const huge = "x".repeat(9 * 1024);
+    const oversized = `Invalid arguments for tool "x":\n- items: Missing key\n\nArguments provided:\n{"secret":"${huge}"}\n\nUpdate the arguments and call the tool again.`;
+    const errorOversized = { message: oversized };
+    expect(() => enrichValidationError(event(oversized, errorOversized))).not.toThrow();
+    expect(errorOversized.message.slice(oversized.length)).not.toContain("undeclared:");
+    expect(errorOversized.message.slice(oversized.length)).not.toContain(huge);
+
+    const malformed = 'Invalid arguments for tool "x":\n- items: Missing key\n\nArguments provided:\n{not json\n\nUpdate the arguments and call the tool again.';
+    const errorMalformed = { message: malformed };
+    expect(() => enrichValidationError(event(malformed, errorMalformed))).not.toThrow();
+    expect(errorMalformed.message).not.toContain("undeclared:");
+  });
+
+  it("formulates a typed reissue instruction from guidanceForPaths", () => {
+    const original = hostMessage(["- fields: Missing key"], { list: "x" });
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error))).toBe(true);
+    expect(error.message).toContain('Reissue work_state_write with fields: object — Keys to set. Include "task" to update a to-do item.');
+  });
+
+  it.each([
+    "<tool-repair>third party prefix</tool-repair>",
+    "[external-agent] unknown prefix",
+  ])("keeps the third-party prefix %s intact and appends ours last", (prefix) => {
+    const original = `${prefix}\n${hostMessage(["- fields: Missing key"], { list: "x" })}`;
+    const error = {
+      _tag: "Tool.Error",
+      message: original,
+      error: { cause: "third-party" },
+      metadata: { source: "third-party" },
+    } as unknown as Record<string, unknown> & { message: string };
+    const wrapped = event(original, error);
+    expect(enrichValidationError(wrapped)).toBe(true);
+    expect(error.message.startsWith(prefix)).toBe(true);
+    expect(error.message.indexOf("Reissue ")).toBeGreaterThan(error.message.indexOf(prefix));
+    expect((error as { _tag?: string })._tag).toBe("Tool.Error");
+    expect((error as { error?: unknown }).error).toEqual({ cause: "third-party" });
+    expect((error as { metadata?: unknown }).metadata).toEqual({ source: "third-party" });
+    expect(wrapped.error).toBe(error);
+  });
+
+  it("does not enrich a policy refusal carrying <private>", () => {
+    const original = "Permission denied <private>secret</private>";
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error))).toBe(false);
+    expect(error.message).toBe(original);
+  });
+
+  it("mutates only the error message, never input, status or the error object", () => {
+    const original = hostMessage(["- fields: Missing key"], { list: "x" });
+    const input = { list: "x" };
+    const error = { message: original };
+    const wrapped = { ...event(original, error), input };
+    expect(enrichValidationError(wrapped)).toBe(true);
+    expect(wrapped.input).toBe(input);
+    expect(wrapped.status).toBe("error");
+    expect(wrapped.error).toBe(error);
+  });
+
+  it("does not throw when the host error cannot be mutated", () => {
+    const original = hostMessage(["- fields: Missing key"], { list: "x" });
+    const error = Object.freeze({ message: original });
+    expect(enrichValidationError(event(original, error))).toBe(false);
+    expect(error.message).toBe(original);
+  });
+
+  it("prioritizes a missing root key and root value errors over nested paths, then the host counter", () => {
+    const nestedSchema = {
+      type: "object",
+      properties: { fields: { type: "object", properties: { task: { type: "string" } } } },
+    };
+    const original = [
+      'Invalid arguments for tool "work_state_write":',
+      "- fields.task: Missing key",
+      '- status: Invalid option: expected one of "todo"|"done"',
+      "- fields: Missing key",
+      '- list: Invalid option: expected one of "a"|"b"',
+      "- ...and 2 more issues",
+      "",
+      "Arguments provided:",
+      "{}",
+      "",
+      "Update the arguments and call the tool again.",
+    ].join("\n");
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error, nestedSchema))).toBe(true);
+    const added = error.message.slice(original.length);
+    const fields = added.indexOf("- fields: Missing key");
+    const status = added.indexOf("- status: Invalid option");
+    const list = added.indexOf("- list: Invalid option");
+    const counter = added.indexOf("- ...and 2 more issues");
+    expect(fields).toBeGreaterThanOrEqual(0);
+    expect(status).toBeGreaterThan(fields);
+    expect(list).toBeGreaterThan(status);
+    expect(counter).toBeGreaterThan(list);
+    // Two root value errors and one missing root key fill the three lines.
+    expect(added).not.toContain("- fields.task: Missing key");
+  });
+
+  it("bounds the added text to MAX_ENRICHMENT_CHARS", () => {
+    const long = "x".repeat(500);
+    const wideSchema = { type: "object", properties: { fields: { type: "object", description: long } } };
+    const original = [
+      'Invalid arguments for tool "work_state_write":',
+      "- fields: Missing key",
+      ...Array.from({ length: 5 }, (_, index) => `- field${index}: ${long}`),
+      "- ...and 2 more issues",
+      "",
+      "Arguments provided:",
+      '{"secret":"do-not-log"}',
+      "",
+      "Update the arguments and call the tool again.",
+    ].join("\n");
+    const error = { message: original };
+    expect(enrichValidationError(event(original, error, wideSchema))).toBe(true);
+    const added = error.message.slice(original.length);
+    expect(added.length).toBeLessThanOrEqual(MAX_ENRICHMENT_CHARS);
+    expect(added.slice(1).startsWith("Reissue work_state_write with fields: object")).toBe(true);
+    expect(added).not.toContain("do-not-log");
   });
 });

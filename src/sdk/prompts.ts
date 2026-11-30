@@ -1,5 +1,6 @@
 
 import { retainTextHeadTail } from '../shared/text-truncation.js';
+import { epochMs } from '../shared/epoch-ms.js';
 import { logger } from '../utils/logger.js';
 import { REDACTION_MARKER_HINT, hasRedactionMarker } from '../utils/redaction.js';
 import type { ModeConfig } from '../services/domain/types.js';
@@ -447,7 +448,7 @@ export function buildObservationPromptParts(
   return {
     header: `<observed_from_primary_session>
   <what_happened>${obs.tool_name}</what_happened>
-  <occurred_at>${new Date(obs.created_at_epoch).toISOString()}</occurred_at>${obs.cwd ? `\n  <working_directory>${obs.cwd}</working_directory>` : ''}`,
+  <occurred_at>${new Date(epochMs(obs.created_at_epoch)).toISOString()}</occurred_at>${obs.cwd ? `\n  <working_directory>${obs.cwd}</working_directory>` : ''}`,
     parameters: truncateObservationField(stripImagePayloadsFromField(toolInput), fieldMaxChars),
     outcome: truncateObservationField(stripImagePayloadsFromField(toolOutput), fieldMaxChars),
     restateSchema,

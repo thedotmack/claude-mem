@@ -4,7 +4,7 @@ import { createServer, type Server, type IncomingMessage, type ServerResponse } 
 import { mkdtemp, readFile, rm } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
-import claudeMemPlugin from "./index.js";
+import claudeMemPlugin, { defaultWorkerPort } from "./index.js";
 
 async function waitFor(condition: () => boolean): Promise<void> {
   const deadline = performance.now() + 2000;
@@ -1204,4 +1204,22 @@ describe("circuit breaker", () => {
     assert.ok(failureLogs.length < 3, "threshold-crossing call should not log an individual failure");
   });
 
+});
+
+describe("default worker port", () => {
+  it("matches the worker's own default, 37700 + (uid % 100)", () => {
+    assert.equal(defaultWorkerPort(0), 37700);
+    assert.equal(defaultWorkerPort(501), 37701);
+    assert.equal(defaultWorkerPort(1099), 37799);
+    assert.equal(defaultWorkerPort(null), 37777);
+  });
+
+  it("is used when the plugin config names no workerPort", () => {
+    const { api, logs } = createMockApi({});
+    claudeMemPlugin(api);
+    assert.ok(
+      logs.some((line) => line.includes(`(worker: 127.0.0.1:${defaultWorkerPort()})`)),
+      logs.join("\n"),
+    );
+  });
 });

@@ -238,7 +238,12 @@ interface ClaudeMemPluginConfig {
 }
 
 const MAX_SSE_BUFFER_SIZE = 1024 * 1024; 
-const DEFAULT_WORKER_PORT = 37777;
+// The worker's own default (src/shared/install-port.ts): 37700 + (uid % 100).
+// Without a uid (Windows) that default depends on the data directory, so keep
+// the old 37777 there; the installer writes workerPort explicitly.
+export function defaultWorkerPort(uid: number | null = typeof process.getuid === "function" ? process.getuid() : null): number {
+  return uid === null ? 37777 : 37700 + (((uid % 100) + 100) % 100);
+}
 const DEFAULT_WORKER_HOST = "127.0.0.1";
 // Stamped on every session post so OpenClaw memory is not stored as Claude Code's.
 const PLATFORM_SOURCE = "openclaw";
@@ -692,7 +697,7 @@ async function connectToSSEStream(
 
 export default function claudeMemPlugin(api: OpenClawPluginApi): void {
   const userConfig = (api.pluginConfig || {}) as ClaudeMemPluginConfig;
-  const workerPort = userConfig.workerPort || DEFAULT_WORKER_PORT;
+  const workerPort = userConfig.workerPort || defaultWorkerPort();
   _workerHost = userConfig.workerHost || DEFAULT_WORKER_HOST;
   const baseProjectName = userConfig.project || "openclaw";
   const getSourceLabel = buildGetSourceLabel(userConfig.observationFeed?.emojis);

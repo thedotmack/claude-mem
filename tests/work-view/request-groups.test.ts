@@ -230,6 +230,39 @@ describe('overall requests and progress reviews', () => {
   expect(() => validateProgress({ ...base, outcome: { changes: [{ what: 'x' }] } }, groups)).toThrow(/why/);
 });
 
+  it('a landed entry with no text in it is refused once, then read as no landed entry on the retry (#6568)', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z', summary: 'Cards merged and released.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  // Every shape that carries no text refuses with the same words on the first ask, so the model can fix it.
+  for (const landed of [{ text: '' }, { text: '   ' }, { text: 42 }, { at: '2026-10-03T00:00:00Z', evidence: [] }, '']) {
+    expect(() => validateProgress({ ...base, outcome: { landed } }, groups)).toThrow('outcome.landed.text must be 1–400 characters.');
+    // On the retry none of them can be corrected into text, so the review is saved with no landed entry
+    // instead of refused again: refused on both tries, the group failed every refresh (five runs, #6568).
+    const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+    const review = validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+    expect(review.outcome.landed).toBeNull();
+    // The drop is reported, never silent: the refresh counts it with the other retry coercions.
+    expect([...coercedFields]).toEqual(['outcome.landed (no text) dropped']);
+  }
+  // No landed entry at all is not a drop, so nothing is reported.
+  for (const landed of [null, undefined]) {
+    const coercedFields = new Set<string>();
+    expect((validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields, droppedPreferences: new Set() }) as any).outcome.landed).toBeNull();
+    expect([...coercedFields]).toEqual([]);
+  }
+  // A bare string in the entry's place is refused on the first ask and kept as the text on the retry,
+  // the shape a single evidence string already gets.
+  expect(() => validateProgress({ ...base, outcome: { landed: 'Released in v14.0.0.' } }, groups)).toThrow('outcome.landed.text must be 1–400 characters.');
+  const fromStringFields = new Set<string>();
+  const fromString = validateProgress({ ...base, outcome: { landed: 'Released in v14.0.0.' } }, groups, { coerce: true, coercedFields: fromStringFields, droppedPreferences: new Set() }) as any;
+  expect(fromString.outcome.landed).toEqual({ text: 'Released in v14.0.0.', at: null, evidence: [] });
+  expect([...fromStringFields]).toEqual([]);
+  // A landed entry with text is untouched on both asks, its date and evidence kept.
+  const landed = { text: 'Released in v14.0.0 on Oct 3.', at: '2026-10-03T00:00:00Z', evidence: ['PR #4845'] };
+  expect((validateProgress({ ...base, outcome: { landed } }, groups) as any).outcome.landed).toEqual(landed);
+  expect((validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields: new Set(), droppedPreferences: new Set() }) as any).outcome.landed).toEqual(landed);
+});
+
   it('a review citing one piece of evidence as a plain string is kept, not thrown (Oct 25)', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
   const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 40, summary: 'Cards under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
@@ -764,6 +797,19 @@ describe('overall requests and progress reviews', () => {
   expect(trimmed.preferences[0].preference).toBe('Keep me.');
   expect(trimmed.preferences[1].preference.length).toBeLessThanOrEqual(200);
   expect(trimmed.preferences[1].preference.endsWith('…')).toBe(true);
+});
+
+it('a story over its 30 preferences is refused, then keeps the 30 most supported on the retry, in the model order (#6568)', () => {
+  const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index < 2 ? 1 : 3, quotes: [] }));
+  // Three preferences seen once, room for one of them: the earliest listed is kept.
+  preferences[31].supportCount = 1;
+  const story = { narrative: 'Recap.', preferences };
+  expect(() => validateStory(story)).toThrow('preferences has 32 items; it must have at most 30.');
+  const trimmed = new Set<string>(), dropped = new Set<string>();
+  const saved = validateStory(trimStoryPreferences(story, trimmed, dropped));
+  expect(saved.preferences.map(preference => preference.preference)).toEqual(['Preference 0.', ...preferences.slice(2, 31).map(preference => preference.preference)]);
+  expect([...dropped]).toEqual(['preferences[1]', 'preferences[31]']);
+  expect(trimmed.size).toBe(0);
 });
 
   it('an over-cap story is refused with only the parts furthest over budget named', () => {

@@ -464,7 +464,7 @@ describe('refresh task', () => {
         if (prompt.includes('Do only section 5')) return JSON.stringify({ narrative: 'One request is under way.', preferences: [] });
         throw new Error(`Unexpected prompt: ${prompt.slice(-200)}`);
       };
-      expect(await task.run(ask, 'gemini')).toBe('1 new conversations grouped, 1 requests reviewed (6 oversized fields trimmed after retry), 1 requests placed, story written.');
+      expect(await task.run(ask, 'gemini')).toBe('1 new conversations grouped, 1 requests reviewed (6 fields trimmed or dropped after retry), 1 requests placed, story written.');
       const ledger = readLedger(dir);
       expect(Object.values(ledger.groups.groups).map((group: any) => group.title)).toEqual(['Release cards']);
       const [review] = Object.values(ledger.progress) as any[];
@@ -567,6 +567,30 @@ describe('refresh task', () => {
     } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('a story with more than 30 preferences is refused once, then saved on the retry without its weakest ones (#6568)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-story-count-'));
+    const database = fixtureDatabase();
+    try {
+      const preferences = Array.from({ length: 32 }, (_, index) => ({ preference: `Preference ${index}.`, kind: 'directive', supportCount: index === 3 || index === 7 ? 1 : 2, quotes: [] }));
+      const story = JSON.stringify({ narrative: 'One request is under way.', preferences });
+      const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: 0, ungrouped: 1, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
+      const storyPrompts: string[] = [];
+      const summary = await task.run(async (prompt: string) => {
+        if (prompt.includes('Do only section 1')) return JSON.stringify({ groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+        if (prompt.includes('Do only section 2')) return reviewAll(prompt);
+        if (prompt.includes('Do only section 4')) return everyRequestInOther(prompt);
+        if (prompt.includes('Do only section 5')) { storyPrompts.push(prompt); return story; }
+        throw new Error(`Unexpected prompt: ${prompt.slice(-200)}`);
+      }, 'gemini');
+      // The same 32 preferences twice: the first answer is refused, the retry keeps 30 and is saved.
+      expect(storyPrompts).toHaveLength(2);
+      expect(storyPrompts[1]).toContain('preferences has 32 items; it must have at most 30.');
+      expect(summary).toBe('1 new conversations grouped, 1 requests reviewed, 1 requests placed, story written (2 weakest story preferences dropped after retry).');
+      const saved = readLedger(dir).story.preferences.map((preference: any) => preference.preference);
+      expect(saved).toEqual(preferences.filter((_, index) => index !== 3 && index !== 7).map(preference => preference.preference));
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('a retry still missing reviewBasis fails the run naming the group and saves no review', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-basis-'));
     try {
@@ -579,6 +603,35 @@ describe('refresh task', () => {
       expect(failure.message).toContain(`${groupId}: reviewBasis must be copied verbatim`);
       expect(readLedger(dir).progress).toEqual({});
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a review whose landed entry has no text is refused once, then saved on the retry with no landed entry (#6568)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-landed-'));
+    const database = fixtureDatabase();
+    try {
+      const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: 0, ungrouped: 1, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
+      const reviewPrompts: string[] = [];
+      const summary = await task.run(async (prompt: string) => {
+        if (prompt.includes('Do only section 1')) return JSON.stringify({ groups: [{ title: 'Release cards', conversations: [key('a')] }] });
+        if (prompt.includes('Do only section 2')) {
+          reviewPrompts.push(prompt);
+          const shows = JSON.parse(readFileSync(/is in (.+?\.json)/.exec(prompt)![1], 'utf8'));
+          return JSON.stringify({ reviews: shows.map((show: any) => ({ groupId: show.groupId, state: 'shipped', percent: 100, shippedAt: new Date(NOW).toISOString(), summary: 'Cards shipped.', outcome: { landed: { text: '', at: null, evidence: [] } }, reviewBasis: show.reviewBasis })) });
+        }
+        if (prompt.includes('Do only section 4')) return everyRequestInOther(prompt);
+        if (prompt.includes('Do only section 5')) return JSON.stringify({ narrative: 'One request shipped.', preferences: [] });
+        throw new Error(`Unexpected prompt: ${prompt.slice(-200)}`);
+      }, 'gemini');
+      // The same answer twice: the first is refused for the landed text, the retry saves the review without
+      // a landed entry and the run completes. Before the fix the retry refused with the same words and the
+      // whole refresh failed, on every run that group was due (#6568: five failed runs, one group).
+      expect(reviewPrompts).toHaveLength(2);
+      expect(reviewPrompts[1]).toContain('outcome.landed.text must be 1–400 characters.');
+      expect(summary).toBe('1 new conversations grouped, 1 requests reviewed (1 fields trimmed or dropped after retry), 1 requests placed, story written.');
+      const saved = Object.values(readLedger(dir).progress) as any[];
+      expect(saved).toHaveLength(1);
+      expect(saved[0].outcome.landed).toBeNull();
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

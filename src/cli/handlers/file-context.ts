@@ -6,6 +6,7 @@ import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js'
 import { executeWithWorkerFallback, isWorkerFallback } from '../../shared/worker-utils.js';
 import { logger } from '../../utils/logger.js';
 import { parseJsonArray, formatTime, formatDate, formatHeaderDateTime, compactTime } from '../../shared/timeline-formatting.js';
+import { epochMs } from '../../shared/epoch-ms.js';
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'fs';
 import { homedir } from 'os';
 import path from 'path';
@@ -179,14 +180,14 @@ function formatObservationTimeline(
   const lines: string[] = [];
   let currentDay: string | null = null;
   for (const obs of observationsOldestFirst) {
-    const day = formatDate(obs.created_at_epoch);
+    const day = formatDate(epochMs(obs.created_at_epoch));
     if (day !== currentDay) {
       lines.push(`### ${day}`);
       currentDay = day;
     }
     const title = (obs.title || 'Untitled').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
     const icon = TYPE_ICONS[obs.type] || '\u2753';
-    const time = compactTime(formatTime(obs.created_at_epoch));
+    const time = compactTime(formatTime(epochMs(obs.created_at_epoch)));
     lines.push(`${obs.id} ${time} ${icon} ${title}${formatLineAnchorSuffix(lineAnchorStatus?.get(obs.id))}`);
   }
   return lines;
@@ -595,8 +596,11 @@ async function lookupFileObservationHistory(
     return null;
   }
 
-  // Over every fetched row, listed or not: it is the dedupe claim key.
-  const newestObservationMs = Math.max(...data.observations.map(o => o.created_at_epoch));
+  // Over every fetched row, listed or not: it is the dedupe claim key. Normalized
+  // like every reader of the mixed-unit epoch column (shared/epoch-ms.ts) — raw,
+  // a legacy seconds row would lose the max and the stale check would drop the
+  // whole history.
+  const newestObservationMs = Math.max(...data.observations.map(o => epochMs(o.created_at_epoch)));
   // #4943, opt-in: off, metadata is never parsed and the file is never read.
   const lineAnchorStatus = fileStatVerified && loadFromFileOnce().CLAUDE_MEM_LINE_ANCHORS_ENABLED === 'true'
     ? lookUpLineAnchors(data.observations, candidateQueryPaths, absolutePath, fileSizeBytes)
@@ -628,7 +632,7 @@ async function lookupFileObservationHistory(
   // only ever drops same-session duplicates and truncates to DISPLAY_LIMIT, so
   // at least one row always survives.
   const displayedObservations = deduplicateObservations(listedObservations, relativePath, DISPLAY_LIMIT)
-    .sort((a, b) => a.created_at_epoch - b.created_at_epoch);
+    .sort((a, b) => epochMs(a.created_at_epoch) - epochMs(b.created_at_epoch));
 
   return {
     filePath, absolutePath, relativePath, newestObservationMs, displayedObservations, fileStatVerified, fileSizeBytes,

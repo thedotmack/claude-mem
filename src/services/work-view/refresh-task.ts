@@ -915,7 +915,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       await Promise.all(Array.from({ length: Math.min(reviewConcurrency(dataDir), batches.length) }, lane));
       const failed = outcomes.filter(outcome => outcome.status === 'rejected');
       if (failed.length) throw (failed[0] as PromiseRejectedResult).reason;
-      const reviewNotes = [...(coercedReviewFields.size ? [`${coercedReviewFields.size} oversized fields trimmed after retry`] : []),
+      const reviewNotes = [...(coercedReviewFields.size ? [`${coercedReviewFields.size} fields trimmed or dropped after retry`] : []),
         ...(droppedPreferences.size ? [`${droppedPreferences.size} preferences without a quote or text dropped after retry`] : []),
         ...(groupsLeftWithoutReview ? [`${groupsLeftWithoutReview} left without a review until the next refresh`] : [])];
       if (reviewed || groupsLeftWithoutReview) done.push(`${reviewed} requests reviewed${reviewNotes.length ? ` (${reviewNotes.join(', ')})` : ''}`);
@@ -1166,7 +1166,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         };
         let previous: { narrative: string; preferences: any[] } | null = null;
         let remaining = storyInput.reviews as any[];
-        let parts = 0, storyPreferencesTrimmed = 0;
+        let parts = 0, storyPreferencesTrimmed = 0, storyPreferencesDropped = 0;
         while (remaining.length) {
           const batch = packStoryBatch(remaining, previous);
           remaining = remaining.slice(batch.length);
@@ -1176,16 +1176,19 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           questionBudget = { bytes: OWNER_GOALS_QUESTION_BYTES, refusal: 'This story question exceeds the input budget, including its refused answer. Nothing was recorded; no review was skipped.' };
           try {
             await step('story', storyQuestion(input), async (answer, retry) => {
-              const trimmed = new Set<string>();
-              if (retry) answer = trimStoryPreferences(answer, trimmed);
+              const trimmed = new Set<string>(), dropped = new Set<string>();
+              if (retry) answer = trimStoryPreferences(answer, trimmed, dropped);
               const saved = last ? cli(['record-story'], answer, { now: storyReadAt }) : (previous = validateStory(answer));
               storyPreferencesTrimmed += trimmed.size;
+              storyPreferencesDropped += dropped.size;
               return saved;
             });
           } finally { questionBudget = null; }
           parts++;
         }
-        done.push(`${storyInput.update ? 'story updated' : 'story written'}${parts > 1 ? ` in ${parts} parts` : ''}${storyPreferencesTrimmed ? ` (${storyPreferencesTrimmed} story preferences trimmed after retry)` : ''}`);
+        const storyNotes = [...(storyPreferencesTrimmed ? [`${storyPreferencesTrimmed} story preferences trimmed after retry`] : []),
+          ...(storyPreferencesDropped ? [`${storyPreferencesDropped} weakest story preferences dropped after retry`] : [])];
+        done.push(`${storyInput.update ? 'story updated' : 'story written'}${parts > 1 ? ` in ${parts} parts` : ''}${storyNotes.length ? ` (${storyNotes.join(', ')})` : ''}`);
       }
       // Held so focus, sub focuses and the story still ran. When more than one failed, the run's error names each.
       const heldFailures = [namingError, focusError, subFocusError].filter(error => error != null);

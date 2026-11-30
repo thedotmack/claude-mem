@@ -486,8 +486,20 @@ export function validateOutcome(outcome, options = {}) {
   };
   const regressions = reviewList(outcome.regressions, 10, 'outcome.regressions', options), changes = reviewList(outcome.changes, 12, 'outcome.changes', options);
   const dated = (value, label) => { if (!isIsoOrNull(value ?? null)) throw new TypeError(`${label} must be an ISO date or null.`); return value ?? null; };
+  // On the retry, a landed entry carrying no text is read as no landed entry (#6568): empty or non-string text
+  // refuses on both tries, so that review can never be saved and every refresh fails on its group. The text is
+  // all the entry says — where and how the work shipped — so without it there is nothing to keep, the way a
+  // preference without its words is dropped on the retry. A bare string in the entry's place is kept as its text.
+  // The drop is named in `coercedFields`, so the refresh reports it (its date and evidence go with it).
+  const landedEntry = outcome.landed !== null && typeof outcome.landed === 'object' ? outcome.landed : null;
+  const landedText = landedEntry ? landedEntry.text : options.coerce && typeof outcome.landed === 'string' ? outcome.landed : undefined;
+  const landedDropped = options.coerce && outcome.landed != null && (typeof landedText !== 'string' || !landedText.trim());
+  if (landedDropped) options.coercedFields.add('outcome.landed (no text) dropped');
+  const landed = outcome.landed == null || landedDropped ? null : {
+    text: text(landedText, 400, 'outcome.landed.text'), at: dated(landedEntry?.at, 'outcome.landed.at'), evidence: evidenceList(landedEntry?.evidence),
+  };
   return {
-    landed: outcome.landed == null ? null : { text: text(outcome.landed.text, 400, 'outcome.landed.text'), at: dated(outcome.landed.at, 'outcome.landed.at'), evidence: evidenceList(outcome.landed.evidence) },
+    landed,
     usage: leveled(outcome.usage, USAGE_LEVELS, 'outcome.usage'),
     value: leveled(outcome.value, VALUE_LEVELS, 'outcome.value'),
     regressions: regressions.map((regression, index) => ({
@@ -573,6 +585,7 @@ export function reviewIsCurrent(review, conversationKeys, lastActivityEpoch) {
 }
 
 export const STORY_NARRATIVE_MAX = 12000;
+const STORY_PREFERENCES_MAX = 30;
 // What a story aims for, well under the cap. Aimed at the cap, updates kept landing just over it (Oct 24–26: nine
 // answers refused at 12,108–13,614), and one update can add ~3,000 characters (7,026 → 10,030 after 12 groups were
 // re-reviewed). 8,000 leaves that much headroom; stories condensed by hand to 6,530–7,351 kept the whole history.
@@ -640,16 +653,25 @@ export function storyParts(narrative) {
 /** On the story's one retry, a preference over its 200-character cap is cut to the cap (at a word boundary, with an
  * ellipsis) instead of refused again: one preference a character over otherwise fails the whole story and its other
  * preferences. The narrative keeps its own refusal, which asks for a condensed rewrite. Each trimmed preference's label
- * is added to `coercedFields`, so the refresh can report the trim instead of cutting silently. */
-export function trimStoryPreferences(story, coercedFields = new Set()) {
+ * is added to `coercedFields`, so the refresh can report the trim instead of cutting silently.
+ *
+ * A list still over its cap of 30 on the retry loses its weakest preferences instead (31 and 32 failed the story on
+ * both tries, #6568): the ones the fewest requests showed (`supportCount`), the last listed first among equals. The
+ * rest keep the model's order. Each dropped preference's label is added to `droppedPreferences`. */
+export function trimStoryPreferences(story, coercedFields = new Set(), droppedPreferences = new Set()) {
   if (!Array.isArray(story?.preferences)) return story;
   const options = { coerce: true, coercedFields };
-  return { ...story, preferences: story.preferences.map((preference, index) => typeof preference?.preference === 'string' && preference.preference.trim()
-    ? { ...preference, preference: reviewText(preference.preference, 200, `preferences[${index}].preference`, options) } : preference) };
+  const support = (preference) => Number.isInteger(preference?.supportCount) && preference.supportCount > 0 ? preference.supportCount : 1;
+  const kept = new Set(story.preferences.map((_, index) => index)
+    .sort((a, b) => support(story.preferences[b]) - support(story.preferences[a]) || a - b).slice(0, STORY_PREFERENCES_MAX));
+  for (let index = 0; index < story.preferences.length; index++) if (!kept.has(index)) droppedPreferences.add(`preferences[${index}]`);
+  return { ...story, preferences: story.preferences.flatMap((preference, index) => !kept.has(index) ? []
+    : typeof preference?.preference === 'string' && preference.preference.trim()
+      ? [{ ...preference, preference: reviewText(preference.preference, 200, `preferences[${index}].preference`, options) }] : [preference]) };
 }
 
 export function validateStory(story) {
-  const preferences = boundedList(story?.preferences, 30, 'preferences');
+  const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, 'preferences');
   // The refusal names the target and the parts furthest over budget, so the retry condenses toward the target
   // instead of landing just under the cap again.
   const narrativeChars = typeof story?.narrative === 'string' ? story.narrative.length : 0;
