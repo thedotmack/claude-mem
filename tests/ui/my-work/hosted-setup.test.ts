@@ -828,6 +828,19 @@ describe('setup failures in plain words', () => {
     expect(await refused.then(() => null, (error: unknown) => app.toSetupFailure(error))).toEqual({ kind: 'refused', detail: 'No import is running, so there is nothing to stop.' });
     expect(latest.historyImport).toMatchObject({ state: 'running', sent: 0 });
 
+    // A failed run keeps its structured refusal status and message, while non-failed runs drop them.
+    Stream.latest.send('setup-import', { ...run, state: 'failed', error: 'cmem.ai refused the import (HTTP 402: Your CMEM Pro subscription has ended.).', errorStatus: 402, errorMessage: 'Your CMEM Pro subscription has ended.' });
+    expect(latest.historyImport).toEqual({
+      state: 'failed',
+      percent: 40,
+      imported: 51,
+      error: 'cmem.ai refused the import (HTTP 402: Your CMEM Pro subscription has ended.).',
+      errorStatus: 402,
+      errorMessage: 'Your CMEM Pro subscription has ended.',
+      sent: 51,
+      total: 128,
+    });
+
     // A state this page has no words for (a newer worker's) is not shown as anything, so it is never called running.
     Stream.latest.send('setup-import', { ...run, state: 'paused' });
     expect(latest.historyImport).toBeNull();
