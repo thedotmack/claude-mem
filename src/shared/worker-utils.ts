@@ -33,6 +33,11 @@ import { sanitizeEnv } from "../supervisor/env-sanitizer.js";
 import { killProcessTree } from "./kill-process-tree.js";
 import { writeJsonFileAtomic } from "./atomic-json.js";
 import { findMissingPluginDependencies } from "./plugin-dependency-closure.js";
+import {
+  AUTO_UPDATE_STATE_FILENAME,
+  readAutoUpdateStateFile,
+  readInFlightAttempt,
+} from "../services/auto-update/auto-update-state-file.js";
 
 function readTimeoutEnv(
   envName: string,
@@ -2280,6 +2285,36 @@ export function resetWorkerUnreachableState(): void {
 }
 
 /**
+ * True while a claimed auto-update supervisor may be restarting the worker on
+ * purpose (#6450): readInFlightAttempt judges the attempt 'running' and, when
+ * the attempt recorded how long it may run (supervisorDeadlineMs), it is still
+ * within that deadline. Without the field, readInFlightAttempt's live-pid
+ * ceiling still bounds it. During that window unreachable hooks should not
+ * trip the outage latch. Any read failure fails open to false so real outages
+ * still escalate.
+ */
+function isAutoUpdateInFlight(): boolean {
+  try {
+    const { state } = readAutoUpdateStateFile(path.join(DATA_DIR, AUTO_UPDATE_STATE_FILENAME));
+    const attempt = state.inFlightAttempt;
+    if (attempt === null) return false;
+    // Unclaimed (no supervisorPid): the supervisor records its pid before it
+    // runs anything (auto-update-apply.ts claimInFlightAttempt) and only its
+    // installer stops the worker, so an unclaimed attempt never stopped it.
+    if (attempt.supervisorPid === null) return false;
+    const now = Date.now();
+    if (readInFlightAttempt(attempt, now, isProcessAlive) !== 'running') return false;
+    return attempt.supervisorDeadlineMs === undefined
+      || Math.abs(now - attempt.startedAt) <= attempt.supervisorDeadlineMs;
+  } catch (error: unknown) {
+    logger.debug('SYSTEM', 'Could not read auto-update state; treating worker outage normally', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+/**
  * Count one worker-unreachable hook. Never blocks and never exits: a memory
  * outage must not stop the user's prompt, Read or Stop (plan-17 step 2).
  *
@@ -2297,6 +2332,15 @@ export async function recordWorkerUnreachable(): Promise<number> {
       return readHookFailureState().consecutiveFailures;
     }
     workerUnreachableRecordedThisProcess = true;
+  }
+
+  // An in-flight auto-update restarts the worker on purpose (#6450): skip
+  // counting and escalating while its supervisor is still running, so open
+  // sessions are not told to run `npx claude-mem restart` during a planned
+  // restart. Once the attempt finishes, its supervisor is gone, or it passes
+  // its recorded deadline, unreachable hooks count and escalate normally.
+  if (isAutoUpdateInFlight()) {
+    return readHookFailureState().consecutiveFailures;
   }
 
   const lockToken = await acquireHookFailureLock();
