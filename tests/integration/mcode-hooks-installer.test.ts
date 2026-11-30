@@ -143,6 +143,33 @@ describe('readMCodeStatus', () => {
     });
   });
 
+  test('unreadable, not a throw, when mcp.json is not JSON', () => {
+    const error = quiet();
+    const dataDir = scratchDataDir();
+    expect(installMCode(dataDir)).toBe(0);
+    writeFileSync(path.join(dataDir, 'mcp.json'), '{');
+    const status = readMCodeStatus(dataDir);
+    expect(status.status).toBe('unreadable');
+    expect(status.detail).toContain('mcp.json');
+    expect(checkMCodeStatus(dataDir)).toBe(1);
+    expect(String(error.mock.calls.at(-1)?.[0])).toContain('unreadable config');
+  });
+
+  test.each([
+    ['a null mcpServers', { mcpServers: null }],
+    ['an array mcpServers', { mcpServers: ['claude-mem'] }],
+    ['a null root', null],
+  ])('incomplete, not a throw, with %s in mcp.json', (_label, mcp) => {
+    quiet();
+    const dataDir = scratchDataDir();
+    expect(installMCode(dataDir)).toBe(0);
+    writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify(mcp));
+    expect(readMCodeStatus(dataDir)).toEqual({
+      status: 'incomplete',
+      detail: 'missing the claude-mem MCP server',
+    });
+  });
+
   test.each([
     ['false', false],
     ['not a boolean', 'true'],
