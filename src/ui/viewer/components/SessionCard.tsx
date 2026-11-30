@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import { useI18n, interpolate } from '../../i18n';
 import { SessionCatalogEntry } from '../types';
-import { formatCount, formatDate, formatShortTime } from '../utils/formatters';
+import { formatCount, formatDate, formatShortTime, epochMs } from '../utils/formatters';
 import { catalogEntryRef, SESSION_NAME_SOURCE_WORDS, sessionKey, sessionName, sessionNameText, shortSessionId } from '../utils/sessions';
 import { sessionHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
@@ -34,7 +34,7 @@ export function SessionCard({ session, onOpen, onDelete, deletion: listDeletion 
   const name = sessionName(session.content_session_id, session);
   const title = sessionNameText(name, t);
   const memories = interpolate(t(session.item_count === 1 ? '{count} memory' : '{count} memories'), { count: formatCount(session.item_count) });
-  const started = new Date(session.started_at_epoch);
+  const started = new Date(epochMs(session.started_at_epoch));
   const startedKnown = Number.isFinite(started.getTime());
   // The day is in the day heading above the row; the full stamp is in the time's title.
   const time = startedKnown ? formatShortTime(session.started_at_epoch) : t('Unknown time');
