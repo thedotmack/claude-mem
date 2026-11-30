@@ -2150,9 +2150,14 @@ export function buildTrialReadySettings(
 ): Record<string, string> {
   const syncConnection = buildSyncConnectionSettings(result, deviceName);
   // Without memory credentials there is no CMEM Pro observer to stage, so only
-  // the sync connection is written. The provider, a key staged by an earlier
-  // pairing and the fallback marker all stay as they are.
-  if (!result.memory) return syncConnection;
+  // the sync connection and the plan the account reported are written. The
+  // provider, a key staged by an earlier pairing, the trial fields and the
+  // fallback marker all stay as they are. The plan stages nothing; it tells
+  // the rest of claude-mem what this account is, the way `teambrain join` and
+  // `sync setup` record it. Without it a complimentary Pro account or a
+  // TeamBrain seat reads as a free install: upgrade prompts, the prompt import
+  // refused, and device approval asked again.
+  if (!result.memory) return { ...syncConnection, CLAUDE_MEM_PRO_PLAN: result.plan };
   return {
     ...syncConnection,
     CLAUDE_MEM_PRO_TRIAL_STATE: 'active',
