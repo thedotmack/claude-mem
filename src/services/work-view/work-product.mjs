@@ -41,7 +41,12 @@ const LEGACY_KINDS = { docs_url: 'documentation', documentation_url: 'documentat
 const MAX_TITLE = 140;
 const short = (value) => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-  return text ? text.length > MAX_TITLE ? `${text.slice(0, MAX_TITLE - 1).trimEnd()}…` : text : null;
+  if (!text) return null;
+  // Count and cut whole code points, as deliverables.ts cuts a bucket name: a
+  // UTF-16 length counts an astral character twice, and a cut between its two
+  // units stores half of one (a lone surrogate) as the last thing in the title.
+  const codePoints = [...text];
+  return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join('').trimEnd()}…` : text;
 };
 
 export function safeWebUrl(value) {
