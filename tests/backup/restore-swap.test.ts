@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -103,6 +103,27 @@ describe('swapDatabaseFromSnapshot', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('keeps the live database when the checkpoint helper exits unexpectedly', async () => {
+    const { dir, dbPath, snapshotPath, backupsDir } = setup();
+    const spawn = Bun.spawn;
+    const spawnSpy = spyOn(Bun, 'spawn').mockImplementation((command: any, options: any) => {
+      const job = JSON.parse(options?.env?.CLAUDE_MEM_SQLITE_FILE_JOB ?? '{}');
+      if (job.kind === 'checkpoint') {
+        return spawn([process.execPath, '-e', 'process.exit(2)'], options);
+      }
+      return spawn(command, options);
+    });
+    try {
+      await expect(swapDatabaseFromSnapshot(dbPath, snapshotPath, { preRestoreDir: backupsDir }))
+        .rejects.toThrow('sqlite checkpoint job exited 2');
+    } finally {
+      spawnSpy.mockRestore();
+    }
+    expect(readNotes(dbPath)).toEqual(['live-1', 'live-2-wal-only']);
+    expect(leftovers(dir)).toEqual([]);
+    expect(readdirSync(backupsDir).filter(name => name.endsWith('-pre-restore.db'))).toEqual([]);
   });
 
   it('keeps the old database whole and readable when the final rename fails', async () => {

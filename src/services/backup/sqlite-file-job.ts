@@ -6,7 +6,7 @@
  *
  * The child script is the one implementation of these steps. It reads its
  * job from an env var, prints one JSON result line, and exits non-zero with
- * an `ERROR:` line on failure.
+ * a structured error line on failure.
  */
 
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
@@ -21,6 +21,12 @@ export type SqliteFileJob =
 
 export interface SqliteFileJobResult {
   busy?: boolean;
+}
+
+export class SqliteFileJobError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+  }
 }
 
 const CHILD_SCRIPT = String.raw`
@@ -79,7 +85,9 @@ try {
   }
   process.stdout.write(JSON.stringify(result) + '\n');
 } catch (e) {
-  process.stderr.write('ERROR: ' + (e && e.message ? e.message : String(e)) + '\n');
+  const message = e && e.message ? e.message : String(e);
+  const code = e && typeof e.code === 'string' ? e.code : undefined;
+  process.stderr.write('ERROR: ' + JSON.stringify({ message, code }) + '\n');
   process.exit(1);
 }
 `;
@@ -87,6 +95,21 @@ try {
 function lastLine(text: string): string {
   const lines = text.trim().split('\n');
   return lines[lines.length - 1] ?? '';
+}
+
+function childJobError(job: SqliteFileJob, stderr: string, exitCode: number): SqliteFileJobError {
+  const errorLine = stderr.split('\n').find(line => line.startsWith('ERROR: '));
+  if (errorLine) {
+    try {
+      const detail = JSON.parse(errorLine.slice('ERROR: '.length));
+      if (typeof detail?.message === 'string') {
+        return new SqliteFileJobError(detail.message, typeof detail.code === 'string' ? detail.code : undefined);
+      }
+    } catch {
+      // A missing or malformed error record cannot classify the failure.
+    }
+  }
+  return new SqliteFileJobError(`sqlite ${job.kind} job exited ${exitCode}: ${lastLine(stderr)}`);
 }
 
 export async function runSqliteFileJob(job: SqliteFileJob, signal?: AbortSignal): Promise<SqliteFileJobResult> {
@@ -115,10 +138,7 @@ export async function runSqliteFileJob(job: SqliteFileJob, signal?: AbortSignal)
       child.exited,
     ]);
     signal?.throwIfAborted();
-    if (exitCode !== 0) {
-      const errorLine = stderr.split('\n').find(line => line.startsWith('ERROR: '));
-      throw new Error(errorLine ? errorLine.slice('ERROR: '.length) : `sqlite ${job.kind} job exited ${exitCode}: ${lastLine(stderr)}`);
-    }
+    if (exitCode !== 0) throw childJobError(job, stderr, exitCode);
     return JSON.parse(lastLine(stdout)) as SqliteFileJobResult;
   } catch (error) {
     // Failed pipe reads must not abandon a child either. Reap it before the

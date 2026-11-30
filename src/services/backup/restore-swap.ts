@@ -5,7 +5,7 @@ import { dirname, join } from 'path';
 import { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 import { renameWithWindowsRetry } from '../../shared/atomic-json.js';
-import { runSqliteFileJob } from './sqlite-file-job.js';
+import { runSqliteFileJob, SqliteFileJobError } from './sqlite-file-job.js';
 import { openRestoreStagingLock } from './snapshot-staging.js';
 import { LATEST_SCHEMA_VERSION } from '../sqlite/connection.js';
 import { ChromaSyncState } from '../sync/ChromaSyncState.js';
@@ -54,13 +54,15 @@ async function checkpointLiveDatabase(dbPath: string): Promise<boolean> {
     if (busy) throw new DatabaseInUseError(IN_USE_MESSAGE);
     return true;
   } catch (error) {
-    if (error instanceof DatabaseInUseError) throw error;
+    if (!(error instanceof SqliteFileJobError)) throw error;
+    const code = error.code ?? '';
     // SQLITE_BUSY / SQLITE_LOCKED surface as thrown errors when another
     // connection holds a lock: that is "in use", not damage.
-    if (error instanceof Error && /database is (locked|busy)|SQLITE_(BUSY|LOCKED)/i.test(error.message)) {
+    if (/^SQLITE_(BUSY|LOCKED)(_|$)/.test(code)) {
       throw new DatabaseInUseError(`${IN_USE_MESSAGE} (${error.message})`);
     }
-    logger.warn('BACKUP', 'Live database could not be checkpointed; keeping its -wal with the pre-restore copy', {}, error instanceof Error ? error : new Error(String(error)));
+    if (!/^SQLITE_(CORRUPT|NOTADB)(_|$)/.test(code)) throw error;
+    logger.warn('BACKUP', 'Live database could not be checkpointed; keeping its -wal with the pre-restore copy', {}, error);
     return false;
   }
 }
