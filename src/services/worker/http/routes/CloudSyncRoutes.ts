@@ -3,6 +3,7 @@ import express, { Request, Response } from 'express';
 import { z } from 'zod';
 import { importWorkspacePrompts } from '../../../prompt-import/workspace-sync.js';
 import { requireWorkViewOrigin, workViewLoopbackOnly } from './WorkViewRoutes.js';
+import { planAllowsSyncSetup } from '../../../../shared/cloud-sync-plans.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { logger } from '../../../../utils/logger.js';
@@ -38,7 +39,7 @@ export class CloudSyncRoutes extends BaseRouteHandler {
     }
     const sync = this.dbManager.getCloudSync();
     const plan = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }).CLAUDE_MEM_PRO_PLAN;
-    if (!sync || !['cloud_sync', 'pro', 'trial'].includes(plan)) {
+    if (!sync || !planAllowsSyncSetup(plan)) {
       res.status(409).json({ error: 'Pair this device with a personal Cloud Sync account first.' });
       return;
     }
