@@ -138,8 +138,9 @@ below. Keep the request branch until its workflow has completed.
 14. **Notification**: Post the release to X, only after npm verification:
     - Generate one image about the release with an available image-generation
       tool, drawn from the release notes.
-    - In a browser that is already logged in to X (for example Claude in
-      Chrome), open x.com and check the active account is `@Claude_Memory`.
+    - Prefer the in-IDE browser (currently Paradev: `paradev browser open`,
+      `eval`, `screenshot`) over Chrome. In a browser that is already logged
+      in to X, open x.com and check the active account is `@Claude_Memory`.
       If no browser is logged in, or the account is a different one, skip the
       post and say so in the release report. Never sign in or switch accounts.
     - Post a short summary of the release with the version, the GitHub release
