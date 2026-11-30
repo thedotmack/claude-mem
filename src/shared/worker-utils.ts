@@ -17,6 +17,7 @@ import { WorkerRequestTimeoutError } from "./worker-request-timeout-error.js";
 import { readOwnedWorkerPidInfo } from "../supervisor/index.js";
 import { emitDiagnostic } from "./hook-io.js";
 import { captureCliEvent } from "../services/telemetry/cli-telemetry.js";
+import { AUTO_UPDATE_STATE_FILENAME, readAutoUpdateStateFile } from "../services/auto-update/auto-update-state-file.js";
 import { checkVersionMatch, isPortInUse } from "../services/infrastructure/index.js";
 import { classifyPortOccupancy } from "../services/infrastructure/HealthMonitor.js";
 import { UNBINDABLE_PORT_REMEDIATION } from "./connection-errors.js";
@@ -2187,6 +2188,35 @@ function getFailLoudThreshold(): number {
 }
 
 /**
+ * A file written before the attempt recorded its supervisor deadline gets this
+ * ceiling instead. Shorter than any real deadline on purpose: a legacy
+ * attempt can only ever delay the notice, never suppress one for long.
+ */
+const AUTO_UPDATE_ATTEMPT_FALLBACK_FRESH_MS = 15 * 60_000;
+
+/**
+ * Whether an auto-update attempt is applying right now: the state file names
+ * one, and it is younger than its own supervisor deadline (the bound the
+ * launching worker computed and recorded for exactly this kind of reader,
+ * which cannot import the installer modules that build it). An unreadable
+ * state file is not evidence that an update is running, so it fails toward
+ * the notice.
+ */
+function autoUpdateAttemptInFlightAndFresh(): boolean {
+  try {
+    const { state } = readAutoUpdateStateFile(path.join(DATA_DIR, AUTO_UPDATE_STATE_FILENAME));
+    const attempt = state.inFlightAttempt;
+    if (attempt === null || !Number.isFinite(attempt.startedAt)) return false;
+    const freshMs = typeof attempt.supervisorDeadlineMs === 'number' && attempt.supervisorDeadlineMs > 0
+      ? attempt.supervisorDeadlineMs
+      : AUTO_UPDATE_ATTEMPT_FALLBACK_FRESH_MS;
+    return Date.now() - attempt.startedAt < freshMs;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Closed enum of hook handler names allowed as the `hook_type` telemetry
  * property. Mirrors the scrub whitelist comment (scrub.ts), the CLI
  * disclosure (npx-cli/commands/telemetry.ts), and docs/public/telemetry.mdx —
@@ -2318,6 +2348,11 @@ export async function recordWorkerUnreachable(): Promise<number> {
     };
     const threshold = getFailLoudThreshold();
     shouldEscalate = next.consecutiveFailures >= threshold && !next.thresholdTripped;
+    // A planned restart (#6450): while the updater's own attempt is applying,
+    // its start replaces the worker on purpose, so unreachable hooks in that
+    // window are the update, not an outage. Count them, but do not latch:
+    // the first hook after the deadline trips it if the worker is still down.
+    if (shouldEscalate && autoUpdateAttemptInFlightAndFresh()) shouldEscalate = false;
     if (shouldEscalate) next.thresholdTripped = true;
     const statePersisted = writeHookFailureStateAtomic(next);
     shouldEscalate = shouldEscalate && statePersisted;
