@@ -467,6 +467,11 @@ describe('Plugin Distribution - Non-blocking bookkeeping hooks (#3206)', () => {
     // start, context, and the ensure-launcher self-heal.
     expect(sessionStart).toHaveLength(3);
     expect(parsed.hooks.SessionStart[1].matcher).toBe('startup|clear|compact');
+    // #4969: /plugin update + /reload-plugins does not fire startup, so the
+    // self-heal must also run on resume/clear/compact to place a missing launcher.
+    const ensureEntry = parsed.hooks.SessionStart.find((entry: any) =>
+      entry.hooks.some((hook: any) => hook.command === 'node' && String(hook.args?.[0]).endsWith('ensure-launcher.cjs')));
+    expect(ensureEntry.matcher.split('|').sort()).toEqual(['clear', 'compact', 'resume', 'startup']);
     // `start` only prints a status envelope, and the context hook lazily
     // spawns the worker itself, so session start need not wait for it.
     expect(workerStart.async).toBe(true);

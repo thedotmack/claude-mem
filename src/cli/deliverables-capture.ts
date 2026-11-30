@@ -75,7 +75,11 @@ interface Candidate {
 const shortText = (value: unknown): string | null => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
   if (!text) return null;
-  return text.length > MAX_TITLE ? `${text.slice(0, MAX_TITLE - 1).trimEnd()}…` : text;
+  // Count and cut whole code points, as deliverables.ts cuts a bucket name: a
+  // UTF-16 length counts an astral character twice, and a cut between its two
+  // units stores half of one (a lone surrogate) as the last thing in the title.
+  const codePoints = [...text];
+  return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join('').trimEnd()}…` : text;
 };
 
 /**

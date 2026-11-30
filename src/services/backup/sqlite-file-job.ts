@@ -6,7 +6,7 @@
  *
  * The child script is the one implementation of these steps. It reads its
  * job from an env var, prints one JSON result line, and exits non-zero with
- * an `ERROR:` line on failure.
+ * a structured error line on failure.
  */
 
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
@@ -17,10 +17,18 @@ export type SqliteFileJob =
   /** Fold any `-wal` into `target`, switch it to rollback-journal mode, require quick_check ok. */
   | { kind: 'standalone'; target: string; maxSchemaVersion?: number }
   /** PRAGMA wal_checkpoint(TRUNCATE) on `target`; reports whether another connection blocked it. */
-  | { kind: 'checkpoint'; target: string };
+  | { kind: 'checkpoint'; target: string }
+  /** Copy a checkpointed file whose SQLite lock is held by the parent. */
+  | { kind: 'copy-locked-database'; source: string; target: string };
 
 export interface SqliteFileJobResult {
   busy?: boolean;
+}
+
+export class SqliteFileJobError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+  }
 }
 
 const CHILD_SCRIPT = String.raw`
@@ -56,7 +64,9 @@ function standalone(p, maxSchemaVersion) {
 try {
   const job = JSON.parse(process.env.CLAUDE_MEM_SQLITE_FILE_JOB);
   const result = {};
-  if (job.kind === 'checkpoint') {
+  if (job.kind === 'copy-locked-database') {
+    fs.copyFileSync(job.source, job.target, fs.constants.COPYFILE_EXCL);
+  } else if (job.kind === 'checkpoint') {
     const db = new Database(job.target, { readwrite: true, create: false });
     try {
       const r = db.query('PRAGMA wal_checkpoint(TRUNCATE)').get();
@@ -79,7 +89,9 @@ try {
   }
   process.stdout.write(JSON.stringify(result) + '\n');
 } catch (e) {
-  process.stderr.write('ERROR: ' + (e && e.message ? e.message : String(e)) + '\n');
+  const message = e && e.message ? e.message : String(e);
+  const code = e && typeof e.code === 'string' ? e.code : undefined;
+  process.stderr.write('ERROR: ' + JSON.stringify({ message, code }) + '\n');
   process.exit(1);
 }
 `;
@@ -87,6 +99,21 @@ try {
 function lastLine(text: string): string {
   const lines = text.trim().split('\n');
   return lines[lines.length - 1] ?? '';
+}
+
+function childJobError(job: SqliteFileJob, stderr: string, exitCode: number): SqliteFileJobError {
+  const errorLine = stderr.split('\n').find(line => line.startsWith('ERROR: '));
+  if (errorLine) {
+    try {
+      const detail = JSON.parse(errorLine.slice('ERROR: '.length));
+      if (typeof detail?.message === 'string') {
+        return new SqliteFileJobError(detail.message, typeof detail.code === 'string' ? detail.code : undefined);
+      }
+    } catch {
+      // A missing or malformed error record cannot classify the failure.
+    }
+  }
+  return new SqliteFileJobError(`sqlite ${job.kind} job exited ${exitCode}: ${lastLine(stderr)}`);
 }
 
 export async function runSqliteFileJob(job: SqliteFileJob, signal?: AbortSignal): Promise<SqliteFileJobResult> {
@@ -115,10 +142,7 @@ export async function runSqliteFileJob(job: SqliteFileJob, signal?: AbortSignal)
       child.exited,
     ]);
     signal?.throwIfAborted();
-    if (exitCode !== 0) {
-      const errorLine = stderr.split('\n').find(line => line.startsWith('ERROR: '));
-      throw new Error(errorLine ? errorLine.slice('ERROR: '.length) : `sqlite ${job.kind} job exited ${exitCode}: ${lastLine(stderr)}`);
-    }
+    if (exitCode !== 0) throw childJobError(job, stderr, exitCode);
     return JSON.parse(lastLine(stdout)) as SqliteFileJobResult;
   } catch (error) {
     // Failed pipe reads must not abandon a child either. Reap it before the
