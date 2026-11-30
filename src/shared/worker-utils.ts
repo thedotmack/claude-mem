@@ -404,7 +404,7 @@ export function getWorkerPort(options: { readOnly?: boolean } = {}): number {
     // parseInt would turn "abc" into NaN and "37700abc" into 37700; a fallback
     // port would move this client away from the worker everyone else reaches.
     throw new InvalidWorkerPortError(
-      `CLAUDE_MEM_WORKER_PORT must be a whole number from 1024 to 65535 (got "${String(rawPort)}")`,
+      `CLAUDE_MEM_WORKER_PORT must be a whole number from 1 to 65535 (got "${String(rawPort)}")`,
     );
   }
   if (!options.readOnly) cachedPort = port;

@@ -83,18 +83,19 @@ export class InvalidWorkerPortError extends Error {
 
 /**
  * Validate a persisted or env-overridden worker port value. Returns the port
- * as a whole number within the same bounds the HTTP settings write path
- * enforces (1024-65535), or null when the value is unusable — a typo like
- * "abc", a trailing garbage suffix like "37700abc", a stray boolean, or an
- * out-of-range number. Callers decide what a null means; nothing here falls
- * back silently.
+ * as a whole number in the TCP range 1-65535, or null when the value is
+ * unusable — a typo like "abc", a trailing garbage suffix like "37700abc", a
+ * stray boolean, or an out-of-range number. A port below 1024 stays valid
+ * here: it bound and connected before this check existed (the viewer's
+ * 1024 minimum applies to its own edits). Callers decide what a null means;
+ * nothing here falls back silently.
  */
 export function parseWorkerPortValue(raw: unknown): number | null {
   if (typeof raw !== 'string' && typeof raw !== 'number') return null;
   const text = String(raw).trim();
   if (!/^\d+$/.test(text)) return null;
   const port = Number(text);
-  if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   return port;
 }
 

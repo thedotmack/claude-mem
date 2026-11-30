@@ -15,7 +15,7 @@ const workerServiceEntry = join(root, 'src/services/worker-service.ts');
 /** WORKER_BOOT_FAILED_EXIT_CODE in src/services/worker-service.ts. */
 const WORKER_BOOT_FAILED_EXIT_CODE = 78;
 const INVALID_PORT = '37700abc';
-const VALIDATION_MESSAGE = `CLAUDE_MEM_WORKER_PORT must be a whole number from 1024 to 65535 (got "${INVALID_PORT}")`;
+const VALIDATION_MESSAGE = `CLAUDE_MEM_WORKER_PORT must be a whole number from 1 to 65535 (got "${INVALID_PORT}")`;
 
 let dataDirectory: string;
 

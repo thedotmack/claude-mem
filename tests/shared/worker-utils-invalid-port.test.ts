@@ -46,7 +46,7 @@ describe('worker-utils invalid worker port resolution', () => {
     writeFileSync(join(tempDir, 'settings.json'), JSON.stringify(settings, null, 2), 'utf-8');
   }
 
-  for (const invalid of ['abc', '37700abc', 80, 70000, true] as const) {
+  for (const invalid of ['abc', '37700abc', '', 0, 70000, true] as const) {
     for (const readOnly of [false, true]) {
       it(`refuses ${JSON.stringify(invalid)} instead of using another port (readOnly ${readOnly})`, () => {
         writeSettings(invalid);
@@ -55,7 +55,7 @@ describe('worker-utils invalid worker port resolution', () => {
 
         expect(() => getWorkerPort({ readOnly })).toThrow(InvalidWorkerPortError);
         expect(() => getWorkerPort({ readOnly })).toThrow(
-          `CLAUDE_MEM_WORKER_PORT must be a whole number from 1024 to 65535 (got "${String(invalid)}")`,
+          `CLAUDE_MEM_WORKER_PORT must be a whole number from 1 to 65535 (got "${String(invalid)}")`,
         );
         // Nothing was cached: a later call refuses again rather than reusing a port.
         expect(() => getWorkerPort({ readOnly })).toThrow(InvalidWorkerPortError);
@@ -84,6 +84,11 @@ describe('worker-utils invalid worker port resolution', () => {
     clearPortCache();
     expect(getWorkerPort()).toBe(39001);
     expect(getWorkerPort({ readOnly: true })).toBe(39001);
+
+    // A port below 1024 bound and connected before validation existed.
+    writeSettings('80');
+    clearPortCache();
+    expect(getWorkerPort()).toBe(80);
   });
 
   it('does not consult the port when CLAUDE_MEM_WORKER_URL names the worker', () => {
