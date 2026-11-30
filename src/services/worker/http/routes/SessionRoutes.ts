@@ -1039,16 +1039,18 @@ export class SessionRoutes extends BaseRouteHandler {
       ? (nativeAnchor.duplicate ? { id: nativeAnchor.id, prompt_number: nativeAnchor.promptNumber } : undefined)
       : store.findRecentDuplicateUserPrompt(contentSessionId, cleanedPrompt, USER_PROMPT_DEDUPE_WINDOW_MS, sessionDbId);
     // A public re-ask that repeats an earlier prompt's text would collapse
-    // onto that older row, and its tool uses would then resolve to a newer
-    // private-turn anchor and be suppressed. When the re-ask's own source
-    // time — the same clock the work-state recorder trusts for coverage
-    // boundaries — is strictly newer than everything already recorded for
-    // the session (the newest public row and every anchor), it is a genuine
-    // new turn: save it as one. A retry carries its original time — not
-    // strictly newer than the boundary the re-ask itself set — and an
-    // untimed re-ask cannot prove newness, so both stay deduped and the
-    // anchor's suppression holds.
-    if (!nativeAnchor && duplicatePrompt) {
+    // onto that older row, and when a private turn came in between, its tool
+    // uses would then resolve to that newer private-turn anchor and be
+    // suppressed. When the re-ask's own source time — the same clock the
+    // work-state recorder trusts for coverage boundaries — is strictly newer
+    // than everything already recorded for the session (the newest public row
+    // and every anchor), it is a genuine new turn: save it as one. A retry
+    // carries its original time — not strictly newer than the boundary the
+    // re-ask itself set — and an untimed re-ask cannot prove newness, so both
+    // stay deduped and the anchor's suppression holds. With no private turn
+    // after the duplicated row, legacy same-text retry protection is unchanged.
+    if (!nativeAnchor && duplicatePrompt
+      && store.hasPrivatePromptTurnAfter(sessionDbId, duplicatePrompt.prompt_number)) {
       const reaskAt = telemetryAttribution.enqueuedAtEpochMs;
       const boundaryAt = store.latestPromptTurnBoundaryAt(sessionDbId);
       if (typeof reaskAt === 'number' && Number.isFinite(reaskAt) && boundaryAt !== null

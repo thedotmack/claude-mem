@@ -4009,6 +4009,16 @@ export class SessionStore {
   }
 
   /**
+   * Whether a private-turn anchor (v77) sits after prompt `promptNumber` in
+   * this session. Only then can a legacy same-text re-ask that dedupes onto
+   * that row have its tool uses resolve to a newer private anchor.
+   */
+  hasPrivatePromptTurnAfter(sessionDbId: number, promptNumber: number): boolean {
+    return this.db.prepare('SELECT 1 FROM private_prompt_turns WHERE session_db_id = ? AND prompt_number > ? LIMIT 1')
+      .get(sessionDbId, promptNumber) !== null;
+  }
+
+  /**
    * The newest turn boundary this session has recorded: the larger of the
    * newest `user_prompts` row's time and the newest private-turn anchor's
    * time, or null when the session has neither. A legacy re-ask whose source

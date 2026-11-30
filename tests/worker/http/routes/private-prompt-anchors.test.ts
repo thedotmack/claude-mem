@@ -182,6 +182,32 @@ describe('private prompt turn anchors (v77)', () => {
     }
   });
 
+  it('without a private turn in between, a newer same-text legacy re-ask still dedupes', async () => {
+    const fixture = await createFixture('anchor-no-private');
+    const at = Date.now();
+    const clock = spyOn(Date, 'now').mockReturnValue(at);
+    try {
+      const { store, init } = fixture;
+      await init({ prompt: 'fired twice', telemetryPromptEpochMs: at });
+      // A second hook firing for the same ask, stamped after the first was saved.
+      clock.mockReturnValue(at + 20);
+      const second = await init({ prompt: 'fired twice', telemetryPromptEpochMs: at + 20 });
+      expect(second.body).toMatchObject({ skipped: true, reason: 'duplicate', promptNumber: 1 });
+      // A private turn before the duplicated row does not open the carve-out either.
+      clock.mockReturnValue(at + 30);
+      await init({ prompt: '<private>earlier private</private>', eventOccurredAtEpochMs: at + 30 });
+      clock.mockReturnValue(at + 40);
+      expect((await init({ prompt: 'after private', telemetryPromptEpochMs: at + 40 })).body.promptNumber).toBe(3);
+      clock.mockReturnValue(at + 50);
+      const retry = await init({ prompt: 'after private', telemetryPromptEpochMs: at + 50 });
+      expect(retry.body).toMatchObject({ skipped: true, reason: 'duplicate', promptNumber: 3 });
+      expect(store.db.query('SELECT COUNT(*) AS n FROM user_prompts').get()).toEqual({ n: 2 });
+    } finally {
+      clock.mockRestore();
+      await fixture.close();
+    }
+  });
+
   it('a timed summary of a private turn is dropped; an untimed one keeps the last recorded turn', async () => {
     const fixture = await createFixture('anchor-summary');
     const at = Date.now();
