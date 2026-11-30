@@ -122,6 +122,31 @@ function resetMocks(): void {
 }
 
 describe('ensureWorkerStarted startup readiness', () => {
+  it('clears the recovered local worker diagnostic while preserving other capture markers', async () => {
+    resetMocks();
+    const port = 39001;
+    const marker = join(TEST_DATA_DIR, 'CAPTURE_BROKEN');
+    processManager.cleanStalePidFile.mockReturnValue('alive');
+    healthMonitor.waitForHealth.mockResolvedValue(true);
+
+    writeFileSync(marker, '[worker-spawner] the worker daemon for port 39001 could not be launched\n');
+    expect(await ensureWorkerStarted(port, import.meta.filename)).toBe('warming');
+    expect(existsSync(marker)).toBe(true);
+
+    healthMonitor.waitForReadiness.mockResolvedValue(true);
+    expect(await ensureWorkerStarted(port, import.meta.filename)).toBe('ready');
+    expect(existsSync(marker)).toBe(false);
+
+    for (const other of [
+      '[worker-spawner] worker port 39002 cannot be bound, so no worker was spawned\n',
+      '[claude-mem-launcher] empty hook payload — issue #2188\n',
+    ]) {
+      writeFileSync(marker, other);
+      expect(await ensureWorkerStarted(port, import.meta.filename)).toBe('ready');
+      expect(readFileSync(marker, 'utf-8')).toBe(other);
+    }
+  });
+
   it('waits for the full readiness budget for a live PID', async () => {
     resetMocks();
     const port = 39001;

@@ -237,8 +237,8 @@ function collectStdin(): Promise<Buffer | null> {
 /**
  * Issue #2188: an empty hook payload once got masked by a `|| '{}'` fallback,
  * hiding broken-shell captures. Surface it on stderr, persist it to
- * runner-errors.log, and drop the CAPTURE_BROKEN marker the next session-start
- * hint reads. Exit 0: the marker file, not the exit code, is the durable signal.
+ * runner-errors.log, and drop the CAPTURE_BROKEN marker for local diagnosis.
+ * Exit 0: the marker file is the durable signal.
  */
 function reportEmptyStdinAndExit(stdinData: Buffer | null, workerScriptPath: string, pluginRoot: string): never {
   // expandHome, as in neutralBunSpawnCwd: a `~/x` data dir must not become a
