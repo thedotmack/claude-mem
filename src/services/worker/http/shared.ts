@@ -601,7 +601,15 @@ export async function ingestSummarize(
     }
   }
 
-  const promptNumber = store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId, payload.enqueuedAtEpochMs);
+  const promptNumber = store.getPromptNumberFromUserPrompts(
+    contentSessionId, sessionDbId, payload.enqueuedAtEpochMs,
+    // A summary belongs to the turn whose reply it summarizes. With the Stop
+    // hook's enqueue time that turn resolves at or before it, private anchor
+    // included, so a private turn's own summary is dropped. Without a time
+    // there is no moment to place, so it is filed under the last recorded turn
+    // as before: a late Stop must not be mistaken for a private turn that has
+    // since started.
+    { includePrivateTurns: payload.enqueuedAtEpochMs !== undefined });
 
   const privacy = PrivacyCheckValidator.checkUserPromptPrivacy(
     store,

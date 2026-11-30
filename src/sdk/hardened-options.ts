@@ -149,6 +149,18 @@ export function resolveObserverThinkingOption(raw: string | undefined): Observer
   return { type: 'disabled' };
 }
 
+/**
+ * Fixed session titles (#6503). Without a title, the Claude Code CLI sends a
+ * second /v1/messages request on each new session to name it from the first
+ * prompt. These sessions are internal (claude-mem excludes the
+ * observer-sessions project everywhere it lists sessions), so a fixed name is
+ * all they need, and the CLI skips that request. Behavior-only: no lockdown layer.
+ */
+export const SDK_SESSION_TITLES: Record<HardenedSdkOptionsInput['source'], string> = {
+  Observer: 'claude-mem observer',
+  KnowledgeAgent: 'claude-mem knowledge agent',
+};
+
 export interface HardenedSdkOptionsInput {
   /** Which call site is constructing options — flows into audit entries. */
   source: 'Observer' | 'KnowledgeAgent';
@@ -218,6 +230,7 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     cwd: input.cwd ?? ensureObserverSessionsDir(),
     env: input.env,
     pathToClaudeCodeExecutable: input.pathToClaudeCodeExecutable,
+    title: SDK_SESSION_TITLES[input.source],
     ...(input.abortController ? { abortController: input.abortController } : {}),
     ...(input.resume ? { resume: input.resume } : {}),
     ...(input.spawnClaudeCodeProcess ? { spawnClaudeCodeProcess: input.spawnClaudeCodeProcess } : {}),
