@@ -25,6 +25,8 @@ export type SetupCloudSyncOffer = (typeof SETUP_CLOUD_SYNC_OFFERS)[number];
 /** Older servers must not silently substitute their bundled Pro checkout. */
 export const CLOUD_SYNC_SETUP_CONTRACT = 1 as const;
 export const PRIVATE_WORK_VIEW_URL = 'https://cmem.ai/work';
+/** Billing, cancel, card, plan and synced devices live on cmem.ai's account page. */
+export const CMEM_ACCOUNT_URL = 'https://cmem.ai/account';
 export const DEFAULT_CLOUD_SYNC_OFFER: SetupCloudSyncOffer = 'cloud_sync_monthly';
 export const CLOUD_SYNC_OFFER_TERMS: Record<SetupCloudSyncOffer, { interval: 'month' | 'year'; cents: number; trialDays: number }> = {
   cloud_sync_monthly: { interval: 'month', cents: 1200, trialDays: 30 },
@@ -68,6 +70,7 @@ export type SetupStatus = 'pending' | 'complete';
  *                                       ├→ uploading → done                 (no prompts, so nothing to ask about)
  *                                       └→ done                             (no extractor is set)
  *   saving → organizing → done, or awaiting-consent if the owner's inference cannot finish
+ *   organizing → done also when the wait limit passes: the refresh then runs in the background
  *   reading, checking, saving, organizing, awaiting-consent, uploading → failed
  *   done, failed → reading                                                  (the next start)
  *

@@ -19,6 +19,7 @@ import { projectReadKeysFor } from './project-where-filter.js';
 import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
+import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
 
 interface NormalizedParams extends StrategySearchOptions {
   concepts?: string[];
@@ -125,7 +126,10 @@ export class SearchOrchestrator {
       const candidateOptions = { ...options, offset: 0, limit: offset + limit };
       let chromaResult: StrategySearchResult;
       try {
-        chromaResult = await this.searchChroma(candidateOptions);
+        chromaResult = await this.searchChroma({
+          ...candidateOptions,
+          keepCandidateWindow: options.orderBy === 'relevance',
+        });
       } catch (error) {
         const errorObj = error instanceof Error ? error : new Error(String(error));
         throw new ChromaUnavailableError(
@@ -133,7 +137,10 @@ export class SearchOrchestrator {
           errorObj
         );
       }
-      const supplemented = await this.supplementEmptyCategories({ ...sqliteOptions, offset: 0, limit: offset + limit }, chromaResult);
+      const pageOptions = { ...sqliteOptions, offset: 0, limit: offset + limit };
+      const supplemented = options.orderBy === 'relevance'
+        ? await this.fuseWithKeywordMatches(pageOptions, chromaResult)
+        : await this.supplementEmptyCategories(pageOptions, chromaResult);
       return {
         ...supplemented,
         results: {
@@ -153,7 +160,64 @@ export class SearchOrchestrator {
   }
 
   /**
-   * The one Chroma-empty fallback policy, shared by this pipeline and SearchManager.search().
+   * Relevance order: rank each requested category by reciprocal rank fusion of
+   * Chroma's rows and the keyword (FTS5) rows, as the server's hybrid search
+   * does. A keyword match counts whether or not Chroma ranked it, so an exact
+   * identifier the embedding ranks badly still reaches the page (#6539), and a
+   * category Chroma left empty takes the keyword order alone.
+   *
+   * `chromaResult` holds Chroma's whole candidate window (`keepCandidateWindow`),
+   * and the keyword leg reads KEYWORD_LEG_CANDIDATES rows or to the page end
+   * (`options.limit`), whichever is more. So a row both legs rank just below a
+   * small page still reaches it, and the fused order does not change with the
+   * page. The keyword leg applies the row filters and an explicit date range.
+   *
+   * A typed search reads keyword matches of any age, as the no-Chroma path
+   * does. Per-prompt injection sets `keywordRecencyWindow`, so a row nobody
+   * asked for keeps the semantic window. `keepSemanticWindow` is for a request
+   * that omitted its limit: a category keeps at least as many rows as Chroma
+   * ranked for it, which such a request has always received.
+   */
+  async fuseWithKeywordMatches(
+    options: StrategySearchOptions,
+    chromaResult: StrategySearchResult,
+    { keywordRecencyWindow = false, keepSemanticWindow = false }:
+      { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean } = {}
+  ): Promise<StrategySearchResult> {
+    const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const dateRange = keywordRecencyWindow && !options.dateRange
+      && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
+      ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
+    const keyword = await this.sqliteStrategy.search({
+      ...options, dateRange, orderBy: 'relevance', offset: 0,
+      limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
+    });
+
+    const semantic = chromaResult.results;
+    const fuse = <T extends { id: number; created_at_epoch: number }>(
+      category: SearchCategory, semanticRows: T[], keywordRows: T[]
+    ): T[] => isCategoryRequested(options.searchType, category)
+      ? fuseByReciprocalRank([semanticRows, keywordRows])
+        .slice(0, keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit)
+      : semanticRows;
+    const results: SearchResults = {
+      observations: fuse('observations', semantic.observations, keyword.results.observations),
+      sessions: fuse('sessions', semantic.sessions, keyword.results.sessions),
+      prompts: fuse('prompts', semantic.prompts, keyword.results.prompts),
+    };
+
+    const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
+    const keywordRows = requested.some(category => keyword.results[category].length > 0);
+    const semanticRows = requested.some(category => semantic[category].length > 0);
+    return {
+      results,
+      usedChroma: true,
+      strategy: !keywordRows ? 'chroma' : !semanticRows ? 'sqlite' : 'hybrid',
+    };
+  }
+
+  /**
+   * Date order: the Chroma-empty fallback policy, shared by this pipeline and SearchManager.search().
    * Chroma answers with a single top-N query across every document type, so a requested
    * category can come back empty even though SQLite would find rows: for a CJK query the
    * prompts crowd out the observations, and a date window or an obs_type filter can drop

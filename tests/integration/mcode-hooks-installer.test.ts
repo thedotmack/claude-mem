@@ -138,6 +138,54 @@ describe('readMCodeStatus', () => {
     expect(readMCodeStatus(dataDir).status).toBe('installed');
   });
 
+  test('incomplete when an installed event or the MCP server is gone', () => {
+    quiet();
+    const dataDir = scratchDataDir();
+    expect(installMCode(dataDir)).toBe(0);
+
+    // A hook the user deleted leaves capture half-wired while "enabled" is still true.
+    const hooksFile = path.join(dataDir, 'hooks.json');
+    const hooks = read(hooksFile);
+    delete hooks.hooks.Stop;
+    write(hooksFile, hooks);
+    expect(readMCodeStatus(dataDir)).toEqual({ status: 'incomplete', detail: 'missing Stop' });
+
+    // Reinstalling restores the hook; losing the MCP server is the same gap for recall.
+    expect(installMCode(dataDir)).toBe(0);
+    write(path.join(dataDir, 'mcp.json'), { mcpServers: {} });
+    expect(readMCodeStatus(dataDir)).toEqual({
+      status: 'incomplete',
+      detail: 'missing the claude-mem MCP server',
+    });
+  });
+
+  test('unreadable, not a throw, when mcp.json is not JSON', () => {
+    const error = quiet();
+    const dataDir = scratchDataDir();
+    expect(installMCode(dataDir)).toBe(0);
+    writeFileSync(path.join(dataDir, 'mcp.json'), '{');
+    const status = readMCodeStatus(dataDir);
+    expect(status.status).toBe('unreadable');
+    expect(status.detail).toContain('mcp.json');
+    expect(checkMCodeStatus(dataDir)).toBe(1);
+    expect(String(error.mock.calls.at(-1)?.[0])).toContain('unreadable config');
+  });
+
+  test.each([
+    ['a null mcpServers', { mcpServers: null }],
+    ['an array mcpServers', { mcpServers: ['claude-mem'] }],
+    ['a null root', null],
+  ])('incomplete, not a throw, with %s in mcp.json', (_label, mcp) => {
+    quiet();
+    const dataDir = scratchDataDir();
+    expect(installMCode(dataDir)).toBe(0);
+    writeFileSync(path.join(dataDir, 'mcp.json'), JSON.stringify(mcp));
+    expect(readMCodeStatus(dataDir)).toEqual({
+      status: 'incomplete',
+      detail: 'missing the claude-mem MCP server',
+    });
+  });
+
   test.each([
     ['false', false],
     ['not a boolean', 'true'],

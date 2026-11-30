@@ -31,6 +31,9 @@ describe('operator transitions preserve concurrent generation state', () => {
   let published: string[];
   let removed: string[];
   let onPublish: (() => Promise<void>) | null;
+  let onRemove: (() => Promise<void>) | null;
+  // BullMQ does not remove a job a worker holds: Queue.remove() resolves to 0.
+  let heldByWorker: boolean;
   let gate: { captured: ReturnType<typeof deferred>; release: ReturnType<typeof deferred>; armed: boolean; beforeCancelWrite?: boolean } | null;
 
   beforeEach(async () => {
@@ -50,7 +53,7 @@ describe('operator transitions preserve concurrent generation state', () => {
       jobType: 'observation_generate_for_event', bullmqJobId: `event-${event.id}`,
       payload: { kind: 'event', team_id: teamId, project_id: projectId, source_type: 'agent_event', source_id: event.id, generation_job_id: jobId },
     });
-    published = []; removed = []; onPublish = null; gate = null;
+    published = []; removed = []; onPublish = null; onRemove = null; heldByWorker = false; gate = null;
     // Delay a route read or its cancel UPDATE without changing the database
     // result. A transaction client retains its real Postgres row locks.
     const routeQueryable = <T extends pg.Pool | pg.PoolClient>(queryable: T): T => new Proxy(queryable, {
@@ -79,7 +82,7 @@ describe('operator transitions preserve concurrent generation state', () => {
     const routePool = routeQueryable(pool);
     const queue = {
       async add(id: string) { published.push(id); await onPublish?.(); },
-      async remove(id: string) { removed.push(id); },
+      async remove(id: string) { removed.push(id); await onRemove?.(); return !heldByWorker; },
       async getJob() { return null; },
     };
     server = new Server({
@@ -152,6 +155,47 @@ describe('operator transitions preserve concurrent generation state', () => {
     expect((await response.json() as { alreadyQueued: boolean }).alreadyQueued).toBe(true);
     expect(published.length).toBe(1);
     expect(await lifecycleCount('queued')).toBe(1);
+  });
+
+  it('does not answer a retry as queued while a worker still holds the BullMQ job', async () => {
+    // Cancelled mid-flight: the row is cancelled, the worker keeps the BullMQ
+    // job until its provider call returns.
+    await status('processing');
+    heldByWorker = true;
+    expect((await post('cancel')).status).toBe(200);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const refused = await post('retry');
+      expect(refused.status).toBe(409);
+      expect((await refused.json() as { message: string }).message).toContain('still holds');
+      const failed = await reload();
+      expect(failed?.status).toBe('failed');
+      expect((failed?.lastError as { reason?: string } | null)?.reason).toBe('retry_republish_failed');
+    }
+    expect(published.length).toBe(0);
+    expect(await lifecycleCount('failed')).toBe(2);
+
+    // The run has ended and BullMQ let go of the job.
+    heldByWorker = false;
+    const retried = await post('retry');
+    expect(retried.status).toBe(200);
+    expect((await retried.json() as { alreadyQueued: boolean }).alreadyQueued).toBe(false);
+    expect(published.length).toBe(1);
+    expect((await reload())?.status).toBe('queued');
+  });
+
+  it('keeps a job a worker took while the retry found its BullMQ job held', async () => {
+    await status('failed');
+    heldByWorker = true;
+    onRemove = async () => { await status('processing'); };
+    const response = await post('retry');
+    expect(response.status).toBe(200);
+    expect((await response.json() as { generationJob: { status: string } }).generationJob.status).toBe('processing');
+    const running = await reload();
+    expect(running?.status).toBe('processing');
+    expect(running?.lockedBy).toBe('fixture-worker');
+    expect(published.length).toBe(0);
+    expect(await lifecycleCount('failed')).toBe(0);
   });
 
   it('does not cancel a completed job after reading its former processing state', async () => {
