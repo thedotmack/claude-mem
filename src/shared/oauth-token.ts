@@ -202,25 +202,9 @@ function isExpired(expiresAtMs: number | undefined): boolean {
 }
 
 /**
- * macOS: read the JSON blob stored under the given service name (the default
- * "Claude Code-credentials", or a per-config-dir suffixed variant — see
- * deriveMacKeychainServiceName, #2753) in the user's login keychain. The blob
- * looks like:
- *   {"claudeAiOauth":{"accessToken":"...","refreshToken":"...","expiresAt":<ms>}}
- *
- * `execImpl` is an injectable seam for tests: promisify(execFile) is captured
- * once at import time as the module-level `execFileAsync`, so tests cannot
- * intercept the real one post-hoc (see tests/shared/oauth-token.test.ts for
- * the fuller explanation) — passing a fake here lets a test fake two
- * different keychain responses keyed by service-name argument without
- * touching the real `security` binary. Exported (not just internal to
- * readClaudeOAuthToken) specifically so tests can drive it directly with a
- * fake execImpl.
- *
- * `username` is the same kind of test seam for #4037: `userInfo()` is also
- * captured at call time from the host OS, so tests pass a raw Unix username
- * here and assert the `-a` account that actually gets queried. Production
- * call sites omit it and we read `userInfo().username`.
+ * #6319 — keychain `-a` accounts to try, primary first: the sanitized `$USER`
+ * (Claude Code reads it before the OS username), the sanitized OS username,
+ * `claude-code-user`, then the raw names. Deduplicated.
  */
 function resolveMacOsKeychainAccounts(username?: string): string[] {
   const candidates: string[] = [];
@@ -249,6 +233,28 @@ function resolveMacOsKeychainAccounts(username?: string): string[] {
   return candidates;
 }
 
+/**
+ * macOS: read the JSON blob stored under the given service name (the default
+ * "Claude Code-credentials", or a per-config-dir suffixed variant — see
+ * deriveMacKeychainServiceName, #2753) in the user's login keychain. The blob
+ * looks like:
+ *   {"claudeAiOauth":{"accessToken":"...","refreshToken":"...","expiresAt":<ms>}}
+ *
+ * `execImpl` is an injectable seam for tests: promisify(execFile) is captured
+ * once at import time as the module-level `execFileAsync`, so tests cannot
+ * intercept the real one post-hoc (see tests/shared/oauth-token.test.ts for
+ * the fuller explanation) — passing a fake here lets a test fake two
+ * different keychain responses keyed by service-name argument without
+ * touching the real `security` binary. Exported (not just internal to
+ * readClaudeOAuthToken) specifically so tests can drive it directly with a
+ * fake execImpl.
+ *
+ * `username` is the same kind of test seam for #4037: `userInfo()` is also
+ * captured at call time from the host OS, so tests pass a raw Unix username
+ * here and assert the `-a` account that actually gets queried. Production
+ * call sites omit it and we try `$USER`, then `userInfo().username`, then the
+ * alternate accounts (see resolveMacOsKeychainAccounts).
+ */
 export async function readMacOsKeychain(
   serviceName: string,
   execImpl: typeof execFileAsync = execFileAsync,
