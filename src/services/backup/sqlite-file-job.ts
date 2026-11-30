@@ -17,7 +17,9 @@ export type SqliteFileJob =
   /** Fold any `-wal` into `target`, switch it to rollback-journal mode, require quick_check ok. */
   | { kind: 'standalone'; target: string; maxSchemaVersion?: number }
   /** PRAGMA wal_checkpoint(TRUNCATE) on `target`; reports whether another connection blocked it. */
-  | { kind: 'checkpoint'; target: string };
+  | { kind: 'checkpoint'; target: string }
+  /** Copy a checkpointed file whose SQLite lock is held by the parent. */
+  | { kind: 'copy-locked-database'; source: string; target: string };
 
 export interface SqliteFileJobResult {
   busy?: boolean;
@@ -56,7 +58,9 @@ function standalone(p, maxSchemaVersion) {
 try {
   const job = JSON.parse(process.env.CLAUDE_MEM_SQLITE_FILE_JOB);
   const result = {};
-  if (job.kind === 'checkpoint') {
+  if (job.kind === 'copy-locked-database') {
+    fs.copyFileSync(job.source, job.target, fs.constants.COPYFILE_EXCL);
+  } else if (job.kind === 'checkpoint') {
     const db = new Database(job.target, { readwrite: true, create: false });
     try {
       const r = db.query('PRAGMA wal_checkpoint(TRUNCATE)').get();

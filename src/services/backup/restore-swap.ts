@@ -128,7 +128,11 @@ function removeRestoreStagingFiles(files: string[]): void {
   }
 }
 
-async function publishPreRestoreCopy(source: string, destination: string, wal?: string): Promise<void> {
+async function publishPreRestoreCopy(
+  source: string,
+  destination: string,
+  { wal, sourceLocked = false }: { wal?: string; sourceLocked?: boolean } = {},
+): Promise<void> {
   using lock = openRestoreStagingLock(dirname(destination));
   // A read transaction excludes cleanup until the staging claim is released.
   // Reading the schema actually takes the shared lock; BEGIN alone is deferred.
@@ -142,7 +146,13 @@ async function publishPreRestoreCopy(source: string, destination: string, wal?: 
   const destinationWal = `${destination}-wal`;
   // Claim the timestamp before touching its sidecar. A repeated clock value
   // must not let a second restore overwrite an earlier pair or its staging file.
-  await copyFile(source, partial, constants.COPYFILE_EXCL);
+  if (sourceLocked) {
+    // POSIX releases a process's SQLite locks when that process closes any
+    // descriptor for the same inode, including one used for a raw file copy.
+    await runSqliteFileJob({ kind: 'copy-locked-database', source, target: partial });
+  } else {
+    await copyFile(source, partial, constants.COPYFILE_EXCL);
+  }
   const unpublished = [partial];
   try {
     if (existsSync(destination) || existsSync(destinationWal)) {
@@ -285,7 +295,7 @@ export async function swapDatabaseFromSnapshot(
         // The main file has every committed row. The raw pair could have been
         // taken mid-checkpoint by another process, so it is not kept.
         dropRawCopy();
-        await publishPreRestoreCopy(dbPath, copyPath);
+        await publishPreRestoreCopy(dbPath, copyPath, { sourceLocked: liveLock !== null });
         carryAutoincrementCounters(stagedDb, readAutoincrementCounters(dbPath, liveLock));
       } else {
         // Too damaged to open, so nothing else can be using it either: the
@@ -294,7 +304,7 @@ export async function swapDatabaseFromSnapshot(
         // If that transfer fails, keep the pair: SQLite may already have
         // discarded the live WAL while trying to open the damaged database.
         retainedRawCopy = rawCopy;
-        await publishPreRestoreCopy(rawCopy, copyPath, rawWal);
+        await publishPreRestoreCopy(rawCopy, copyPath, { wal: rawWal });
         retainedRawCopy = null;
         dropRawCopy();
         logger.warn('BACKUP', 'Restoring over a database that could not be read; new ids may repeat ids it used', { dbPath });
