@@ -48,10 +48,11 @@ export interface HostModelDiagnostic {
   /** `${HOST_MODEL_STATUS_WORDS[status].label} ${detail}`, ready to print. */
   line: string;
   /**
-   * The host's small-model display key when it cannot be translated, with a
-   * separate summary-tier line already worded. A notice, not a status: the
-   * six `HostModelStatus` values stay the one visible state machine, and the
-   * worker deduplicates this line in its own bounded set.
+   * The host's small-model display key when it cannot be used, with a
+   * separate summary-tier line already worded: either the provider config does
+   * not declare it or this endpoint refused the id it resolves to. A notice,
+   * not a status: the six `HostModelStatus` values stay the one visible state
+   * machine, and the worker deduplicates this line in its own bounded set.
    */
   smallModelNotice?: { hostId: string; line: string };
 }
@@ -108,14 +109,18 @@ export function diagnoseHostModel(input: HostModelDiagnosisInput): HostModelDiag
     : undefined;
   const summaryId = summary && !isRefused?.(summary.id) ? summary.id : undefined;
   const withSummary = summaryId ? { summaryId } : {};
-  // An untranslatable small model is a notice of its own: on a resolved main
-  // model the diagnosis line says nothing about summaries, and the worker has
-  // no other chance to warn before the tier quietly uses another id.
-  const withNotice = host.smallModel && !summary
+  // An unusable small model is a notice of its own, whether the config does
+  // not declare it or this endpoint refused the id it resolves to (the main
+  // model's own path words both cases). On a resolved main model the diagnosis
+  // line says nothing about summaries, and the worker has no other chance to
+  // warn before the tier quietly uses another id.
+  const withNotice = host.smallModel && !summaryId
     ? {
       smallModelNotice: {
         hostId: host.smallModel,
-        line: `${HOST_MODEL_STATUS_WORDS.unmapped.label} small model "${host.smallModel}" is not declared in the OpenCode provider config; summaries keep the fallback model`,
+        line: `${HOST_MODEL_STATUS_WORDS.unmapped.label} small model "${host.smallModel}" ${summary
+          ? `resolves to "${summary.id}", which this endpoint refused`
+          : 'is not declared in the OpenCode provider config'}; summaries keep the fallback model`,
       },
     }
     : {};
