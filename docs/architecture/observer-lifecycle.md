@@ -20,7 +20,11 @@ Unsent inputs expire after five minutes. An in-flight paid request may finish;
 the expiry does not abort it. Releasing a failed claim does not reset its age.
 Source timestamps stay separate from time spent in the buffer. Expired inputs
 are never replayed, so the worker reports their running total as
-`expiredObserverInputs` in its processing-status output.
+`expiredObserverInputs` in its processing-status output. Parked inputs (a
+batch whose paid-send budget is spent) are never resent and do not block live
+input, but they still count toward both caps: a live input that has room
+evicts parked entries oldest first, and the worker reports the running total
+as `evictedParkedObserverInputs`.
 
 The common hook handoff sends observations, file edits, and summaries directly
 to the existing worker endpoints, with a transport deadline
