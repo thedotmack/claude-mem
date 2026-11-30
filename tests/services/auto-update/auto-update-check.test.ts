@@ -10,6 +10,7 @@ import {
   AUTO_UPDATE_FIRST_TICK_DELAY_MS,
   AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS,
   AUTO_UPDATE_QUIET_WINDOW_MS,
+  AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
   AUTO_UPDATE_TICK_INTERVAL_MS,
   DEFAULT_PROMOTED_RELEASE_URL,
   AutoUpdateCheckError,
@@ -447,14 +448,16 @@ function expectNeverStartedSupervisorRecordedAsFailed(checkHarness: CheckHarness
     targetVersion: PROMOTED,
     previousVersion: INSTALLED,
     finishedAt: NOW,
-    failureStage: 'supervisor-never-started',
+    failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
     message: expect.stringContaining('recorded neither a supervisor pid nor an outcome'),
+    fixCommand: `npx claude-mem@${PROMOTED} update`,
+    fixCommandWhen: 'now',
   });
   // Nothing ran, so the version is not blocked.
   expect(state.versionsThatFailedToApply).toEqual([]);
   expect(checkHarness.events).toEqual([{
     event: 'auto_update_failed',
-    properties: { from_version: INSTALLED, to_version: PROMOTED, failure_stage: 'supervisor-never-started', restore_result: 'not-attempted' },
+    properties: { from_version: INSTALLED, to_version: PROMOTED, failure_stage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE, restore_result: 'not-attempted' },
   }]);
 }
 
@@ -1755,11 +1758,11 @@ describe('runAutoUpdateCheck — across ticks', () => {
     now = NOW + AUTO_UPDATE_SUPERVISOR_DEADLINE_MS + MINUTE_MS;
     expect((await runAutoUpdateCheck(checkHarness.deps)).decision).toBe('not-due');
     expect(checkHarness.stored().inFlightAttempt).toBeNull();
-    expect(checkHarness.stored().lastAttemptOutcome).toMatchObject({ result: 'failed', failureStage: 'supervisor-never-started' });
+    expect(checkHarness.stored().lastAttemptOutcome).toMatchObject({ result: 'failed', failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE });
     expect(checkHarness.stored().versionsThatFailedToApply).toEqual([]);
     expect(checkHarness.events).toEqual([{
       event: 'auto_update_failed',
-      properties: { from_version: INSTALLED, to_version: PROMOTED, failure_stage: 'supervisor-never-started', restore_result: 'not-attempted' },
+      properties: { from_version: INSTALLED, to_version: PROMOTED, failure_stage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE, restore_result: 'not-attempted' },
     }]);
   });
 

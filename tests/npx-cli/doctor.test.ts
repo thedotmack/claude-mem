@@ -21,6 +21,7 @@ import {
 import { LAUNCHER_PROTOCOL } from '../../src/launcher/launcher-protocol.js';
 import { DEPENDENCY_STATUS_LABELS } from '../../src/shared/dependency-health.js';
 import {
+  AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
   describeAutoUpdateDecision,
   readAutoUpdateSwitches,
   type AutoUpdateDecision,
@@ -744,6 +745,33 @@ describe('npx doctor Auto-update row', () => {
   });
 
   describe('warnings only when the person needs to act', () => {
+
+    it('offers an optional manual retry for a promoted update whose supervisor never started', () => {
+      const command = `npx claude-mem@${TARGET} update`;
+      const state: Partial<AutoUpdateState> = {
+        ...checked,
+        lastSeenPromotedVersion: TARGET,
+        lastDecision: recorded({ decision: 'apply', targetVersion: TARGET, previousVersion: INSTALLED, applyReason: 'quiet' }),
+        lastAttemptOutcome: outcome('failed', { failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE, fixCommand: command, fixCommandWhen: 'now' }),
+      };
+      const row = autoUpdateCheck(sources({ state }));
+      expect(row).toMatchObject({ status: 'ok', required: false });
+      expect(lines(row.detail)).toContain(`To retry the update manually, run \`${command}\`.`);
+
+      const olderOutcome = outcome('failed', { failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE });
+      const olderRow = autoUpdateCheck(sources({ state: { ...state, lastAttemptOutcome: olderOutcome } }));
+      expect(lines(olderRow.detail)).toContain(`To retry the update manually, run \`${command}\`.`);
+
+      // The failed attempt stays in the history, but its command is no longer current.
+      const laterAttempt = { targetVersion: TARGET, previousVersion: INSTALLED, startedAt: NOW - MINUTE_MS, supervisorPid: null };
+      for (const options of [
+        { state, installedVersion: TARGET },
+        { state: { ...state, lastSeenPromotedVersion: '15.14.0' } },
+        { state: { ...state, inFlightAttempt: laterAttempt } },
+      ]) {
+        expect(autoUpdateCheck(sources(options)).detail).not.toContain(command);
+      }
+    });
 
     it('restore_failed not resolved: a warning, and the fix the outcome recorded, never one rebuilt from the previous version', () => {
       const row = autoUpdateCheck(sources({

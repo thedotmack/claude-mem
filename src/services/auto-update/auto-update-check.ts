@@ -53,6 +53,8 @@ import {
  */
 export const DEFAULT_PROMOTED_RELEASE_URL = 'https://raw.githubusercontent.com/thedotmack/claude-mem/main/releases/promoted-release.json';
 
+export const AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE = 'supervisor-never-started';
+
 // AUTO_UPDATE_CHECK_INTERVAL_MS (one network check a day) and
 // AUTO_UPDATE_LIVE_SUPERVISOR_CEILING_MS (how long a live supervisor pid keeps
 // an attempt in flight past its deadline) have their reasons next to their
@@ -1860,14 +1862,17 @@ function recordNeverStartedSupervisor(
   now: number,
   why: string,
 ): AutoUpdateAttemptOutcome {
+  const fix = interruptedAttemptFix(attempt);
   state.inFlightAttempt = null;
   state.lastAttemptOutcome = {
     result: 'failed',
     targetVersion: attempt.targetVersion,
     previousVersion: attempt.previousVersion,
     finishedAt: now,
-    failureStage: 'supervisor-never-started',
+    failureStage: AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
     message: `${describeEndedAttempt(attempt, installedVersion, why)} Its supervisor never started, so nothing was installed; the version is tried again at the next due check.`,
+    fixCommand: fix.command,
+    fixCommandWhen: fix.when,
   };
   return state.lastAttemptOutcome;
 }
