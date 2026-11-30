@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { constants, existsSync, renameSync as fsRenameSync, unlinkSync } from 'fs';
+import { constants, existsSync, renameSync as fsRenameSync, statSync, unlinkSync } from 'fs';
 import { copyFile } from 'fs/promises';
 import { dirname, join } from 'path';
 import { Database } from 'bun:sqlite';
@@ -65,11 +65,44 @@ async function checkpointLiveDatabase(dbPath: string): Promise<boolean> {
   }
 }
 
-async function checkpointWithRetry(dbPath: string, retryWindowMs: number): Promise<boolean> {
+/**
+ * Hold SQLite's main-file lock from the pre-restore copy through the rename.
+ * The child has already drained the WAL. If a writer got in before we took
+ * the lock and left frames behind, let the next child drain them off-thread.
+ */
+function lockCheckpointedDatabase(dbPath: string): Database {
+  const db = new Database(dbPath, { readwrite: true, create: false });
+  try {
+    db.exec('PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; ROLLBACK');
+    if ((statSync(`${dbPath}-wal`, { throwIfNoEntry: false })?.size ?? 0) > 0) {
+      throw new DatabaseInUseError(IN_USE_MESSAGE);
+    }
+    // In rollback mode, closing the lock on the old inode after the rename
+    // cannot touch WAL sidecars that a connection to the replacement creates.
+    const mode = db.query('PRAGMA journal_mode = DELETE').get() as { journal_mode: string };
+    if (mode.journal_mode !== 'delete') throw new DatabaseInUseError(IN_USE_MESSAGE);
+    return db;
+  } catch (error) {
+    db.close();
+    if (/^SQLITE_(BUSY|LOCKED)(_|$)/.test((error as { code?: string }).code ?? '')) {
+      throw new DatabaseInUseError(IN_USE_MESSAGE);
+    }
+    throw error;
+  }
+}
+
+async function checkpointWithRetry(dbPath: string, retryWindowMs: number): Promise<{
+  checkpointed: boolean;
+  liveLock: Database | null;
+}> {
   const giveUpAt = Date.now() + retryWindowMs;
   for (;;) {
     try {
-      return await checkpointLiveDatabase(dbPath);
+      const checkpointed = await checkpointLiveDatabase(dbPath);
+      // Windows refuses to replace the open SQLite main file. Keep its
+      // handle-free swap path, including the OS sharing checks.
+      const liveLock = checkpointed && process.platform !== 'win32' ? lockCheckpointedDatabase(dbPath) : null;
+      return { checkpointed, liveLock };
     } catch (error) {
       if (!(error instanceof DatabaseInUseError) || Date.now() + BUSY_RETRY_INTERVAL_MS > giveUpAt) throw error;
       await new Promise(resolve => setTimeout(resolve, BUSY_RETRY_INTERVAL_MS));
@@ -128,15 +161,15 @@ async function publishPreRestoreCopy(source: string, destination: string, wal?: 
  * The live database's AUTOINCREMENT counters. Best effort: a database too
  * damaged to read them yields none, and the restore still goes ahead.
  */
-function readAutoincrementCounters(dbPath: string): Array<{ name: string; seq: number }> {
+function readAutoincrementCounters(dbPath: string, liveLock: Database | null): Array<{ name: string; seq: number }> {
   try {
-    const db = new Database(dbPath, { readwrite: true, create: false });
+    const db = liveLock ?? new Database(dbPath, { readwrite: true, create: false });
     try {
       const hasTable = db.query("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").get();
       if (!hasTable) return [];
       return db.query('SELECT name, seq FROM sqlite_sequence').all() as Array<{ name: string; seq: number }>;
     } finally {
-      db.close();
+      if (!liveLock) db.close();
     }
   } catch (error) {
     logger.warn('BACKUP', 'Could not read the live database AUTOINCREMENT counters; restored ids may repeat', { dbPath }, error instanceof Error ? error : new Error(String(error)));
@@ -184,7 +217,7 @@ function carryAutoincrementCounters(stagedDb: string, counters: Array<{ name: st
  *      file and make it one standalone, quick_check-verified file. Nothing
  *      live has been touched yet.
  *   2. Checkpoint the live database (TRUNCATE) so its main file holds every
- *      committed row; refuse if another connection holds it.
+ *      committed row. On POSIX, retain an exclusive lock through the swap.
  *   3. Copy the live main file into preRestoreDir as a snapshot-named file,
  *      so `restore` can put it back. A database too damaged to checkpoint is
  *      still restorable; its copy is the db and -wal as they were on disk
@@ -212,6 +245,7 @@ export async function swapDatabaseFromSnapshot(
   const rawCopy = `${dbPath}.restore-raw-${attempt}`;
   let preRestoreCopy: string | null = null;
   let retainedRawCopy: string | null = null;
+  let liveLock: Database | null = null;
   const movedSidecars: string[] = [];
 
   try {
@@ -237,21 +271,18 @@ export async function swapDatabaseFromSnapshot(
 
       let checkpointed: boolean;
       try {
-        checkpointed = await checkpointWithRetry(dbPath, options.busyRetryWindowMs ?? 0);
+        ({ checkpointed, liveLock } = await checkpointWithRetry(dbPath, options.busyRetryWindowMs ?? 0));
       } catch (error) {
         // Refused: the live database stays as it is and needs no copy.
         dropRawCopy();
         throw error;
       }
       if (checkpointed) {
-        // Nothing else holds the database now and its main file has every
-        // committed row, so copy that one file. The raw pair could have been
+        // The main file has every committed row. The raw pair could have been
         // taken mid-checkpoint by another process, so it is not kept.
         dropRawCopy();
         await publishPreRestoreCopy(dbPath, copyPath);
-        // Read from the live file: it is about to be replaced, so the
-        // sidecars this open may leave behind are moved aside next.
-        carryAutoincrementCounters(stagedDb, readAutoincrementCounters(dbPath));
+        carryAutoincrementCounters(stagedDb, readAutoincrementCounters(dbPath, liveLock));
       } else {
         // Too damaged to open, so nothing else can be using it either: the
         // raw pair is the best copy there is. Backups may be on another
@@ -291,6 +322,8 @@ export async function swapDatabaseFromSnapshot(
       logger.error('BACKUP', 'Recovery copy transfer failed; raw database and WAL retained', { rawCopy: retainedRawCopy });
     }
     throw error instanceof Error ? error : new Error(String(error));
+  } finally {
+    liveLock?.close();
   }
 
   // The swap has committed. A cleanup failure must not report that the old

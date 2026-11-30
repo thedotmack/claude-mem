@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import * as fs from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { swapDatabaseFromSnapshot } from '../../src/services/backup/restore-swap.js';
@@ -177,14 +178,40 @@ describe('swapDatabaseFromSnapshot', () => {
     expect(readFileSync(join(backupsDir, `${copy}-wal`), 'utf8')).toBe('frames that may still matter');
   });
 
-  // Windows refuses to rename a -wal or -shm that a connection still holds open
-  // (EBUSY), so the sidecar move this case exercises cannot be set up there.
-  it.skipIf(process.platform === 'win32')('puts the live sidecars back when the rename fails', async () => {
+  it.skipIf(process.platform === 'win32')('blocks a new writer after publishing the pre-restore copy', async () => {
     const { dbPath, snapshotPath, backupsDir } = setup();
-    // An idle second connection keeps the -wal and -shm on disk without
-    // blocking the checkpoint.
-    const idle = new Database(dbPath);
-    idle.query('SELECT COUNT(*) FROM observations').get();
+    let writeOutcome = '';
+    const { preRestoreCopy } = await swapDatabaseFromSnapshot(dbPath, snapshotPath, {
+      preRestoreDir: backupsDir,
+      renameSync(from, to) {
+        const writer = Bun.spawnSync([process.execPath, '-e', `
+          const { Database } = require('bun:sqlite');
+          const db = new Database(process.argv[1], { readwrite: true, create: false });
+          try {
+            db.exec("INSERT INTO observations (note) VALUES ('concurrent commit')");
+            console.log('committed');
+          } catch (error) {
+            console.log(error.code);
+          } finally { db.close(); }
+        `, dbPath], { env: { ...process.env, BUN_BE_BUN: '1' } });
+        expect(writer.exitCode).toBe(0);
+        writeOutcome = writer.stdout.toString().trim();
+        fs.renameSync(from, to);
+      },
+    });
+    expect(writeOutcome).toBe('SQLITE_BUSY');
+    expect(readNotes(preRestoreCopy!)).toEqual(['live-1', 'live-2-wal-only']);
+    expect(readNotes(dbPath)).toEqual(['snap-1']);
+  });
+
+  it('puts the live sidecars back when the rename fails', async () => {
+    const { dbPath, snapshotPath, backupsDir } = setup();
+    // Model a stale sidecar with no connection attached to it.
+    const exists = fs.existsSync;
+    const existsSpy = spyOn(fs, 'existsSync').mockImplementation(path => {
+      if (path === `${dbPath}-shm`) writeFileSync(path, 'stale sidecar');
+      return exists(path);
+    });
     let parkedAtRename: string[] = [];
     const failingRename = (): void => {
       parkedAtRename = readdirSync(join(dbPath, '..')).filter(name => name.includes('.live-'));
@@ -195,13 +222,27 @@ describe('swapDatabaseFromSnapshot', () => {
         .rejects.toThrow('injected rename failure');
 
       expect(parkedAtRename.length).toBeGreaterThan(0);
-      expect(existsSync(`${dbPath}-wal`)).toBe(true);
-      expect(existsSync(`${dbPath}-shm`)).toBe(true);
+      expect(readFileSync(`${dbPath}-shm`, 'utf8')).toBe('stale sidecar');
       expect(readdirSync(join(dbPath, '..')).filter(name => name.includes('.live-'))).toEqual([]);
+    } finally {
+      existsSpy.mockRestore();
+      rmSync(`${dbPath}-shm`, { force: true });
+    }
+    expect(readNotes(dbPath)).toEqual(['live-1', 'live-2-wal-only']);
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses to swap while an idle WAL connection can still write', async () => {
+    const { dbPath, snapshotPath, backupsDir } = setup();
+    const idle = new Database(dbPath);
+    try {
+      idle.exec('SELECT count(*) FROM observations');
+      await expect(swapDatabaseFromSnapshot(dbPath, snapshotPath, { preRestoreDir: backupsDir }))
+        .rejects.toThrow(/in use/);
+      idle.exec("INSERT INTO observations (note) VALUES ('after refused restore')");
     } finally {
       idle.close();
     }
-    expect(readNotes(dbPath)).toEqual(['live-1', 'live-2-wal-only']);
+    expect(readNotes(dbPath)).toEqual(['live-1', 'live-2-wal-only', 'after refused restore']);
   });
 
   it('waits out a connection that lets go within the retry window', async () => {
