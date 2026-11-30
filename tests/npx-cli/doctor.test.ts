@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import * as fileSystem from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { join, win32 as windowsPath } from 'path';
 
 import {
   autoUpdateCheck,
@@ -18,6 +19,7 @@ import {
   workerDoctorHealthChecks,
   type AutoUpdateDoctorSources,
 } from '../../src/npx-cli/commands/doctor.js';
+import * as launcher from '../../src/launcher/install-launcher.js';
 import { LAUNCHER_PROTOCOL } from '../../src/launcher/launcher-protocol.js';
 import { DEPENDENCY_STATUS_LABELS } from '../../src/shared/dependency-health.js';
 import {
@@ -435,6 +437,47 @@ describe.skipIf(process.platform === 'win32')('npx doctor hook launcher', () => 
     const result = hookLauncherCheck(host(`${npxBin}:/usr/bin:/bin`), runningCli);
     expect(result.status).toBe('fail');
     expect(result.detail).toContain('not on PATH');
+  });
+});
+
+describe('npx doctor Windows hook launcher', () => {
+  const homeDirectory = String.raw`C:\Users\Fixture User`;
+  const npmModules = windowsPath.join(homeDirectory, '.npm', '_npx', 'abc123', 'node_modules');
+  const npxBin = windowsPath.join(npmModules, '.bin');
+  const npxShim = windowsPath.join(npxBin, 'claude-mem.cmd');
+  const runningCli = windowsPath.join(npmModules, 'claude-mem', 'dist', 'npx-cli', 'index.js');
+  const launcherDir = windowsPath.join(homeDirectory, '.local', 'bin');
+  const launcherPath = windowsPath.join(launcherDir, 'claude-mem.exe');
+
+  afterEach(() => mock.restore());
+
+  it.each([npxBin, `"${npxBin}"`])('finds the installed launcher after the npx entry %s', (pathEntry) => {
+    spyOn(fileSystem, 'realpathSync').mockImplementation((path) => {
+      if (path === runningCli) return runningCli;
+      throw new Error('fixture file not found');
+    });
+    spyOn(fileSystem, 'readFileSync').mockImplementation((path) => {
+      if (path === npxShim) return String.raw`"%_prog%" "%dp0%\..\claude-mem\dist\npx-cli\index.js" %*`;
+      throw new Error('fixture file not found');
+    });
+    spyOn(fileSystem, 'existsSync').mockImplementation((path) => path === npxShim || path === launcherPath);
+    const probe = spyOn(launcher, 'probeLauncherVersion').mockImplementation((path) => ({
+      protocol: path === launcherPath ? LAUNCHER_PROTOCOL : null,
+      failure: path === launcherPath ? null : 'not a hook launcher',
+      failedToStart: false,
+      signal: null,
+    }));
+
+    const result = hookLauncherCheck({
+      homeDirectory,
+      platform: 'win32',
+      environmentVariables: { PATH: `${pathEntry};${launcherDir}` },
+    }, runningCli);
+
+    expect(result.status).toBe('ok');
+    expect(result.detail).toContain(launcherPath);
+    expect(probe).toHaveBeenCalledTimes(1);
+    expect(probe).toHaveBeenCalledWith(launcherPath);
   });
 });
 

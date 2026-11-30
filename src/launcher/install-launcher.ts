@@ -200,6 +200,11 @@ function probeCompiledLauncher(binaryPath: string, platform: NodeJS.Platform): L
 
 const DEFAULT_WINDOWS_PATH_EXTENSIONS = '.COM;.EXE;.BAT;.CMD';
 
+/** Returns the directory represented by one PATH entry. */
+export function pathEntryDirectory(pathEntry: string): string {
+  return pathEntry.trim().replace(/^"(.*)"$/, '$1');
+}
+
 /**
  * First `<dir>/<name>` on a PATH value, no spawn. On Windows each directory is
  * tried with every PATHEXT extension in order, the way a shell-style lookup
@@ -219,7 +224,7 @@ export function findExecutableOnPath(
       .map((extension) => `${executableName}${extension.toLowerCase()}`)
     : [executableName];
   for (const pathEntry of pathValue.split(pathDelimiter)) {
-    const directory = pathEntry.trim().replace(/^"(.*)"$/, '$1');
+    const directory = pathEntryDirectory(pathEntry);
     if (!directory) continue;
     for (const candidateFileName of candidateFileNames) {
       const candidatePath = platformPath.join(directory, candidateFileName);
@@ -362,7 +367,7 @@ export function ensureLocalBinOnShellPath(options: {
 // ---------------------------------------------------------------------------
 
 function normalizeWindowsPathEntry(pathEntry: string): string {
-  return pathEntry.trim().replace(/^"(.*)"$/, '$1').replace(/[\\/]+$/, '').toLowerCase();
+  return pathEntryDirectory(pathEntry).replace(/[\\/]+$/, '').toLowerCase();
 }
 
 /**

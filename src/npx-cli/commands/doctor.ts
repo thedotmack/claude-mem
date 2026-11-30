@@ -69,6 +69,7 @@ import {
   currentLauncherHostEnvironment,
   findExecutableOnPath,
   launcherFileEmbedsBundle,
+  pathEntryDirectory,
   probeLauncherVersion,
   resolveLauncherBinaryPath,
   verifyLauncherSignature,
@@ -508,7 +509,7 @@ function pathWithoutRunningCli(pathValue: string, platform: NodeJS.Platform, run
   if (!runningCli || !runningCli.includes(`${platformPath.sep}_npx${platformPath.sep}`)) return pathValue;
   return pathValue
     .split(platformPath.delimiter)
-    .filter(directory => !directoryRunsCli(directory.trim(), platform, runningCli))
+    .filter(pathEntry => !directoryRunsCli(pathEntryDirectory(pathEntry), platform, runningCli))
     .join(platformPath.delimiter);
 }
 
