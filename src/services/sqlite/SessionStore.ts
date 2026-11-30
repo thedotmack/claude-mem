@@ -3941,11 +3941,18 @@ export class SessionStore {
    * so its output is suppressed, and the next legacy or native-id turn must
    * be numbered after it. Under the same at-or-before bound, the larger of
    * the two maxima wins.
+   *
+   * `includePrivateTurns: false` counts the recorded turns only. A caller that
+   * attributes an event to a turn (a summary) uses it when it has no event
+   * time: without a moment there is no answer to "which turn was current", and
+   * a Stop that lands after a later private turn would otherwise be filed
+   * under that private turn and dropped.
    */
   getPromptNumberFromUserPrompts(
     contentSessionId: string,
     sessionDbId?: number,
     createdAtOrBeforeEpochMs?: number,
+    options: { includePrivateTurns?: boolean } = {},
   ): number {
     const resolvedSessionDbId = this.resolvePromptSessionDbId(contentSessionId, sessionDbId);
     const sessionClause = resolvedSessionDbId !== null ? 'session_db_id = ?' : 'content_session_id = ?';
@@ -3962,7 +3969,7 @@ export class SessionStore {
       `).get(sessionParam) as { count: number };
       count = result.count;
     }
-    if (resolvedSessionDbId !== null) {
+    if (resolvedSessionDbId !== null && options.includePrivateTurns !== false) {
       // Anchors are keyed by session_db_id only; a session this resolver
       // cannot name cannot hold one.
       const anchored = createdAtOrBeforeEpochMs !== undefined

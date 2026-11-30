@@ -181,4 +181,36 @@ describe('private prompt turn anchors (v77)', () => {
       await fixture.close();
     }
   });
+
+  it('a timed summary of a private turn is dropped; an untimed one keeps the last recorded turn', async () => {
+    const fixture = await createFixture('anchor-summary');
+    const at = Date.now();
+    const clock = spyOn(Date, 'now').mockReturnValue(at);
+    try {
+      const { init, post } = fixture;
+      await init({ prompt: 'summarize me' });
+      clock.mockReturnValue(at + 10);
+      expect((await init({ prompt: '<private>summarize nothing</private>', eventOccurredAtEpochMs: at + 10 })).body.promptNumber).toBe(2);
+
+      // The Stop hook sends its enqueue time: the summary resolves to the
+      // private anchor at or before it, so it never reaches the observer.
+      clock.mockReturnValue(at + 20);
+      const during = await post('summarize', {
+        contentSessionId: 'anchor-summary', platformSource: 'hermes',
+        last_assistant_message: 'the private reply', enqueuedAtEpochMs: at + 15,
+      });
+      expect(during.body).toMatchObject({ status: 'skipped', reason: 'private' });
+
+      // Without a time a summary cannot be placed against the anchor, so a late
+      // Stop keeps the last recorded turn instead of being treated as private.
+      const untimed = await post('summarize', {
+        contentSessionId: 'anchor-summary', platformSource: 'hermes',
+        last_assistant_message: 'the first reply',
+      });
+      expect(untimed.body.reason).not.toBe('private');
+    } finally {
+      clock.mockRestore();
+      await fixture.close();
+    }
+  });
 });
