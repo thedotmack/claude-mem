@@ -11,6 +11,8 @@ import { readPluginVersion } from './utils/paths.js';
 import type { InstallOptions } from './commands/install.js';
 import { resolveInstallerProviderChoice } from './installer-provider-choice.js';
 import { SETUP_MODES, type SetupMode } from '../shared/setup-install.js';
+import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
+import { cliCommandFeature } from '../services/telemetry/usage.js';
 
 const args = process.argv.slice(2);
 const firstArg = args[0]?.toLowerCase() ?? '';
@@ -191,6 +193,24 @@ const HELP_AWARE_COMMANDS = new Set([
 ]);
 
 async function main(): Promise<void> {
+  // Sent alongside the command, not before it, so a slow network never delays
+  // the command; awaited after it, and captureCliEvent bounds itself to one
+  // 2s timeout. A command that calls process.exit before the post finishes
+  // loses this event, which is accepted. Opt-out returns before any network
+  // call. Install, update, uninstall, hook and start already have their own
+  // events and are not counted here.
+  const feature = cliCommandFeature(command);
+  const cliCommandCapture = feature && !(HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h'))
+    ? captureCliEvent('cli_command', { feature })
+    : undefined;
+  try {
+    await runCommand();
+  } finally {
+    await cliCommandCapture;
+  }
+}
+
+async function runCommand(): Promise<void> {
   // `uninstall --help` must show help, not run the uninstall.
   if (HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
     printHelp();

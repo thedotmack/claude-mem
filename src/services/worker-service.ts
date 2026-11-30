@@ -52,6 +52,7 @@ import { ensureWorkerStarted as ensureWorkerStartedShared, getLastWorkerBootFail
 import { acquireSpawnLock, releaseSpawnLock } from '../shared/worker-spawn-gate.js';
 import { dependencyStatusLabels, snapshotDependencyHealth, type DependencyHealthSnapshot } from '../shared/dependency-health.js';
 import { captureEvent, captureException, shutdownTelemetry, enableExceptionAutocaptureForWorker } from './telemetry/telemetry.js';
+import { workerFeature } from './telemetry/usage.js';
 import { telemetryBuffer } from './telemetry/buffer.js';
 import { collectInstallStats } from './telemetry/install-stats.js';
 import { runHistoricalBackfill } from './telemetry/backfill.js';
@@ -222,6 +223,7 @@ import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
 import { SettingsRoutes } from './worker/http/routes/SettingsRoutes.js';
 import { LogsRoutes } from './worker/http/routes/LogsRoutes.js';
+import { MessagesTelemetryRoutes } from './worker/http/routes/MessagesTelemetryRoutes.js';
 import { MemoryRoutes } from './worker/http/routes/MemoryRoutes.js';
 import { MemoryFileWatcher } from './memory/file-watcher.js';
 import { parseMemoryWatchRoots } from './memory/config.js';
@@ -913,6 +915,24 @@ export class WorkerService implements WorkerRef {
   }
 
   private registerRoutes(): void {
+    // User-facing routes that have no event of their own. Capture, search,
+    // corpus, setup and work state are skipped inside workerFeature.
+    this.server.app.use((req, res, next) => {
+      const feature = workerFeature(req.method, req.path);
+      if (!feature) {
+        next();
+        return;
+      }
+      const startedAt = Date.now();
+      res.once('finish', () => {
+        captureEvent('feature_used', {
+          feature,
+          outcome: res.statusCode >= 200 && res.statusCode < 400 ? 'ok' : 'error',
+          duration_ms: Date.now() - startedAt,
+        });
+      });
+      next();
+    });
 
     this.server.registerRoutes(new ChromaRoutes());
 
@@ -985,6 +1005,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager));
     this.server.registerRoutes(new LogsRoutes());
+    this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
     this.server.registerRoutes(new MemoryIngestRoutes(this.dbManager));
     this.server.registerRoutes(new DedupRoutes(this.dbManager));

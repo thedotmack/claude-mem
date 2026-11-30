@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatWindowBatcher, type BatcherAction } from '../../src/integrations/imessage-observer/batcher';
 import { GroupChatObserver, projectNameFor, slugify } from '../../src/integrations/imessage-observer/observer';
+import type { WindowUsage } from '../../src/integrations/imessage-observer/worker-sink';
 import { ReplaySource } from '../../src/integrations/imessage-observer/replay-source';
 import { cleanMessageText, formatTranscript, normalizeNames, personLabel } from '../../src/integrations/imessage-observer/transcript';
 import { fromPhotonGroupEvent, fromPhotonMessageEvent, PhotonSource } from '../../src/integrations/imessage-observer/photon-source';
@@ -380,11 +381,18 @@ describe('GroupChatObserver end to end with a stub worker', () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const slow = async (route: string, body: unknown) => { await gate; return post(route, body); };
-    const run = new GroupChatObserver({ source: ReplaySource.fromFile(FEED), post: slow, log: silent, statePath: join(dir, 'chats.json'), clock: 'event', maxQueued: 1 });
+    const seen: WindowUsage[] = [];
+    const run = new GroupChatObserver({
+      source: ReplaySource.fromFile(FEED), post: slow, log: silent, statePath: join(dir, 'chats.json'),
+      clock: 'event', maxQueued: 1, onWindow: usage => seen.push(usage),
+    });
     setTimeout(release, 50);
     await run.run();
     expect(run.skippedWindows).toBeGreaterThan(0);
     expect(run.deliveredWindows.length).toBeLessThan(3);
+    const dropped = seen.filter(usage => usage.outcome === 'dropped');
+    expect(dropped.length).toBeGreaterThan(0);
+    expect(dropped.every(usage => usage.messageCount > 0 && usage.isGroup)).toBe(true);
   });
 });
 
