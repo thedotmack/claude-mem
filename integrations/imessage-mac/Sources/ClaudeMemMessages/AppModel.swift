@@ -19,6 +19,14 @@ enum ChatFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+/// Contacts permission as the chat list cares about it. `unknown` until the
+/// list has asked. `denied` keeps the "Phone ending …" names and does not ask again.
+enum ContactsAccess: Equatable {
+    case unknown
+    case granted
+    case denied
+}
+
 struct LogLine: Identifiable, Equatable {
     let id = UUID()
     let at: Date
@@ -42,6 +50,10 @@ final class AppModel: ObservableObject {
     @Published var search = ""
     @Published var selection: String?
     @Published var loadingChats = false
+    /// Chats removed from the list only. Observing them does not change.
+    @Published private(set) var hiddenGuids: Set<String>
+    @Published var showingHidden = false
+    @Published var contactsAccess: ContactsAccess = .unknown
 
     // Listener
     @Published var listener: ListenerState = .stopped
@@ -78,13 +90,18 @@ final class AppModel: ObservableObject {
         didSet { defaults.set(Array(pendingOptOuts), forKey: "pendingOptOuts") }
     }
     private var restartAfterStop = false
+    private var notedEmptyContacts = false
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         source = MessageSource(rawValue: defaults.string(forKey: "messageSource") ?? "") ?? .mac
         listenOnLaunch = defaults.object(forKey: "listenOnLaunch") as? Bool ?? true
         pendingOptOuts = Set(defaults.stringArray(forKey: "pendingOptOuts") ?? [])
+        hiddenGuids = Set(defaults.stringArray(forKey: Self.hiddenChatsKey) ?? [])
     }
+
+    static let hiddenChatsKey = "hiddenChatGuids"
+    private static let contactsDigestKey = "contactsDigest"
 
     var needsSetup: Bool { launch == nil || commandProblem != nil || !workerReachable || (source == .mac && access != .granted) }
     var canListen: Bool {
@@ -94,14 +111,54 @@ final class AppModel: ObservableObject {
 
     var visibleChats: [ChatItem] {
         let query = search.trimmingCharacters(in: .whitespaces).lowercased()
-        return chats.filter { chat in
-            switch filter {
-            case .all: break
-            case .groups: if !chat.isGroup { return false }
-            case .observing: if !chat.observed { return false }
+        let filtered = chats.filter { chat in
+            let hidden = hiddenGuids.contains(chat.guid)
+            if showingHidden {
+                if !hidden { return false }
+            } else if hidden {
+                return false
+            }
+            if !showingHidden {
+                switch filter {
+                case .all: break
+                case .groups: if !chat.isGroup { return false }
+                case .observing: if !chat.observed { return false }
+                }
             }
             guard !query.isEmpty else { return true }
-            return chat.name.lowercased().contains(query) || chat.members.contains { $0.lowercased().contains(query) }
+            return matches(chat, query: query)
+        }
+        return newestFirst(filtered)
+    }
+
+    /// Hidden chats that match the current search, while the normal list is showing.
+    var hiddenMatches: Int {
+        guard !showingHidden else { return 0 }
+        let query = search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !query.isEmpty else { return 0 }
+        return chats.filter { hiddenGuids.contains($0.guid) && matches($0, query: query) }.count
+    }
+
+    var hiddenCount: Int { chats.filter { hiddenGuids.contains($0.guid) }.count }
+
+    func isHidden(_ guid: String) -> Bool { hiddenGuids.contains(guid) }
+
+    private func matches(_ chat: ChatItem, query: String) -> Bool {
+        chat.name.lowercased().contains(query) || chat.members.contains { $0.lowercased().contains(query) }
+    }
+
+    /// Newest activity at the top. Chats with no messages go last. Equal times
+    /// keep their previous order.
+    private func newestFirst(_ items: [ChatItem]) -> [ChatItem] {
+        items.sorted { lhs, rhs in
+            switch (lhs.lastMessageDate, rhs.lastMessageDate) {
+            case let (left?, right?) where left != right:
+                return left > right
+            case (_?, nil):
+                return true
+            default:
+                return false
+            }
         }
     }
 
@@ -129,6 +186,7 @@ final class AppModel: ObservableObject {
         chatsGeneration += 1
         listener = .stopped
         selection = nil
+        showingHidden = false
         chats = []
         sent = 0
         skipped = 0
@@ -174,7 +232,20 @@ final class AppModel: ObservableObject {
                 default: commandProblem = "The observer returned an unexpected response."
                 }
             } else { commandProblem = "The observer did not answer. Check again." }
-            if source == .mac, access == .granted { await loadChats() }
+            if source == .mac, access == .granted {
+                // Names before the list, and before listening starts, so the
+                // first listener and the list share one address book. Setup
+                // still in progress waits, so the prompt is not shown over it.
+                if !needsSetup {
+                    loadingChats = true
+                    await prepareContactNames(prompt: true)
+                    guard generation == refreshGeneration else {
+                        loadingChats = false
+                        return
+                    }
+                }
+                await loadChats()
+            }
             guard generation == refreshGeneration else { return }
             if listenOnLaunch, canListen, running == nil, !userStopped, source == .mac || photonWasListening {
                 startListening()
@@ -313,26 +384,136 @@ final class AppModel: ObservableObject {
         return await next.value
     }
 
+    /// Hides a chat from the list, or shows it again. This does not change
+    /// whether the chat is observed: a ticked chat keeps being read.
+    func setHidden(_ guid: String, _ hidden: Bool) {
+        guard chats.contains(where: { $0.guid == guid }) || hiddenGuids.contains(guid) else { return }
+        var next = hiddenGuids
+        if hidden {
+            guard next.insert(guid).inserted else { return }
+        } else {
+            guard next.remove(guid) != nil else { return }
+        }
+        hiddenGuids = next
+        defaults.set(next.sorted(), forKey: Self.hiddenChatsKey)
+        if !hidden, hiddenCount == 0 { showingHidden = false }
+        let name = chats.first(where: { $0.guid == guid })?.name ?? "this chat"
+        if hidden {
+            let still = chats.first(where: { $0.guid == guid })?.observed == true
+            append("info", still ? "Hid \"\(name)\" from the list. Still observing it." : "Hid \"\(name)\" from the list.")
+        } else {
+            append("info", "Showing \"\(name)\" in the list again.")
+        }
+    }
+
+    func openContactsSettings() {
+        NSWorkspace.shared.open(ContactNames.settingsURL)
+    }
+
+    /// The overview button. Reads Contacts again and, when the names changed
+    /// and listening is on, starts the listener again so notes use them.
+    /// An unchanged book does not interrupt listening.
     func importContacts() async {
-        guard await ContactNames.requestAccess() else {
-            append("warn", "Contacts access was not given. Names stay as \"Phone ending …\".")
+        if ContactNames.step(ContactNames.authorization()) == .skip {
+            contactsAccess = .denied
+            append("info", "Contacts access is off. Allow Claude-Mem Messages under Privacy & Security → Contacts.")
+            openContactsSettings()
             return
         }
-        do {
-            let book = try await Task.detached { try ContactNames.addressBook() }.value
-            let data = try JSONSerialization.data(withJSONObject: book)
-            guard let runner else { return }
-            let result = try await runner.run(["imessage", "mac", "contacts", "--replace", "--json"], input: data)
-            append(result.status == 0 ? "info" : "warn",
-                   result.status == 0 ? "Using \(book.count) names from Contacts." : result.errorText)
+        guard await allowContacts(prompt: true) else { return }
+        let saved = await writeContactNames(noteIfListening: false)
+        guard source == .mac else { return }
+        await loadChats()
+        if saved, running != nil {
+            restartAfterStop = true
+            running?.stop()
+        }
+    }
+
+    /// Coming back from System Settings: if Contacts was allowed, pick up names.
+    /// Focusing the window does not show the prompt again.
+    func refreshContactNamesIfGranted() async {
+        guard source == .mac, !needsSetup, !isShuttingDown else { return }
+        guard ContactNames.step(ContactNames.authorization()) == .read else { return }
+        contactsAccess = .granted
+        if await writeContactNames(noteIfListening: true) {
+            guard source == .mac else { return }
             await loadChats()
-            // The listener reads names when it starts, so restart it to use the new ones.
-            if result.status == 0, running != nil {
-                restartAfterStop = true
-                running?.stop()
+        }
+    }
+
+    private func prepareContactNames(prompt: Bool) async {
+        guard await allowContacts(prompt: prompt) else { return }
+        await writeContactNames(noteIfListening: true)
+    }
+
+    /// True when Contacts can be read. A refusal is recorded and not asked again.
+    private func allowContacts(prompt: Bool) async -> Bool {
+        guard source == .mac, !isShuttingDown else { return false }
+        let generation = sourceGeneration
+        switch ContactNames.step(ContactNames.authorization()) {
+        case .read:
+            contactsAccess = .granted
+            return true
+        case .skip:
+            contactsAccess = .denied
+            return false
+        case .ask:
+            guard prompt else { return false }
+            let granted = await ContactNames.requestAccess()
+            guard generation == sourceGeneration, source == .mac, !isShuttingDown else { return false }
+            if granted {
+                contactsAccess = .granted
+                return true
             }
+            if ContactNames.step(ContactNames.authorization()) == .skip {
+                contactsAccess = .denied
+                append("info", "Contacts access was not given. Chats stay as \"Phone ending …\".")
+            } else {
+                append("warn", "Contacts could not be opened. Chats stay as \"Phone ending …\".")
+            }
+            return false
+        }
+    }
+
+    /// Writes the address book when it changed. An empty read does not wipe
+    /// names already saved. Returns true when a new book was saved.
+    private func writeContactNames(noteIfListening: Bool) async -> Bool {
+        guard source == .mac, let runner else { return false }
+        let book: [String: String]
+        do {
+            book = try await Task.detached { try ContactNames.addressBook() }.value
         } catch {
             append("warn", "Could not read Contacts: \(error.localizedDescription)")
+            return false
+        }
+        guard source == .mac, !isShuttingDown else { return false }
+        if book.isEmpty {
+            if !notedEmptyContacts {
+                notedEmptyContacts = true
+                append("info", "Contacts has no names to use yet. Chats stay as \"Phone ending …\".")
+            }
+            return false
+        }
+        let digest = ContactNames.digest(book)
+        if digest == defaults.string(forKey: Self.contactsDigestKey) { return false }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: book)
+            let result = try await runner.run(["imessage", "mac", "contacts", "--replace", "--json"], input: data)
+            guard source == .mac else { return false }
+            guard result.status == 0 else {
+                append("warn", result.errorText.isEmpty ? "Could not save contact names." : result.errorText)
+                return false
+            }
+            defaults.set(digest, forKey: Self.contactsDigestKey)
+            append("info", "Using \(book.count) names from Contacts.")
+            if noteIfListening, running != nil {
+                append("info", "Notes keep the previous names until listening starts again. Use Names from Contacts applies them now.")
+            }
+            return true
+        } catch {
+            append("warn", "Could not save contact names: \(error.localizedDescription)")
+            return false
         }
     }
 

@@ -197,6 +197,75 @@ final class AppModelTests: XCTestCase {
     }
 
     @MainActor
+    func testChatListIsNewestFirstWithUndatedChatsLast() throws {
+        let suite = "ClaudeMemMessagesTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults)
+        model.chats = [
+            chat("older", "Older", at: "2026-11-30T17:00:00Z"),
+            chat("undated", "Undated"),
+            chat("tied", "Tied", at: "2026-11-30T18:00:00Z", members: ["Ana Ruiz"]),
+            chat("newer", "Newer group", group: true, at: "2026-11-30T18:00:00Z"),
+        ]
+        XCTAssertEqual(model.visibleChats.map(\.guid), ["tied", "newer", "older", "undated"])
+        model.search = "ana"
+        XCTAssertEqual(model.visibleChats.map(\.guid), ["tied"])
+        model.search = ""
+        model.filter = .groups
+        XCTAssertEqual(model.visibleChats.map(\.guid), ["newer"])
+    }
+
+    @MainActor
+    func testHidingAChatLeavesItObservedAndRemembersIt() throws {
+        let suite = "ClaudeMemMessagesTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(defaults: defaults)
+        model.chats = [
+            chat("work", "Work", observed: true, at: "2026-11-30T18:00:00Z"),
+            chat("family", "Family", at: "2026-11-30T17:00:00Z"),
+        ]
+        model.setHidden("work", true)
+        XCTAssertTrue(model.chats[0].observed)
+        XCTAssertTrue(model.savingPicks.isEmpty)
+        XCTAssertEqual(model.observedCount, 1)
+        XCTAssertFalse(model.log.contains { $0.text.contains("Stopped observing") })
+        XCTAssertTrue(model.log.contains { $0.text.contains("Still observing") })
+        XCTAssertEqual(model.visibleChats.map(\.guid), ["family"])
+        model.filter = .observing
+        XCTAssertTrue(model.visibleChats.isEmpty)
+        model.filter = .all
+        model.search = "work"
+        XCTAssertTrue(model.visibleChats.isEmpty)
+        XCTAssertEqual(model.hiddenMatches, 1)
+        model.search = ""
+        model.showingHidden = true
+        XCTAssertEqual(model.visibleChats.map(\.guid), ["work"])
+        XCTAssertTrue(model.visibleChats[0].observed)
+
+        let restored = AppModel(defaults: defaults)
+        restored.chats = model.chats
+        XCTAssertTrue(restored.isHidden("work"))
+        XCTAssertEqual(restored.visibleChats.map(\.guid), ["family"])
+        XCTAssertTrue(restored.chats[0].observed)
+
+        restored.showingHidden = true
+        restored.setHidden("work", false)
+        XCTAssertFalse(restored.showingHidden)
+        XCTAssertFalse(restored.isHidden("work"))
+        XCTAssertFalse(AppModel(defaults: defaults).isHidden("work"))
+        XCTAssertEqual(restored.visibleChats.map(\.guid), ["work", "family"])
+    }
+
+    @MainActor
+    private func chat(_ guid: String, _ name: String, group: Bool = false, observed: Bool = false, at: String? = nil, members: [String] = []) -> ChatItem {
+        ChatItem(guid: guid, name: name, named: group, isGroup: group, service: "iMessage",
+                 members: members, messageCount: at == nil ? 0 : 1, lastMessageAt: at,
+                 observed: observed, focus: "", project: nil)
+    }
+
+    @MainActor
     private func waitForSave(_ model: AppModel) async {
         // 10 s (500 x 20 ms): the save spawns a child process, and on a loaded macOS CI runner it
         // outlasted the old 2 s wait (main 730990b6, run 45894467282 attempt 1). A save that never

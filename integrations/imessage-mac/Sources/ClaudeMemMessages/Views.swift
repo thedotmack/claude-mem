@@ -32,7 +32,11 @@ struct ContentView: View {
         .task { await model.refreshAll() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // Coming back from System Settings: check again without a click.
-            if model.needsSetup { Task { await model.refreshAll() } }
+            if model.needsSetup {
+                Task { await model.refreshAll() }
+            } else if model.source == .mac {
+                Task { await model.refreshContactNamesIfGranted() }
+            }
         }
     }
 }
@@ -199,12 +203,40 @@ struct ChatsView: View {
     var body: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
-                Picker("Show", selection: $model.filter) {
-                    ForEach(ChatFilter.allCases) { Text($0.rawValue).tag($0) }
+                if model.showingHidden {
+                    HStack {
+                        Text("Hidden chats").font(.headline)
+                        Spacer()
+                        Button("Show all chats") { model.showingHidden = false }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                } else {
+                    Picker("Show", selection: $model.filter) {
+                        ForEach(ChatFilter.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .padding(8)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .padding(8)
+                HStack(spacing: 8) {
+                    Text("Newest first")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    if !model.showingHidden, model.hiddenCount > 0 {
+                        Button("Hidden (\(model.hiddenCount))") { model.showingHidden = true }
+                            .font(.caption)
+                            .buttonStyle(.borderless)
+                            .help("Chats you hid from this list. Hiding does not stop observing.")
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+                if model.contactsAccess == .denied, !model.showingHidden {
+                    ContactsAccessNote()
+                }
                 List(selection: $model.selection) {
                     ForEach(model.visibleChats) { chat in
                         ChatRow(chat: chat).tag(chat.guid)
@@ -212,9 +244,14 @@ struct ChatsView: View {
                 }
                 .overlay {
                     if model.visibleChats.isEmpty {
-                        ContentUnavailableView(model.loadingChats ? "Loading chats…" : "No chats",
-                                               systemImage: "bubble.left.and.bubble.right")
+                        ContentUnavailableView(emptyTitle, systemImage: emptyIcon)
                     }
+                }
+                if model.hiddenMatches > 0 {
+                    Button(hiddenMatchTitle) { model.showingHidden = true }
+                        .font(.caption)
+                        .buttonStyle(.borderless)
+                        .padding(.bottom, 6)
                 }
             }
             .searchable(text: $model.search, placement: .sidebar, prompt: "Search chats or people")
@@ -239,6 +276,42 @@ struct ChatsView: View {
             }
         }
     }
+
+    private var emptyTitle: String {
+        if model.loadingChats { return "Loading chats…" }
+        if model.showingHidden { return "No hidden chats" }
+        if !model.search.trimmingCharacters(in: .whitespaces).isEmpty { return "No matching chats" }
+        return "No chats"
+    }
+
+    private var emptyIcon: String {
+        if model.showingHidden { return "eye.slash" }
+        if !model.search.trimmingCharacters(in: .whitespaces).isEmpty { return "magnifyingglass" }
+        return "bubble.left.and.bubble.right"
+    }
+
+    private var hiddenMatchTitle: String {
+        let count = model.hiddenMatches
+        return count == 1 ? "1 hidden chat matches this search" : "\(count) hidden chats match this search"
+    }
+}
+
+struct ContactsAccessNote: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Contacts is off, so a chat with no name shows as \"Phone ending …\".")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Allow Contacts in Settings") { model.openContactsSettings() }
+                .font(.caption)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 6)
+    }
 }
 
 struct ChatRow: View {
@@ -261,10 +334,25 @@ struct ChatRow: View {
             }
             Spacer(minLength: 4)
             if let date = chat.lastMessageDate {
-                Text(date, format: .relative(presentation: .named)).font(.caption2).foregroundStyle(.tertiary)
+                Text(ChatActivityLabel.text(for: date, now: Date()))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .frame(minWidth: 76, alignment: .trailing)
+                    .help("Latest message. Newest first.")
             }
         }
         .padding(.vertical, 2)
+        .contextMenu {
+            Button(model.isHidden(chat.guid) ? "Show in List" : "Hide Chat") {
+                model.setHidden(chat.guid, !model.isHidden(chat.guid))
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(model.isHidden(chat.guid) ? "Show" : "Hide") {
+                model.setHidden(chat.guid, !model.isHidden(chat.guid))
+            }
+        }
     }
 
     private var subtitle: String {
@@ -354,9 +442,13 @@ struct OverviewView: View {
                 Text("Used for chats that don't have their own.")
             }
             Section("Names") {
-                Text("Notes name people from your Contacts. Without it, a phone number shows as \"Phone ending 1234\".")
+                Text("Chats and notes use people's names from Contacts. A number with no match shows as \"Phone ending 1234\".")
                     .foregroundStyle(.secondary)
-                Button("Use Names from Contacts") { Task { await model.importContacts() } }
+                if model.contactsAccess == .denied {
+                    Button("Allow Contacts in Settings") { model.openContactsSettings() }
+                } else {
+                    Button("Use Names from Contacts") { Task { await model.importContacts() } }
+                }
             }
             Section("App") {
                 Toggle("Start listening when the app opens", isOn: $model.listenOnLaunch)

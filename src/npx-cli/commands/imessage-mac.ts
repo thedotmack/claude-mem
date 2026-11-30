@@ -6,7 +6,7 @@
  *   imessage mac chats     List the chats and group chats on this Mac
  *   imessage mac pick      Turn a chat on or off, and say what to watch it for
  *   imessage mac observe   Listen for new messages in the picked chats and send them to Claude-Mem
- *   imessage mac contacts  Save names for phone numbers and emails (JSON on stdin), so notes say who said what
+ *   imessage mac contacts  Save names for phone numbers and emails (JSON on stdin), so the chat list and notes say who someone is
  *
  * Every command takes --json, which the Claude-Mem Messages app reads. The
  * app runs this command as its own child, so the Full Disk Access granted to
@@ -259,9 +259,10 @@ async function readStdin(): Promise<string> {
 const MAX_CONTACTS = 20_000;
 
 /**
- * Names for addresses, from the Mac app's "Use names from Contacts". Only
- * address → name pairs are kept, in the same contacts.json the Photon
- * observer reads. With --replace the file is rewritten; otherwise merged.
+ * Names for addresses. The Mac app sends these when the chat list opens, and
+ * again from "Use names from Contacts". Only address → name pairs are kept,
+ * in the same contacts.json the Photon observer reads. With --replace the
+ * file is rewritten; otherwise merged.
  */
 async function contacts(args: string[]): Promise<number> {
   const { values } = parseArgs({ args, options: { replace: { type: 'boolean' }, json: { type: 'boolean' } }, strict: true });
