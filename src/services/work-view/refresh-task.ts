@@ -847,6 +847,8 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         let rejectedReviews: Array<{ groupId?: string }> = [];
         /** Why a review that was given could not be saved, by group, from either ask. */
         const rejections = new Map<string, string>();
+        /** The first refused review, by group, so a retry that leaves the group out can still save it trimmed. */
+        const firstRefused = new Map<string, { groupId?: string }>();
         for (let attempt = 0; attempt < 2 && shows.length; attempt++) {
           const retryGroupIds = new Set(shows.map(show => show.groupId));
           let text: string;
@@ -873,6 +875,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           rejectedReviews = [];
           const recorded = new Set<string>();
           for (const review of reviews) {
+            if (attempt > 0) firstRefused.delete(String(review.groupId));
             try {
               // Keep the first pass strict so the model can correct an oversized answer itself. If that same group
               // still exceeds a review cap on its one retry, bound generated fields and save the partial review.
@@ -884,6 +887,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             catch (error) {
               const why = error instanceof Error ? error.message : String(error);
               rejectedReviews.push(review); refusals.push(`${review.groupId}: ${why}`); rejections.set(String(review.groupId), why);
+              if (attempt === 0) firstRefused.set(String(review.groupId), review);
             }
           }
           shows = shows.filter(show => !recorded.has(show.groupId));
@@ -892,6 +896,21 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             const earlier = rejections.get(show.groupId);
             refusals.push(earlier ? `${show.groupId}: no review was given on the retry; the first one was not saved: ${earlier}` : `${show.groupId}: no review was given.`);
           }
+        }
+        // A group refused once and then left out of the retry: save its first review with the retry's trimming, the
+        // same as if the model had sent it again unchanged (#6568). A review the trimming can't fix (a refused value,
+        // missing required text) or that can't be written still fails below.
+        for (const show of [...shows]) {
+          const first = firstRefused.get(show.groupId);
+          if (!first) continue;
+          try {
+            const saved = cli(['record-progress'], first, { coerceProgress: true });
+            for (const field of saved?.coercedFields ?? []) coercedReviewFields.add(`${show.groupId}:${field}`);
+            for (const label of saved?.droppedPreferences ?? []) droppedPreferences.add(`${show.groupId}:${label}`);
+            reviewed++; rejections.delete(show.groupId);
+            shows = shows.filter(other => other.groupId !== show.groupId);
+            refusals = refusals.filter(line => !line.startsWith(`${show.groupId}:`));
+          } catch { /* Keeps its first reason; the batch fails below as before. */ }
         }
         if (!shows.length) return;
         if (rejectedReviews.length || shows.some(show => rejections.has(show.groupId))) throw refused(new Error(`reviews: ${refusals.join('; ').slice(0, 500)}`));
