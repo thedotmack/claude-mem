@@ -69,4 +69,11 @@ describe('Claude Code SessionStart hook matchers', () => {
       expect(commands.filter(command => command === 'claude-mem hook claude-code context')).toHaveLength(1);
     });
   }
+
+  for (const source of ['startup', 'resume', 'clear', 'compact']) {
+    it(`runs ensure-launcher self-heal on ${source} (#4969)`, () => {
+      const commands = commandsForSource(source);
+      expect(commands.filter(command => command === 'node ${CLAUDE_PLUGIN_ROOT}/scripts/ensure-launcher.cjs')).toHaveLength(1);
+    });
+  }
 });
