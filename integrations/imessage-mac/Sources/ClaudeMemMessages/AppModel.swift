@@ -444,7 +444,7 @@ final class AppModel: ObservableObject {
 
     private func prepareContactNames(prompt: Bool) async {
         guard await allowContacts(prompt: prompt) else { return }
-        await writeContactNames(noteIfListening: true)
+        _ = await writeContactNames(noteIfListening: true)
     }
 
     /// True when Contacts can be read. A refusal is recorded and not asked again.

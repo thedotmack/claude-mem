@@ -20,6 +20,7 @@ public enum ChatActivityLabel {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.locale = locale
+        formatter.timeZone = calendar.timeZone
         formatter.timeStyle = time
         formatter.dateStyle = dateStyle
         return formatter.string(from: date)
@@ -29,6 +30,7 @@ public enum ChatActivityLabel {
         let formatter = DateFormatter()
         formatter.calendar = calendar
         formatter.locale = locale
+        formatter.timeZone = calendar.timeZone
         formatter.setLocalizedDateFormatFromTemplate(template)
         return formatter.string(from: date)
     }
