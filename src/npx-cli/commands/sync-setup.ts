@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join, parse } from 'node:path';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
+import { planAllowsSyncSetup } from '../../shared/cloud-sync-plans.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { loadDocument, settingsTarget, updateSettingsDocument } from '../../shared/settings-document.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -14,7 +15,6 @@ import { restartWorkerToPickUpCloudSync } from '../install/worker-sync-restart.j
 import { marketplaceDirectory, readPluginVersion } from '../utils/paths.js';
 import { buildSyncConnectionSettings, installSyncCaptureHost, log, noteDeviceCode, openBrowser, runInstallCommand, startInstallerOAuthPairing, waitForInstallerPairing } from './install.js';
 
-const PERSONAL_PLANS = ['cloud_sync', 'pro', 'trial'];
 const CAPTURE_HOSTS = ['claude-code', 'codex-cli', 'gemini-cli', 'cursor', 'opencode', 'antigravity-cli'];
 
 export const SYNC_SETUP_HELP = 'Usage: npx claude-mem sync setup [--account <account-id>] [--agent <host>]\nConnect this local workspace to your existing cmem.ai account and sync its last 30 days of attributable user prompts.\nHosts: ' + CAPTURE_HOSTS.join(', ');
@@ -44,7 +44,7 @@ async function approveExistingAccount(expected: string | undefined, configured: 
   console.log(`Approve this computer using your existing cmem.ai account: ${url}`);
   openBrowser(url);
   const ready = await waitForInstallerPairing(pairing, 'enrollment', readPluginVersion());
-  if (ready?.kind !== 'ready' || !PERSONAL_PLANS.includes(ready.plan)) {
+  if (ready?.kind !== 'ready' || !planAllowsSyncSetup(ready.plan)) {
     throw new Error('This device needs an approved personal Cloud Sync connection.');
   }
   if (expected && ready.userId !== expected) throw new Error('The approved account differs from the account that opened setup. Open device approval with that account.');
@@ -115,7 +115,7 @@ export async function runSyncCommand(argv: string[]): Promise<number> {
   const host = values.agent ?? (process.env.CODEX_THREAD_ID ? 'codex-cli'
     : process.env.CLAUDECODE === '1' ? 'claude-code' : process.env.CURSOR_AGENT ? 'cursor' : undefined);
   const configured = await syncConfigured();
-  const hasPersonalConnection = configured && PERSONAL_PLANS.includes(settings.CLAUDE_MEM_PRO_PLAN);
+  const hasPersonalConnection = configured && planAllowsSyncSetup(settings.CLAUDE_MEM_PRO_PLAN);
   const account = hasPersonalConnection && values.account ? values.account : await approveExistingAccount(values.account, configured, managed);
   console.log('Checking this workspace’s last 30 days of prompts…');
   const response = await workerHttpRequest('/api/sync/setup/import-prompts', {

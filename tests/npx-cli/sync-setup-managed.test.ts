@@ -4,7 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-it('a managed worker completes import and explains missing local Codex capture without restarting it', async () => {
+// A TeamBrain seat's access covers sync, so its saved connection is used as it is: setup must not
+// send a seat back to device approval, which would refuse it and never reach the import.
+it.each(['cloud_sync', 'teambrain_seat'])('a managed worker completes import for a %s plan and explains missing local Codex capture without restarting it', async plan => {
   const home = mkdtempSync(join(tmpdir(), 'cmem-managed-sync-'));
   const workspace = join(home, 'project');
   const data = join(home, 'data');
@@ -19,7 +21,7 @@ it('a managed worker completes import and explains missing local Codex capture w
   } });
   try {
     const account = randomUUID();
-    writeFileSync(join(data, 'settings.json'), JSON.stringify({ CLAUDE_MEM_PRO_PLAN: 'cloud_sync', CLAUDE_MEM_CLOUD_SYNC_USER_ID: account }));
+    writeFileSync(join(data, 'settings.json'), JSON.stringify({ CLAUDE_MEM_PRO_PLAN: plan, CLAUDE_MEM_CLOUD_SYNC_USER_ID: account }));
     const entry = join(import.meta.dir, '../../src/npx-cli/index.ts');
     const child = Bun.spawn([process.execPath, entry, 'sync', 'setup', '--agent', 'codex-cli', '--account', account], {
       cwd: workspace, stdout: 'pipe', stderr: 'pipe', env: { ...process.env, HOME: home, USERPROFILE: home,
