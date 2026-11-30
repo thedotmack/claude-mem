@@ -98,6 +98,45 @@ final class ContactNamesTests: XCTestCase {
         XCTAssertEqual(ContactNames.displayName(given: "", family: "", nickname: "", organization: "Acme"), "Acme")
         XCTAssertNil(ContactNames.displayName(given: "", family: "", nickname: " ", organization: ""))
     }
+
+    func testARefusalIsNotAskedAgain() {
+        XCTAssertEqual(ContactNames.step(.authorized), .read)
+        XCTAssertEqual(ContactNames.step(.notDetermined), .ask)
+        XCTAssertEqual(ContactNames.step(.denied), .skip)
+        XCTAssertEqual(ContactNames.step(.restricted), .skip)
+        XCTAssertTrue(ContactNames.settingsURL.absoluteString.contains("Privacy_Contacts"))
+    }
+
+    func testDigestIgnoresKeyOrder() {
+        let book = ["+15551230001": "Ana", "bo@example.com": "Bo"]
+        let reversed = ["bo@example.com": "Bo", "+15551230001": "Ana"]
+        XCTAssertEqual(ContactNames.digest(book), ContactNames.digest(reversed))
+        XCTAssertNotEqual(ContactNames.digest(book), ContactNames.digest(["+15551230001": "Ann", "bo@example.com": "Bo"]))
+        XCTAssertEqual(ContactNames.digest(book).count, 64)
+    }
+}
+
+final class ChatActivityLabelTests: XCTestCase {
+    func testTodayIsAClockTimeAndOlderDaysStayDistinct() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        let locale = Locale(identifier: "en_US")
+        func at(_ day: Int, _ hour: Int, _ minute: Int) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 11, day: day, hour: hour, minute: minute))!
+        }
+        let now = at(30, 18, 0)
+        func label(_ date: Date) -> String {
+            ChatActivityLabel.text(for: date, now: now, calendar: calendar, locale: locale)
+                .replacingOccurrences(of: "\u{202F}", with: " ")
+                .replacingOccurrences(of: "\u{00A0}", with: " ")
+        }
+        // Short time follows the Mac's 12-hour or 24-hour setting.
+        let today = label(at(30, 15, 41))
+        XCTAssertTrue(today == "3:41 PM" || today == "15:41", today)
+        XCTAssertEqual(label(at(29, 9, 0)), "Yesterday")
+        XCTAssertEqual(label(at(27, 12, 0)), "Fri")
+        XCTAssertEqual(label(at(20, 12, 0)), "Nov 20")
+    }
 }
 
 final class EventBox: @unchecked Sendable {
