@@ -351,10 +351,15 @@ No corpus route emitted telemetry before. Every route now emits `corpus_used`.
 
 ### Messages
 
-The Mac app (`integrations/imessage-mac/`) shells out to `claude-mem imessage`.
-The events are emitted there, so the app and the CLI share one path and one
-opt-out. Nothing in the Swift app talks to PostHog. No chat name, phone
-number, contact name, focus text, or message is sent.
+A `claude-mem imessage` run in a terminal sends these events itself, through
+the same consent gate as every CLI event. The Mac app
+(`integrations/imessage-mac/`) runs its own copy of that command without your
+shell environment, so it cannot see `DO_NOT_TRACK`, `CLAUDE_MEM_TELEMETRY` or a
+custom `CLAUDE_MEM_DATA_DIR`. Its events therefore never go to PostHog from the
+app: they are handed to the local worker, whose consent gate decides, so every
+opt-out below covers the app too. With no worker running, the app's events are
+dropped, not queued. No chat name, phone number, contact name, focus text, or
+message is sent.
 
 | What the person did | Before | Now |
 |---|---|---|

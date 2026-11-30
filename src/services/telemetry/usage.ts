@@ -7,6 +7,8 @@
  * closed enum. Names, questions, prompts, paths, phone numbers and message
  * text are not parameters here, so they cannot be sent.
  */
+import type { ChatDbAccess } from '../../integrations/imessage-observer/chatdb.js';
+import type { WindowUsage } from '../../integrations/imessage-observer/worker-sink.js';
 
 export const CORPUS_ACTIONS = ['build', 'list', 'get', 'delete', 'rebuild', 'prime', 'query', 'reprime'] as const;
 export type CorpusAction = (typeof CORPUS_ACTIONS)[number];
@@ -267,21 +269,30 @@ export function workerFeature(method: string, path: string): string | null {
 export const MESSAGE_SOURCES = ['mac', 'photon', 'replay'] as const;
 export type MessageSource = (typeof MESSAGE_SOURCES)[number];
 
-export const MESSAGE_ACCESS = ['ok', 'missing', 'no-permission', 'unreadable', 'unknown'] as const;
+/** Every Messages event. The worker route that relays the Mac app's events accepts only these. */
+export const MESSAGES_EVENTS = [
+  'messages_observer_started',
+  'messages_observer_stopped',
+  'messages_window',
+  'messages_chats_listed',
+  'messages_checked',
+  'messages_settings',
+] as const;
+export type MessagesEvent = (typeof MESSAGES_EVENTS)[number];
 
-export function messageAccess(reason: string | undefined, ok: boolean): (typeof MESSAGE_ACCESS)[number] {
+/** Where the Mac app's helper hands its Messages events to the worker's consent gate. */
+export const MESSAGES_TELEMETRY_ROUTE = '/api/telemetry/messages';
+
+/** Why the Messages database could not be read, as chatdb.ts defines it. */
+export type ChatDbFailureReason = Extract<ChatDbAccess, { ok: false }>['reason'];
+export type MessageAccess = 'ok' | 'unknown' | ChatDbFailureReason;
+
+export function messageAccess(reason: ChatDbFailureReason | undefined, ok: boolean): MessageAccess {
   if (ok) return 'ok';
-  if (reason && (MESSAGE_ACCESS as readonly string[]).includes(reason)) return reason as (typeof MESSAGE_ACCESS)[number];
-  return 'unknown';
+  return reason ?? 'unknown';
 }
 
-export interface MessageWindowUsage {
-  outcome: 'sent' | 'skipped' | 'excluded' | 'error';
-  messageCount: number;
-  isGroup: boolean;
-}
-
-export function messagesWindowProperties(usage: MessageWindowUsage, source: MessageSource): Record<string, string | number | boolean> {
+export function messagesWindowProperties(usage: WindowUsage, source: MessageSource): Record<string, string | number | boolean> {
   const properties: Record<string, string | number | boolean> = {
     source,
     outcome: usage.outcome === 'sent' ? 'ok' : 'error',
