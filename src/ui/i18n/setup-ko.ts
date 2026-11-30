@@ -5,6 +5,9 @@ export const setupKo: Record<string, string> = {
   "Add saved memories from all my projects to my CMEM account.": "모든 프로젝트의 저장된 메모리를 내 CMEM 계정에 추가합니다.",
   "Add saved memories": "저장된 메모리 추가",
   "Try adding your saved memories again. Your account keeps each memory once.": "저장된 메모리를 다시 추가해 보세요. 각 메모리는 계정에 한 번만 저장됩니다.",
+  "Your CMEM account’s plan doesn’t include importing saved memories: {reason}": "CMEM 계정 요금제에 저장된 메모리 가져오기 기능이 포함되어 있지 않습니다: {reason}",
+  "Your CMEM account’s plan doesn’t include importing saved memories.": "CMEM 계정 요금제에 저장된 메모리 가져오기 기능이 포함되어 있지 않습니다.",
+  "Open CMEM account": "CMEM 계정 열기",
   // Cardless Cloud Sync trial and private Work View
   "Sync saved prompts, memories and summaries to your private account, along with Work View groups, progress, reviews and published links.": "저장된 프롬프트, 메모리, 요약과 작업 보기의 그룹, 진행 상황, 검토 내용, 게시된 링크를 비공개 계정에 동기화합니다.",
   'No card needed for your first {days} days. Continue for {price}/month if you choose.': '첫 {days}일은 카드 없이 이용할 수 있습니다. 원하는 경우 월 {price}로 계속 이용하세요.',
