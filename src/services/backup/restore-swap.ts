@@ -79,7 +79,11 @@ function lockCheckpointedDatabase(dbPath: string): Database {
     }
     // In rollback mode, closing the lock on the old inode after the rename
     // cannot touch WAL sidecars that a connection to the replacement creates.
-    const mode = db.query('PRAGMA journal_mode = DELETE').get() as { journal_mode: string };
+    db.exec('PRAGMA journal_mode = DELETE');
+    // Hold an actual transaction across the copy and rename. Changing journal
+    // modes can release the earlier lock even with locking_mode=EXCLUSIVE.
+    db.exec('BEGIN EXCLUSIVE');
+    const mode = db.query('PRAGMA journal_mode').get() as { journal_mode: string };
     if (mode.journal_mode !== 'delete') throw new DatabaseInUseError(IN_USE_MESSAGE);
     return db;
   } catch (error) {
