@@ -161,7 +161,9 @@ describe('standalone Cloud Sync installer contract', () => {
     const proWithKey = { status: 'ready', user_id: 'fixture-owner', setup_token: 'fixture-setup-token', plan: 'pro', hub_url: 'https://sync.cmem.ai', memory_key: 'HOSTED_MEMORY_KEY_MUST_NOT_BE_WRITTEN' };
     const { settings } = runCompletedPairingChild(proWithKey, {}, offer, true);
     expect(settings[flag]).toBe('true');
-    expect(Object.keys(settings).some(key => key.startsWith('CLAUDE_MEM_PRO_'))).toBe(false);
+    // The plan is recorded; no hosted memory, trial or fallback setting is.
+    expect(settings.CLAUDE_MEM_PRO_PLAN).toBe('pro');
+    expect(Object.keys(settings).filter(key => key.startsWith('CLAUDE_MEM_PRO_') && key !== 'CLAUDE_MEM_PRO_PLAN')).toEqual([]);
   });
 
   it('persists only Cloud credentials and keeps the configured observer and its credentials', () => {
@@ -183,6 +185,8 @@ describe('standalone Cloud Sync installer contract', () => {
       CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai',
       CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '',
       CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: expect.any(String),
+      // The plan the account reported, so sync setup and the prompt import recognize the connection.
+      CLAUDE_MEM_PRO_PLAN: 'cloud_sync',
     });
     // Windows has no POSIX permission bits: stat reports 0o666 for a writable file.
     if (process.platform !== 'win32') expect(settingsMode).toBe(0o600);
@@ -191,7 +195,10 @@ describe('standalone Cloud Sync installer contract', () => {
   it('connects Cloud Sync for a Pro account or TeamBrain seat on a Cloud-only pairing and never writes hosted memory credentials', () => {
     // A Pro account with no Pro settings on this machine (a complimentary plan, or a new computer) only sees the
     // Cloud Sync offers, so its sign-in arrives on a Cloud-only pairing. Pro includes Cloud Sync: keep the sync
-    // connection, drop the bundled observer credentials, and keep the configured provider.
+    // connection, drop the bundled observer credentials, and keep the configured provider. The plan itself is
+    // recorded: without it a complimentary Pro account or seat holder reads as a free install (upgrade prompts,
+    // the prompt import refused, device approval asked again), and `teambrain leave` cannot tell a seat-only
+    // account apart.
     const initial = { CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_MODEL: 'haiku' };
     for (const extra of [
       { plan: 'pro' },
@@ -213,6 +220,7 @@ describe('standalone Cloud Sync installer contract', () => {
         CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai',
         CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '',
         CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: expect.any(String),
+        CLAUDE_MEM_PRO_PLAN: extra.plan,
       });
       if (process.platform !== 'win32') expect(settingsMode).toBe(0o600);
     }
@@ -245,7 +253,8 @@ describe('standalone Cloud Sync installer contract', () => {
       const settings = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf-8'));
       expect(settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('PRO_SYNC_TOKEN_MUST_NOT_LEAK');
       expect(settings.CLAUDE_MEM_PROVIDER).toBe('claude');
-      expect(Object.keys(settings).some(key => key.startsWith('CLAUDE_MEM_PRO_'))).toBe(false);
+      expect(settings.CLAUDE_MEM_PRO_PLAN).toBe('pro');
+      expect(Object.keys(settings).filter(key => key.startsWith('CLAUDE_MEM_PRO_') && key !== 'CLAUDE_MEM_PRO_PLAN')).toEqual([]);
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
@@ -779,7 +788,7 @@ describe('installer trial-ready contract', () => {
     });
   });
 
-  it('writes only the sync connection for a body without observer credentials', () => {
+  it('writes the sync connection and the plan, and no observer settings, for a body without observer credentials', () => {
     const settings = buildTrialReadySettings(parseTrialReadyBody({
       status: 'ready',
       user_id: 'seat_user',
@@ -793,6 +802,7 @@ describe('installer trial-ready contract', () => {
       CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai',
       CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '',
       CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: 'test-device',
+      CLAUDE_MEM_PRO_PLAN: 'teambrain_seat',
     });
   });
 
@@ -855,7 +865,7 @@ describe('installer trial-ready contract', () => {
     if (process.platform !== 'win32') expect(settingsMode).toBe(0o600);
   });
 
-  it('persists a seat-only ready response as the sync connection alone, leaving the observer as it was', () => {
+  it('persists a seat-only ready response as the sync connection and the seat plan, leaving the observer as it was', () => {
     const { output, settings } = runCompletedPairingChild({
       status: 'ready',
       user_id: 'seat_user',
@@ -883,6 +893,8 @@ describe('installer trial-ready contract', () => {
       CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai',
       CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '',
       CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: expect.any(String),
+      // `teambrain leave` reads this to know that the seat was this install's only sync access.
+      CLAUDE_MEM_PRO_PLAN: 'teambrain_seat',
     });
   });
 

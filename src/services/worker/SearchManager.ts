@@ -466,12 +466,21 @@ export class SearchManager {
     };
   }
 
-  async search(args: any, telemetryOut?: SearchTelemetryEnvelope): Promise<any> {
+  /**
+   * `keywordRecencyWindow`: per-prompt injection sets it so a relevance search's
+   * keyword leg keeps the semantic recency window. A typed search leaves it off
+   * and reads keyword matches of any age (#6539).
+   */
+  async search(
+    args: any,
+    telemetryOut?: SearchTelemetryEnvelope,
+    { keywordRecencyWindow = false }: { keywordRecencyWindow?: boolean } = {}
+  ): Promise<any> {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
     const state: ObservationSearchState = { status: 'not_requested' };
-    const result = await this.searchMemory(args, telemetryOut, state);
+    const result = await this.searchMemory(args, telemetryOut, state, keywordRecencyWindow);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
@@ -504,7 +513,12 @@ export class SearchManager {
     return { ...result, ...raw, content: [...result.content, { type: 'text', text: formatDeepSearch(raw) }] };
   }
 
-  private async searchMemory(args: any, telemetryOut: SearchTelemetryEnvelope | undefined, state: ObservationSearchState): Promise<any> {
+  private async searchMemory(
+    args: any,
+    telemetryOut: SearchTelemetryEnvelope | undefined,
+    state: ObservationSearchState,
+    keywordRecencyWindow: boolean
+  ): Promise<any> {
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
     // Gate P2-5: every key the requested projects are stored under, so a
@@ -521,6 +535,7 @@ export class SearchManager {
     let prompts: UserPromptSearchResult[] = [];
     let chromaFailed = false;
     let chromaSupplementStrategy: StrategySearchResult['strategy'] = 'chroma';
+    let fusedWithKeywords = false;
     let chromaFailureReason: { message: string; isConnectionError: boolean } | null = null;
 
     // `type` historically doubles as a document-category selector
@@ -585,6 +600,7 @@ export class SearchManager {
           orderBy: options.orderBy ?? 'relevance',
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
+          keepCandidateWindow: (options.orderBy ?? 'relevance') === 'relevance',
         });
       } catch (chromaError) {
         const errorObject = chromaError instanceof Error ? chromaError : new Error(String(chromaError));
@@ -600,21 +616,27 @@ export class SearchManager {
       // A SQLite refill failure must escape, just as in SearchOrchestrator;
       // retrying it as a Chroma failure can silently discard semantic matches.
       if (chromaResult) {
-        // Same fallback policy as the orchestrator pipeline: SQLite refills every requested
-        // category Chroma left empty, or answers alone when Chroma left them all empty.
-        const supplemented = await this.orchestrator.supplementEmptyCategories(
-          {
-            ...candidateOptions,
-            limit: candidateOptions.limit ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT,
-            query,
-            searchType: category ?? 'all',
-            obsType: effectiveObsType,
-            concepts,
-            files,
-            orderBy: options.orderBy ?? 'relevance',
-          },
-          chromaResult
-        );
+        // Same policies as the orchestrator pipeline. Relevance order fuses Chroma's rows
+        // with the keyword rows, as the server's hybrid search does. Date order refills
+        // every requested category Chroma left empty, then unions keyword matches by date below.
+        fusedWithKeywords = (options.orderBy ?? 'relevance') === 'relevance';
+        const candidates = {
+          ...candidateOptions,
+          limit: candidateOptions.limit ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT,
+          query,
+          searchType: category ?? 'all',
+          obsType: effectiveObsType,
+          concepts,
+          files,
+          orderBy: options.orderBy ?? 'relevance',
+        };
+        const supplemented = fusedWithKeywords
+          ? await this.orchestrator.fuseWithKeywordMatches(candidates, chromaResult, {
+            keywordRecencyWindow,
+            // Omitted-limit JSON searches keep exposing Chroma's ranked window.
+            keepSemanticWindow: candidateOptions.limit === undefined,
+          })
+          : await this.orchestrator.supplementEmptyCategories(candidates, chromaResult);
         ({ observations, sessions, prompts } = supplemented.results);
         chromaSupplementStrategy = supplemented.strategy;
       }
@@ -684,8 +706,9 @@ export class SearchManager {
         fallbackReason = 'none';
       } else if (this.chromaSync) {
         // PATH 2: Chroma semantic search. FTS5 answers alone on a Chroma error
-        // or when Chroma left every requested category empty; 'hybrid' means
-        // SQLite refilled only the categories Chroma left empty.
+        // or when Chroma left every requested category empty. In relevance order
+        // 'hybrid' means both legs ranked rows; in date order it means SQLite
+        // refilled only the categories Chroma left empty.
         if (chromaFailed) {
           searchStrategy = 'fts';
           fallbackReason = chromaFailureReason?.isConnectionError ? 'chroma_connection' : 'chroma_error';
@@ -694,7 +717,7 @@ export class SearchManager {
           fallbackReason = 'chroma_zero_results';
         } else if (chromaSupplementStrategy === 'hybrid') {
           searchStrategy = 'hybrid';
-          fallbackReason = 'chroma_zero_results';
+          fallbackReason = fusedWithKeywords ? 'none' : 'chroma_zero_results';
         } else {
           searchStrategy = 'chroma';
           fallbackReason = 'none';
@@ -1060,7 +1083,7 @@ export class SearchManager {
         obs_type: options.type,
         format: 'json',
         limit,
-      }, undefined, { status: 'not_requested' });
+      }, undefined, { status: 'not_requested' }, false);
       results = retrieved.observations;
     } else {
       try {

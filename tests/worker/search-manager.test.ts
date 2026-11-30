@@ -817,7 +817,7 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     }));
   }
 
-  it('supplements empty observations from SQLite FTS when Chroma only surfaces prompts (CJK query)', async () => {
+  it('fills observations from SQLite FTS when Chroma only surfaces prompts (CJK query)', async () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
     const searchUserPrompts = mock(() => []);
@@ -836,7 +836,8 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     const telemetry = {};
     const result = await manager.search({ query: 'テスト', format: 'json', limit: 10 }, telemetry);
 
-    expect(searchObservations).toHaveBeenCalledWith('テスト', expect.objectContaining({ limit: 10 }));
+    // Relevance order fuses the keyword leg, read to KEYWORD_LEG_CANDIDATES (#6539).
+    expect(searchObservations).toHaveBeenCalledWith('テスト', expect.objectContaining({ limit: 100, orderBy: 'relevance' }));
     expect(result.observations).toEqual([observation]);
     expect(result.prompts).toEqual([userPrompt]);
     expect(result.totalResults).toBe(2);
@@ -844,14 +845,14 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
       result_count: 2,
       search_strategy: 'hybrid',
       chroma_available: true,
-      fallback_reason: 'chroma_zero_results',
+      fallback_reason: 'none',
     }));
   });
 
-  it('does not touch SQLite when every requested category already has Chroma matches', async () => {
+  it('reads the keyword leg even when Chroma fills every requested category, and counts a row both legs rank once', async () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
-    const searchUserPrompts = mock(() => []);
+    const searchUserPrompts = mock(() => [userPrompt]);
     const getUserPromptsByIds = mock(() => [userPrompt]);
 
     const manager = makeSearchManager({
@@ -866,8 +867,9 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
 
     const result = await manager.search({ query: 'テスト', type: 'prompts', format: 'json', limit: 10 });
 
+    // Before #6539 a full Chroma page kept the keyword leg out of relevance order.
     expect(searchObservations).not.toHaveBeenCalled();
-    expect(searchUserPrompts).not.toHaveBeenCalled();
+    expect(searchUserPrompts).toHaveBeenCalledTimes(1);
     expect(result.prompts).toEqual([userPrompt]);
     expect(result.totalResults).toBe(1);
   });

@@ -5,6 +5,9 @@ export const setupFr: Record<string, string> = {
   "Add saved memories from all my projects to my CMEM account.": "Ajouter à mon compte CMEM les mémoires enregistrées pour tous mes projets.",
   "Add saved memories": "Ajouter les mémoires enregistrées",
   "Try adding your saved memories again. Your account keeps each memory once.": "Essayez à nouveau d’ajouter vos mémoires enregistrées. Votre compte conserve chaque mémoire une seule fois.",
+  "Your CMEM account’s plan doesn’t include importing saved memories: {reason}": "L’offre de votre compte CMEM n’inclut pas l’importation des mémoires enregistrées : {reason}",
+  "Your CMEM account’s plan doesn’t include importing saved memories.": "L’offre de votre compte CMEM n’inclut pas l’importation des mémoires enregistrées.",
+  "Open CMEM account": "Ouvrir le compte CMEM",
   // Cardless Cloud Sync trial and private Work View
   "Sync saved prompts, memories and summaries to your private account, along with Work View groups, progress, reviews and published links.": "Synchronisez vos prompts, mémoires et résumés enregistrés avec votre compte privé, ainsi que les groupes, la progression, les revues et les liens publiés de Work View.",
   'No card needed for your first {days} days. Continue for {price}/month if you choose.': 'Profitez de vos {days} premiers jours sans carte. Vous pourrez ensuite continuer pour {price} par mois.',
