@@ -173,7 +173,7 @@ function* parseJsonlLinesBackward(content: string): Generator<any> {
       // flood the log with noise for a documented, tolerated condition.
       continue;
     }
-    yield line;
+    if (typeof line === 'object' && line !== null && !Array.isArray(line)) yield line;
   }
 }
 
