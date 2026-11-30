@@ -41,6 +41,7 @@ import {
 } from '../../services/auto-update/auto-update-state.js';
 import { productionAutoUpdateSwitchReaders } from '../../services/auto-update/auto-update-switch-readers.js';
 import { InvalidWorkerUrlError } from '../../shared/worker-url.js';
+import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
 import { getBunVersion, getUvVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
@@ -1417,7 +1418,7 @@ export async function runDoctorCommand(): Promise<void> {
     chromaChecks = doctorChecks.chroma;
     dependencyChecks = doctorChecks.dependencies;
   } catch (error: unknown) {
-    if (error instanceof InvalidWorkerUrlError) workerDetail = error.message;
+    if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) workerDetail = error.message;
     // otherwise leave as fail
   }
   checks.push({

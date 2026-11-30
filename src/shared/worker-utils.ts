@@ -6,6 +6,7 @@ import { logger } from "../utils/logger.js";
 import { HOOK_TIMEOUTS, defaultSessionInitRequestTimeoutMs, getTimeout, maxSessionInitRequestTimeoutMs } from "./hook-constants.js";
 import { readSseEvents } from "./sse-reader.js";
 import { SettingsDefaultsManager, type SettingsDefaults } from "./SettingsDefaultsManager.js";
+import { InvalidWorkerPortError, parseWorkerPortValue } from "./install-port.js";
 import { MARKETPLACE_ROOT, DATA_DIR, resolveDataDir } from "./paths.js";
 import { loadFromFileOnce } from "./hook-settings.js";
 import { isWorkerAutostartDisabled } from "./worker-autostart.js";
@@ -391,12 +392,21 @@ function readSettingsBackedTimeout(
   return defaultValue;
 }
 
+/** The configured worker port. Throws InvalidWorkerPortError rather than using another port. */
 export function getWorkerPort(options: { readOnly?: boolean } = {}): number {
   if (!options.readOnly && cachedPort !== null) {
     return cachedPort;
   }
 
-  const port = parseInt(getWorkerSettings(options).CLAUDE_MEM_WORKER_PORT, 10);
+  const rawPort = getWorkerSettings(options).CLAUDE_MEM_WORKER_PORT;
+  const port = parseWorkerPortValue(rawPort);
+  if (port === null) {
+    // parseInt would turn "abc" into NaN and "37700abc" into 37700; a fallback
+    // port would move this client away from the worker everyone else reaches.
+    throw new InvalidWorkerPortError(
+      `CLAUDE_MEM_WORKER_PORT must be a whole number from 1 to 65535 (got "${String(rawPort)}")`,
+    );
+  }
   if (!options.readOnly) cachedPort = port;
   return port;
 }
@@ -947,7 +957,7 @@ async function readWorkerReadyStream(budgetMs: number): Promise<ReadyStreamRead>
       absoluteCapMs: Math.max(1, budgetMs),
     });
   } catch (error: unknown) {
-    if (error instanceof InvalidWorkerUrlError) throw error;
+    if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) throw error;
     if (isIdleTimeoutError(error)) return { outcome: 'unresponsive', detail: 'no response headers within the idle window' };
     if (isAbsoluteCapTimeoutError(error)) return { outcome: 'still_booting', detail: 'budget spent before response headers' };
     logger.debug('SYSTEM', 'Worker /api/ready connection failed', {
@@ -1315,7 +1325,7 @@ async function isWorkerPortAlive(deadline: number = Number.POSITIVE_INFINITY): P
   try {
     healthy = await isWorkerHealthy(Math.min(HEALTH_CHECK_TIMEOUT_MS, remainingMs));
   } catch (error: unknown) {
-    if (error instanceof InvalidWorkerUrlError) throw error;
+    if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) throw error;
     logger.debug('SYSTEM', 'Worker health check threw', {
       error: error instanceof Error ? error.message : String(error),
     });
