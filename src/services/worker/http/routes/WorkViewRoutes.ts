@@ -9,6 +9,7 @@ import { Database } from 'bun:sqlite';
 import { CLAUDE_CONFIG_DIR, DATA_DIR, DB_PATH, getPackageRoot, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { currentContextGeneration, onContextInvalidation } from '../../../../shared/context-invalidation.js';
 import { isSharedWorkList } from '../../../work-view/shared-records.mjs';
+import { isConversationKey } from '../../../work-view/request-projection.mjs';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../../../utils/logger.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
@@ -1374,6 +1375,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (groupIds.length) {
       const conversationsOf = new Map<string, Array<[string, string]>>();
       for (const [key, groupId] of Object.entries(ledger.groups.conversations as Record<string, string>)) {
+        // A key that is not a conversation key names no conversation, the way an
+        // anchor that is not one names no agent below. The groups file is read
+        // as JSON with no shape check, and a shared member arrives from another
+        // device, so one such key must not throw the whole snapshot away.
+        if (!isConversationKey(key)) continue;
         const [, platform, contentSessionId] = JSON.parse(key) as [string, string, string];
         if (!conversationsOf.has(groupId)) conversationsOf.set(groupId, []);
         conversationsOf.get(groupId)!.push([platform, contentSessionId]);

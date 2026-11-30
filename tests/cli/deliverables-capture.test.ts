@@ -3,7 +3,7 @@ import { execFileSync } from 'child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { boundedErrors, deliverableRoots, isOutsideSourceTree, resolveCandidatePath, type GitRunner, type RepositoryLookup } from '../../src/cli/deliverables-capture.js';
+import { boundedErrors, declaredCandidates, deliverableRoots, isOutsideSourceTree, resolveCandidatePath, type GitRunner, type RepositoryLookup } from '../../src/cli/deliverables-capture.js';
 import { DELIVERABLE_ERRORS_PER_EVENT } from '../../src/shared/hook-spool.js';
 import { logger } from '../../src/utils/logger.js';
 
@@ -110,5 +110,20 @@ describe('resolveCandidatePath', () => {
     expect(roots).toContain(realpathSync(tmpdir()));
     expect(roots.every(root => !root.endsWith('/') || root === '/')).toBe(true);
     expect(deliverableRoots(join(dir, 'missing'))).not.toContain(join(dir, 'missing'));
+  });
+
+  it('cuts a declared title by whole code points, so an emoji at the boundary is never split', () => {
+    const file = join(dir, 'report.txt');
+    writeFileSync(file, 'x');
+    // 138 ASCII characters put an astral one across index 138–139, where a
+    // 139-unit cut lands inside its surrogate pair.
+    const title = `${'a'.repeat(138)}😀${'b'.repeat(10)}`;
+    const candidates = declaredCandidates({
+      list: 'work', toolUseId: null, occurredAtEpoch: 1,
+      fields: { work_product: JSON.stringify([{ title, path: file }]) },
+    }, dir, [realpathSync(dir)]);
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0].title).toBe(`${'a'.repeat(138)}😀…`);
+    expect(candidates[0].title).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
   });
 });
