@@ -76,19 +76,6 @@ function defaultAnswer(prompt: string) {
 }
 
 describe('automatic refresh scheduler', () => {
-  it('hands an on-demand run\'s step callback to the job, so setup can show which step the refresh is on', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-'));
-    try {
-      const seen: string[] = [];
-      const worker = new AutoRefreshWorker({
-        localDeviceId: () => '', dir, openDatabase: handle(fixtureDatabase()), enabled: () => false,
-        runJob: async job => { job.onStep?.('goals'); job.onStep?.('grouping'); return { state: 'ok', agent: 'claude-code', result: 'done', error: null }; },
-      });
-      expect(await worker.runNow({ reason: 'setup-scan', onStep: step => seen.push(step) })).toBe('ok');
-      expect(seen).toEqual(['goals', 'grouping']);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  });
-
   it('allows an on-demand run while scheduled refresh is disabled', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-'));
     try {

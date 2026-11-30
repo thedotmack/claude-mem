@@ -68,20 +68,13 @@ export type SetupStatus = 'pending' | 'complete';
  *                                       ├→ uploading → done                 (no prompts, so nothing to ask about)
  *                                       └→ done                             (no extractor is set)
  *   saving → organizing → done, or awaiting-consent if the owner's inference cannot finish
- *   organizing → done also when the wait limit passes or the person continues: the refresh then runs in the background
+ *   organizing → done also when the wait limit passes: the refresh then runs in the background
  *   reading, checking, saving, organizing, awaiting-consent, uploading → failed
  *   done, failed → reading                                                  (the next start)
  *
  * `checking` is entered only when the transcript scan reports it.
  */
 export type SetupScanPhase = 'idle' | 'reading' | 'checking' | 'saving' | 'organizing' | 'awaiting-consent' | 'uploading' | 'done' | 'failed';
-
-/**
- * The steps of the My Work refresh that `organizing` waits for, in the order it runs them (refresh-task.ts
- * STEP_MODELS). The scan reports the one in progress, so the page can say where the wait is instead of holding at 98%.
- */
-export const SETUP_ORGANIZING_STEPS = ['goals', 'grouping', 'review', 'titles', 'focus', 'story'] as const;
-export type SetupOrganizingStep = (typeof SETUP_ORGANIZING_STEPS)[number];
 
 /**
  * The history upload (services/setup/history-import.ts, the only writer):

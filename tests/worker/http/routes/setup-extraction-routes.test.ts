@@ -91,22 +91,6 @@ describe('setup extraction', () => {
     } finally { rmSync(scratch, { recursive: true, force: true }); }
   });
 
-  it('shows the refresh step the owner’s inference is on while the scan waits for it', async () => {
-    const refresh = fakeRefresh();
-    const steps: Array<string | null> = [];
-    refresh.runNow = async ({ reason, onStep }: { reason: string; onStep?: (step: string) => void }) => {
-      refresh.runs.push(reason);
-      onStep?.('grouping');
-      steps.push(scan.state().organizingStep);
-      refresh.current = { state: 'ok', reason, agent: 'claude-code' };
-      return 'ok';
-    };
-    const scan = await start(refresh);
-    await postScan();
-    expect(await scan.finished()).toMatchObject({ phase: 'done', organizingStep: null });
-    expect(steps).toEqual(['grouping']);
-  });
-
   it('uses the owner’s available inference without requesting or sending hosted prompts', async () => {
     const refresh = fakeRefresh();
     refresh.runNow = async ({ reason }) => {

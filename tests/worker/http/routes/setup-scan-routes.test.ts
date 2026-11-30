@@ -83,27 +83,6 @@ describe('setup scan endpoints', () => {
     expect((await postScan()).status).toBe(503);
   });
 
-  it('lets the person continue while the owner\'s own AI is still organizing, and refuses when it is not', async () => {
-    const scan = scanWithFixtures();
-    let finishRefresh!: (finished: boolean) => void;
-    scan.setLocalExtractor(() => new Promise<boolean>(resolve => { finishRefresh = resolve; }));
-    await start(scan);
-    const headers = { 'Content-Type': 'application/json', Origin: origin };
-    const post = () => fetch(`${origin}/api/setup/scan/continue`, { method: 'POST', headers, body: '{}' });
-
-    const early = await post();
-    expect(early.status).toBe(409);
-    expect(await early.json()).toEqual({ error: 'The setup scan is not organizing.' });
-
-    await postScan();
-    await new Promise<void>(resolve => { const stop = scan.subscribe(state => { if (state.phase === 'organizing') { stop(); resolve(); } }); });
-    const moved = await post();
-    expect(moved.status).toBe(200);
-    expect(await moved.json()).toMatchObject({ phase: 'done', done: true, percent: 100, organizingInBackground: true });
-    expect((await fetch(`${origin}/api/setup/scan/continue`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://example.com' }, body: '{}' })).status).toBe(403);
-    finishRefresh(true);
-  });
-
   it('reject a start from outside the viewer page', async () => {
     await start(scanWithFixtures());
     expect((await postScan({ 'Content-Type': 'application/json', Origin: 'https://evil.example' })).status).toBe(403);

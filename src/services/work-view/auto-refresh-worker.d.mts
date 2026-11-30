@@ -36,7 +36,7 @@ export class AutoRefreshWorker {
   constructor(options: {
     dir: string;
     openDatabase: () => LedgerDatabase & { close(): void };
-    runJob: (job: { needs: RefreshNeeds; reason: string; onStep?: (step: string) => void }) => Promise<RefreshJobOutcome>;
+    runJob: (job: { needs: RefreshNeeds; reason: string }) => Promise<RefreshJobOutcome>;
     enabled?: () => boolean;
     setupRunning?: () => boolean;
     checkMs?: number;
@@ -57,6 +57,5 @@ export class AutoRefreshWorker {
   start(): void;
   close(): void;
   check(): Promise<'closed' | 'disabled' | 'running' | 'backing-off' | 'idle' | RefreshJobOutcome['state']>;
-  /** `onStep` reaches the job, which calls it with each step's name as the step starts. */
-  runNow(options: { reason: string; onStep?: (step: string) => void }): Promise<'closed' | 'setup-running' | 'running' | 'idle' | RefreshJobOutcome['state']>;
+  runNow(options: { reason: string }): Promise<'closed' | 'setup-running' | 'running' | 'idle' | RefreshJobOutcome['state']>;
 }

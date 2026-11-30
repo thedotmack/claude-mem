@@ -522,10 +522,10 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
     checkMs: refreshIntervalMs(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_REFRESH_INTERVAL_MIN),
     enabled: () => !setupRunning()
       && SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH !== 'false',
-    runJob: async ({ needs, reason, onStep }) => {
+    runJob: async ({ needs, reason }) => {
       // The judges are read from settings per run, so a provider change applies to the next refresh.
       const setup = reason === 'setup-scan';
-      const task = buildRefreshTask({ needs, reason, onStep, dataDir: DATA_DIR, ledgerDir, pluginRoot: getPackageRoot(), openDatabase, localDeviceId, saveFocus,
+      const task = buildRefreshTask({ needs, reason, dataDir: DATA_DIR, ledgerDir, pluginRoot: getPackageRoot(), openDatabase, localDeviceId, saveFocus,
         judge: setup ? null : configuredJudge(settingsPath), focusJudge: setup ? null : configuredFocusJudge(settingsPath) });
       return { ...(await runAgentTask(task)), steps: task.steps, groupsLeftWithoutReview: task.groupsLeftWithoutReview };
     },
@@ -680,8 +680,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
       ? new FocusSharePublisher({ shares: this.focusShares, snapshot: () => this.snapshot(0, 'shared-focus'), everyMs: options.focusSharePublishEveryMs })
       : null;
     this.focusSharePublisher?.start();
-    if (this.autoRefresh) this.setupScan?.setLocalExtractor(async onStep => {
-      const result = await this.autoRefresh!.runNow({ reason: 'setup-scan', onStep });
+    if (this.autoRefresh) this.setupScan?.setLocalExtractor(async () => {
+      const result = await this.autoRefresh!.runNow({ reason: 'setup-scan' });
       if (result === 'ok' || result === 'idle') return true;
       if (result === 'waiting-for-agent' || result === 'failed') return false;
       throw new Error('Another refresh is running. Try again when it finishes.');
@@ -970,14 +970,6 @@ export class WorkViewRoutes extends BaseRouteHandler {
       if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
       res.setHeader('Cache-Control', 'no-store');
       try { res.json(await this.setupScan.confirmUpload(req.body.upload, req.body.agents, req.body.improveProduct)); } catch (error) {
-        res.status(409).json({ error: error instanceof Error ? error.message : String(error) });
-      }
-    }));
-    // "Continue" at 98%: the scan finishes now and the owner's own AI goes on in the background (#6615).
-    app.post('/api/setup/scan/continue', workViewLoopbackOnly, requireWorkViewOrigin, this.wrapHandler(async (_req, res) => {
-      if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
-      res.setHeader('Cache-Control', 'no-store');
-      try { res.json(await this.setupScan.continueInBackground()); } catch (error) {
         res.status(409).json({ error: error instanceof Error ? error.message : String(error) });
       }
     }));

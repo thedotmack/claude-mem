@@ -178,9 +178,8 @@ export class AutoRefreshWorker {
     return this.run(needs, 'scheduled');
   }
 
-  /** The explicit setup scan may run its own extraction. Other on-demand work waits until setup finishes.
-   * `onStep` is handed to the job, which names each step as it starts (the setup scan shows it while it waits). */
-  async runNow({ reason, onStep }) {
+  /** The explicit setup scan may run its own extraction. Other on-demand work waits until setup finishes. */
+  async runNow({ reason }) {
     if (this.closed) return 'closed';
     if (this.busy) return 'running';
     if (reason !== 'setup-scan' && this.setupRunning()) return 'setup-running';
@@ -205,11 +204,11 @@ export class AutoRefreshWorker {
       // A re-scan that found nothing new starts no agent. The owner's Refresh also asks again the sub focus areas whose last
       // pass failed on the same requests, which no scheduled check asks (refresh-task.ts).
       if (!needs.needed && !(reason === OWNER_REFRESH_REASON && needs.subFocusFailed)) return 'idle';
-      return await this.run(needs, reason, onStep);
+      return await this.run(needs, reason);
     } finally { this.busy = false; }
   }
 
-  async run(needs, reason, onStep) {
+  async run(needs, reason) {
     this.busy = true;
     try {
       // With no logged-in agent yet the job says 'waiting-for-agent', and the next ten-minute check tries again.
@@ -218,7 +217,7 @@ export class AutoRefreshWorker {
       this.write({ state: 'running', pid: process.pid, reason, startedAt, needs, nextAt: null });
       this.log('info', `Work view refresh started (${reason})`, { needs });
       let outcome;
-      try { outcome = await this.runJob({ needs, reason, ...(onStep ? { onStep } : {}) }); }
+      try { outcome = await this.runJob({ needs, reason }); }
       catch (error) { outcome = { state: 'failed', agent: null, result: null, error: String(error?.message ?? error).slice(0, 500) }; }
       const finishedAt = this.iso();
       const leftReviewsDue = outcome.state === 'ok' && outcome.groupsLeftWithoutReview > 0;

@@ -237,8 +237,6 @@ export interface StepTiming { step: string; agent: TaskAgentId; startedAt: strin
 export interface RefreshTaskOptions {
   needs: RefreshNeeds;
   reason: string;
-  /** Called with each step's name as it starts (a batch calls it again), so a caller waiting on the run can say where it is. */
-  onStep?: (step: string) => void;
   /** ~/.claude-mem: where the skill scripts run. */
   dataDir: string;
   /** ~/.claude-mem/work-view: every backend's working directory, and the only folder Claude Code may read. */
@@ -516,7 +514,6 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
     };
     const timed = async <T>(name: string, work: () => Promise<T>, extra: { groups?: number } = {}): Promise<T> => {
       const startedAt = new Date(now()).toISOString();
-      options.onStep?.(name);
       try { return await work(); }
       finally { steps.push({ step: name, agent, startedAt, finishedAt: new Date(now()).toISOString(), ...extra }); }
     };

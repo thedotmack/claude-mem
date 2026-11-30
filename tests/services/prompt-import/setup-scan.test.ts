@@ -351,53 +351,34 @@ describe('setup prompt scan: organizing with the owner\'s own AI', () => {
     let calls = 0;
     let settle!: (finished: boolean) => void;
     let fail!: (error: Error) => void;
-    let step: (name: string) => void = () => {};
-    scan.setLocalExtractor(onStep => {
+    scan.setLocalExtractor(() => {
       calls++;
-      step = onStep;
       return new Promise<boolean>((resolve, reject) => { settle = resolve; fail = reject; });
     });
     const phase = (wanted: SetupScanState['phase']) => new Promise<void>(resolve => {
       if (scan.state().phase === wanted) return resolve();
       const stop = scan.subscribe(state => { if (state.phase === wanted) { stop(); resolve(); } });
     });
-    return { scan, phase, calls: () => calls, settle: (finished: boolean) => settle(finished), fail: (error: Error) => fail(error), step: (name: string) => step(name) };
+    return { scan, phase, calls: () => calls, settle: (finished: boolean) => settle(finished), fail: (error: Error) => fail(error) };
   }
 
-  it('reports the refresh step it is on while it waits, and finishes when the refresh does', async () => {
-    const { scan, phase, step, settle } = organizingScan(60_000);
+  it('finishes in place when the refresh ends within the wait limit', async () => {
+    const { scan, phase, settle } = organizingScan(60_000);
     scan.start();
     await phase('organizing');
-    expect(scan.state()).toMatchObject({ percent: 98, organizingStep: null, organizingInBackground: false });
-    step('goals');
-    expect(scan.state().organizingStep).toBe('goals');
-    step('judge'); // the refresh's own bookkeeping, not one of the six steps the page names
-    expect(scan.state().organizingStep).toBe('goals');
-    step('review');
-    expect(scan.state().organizingStep).toBe('review');
+    expect(scan.state()).toMatchObject({ percent: 98, done: false });
     settle(true);
-    expect(await scan.finished()).toMatchObject({ phase: 'done', done: true, percent: 100, organizingStep: null, organizingInBackground: false });
+    expect(await scan.finished()).toMatchObject({ phase: 'done', done: true, percent: 100 });
   });
 
   it('moves on after the wait limit and leaves the refresh running in the background', async () => {
-    const { scan, step, settle, calls } = organizingScan(15);
+    const { scan, settle, calls } = organizingScan(15);
     scan.start();
-    const state = await scan.finished();
-    expect(state).toMatchObject({ phase: 'done', done: true, percent: 100, error: null, organizingInBackground: true });
-    // The refresh is still going: its steps keep arriving, and its end clears the background mark.
-    step('story');
-    expect(scan.state()).toMatchObject({ phase: 'done', organizingStep: 'story', organizingInBackground: true });
+    expect(await scan.finished()).toMatchObject({ phase: 'done', done: true, percent: 100, error: null });
     settle(true);
     await Bun.sleep(0);
-    expect(scan.state()).toMatchObject({ phase: 'done', organizingStep: null, organizingInBackground: false });
+    expect(scan.state()).toMatchObject({ phase: 'done', done: true, error: null });
     expect(calls()).toBe(1);
-  });
-
-  it('moves on at once when the person chooses not to wait', async () => {
-    const { scan, phase } = organizingScan(60_000);
-    scan.start();
-    await phase('organizing');
-    expect(await scan.continueInBackground()).toMatchObject({ phase: 'done', done: true, organizingInBackground: true });
   });
 
   it('keeps a finished scan finished when the background refresh later fails', async () => {
@@ -406,7 +387,7 @@ describe('setup prompt scan: organizing with the owner\'s own AI', () => {
     await scan.finished();
     fail(new Error('the agent stopped'));
     await Bun.sleep(0);
-    expect(scan.state()).toMatchObject({ phase: 'done', error: null, organizingStep: null, organizingInBackground: false });
+    expect(scan.state()).toMatchObject({ phase: 'done', error: null });
   });
 
   it('a second scan joins the refresh still running in the background instead of starting another', async () => {
@@ -416,12 +397,7 @@ describe('setup prompt scan: organizing with the owner\'s own AI', () => {
     scan.start();
     await phase('organizing');
     settle(true);
-    expect(await scan.finished()).toMatchObject({ phase: 'done', organizingInBackground: false });
+    expect(await scan.finished()).toMatchObject({ phase: 'done' });
     expect(calls()).toBe(1);
-  });
-
-  it('refuses to move on when the scan is not organizing', async () => {
-    const { scan } = organizingScan(60_000);
-    await expect(scan.continueInBackground()).rejects.toThrow('The setup scan is not organizing.');
   });
 });
