@@ -6,6 +6,7 @@ import { cursorAdapter } from './cursor.js';
 import { devinAdapter } from './devin.js';
 import { geminiAdapter } from './gemini.js';
 import { kimiAdapter } from './kimi.js';
+import { mcodeAdapter } from './mcode.js';
 import { museCodeAdapter } from './muse-code.js';
 import { rawAdapter } from './raw.js';
 import { windsurfAdapter } from './windsurf.js';
@@ -20,6 +21,7 @@ export function getPlatformAdapter(platform: string): PlatformAdapter {
     case 'devin': return devinAdapter;
     case 'gemini': return geminiAdapter;
     case 'kimi': return kimiAdapter;
+    case 'mcode': return mcodeAdapter;
     case 'muse-code': return museCodeAdapter;
     case 'windsurf': return windsurfAdapter;
     case 'zcode': return zcodeAdapter;
@@ -29,4 +31,4 @@ export function getPlatformAdapter(platform: string): PlatformAdapter {
   }
 }
 
-export { antigravityCliAdapter, claudeCodeAdapter, codexAdapter, cursorAdapter, devinAdapter, kimiAdapter, museCodeAdapter, rawAdapter, windsurfAdapter, zcodeAdapter };
+export { antigravityCliAdapter, claudeCodeAdapter, codexAdapter, cursorAdapter, devinAdapter, kimiAdapter, mcodeAdapter, museCodeAdapter, rawAdapter, windsurfAdapter, zcodeAdapter };
