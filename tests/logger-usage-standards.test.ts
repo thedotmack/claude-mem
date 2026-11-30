@@ -18,6 +18,7 @@ const EXCLUDED_PATTERNS = [
   /shared\/hook-io\.ts$/,  // Canonical hook-protocol IO module: console.log emits MODEL_CONTEXT JSON to stdout (plan 01 / #2292)
   /services\/transcripts\/cli\.ts$/,  // CLI transcript subcommands use console.log for user-visible interactive output
   /services\/memory\/cli\.ts$/,  // CLI `memory ingest` prints its dry-run and import report to the user's terminal
+  /services\/history-import\/cli\.ts$/,  // CLI `import chats` prints its preview and replay report to the user's terminal
   /services\/transcripts\/transcript-watcher-entry\.ts$/,  // CLI process entry point: console.error on fatal startup error goes to a visible stderr (own process, not a background service)
   /npx-cli\/commands\//,  // npx CLI subcommands (install/uninstall/runtime/server/etc) emit user-visible terminal output
   /npx-cli\/install\//,  // npx CLI install-time modules (error-reporter/setup-runtime/etc) emit user-visible terminal output during `npx claude-mem install`

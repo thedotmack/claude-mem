@@ -374,7 +374,22 @@ export class SessionStore {
     this.ensureMergedIntoProjectCoveringIndexes();
     this.ensureNativePromptIdentity();
     this.ensureObservationFileIndex();
+    this.ensureHistoryReplayReceiptsTable();
     ensureMediaSchema(this.db);
+  }
+
+  /**
+   * v76: per-turn receipts for `claude-mem import chats --apply`. One row per
+   * source message that finished replay (stored or a genuine skip), keyed by the
+   * source message and a digest of its words, so a rerun resumes with no model
+   * call and a changed source turn is refused. Holds no transcript text or model
+   * output. Idempotent DDL, like v51/v75, so fresh and migrating DBs converge.
+   */
+  private ensureHistoryReplayReceiptsTable(): void {
+    this.db.run(`CREATE TABLE IF NOT EXISTS history_replay_receipts (
+      source_key TEXT PRIMARY KEY, source_digest TEXT NOT NULL, observation_ids TEXT NOT NULL
+    )`);
+    this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(76, new Date().toISOString());
   }
 
   /**
@@ -4539,6 +4554,8 @@ export class SessionStore {
     generatedByModel?: string,
     options: {
       skipTitleDedup?: boolean;
+      /** Historical replay records distinct source turns even when the observer gives them identical text. */
+      sourceEventKey?: string;
       committedToolUses?: { platformSource: string; contentSessionId: string; toolUseIds: string[] };
     } = {}
   ): {
@@ -4597,7 +4614,9 @@ export class SessionStore {
           continue;
         }
 
-        const legacyHash = computeObservationContentHash(memorySessionId, observation.title, observation.narrative);
+        const legacyHash = options.sourceEventKey
+          ? 'event-' + createHash('sha256').update(JSON.stringify([memorySessionId, options.sourceEventKey, observation.title, observation.narrative])).digest('hex')
+          : computeObservationContentHash(memorySessionId, observation.title, observation.narrative);
         if (legacyHash.startsWith('tuple-')) {
           const previousHash = computeLegacyObservationContentHash(memorySessionId, observation.title, observation.narrative);
           const previousDetailsHash = computeObservationDetailsHash(previousHash, observation);
