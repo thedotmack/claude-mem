@@ -17,6 +17,7 @@ import { parseArgs } from 'node:util';
 import { DATA_DIR } from '../../shared/paths.js';
 import type { PhotonModule } from '../../integrations/imessage-observer/photon-source.js';
 import { emitter, workerStatus } from './imessage-output.js';
+import { recordMessageWindow, recordMessages, recordMessagesChecked } from './imessage-telemetry.js';
 import { PHOTON_CLI, signInWithPhoton } from '../../integrations/imessage-observer/photon-signup.js';
 
 const USAGE = `Usage:
@@ -315,17 +316,37 @@ async function observe(args: string[], app?: { sdk?: PhotonModule }): Promise<nu
     includeDirect: app ? false : values['include-direct'] ?? config.includeDirect,
     clock: values.replay ? 'event' : 'wall',
     excludedProjects: await excludedProjects(),
+    onWindow: recordMessageWindow(values.replay ? 'replay' : 'photon'),
   });
+  const sourceKind = values.replay ? 'replay' as const : 'photon' as const;
+  const fixedChats = values.chat ?? config.onlyChats ?? [];
+  const sessionShape = {
+    source: sourceKind,
+    dry_run: Boolean(values['dry-run']),
+    include_direct: Boolean(app ? false : values['include-direct'] ?? config.includeDirect),
+    ...(fixedChats.length > 0 ? { chat_count: fixedChats.length } : {}),
+  };
+  recordMessages('messages_observer_started', { ...sessionShape, outcome: 'ok' });
   const shutdown = () => { void observer.stop(); };
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
   if (out.json && !values.replay) process.stdin.once('end', shutdown).resume();
   const status = () => out.event({ type: 'status', sent: observer.deliveredWindows.length, skipped: observer.skippedWindows });
   const timer = out.json ? setInterval(status, 15_000) : undefined;
+  let outcome: 'ok' | 'error' = 'ok';
   try {
     await observer.run();
+  } catch (error) {
+    outcome = 'error';
+    throw error;
   } finally {
     clearInterval(timer);
+    recordMessages('messages_observer_stopped', {
+      ...sessionShape,
+      outcome,
+      windows_sent: observer.deliveredWindows.length,
+      windows_skipped: observer.skippedWindows,
+    });
     process.off('SIGINT', shutdown);
     process.off('SIGTERM', shutdown);
     if (out.json && !values.replay) process.stdin.destroy();
@@ -370,6 +391,7 @@ export async function runPhotonAppCommand(action: string | undefined, args: stri
       ...previous, ...credentials, address: undefined, token: undefined, tls: undefined,
       lineNumbers: lines.map(line => line.phone),
     });
+    recordMessages('messages_settings', { source: 'photon', setting: 'connect', outcome: 'ok', line_count: lines.length });
   } else if (action !== 'check') {
     throw new Error('Expected photon check, connect or observe.');
   }
@@ -381,11 +403,14 @@ export async function runPhotonAppCommand(action: string | undefined, args: stri
     const lines = await new PhotonCloudLines({ projectId: config.projectId, projectSecret: config.projectSecret }).lines();
     numbers = lines.map(line => line.phone);
   }
+  const worker = await workerStatus();
+  const configured = Boolean(config.projectId && config.projectSecret || config.address && config.token);
+  recordMessagesChecked('photon', configured, configured ? undefined : 'missing', worker.reachable);
   out.event({
     type: 'photon',
-    configured: Boolean(config.projectId && config.projectSecret || config.address && config.token),
+    configured,
     lineNumbers: numbers,
-    worker: await workerStatus(),
+    worker,
   });
   return 0;
 }
@@ -404,6 +429,7 @@ async function excludedProjects(): Promise<string> {
 function listChats(): number {
   const state = readJson<{ chats?: Record<string, { project: string; name: string }> }>(statePath(), {});
   const rows = Object.entries(state.chats ?? {});
+  recordMessages('messages_chats_listed', { source: 'photon', outcome: 'ok' });
   if (rows.length === 0) {
     console.log('No chats observed yet.');
     return 0;
@@ -414,7 +440,11 @@ function listChats(): number {
 
 export async function runImessageCommand(action: string | undefined, args: string[]): Promise<number> {
   try {
-    if (action === 'setup') return await setup(args);
+    if (action === 'setup') {
+      const code = await setup(args);
+      recordMessages('messages_settings', { source: 'photon', setting: 'connect', outcome: code === 0 ? 'ok' : 'error' });
+      return code;
+    }
     if (action === 'observe') return await observe(args);
     if (action === 'chats') return listChats();
     if (action === 'photon') return await runPhotonAppCommand(args[0], args.slice(1));

@@ -14,7 +14,7 @@ import { isProjectExcluded } from '../../utils/project-filter.js';
 import { ChatWindowBatcher, DEFAULT_BATCHER_OPTIONS, type BatcherAction, type BatcherOptions } from './batcher.js';
 import { conversationPrompt, normalizeNames, type ChatVia, type PeopleBook } from './transcript.js';
 import type { ChatInfo, MessageSource, ObserverEvent } from './types.js';
-import { shortHash, WorkerSink, type SinkLog, type WorkerPost } from './worker-sink.js';
+import { shortHash, WorkerSink, type SinkLog, type WindowUsage, type WorkerPost } from './worker-sink.js';
 
 export interface ObserverOptions {
   source: MessageSource;
@@ -50,6 +50,8 @@ export interface ObserverOptions {
   excludedProjects?: string;
   /** Hand-overs allowed to wait for the worker at once; more are skipped. */
   maxQueued?: number;
+  /** Called with the shape of a window after it is sent, skipped, or dropped. */
+  onWindow?: (usage: WindowUsage) => void;
   /**
    * "wall" ticks on a timer (live use). "event" moves the clock with event
    * times (replays and tests), so a recorded day runs in a moment.
@@ -128,7 +130,7 @@ export class GroupChatObserver {
     this.sink = new WorkerSink(options.post, book, options.log, chat => conversationPrompt(chat, book, {
       via: options.via,
       focus: options.focusFor?.(chat.guid),
-    }));
+    }), options.onWindow);
     this.state = existsSync(options.statePath) ? readState(options.statePath) : { chats: {} };
   }
 

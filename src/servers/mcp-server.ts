@@ -13,6 +13,8 @@ declare const __DEFAULT_PACKAGE_VERSION__: string;
 const packageVersion = typeof __DEFAULT_PACKAGE_VERSION__ !== 'undefined' ? __DEFAULT_PACKAGE_VERSION__ : '0.0.0-dev';
 
 import { logger } from '../utils/logger.js';
+import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
+import { mcpToolFeature } from '../services/telemetry/usage.js';
 import { spoolWorkStateMcpInstruction, spoolWorkStateMcpResult } from '../cli/work-state-telemetry.js';
 import { mcpServerInstructions } from '../shared/memory-instructions.js';
 import { claudeCodeAlreadyLoadsInstructions } from '../shared/claude-code-rules-import.js';
@@ -1353,12 +1355,22 @@ function createMcpServer(getCwd?: CwdResolver): Server {
   });
 
   server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const tool = request.params.name === 'work_state_write'
+    const startedAt = Date.now();
+    const toolName = request.params.name;
+    const recordTool = (outcome: 'ok' | 'error') => {
+      void captureCliEvent('mcp_tool_used', {
+        feature: mcpToolFeature(toolName),
+        outcome,
+        duration_ms: Date.now() - startedAt,
+      });
+    };
+    const tool = toolName === 'work_state_write'
       ? workStateWriteForm
-      : tools.find(t => t.name === request.params.name);
+      : tools.find(t => t.name === toolName);
 
     if (!tool) {
-      throw new Error(`Unknown tool: ${request.params.name}`);
+      recordTool('error');
+      throw new Error(`Unknown tool: ${toolName}`);
     }
 
     if ((WORK_STATE_TOOL_NAMES as readonly string[]).includes(tool.name) && !workStateEnabled()) {
@@ -1367,10 +1379,12 @@ function createMcpServer(getCwd?: CwdResolver): Server {
         isError: true
       };
       spoolWorkStateMcpResult(tool.name, result);
+      recordTool('error');
       return result;
     }
 
     if ((TEAMBRAIN_TOOL_NAMES as readonly string[]).includes(tool.name) && !teamBrainJoined()) {
+      recordTool('error');
       return {
         content: [{
           type: 'text' as const,
@@ -1385,8 +1399,10 @@ function createMcpServer(getCwd?: CwdResolver): Server {
       const cwd = getCwd ? getCwd(extra) : await stdioCwd!.resolve();
       const result = await runWithCwd(cwd, () => tool.handler(args));
       spoolWorkStateMcpResult(tool.name, result);
+      recordTool(result?.isError ? 'error' : 'ok');
       return result;
     } catch (error: unknown) {
+      recordTool('error');
       logger.error('SYSTEM', 'Tool execution failed', { tool: request.params.name }, error instanceof Error ? error : new Error(String(error)));
       const result = {
         content: [{

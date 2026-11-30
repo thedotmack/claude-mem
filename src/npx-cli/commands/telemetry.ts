@@ -85,6 +85,16 @@ const COLLECTED_FIELDS = [
   'skill_id         first-party plugin/skills name or other (never a third-party name)',
   'skill_source     first_party / third_party',
   'skill_trigger    tool (Skill tool) / prompt (typed /skill)',
+  'feature          closed id: a CLI command, an MCP tool name (or other), or a worker action',
+  'corpus_action    build / list / get / delete / rebuild / prime / query / reprime',
+  'question_length  short / medium / long (never the question)',
+  'source           mac / photon / replay',
+  'setting          observe_on / observe_off / focus / default_focus / contacts / connect',
+  'access           ok / missing / no-permission / unreadable / unknown',
+  'transport        json / sse',
+  'counts and flags for corpus size, filter shape, and Messages windows',
+  '                 (observation_count, token_estimate, message_count, chat_count, …)',
+  '                 never names, numbers, questions, answers, or message text',
 ];
 
 const EVENT_NAMES = [
@@ -121,6 +131,16 @@ const EVENT_NAMES = [
   'setup_completed',
   'historical_activity',
   'install_inferred',
+  'corpus_used',
+  'messages_observer_started',
+  'messages_observer_stopped',
+  'messages_window',
+  'messages_chats_listed',
+  'messages_checked',
+  'messages_settings',
+  'cli_command',
+  'mcp_tool_used',
+  'feature_used',
   '$exception (redacted error type, message, and stack)',
 ];
 

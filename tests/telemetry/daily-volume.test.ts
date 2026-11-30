@@ -12,6 +12,7 @@ import {
   observeTelemetryVolume,
   WORK_VIEW_OPEN_INTERVAL_MS,
 } from '../../src/services/telemetry/daily-volume';
+import { messagesWindowProperties } from '../../src/services/telemetry/usage';
 
 const DAY = Date.parse('2026-11-02T12:00:00.000Z');
 const NEXT = Date.parse('2026-11-03T00:00:01.000Z');
@@ -185,6 +186,30 @@ describe('daily telemetry volume', () => {
       // Same file, clock still inside the window: a restarted worker does not send again.
       const again = observeTelemetryVolume('work_view_opened', work, now);
       expect(again.forward).toBe(false);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps each MCP tool and each message-window outcome in its own daily bucket', () => {
+    directory = mkdtempSync(join(tmpdir(), 'telemetry-daily-split-'));
+    try {
+      arm(DAY);
+      captureEvent('mcp_tool_used', { feature: 'timeline', outcome: 'ok', duration_ms: 4 });
+      captureEvent('mcp_tool_used', { feature: 'search', outcome: 'ok', duration_ms: 6 });
+      captureEvent('mcp_tool_used', { feature: 'search', outcome: 'error', duration_ms: 2 });
+      captureEvent('messages_window', messagesWindowProperties({ outcome: 'sent', messageCount: 3, isGroup: true }, 'mac'));
+      captureEvent('messages_window', messagesWindowProperties({ outcome: 'skipped', messageCount: 1, isGroup: false }, 'mac'));
+      expect(postHogCaptureCalls.map(call => call.event)).not.toContain('mcp_tool_used');
+
+      __setTelemetryVolumeClockForTests(() => NEXT);
+      captureEvent('test_event_after_midnight');
+      const tools = postHogCaptureCalls.filter(call => call.event === 'mcp_tool_used');
+      const windows = postHogCaptureCalls.filter(call => call.event === 'messages_window');
+      expect(tools.map(call => call.properties.feature).sort()).toEqual(['search', 'timeline']);
+      expect(tools.find(call => call.properties.feature === 'search')?.properties.count).toBe(2);
+      expect(windows.find(call => call.properties.outcome === 'ok')?.properties.message_count).toBe(3);
+      expect(windows.find(call => call.properties.error_category === 'skipped')?.properties.message_count).toBe(1);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

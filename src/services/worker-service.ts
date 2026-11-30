@@ -52,6 +52,7 @@ import { ensureWorkerStarted as ensureWorkerStartedShared, getLastWorkerBootFail
 import { acquireSpawnLock, releaseSpawnLock } from '../shared/worker-spawn-gate.js';
 import { dependencyStatusLabels, snapshotDependencyHealth, type DependencyHealthSnapshot } from '../shared/dependency-health.js';
 import { captureEvent, captureException, shutdownTelemetry, enableExceptionAutocaptureForWorker } from './telemetry/telemetry.js';
+import { workerFeature } from './telemetry/usage.js';
 import { telemetryBuffer } from './telemetry/buffer.js';
 import { collectInstallStats } from './telemetry/install-stats.js';
 import { runHistoricalBackfill } from './telemetry/backfill.js';
@@ -913,6 +914,24 @@ export class WorkerService implements WorkerRef {
   }
 
   private registerRoutes(): void {
+    // User-facing routes that have no event of their own. Capture, search,
+    // corpus, setup and work state are skipped inside workerFeature.
+    this.server.app.use((req, res, next) => {
+      const feature = workerFeature(req.method, req.path);
+      if (!feature) {
+        next();
+        return;
+      }
+      const startedAt = Date.now();
+      res.once('finish', () => {
+        captureEvent('feature_used', {
+          feature,
+          outcome: res.statusCode >= 200 && res.statusCode < 400 ? 'ok' : 'error',
+          duration_ms: Date.now() - startedAt,
+        });
+      });
+      next();
+    });
 
     this.server.registerRoutes(new ChromaRoutes());
 

@@ -19,6 +19,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'n
 import { parseArgs } from 'node:util';
 import { DATA_DIR } from '../../shared/paths.js';
 import { emitter, workerStatus } from './imessage-output.js';
+import { recordMessageWindow, recordMessages, recordMessagesChecked, selectionProperties } from './imessage-telemetry.js';
 
 const USAGE = `Usage:
   claude-mem imessage mac check   [--json] [--db <path>]
@@ -92,6 +93,7 @@ async function check(args: string[]): Promise<number> {
   const { checkChatDbAccess } = await import('../../integrations/imessage-observer/chatdb.js');
   const access = checkChatDbAccess(values.db);
   const worker = await workerStatus();
+  recordMessagesChecked('mac', access.ok, access.ok ? undefined : access.reason, worker.reachable);
   if (out.json) {
     out.event({ type: 'check', messages: access, worker, dataDir: DATA_DIR });
   } else {
@@ -120,6 +122,9 @@ async function chats(args: string[]): Promise<number> {
       focus: selection.file.chats[chat.guid]?.focus ?? '',
       project: projects[chat.guid]?.project ?? null,
     }));
+  // Counts stay off this event: the app lists chats often, and a daily sum of
+  // those counts would not be a number of chats. The observer start carries the size.
+  recordMessages('messages_chats_listed', { source: 'mac', outcome: 'ok' });
   if (out.json) {
     out.event({ type: 'chats', defaultFocus: selection.file.defaultFocus ?? '', chats: list });
     return 0;
@@ -160,6 +165,17 @@ async function pick(args: string[]): Promise<number> {
     writeSelection(path, current);
     return current;
   });
+  const setting = values['default-focus'] !== undefined && !guid
+    ? 'default_focus'
+    : values.off ? 'observe_off' : values.focus !== undefined ? 'focus' : 'observe_on';
+  const choice = guid ? file.chats[guid] : undefined;
+  recordMessages('messages_settings', {
+    source: 'mac',
+    setting,
+    outcome: 'ok',
+    has_focus: Boolean(choice?.focus?.trim() || (values['default-focus'] ?? '').trim() || file.defaultFocus?.trim()),
+    chat_count: Object.values(file.chats).filter(item => item.observe).length,
+  });
   if (values.json) emitter(true).event({ type: 'picked', guid: guid ?? null, choice: guid ? file.chats[guid] : null });
   else if (guid) console.log(`${file.chats[guid]!.observe ? 'Observing' : 'Not observing'} ${guid}${file.chats[guid]!.focus ? ` (watching for: ${file.chats[guid]!.focus})` : ''}`);
   return 0;
@@ -175,6 +191,7 @@ async function observe(args: string[], startIfNeeded: boolean): Promise<number> 
   const { checkChatDbAccess } = await import('../../integrations/imessage-observer/chatdb.js');
   const access = checkChatDbAccess(values.db);
   if (!access.ok) {
+    recordMessagesChecked('mac', false, access.reason, false);
     out.event({ type: 'error', reason: access.reason, message: access.detail });
     if (!out.json) {
       console.error(access.reason === 'no-permission'
@@ -220,7 +237,15 @@ async function observe(args: string[], startIfNeeded: boolean): Promise<number> 
     focusFor: guid => selection.focusFor(guid),
     clock: 'wall',
     excludedProjects: await excludedProjects(),
+    onWindow: recordMessageWindow('mac'),
   });
+  const observed = selection.observedChats();
+  const sessionShape = {
+    source: 'mac' as const,
+    dry_run: Boolean(values['dry-run']),
+    ...selectionProperties(observed, guid => Boolean(selection.focusFor(guid)?.trim()), Boolean(selection.file.defaultFocus?.trim())),
+  };
+  recordMessages('messages_observer_started', { ...sessionShape, outcome: 'ok' });
 
   const status = () => out.event({
     type: 'status',
@@ -236,10 +261,20 @@ async function observe(args: string[], startIfNeeded: boolean): Promise<number> 
   process.once('SIGTERM', shutdown);
   // The app closes our stdin when it quits; stop with it rather than linger.
   if (out.json) process.stdin.once('end', shutdown).resume();
+  let outcome: 'ok' | 'error' = 'ok';
   try {
     await observer.run();
+  } catch (error) {
+    outcome = 'error';
+    throw error;
   } finally {
     if (timer) clearInterval(timer);
+    recordMessages('messages_observer_stopped', {
+      ...sessionShape,
+      outcome,
+      windows_sent: observer.deliveredWindows.length,
+      windows_skipped: observer.skippedWindows,
+    });
     // Let go of stdin so the process can exit once the last hand-over is done.
     if (out.json) process.stdin.destroy();
   }
@@ -292,6 +327,13 @@ async function contacts(args: string[]): Promise<number> {
   renameSync(temp, contactsPath());
   try { chmodSync(contactsPath(), 0o600); } catch { /* Windows keeps its own ACLs. */ }
   const count = next.size;
+  recordMessages('messages_settings', {
+    source: 'mac',
+    setting: 'contacts',
+    outcome: 'ok',
+    contact_count: count,
+    has_focus: false,
+  });
   if (values.json) emitter(true).event({ type: 'contacts', count });
   else console.log(`Saved ${count} names.`);
   return 0;
