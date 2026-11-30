@@ -409,7 +409,7 @@ Built-in language codes: `ar`, `bn`, `cs`, `da`, `de`, `el`, `es`, `fi`, `fr`, `
 
 See [Modes](https://docs.claude-mem.ai/modes) for each language's name, the email investigation mode, and custom modes.
 
-> Note: All of these modes are built-in. No additional installation or plugin update is required.
+> Note: All of these modes are built in. No additional installation or plugin update is required.
 
 #### After Changing Mode
 
