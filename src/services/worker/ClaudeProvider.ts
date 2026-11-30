@@ -22,6 +22,7 @@ import {
   getSdkProcessForSession,
   ensureSdkProcessExit,
   waitForSlot,
+  type SpawnedSdkProcess,
 } from '../../supervisor/process-registry.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import {
@@ -50,7 +51,12 @@ import { MAX_CONSECUTIVE_SDK_STREAM_EXITS, RESPONSE_STALL_MS, ObserverResponsePa
 import { recordObserverFailure } from '../../shared/observer-health.js';
 import type { ClaudeCredential } from '../../shared/quota-cooldown.js';
 import { optimizeObservationFields, buildFieldCompressionPrompt, type CompressedField, type FieldCompressor } from './field-optimizer.js';
-import { resolveFieldCondenseEnabled, resolveFieldOptimizeTimeoutMs } from './retry.js';
+import {
+  resolveFieldCondenseEnabled,
+  resolveFieldCondenseMaxReplyChars,
+  resolveFieldCondenseMaxThinkingTokens,
+  resolveFieldOptimizeTimeoutMs,
+} from './retry.js';
 import { buildTelegramWrapupPrompt, type TelegramWrapupFormatterInput } from '../integrations/TelegramWrapupNotifier.js';
 import { telemetryBuffer } from '../telemetry/buffer.js';
 import { captureEvent } from '../telemetry/telemetry.js';
@@ -1138,10 +1144,25 @@ export class ClaudeProvider {
       thinkingStripped?: boolean;
       /** The session's quota-fallback credential (ActiveSession.claudeAuthOverride). */
       standIn?: ClaudeCredential;
+      /**
+       * Stream partial messages (`includePartialMessages: true`) so condense
+       * calls can track thinking tokens and reply text live (#6503). Absent on
+       * non-condense callers such as the Telegram wrap-up.
+       */
+      includePartialMessages?: boolean;
+      /**
+       * Separate streaming hard caps for the condense call (#6503). When either
+       * budget is exceeded while streaming, the child is signaled directly and
+       * aborted so the CLI never sees a cut and never retries.
+       */
+      streamBudgets?: {
+        maxThinkingTokens?: number;
+        maxReplyChars?: number;
+      };
     },
     modelId: string,
     claudePath: string,
-  ): Promise<string | null> {
+  ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens' } | null> {
     const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, { standIn: context.standIn }));
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -1150,6 +1171,30 @@ export class ClaudeProvider {
       source.addEventListener('abort', abort, { once: true });
       if (source.aborted) abort();
     }
+    const baseSpawnFactory = createStandaloneSdkSpawnFactory(standaloneObserverRegistrySessionId(context.sessionDbId));
+    let spawnedChild: SpawnedSdkProcess | null = null;
+    const spawnClaudeCodeProcess = (spawnOptions: Parameters<typeof baseSpawnFactory>[0]): SpawnedSdkProcess => {
+      const child = baseSpawnFactory(spawnOptions);
+      spawnedChild = child;
+      return child;
+    };
+    // Signal the child directly before abort(): abort() alone takes ~2s to
+    // reach the CLI subprocess, whereas SIGTERM stops it before it can retry
+    // or keep streaming (#6503).
+    const stopChild = (): void => {
+      if (spawnedChild && !spawnedChild.killed && spawnedChild.exitCode === null) {
+        try {
+          spawnedChild.kill('SIGTERM');
+        } catch {
+          // best-effort: child may have already exited
+        }
+      }
+      try {
+        controller.abort();
+      } catch {
+        // best-effort
+      }
+    };
     try {
       if (controller.signal.aborted) return null;
       const result = query({
@@ -1175,36 +1220,84 @@ export class ClaudeProvider {
             // Register the child so the shutdown cascade reaches it. A
             // standalone record takes no slot and stops no other SDK child:
             // the two field compressions of one observation run at once.
-            spawnClaudeCodeProcess: createStandaloneSdkSpawnFactory(standaloneObserverRegistrySessionId(context.sessionDbId)),
+            spawnClaudeCodeProcess,
           }),
           maxTurns: 1,
+          ...(context.includePartialMessages ? { includePartialMessages: true } : {}),
         },
       });
 
+      const maxThinkingTokens = context.streamBudgets?.maxThinkingTokens;
+      const maxReplyChars = context.streamBudgets?.maxReplyChars;
+      let thinkingTokens = 0;
+      let replyChars = 0;
+      let stoppedByBudget: 'thinking' | 'reply' | null = null;
       let out = '';
       let completed = false;
-      for await (const message of result) {
-        if (message.type === 'assistant') {
-          // The CLI's own notices come as assistant messages from the '<synthetic>'
-          // model. They are never model text: not condensed text, not a wrap-up.
-          if ((message as any).message.model === SYNTHETIC_ASSISTANT_MODEL) continue;
-          const content = (message as any).message.content;
-          out += Array.isArray(content)
-            ? content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n')
-            : typeof content === 'string' ? content : '';
-        }
-        if (message.type === 'result') {
-          // Assistant text can be an API error or a partial answer. Only the
-          // terminal result makes it a usable compression/wrap-up response.
-          if (message.is_error || message.subtype !== 'success') {
-            const details = message.subtype === 'success' ? message.result : message.errors.join('\n');
-            throw new Error(`Claude standalone prompt failed (${message.subtype}): ${details}`);
+      try {
+        for await (const message of result) {
+          if (
+            message.type === 'system' &&
+            (message as any).subtype === 'thinking_tokens' &&
+            typeof (message as any).estimated_tokens === 'number'
+          ) {
+            thinkingTokens = Math.max(thinkingTokens, (message as any).estimated_tokens);
+            if (maxThinkingTokens !== undefined && thinkingTokens > maxThinkingTokens) {
+              stoppedByBudget = 'thinking';
+              stopChild();
+              break;
+            }
           }
-          completed = true;
+          if (message.type === 'stream_event') {
+            const event = (message as any).event;
+            if (
+              event?.type === 'content_block_delta' &&
+              event.delta?.type === 'text_delta' &&
+              typeof event.delta.text === 'string'
+            ) {
+              replyChars += event.delta.text.length;
+              if (maxReplyChars !== undefined && replyChars > maxReplyChars) {
+                stoppedByBudget = 'reply';
+                stopChild();
+                break;
+              }
+            }
+          }
+          if (message.type === 'assistant') {
+            // The CLI's own notices come as assistant messages from the '<synthetic>'
+            // model. They are never model text: not condensed text, not a wrap-up.
+            if ((message as any).message.model === SYNTHETIC_ASSISTANT_MODEL) continue;
+            const content = (message as any).message.content;
+            out += Array.isArray(content)
+              ? content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n')
+              : typeof content === 'string' ? content : '';
+          }
+          if (message.type === 'result') {
+            // Assistant text can be an API error or a partial answer. Only the
+            // terminal result makes it a usable compression/wrap-up response.
+            if (message.is_error || message.subtype !== 'success') {
+              const details = message.subtype === 'success' ? message.result : message.errors.join('\n');
+              throw new Error(`Claude standalone prompt failed (${message.subtype}): ${details}`);
+            }
+            completed = true;
+          }
         }
+      } catch (error) {
+        if (!stoppedByBudget) throw error;
+      }
+      if (stoppedByBudget) {
+        logger.warn('SDK', 'Stopped Claude condense stream after exceeding output budget', {
+          sessionId: context.sessionDbId,
+          budget: stoppedByBudget,
+          thinkingTokens,
+          replyChars,
+          ...(maxThinkingTokens !== undefined ? { maxThinkingTokens } : {}),
+          ...(maxReplyChars !== undefined ? { maxReplyChars } : {}),
+        });
+        return { text: '', stopReason: 'max_tokens' };
       }
       if (!completed) throw new Error('Claude standalone prompt ended without a result');
-      return out || null;
+      return out ? { text: out, stopReason: 'end_turn' } : null;
     } finally {
       for (const source of signals) source.removeEventListener('abort', abort);
     }
@@ -1234,7 +1327,6 @@ export class ClaudeProvider {
     if (!isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) {
       return null;
     }
-    // The CLI reports no finish reason, so a reply it returns counts as whole.
     const condensed = await this.runStandaloneObserverPrompt(
       buildFieldCompressionPrompt(text, budgetChars),
       {
@@ -1244,11 +1336,17 @@ export class ClaudeProvider {
         signals: [signal, session.abortController.signal],
         thinkingStripped: session.observerThinkingStripped,
         standIn: session.claudeAuthOverride ?? undefined,
+        includePartialMessages: true,
+        streamBudgets: {
+          maxThinkingTokens: resolveFieldCondenseMaxThinkingTokens(),
+          maxReplyChars: resolveFieldCondenseMaxReplyChars(),
+        },
       },
       modelId,
       claudePath,
     );
-    return condensed ? { text: condensed, truncated: false } : null;
+    if (!condensed) return null;
+    return { text: condensed.text, truncated: condensed.stopReason === 'max_tokens' };
   }
 
   /** Format a stored summary through the same hardened Claude SDK path as summaries. */
@@ -1258,12 +1356,13 @@ export class ClaudeProvider {
   ): Promise<string> {
     const claudePath = await findClaudeExecutable('SDK');
     const modelId = activeModelId ?? this.getSummaryModelId();
-    const text = await this.runStandaloneObserverPrompt(
+    const reply = await this.runStandaloneObserverPrompt(
       buildTelegramWrapupPrompt(input.summaryText),
       input,
       modelId,
       claudePath,
     );
+    const text = reply?.text;
     if (!text?.trim()) {
       const error = new Error('Claude returned no text for the Telegram wrap-up');
       logger.error('TELEGRAM', error.message, { sessionId: input.sessionDbId, model: modelId }, error);
