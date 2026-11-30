@@ -44,6 +44,9 @@ const IMPORT_RUN_WORDS: Record<HistoryImportProgress['state'], string> = {
   failed: 'The import couldn’t finish.',
 }
 
+/** cmem.ai's answers that mean the account's plan does not cover the import: another try gets the same answer (#6616). */
+const planRefused = (result: HistoryImportProgress | null | undefined) => result?.errorStatus === 402 || result?.errorStatus === 403
+
 /** Counts as the setup screens write them. */
 const number = (value: number) => value.toLocaleString('en-US')
 
@@ -108,7 +111,9 @@ function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
         <>
           <p className="history-count tabular">{interpolate(t('{projects} projects · {sessions} sessions · {observations} memories'), { projects: history.projects, sessions: history.sessions, observations: number(history.observations) })}</p>
           {/* The last run, as the worker reports it. */}
-          {result?.state === 'failed' && <SetupError title={t(IMPORT_RUN_WORDS.failed)} check={t('Try adding your saved memories again. Your account keeps each memory once.')} detail={result.error} />}
+          {result?.state === 'failed' && (planRefused(result)
+            ? <SetupError title={t('Your plan doesn’t include this import.')} check={t('Trying again won’t change this. Check your plan on cmem.ai, or contact support if your access should cover it.')} detail={result.error} />
+            : <SetupError title={t(IMPORT_RUN_WORDS.failed)} check={t('Try adding your saved memories again. Your account keeps each memory once.')} detail={result.error} />)}
           {result?.state === 'stopped' && <ImportStopped result={result} />}
           {/* A run found running (after a reload): Stop is right here, with no tick box; the box below is for a start. */}
           {result?.state === 'running' && (

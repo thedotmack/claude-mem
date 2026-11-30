@@ -40,6 +40,9 @@ export interface HistoryImportState {
   skipped: number;
   percent: number;
   error: string | null;
+  /** The HTTP status when cmem.ai refused a batch; null for any other failure (the batch never arrived, a bad answer) and
+   * outside a failed run. The page tells a plan refusal (402, 403) from a failure worth another try by it. */
+  errorStatus: number | null;
   startedAt: string | null;
   finishedAt: string | null;
 }
@@ -86,7 +89,7 @@ interface ImportRun {
 }
 
 export class HistoryImport {
-  private current: HistoryImportState = { state: 'idle', total: 0, sent: 0, unconfirmed: 0, imported: 0, skipped: 0, percent: 0, error: null, startedAt: null, finishedAt: null };
+  private current: HistoryImportState = { state: 'idle', total: 0, sent: 0, unconfirmed: 0, imported: 0, skipped: 0, percent: 0, error: null, errorStatus: null, startedAt: null, finishedAt: null };
   private listeners = new Set<(state: HistoryImportState) => void>();
   /** The run that may still send; null once it ended or was stopped. */
   private running: ImportRun | null = null;
@@ -154,7 +157,7 @@ export class HistoryImport {
       // observations while an upload is awaiting its network receipt.
       const { total, through } = database.prepare(`SELECT COUNT(*) AS total, COALESCE(MAX(id), 0) AS through ${OWN_OBSERVATIONS}`)
         .get() as { total: number; through: number };
-      this.update({ state: 'running', total, sent: 0, unconfirmed: 0, imported: 0, skipped: 0, percent: 0, error: null, startedAt: this.iso(), finishedAt: null });
+      this.update({ state: 'running', total, sent: 0, unconfirmed: 0, imported: 0, skipped: 0, percent: 0, error: null, errorStatus: null, startedAt: this.iso(), finishedAt: null });
       const page = database.prepare(`SELECT id, memory_session_id, project, type, title, subtitle, narrative, text, facts, concepts, files_read, files_modified,
         prompt_number, created_at, created_at_epoch ${OWN_OBSERVATIONS} AND id > ? AND id <= ? ORDER BY id LIMIT ?`);
       let after = 0;
@@ -184,7 +187,7 @@ export class HistoryImport {
           return;
         }
         run.batchOnItsWay = 0;
-        if (!response.ok) throw new Error(`cmem.ai refused the import (HTTP ${response.status}${answer?.message || answer?.error ? `: ${answer.message ?? answer.error}` : ''}).`);
+        if (!response.ok) throw Object.assign(new Error(`cmem.ai refused the import (HTTP ${response.status}${answer?.message || answer?.error ? `: ${answer.message ?? answer.error}` : ''}).`), { status: response.status });
         const imported = answer?.stats?.observationsImported;
         const skipped = answer?.stats?.observationsSkipped;
         if (typeof imported !== 'number' || typeof skipped !== 'number'
@@ -212,7 +215,8 @@ export class HistoryImport {
       }
       const message = error instanceof Error ? error.message : String(error);
       logger.warn('IMPORT', 'History import failed', { error: message, sent: this.current.sent });
-      this.update({ state: 'failed', error: message, finishedAt: this.iso() });
+      const status = (error as { status?: unknown } | null)?.status;
+      this.update({ state: 'failed', error: message, errorStatus: typeof status === 'number' ? status : null, finishedAt: this.iso() });
     } finally {
       database?.close();
     }

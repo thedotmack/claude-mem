@@ -406,4 +406,6 @@ export const setupFr: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': '{today} aujourd’hui, puis {price} par an. Sans essai.',
   'We found {count} focus area in your work.': 'Nous avons trouvé {count} domaine dans votre travail.',
   'We found {count} focus areas in your work.': 'Nous avons trouvé {count} domaines dans votre travail.',
+  "Your plan doesn’t include this import.": "Votre forfait n’inclut pas cette importation.",
+  "Trying again won’t change this. Check your plan on cmem.ai, or contact support if your access should cover it.": "Réessayer n’y changera rien. Vérifiez votre forfait sur cmem.ai, ou contactez l’assistance si votre accès devrait le couvrir.",
 };

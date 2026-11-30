@@ -70,6 +70,8 @@ export interface SetupHistory { projects: number; sessions: number; observations
 export interface HistoryImportProgress {
   state: Exclude<HistoryImportRunState, 'idle'>; percent: number; imported: number; error: string | null
   sent?: number; total?: number; skipped?: number; unconfirmed?: number
+  /** The HTTP status when cmem.ai refused the failed run; absent for any other failure and from older workers. */
+  errorStatus?: number
 }
 
 /**
@@ -202,7 +204,7 @@ interface WorkerScanState extends Omit<SetupScanView, 'agents' | 'improveProduct
   agents: Array<Omit<SetupScanAgent, 'canRunSetup' | 'cannotRunReason' | 'uploadBytes'> & Partial<Pick<SetupScanAgent, 'canRunSetup' | 'cannotRunReason' | 'uploadBytes'>> & { fromMemory?: number; fromTranscripts?: number }>
   recentPrompts?: SetupRecentPrompt[]
 }
-interface WorkerHistoryImport { state: HistoryImportRunState; percent: number; imported: number; error: string | null; sent?: number; total?: number; skipped?: number; unconfirmed?: number }
+interface WorkerHistoryImport { state: HistoryImportRunState; percent: number; imported: number; error: string | null; errorStatus?: number | null; sent?: number; total?: number; skipped?: number; unconfirmed?: number }
 interface WorkerSetupState {
   choice?: SetupData['choice']
   install?: SetupInstallState | null
@@ -219,6 +221,7 @@ const toHistoryImport = (run: WorkerHistoryImport | null | undefined): HistoryIm
   // No run yet, or a state this page cannot word (a newer worker's): nothing to show, and nothing called running.
   !run || run.state === 'idle' || !knownRunState(run.state) ? null : {
     state: run.state, percent: run.percent, imported: run.imported, error: run.state === 'failed' ? run.error : null,
+    ...(run.state === 'failed' && typeof run.errorStatus === 'number' ? { errorStatus: run.errorStatus } : {}),
     // Older workers send neither; the screen shows "<sent> of <total>" only when both are real counts.
     ...(count(run.sent) !== undefined && count(run.total) ? { sent: count(run.sent), total: count(run.total) } : {}),
     // Finish Setup's receipt says what the skipped ones were only when the worker counted them.

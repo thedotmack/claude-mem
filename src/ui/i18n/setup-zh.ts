@@ -406,4 +406,6 @@ export const setupZh: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': '今日 {today}，之后每年 {price}。无试用期。',
   'We found {count} focus area in your work.': '我们在您的工作中找到了 {count} 个焦点区域。',
   'We found {count} focus areas in your work.': '我们在您的工作中找到了 {count} 个焦点区域。',
+  "Your plan doesn’t include this import.": "您的套餐不包含此导入。",
+  "Trying again won’t change this. Check your plan on cmem.ai, or contact support if your access should cover it.": "重试不会改变结果。请在 cmem.ai 查看您的套餐；如果您的权限本应包含此功能，请联系支持团队。",
 };

@@ -549,6 +549,20 @@ describe('setup import Stop (E9)', () => {
     expect(failed).toContain('The import couldn’t finish.');
     expect(failed).toContain('role="alert"');
     expect(failed).not.toMatch(/stop/i);
+    expect(failed).toContain('Try adding your saved memories again.');
+  });
+
+  it('words a plan refusal (402 or 403) as one and does not suggest trying again (#6616)', () => {
+    for (const errorStatus of [402, 403]) {
+      const refused = panel(app.renderHistoryPanel({ ...running, state: 'failed', errorStatus, error: 'cmem.ai refused the import (HTTP 402: Your CMEM Pro subscription has ended.).' }));
+      expect(refused).toContain('Your plan doesn’t include this import.');
+      expect(refused).toContain('Trying again won’t change this.');
+      expect(refused).toContain('Your CMEM Pro subscription has ended.');
+      expect(refused).not.toContain('The import couldn’t finish.');
+      expect(refused).not.toContain('Try adding your saved memories again.');
+    }
+    // Any other refusal is still worth another try.
+    expect(panel(app.renderHistoryPanel({ ...running, state: 'failed', errorStatus: 503, error: 'cmem.ai refused the import (HTTP 503).' }))).toContain('The import couldn’t finish.');
   });
 
   it('words every run state the page can show, from the one definition', () => {

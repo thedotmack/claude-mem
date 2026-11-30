@@ -383,4 +383,6 @@ export const setupKo: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': '오늘 {today}, 이후 연 {price}. 체험 기간은 없습니다.',
   'We found {count} focus area in your work.': '작업에서 집중 영역 {count}개를 찾았습니다.',
   'We found {count} focus areas in your work.': '작업에서 집중 영역 {count}개를 찾았습니다.',
+  "Your plan doesn’t include this import.": "현재 요금제에는 이 가져오기가 포함되어 있지 않습니다.",
+  "Trying again won’t change this. Check your plan on cmem.ai, or contact support if your access should cover it.": "다시 시도해도 결과는 같습니다. cmem.ai에서 요금제를 확인하거나, 이용 권한에 포함되어야 한다면 지원팀에 문의하세요.",
 };

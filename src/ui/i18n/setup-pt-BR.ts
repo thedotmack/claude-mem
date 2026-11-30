@@ -376,4 +376,6 @@ export const setupPtBr: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': '{today} hoje e depois {price} por ano. Sem período de teste.',
   'We found {count} focus area in your work.': 'Encontramos {count} área de foco no seu trabalho.',
   'We found {count} focus areas in your work.': 'Encontramos {count} áreas de foco no seu trabalho.',
+  "Your plan doesn’t include this import.": "Seu plano não inclui esta importação.",
+  "Trying again won’t change this. Check your plan on cmem.ai, or contact support if your access should cover it.": "Tentar de novo não muda isso. Confira seu plano em cmem.ai ou fale com o suporte se o seu acesso deveria incluir a importação.",
 };

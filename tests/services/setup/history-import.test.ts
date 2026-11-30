@@ -57,6 +57,22 @@ describe('history import', () => {
     refused.start();
     expect(await refused.finished()).toMatchObject({ state: 'failed', sent: 0, error: 'cmem.ai refused the import (HTTP 401: invalid_token).' });
 
+    // The page words a plan refusal differently from a failure worth retrying, so the run keeps the status.
+    expect(refused.state().errorStatus).toBe(401);
+    const planRefused = new HistoryImport({
+      openDatabase: handle, origin: () => 'https://cmem.test', token: () => 'cm_pro_token',
+      fetch: (async () => Response.json({ message: 'Your CMEM Pro subscription has ended.' }, { status: 402 })) as unknown as typeof fetch,
+    });
+    planRefused.start();
+    expect(await planRefused.finished()).toMatchObject({ state: 'failed', sent: 0, errorStatus: 402, error: 'cmem.ai refused the import (HTTP 402: Your CMEM Pro subscription has ended.).' });
+    // A batch that never reached cmem.ai has no status, and a new run clears the last one.
+    const unreachable = new HistoryImport({
+      openDatabase: handle, origin: () => 'https://cmem.test', token: () => 'cm_pro_token',
+      fetch: (async () => { throw new Error('socket hang up'); }) as unknown as typeof fetch,
+    });
+    unreachable.start();
+    expect(await unreachable.finished()).toMatchObject({ state: 'failed', errorStatus: null });
+
     const noToken = new HistoryImport({ openDatabase: handle, origin: () => 'https://cmem.test', token: () => null });
     expect(() => noToken.start()).toThrow(/Finish checkout first/);
   });

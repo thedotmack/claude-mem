@@ -402,4 +402,6 @@ export const setupRu: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': 'Сегодня {today}, затем {price} в год. Без пробного периода.',
   'We found {count} focus area in your work.': 'Мы нашли в вашей работе фокусных областей: {count}.',
   'We found {count} focus areas in your work.': 'Мы нашли в вашей работе фокусных областей: {count}.',
+  "Your plan doesn’t include this import.": "Ваш тариф не включает этот импорт.",
+  "Trying again won’t change this. Check your plan on cmem.ai, or contact support if your access should cover it.": "Повторная попытка ничего не изменит. Проверьте тариф на cmem.ai или обратитесь в поддержку, если ваш доступ должен это включать.",
 };
