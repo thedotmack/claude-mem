@@ -197,6 +197,54 @@ final class AppModelTests: XCTestCase {
     }
 
     @MainActor
+    func testContactNamesAreSavedAgainWhenForcedAfterTheFileIsGone() async throws {
+        let suite = "ClaudeMemMessagesTests-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = AppModel(defaults: defaults)
+        // Stands in for `imessage mac contacts`: count the calls and keep the book as the file.
+        let program = #"""
+        printf '%s\n' "$4" >> "$1/calls"
+        cat > "$1/contacts.json"
+        echo '{"type":"contacts","count":1}'
+        """#
+        model.launch = CommandLaunch(executable: "/bin/sh", prefix: ["-c", program, "fixture", directory.path])
+        model.readAddressBook = { ["+15550000001": "Ana"] }
+        let file = directory.appendingPathComponent("contacts.json")
+        func calls() -> Int {
+            let text = (try? String(contentsOf: directory.appendingPathComponent("calls"), encoding: .utf8)) ?? ""
+            return text.split(separator: "\n").filter { $0 == "contacts" }.count
+        }
+
+        let first = await model.writeContactNames(force: false, noteIfListening: false)
+        XCTAssertTrue(first)
+        XCTAssertEqual(calls(), 1)
+
+        // Coming back to the window with the same book starts no process.
+        let unchanged = await model.writeContactNames(force: false, noteIfListening: false)
+        XCTAssertFalse(unchanged)
+        XCTAssertEqual(calls(), 1)
+
+        // The data folder was reset. The digest still matches, but the list
+        // opening and the button both save again and restore the file.
+        try FileManager.default.removeItem(at: file)
+        let restored = await model.writeContactNames(force: true, noteIfListening: false)
+        XCTAssertFalse(restored, "The book itself did not change")
+        XCTAssertEqual(calls(), 2)
+        let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: String]
+        XCTAssertEqual(saved, ["+15550000001": "Ana"])
+
+        // A changed book is saved without force, and reported as changed.
+        model.readAddressBook = { ["+15550000001": "Ana Ruiz"] }
+        let edited = await model.writeContactNames(force: false, noteIfListening: false)
+        XCTAssertTrue(edited)
+        XCTAssertEqual(calls(), 3)
+    }
+
+    @MainActor
     func testChatListIsNewestFirstWithUndatedChatsLast() throws {
         let suite = "ClaudeMemMessagesTests-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

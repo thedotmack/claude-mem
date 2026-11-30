@@ -91,6 +91,8 @@ final class AppModel: ObservableObject {
     }
     private var restartAfterStop = false
     private var notedEmptyContacts = false
+    /// Reads the Mac's address book. Tests put a fixed book here.
+    var readAddressBook: @Sendable () throws -> [String: String] = { try ContactNames.addressBook() }
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -410,9 +412,10 @@ final class AppModel: ObservableObject {
         NSWorkspace.shared.open(ContactNames.settingsURL)
     }
 
-    /// The overview button. Reads Contacts again and, when the names changed
-    /// and listening is on, starts the listener again so notes use them.
-    /// An unchanged book does not interrupt listening.
+    /// The overview button. Reads Contacts again and always saves the names,
+    /// so a missing or overwritten contacts.json is restored. When the names
+    /// changed and listening is on, it starts the listener again so notes use
+    /// them. An unchanged book does not interrupt listening.
     func importContacts() async {
         if ContactNames.step(ContactNames.authorization()) == .skip {
             contactsAccess = .denied
@@ -421,10 +424,10 @@ final class AppModel: ObservableObject {
             return
         }
         guard await allowContacts(prompt: true) else { return }
-        let saved = await writeContactNames(noteIfListening: false)
+        let changed = await writeContactNames(force: true, noteIfListening: false)
         guard source == .mac else { return }
         await loadChats()
-        if saved, running != nil {
+        if changed, running != nil {
             restartAfterStop = true
             running?.stop()
         }
@@ -436,15 +439,18 @@ final class AppModel: ObservableObject {
         guard source == .mac, !needsSetup, !isShuttingDown else { return }
         guard ContactNames.step(ContactNames.authorization()) == .read else { return }
         contactsAccess = .granted
-        if await writeContactNames(noteIfListening: true) {
+        if await writeContactNames(force: false, noteIfListening: true) {
             guard source == .mac else { return }
             await loadChats()
         }
     }
 
+    /// Runs when the list opens, before listening starts. It always saves, so
+    /// names come back after the data folder was reset even though this Mac
+    /// still remembers the book as saved.
     private func prepareContactNames(prompt: Bool) async {
         guard await allowContacts(prompt: prompt) else { return }
-        _ = await writeContactNames(noteIfListening: true)
+        _ = await writeContactNames(force: true, noteIfListening: true)
     }
 
     /// True when Contacts can be read. A refusal is recorded and not asked again.
@@ -476,13 +482,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Writes the address book when it changed. An empty read does not wipe
-    /// names already saved. Returns true when a new book was saved.
-    private func writeContactNames(noteIfListening: Bool) async -> Bool {
+    /// Saves the address book to contacts.json. `force` saves even when the
+    /// book matches the last one saved: the stored digest lives in this app's
+    /// settings, and the file can be gone (data folder reset) or rewritten by
+    /// Photon without it changing. Coming back to the window passes false, so
+    /// an unchanged book starts no process. An empty read does not wipe names
+    /// already saved. Returns true when the saved book changed.
+    func writeContactNames(force: Bool, noteIfListening: Bool) async -> Bool {
         guard source == .mac, let runner else { return false }
         let book: [String: String]
+        let read = readAddressBook
         do {
-            book = try await Task.detached { try ContactNames.addressBook() }.value
+            book = try await Task.detached { try read() }.value
         } catch {
             append("warn", "Could not read Contacts: \(error.localizedDescription)")
             return false
@@ -496,7 +507,8 @@ final class AppModel: ObservableObject {
             return false
         }
         let digest = ContactNames.digest(book)
-        if digest == defaults.string(forKey: Self.contactsDigestKey) { return false }
+        let changed = digest != defaults.string(forKey: Self.contactsDigestKey)
+        guard changed || force else { return false }
         do {
             let data = try JSONSerialization.data(withJSONObject: book)
             let result = try await runner.run(["imessage", "mac", "contacts", "--replace", "--json"], input: data)
@@ -507,10 +519,10 @@ final class AppModel: ObservableObject {
             }
             defaults.set(digest, forKey: Self.contactsDigestKey)
             append("info", "Using \(book.count) names from Contacts.")
-            if noteIfListening, running != nil {
+            if changed, noteIfListening, running != nil {
                 append("info", "Notes keep the previous names until listening starts again. Use Names from Contacts applies them now.")
             }
-            return true
+            return changed
         } catch {
             append("warn", "Could not save contact names: \(error.localizedDescription)")
             return false
