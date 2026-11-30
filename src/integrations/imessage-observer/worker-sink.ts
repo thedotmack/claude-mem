@@ -33,9 +33,9 @@ export interface DeliveredWindow {
   entries: number;
 }
 
-/** Usage shape of one handed-over window. No chat id, name, or transcript. */
+/** Usage shape of one window. No chat id, name, or transcript. `dropped` is a window that never reached the worker. */
 export interface WindowUsage {
-  outcome: 'sent' | 'skipped' | 'excluded' | 'error';
+  outcome: 'sent' | 'skipped' | 'excluded' | 'error' | 'dropped';
   messageCount: number;
   isGroup: boolean;
 }

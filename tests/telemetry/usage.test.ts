@@ -107,6 +107,7 @@ describe('usage-shape properties', () => {
     const window = messagesWindowProperties({ outcome: 'sent', messageCount: 4, isGroup: true }, 'mac');
     expect(window).toEqual({ source: 'mac', outcome: 'ok', message_count: 4, is_group: true });
     expect(messagesWindowProperties({ outcome: 'skipped', messageCount: 1, isGroup: false }, 'photon').error_category).toBe('skipped');
+    expect(messagesWindowProperties({ outcome: 'dropped', messageCount: 2, isGroup: true }, 'mac').error_category).toBe('dropped');
     expect(messagesSelectionCounts(['iMessage;+;group', 'iMessage;-;direct'], guid => guid.includes('group'))).toEqual({
       chat_count: 2, group_count: 1, direct_count: 1, focused_count: 1,
     });

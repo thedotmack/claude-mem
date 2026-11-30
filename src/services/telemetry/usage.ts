@@ -301,6 +301,7 @@ export function messagesWindowProperties(usage: WindowUsage, source: MessageSour
   };
   if (usage.outcome === 'skipped') properties.error_category = 'skipped';
   else if (usage.outcome === 'excluded') properties.error_category = 'excluded';
+  else if (usage.outcome === 'dropped') properties.error_category = 'dropped';
   else if (usage.outcome === 'error') properties.error_category = 'provider';
   return properties;
 }

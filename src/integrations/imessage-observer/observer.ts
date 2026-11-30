@@ -272,11 +272,13 @@ export class GroupChatObserver {
       const stillSelected = () => this.currentPick(action.chatGuid) === action.conversation.selectionId;
       if (action.kind === 'window' && !stillSelected()) {
         this.droppedWindows += 1;
+        this.reportWindow(chat, action.entries, 'dropped');
         this.options.log.info(`Dropped ${action.entries.length} messages from "${chat.displayName}": it is no longer observed.`);
         continue;
       }
       if (action.kind === 'window' && this.queued >= limit) {
         this.droppedWindows += 1;
+        this.reportWindow(chat, action.entries, 'dropped');
         this.options.log.warn(`Skipped ${action.entries.length} messages from "${chat.displayName}": the worker is behind.`);
         continue;
       }
@@ -287,6 +289,7 @@ export class GroupChatObserver {
       this.queue = this.queue.then(async () => {
         if (action.kind === 'window' && !stillSelected()) {
           this.droppedWindows += 1;
+          this.reportWindow(chat, action.entries, 'dropped');
           this.options.log.info(`Dropped ${action.entries.length} messages from "${chat.displayName}": the original selection ended.`);
           return;
         }
@@ -294,13 +297,18 @@ export class GroupChatObserver {
         if (!project) {
           if (action.kind === 'window') {
             this.droppedWindows += 1;
+            this.reportWindow(chat, action.entries, 'dropped');
             this.options.log.warn(`Skipped ${action.entries.length} messages: the chat's details could not be read yet, so its project is not known.`);
           }
           return;
         }
-        if (this.excluded(project, chat)) return;
+        if (this.excluded(project, chat)) {
+          if (action.kind === 'window') this.reportWindow(chat, action.entries, 'excluded');
+          return;
+        }
         if (action.kind === 'window' && !this.eventClock && Date.now() - enqueuedAt > STALE_QUEUE_MS) {
           this.droppedWindows += 1;
+          this.reportWindow(chat, action.entries, 'dropped');
           this.options.log.warn(`Skipped ${action.entries.length} messages from "${chat.displayName}": they waited too long for the worker.`);
           return;
         }
@@ -309,6 +317,15 @@ export class GroupChatObserver {
         this.options.log.warn(`Hand-over failed: ${error instanceof Error ? error.message : String(error)}`);
       }).finally(() => { this.queued -= 1; });
     }
+  }
+
+  /** Usage shape only: counts and a closed outcome. The chat name stays in the log. */
+  private reportWindow(chat: ChatInfo, entries: { kind: string }[], outcome: WindowUsage['outcome']): void {
+    this.options.onWindow?.({
+      outcome,
+      messageCount: entries.filter(entry => entry.kind === 'message').length,
+      isGroup: chat.isGroup,
+    });
   }
 
   private get eventClock(): boolean {

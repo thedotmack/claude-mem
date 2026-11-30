@@ -191,7 +191,8 @@ async function observe(args: string[], startIfNeeded: boolean): Promise<number> 
   const { checkChatDbAccess } = await import('../../integrations/imessage-observer/chatdb.js');
   const access = checkChatDbAccess(values.db);
   if (!access.ok) {
-    recordMessagesChecked('mac', false, access.reason, false);
+    const worker = await workerStatus();
+    recordMessagesChecked('mac', false, access.reason, worker.reachable);
     out.event({ type: 'error', reason: access.reason, message: access.detail });
     if (!out.json) {
       console.error(access.reason === 'no-permission'
