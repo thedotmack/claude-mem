@@ -123,12 +123,22 @@ export function installMCode(dataDir: string = mcodeDataDir()): number {
   const mcpPath = path.join(dataDir, 'mcp.json');
   try {
     const file = readHooksFile(hooksPath);
+    const ours = buildMCodeHooks(bunPath, workerPath);
+    // An event that is not a list cannot be merged: `...(hooks[event] ?? [])` would
+    // spread a string into its characters and rewrite the user's file as garbage.
+    // The sibling installers (ZCode, Muse Code, Gemini) refuse the same file.
+    for (const event of Object.keys(ours)) {
+      const value = file.hooks?.[event];
+      if (value !== undefined && !Array.isArray(value)) {
+        throw new Error(`"hooks.${event}" in ${hooksPath} is not a JSON array; refusing to overwrite it`);
+      }
+    }
     mkdirSync(dataDir, { recursive: true });
     backupOnce(hooksPath);
     // One switch for every hook in this file, and a missing key means off.
     if (file.enabled === undefined) file.enabled = true;
     const hooks = removeMCodeHooks(file.hooks ?? {});
-    for (const [event, rules] of Object.entries(buildMCodeHooks(bunPath, workerPath))) {
+    for (const [event, rules] of Object.entries(ours)) {
       hooks[event] = [...(hooks[event] ?? []), ...rules];
     }
     file.hooks = hooks;

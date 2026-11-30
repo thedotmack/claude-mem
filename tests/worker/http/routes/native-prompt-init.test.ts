@@ -126,7 +126,11 @@ describe('native prompt init HTTP contract', () => {
       expect(other.body.sessionDbId).not.toBe(first.body.sessionDbId);
       const privateTurn = await init({ ...base, prompt: '<private>hidden</private>', nativePromptId: 'private-turn' });
       expect(privateTurn.body.reason).toBe('private');
-      expect(store.getPromptNumberFromUserPrompts('real-session', first.body.sessionDbId)).toBe(2);
+      // The private turn anchors turn 3: it saves no user_prompts row, but the
+      // resolver numbers it so tool uses during it resolve to it, and the next
+      // public turn is numbered after it (long-ask below lands on 4).
+      expect(privateTurn.body.promptNumber).toBe(3);
+      expect(store.getPromptNumberFromUserPrompts('real-session', first.body.sessionDbId)).toBe(3);
       const longPrompt = 'x'.repeat(270_000);
       expect((await init({ ...base, nativePromptId: 'long-ask', prompt: longPrompt + 'first' })).status).toBe(200);
       expect((await init({ ...base, nativePromptId: 'long-ask', prompt: longPrompt + 'different' })).status).toBe(409);
