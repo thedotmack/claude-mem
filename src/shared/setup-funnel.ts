@@ -70,6 +70,7 @@ export type SetupStatus = 'pending' | 'complete';
  *                                       ├→ uploading → done                 (no prompts, so nothing to ask about)
  *                                       └→ done                             (no extractor is set)
  *   saving → organizing → done, or awaiting-consent if the owner's inference cannot finish
+ *   organizing → done also when the wait limit passes: the refresh then runs in the background
  *   reading, checking, saving, organizing, awaiting-consent, uploading → failed
  *   done, failed → reading                                                  (the next start)
  *
