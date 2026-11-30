@@ -13,8 +13,16 @@ import { withViewerThemePrePaintScript } from '../../src/ui/viewer/utils/theme-p
 
 const MAC_CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 
-export const chromeExecutablePath: string | null = Bun.which('google-chrome') ?? Bun.which('chromium')
-  ?? (existsSync(MAC_CHROME) ? MAC_CHROME : null);
+/**
+ * Browser tests launch a real Chrome per file (71 files on 2026-11-30), which on a developer's Mac opens the
+ * installed Google Chrome over and over during a full `bun test tests`. They run in CI, which sets `CI`, and
+ * locally only when asked with `CLAUDE_MEM_BROWSER_TESTS=1`; otherwise they are skipped.
+ */
+const browserTestsRequested = Boolean(process.env.CI) || process.env.CLAUDE_MEM_BROWSER_TESTS === '1';
+
+export const chromeExecutablePath: string | null = browserTestsRequested
+  ? Bun.which('google-chrome') ?? Bun.which('chromium') ?? (existsSync(MAC_CHROME) ? MAC_CHROME : null)
+  : null;
 
 export const REPOSITORY_ROOT = resolve(import.meta.dir, '../..');
 
