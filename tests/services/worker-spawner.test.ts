@@ -118,35 +118,10 @@ function resetMocks(): void {
   // The spawner reads CLAUDE_MEM_DATA_DIR at call time, so point it at the
   // throwaway tree for every test (another suite file may have changed it).
   process.env.CLAUDE_MEM_DATA_DIR = TEST_DATA_DIR;
-  rmSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'), { force: true });
+  rmSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), { force: true });
 }
 
 describe('ensureWorkerStarted startup readiness', () => {
-  it('clears the recovered local worker diagnostic while preserving other capture markers', async () => {
-    resetMocks();
-    const port = 39001;
-    const marker = join(TEST_DATA_DIR, 'CAPTURE_BROKEN');
-    processManager.cleanStalePidFile.mockReturnValue('alive');
-    healthMonitor.waitForHealth.mockResolvedValue(true);
-
-    writeFileSync(marker, '[worker-spawner] the worker daemon for port 39001 could not be launched\n');
-    expect(await ensureWorkerStarted(port, import.meta.filename)).toBe('warming');
-    expect(existsSync(marker)).toBe(true);
-
-    healthMonitor.waitForReadiness.mockResolvedValue(true);
-    expect(await ensureWorkerStarted(port, import.meta.filename)).toBe('ready');
-    expect(existsSync(marker)).toBe(false);
-
-    for (const other of [
-      '[worker-spawner] worker port 39002 cannot be bound, so no worker was spawned\n',
-      '[claude-mem-launcher] empty hook payload — issue #2188\n',
-    ]) {
-      writeFileSync(marker, other);
-      expect(await ensureWorkerStarted(port, import.meta.filename)).toBe('ready');
-      expect(readFileSync(marker, 'utf-8')).toBe(other);
-    }
-  });
-
   it('waits for the full readiness budget for a live PID', async () => {
     resetMocks();
     const port = 39001;
@@ -210,23 +185,25 @@ describe('ensureWorkerStarted startup readiness', () => {
     expect(healthMonitor.waitForHealth).toHaveBeenCalledWith(39004, 1000);
     expect(healthMonitor.waitForReadiness).toHaveBeenCalledWith(39004, HOOK_TIMEOUTS.READINESS_WAIT);
     expect(processManager.touchPidFile).not.toHaveBeenCalled();
-    // A worker we spawned that died after boot leaves a durable marker and a
-    // boot-failure event (#3557); no reproduced crash → the neutral category.
-    expect(existsSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'))).toBe(true);
+    // A worker we spawned that died after boot leaves a runner-errors.log entry
+    // and a boot-failure event (#3557); no reproduced crash → the neutral
+    // category. No CAPTURE_BROKEN marker: nothing ever read it (#6631).
+    expect(readFileSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), 'utf-8')).toContain('[worker-spawner]');
+    expect(existsSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'))).toBe(false);
     expect(cliTelemetry.captureCliEvent).toHaveBeenCalledWith(
       'worker_start_failed',
       expect.objectContaining({ outcome: 'dead', error_category: 'unreachable_after_boot' }),
     );
   });
 
-  it('records a reproduced boot crash in the marker and reports it as boot_crash', async () => {
+  it('records a reproduced boot crash in runner-errors.log and reports it as boot_crash', async () => {
     resetMocks();
     processManager.probeWorkerBootFailure.mockReturnValue('Error: Cannot find module "zod"');
 
     const result = await ensureWorkerStarted(39014, import.meta.filename);
 
     expect(result).toBe('dead');
-    const marker = readFileSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'), 'utf-8');
+    const marker = readFileSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), 'utf-8');
     expect(marker).toContain('Cannot find module "zod"');
     expect(cliTelemetry.captureCliEvent).toHaveBeenCalledWith(
       'worker_start_failed',
@@ -246,7 +223,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     expect(processManager.spawnDaemon).not.toHaveBeenCalled();
     expect(getLastWorkerBootFailure()).toContain('EACCES');
     expect(getLastWorkerBootFailure()).toContain('CLAUDE_MEM_WORKER_PORT');
-    const marker = readFileSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'), 'utf-8');
+    const marker = readFileSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), 'utf-8');
     expect(marker).toContain('cannot be bound');
     expect(marker).toContain('EACCES');
     expect(cliTelemetry.captureCliEvent).toHaveBeenCalledWith(
@@ -276,7 +253,7 @@ describe('ensureWorkerStarted startup readiness', () => {
     // The spawn-lock holder owns the failure record; the loser must not
     // double-write it.
     expect(cliTelemetry.captureCliEvent).not.toHaveBeenCalled();
-    expect(existsSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'))).toBe(false);
+    expect(existsSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'))).toBe(false);
   });
 
   it('keeps unknown occupied ports on the short health path', async () => {
@@ -399,7 +376,7 @@ describe('ensureWorkerStarted startup readiness', () => {
 
     expect(await ensureWorkerStarted(39008, import.meta.filename)).toBe('dead');
     expect(getLastWorkerBootFailure()).toBe('C:\\bun\\bun.exe could not launch the worker: spawn ENOENT');
-    const marker = readFileSync(join(TEST_DATA_DIR, 'CAPTURE_BROKEN'), 'utf-8');
+    const marker = readFileSync(join(TEST_DATA_DIR, 'logs', 'runner-errors.log'), 'utf-8');
     expect(marker).toContain('could not be launched');
     expect(marker).toContain('spawn ENOENT');
     expect(cliTelemetry.captureCliEvent).toHaveBeenCalledWith(

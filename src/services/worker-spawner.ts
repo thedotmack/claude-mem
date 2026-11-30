@@ -94,24 +94,6 @@ function clearWorkerSpawnAttempted(): void {
   }
 }
 
-function localWorkerReady(port: number): 'ready' {
-  try {
-    const marker = path.join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'CAPTURE_BROKEN');
-    const [headline] = readFileSync(marker, 'utf-8').split('\n', 1);
-    // Empty-hook diagnostics share this marker, and a healthy worker may be
-    // running on a different port. Leave those reports in place.
-    if (headline.startsWith('[worker-spawner] ') && headline.includes(`port ${port} `)) {
-      unlinkSync(marker);
-    }
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      logger.debug('SYSTEM', 'Could not clear recovered worker diagnostic', {},
-        error instanceof Error ? error : new Error(String(error)));
-    }
-  }
-  return 'ready';
-}
-
 type WorkerBootFailureCategory = 'boot_crash' | 'unreachable_after_boot' | 'port_unbindable' | 'launch_failed';
 
 const DEAD_AFTER_BOOT_TEXT = {
@@ -135,13 +117,13 @@ const BOOT_FAILURE_DIAGNOSTIC_TEXT: Record<WorkerBootFailureCategory, { headline
  * A worker we spawned is dead and not serving after boot (#3557). This covers
  * both a worker that never bound the port and one that bound, then crashed —
  * this path cannot tell them apart, so the diagnosis stays neutral rather than
- * claiming "never bound". Keep the diagnostic in the log and in the local
- * recovery marker, and emit the telemetry event that closes the measurement
- * hole — every other boot dies silently today. Best-effort: capture must never
- * break because a marker or an event could not be written.
+ * claiming "never bound". Append the diagnostic to logs/runner-errors.log and
+ * emit the telemetry event that closes the measurement hole — every other boot
+ * dies silently today. Best-effort: capture must never break because the log
+ * line or the event could not be written.
  *
  * `bootFailure` is probeWorkerBootFailure's reproduction of the crash, when it
- * got one; it goes into the local marker only (telemetry stays a closed enum).
+ * got one; it goes into the local log only (telemetry stays a closed enum).
  */
 async function recordWorkerBootFailure(
   port: number,
@@ -163,10 +145,8 @@ async function recordWorkerBootFailure(
     const logsDir = path.join(dataDir, 'logs');
     mkdirSync(logsDir, { recursive: true });
     appendFileSync(path.join(logsDir, 'runner-errors.log'), diagnostic + '\n\n');
-    mkdirSync(dataDir, { recursive: true });
-    writeFileSync(path.join(dataDir, 'CAPTURE_BROKEN'), diagnostic + '\n');
   } catch (error) {
-    logger.warn('SYSTEM', 'Failed to persist worker boot-failure marker', {},
+    logger.warn('SYSTEM', 'Failed to persist worker boot-failure diagnostic', {},
       error instanceof Error ? error : new Error(String(error)));
   }
 
@@ -231,7 +211,6 @@ export async function ensureWorkerStarted(
     }
     if (await waitForHealth(port, 1000, explicitWorkerOrigin)) {
       const ready = await waitForReadiness(port, getPlatformTimeout(HOOK_TIMEOUTS.READINESS_WAIT), explicitWorkerOrigin);
-      if (ready && !explicitWorkerOrigin) return localWorkerReady(port);
       return ready ? 'ready' : 'warming';
     }
     if (explicitWorkerOrigin) {
@@ -262,7 +241,7 @@ export async function ensureWorkerStarted(
     if (ready) {
       clearWorkerSpawnAttempted();
       logger.info('SYSTEM', 'Worker became ready while waiting on live PID');
-      return localWorkerReady(port);
+      return 'ready';
     }
     if (await waitForHealth(port, 1000)) {
       // Health answers, so this is a slow boot: keep its PID file and wait.
@@ -290,7 +269,7 @@ export async function ensureWorkerStarted(
       logger.warn('SYSTEM', 'Worker is alive but readiness timed out — proceeding anyway');
     }
     logger.info('SYSTEM', 'Worker already running and healthy');
-    return ready ? localWorkerReady(port) : 'warming';
+    return ready ? 'ready' : 'warming';
   }
 
   if (pidFileStatus === 'stale') {
@@ -308,7 +287,7 @@ export async function ensureWorkerStarted(
       clearWorkerSpawnAttempted();
       const ready = await waitForReadiness(port, getPlatformTimeout(HOOK_TIMEOUTS.READINESS_WAIT));
       logger.info('SYSTEM', 'Worker is now healthy');
-      return ready ? localWorkerReady(port) : 'warming';
+      return ready ? 'ready' : 'warming';
     }
     // The port is bound but nothing answers health. Two cases the reclaim
     // handles: (1) a wedged worker WE own that stopped answering /health but
@@ -444,7 +423,7 @@ export async function ensureWorkerStarted(
     logger.info('SYSTEM', spawnLockHeld
       ? 'Worker started successfully'
       : 'Worker is up (started by another launcher)');
-    return localWorkerReady(port);
+    return 'ready';
   } finally {
     if (spawnLockHeld) releaseSpawnLock();
   }
