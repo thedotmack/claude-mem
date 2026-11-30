@@ -75,6 +75,13 @@ describe('history import', () => {
       errorStatus: 402,
       errorMessage: 'Your CMEM Pro subscription has ended.',
     });
+    // A batch that never reached cmem.ai has no status, so the page keeps its retry wording.
+    const unreachable = new HistoryImport({
+      openDatabase: handle, origin: () => 'https://cmem.test', token: () => 'cm_pro_token',
+      fetch: (async () => { throw new Error('socket hang up'); }) as unknown as typeof fetch,
+    });
+    unreachable.start();
+    expect(await unreachable.finished()).toMatchObject({ state: 'failed', errorStatus: null, errorMessage: null });
 
     const noToken = new HistoryImport({ openDatabase: handle, origin: () => 'https://cmem.test', token: () => null });
     expect(() => noToken.start()).toThrow(/Finish checkout first/);
