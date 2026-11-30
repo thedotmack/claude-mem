@@ -2285,17 +2285,27 @@ export function resetWorkerUnreachableState(): void {
 }
 
 /**
- * True while the auto-updater has an attempt in flight that readInFlightAttempt
- * still judges 'running' (live supervisor within the ceiling, or unclaimed
- * within its recorded deadline). During that window the updater restarts the
- * worker on purpose (#6450), so unreachable hooks should not trip the outage
- * latch. Any read failure fails open to false so real outages still escalate.
+ * True while a claimed auto-update supervisor may be restarting the worker on
+ * purpose (#6450): readInFlightAttempt judges the attempt 'running' and, when
+ * the attempt recorded how long it may run (supervisorDeadlineMs), it is still
+ * within that deadline. Without the field, readInFlightAttempt's live-pid
+ * ceiling still bounds it. During that window unreachable hooks should not
+ * trip the outage latch. Any read failure fails open to false so real outages
+ * still escalate.
  */
 function isAutoUpdateInFlight(): boolean {
   try {
     const { state } = readAutoUpdateStateFile(path.join(DATA_DIR, AUTO_UPDATE_STATE_FILENAME));
-    if (state.inFlightAttempt === null) return false;
-    return readInFlightAttempt(state.inFlightAttempt, Date.now(), isProcessAlive) === 'running';
+    const attempt = state.inFlightAttempt;
+    if (attempt === null) return false;
+    // Unclaimed (no supervisorPid): the supervisor records its pid before it
+    // runs anything (auto-update-apply.ts claimInFlightAttempt) and only its
+    // installer stops the worker, so an unclaimed attempt never stopped it.
+    if (attempt.supervisorPid === null) return false;
+    const now = Date.now();
+    if (readInFlightAttempt(attempt, now, isProcessAlive) !== 'running') return false;
+    return attempt.supervisorDeadlineMs === undefined
+      || Math.abs(now - attempt.startedAt) <= attempt.supervisorDeadlineMs;
   } catch (error: unknown) {
     logger.debug('SYSTEM', 'Could not read auto-update state; treating worker outage normally', {
       error: error instanceof Error ? error.message : String(error),
@@ -2327,9 +2337,8 @@ export async function recordWorkerUnreachable(): Promise<number> {
   // An in-flight auto-update restarts the worker on purpose (#6450): skip
   // counting and escalating while its supervisor is still running, so open
   // sessions are not told to run `npx claude-mem restart` during a planned
-  // restart. Once the attempt finishes, is interrupted (supervisor gone), or
-  // passes its recorded start deadline, readInFlightAttempt stops returning
-  // 'running' and subsequent unreachable hooks count and escalate normally.
+  // restart. Once the attempt finishes, its supervisor is gone, or it passes
+  // its recorded deadline, unreachable hooks count and escalate normally.
   if (isAutoUpdateInFlight()) {
     return readHookFailureState().consecutiveFailures;
   }

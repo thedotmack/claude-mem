@@ -209,10 +209,10 @@ describe('in-flight auto-update suppresses planned-restart escalation (#6450)', 
     expect(existsSync(join(result.dataDir, 'state', 'hook-failures.json'))).toBe(false);
   });
 
-  it('skips escalation for an unclaimed attempt still within its recorded deadline', () => {
+  it('escalates for an unclaimed attempt within its recorded deadline: no supervisor has stopped the worker', () => {
     const result = runOutageScript(`
       out.counts = [];
-      for (let i = 0; i < 4; i++) out.counts.push(await w.recordWorkerUnreachable());
+      for (let i = 0; i < 3; i++) out.counts.push(await w.recordWorkerUnreachable());
       out.notice = await w.consumeWorkerOutageNotice('session-a');
     `, 3, (dataDir) => {
       writeAutoUpdateState(dataDir, {
@@ -225,9 +225,29 @@ describe('in-flight auto-update suppresses planned-restart escalation (#6450)', 
     });
 
     expect(result.exitCode).toBe(0);
-    expect(result.output.counts).toEqual([0, 0, 0, 0]);
-    expect(result.output.notice).toBeNull();
-    expect(result.stderr).not.toContain('claude-mem worker unreachable');
+    expect(result.output.counts).toEqual([1, 2, 3]);
+    expect(result.output.notice).toContain('claude-mem worker unreachable for 3 consecutive hooks');
+  });
+
+  it('escalates when a live supervisor is past its recorded supervisorDeadlineMs', () => {
+    const result = runOutageScript(`
+      out.counts = [];
+      for (let i = 0; i < 3; i++) out.counts.push(await w.recordWorkerUnreachable());
+      out.notice = await w.consumeWorkerOutageNotice('session-a');
+    `, 3, (dataDir) => {
+      writeAutoUpdateState(dataDir, {
+        targetVersion: '17.2.0',
+        previousVersion: '17.1.0',
+        startedAt: Date.now() - 120_000,
+        supervisorPid: process.pid,
+        supervisorPhase: 'installing-target',
+        supervisorDeadlineMs: 60_000,
+      });
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.counts).toEqual([1, 2, 3]);
+    expect(result.output.notice).toContain('claude-mem worker unreachable for 3 consecutive hooks');
   });
 
   it('resumes escalation once an unclaimed attempt passes its recorded deadline', () => {
