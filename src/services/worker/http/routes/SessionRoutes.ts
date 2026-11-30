@@ -993,16 +993,22 @@ export class SessionRoutes extends BaseRouteHandler {
     };
 
     if (!cleanedPrompt || cleanedPrompt.trim() === '') {
+      // v77: anchor the private turn so tool uses during it resolve to it and
+      // are suppressed (PrivacyCheckValidator's entirely-private branch), and
+      // so the next public turn is numbered after it. The anchor holds no
+      // text: user_prompts — and every reader of it, from Cloud Sync's drain
+      // to /api/prompts and My Work — never sees a private turn.
+      const anchoredPromptNumber = store.savePrivatePromptTurn(contentSessionId, sessionDbId, eventOccurredAtEpochMs);
       recordWorkStatePrivacy(store.db, telemetryAttribution, true);
       logger.debug('HOOK', 'Session init - prompt entirely private', {
         sessionId: sessionDbId,
-        promptNumber,
+        promptNumber: anchoredPromptNumber,
         originalLength: prompt.length
       });
 
       res.json({
         sessionDbId,
-        promptNumber,
+        promptNumber: anchoredPromptNumber,
         skipped: true,
         reason: 'private'
       });
@@ -1029,9 +1035,27 @@ export class SessionRoutes extends BaseRouteHandler {
     }
     // Legacy callers retain same-text retry protection. Native IDs distinguish
     // intentional repeated prompts without delaying the user's next turn.
-    const duplicatePrompt = nativeAnchor
+    let duplicatePrompt = nativeAnchor
       ? (nativeAnchor.duplicate ? { id: nativeAnchor.id, prompt_number: nativeAnchor.promptNumber } : undefined)
       : store.findRecentDuplicateUserPrompt(contentSessionId, cleanedPrompt, USER_PROMPT_DEDUPE_WINDOW_MS, sessionDbId);
+    // A public re-ask that repeats an earlier prompt's text would collapse
+    // onto that older row, and its tool uses would then resolve to a newer
+    // private-turn anchor and be suppressed. When the re-ask's own source
+    // time — the same clock the work-state recorder trusts for coverage
+    // boundaries — is strictly newer than everything already recorded for
+    // the session (the newest public row and every anchor), it is a genuine
+    // new turn: save it as one. A retry carries its original time — not
+    // strictly newer than the boundary the re-ask itself set — and an
+    // untimed re-ask cannot prove newness, so both stay deduped and the
+    // anchor's suppression holds.
+    if (!nativeAnchor && duplicatePrompt) {
+      const reaskAt = telemetryAttribution.enqueuedAtEpochMs;
+      const boundaryAt = store.latestPromptTurnBoundaryAt(sessionDbId);
+      if (typeof reaskAt === 'number' && Number.isFinite(reaskAt) && boundaryAt !== null
+        && reaskAt > boundaryAt) {
+        duplicatePrompt = undefined;
+      }
+    }
 
     // A newer public submission reopens coverage even if its text reuses a row.
     // The recorder rejects missing/old timestamps and preserves newer boundaries.

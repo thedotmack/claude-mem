@@ -375,6 +375,7 @@ export class SessionStore {
     this.ensureNativePromptIdentity();
     this.ensureObservationFileIndex();
     this.ensureHistoryReplayReceiptsTable();
+    this.ensurePrivatePromptTurnsTable();
     ensureMediaSchema(this.db);
   }
 
@@ -390,6 +391,35 @@ export class SessionStore {
       source_key TEXT PRIMARY KEY, source_digest TEXT NOT NULL, observation_ids TEXT NOT NULL
     )`);
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(76, new Date().toISOString());
+  }
+
+  /**
+   * v77: the numbering anchor for a fully-private turn. A turn whose whole
+   * prompt is private saves no `user_prompts` row — every reader of that
+   * table would see it (Cloud Sync's prompt drain, the Chroma backfill,
+   * /api/prompts, search, My Work) — so without an anchor a tool use during
+   * the private turn resolves to the previous public prompt, whose text the
+   * privacy validator then reads, and the private turn's tool output reaches
+   * the observer. The anchor holds no text: only the fact that turn N of this
+   * session happened at this time and must resolve to '' (see getUserPrompt).
+   *
+   * Idempotent DDL, like v51/v68/v75/v76, so fresh and migrating DBs converge.
+   * The trigger keeps a deleted session from stranding its anchors.
+   */
+  private ensurePrivatePromptTurnsTable(): void {
+    this.db.transaction(() => {
+      this.db.run(`CREATE TABLE IF NOT EXISTS private_prompt_turns (
+        session_db_id INTEGER NOT NULL,
+        prompt_number INTEGER NOT NULL,
+        created_at_epoch INTEGER NOT NULL,
+        PRIMARY KEY (session_db_id, prompt_number)
+      )`);
+      this.db.run(`CREATE TRIGGER IF NOT EXISTS forget_private_prompt_turns AFTER DELETE ON sdk_sessions
+        BEGIN
+          DELETE FROM private_prompt_turns WHERE session_db_id = OLD.id;
+        END`);
+      this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(77, new Date().toISOString());
+    }).immediate();
   }
 
   /**
@@ -3905,6 +3935,12 @@ export class SessionStore {
    * `createdAtOrBeforeEpochMs` answers "which prompt was current at that
    * moment" instead — for an event that happened earlier than it is being
    * ingested (a hook spool entry drained after an outage).
+   *
+   * Private-turn anchors (v77) count too: a fully-private turn saves no
+   * `user_prompts` row, but a tool use during it must resolve to the anchor
+   * so its output is suppressed, and the next legacy or native-id turn must
+   * be numbered after it. Under the same at-or-before bound, the larger of
+   * the two maxima wins.
    */
   getPromptNumberFromUserPrompts(
     contentSessionId: string,
@@ -3914,17 +3950,73 @@ export class SessionStore {
     const resolvedSessionDbId = this.resolvePromptSessionDbId(contentSessionId, sessionDbId);
     const sessionClause = resolvedSessionDbId !== null ? 'session_db_id = ?' : 'content_session_id = ?';
     const sessionParam = resolvedSessionDbId !== null ? resolvedSessionDbId : contentSessionId;
+    let count: number;
     if (createdAtOrBeforeEpochMs !== undefined) {
       const result = this.db.prepare(`
         SELECT COALESCE(MAX(prompt_number), 0) as count FROM user_prompts WHERE ${sessionClause} AND created_at_epoch <= ?
       `).get(sessionParam, createdAtOrBeforeEpochMs) as { count: number };
-      return result.count;
+      count = result.count;
+    } else {
+      const result = this.db.prepare(`
+        SELECT COALESCE(MAX(prompt_number), 0) as count FROM user_prompts WHERE ${sessionClause}
+      `).get(sessionParam) as { count: number };
+      count = result.count;
     }
+    if (resolvedSessionDbId !== null) {
+      // Anchors are keyed by session_db_id only; a session this resolver
+      // cannot name cannot hold one.
+      const anchored = createdAtOrBeforeEpochMs !== undefined
+        ? this.db.prepare('SELECT COALESCE(MAX(prompt_number), 0) as count FROM private_prompt_turns WHERE session_db_id = ? AND created_at_epoch <= ?')
+          .get(resolvedSessionDbId, createdAtOrBeforeEpochMs)
+        : this.db.prepare('SELECT COALESCE(MAX(prompt_number), 0) as count FROM private_prompt_turns WHERE session_db_id = ?')
+          .get(resolvedSessionDbId);
+      count = Math.max(count, (anchored as { count: number }).count);
+    }
+    return count;
+  }
 
-    const result = this.db.prepare(`
-      SELECT COALESCE(MAX(prompt_number), 0) as count FROM user_prompts WHERE ${sessionClause}
-    `).get(sessionParam) as { count: number };
-    return result.count;
+  /**
+   * Anchor a fully-private turn (v77). Computes the turn's number inside an
+   * immediate transaction, reuses an existing anchor with the same event time
+   * (a hook retry re-sends the same turn), and returns the anchored number.
+   * `occurredAtEpochMs` of null or a non-finite value falls back to now: the
+   * at-or-before bound still resolves the turn's own tool uses, which arrive
+   * after this call.
+   */
+  savePrivatePromptTurn(contentSessionId: string, sessionDbId: number, occurredAtEpochMs: number | null | undefined): number {
+    return this.db.transaction(() => {
+      const at = occurredAtEpochMs !== null && occurredAtEpochMs !== undefined
+        && Number.isSafeInteger(occurredAtEpochMs) && occurredAtEpochMs > 0
+        ? occurredAtEpochMs
+        : Date.now();
+      const reused = this.db.prepare('SELECT prompt_number FROM private_prompt_turns WHERE session_db_id = ? AND created_at_epoch = ?')
+        .get(sessionDbId, at) as { prompt_number: number } | undefined;
+      if (reused) return reused.prompt_number;
+      const promptNumber = this.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId) + 1;
+      this.db.prepare('INSERT OR IGNORE INTO private_prompt_turns(session_db_id, prompt_number, created_at_epoch) VALUES (?, ?, ?)')
+        .run(sessionDbId, promptNumber, at);
+      const row = this.db.prepare('SELECT COALESCE(MAX(prompt_number), 0) as n FROM private_prompt_turns WHERE session_db_id = ?')
+        .get(sessionDbId) as { n: number };
+      return row.n;
+    }).immediate();
+  }
+
+  /**
+   * The newest turn boundary this session has recorded: the larger of the
+   * newest `user_prompts` row's time and the newest private-turn anchor's
+   * time, or null when the session has neither. A legacy re-ask whose source
+   * time is strictly newer than this boundary is a genuine new turn, not a
+   * retry of an already-recorded one.
+   */
+  latestPromptTurnBoundaryAt(sessionDbId: number): number | null {
+    const row = this.db.prepare(`
+      SELECT MAX(at) AS at FROM (
+        SELECT MAX(created_at_epoch) AS at FROM user_prompts WHERE session_db_id = ?
+        UNION ALL
+        SELECT MAX(created_at_epoch) AS at FROM private_prompt_turns WHERE session_db_id = ?
+      )
+    `).get(sessionDbId, sessionDbId) as { at: number | null };
+    return row?.at ?? null;
   }
 
   getLatestPromptTextFromUserPrompts(contentSessionId: string, sessionDbId?: number): string | null {
@@ -4309,6 +4401,16 @@ export class SessionStore {
     }>;
   }
 
+  /**
+   * The prompt text saved for a turn, or null when the session has no row for
+   * that number (the #2794 absent-row case — not a privacy signal).
+   *
+   * An anchored private turn (v77) returns '': there is no `user_prompts` row
+   * by design, but the turn is genuinely private, so every reader must take
+   * the entirely-private branch (PrivacyCheckValidator suppresses the turn's
+   * tool output; the work-state gate stops reading a previous public prompt)
+   * instead of the absent-row branch that ingests anyway.
+   */
   getUserPrompt(contentSessionId: string, promptNumber: number, sessionDbId?: number): string | null {
     const resolvedSessionDbId = this.resolvePromptSessionDbId(contentSessionId, sessionDbId);
     if (resolvedSessionDbId !== null) {
@@ -4318,7 +4420,10 @@ export class SessionStore {
         WHERE session_db_id = ? AND prompt_number = ?
         LIMIT 1
       `).get(resolvedSessionDbId, promptNumber) as { prompt_text: string } | undefined;
-      return result?.prompt_text ?? null;
+      if (result) return result.prompt_text;
+      const anchored = this.db.prepare('SELECT 1 FROM private_prompt_turns WHERE session_db_id = ? AND prompt_number = ?')
+        .get(resolvedSessionDbId, promptNumber);
+      return anchored ? '' : null;
     }
 
     const stmt = this.db.prepare(`
@@ -4329,7 +4434,10 @@ export class SessionStore {
     `);
 
     const result = stmt.get(contentSessionId, promptNumber) as { prompt_text: string } | undefined;
-    return result?.prompt_text ?? null;
+    if (result) return result.prompt_text;
+    // This resolver cannot name the session, and anchors live on one, so an
+    // anchored number is out of reach here: the absent-row answer stands.
+    return null;
   }
 
   // #3038 — resolve the dedup knobs from settings.json (env overrides apply);
