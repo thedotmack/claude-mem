@@ -186,26 +186,57 @@ export function uninstallMCode(dataDir: string = mcodeDataDir()): number {
  * What `claude-mem mcode status` reports; readMCodeStatus is its one writer.
  * Only `installed` means capture and recall can work.
  */
-export type MCodeStatus = 'installed' | 'disabled' | 'not-installed' | 'unreadable';
+export type MCodeStatus = 'installed' | 'incomplete' | 'disabled' | 'not-installed' | 'unreadable';
 
 export const MCODE_STATUS_LABELS: Record<MCodeStatus, string> = {
   installed: 'installed',
+  incomplete: 'incomplete, run npx claude-mem mcode install',
   disabled: 'disabled, "enabled" is not true so MiniMax Code does not run them',
   'not-installed': 'not installed',
   unreadable: 'unreadable config',
 };
 
+// The subcommand after the worker path, e.g. "hook mcode context".
+const ownHooks = (rules: unknown): MCodeHookCommand[] => Array.isArray(rules)
+  ? rules.flatMap((rule) => Array.isArray(rule?.hooks) ? rule.hooks.filter(isClaudeMemMCodeHook) : [])
+  : [];
+const hookTail = (hook: MCodeHookCommand) => OWN_COMMAND.exec(hook.command ?? '')?.[1];
+
+/**
+ * The `claude-mem` MCP server 0.7.10 reads from mcp.json, or null when the file does not hold it.
+ * A file that is not JSON throws; a root or `mcpServers` that is not an object holds no server.
+ */
+function readMCodeServer(mcpPath: string): string | null {
+  const mcp: unknown = readJsonSafe<unknown>(mcpPath, {});
+  const servers = mcp && typeof mcp === 'object' ? (mcp as { mcpServers?: unknown }).mcpServers : undefined;
+  return servers && typeof servers === 'object' && !Array.isArray(servers) && Object.hasOwn(servers, MCP_SERVER_NAME)
+    ? mcpPath
+    : null;
+}
+
 export function readMCodeStatus(dataDir: string = mcodeDataDir()): { status: MCodeStatus; detail?: string } {
   const hooksPath = path.join(dataDir, 'hooks.json');
+  const mcpPath = path.join(dataDir, 'mcp.json');
   let file: MCodeHooksFile;
+  let server: string | null;
   try {
     file = readHooksFile(hooksPath);
+    // A corrupt mcp.json is what a user runs `status` to diagnose, so it reports, never throws.
+    server = readMCodeServer(mcpPath);
   } catch (error) {
     return { status: 'unreadable', detail: (error as Error).message };
   }
-  const installed = Object.values(file.hooks ?? {}).some((rules) => Array.isArray(rules)
-    && rules.some((rule) => Array.isArray(rule?.hooks) && rule.hooks.some(isClaudeMemMCodeHook)));
-  if (!installed) return { status: 'not-installed' };
+  const hooks = file.hooks ?? {};
+  // Each event install writes, checked by its subcommand: a rule the user deleted (or a
+  // hooks.json an older install wrote) leaves capture half-wired while `enabled` is true.
+  // ZCode and Muse Code report the same gap as `incomplete`.
+  const missing = Object.entries(buildMCodeHooks('bun', '/scripts/worker-service.cjs')).flatMap(([event, rules]) => {
+    const present = new Set(ownHooks(Object.hasOwn(hooks, event) ? hooks[event] : undefined).map(hookTail));
+    return rules.every((rule) => present.has(hookTail(rule.hooks[0]))) ? [] : [event];
+  });
+  if (!server) missing.push(`the ${MCP_SERVER_NAME} MCP server`);
+  if (!server && !Object.values(hooks).some((rules) => ownHooks(rules).length > 0)) return { status: 'not-installed' };
+  if (missing.length > 0) return { status: 'incomplete', detail: `missing ${missing.join(', ')}` };
   // MiniMax Code runs no hooks unless this is true; a missing key means off.
   if (file.enabled !== true) return { status: 'disabled', detail: hooksPath };
   return { status: 'installed', detail: hooksPath };

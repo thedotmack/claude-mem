@@ -67,7 +67,8 @@ describe('SearchManager SQLite supplementation failures', () => {
     try { await manager.search(searchArgs); }
     catch (error) { caught = error; }
     expect(caught).toBe(failure);
-    expect(calls).toEqual({ observations: 0, sessions: 1 });
+    // Relevance order reads the keyword leg of every requested category (#6539).
+    expect(calls).toEqual({ observations: 1, sessions: 1 });
   });
 
   it('propagates a failed SQLite search after a successful zero-match Chroma response', async () => {
@@ -88,7 +89,7 @@ describe('SearchManager SQLite supplementation failures', () => {
       expect(result.observations).toEqual([observation]);
       expect(result.sessions).toEqual(sessions);
       expect(result.totalResults).toBe(1 + sessions.length);
-      expect(calls).toEqual({ observations: 0, sessions: 1 });
+      expect(calls).toEqual({ observations: 1, sessions: 1 });
       expect(telemetry.search_strategy).toBe(sessions.length ? 'hybrid' : 'chroma');
       expect(telemetry.chroma_available).toBe(true);
     }

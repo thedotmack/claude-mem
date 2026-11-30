@@ -40,8 +40,16 @@ export interface HistoryImportState {
   skipped: number;
   percent: number;
   error: string | null;
+  errorStatus: number | null;
+  errorMessage: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+}
+
+class ImportRefusedError extends Error {
+  constructor(readonly status: number, readonly serverMessage: string | null) {
+    super(`cmem.ai refused the import (HTTP ${status}${serverMessage ? `: ${serverMessage}` : ''}).`);
+  }
 }
 
 /** Observations this machine wrote itself (not ones synced in from another device). */
@@ -86,7 +94,7 @@ interface ImportRun {
 }
 
 export class HistoryImport {
-  private current: HistoryImportState = { state: 'idle', total: 0, sent: 0, unconfirmed: 0, imported: 0, skipped: 0, percent: 0, error: null, startedAt: null, finishedAt: null };
+  private current: HistoryImportState = { state: 'idle', total: 0, sent: 0, unconfirmed: 0, imported: 0, skipped: 0, percent: 0, error: null, errorStatus: null, errorMessage: null, startedAt: null, finishedAt: null };
   private listeners = new Set<(state: HistoryImportState) => void>();
   /** The run that may still send; null once it ended or was stopped. */
   private running: ImportRun | null = null;
@@ -154,7 +162,7 @@ export class HistoryImport {
       // observations while an upload is awaiting its network receipt.
       const { total, through } = database.prepare(`SELECT COUNT(*) AS total, COALESCE(MAX(id), 0) AS through ${OWN_OBSERVATIONS}`)
         .get() as { total: number; through: number };
-      this.update({ state: 'running', total, sent: 0, unconfirmed: 0, imported: 0, skipped: 0, percent: 0, error: null, startedAt: this.iso(), finishedAt: null });
+      this.update({ state: 'running', total, sent: 0, unconfirmed: 0, imported: 0, skipped: 0, percent: 0, error: null, errorStatus: null, errorMessage: null, startedAt: this.iso(), finishedAt: null });
       const page = database.prepare(`SELECT id, memory_session_id, project, type, title, subtitle, narrative, text, facts, concepts, files_read, files_modified,
         prompt_number, created_at, created_at_epoch ${OWN_OBSERVATIONS} AND id > ? AND id <= ? ORDER BY id LIMIT ?`);
       let after = 0;
@@ -184,7 +192,10 @@ export class HistoryImport {
           return;
         }
         run.batchOnItsWay = 0;
-        if (!response.ok) throw new Error(`cmem.ai refused the import (HTTP ${response.status}${answer?.message || answer?.error ? `: ${answer.message ?? answer.error}` : ''}).`);
+        if (!response.ok) {
+          const rawMessage = typeof answer?.message === 'string' ? answer.message : typeof answer?.error === 'string' ? answer.error : '';
+          throw new ImportRefusedError(response.status, rawMessage.trim() || null);
+        }
         const imported = answer?.stats?.observationsImported;
         const skipped = answer?.stats?.observationsSkipped;
         if (typeof imported !== 'number' || typeof skipped !== 'number'
@@ -212,7 +223,13 @@ export class HistoryImport {
       }
       const message = error instanceof Error ? error.message : String(error);
       logger.warn('IMPORT', 'History import failed', { error: message, sent: this.current.sent });
-      this.update({ state: 'failed', error: message, finishedAt: this.iso() });
+      this.update({
+        state: 'failed',
+        error: message,
+        errorStatus: error instanceof ImportRefusedError ? error.status : null,
+        errorMessage: error instanceof ImportRefusedError ? error.serverMessage : null,
+        finishedAt: this.iso(),
+      });
     } finally {
       database?.close();
     }

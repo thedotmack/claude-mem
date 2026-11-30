@@ -6,7 +6,10 @@ export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSea
 export const SEARCH_CONSTANTS = {
   RECENCY_WINDOW_MS: 90 * 24 * 60 * 60 * 1000,
   DEFAULT_LIMIT: 20,
-  CHROMA_BATCH_SIZE: 100
+  CHROMA_BATCH_SIZE: 100,
+  // Keyword (FTS5) rows a relevance search fuses with Chroma's, at least: the
+  // server's HYBRID_LEG_CANDIDATES. A deeper page reads to its end.
+  KEYWORD_LEG_CANDIDATES: 100
 } as const;
 
 /**
@@ -98,6 +101,13 @@ export interface ExtendedSearchOptions extends SearchOptions {
    * lose everything older than 90 days each time it is rebuilt.
    */
   ignoreDefaultRecencyWindow?: boolean;
+  /**
+   * Return every row hydrated from the Chroma windows already read, in Chroma's
+   * order, not only the requested page. Relevance search fuses this window
+   * with the keyword rows, so the fused order does not depend on the page and
+   * costs no further Chroma reads.
+   */
+  keepCandidateWindow?: boolean;
 }
 
 export type SearchStrategyHint = 'chroma' | 'sqlite' | 'hybrid' | 'auto';

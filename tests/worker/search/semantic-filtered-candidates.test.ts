@@ -59,7 +59,7 @@ async function runFixture(env: Record<string, string> = {}) {
   // Just past the 1600-candidate semantic work cap: enough to reach the cap, small
   // enough that cap-scenario fixtures stay inside their test timeout.
   const excludedCount = cap ? 2048 : 140;
-  let first, second, third;
+  let first, second, third, expired;
   if (sparseCategory) {
     // Each table starts at ID 1. Full categories must not hide the sparse
     // category, and hydration caches must keep their identities distinct.
@@ -70,8 +70,9 @@ async function runFixture(env: Record<string, string> = {}) {
     for (let n = 0; n < excludedCount; n++) make('Excluded ' + n, false, false, true);
     for (let n = 1; n < 25; n++) makeCategory(sparseCategory, cap);
   } else {
-    // The partial-page fallback must not reintroduce an expired keyword match.
-    if (cap) make('Expired keyword match', true, true, true);
+    // A keyword match older than the recency window. A typed relevance search's
+    // keyword leg reads matches of any age (#6539).
+    if (cap) expired = make('Expired keyword match', true, true, true);
     first = make('First semantic match', true, env.DUPLICATE_KEYWORD === '1');
     for (let i = 0; i < excludedCount; i++) make('Excluded ' + i, false);
     second = make('Second matching memory', true, cap);
@@ -128,7 +129,7 @@ async function runFixture(env: Record<string, string> = {}) {
       results.push({ pipeline, ids: allIds.observations, allIds, calls: [...calls], windows: [...windows],
         hydrated: [...hydrated], hydratedByCategory: structuredClone(hydratedByCategory), budgetReached: result.semanticBudgetReached });
     }
-    return { first, second, third, wanted, results };
+    return { first, second, third, expired, wanted, results };
   } finally {
     transport.callTool = originalCallTool;
     server?.closeAllConnections();
@@ -164,7 +165,9 @@ describe('unified semantic candidates after row filtering', () => {
     for (const sparseCategory of ['observations', 'sessions', 'prompts']) {
       const result = await runFixture({ SPARSE_CATEGORY: sparseCategory, BUDGET_SCENARIO: '1' });
       for (const row of result.results) {
-        expect(row.allIds[sparseCategory][0]).toBe(result.wanted[sparseCategory][0]);
+        // Chroma's only match and the keyword leg's first match fuse to equal
+        // scores (#6539), so the semantic match is on the page, not always first.
+        expect(row.allIds[sparseCategory]).toContain(result.wanted[sparseCategory][0]);
         expect(row.allIds[sparseCategory]).toHaveLength(row.pipeline === 'strategy' ? 1 : 20);
         if (row.pipeline === 'strategy') expect(row.budgetReached).toBe(true);
         for (const category of ['observations', 'sessions', 'prompts']) {
@@ -227,9 +230,9 @@ describe('unified semantic candidates after row filtering', () => {
     for (const duplicate of ['0', '1']) {
       const result = await runFixture({ BUDGET_SCENARIO: '1', DUPLICATE_KEYWORD: duplicate });
       for (const row of result.results) {
-        expect(row.ids[0]).toBe(result.first);
-        expect(row.ids).toHaveLength(2);
-        expect([result.second, result.third]).toContain(row.ids[1]);
+        // The semantic match ties with or beats the keyword leg's first match,
+        // the expired row: a typed search reads keyword matches of any age (#6539).
+        expect(row.ids).toEqual([result.first, result.expired]);
         expect(new Set(row.ids).size).toBe(row.ids.length);
         expect(row.calls.length).toBeLessThanOrEqual(10);
         expect(row.calls.reduce((total: number, call: { n_results: number }) => total + call.n_results, 0)).toBeLessThanOrEqual(13100);

@@ -340,3 +340,64 @@ describe('setup prompt scan', () => {
     expect(state.agents.every(agent => agent.prompts === 0)).toBe(true);
   });
 });
+
+describe('setup prompt scan: organizing with the owner\'s own AI', () => {
+  /** A scan whose local extraction the test finishes by hand, like a refresh still working through a backlog. */
+  function organizingScan(organizingWaitMs: number) {
+    const scan = new SetupScan({
+      getStore: () => store, now: () => NOW, organizingWaitMs,
+      scanOptions: { homeDirectory: FIXTURE_HOME, resolveProject: cwd => (cwd ?? 'unknown').split('/').pop()! },
+    });
+    let calls = 0;
+    let settle!: (finished: boolean) => void;
+    let fail!: (error: Error) => void;
+    scan.setLocalExtractor(() => {
+      calls++;
+      return new Promise<boolean>((resolve, reject) => { settle = resolve; fail = reject; });
+    });
+    const phase = (wanted: SetupScanState['phase']) => new Promise<void>(resolve => {
+      if (scan.state().phase === wanted) return resolve();
+      const stop = scan.subscribe(state => { if (state.phase === wanted) { stop(); resolve(); } });
+    });
+    return { scan, phase, calls: () => calls, settle: (finished: boolean) => settle(finished), fail: (error: Error) => fail(error) };
+  }
+
+  it('finishes in place when the refresh ends within the wait limit', async () => {
+    const { scan, phase, settle } = organizingScan(60_000);
+    scan.start();
+    await phase('organizing');
+    expect(scan.state()).toMatchObject({ percent: 98, done: false });
+    settle(true);
+    expect(await scan.finished()).toMatchObject({ phase: 'done', done: true, percent: 100 });
+  });
+
+  it('moves on after the wait limit and leaves the refresh running in the background', async () => {
+    const { scan, settle, calls } = organizingScan(15);
+    scan.start();
+    expect(await scan.finished()).toMatchObject({ phase: 'done', done: true, percent: 100, error: null });
+    settle(true);
+    await Bun.sleep(0);
+    expect(scan.state()).toMatchObject({ phase: 'done', done: true, error: null });
+    expect(calls()).toBe(1);
+  });
+
+  it('keeps a finished scan finished when the background refresh later fails', async () => {
+    const { scan, fail } = organizingScan(15);
+    scan.start();
+    await scan.finished();
+    fail(new Error('the agent stopped'));
+    await Bun.sleep(0);
+    expect(scan.state()).toMatchObject({ phase: 'done', error: null });
+  });
+
+  it('a second scan joins the refresh still running in the background instead of starting another', async () => {
+    const { scan, phase, settle, calls } = organizingScan(15);
+    scan.start();
+    await scan.finished();
+    scan.start();
+    await phase('organizing');
+    settle(true);
+    expect(await scan.finished()).toMatchObject({ phase: 'done' });
+    expect(calls()).toBe(1);
+  });
+});

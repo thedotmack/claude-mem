@@ -12,6 +12,7 @@ import {
   toJsonObject
 } from './utils.js';
 import { normalizePlatformSourceOrNull } from '../../shared/platform-source.js';
+import { RRF_K } from '../../shared/reciprocal-rank-fusion.js';
 import { bm25Order, usesBm25Index } from './schema.js';
 import { MAX_FACT_PARTS, toVectorLiteral } from './observation-embeddings.js';
 import { withPostgresTransaction, type PostgresPool } from './pool.js';
@@ -150,8 +151,6 @@ function observationModeFilterSql(types: string, concepts: string): string {
   ))`;
 }
 
-// Reciprocal rank fusion constant: the conventional 60 (Cormack et al. 2009).
-const RRF_K = 60;
 // Ranked candidates per leg of a hybrid search, at least; a larger limit
 // takes as many, so fusion can fill it.
 const HYBRID_LEG_CANDIDATES = 100;

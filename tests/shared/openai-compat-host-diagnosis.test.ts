@@ -142,6 +142,31 @@ describe('diagnoseHostModel', () => {
     expect(diagnostic.line).toContain(configPath);
   });
 
+  it('refused-small-model-notice: a summary id the endpoint refused is reported instead of dropped', () => {
+    writeHost({
+      model: 'host/main',
+      agents: { title: { model: 'host/small' } },
+      provider: { host: { models: { main: { modelID: 'endpoint-main' }, small: { modelID: 'endpoint-small' } } } },
+    });
+
+    const diagnostic = diagnoseHostModel({
+      settings: settingsFor('true'),
+      fallbackModel: 'preset-model',
+      apiUrl: NVIDIA_URL,
+      isRefused: id => id === 'endpoint-small',
+    });
+
+    // The main model is usable, so the summary tier is the only thing that
+    // fell back — and the diagnosis line says nothing about it.
+    expect(diagnostic.status).toBe('resolved');
+    expect(diagnostic.endpointId).toBe('endpoint-main');
+    expect(diagnostic.summaryId).toBeUndefined();
+    expect(diagnostic.smallModelNotice?.hostId).toBe('host/small');
+    expect(diagnostic.smallModelNotice?.line).toContain('endpoint-small');
+    expect(diagnostic.smallModelNotice?.line).toContain('refused');
+    expect(diagnostic.smallModelNotice?.line).toContain('summaries keep the fallback model');
+  });
+
   it('diagnosis-unmapped: line names the host id and the fallback actually in use', () => {
     writeHost({ model: 'ghost/ghost-model' });
 
