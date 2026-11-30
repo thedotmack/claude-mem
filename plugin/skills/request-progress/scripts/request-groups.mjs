@@ -90,7 +90,7 @@ function readSettings(dataDir) {
   }
 }
 function hasLegacyWindowsWorkerPort(dataDir) {
-  return readSettings(dataDir)?.CLAUDE_MEM_WORKER_PORT === LEGACY_WINDOWS_WORKER_PORT;
+  return String(readSettings(dataDir)?.CLAUDE_MEM_WORKER_PORT ?? "").trim() === LEGACY_WINDOWS_WORKER_PORT;
 }
 function hasLegacyWindowsServerPort(dataDir) {
   const settings2 = readSettings(dataDir);
@@ -1135,6 +1135,8 @@ var init_SettingsDefaultsManager = __esm({
         // OpenAI-compatible base URL, e.g. https://integrate.api.nvidia.com/v1. Overrides the preset's base URL when set.
         CLAUDE_MEM_OPENAI_COMPAT_MODEL: "",
         // Model id passed verbatim. Empty = the preset's default model.
+        CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL: "",
+        // Override of the implicit default chain (last served, then preset.defaultModel): empty keeps it, 'none' removes both, any other id replaces both.
         CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: "false",
         // opt-in: use the model selected in the host session
         CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: "false",
@@ -1339,6 +1341,10 @@ var init_SettingsDefaultsManager = __esm({
         // Oversized-field condensation deadline (field-optimizer.ts); a request to the same backend, so the same deadline
         CLAUDE_MEM_FIELD_CONDENSE_ENABLED: "true",
         // 'false' skips the oversized-field condense model call; the field is cut by head/tail elision instead (#6503)
+        CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS: "",
+        // Optional streaming thinking-token cap (estimated_tokens) for Claude condense calls; empty = uncapped (#6503)
+        CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS: "",
+        // Optional streaming reply-character cap (text_delta) for Claude condense calls; empty = uncapped (#6503)
         CLAUDE_MEM_LLM_STREAM_IDLE_TIMEOUT_MS: "90000",
         // Streamed request idle window (streamed-chat-completion.ts): silence that ends a stream. Self-hosted backends queue behind a load balancer, and the queue wait reads as idle (#4737) — raise it there. Literal because shared cannot import from the worker; a drift test pins it to the shipped constant
         CLAUDE_MEM_WORKER_HEARTBEAT_STALE_MS: "120000",
@@ -2923,7 +2929,9 @@ var init_work_product = __esm({
     MAX_TITLE = 140;
     short = (value) => {
       const text6 = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
-      return text6 ? text6.length > MAX_TITLE ? `${text6.slice(0, MAX_TITLE - 1).trimEnd()}\u2026` : text6 : null;
+      if (!text6) return null;
+      const codePoints = [...text6];
+      return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join("").trimEnd()}\u2026` : text6;
     };
     GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+`;
     gitPattern = (subcommand, flags = "") => new RegExp(GIT_PREFIX + subcommand, flags);
@@ -5577,8 +5585,17 @@ function validateOutcome(outcome2, options = {}) {
     if (!isIsoOrNull(value ?? null)) throw new TypeError(`${label} must be an ISO date or null.`);
     return value ?? null;
   };
+  const landedEntry = outcome2.landed !== null && typeof outcome2.landed === "object" ? outcome2.landed : null;
+  const landedText = landedEntry ? landedEntry.text : options.coerce && typeof outcome2.landed === "string" ? outcome2.landed : void 0;
+  const landedDropped = options.coerce && outcome2.landed != null && (typeof landedText !== "string" || !landedText.trim());
+  if (landedDropped) options.coercedFields.add("outcome.landed (no text) dropped");
+  const landed = outcome2.landed == null || landedDropped ? null : {
+    text: text6(landedText, 400, "outcome.landed.text"),
+    at: dated(landedEntry?.at, "outcome.landed.at"),
+    evidence: evidenceList(landedEntry?.evidence)
+  };
   return {
-    landed: outcome2.landed == null ? null : { text: text6(outcome2.landed.text, 400, "outcome.landed.text"), at: dated(outcome2.landed.at, "outcome.landed.at"), evidence: evidenceList(outcome2.landed.evidence) },
+    landed,
     usage: leveled(outcome2.usage, USAGE_LEVELS, "outcome.usage"),
     value: leveled(outcome2.value, VALUE_LEVELS, "outcome.value"),
     regressions: regressions.map((regression, index) => ({
@@ -5696,7 +5713,7 @@ function storyParts(narrative) {
   });
 }
 function validateStory(story) {
-  const preferences = boundedList(story?.preferences, 30, "preferences");
+  const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, "preferences");
   const narrativeChars = typeof story?.narrative === "string" ? story.narrative.length : 0;
   if (narrativeChars > STORY_NARRATIVE_MAX) {
     const over = storyParts(story.narrative).filter((part) => part.overBudgetChars > 0).sort((a, b) => b.overBudgetChars - a.overBudgetChars);
@@ -6364,7 +6381,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   if (command2 === "refresh-needs") return print2(refreshNeeds({ dir, database: db(), now, days: option(args, "days", 14), localDeviceId: localDeviceId2 }));
   throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).");
 }
-var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH;
+var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -6402,6 +6419,7 @@ var init_request_groups = __esm({
     textTarget = (max) => Math.floor(max * 0.75 / 10) * 10;
     evidenceList = (value, limit = 8) => (Array.isArray(value) ? value : typeof value === "string" && value.trim() ? [value] : []).map(String).slice(0, limit);
     STORY_NARRATIVE_MAX = 12e3;
+    STORY_PREFERENCES_MAX = 30;
     STORY_NARRATIVE_TARGET = 8e3;
     STORY_RECAP_BUDGET = 800;
     STORY_CHAPTER_MIN_BUDGET = 300;
@@ -7384,8 +7402,15 @@ function validateHumanCopy(output3, input2) {
 }
 
 // src/services/prompt-import/transcript-origin.mjs
-function syncablePromptSql(column) {
-  return `(${column} IS NULL OR ${column} NOT GLOB 'transcript:*')`;
+function syncablePromptSql(column, accountSql) {
+  const live = `(${column} IS NULL OR ${column} NOT GLOB 'transcript:*')`;
+  if (accountSql === void 0) return live;
+  const grant = column.replace(/native_prompt_id$/, "workspace_sync_account");
+  return `((${grant} IS NULL AND ${live}) OR ${grant} = ${accountSql})`;
+}
+function workspaceAccountSql(db, account) {
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('user_prompts') WHERE name = 'workspace_sync_account'").get()) return void 0;
+  return db.prepare("SELECT quote(?) AS value").get(account || null).value;
 }
 
 // src/services/work-view/shared-projection.mjs
@@ -27508,6 +27533,7 @@ function groupRecords(rows, keyOf) {
 function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}, view = {}, deviceId, copyEntries = {} } = {}) {
   if (!deviceId) return [];
   decorateSharedView(view, { database, deviceId, records: records2 });
+  const accountSql = database ? workspaceAccountSql(database) : void 0;
   const liveOpenings = /* @__PURE__ */ new Map();
   const liveOpening = (key) => {
     if (!conversation(key)) return null;
@@ -27515,7 +27541,7 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
       const [, platform, contentId] = JSON.parse(key);
       const prompt = get(database, `SELECT p.prompt_text FROM sdk_sessions s JOIN user_prompts p ON p.session_db_id = s.id
         WHERE s.platform_source = ? AND s.content_session_id = ? AND p.prompt_text = s.user_prompt
-          AND p.origin_device_id IS NULL AND ${syncablePromptSql("p.native_prompt_id")} LIMIT 1`, [platform, contentId]);
+          AND p.origin_device_id IS NULL AND ${syncablePromptSql("p.native_prompt_id", accountSql)} LIMIT 1`, [platform, contentId]);
       liveOpenings.set(key, requestText(prompt?.prompt_text));
     }
     return liveOpenings.get(key);
@@ -27531,7 +27557,7 @@ function buildSharedProjectionUpdates(database, { ledger, records: records2 = {}
       let text6 = ask.source === "session-summary-request" ? ask.text : null;
       if (ask.source === "user-prompt") {
         const prompt = get(database, `SELECT prompt_text FROM user_prompts WHERE id = ? AND origin_device_id IS NULL
-          AND ${syncablePromptSql("native_prompt_id")}`, [ask.sourceId]);
+          AND ${syncablePromptSql("native_prompt_id", accountSql)}`, [ask.sourceId]);
         text6 = requestText(prompt?.prompt_text);
       } else if (ask.source === "session-initial-request") text6 = liveOpening(group.anchor);
       if (text6 && text6 === ask.text) portableGroup.anchorAsk = pick2(ask, ["text", "source", "sourceId", "url", "promptNumber", "atEpoch"]);

@@ -1,7 +1,9 @@
 // Built from src/mods/ by scripts/build-hooks.js. Edit the source, not this file.
 
+// src/shared/work-state-tool.ts
+var WORK_STATE_WRITE_TOOL = /(?:^|[_.-])work_state_write$/;
+
 // src/mods/auto-clear/controller.ts
-var WORK_STATE_WRITE_TOOL = /(?:^|__)work_state_write$/;
 var WORK_STATE_READ_TOOL = /(?:^|__)work_state_read$/;
 var SAVED_RESULT = /^Saved to "/;
 var CONTINUE_PROMPT = "continue";
