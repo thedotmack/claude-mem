@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
+import { AUTO_UPDATE_STATE_FILENAME } from '../../src/services/auto-update/auto-update-state-file.js';
 
 /**
  * plan-17 step 2: a worker outage never blocks the user. The fail-loud counter
@@ -30,9 +31,14 @@ interface OutageScriptResult {
  * Run `body` in a fresh bun process with worker-utils imported as `w`. The body
  * stores what it wants to assert in `out`, which comes back parsed as JSON.
  */
-function runOutageScript(body: string, threshold = 3): OutageScriptResult & { dataDir: string } {
+function runOutageScript(
+  body: string,
+  threshold = 3,
+  setupDataDir?: (dataDir: string) => void,
+): OutageScriptResult & { dataDir: string } {
   const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-worker-outage-'));
   sandboxDirs.push(dataDir);
+  setupDataDir?.(dataDir);
   const source = `
     const w = await import(${JSON.stringify(WORKER_UTILS_URL)});
     const out = {};
@@ -162,5 +168,164 @@ describe('consumeWorkerOutageNotice', () => {
     expect(result.output.firstOutage).toContain('claude-mem worker unreachable');
     expect(result.output.afterRecovery).toBeNull();
     expect(result.output.secondOutage).toContain('claude-mem worker unreachable');
+  });
+});
+
+describe('in-flight auto-update suppresses planned-restart escalation (#6450)', () => {
+  function writeAutoUpdateState(dataDir: string, inFlightAttempt: Record<string, unknown> | null): void {
+    writeFileSync(
+      join(dataDir, AUTO_UPDATE_STATE_FILENAME),
+      JSON.stringify({ inFlightAttempt }),
+      'utf-8',
+    );
+  }
+
+  function deadPid(): number {
+    // Spawn and immediately reap a short-lived process to get a guaranteed-dead PID.
+    const exited = Bun.spawnSync([process.execPath, '-e', '']);
+    return exited.pid;
+  }
+
+  it('skips counting and escalation while a live auto-update supervisor is applying', () => {
+    const result = runOutageScript(`
+      out.counts = [];
+      for (let i = 0; i < 6; i++) out.counts.push(await w.recordWorkerUnreachable());
+      out.notice = await w.consumeWorkerOutageNotice('session-a');
+    `, 3, (dataDir) => {
+      writeAutoUpdateState(dataDir, {
+        targetVersion: '17.2.0',
+        previousVersion: '17.1.0',
+        startedAt: Date.now() - 5_000,
+        supervisorPid: process.pid,
+        supervisorPhase: 'installing-target',
+        supervisorDeadlineMs: 60_000,
+      });
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.counts).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(result.output.notice).toBeNull();
+    expect(result.stderr).not.toContain('claude-mem worker unreachable');
+    expect(existsSync(join(result.dataDir, 'state', 'hook-failures.json'))).toBe(false);
+  });
+
+  it('skips escalation for an unclaimed attempt still within its recorded deadline', () => {
+    const result = runOutageScript(`
+      out.counts = [];
+      for (let i = 0; i < 4; i++) out.counts.push(await w.recordWorkerUnreachable());
+      out.notice = await w.consumeWorkerOutageNotice('session-a');
+    `, 3, (dataDir) => {
+      writeAutoUpdateState(dataDir, {
+        targetVersion: '17.2.0',
+        previousVersion: '17.1.0',
+        startedAt: Date.now() - 2_000,
+        supervisorPid: null,
+        supervisorDeadlineMs: 60_000,
+      });
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.counts).toEqual([0, 0, 0, 0]);
+    expect(result.output.notice).toBeNull();
+    expect(result.stderr).not.toContain('claude-mem worker unreachable');
+  });
+
+  it('resumes escalation once an unclaimed attempt passes its recorded deadline', () => {
+    const result = runOutageScript(`
+      out.counts = [];
+      for (let i = 0; i < 3; i++) out.counts.push(await w.recordWorkerUnreachable());
+      out.notice = await w.consumeWorkerOutageNotice('session-a');
+    `, 3, (dataDir) => {
+      writeAutoUpdateState(dataDir, {
+        targetVersion: '17.2.0',
+        previousVersion: '17.1.0',
+        startedAt: Date.now() - 120_000,
+        supervisorPid: null,
+        supervisorDeadlineMs: 60_000,
+      });
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.counts).toEqual([1, 2, 3]);
+    expect(result.output.notice).toContain('claude-mem worker unreachable for 3 consecutive hooks');
+    expect(result.stderr).toContain('claude-mem worker unreachable for 3 consecutive hooks');
+  });
+
+  it('resumes escalation immediately when the recorded supervisor process is gone', () => {
+    const gonePid = deadPid();
+    const result = runOutageScript(`
+      out.counts = [];
+      for (let i = 0; i < 3; i++) out.counts.push(await w.recordWorkerUnreachable());
+      out.notice = await w.consumeWorkerOutageNotice('session-a');
+    `, 3, (dataDir) => {
+      writeAutoUpdateState(dataDir, {
+        targetVersion: '17.2.0',
+        previousVersion: '17.1.0',
+        startedAt: Date.now() - 5_000,
+        supervisorPid: gonePid,
+        supervisorPhase: 'installing-target',
+        supervisorDeadlineMs: 60_000,
+      });
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.counts).toEqual([1, 2, 3]);
+    expect(result.output.notice).toContain('claude-mem worker unreachable for 3 consecutive hooks');
+    expect(result.stderr).toContain('claude-mem worker unreachable for 3 consecutive hooks');
+  });
+
+  it('does not let planned-restart hooks trip the latch on the first hook after update finishes, but still warns if worker stays down', () => {
+    const result = runOutageScript(`
+      const fs = await import('fs');
+      const path = await import('path');
+      const statePath = path.join(process.env.CLAUDE_MEM_DATA_DIR, ${JSON.stringify(AUTO_UPDATE_STATE_FILENAME)});
+
+      out.duringUpdate = [];
+      for (let i = 0; i < 5; i++) out.duringUpdate.push(await w.recordWorkerUnreachable());
+
+      // Updater finishes and clears inFlightAttempt.
+      fs.writeFileSync(statePath, JSON.stringify({ inFlightAttempt: null }), 'utf-8');
+
+      // A single straggling hook after completion must not immediately trip the latch.
+      out.firstAfter = await w.recordWorkerUnreachable();
+      out.noticeAfterOne = await w.consumeWorkerOutageNotice('session-a');
+
+      // If the worker is genuinely still down, reaching threshold escalates normally.
+      out.secondAfter = await w.recordWorkerUnreachable();
+      out.thirdAfter = await w.recordWorkerUnreachable();
+      out.noticeAfterThree = await w.consumeWorkerOutageNotice('session-a');
+    `, 3, (dataDir) => {
+      writeAutoUpdateState(dataDir, {
+        targetVersion: '17.2.0',
+        previousVersion: '17.1.0',
+        startedAt: Date.now() - 5_000,
+        supervisorPid: process.pid,
+        supervisorPhase: 'installing-target',
+        supervisorDeadlineMs: 60_000,
+      });
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.duringUpdate).toEqual([0, 0, 0, 0, 0]);
+    expect(result.output.firstAfter).toBe(1);
+    expect(result.output.noticeAfterOne).toBeNull();
+    expect(result.output.secondAfter).toBe(2);
+    expect(result.output.thirdAfter).toBe(3);
+    expect(result.output.noticeAfterThree).toContain('claude-mem worker unreachable for 3 consecutive hooks');
+  });
+
+  it('escalates normally without throwing when the auto-update state path is unreadable', () => {
+    const result = runOutageScript(`
+      out.counts = [];
+      for (let i = 0; i < 3; i++) out.counts.push(await w.recordWorkerUnreachable());
+      out.notice = await w.consumeWorkerOutageNotice('session-a');
+    `, 3, (dataDir) => {
+      // A directory where auto-update-state.json should be forces readFileSync to throw EISDIR.
+      mkdirSync(join(dataDir, AUTO_UPDATE_STATE_FILENAME));
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.output.counts).toEqual([1, 2, 3]);
+    expect(result.output.notice).toContain('claude-mem worker unreachable for 3 consecutive hooks');
   });
 });

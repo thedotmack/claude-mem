@@ -33,6 +33,11 @@ import { sanitizeEnv } from "../supervisor/env-sanitizer.js";
 import { killProcessTree } from "./kill-process-tree.js";
 import { writeJsonFileAtomic } from "./atomic-json.js";
 import { findMissingPluginDependencies } from "./plugin-dependency-closure.js";
+import {
+  AUTO_UPDATE_STATE_FILENAME,
+  readAutoUpdateStateFile,
+  readInFlightAttempt,
+} from "../services/auto-update/auto-update-state-file.js";
 
 function readTimeoutEnv(
   envName: string,
@@ -2280,6 +2285,26 @@ export function resetWorkerUnreachableState(): void {
 }
 
 /**
+ * True while the auto-updater has an attempt in flight that readInFlightAttempt
+ * still judges 'running' (live supervisor within the ceiling, or unclaimed
+ * within its recorded deadline). During that window the updater restarts the
+ * worker on purpose (#6450), so unreachable hooks should not trip the outage
+ * latch. Any read failure fails open to false so real outages still escalate.
+ */
+function isAutoUpdateInFlight(): boolean {
+  try {
+    const { state } = readAutoUpdateStateFile(path.join(DATA_DIR, AUTO_UPDATE_STATE_FILENAME));
+    if (state.inFlightAttempt === null) return false;
+    return readInFlightAttempt(state.inFlightAttempt, Date.now(), isProcessAlive) === 'running';
+  } catch (error: unknown) {
+    logger.debug('SYSTEM', 'Could not read auto-update state; treating worker outage normally', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+/**
  * Count one worker-unreachable hook. Never blocks and never exits: a memory
  * outage must not stop the user's prompt, Read or Stop (plan-17 step 2).
  *
@@ -2297,6 +2322,16 @@ export async function recordWorkerUnreachable(): Promise<number> {
       return readHookFailureState().consecutiveFailures;
     }
     workerUnreachableRecordedThisProcess = true;
+  }
+
+  // An in-flight auto-update restarts the worker on purpose (#6450): skip
+  // counting and escalating while its supervisor is still running, so open
+  // sessions are not told to run `npx claude-mem restart` during a planned
+  // restart. Once the attempt finishes, is interrupted (supervisor gone), or
+  // passes its recorded start deadline, readInFlightAttempt stops returning
+  // 'running' and subsequent unreachable hooks count and escalate normally.
+  if (isAutoUpdateInFlight()) {
+    return readHookFailureState().consecutiveFailures;
   }
 
   const lockToken = await acquireHookFailureLock();
