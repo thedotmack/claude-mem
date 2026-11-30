@@ -15,10 +15,17 @@ describe('native prompt receipts', () => {
       store.saveUserPrompt('old-session', 1, 'legacy', sid);
       store.db.run('DROP INDEX idx_user_prompts_legacy_window');
       store.db.run('DROP INDEX idx_user_prompts_native_identity');
+      // A store from before native prompt identity has no deletion trigger; it reads native_prompt_id.
+      store.db.run('DROP TRIGGER remember_deleted_transcript_prompt');
+      store.db.run('DROP TABLE workspace_prompt_sources');
       store.db.run('ALTER TABLE user_prompts DROP COLUMN native_prompt_id');
       store.db.run('ALTER TABLE user_prompts DROP COLUMN native_prompt_hash');
       store.close();
       store = new SessionStore(db, { syncOpsEnabled: false });
+      const schemaNames = (store.db.query(`SELECT name FROM sqlite_master
+        WHERE name IN ('remember_deleted_transcript_prompt', 'workspace_prompt_sources')`).all() as Array<{ name: string }>)
+        .map(row => row.name).sort();
+      expect(schemaNames).toEqual(['remember_deleted_transcript_prompt', 'workspace_prompt_sources']);
       const receipt = store.saveNativeUserPrompt('old-session', sid, 'lost-response-turn', 'again');
       const second = new SessionStore(db, { syncOpsEnabled: false });
       try {
