@@ -14,6 +14,7 @@ import os
 import platform
 import re
 
+from . import snapshot
 from .period import PT, session_block
 
 # copied from parse_transcripts.py:16 and :40 (glob patterns)
@@ -42,6 +43,20 @@ def _project_dir(f, pattern):
     return os.path.relpath(f, root).split(os.sep)[0]
 
 
+def claude_files(s, pattern=CLAUDE_GLOB):
+    """The Claude Code transcript files to read: modified at or after `s` (None = all), without claude-mem's own
+    observer sessions. Those are the note-taker's work, priced separately from observations, never agent cost
+    (src/services/prompt-import/token-usage.ts leaves them out the same way). Their project folder is the
+    observer-sessions dir encoded as Claude Code does, or one of its subfolders."""
+    observer = re.sub(r"[^a-zA-Z0-9]", "-", os.path.join(snapshot.data_dir(), "observer-sessions"))
+    files = []
+    for f in glob.glob(os.path.expanduser(pattern), recursive=True):
+        proj = _project_dir(f, pattern)
+        if proj == observer or proj.startswith(observer + "-"): continue
+        if s is None or dt.datetime.fromtimestamp(os.path.getmtime(f), PT) >= s: files.append(f)
+    return files
+
+
 def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
     """Claude Code assistant lines in [s, e) deduped on (message.id, requestId).
 
@@ -49,8 +64,7 @@ def collect_claude(s, e, session=None, pattern=CLAUDE_GLOB):
     plan 1.2). Returns (rows, stats)."""
     seen = set(); rows = []; dropped = 0
     # copied from parse_transcripts.py:16-17 (mtime prefilter); skipped when there is no window
-    files = [f for f in glob.glob(os.path.expanduser(pattern), recursive=True)
-             if s is None or dt.datetime.fromtimestamp(os.path.getmtime(f), PT) >= s]
+    files = claude_files(s, pattern)
     for f in files:
         proj = _project_dir(f, pattern)
         with open(f, encoding="utf-8", errors="ignore") as fh:

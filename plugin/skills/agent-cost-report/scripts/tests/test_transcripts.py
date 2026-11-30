@@ -5,9 +5,10 @@ import platform
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 import _paths
-from acr import period, transcripts
+from acr import behavior, period, transcripts
 from acr.period import PT
 
 
@@ -119,6 +120,29 @@ class Collector(unittest.TestCase):
         self.assertEqual([(r["input"], r["cache_read"], r["output"]) for r in rows], [(30000, 20000, 10000), (10000, 0, 1000)])
         self.assertEqual(sum(r["input"] + r["cache_read"] for r in rows), 360000 - 300000)   # only in-window growth, never the pre-window 300k
 
+    def _add_observer_transcripts(self):
+        """Two observer-session transcripts for a data dir of /data/cm: the observer-sessions dir and one subfolder."""
+        src = os.path.join(self.tmp, "projects", "-workspace-proj-a", "sess-aaaa.jsonl")
+        for folder, sid in (("-data-cm-observer-sessions", "obs-1"), ("-data-cm-observer-sessions--812", "obs-2")):
+            d = os.path.join(self.tmp, "projects", folder); os.makedirs(d); self.addCleanup(shutil.rmtree, d)
+            with open(src) as fh, open(os.path.join(d, f"{sid}.jsonl"), "w") as out:
+                out.write(fh.read().replace("sess-aaaa", sid).replace('"msg_', f'"{sid}_msg_'))
+
+    @mock.patch.dict(os.environ, {"CLAUDE_MEM_DATA_DIR": "/data/cm"})
+    def test_observer_session_transcripts_are_not_agent_usage(self):
+        before = self.collect()["rows"]
+        self._add_observer_transcripts()
+        rows = self.collect()["rows"]
+        self.assertFalse({"obs-1", "obs-2"} & {r["session"] for r in rows})
+        self.assertEqual(len(rows), len(before))
+
+    @mock.patch.dict(os.environ, {"CLAUDE_MEM_DATA_DIR": "/data/cm"})
+    def test_behavior_scan_skips_observer_session_transcripts(self):
+        self._add_observer_transcripts()
+        sessions, _ = behavior.scan(None, None, pattern=self.claude_glob)
+        self.assertIn("sess-aaaa", sessions)
+        self.assertFalse({"obs-1", "obs-2"} & set(sessions))
+
     def _add_codex_rollout(self):
         uid = "01a1f983-0bc8-7b60-a091-294b74858092"
         d = os.path.join(self.tmp, "codex", "sessions", "2026", "09", "18"); name = f"rollout-2026-09-18T09-00-00-{uid}.jsonl"
@@ -148,7 +172,6 @@ class Collector(unittest.TestCase):
         self.assertEqual(doc["collector"]["dedup_dropped"], 1)
         self.assertEqual(doc["window"]["session"], "sess-aaaa")
         self.assertIsNone(doc["window"]["start_pt"])
-
 
     def test_window_outside_fixture_dates_yields_no_rows(self):
         w = period.resolve_window("2026-09-20", "2026-09-21", now=self.now)
