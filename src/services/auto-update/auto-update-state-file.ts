@@ -140,13 +140,13 @@ export interface AutoUpdateAttemptOutcome {
   failureStage?: string;
   message?: string;
   /**
-   * The one command that puts the install right. The supervisor and the
+   * The command that repairs or retries the update. The supervisor and the
    * worker's gate 3 set it on every restore_failed outcome they record, with
    * fixCommandWhen, by the rule that names it in `message`
    * (auto-update-apply.ts), so the doctor row and the SessionStart notice never
-   * parse the message. Absent on every other result, and on a restore_failed
-   * outcome written before it existed (autoUpdateFixOfOutcome names the
-   * forward fix for that one).
+   * parse the message. When a supervisor never starts, gate 3 also records
+   * the command for an optional manual retry. Older restore_failed outcomes
+   * without a command use the forward fix from autoUpdateFixOfOutcome.
    */
   fixCommand?: string;
   /** When to run fixCommand. Absent in a file written before it was recorded, which reads as now. */

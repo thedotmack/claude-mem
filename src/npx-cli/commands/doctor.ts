@@ -16,6 +16,7 @@ import { IS_WINDOWS, installedPluginsPath, marketplaceDirectory, readPluginVersi
 import { getWorkerBaseUrl, resolvePluginRoot, withWorkerAuth, type PluginRootResolution } from '../../shared/worker-utils.js';
 import {
   AUTO_UPDATE_OFF_DECISIONS,
+  AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE,
   AutoUpdateCheckError,
   claudeCodeBackgroundUpdateSetting,
   describeAutoUpdateDecision,
@@ -27,6 +28,7 @@ import {
 import { readClaudeMemInstallShape, type ClaudeMemInstallShape } from '../../services/auto-update/auto-update-install-shape.js';
 import {
   autoUpdateBrokenInstall,
+  autoUpdateFixCommand,
   autoUpdateFixInstruction,
   autoUpdateStatePath,
   describeAutoUpdateBrokenInstall,
@@ -787,8 +789,9 @@ export function autoUpdateDoctorSources(pluginRoot: PluginRootResolution | null)
  *    check's own gates 1 and 2, only while the worker has recorded none, and
  *    says so;
  *  - the installed version, the promoted version last seen, the last check;
- *  - the last attempt, with its stage, and whether a worker has since shown
- *    the install works; an attempt in flight;
+ *  - the last attempt and its stage, an optional manual retry for the current
+ *    promotion, and whether a worker has since shown the install works;
+ *    an attempt in flight;
  *  - Claude Code's own background update of claude-mem's marketplace as
  *    Claude Code reads it now, and what claude-mem last did with it;
  *  - with no state file, that no check has run here yet.
@@ -834,7 +837,19 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
     if (state.inFlightAttempt !== null) lines.push(describeAttemptInFlight(state.inFlightAttempt, sources));
   }
   lines.push(describeClaudeCodeBackgroundUpdate(state, sources));
-  if (broken !== null) lines.push(autoUpdateFixInstruction(broken.fix, targetVersionOf(broken)));
+  const lastAttempt = state?.lastAttemptOutcome;
+  if (broken !== null) {
+    lines.push(autoUpdateFixInstruction(broken.fix, targetVersionOf(broken)));
+  } else if (
+    state?.inFlightAttempt === null &&
+    lastAttempt?.result === 'failed' &&
+    lastAttempt.failureStage === AUTO_UPDATE_SUPERVISOR_NEVER_STARTED_STAGE &&
+    lastAttempt.previousVersion === sources.installedVersion &&
+    lastAttempt.targetVersion === state.lastSeenPromotedVersion
+  ) {
+    const command = lastAttempt.fixCommand ?? autoUpdateFixCommand(lastAttempt.targetVersion);
+    lines.push(`To retry the update manually, run \`${command}\`.`);
+  }
 
   return { name, status: warnings.length > 0 ? 'warn' : 'ok', detail: lines.join('\n'), required: false };
 }
