@@ -59,7 +59,7 @@ async function runFixture(env: Record<string, string> = {}) {
   // Just past the 1600-candidate semantic work cap: enough to reach the cap, small
   // enough that cap-scenario fixtures stay inside their test timeout.
   const excludedCount = cap ? 2048 : 140;
-  let first, second, third;
+  let expired: number | undefined, first, second, third;
   if (sparseCategory) {
     // Each table starts at ID 1. Full categories must not hide the sparse
     // category, and hydration caches must keep their identities distinct.
@@ -70,8 +70,8 @@ async function runFixture(env: Record<string, string> = {}) {
     for (let n = 0; n < excludedCount; n++) make('Excluded ' + n, false, false, true);
     for (let n = 1; n < 25; n++) makeCategory(sparseCategory, cap);
   } else {
-    // The partial-page fallback must not reintroduce an expired keyword match.
-    if (cap) make('Expired keyword match', true, true, true);
+    // Typed search surfaces exact keyword matches regardless of age (#6539).
+    if (cap) expired = make('Expired keyword match', true, true, true);
     first = make('First semantic match', true, env.DUPLICATE_KEYWORD === '1');
     for (let i = 0; i < excludedCount; i++) make('Excluded ' + i, false);
     second = make('Second matching memory', true, cap);
@@ -128,7 +128,7 @@ async function runFixture(env: Record<string, string> = {}) {
       results.push({ pipeline, ids: allIds.observations, allIds, calls: [...calls], windows: [...windows],
         hydrated: [...hydrated], hydratedByCategory: structuredClone(hydratedByCategory), budgetReached: result.semanticBudgetReached });
     }
-    return { first, second, third, wanted, results };
+    return { expired, first, second, third, wanted, results };
   } finally {
     transport.callTool = originalCallTool;
     server?.closeAllConnections();
@@ -229,7 +229,7 @@ describe('unified semantic candidates after row filtering', () => {
       for (const row of result.results) {
         expect(row.ids[0]).toBe(result.first);
         expect(row.ids).toHaveLength(2);
-        expect([result.second, result.third]).toContain(row.ids[1]);
+        expect([result.expired, result.second, result.third]).toContain(row.ids[1]);
         expect(new Set(row.ids).size).toBe(row.ids.length);
         expect(row.calls.length).toBeLessThanOrEqual(10);
         expect(row.calls.reduce((total: number, call: { n_results: number }) => total + call.n_results, 0)).toBeLessThanOrEqual(13100);

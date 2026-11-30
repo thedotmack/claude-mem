@@ -7,6 +7,7 @@ import { SQLiteSearchStrategy } from './strategies/SQLiteSearchStrategy.js';
 import { HybridSearchStrategy } from './strategies/HybridSearchStrategy.js';
 
 import type {
+  DateRange,
   StrategySearchOptions,
   StrategySearchResult,
   ObservationSearchResult,
@@ -32,6 +33,19 @@ function copyCategory<K extends SearchCategory>(
   category: K
 ): void {
   target[category] = source[category];
+}
+
+function fuseCategory<K extends SearchCategory>(
+  target: SearchResults,
+  semantic: SearchResults,
+  keyword: SearchResults,
+  category: K,
+  limit: number
+): void {
+  const semanticRows = semantic[category] as SearchResults[K][number][];
+  const keywordRows = keyword[category] as SearchResults[K][number][];
+  target[category] = fuseByReciprocalRank(semanticRows, keywordRows)
+    .slice(0, Math.max(limit, semanticRows.length)) as SearchResults[K];
 }
 
 interface SearchRequestInput {
@@ -64,6 +78,33 @@ export function assertSearchHasQueryOrFilter(input: SearchRequestInput): void {
   if (!isPresent(input.query) && !hasFilter) {
     throw new AppError('Either query or filters required for search', 400, 'INVALID_SEARCH_REQUEST');
   }
+}
+
+/** Same constant as the server's searchHybrid (src/storage/postgres/observations.ts). */
+export const RRF_K = 60;
+
+/** Minimum candidates per leg when fusing semantic and keyword rankings. */
+export const FUSION_CANDIDATE_DEPTH = 50;
+
+/** Reciprocal rank fusion of the semantic and keyword legs; ties go to the newer row. */
+export function fuseByReciprocalRank<T extends { id: number; created_at_epoch?: number }>(
+  semantic: T[],
+  keyword: T[]
+): T[] {
+  const scores = new Map<number, { row: T; score: number }>();
+  for (const leg of [semantic, keyword]) {
+    leg.forEach((row, index) => {
+      const entry = scores.get(row.id) ?? { row, score: 0 };
+      entry.score += 1 / (RRF_K + index + 1);
+      scores.set(row.id, entry);
+    });
+  }
+  return [...scores.values()]
+    .sort((a, b) =>
+      b.score - a.score
+      || (b.row.created_at_epoch ?? 0) - (a.row.created_at_epoch ?? 0)
+    )
+    .map(entry => entry.row);
 }
 
 export class SearchOrchestrator {
@@ -104,6 +145,21 @@ export class SearchOrchestrator {
     return await this.chromaStrategy.search(options);
   }
 
+  /**
+   * Date range for the SQLite keyword leg. Typed searches read keyword matches from
+   * all history unless an explicit `dateRange` was given; automatic injection sets
+   * `keywordRecencyWindow` so stale rows outside the recency window are not injected.
+   */
+  resolveKeywordDateRange(
+    options: Pick<StrategySearchOptions, 'dateRange' | 'keywordRecencyWindow' | 'ignoreDefaultRecencyWindow'>
+  ): DateRange | undefined {
+    if (!options.dateRange && options.keywordRecencyWindow
+      && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0) {
+      return { start: Date.now() - this.defaultRecencyWindowMs };
+    }
+    return options.dateRange;
+  }
+
   private async executeWithFallback(
     options: NormalizedParams
   ): Promise<StrategySearchResult> {
@@ -118,11 +174,17 @@ export class SearchOrchestrator {
 
     if (this.chromaStrategy) {
       logger.debug('SEARCH', 'Orchestrator: Using Chroma semantic search', {});
-      // Supplement genuinely empty categories before paging; an exhausted
-      // semantic page must not switch to a different keyword result set.
+      // Supplement/fuse before paging; an exhausted semantic page must not
+      // switch to a different keyword result set.
       const offset = Number(options.offset ?? 0);
       const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-      const candidateOptions = { ...options, offset: 0, limit: offset + limit };
+      const fuse = options.orderBy === undefined || options.orderBy === 'relevance';
+      const candidateOptions = {
+        ...options,
+        offset: 0,
+        limit: offset + limit,
+        ...(fuse ? { orderBy: 'relevance' as const, fusionCandidates: FUSION_CANDIDATE_DEPTH } : {}),
+      };
       let chromaResult: StrategySearchResult;
       try {
         chromaResult = await this.searchChroma(candidateOptions);
@@ -133,7 +195,15 @@ export class SearchOrchestrator {
           errorObj
         );
       }
-      const supplemented = await this.supplementEmptyCategories({ ...sqliteOptions, offset: 0, limit: offset + limit }, chromaResult);
+      const supplemented = await this.supplementEmptyCategories(
+        {
+          ...sqliteOptions,
+          offset: 0,
+          limit: offset + limit,
+          ...(fuse ? { orderBy: 'relevance' as const } : {}),
+        },
+        chromaResult
+      );
       return {
         ...supplemented,
         results: {
@@ -149,20 +219,22 @@ export class SearchOrchestrator {
     // instead of an empty result that reads as "no matches" (#4284). Knowledge
     // corpus builds with a query filter reach this path.
     logger.debug('SEARCH', 'Orchestrator: Chroma not configured, falling back to SQLite', {});
-    return await this.sqliteStrategy.search(sqliteOptions);
+    return await this.sqliteStrategy.search({
+      ...sqliteOptions,
+      dateRange: this.resolveKeywordDateRange(sqliteOptions),
+    });
   }
 
   /**
-   * The one Chroma-empty fallback policy, shared by this pipeline and SearchManager.search().
-   * Chroma answers with a single top-N query across every document type, so a requested
-   * category can come back empty even though SQLite would find rows: for a CJK query the
-   * prompts crowd out the observations, and a date window or an obs_type filter can drop
-   * every hit. When every requested category is empty, fall back to SQLite entirely;
-   * otherwise refill each empty category from SQLite and keep Chroma's results for the rest.
-   * No recency window is applied on the SQLite side: an exact keyword hit older than 90 days
-   * is the row this exists to surface, and the no-Chroma path applies none either.
-   * At the semantic work cap, also fill partial pages without dropping their
-   * semantic rows. These additions honor the active date window and row filters.
+   * Combines Chroma semantic candidates with SQLite/FTS5 keyword matches, shared by
+   * this pipeline and SearchManager.search().
+   * On relevance order, every requested category fuses both legs with reciprocal rank
+   * fusion (RRF_K = 60, matching the server's searchHybrid) so exact keyword matches
+   * are never dropped when Chroma fills the page. On date orders, Chroma's empty
+   * categories and work-cap partial pages are refilled from SQLite (full date-ordered
+   * keyword merging happens in SearchManager.mergeKeywordMatchesByDate).
+   * Typed searches read keyword matches from all history unless an explicit dateRange
+   * is set; automatic injection passes keywordRecencyWindow to keep the recency window.
    */
   async supplementEmptyCategories(
     options: StrategySearchOptions,
@@ -173,9 +245,16 @@ export class SearchOrchestrator {
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
     const emptyCategories = requestedCategories
       .filter(category => chromaResult.results[category].length === 0);
+    // Relevance order fuses the keyword leg into every requested category (reciprocal
+    // rank fusion, same k as the server), so an exact keyword match is never left out
+    // just because Chroma filled the page. Date orders merge keywords elsewhere.
+    const fuse = options.orderBy === undefined || options.orderBy === 'relevance';
     const refillCategories = requestedCategories.filter(category =>
-      chromaResult.results[category].length === 0
+      fuse
+      || chromaResult.results[category].length === 0
       || (chromaResult.semanticBudgetReached && chromaResult.results[category].length < limit));
+    // A typed search reads keywords from all history; automatic injection keeps the window.
+    const keywordWindow = this.resolveKeywordDateRange(options);
 
     if (refillCategories.length === 0) {
       return chromaResult;
@@ -183,7 +262,11 @@ export class SearchOrchestrator {
 
     if (emptyCategories.length === requestedCategories.length) {
       logger.debug('SEARCH', 'Orchestrator: Chroma returned zero matches for every requested category; falling back to SQLite', {});
-      return await this.sqliteStrategy.search(options);
+      return await this.sqliteStrategy.search({
+        ...options,
+        ...(fuse ? { orderBy: 'relevance' as const } : {}),
+        dateRange: keywordWindow,
+      });
     }
 
     logger.debug('SEARCH', 'Orchestrator: Supplementing semantic categories from SQLite', {
@@ -194,15 +277,21 @@ export class SearchOrchestrator {
     let supplemented = false;
     for (const category of refillCategories) {
       const semanticRows = chromaResult.results[category];
-      // Empty categories keep the existing all-history fallback. A partial
-      // page at the work cap must retain its active semantic date window.
-      const dateRange = semanticRows.length > 0 && !options.dateRange
-        && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
-        ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
-      const sqliteResult = await this.sqliteStrategy.search({ ...options, dateRange, searchType: category });
+      const keywordLimit = fuse && semanticRows.length > 0
+        ? Math.max(limit, semanticRows.length, FUSION_CANDIDATE_DEPTH)
+        : limit;
+      const sqliteResult = await this.sqliteStrategy.search({
+        ...options,
+        ...(fuse ? { orderBy: 'relevance' as const } : {}),
+        limit: keywordLimit,
+        dateRange: keywordWindow,
+        searchType: category,
+      });
       if (sqliteResult.results[category].length > 0) {
         if (semanticRows.length === 0) {
           copyCategory(mergedResults, sqliteResult.results, category);
+        } else if (fuse) {
+          fuseCategory(mergedResults, chromaResult.results, sqliteResult.results, category, limit);
         } else {
           const seen = new Set(semanticRows.map(row => row.id));
           const rows = [...semanticRows, ...sqliteResult.results[category].filter(row => {

@@ -24,7 +24,7 @@ import {
   SEARCH_CONSTANTS
 } from './search/index.js';
 import type { SearchResults, StrategySearchResult, DateRange } from './search/index.js';
-import { assertSearchHasQueryOrFilter } from './search/SearchOrchestrator.js';
+import { assertSearchHasQueryOrFilter, FUSION_CANDIDATE_DEPTH } from './search/SearchOrchestrator.js';
 import { isCategoryRequested } from './search/types.js';
 import { ResultFormatter } from './search/ResultFormatter.js';
 import { ChromaUnavailableError } from './search/errors.js';
@@ -585,6 +585,7 @@ export class SearchManager {
           orderBy: options.orderBy ?? 'relevance',
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
+          ...(!dateOrdered ? { fusionCandidates: FUSION_CANDIDATE_DEPTH } : {}),
         });
       } catch (chromaError) {
         const errorObject = chromaError instanceof Error ? chromaError : new Error(String(chromaError));
@@ -642,21 +643,25 @@ export class SearchManager {
       if (!this.chromaSync) {
         logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
       }
+      const fallbackDateRange = this.orchestrator.resolveKeywordDateRange(options);
+      const fallbackOptions = fallbackDateRange === options.dateRange
+        ? options
+        : { ...options, dateRange: fallbackDateRange };
       try {
         if (searchObservations) {
           observations = this.contextReader
-            ? await this.contextReader.searchObservations(query, { ...options, type: effectiveObsType, concepts, files })
-            : this.sessionSearch.searchObservations(query, { ...options, type: effectiveObsType, concepts, files });
+            ? await this.contextReader.searchObservations(query, { ...fallbackOptions, type: effectiveObsType, concepts, files })
+            : this.sessionSearch.searchObservations(query, { ...fallbackOptions, type: effectiveObsType, concepts, files });
         }
         if (searchSessions) {
           sessions = this.contextReader
-            ? await this.contextReader.searchSessions(query, options)
-            : this.sessionSearch.searchSessions(query, options);
+            ? await this.contextReader.searchSessions(query, fallbackOptions)
+            : this.sessionSearch.searchSessions(query, fallbackOptions);
         }
         if (searchPrompts) {
           prompts = this.contextReader
-            ? await this.contextReader.searchUserPrompts(query, options)
-            : this.sessionSearch.searchUserPrompts(query, options);
+            ? await this.contextReader.searchUserPrompts(query, fallbackOptions)
+            : this.sessionSearch.searchUserPrompts(query, fallbackOptions);
         }
       } catch (ftsError) {
         const errorObject = ftsError instanceof Error ? ftsError : new Error(String(ftsError));

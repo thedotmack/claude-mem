@@ -98,6 +98,16 @@ export interface ExtendedSearchOptions extends SearchOptions {
    * lose everything older than 90 days each time it is rebuilt.
    */
   ignoreDefaultRecencyWindow?: boolean;
+  /**
+   * Apply the recency window to the keyword (FTS5) leg too. Typed searches read keyword
+   * matches from all history; automatic injection sets this so stale rows are not pasted in.
+   */
+  keywordRecencyWindow?: boolean;
+  /**
+   * Minimum already-hydrated candidates to retain from Chroma for reciprocal rank fusion.
+   * Does not trigger extra Chroma widening calls beyond `offset + limit`.
+   */
+  fusionCandidates?: number;
 }
 
 export type SearchStrategyHint = 'chroma' | 'sqlite' | 'hybrid' | 'auto';

@@ -848,7 +848,7 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     }));
   });
 
-  it('does not touch SQLite when every requested category already has Chroma matches', async () => {
+  it('only queries SQLite for requested categories when Chroma already has matches', async () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
     const searchUserPrompts = mock(() => []);
@@ -867,7 +867,8 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     const result = await manager.search({ query: 'テスト', type: 'prompts', format: 'json', limit: 10 });
 
     expect(searchObservations).not.toHaveBeenCalled();
-    expect(searchUserPrompts).not.toHaveBeenCalled();
+    expect(searchSessions).not.toHaveBeenCalled();
+    expect(searchUserPrompts).toHaveBeenCalledTimes(1);
     expect(result.prompts).toEqual([userPrompt]);
     expect(result.totalResults).toBe(1);
   });

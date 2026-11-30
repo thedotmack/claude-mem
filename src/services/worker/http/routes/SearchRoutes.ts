@@ -688,6 +688,7 @@ export class SearchRoutes extends BaseRouteHandler {
         ...(projects.length > 0 ? { projects } : {}),
         limit: String(limit),
         format: 'json',
+        keywordRecencyWindow: true,
         ...(platformSource ? { platformSource } : {}),
       });
     } catch (error) {

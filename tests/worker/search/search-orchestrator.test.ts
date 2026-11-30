@@ -93,14 +93,14 @@ describe('SearchOrchestrator Chroma zero fallback', () => {
     expect(result.results.observations).toEqual([observation]);
   });
 
-  it('keeps non-empty Chroma matches final', async () => {
+  it('fuses non-empty Chroma matches with SQLite keywords on relevance order and skips SQLite on date order', async () => {
     const recentObservation = { ...observation, created_at_epoch: Date.now() };
     const queryChroma = mock(() => Promise.resolve({
       ids: [21],
       distances: [0.1],
       metadatas: [{ sqlite_id: 21, doc_type: 'observation', created_at_epoch: recentObservation.created_at_epoch }],
     }));
-    const searchObservations = mock(() => [observation]);
+    const searchObservations = mock(() => []);
     const orchestrator = new SearchOrchestrator(
       {
         searchObservations,
@@ -116,17 +116,31 @@ describe('SearchOrchestrator Chroma zero fallback', () => {
       { queryChroma } as any,
     );
 
-    const result = await orchestrator.search({
+    const relevanceResult = await orchestrator.search({
       query: 'legacy docs',
       searchType: 'observations',
       project: 'orchestrator-project',
       limit: 5,
     });
 
+    expect(searchObservations).toHaveBeenCalledTimes(1);
+    expect(relevanceResult.usedChroma).toBe(true);
+    expect(relevanceResult.strategy).toBe('chroma');
+    expect(relevanceResult.results.observations).toEqual([recentObservation]);
+
+    searchObservations.mockClear();
+    const dateResult = await orchestrator.search({
+      query: 'legacy docs',
+      searchType: 'observations',
+      project: 'orchestrator-project',
+      orderBy: 'date_desc',
+      limit: 5,
+    });
+
     expect(searchObservations).not.toHaveBeenCalled();
-    expect(result.usedChroma).toBe(true);
-    expect(result.strategy).toBe('chroma');
-    expect(result.results.observations).toEqual([recentObservation]);
+    expect(dateResult.usedChroma).toBe(true);
+    expect(dateResult.strategy).toBe('chroma');
+    expect(dateResult.results.observations).toEqual([recentObservation]);
   });
 });
 
