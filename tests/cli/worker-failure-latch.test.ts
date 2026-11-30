@@ -23,6 +23,18 @@ function createStateDir(state: PersistedFailureState): string {
   return dataDir;
 }
 
+function writeInFlightAutoUpdate(dataDir: string, attempt: { startedAt: number; supervisorPid: number | null }): void {
+  writeFileSync(join(dataDir, 'auto-update-state.json'), JSON.stringify({
+    inFlightAttempt: {
+      targetVersion: '17.0.1',
+      previousVersion: '16.1.3',
+      supervisorPhase: 'installing-target',
+      supervisorDeadlineMs: 10 * 60 * 1000,
+      ...attempt,
+    },
+  }), 'utf-8');
+}
+
 function readState(dataDir: string): Required<PersistedFailureState> {
   return JSON.parse(readFileSync(join(dataDir, 'state', 'hook-failures.json'), 'utf-8'));
 }
@@ -177,6 +189,45 @@ describe('worker-unreachable fail-loud latch', () => {
     expect(new TextDecoder().decode(first.stderr)).not.toContain('claude-mem worker unreachable');
     expect(new TextDecoder().decode(second.stderr)).not.toContain('claude-mem worker unreachable');
     expect(readState(dataDir)).toEqual({ consecutiveFailures: 2, lastFailureAt: 1 });
+  });
+
+  it('does not escalate while an automatic update is restarting the worker (#6450)', () => {
+    const dataDir = createStateDir({ consecutiveFailures: 0, lastFailureAt: 0, thresholdTripped: false });
+    // This test process stands in for the live supervisor.
+    writeInFlightAutoUpdate(dataDir, { startedAt: Date.now(), supervisorPid: process.pid });
+
+    for (let hook = 1; hook <= 4; hook++) {
+      const result = recordFailure(dataDir, 3);
+      expect(result.exitCode).toBe(0);
+      expect(new TextDecoder().decode(result.stderr)).not.toContain('claude-mem worker unreachable');
+    }
+    expect(readState(dataDir)).toMatchObject({ consecutiveFailures: 4, thresholdTripped: false });
+
+    // The update finished but the worker is still down: the next hook warns.
+    writeFileSync(join(dataDir, 'auto-update-state.json'), JSON.stringify({ inFlightAttempt: null }), 'utf-8');
+    const afterUpdate = recordFailure(dataDir, 3);
+    expect(afterUpdate.exitCode).toBe(0);
+    expect(new TextDecoder().decode(afterUpdate.stderr)).toContain(
+      'claude-mem worker unreachable for 5 consecutive hooks'
+    );
+    expect(readState(dataDir)).toMatchObject({ consecutiveFailures: 5, thresholdTripped: true });
+  });
+
+  it('escalates when the in-flight update attempt is no longer running', () => {
+    // No supervisor recorded by the deadline.
+    const neverStartedDir = createStateDir({ consecutiveFailures: 2, lastFailureAt: 1, thresholdTripped: false });
+    writeInFlightAutoUpdate(neverStartedDir, { startedAt: Date.now() - 60 * 60 * 1000, supervisorPid: null });
+    expect(new TextDecoder().decode(recordFailure(neverStartedDir, 3).stderr)).toContain(
+      'claude-mem worker unreachable for 3 consecutive hooks'
+    );
+
+    // The recorded supervisor is gone.
+    const goneSupervisor = Bun.spawnSync([process.execPath, '-e', '']);
+    const interruptedDir = createStateDir({ consecutiveFailures: 2, lastFailureAt: 1, thresholdTripped: false });
+    writeInFlightAutoUpdate(interruptedDir, { startedAt: Date.now(), supervisorPid: goneSupervisor.pid });
+    expect(new TextDecoder().decode(recordFailure(interruptedDir, 3).stderr)).toContain(
+      'claude-mem worker unreachable for 3 consecutive hooks'
+    );
   });
 
   it('waits through recovery lock contention so the next outage can escalate', async () => {

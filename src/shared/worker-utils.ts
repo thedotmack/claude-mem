@@ -33,6 +33,11 @@ import { sanitizeEnv } from "../supervisor/env-sanitizer.js";
 import { killProcessTree } from "./kill-process-tree.js";
 import { writeJsonFileAtomic } from "./atomic-json.js";
 import { findMissingPluginDependencies } from "./plugin-dependency-closure.js";
+import {
+  AUTO_UPDATE_STATE_FILENAME,
+  readAutoUpdateStateFile,
+  readInFlightAttempt,
+} from "../services/auto-update/auto-update-state-file.js";
 
 function readTimeoutEnv(
   envName: string,
@@ -2187,6 +2192,19 @@ function getFailLoudThreshold(): number {
 }
 
 /**
+ * Whether an automatic update is restarting the worker on purpose (#6450):
+ * its attempt is in flight and its supervisor may still be working, by the
+ * rule doctor and the SessionStart launcher share (readInFlightAttempt). The
+ * supervisor clears the attempt only once a worker on the new version has
+ * finished starting, so the latch waits for that; an attempt past its
+ * deadline, or whose supervisor is gone, no longer reads as running.
+ */
+function autoUpdateIsRestartingWorker(): boolean {
+  const attempt = readAutoUpdateStateFile(path.join(DATA_DIR, AUTO_UPDATE_STATE_FILENAME)).state.inFlightAttempt;
+  return attempt !== null && readInFlightAttempt(attempt, Date.now(), isProcessAlive) === 'running';
+}
+
+/**
  * Closed enum of hook handler names allowed as the `hook_type` telemetry
  * property. Mirrors the scrub whitelist comment (scrub.ts), the CLI
  * disclosure (npx-cli/commands/telemetry.ts), and docs/public/telemetry.mdx —
@@ -2286,7 +2304,9 @@ export function resetWorkerUnreachableState(): void {
  * When the count first reaches the fail-loud threshold, the latch trips once
  * per outage: send hook_failed telemetry and write the notice to stderr as an
  * operator diagnostic. The user sees the notice through
- * consumeWorkerOutageNotice on the next synchronous hook.
+ * consumeWorkerOutageNotice on the next synchronous hook. While an automatic
+ * update is restarting the worker (autoUpdateIsRestartingWorker), the latch
+ * waits: the first unreachable hook after the attempt ends trips it.
  */
 export async function recordWorkerUnreachable(): Promise<number> {
   // The counter tracks consecutive hook invocations (processes), not individual
@@ -2317,7 +2337,10 @@ export async function recordWorkerUnreachable(): Promise<number> {
       notifiedSessionIds: state.notifiedSessionIds,
     };
     const threshold = getFailLoudThreshold();
-    shouldEscalate = next.consecutiveFailures >= threshold && !next.thresholdTripped;
+    // While an automatic update restarts the worker, the outage is planned:
+    // keep counting, but leave the latch for after the update's attempt ends.
+    shouldEscalate = next.consecutiveFailures >= threshold && !next.thresholdTripped
+      && !autoUpdateIsRestartingWorker();
     if (shouldEscalate) next.thresholdTripped = true;
     const statePersisted = writeHookFailureStateAtomic(next);
     shouldEscalate = shouldEscalate && statePersisted;
