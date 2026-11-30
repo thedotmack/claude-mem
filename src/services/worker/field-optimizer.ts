@@ -219,7 +219,7 @@ export async function optimizeField(
       toolName: context.toolName,
       originalChars: raw.length,
       returnedChars: trimmed?.length ?? 0,
-      reason: !trimmed ? 'empty-or-timeout' : 'cut-at-max-tokens',
+      reason: condensed?.truncated ? 'cut-at-max-tokens' : 'empty-or-timeout',
     });
     return value;
   }
