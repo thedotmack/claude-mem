@@ -78,6 +78,15 @@ test('several work products with titles arrive as one JSON string field', () => 
   assert.deepEqual(productsFromFields({ work_product: '/w/out/report.pdf' }).map((product) => product.title), ['report.pdf']);
 });
 
+test('a long title is cut by whole code points, so an emoji at the boundary survives', () => {
+  // 138 ASCII characters put an astral one across index 138–139, where a
+  // 139-unit cut lands inside its surrogate pair.
+  const title = `${'a'.repeat(138)}😀${'b'.repeat(10)}`;
+  const [product] = productsFromFields({ work_product: JSON.stringify([{ title, path: '/w/out/hero.png' }]) });
+  assert.equal(product.title, `${'a'.repeat(138)}😀…`);
+  assert.doesNotMatch(product.title, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+});
+
 test('local paths are absolute for the platform, with no .. part', () => {
   assert.equal(isLocalPath('C:\\work\\hero.png', win32.isAbsolute), true);
   assert.equal(isLocalPath('C:/work/report.pdf', win32.isAbsolute), true);

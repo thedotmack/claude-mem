@@ -28,6 +28,7 @@ import { useStore, useWorkspace, type FocusArtwork } from '@/store'
 import { themeChoiceInUse } from '@/store/slices/view-slice'
 import { TEAMBRAIN_START_URL } from '../../../viewer/constants/promo'
 import { MEMORY_PLACE, MEMORY_SETTINGS_ADDRESS } from '../../../app-places'
+import { CMEM_ACCOUNT_URL } from '../../../../shared/setup-funnel.ts'
 
 /** Each theme choice's words and mark. "Light mode", not "Light": the catalogs already give "Light" another meaning. */
 const THEME_CHOICE_LOOK: Record<ThemeChoice, { words: (t: Translate) => string; icon: LucideIcon }> = {
@@ -48,8 +49,6 @@ const ARTWORK_CHOICES = Object.keys(ARTWORK_WORDS) as FocusArtwork[]
 const WORKSPACE_CHOICES = ['theme', 'language', 'artwork', 'team', 'help', 'developer'] as const
 type WorkspaceChoice = (typeof WORKSPACE_CHOICES)[number]
 
-/** Billing, cancel, card and synced devices live on cmem.ai; cloud viewer accounts land here and have no other way there. */
-const ACCOUNT_AND_BILLING_URL = 'https://cmem.ai/account'
 const DOCUMENTATION_URL = 'https://docs.claude-mem.ai'
 
 /** Codex's list row: the whole row is the control (no box of its own: the Button's edge is off), a hairline between rows. */
@@ -195,7 +194,7 @@ export function Workspace() {
           {/* Cloud viewer only (R18.1); My Work served from this computer has no cmem.ai account to manage. */}
           {cloud && (
             <Req ids={['R18.1']}>
-              <LinkRow icon={CreditCardIcon} title={t('Account & billing')} href={ACCOUNT_AND_BILLING_URL} external />
+              <LinkRow icon={CreditCardIcon} title={t('Account & billing')} href={CMEM_ACCOUNT_URL} external />
             </Req>
           )}
         </div>

@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { logger } from '../../../../src/utils/logger.js';
+import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { defaultAutoRefresh, WorkViewRoutes } from '../../../../src/services/worker/http/routes/WorkViewRoutes.js';
 import { SetupScan } from '../../../../src/services/prompt-import/setup-scan.js';
 import { SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, type SetupInstallCatalog } from '../../../../src/shared/setup-install.js';
@@ -24,10 +25,10 @@ let routes: WorkViewRoutes;
 let origin: string;
 
 async function start(autoRefresh: unknown = null, resumeSetup: () => Promise<void> = async () => {}, setupScan: SetupScan | null = null,
-  databasePath = join(FIXTURE_HOME, 'no-work-state.db')) {
+  databasePath = join(FIXTURE_HOME, 'no-work-state.db'), ledgerDir: string | null = null) {
   routes = new WorkViewRoutes({
     databasePath, reviewPath: ':memory:', pollIntervalMs: 20,
-    humanCopy: null, ledgerDir: null, setupScan, setupStatePath: statePath, settingsPath, autoRefresh: autoRefresh as never, resumeSetup,
+    humanCopy: null, ledgerDir, setupScan, setupStatePath: statePath, settingsPath, autoRefresh: autoRefresh as never, resumeSetup,
   });
   const app = express();
   app.use(express.json());
@@ -662,5 +663,36 @@ describe('the first synced memory in the setup state', () => {
     await stop();
     await start(null, undefined, null, path);
     expect((await state()).memorySynced).toBe(true);
+  });
+});
+
+describe("the funnel's work list", () => {
+  it('drops a conversation key it cannot read instead of failing the whole snapshot', async () => {
+    const ledgerDir = mkdtempSync(join(scratchRoot, 'setup-work-keys-'));
+    const databasePath = join(ledgerDir, 'work.db');
+    const store = new SessionStore(databasePath);
+    store.db.prepare('INSERT INTO sdk_sessions (content_session_id, project, platform_source, started_at, started_at_epoch) VALUES (?,?,?,?,?)')
+      .run('sess-1', 'home', 'claude-code', '2026-01-01T00:00:00.000Z', 1_780_000_000_000);
+    const sessionDbId = (store.db.query('SELECT id FROM sdk_sessions').get() as { id: number }).id;
+    store.db.prepare('INSERT INTO user_prompts (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch) VALUES (?,?,?,?,?,?)')
+      .run(sessionDbId, 'sess-1', 1, 'ask', '2026-01-01T00:01:00.000Z', 1_780_000_060_000);
+    store.close();
+    // The groups file is read as JSON with no shape check, and a shared member
+    // arrives from another device, so a key that is not a conversation key can
+    // reach the funnel. It names no conversation; the rest of the list is kept.
+    const key = JSON.stringify(['conversation', 'claude-code', 'sess-1']);
+    writeFileSync(join(ledgerDir, 'request-groups.json'), JSON.stringify({
+      version: 1, updatedAt: null, ignored: {},
+      conversations: { [key]: 'g_000000000001', 'not a conversation key': 'g_000000000001' },
+      groups: { g_000000000001: { title: 'Ship the funnel', anchor: key } },
+    }));
+    await start(null, undefined, null, databasePath, ledgerDir);
+    const response = await fetch(`${origin}/api/work-view`);
+    expect(response.status).toBe(200);
+    expect((await response.json()).setup.work).toEqual([{
+      groupId: 'g_000000000001', title: 'Ship the funnel', platform: 'claude-code',
+      lastActiveAt: new Date(1_780_000_060_000).toISOString(), progressPercent: null,
+    }]);
+    rmSync(ledgerDir, { recursive: true, force: true });
   });
 });

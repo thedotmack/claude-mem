@@ -5,6 +5,9 @@ export const setupZh: Record<string, string> = {
   "Add saved memories from all my projects to my CMEM account.": "将我所有项目中已保存的记忆添加到我的 CMEM 账户。",
   "Add saved memories": "添加已保存的记忆",
   "Try adding your saved memories again. Your account keeps each memory once.": "请再次尝试添加已保存的记忆。每条记忆只会在您的账户中保存一次。",
+  "Your CMEM account’s plan doesn’t include importing saved memories: {reason}": "您的 CMEM 账户套餐不包含导入已保存记忆的功能：{reason}",
+  "Your CMEM account’s plan doesn’t include importing saved memories.": "您的 CMEM 账户套餐不包含导入已保存记忆的功能。",
+  "Open CMEM account": "打开 CMEM 账户",
   // Cardless Cloud Sync trial and private Work View
   "Sync saved prompts, memories and summaries to your private account, along with Work View groups, progress, reviews and published links.": "将已保存的提示、记忆和摘要同步到您的私人账户，同时同步工作视图中的分组、进度、审阅和已发布的链接。",
   'No card needed for your first {days} days. Continue for {price}/month if you choose.': '无需银行卡，首次试用 {days} 天。试用后可选择以每月 {price} 继续使用。',

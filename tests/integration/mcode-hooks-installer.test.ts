@@ -112,6 +112,22 @@ describe('installMCode / uninstallMCode', () => {
     expect(readFileSync(hooksFile, 'utf-8')).toBe('[]');
     expect(String(error.mock.calls[0]?.[0])).toContain('refusing to overwrite');
   });
+
+  test('refuses an event that is not a list instead of spreading it into characters', () => {
+    const error = quiet();
+    const dataDir = scratchDataDir();
+    const hooksFile = path.join(dataDir, 'hooks.json');
+    // MiniMax Code reads "hooks" as one list per event. A string here is a broken file,
+    // and appending to it without this check rewrote it as ["a","u","d","i","t", …].
+    const original = JSON.stringify({ enabled: true, hooks: { PostToolUse: 'audit --log' } }, null, 2);
+    writeFileSync(hooksFile, original);
+    expect(installMCode(dataDir)).toBe(1);
+    expect(readFileSync(hooksFile, 'utf-8')).toBe(original);
+    // quiet() re-spies console.error per test and the calls accumulate, so read the last one.
+    const failure = String(error.mock.calls.at(-1)?.[0]);
+    expect(failure).toContain('"hooks.PostToolUse"');
+    expect(failure).toContain('not a JSON array');
+  });
 });
 
 describe('readMCodeStatus', () => {

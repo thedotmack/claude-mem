@@ -253,11 +253,13 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         // No `resume`: a resumed session already has its timeline (#4423).
         'SessionStart.1.0': claudeExecHook(['hook', 'claude-code', 'context'], { timeout: 60 }, 'startup|clear|compact'),
         // Self-heal for marketplace-only installs (SPIKE Decision 1): compile the
-        // launcher onto PATH when it is missing or stale. `startup` only.
+        // launcher onto PATH when it is missing or stale. Runs on all
+        // SessionStart sources so `/plugin` update + `/reload-plugins` followed
+        // by `/clear`, `/compact`, or `resume` still self-heals (#4969).
         // Synchronous (no `async`): Claude Code shows a sync hook's
         // systemMessage to the user, which is how a failed self-heal is reported.
         'SessionStart.2.0': {
-          groupMatcher: 'startup',
+          groupMatcher: 'startup|resume|clear|compact',
           entry: { type: 'command', ...buildEnsureLauncherExecHook(), timeout: ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS },
         },
         'UserPromptSubmit.0.0': claudeExecHook(['hook', 'claude-code', 'session-init'], { timeout: SESSION_INIT_HOOK_TIMEOUT_SECONDS }),

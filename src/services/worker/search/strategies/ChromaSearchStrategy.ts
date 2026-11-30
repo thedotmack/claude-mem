@@ -56,7 +56,8 @@ export class ChromaSearchStrategy {
       platformSource,
       dateRange,
       orderBy = 'date_desc',
-      ignoreDefaultRecencyWindow = false
+      ignoreDefaultRecencyWindow = false,
+      keepCandidateWindow = false
     } = options;
 
     if (!query) {
@@ -78,7 +79,7 @@ export class ChromaSearchStrategy {
       searchObservations, searchSessions, searchPrompts,
       obsType, concepts, files, orderBy, limit, offset, project,
       projects: readKeys.length > 0 ? readKeys : undefined,
-      platformSource, dateRange, ignoreDefaultRecencyWindow
+      platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow
     });
   }
 
@@ -100,6 +101,7 @@ export class ChromaSearchStrategy {
       platformSource?: string;
       dateRange?: DateRange;
       ignoreDefaultRecencyWindow: boolean;
+      keepCandidateWindow: boolean;
     }
   ): Promise<StrategySearchResult> {
     const offset = Number(options.offset);
@@ -158,11 +160,12 @@ export class ChromaSearchStrategy {
       candidateLimit = Math.min(candidateLimit * 2, maxCandidates);
     }
 
+    const end = options.keepCandidateWindow ? undefined : offset + limit;
     return {
       results: {
-        observations: results.observations.slice(offset, offset + limit),
-        sessions: results.sessions.slice(offset, offset + limit),
-        prompts: results.prompts.slice(offset, offset + limit),
+        observations: results.observations.slice(offset, end),
+        sessions: results.sessions.slice(offset, end),
+        prompts: results.prompts.slice(offset, end),
       },
       usedChroma: true,
       strategy: 'chroma',
