@@ -6,11 +6,14 @@
  * matched, never stored twice, and counted as `fromMemory`).
  *
  * One scan runs at a time; a second start returns the running scan's state.
- * There is no time limit: the scan reports `done` only after every file is read.
+ * Reading has no time limit: the scan reports `done` only after every file is read.
+ * Organizing (the owner's own AI refreshing My Work) does: that refresh covers everything due on this install, which
+ * on an install with existing memory took 19 minutes at 98% (#6615). The scan waits ORGANIZING_WAIT_MS for it, or
+ * until the person chooses not to wait, then finishes and leaves the refresh running in the background.
  */
 
 import { logger } from '../../utils/logger.js';
-import type { SetupScanPhase } from '../../shared/setup-funnel.js';
+import { SETUP_ORGANIZING_STEPS, type SetupOrganizingStep, type SetupScanPhase } from '../../shared/setup-funnel.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import type { UsableAgent, UsableAgentId } from '../agent-runner/detect.js';
 import { observationTokenEconomics, scanTokenUsage, summarizeTokenUsage, type SetupTokenUsage } from './token-usage.js';
@@ -20,6 +23,12 @@ import { scanOwnerPrompts, scanWindowStart, type AgentScanSummary, type MemoryPr
 export const HOOK_MATCH_WINDOW_MS = 10 * 60_000;
 
 export type { SetupScanPhase };
+
+/** How long the scan waits at 98% for the owner's own AI before it finishes and the refresh goes on in the background. */
+export const ORGANIZING_WAIT_MS = 3 * 60_000;
+
+/** The owner's own AI organizing My Work. `onStep` names each refresh step as it starts. False: it cannot run here. */
+export type SetupLocalExtractor = (onStep: (step: string) => void) => Promise<boolean>;
 
 export interface SetupScanAgent {
   id: PromptAgentId;
@@ -70,6 +79,10 @@ export interface SetupScanState {
   hostedNotice: string | null;
   /** The owner's newest typed prompts, newest first, quoted as typed (the Reveal shows them while no agent can extract). */
   recentPrompts: SetupRecentPrompt[];
+  /** The refresh step the owner's own AI is on, while it organizes; null before its first step and after it ends. */
+  organizingStep: SetupOrganizingStep | null;
+  /** True once the scan finished without waiting for that refresh, until the refresh ends. */
+  organizingInBackground: boolean;
 }
 
 export interface SetupRecentPrompt { agent: PromptAgentId; at: string; text: string }
@@ -103,6 +116,8 @@ export interface SetupScanOptions {
   detectAgents?: () => Promise<UsableAgent[]>;
   /** Minimum gap between progress notifications while a phase runs. */
   progressIntervalMs?: number;
+  /** How long the scan waits for the owner's own AI before finishing without it. Default ORGANIZING_WAIT_MS. */
+  organizingWaitMs?: number;
 }
 
 /** The agent runner's ids as the scan names those agents. */
@@ -125,13 +140,18 @@ function idleState(): SetupScanState {
     agents: AGENT_LABELS.map(([id, label]) => ({ id, label, detected: false, prompts: 0, fromMemory: 0, fromTranscripts: 0, canRunSetup: null, cannotRunReason: null, uploadBytes: 0 })),
     percent: 0, phase: 'idle', done: false, windowStart: null, startedAt: null, finishedAt: null, durationMs: null,
     added: 0, skippedSources: 0, error: null, usage: null, usageError: null, hostedNotice: null, recentPrompts: [],
+    organizingStep: null, organizingInBackground: false,
   };
 }
 
 export class SetupScan {
   private current: SetupScanState = idleState();
   private running: Promise<void> | null = null;
-  private localExtraction: (() => Promise<boolean>) | null = null;
+  private localExtraction: SetupLocalExtractor | null = null;
+  /** The owner's own AI at work, from its start until it ends: a scan waits for it, or finished without it. */
+  private organizing: Promise<boolean> | null = null;
+  /** Ends the wait for `organizing` early (the person chose not to wait). Set only while a scan waits. */
+  private stopWaiting: (() => void) | null = null;
   private pendingUpload: { ownerPrompts: OwnerPrompt[]; summary: Partial<SetupScanState>; startedAt: number } | null = null;
   private listeners = new Set<(state: SetupScanState) => void>();
   private lastNotified = 0;
@@ -152,8 +172,49 @@ export class SetupScan {
   }
 
   /** Returns false when the configured inference is unavailable. Only the consent route may then send prompts. */
-  setLocalExtractor(extract: () => Promise<boolean>): void {
+  setLocalExtractor(extract: SetupLocalExtractor): void {
     this.localExtraction = extract;
+  }
+
+  /** The person's "Continue" at 98%: the scan finishes now and the refresh goes on in the background. */
+  async continueInBackground(): Promise<SetupScanState> {
+    if (this.current.phase !== 'organizing' || !this.stopWaiting) throw new Error('The setup scan is not organizing.');
+    this.stopWaiting();
+    return this.finished();
+  }
+
+  /**
+   * Waits for the owner's own AI: 'finished' or 'unavailable' when it ends in time, 'background' when the wait limit
+   * passes or the person chooses not to wait. A refresh an earlier scan left in the background is joined, not started
+   * again. Its failure rejects only while a scan waits; after that it is logged, and the scan stays finished.
+   */
+  private async organize(): Promise<'finished' | 'unavailable' | 'background'> {
+    const work = this.organizing ??= (async () => {
+      try {
+        return await this.localExtraction!(step => {
+          if ((SETUP_ORGANIZING_STEPS as readonly string[]).includes(step)) this.update({ organizingStep: step as SetupOrganizingStep }, true);
+        });
+      } finally {
+        this.organizing = null;
+        this.update({ organizingStep: null, organizingInBackground: false }, true);
+      }
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const released = new Promise<'background'>(resolve => {
+      this.stopWaiting = () => resolve('background');
+      timer = setTimeout(this.stopWaiting, this.options.organizingWaitMs ?? ORGANIZING_WAIT_MS);
+    });
+    try {
+      const outcome = await Promise.race([work.then(finished => finished ? 'finished' as const : 'unavailable' as const), released]);
+      if (outcome === 'background') {
+        logger.info('IMPORT', 'Setup scan finished without waiting for the owner\'s own AI; it continues in the background');
+        work.catch(error => logger.warn('IMPORT', 'The owner\'s own AI stopped after setup moved on', { error: String(error) }));
+      }
+      return outcome;
+    } finally {
+      clearTimeout(timer);
+      this.stopWaiting = null;
+    }
   }
 
   /** Hosted setup runs for the prompts the owner explicitly selects. */
@@ -375,8 +436,11 @@ export class SetupScan {
       const summary = { agents: agents.map(agent => ({ ...agent, uploadBytes: uploadBytes.get(agent.id) ?? 0 })), added, skippedSources: result.skippedSources.length, usage, usageError, recentPrompts };
       if (ownerPrompts.length && this.localExtraction) {
         this.update({ phase: 'organizing', percent: 98, ...summary }, true);
-        if (await this.localExtraction()) {
+        const organized = await this.organize();
+        if (organized !== 'unavailable') {
+          // Set after finish()'s own update only when the refresh is still running: its end clears the mark.
           this.finish(summary, startedAt);
+          if (organized === 'background' && this.organizing) this.update({ organizingInBackground: true }, true);
           return;
         }
       }
