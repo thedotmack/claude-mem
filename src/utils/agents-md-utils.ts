@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, mkdirSync } from 'fs';
 import { dirname, resolve } from 'path';
 import { replaceTaggedContent } from './claude-md-utils.js';
+import { toBmpSafe } from './bmp-safe.js';
 import { writeTextFileAtomic } from '../shared/atomic-json.js';
 import { logger } from './logger.js';
 
@@ -21,7 +22,12 @@ export function writeAgentsMd(agentsPath: string, context: string): void {
   }
 
   const contentBlock = `# Memory Context\n\n${context}`;
-  const finalContent = replaceTaggedContent(existingContent, contentBlock);
+  // #2787: never write astral (surrogate-pair) code points into auto-loaded
+  // context — a host truncation can split a pair and brick the session. The
+  // context comes from /api/context/inject, whose observation type markers are
+  // emoji (modes/*.json), so this is the same input claude-md-utils sanitizes
+  // for CLAUDE.md and every other writer here already does.
+  const finalContent = replaceTaggedContent(existingContent, toBmpSafe(contentBlock));
 
   try {
     // writeTextFileAtomic resolves a symlinked AGENTS.md to its real target,
