@@ -139,7 +139,7 @@ export function automaticReviewCards(snapshot: SnapshotFacts, { localFiles = fal
       const kind = label(product.kind, 64) || 'file';
       const card: ReviewStackCard = {
         key, id: file ? cardId(key) : projectedId('link',request.id,key), focus, focusId: focusIdFor(focus), ...(requestId && { requestId }),
-        title: name, what: title || kind, context: focus, createdAt: Math.max(0, product.atEpoch ?? 0),
+        title: name, what: title || kind, context: focus, createdAt: Number.isSafeInteger(product.atEpoch) && product.atEpoch! > 0 ? product.atEpoch! : 0,
         ...(source && { source }),
         ...(localSource && { localSource }),
       };
@@ -147,7 +147,14 @@ export function automaticReviewCards(snapshot: SnapshotFacts, { localFiles = fal
       if (kind === 'image' && localSource && raster.test(product.sourceRef?.kind === 'deliverable' ? localSource : name)) card.localPreview = localSource;
       if (source && kind === 'image' && raster.test(new URL(source).pathname)) card.preview = source;
       const existing = cards.get(key);
-      if (!existing || card.createdAt > existing.createdAt || (card.createdAt === existing.createdAt && (card.requestId ?? '') < (existing.requestId ?? ''))) cards.set(key, card);
+      // A second request quoting an already reviewed link must not replace its source or its swipe history.
+      // Prefer the first dated publication. Undated references follow dated ones; ties use stable request identity.
+      // Files already have their own stable ID and retain the newest available metadata.
+      const rank = (entry: ReviewStackCard) => file ? -entry.createdAt : entry.createdAt || Infinity;
+      if (!existing || rank(card) < rank(existing) ||
+        (rank(card) === rank(existing) && (card.requestId ?? card.id) < (existing.requestId ?? existing.id))) {
+        cards.set(key, card);
+      }
     }
   }
   return [...cards.values()];

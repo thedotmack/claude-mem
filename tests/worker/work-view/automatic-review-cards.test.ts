@@ -68,6 +68,45 @@ describe('automatic review cards', () => {
     expect(automaticReviewCards({humanRequests:[{id:'z',workProduct:[link]},{id:'a',workProduct:[link,link]}]})).toHaveLength(1);
   });
 
+  test('a later request citing a reviewed URL retains the first source, Seen, bookmark and note across reordering', () => {
+    const first = { id: 'z-first', workProduct: [link] };
+    const later = { id: 'a-later', workProduct: [{ ...link, atEpoch: revision + 1000 }] };
+    const undated = { id: '0-undated', workProduct: [{ ...link, atEpoch: undefined }] };
+    const options = (requests: Array<{ id: string; workProduct: { kind:string; title:string; url:string; atEpoch?:number }[] }>) => {
+      const snapshot = {humanRequests: requests};
+      return {automaticCards: automaticReviewCards(snapshot), automaticSources: automaticReviewSources(snapshot)};
+    };
+    const original = options([first]);
+    const cardId = original.automaticCards[0].id;
+    const records: ReviewStackRecord[] = [];
+    for (const action of [
+      {action:'seen',cardId,expectedReviewId:null},
+      {action:'bookmark',cardId,saved:true,revision:0},
+      {action:'follow-up',cardId,body:'Keep this for launch.'},
+    ] satisfies ReviewStackAction[]) {
+      const {updates} = prepareReviewStackWrite(records,'action',action,randomUUID(),revision,original);
+      for (const {kind,key,value} of updates) records.push({kind,key,value,hash:sharedValueHash(kind,key,value),revision:'1',deleted:false});
+    }
+    for (const requests of [[later,first,undated],[undated,first,later]]) {
+      const view = renderReviewStack(records,options(requests));
+      expect(view.cards).toHaveLength(1);
+      expect(view.cards[0]).toMatchObject({id:cardId,requestId:first.id,source:link.url});
+      expect(view.cards[0].historical).toBeUndefined();
+      expect(view.reviews[0]).toMatchObject({cardId,action:'seen'});
+      expect(view.bookmarks[0]).toMatchObject({cardId,saved:true});
+      expect(view.followUps[0]).toMatchObject({cardId,body:'Keep this for launch.'});
+    }
+    const reassigned = renderReviewStack(records,options([later]));
+    expect(reassigned.cards[0].id).not.toBe(cardId);
+    expect(reassigned.followUps).toEqual([]);
+    // With equal or absent timestamps the same request wins in either input order.
+    for (const atEpoch of [revision, undefined]) {
+      const a = {id:'a',workProduct:[{...link,atEpoch}]};
+      const b = {id:'b',workProduct:[{...link,atEpoch}]};
+      expect(options([a,b]).automaticCards).toEqual(options([b,a]).automaticCards);
+    }
+  });
+
   test('uses the same projected identities for reads, actions, group undo and manually imported cards', () => {
     const records: ReviewStackRecord[] = [];
     const commit = (operation: 'action'|'import', input: unknown, cards = native) => {
