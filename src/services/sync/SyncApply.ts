@@ -10,8 +10,8 @@
 // ECHO GUARD (structural, not heuristic): every row this module writes is
 // pre-stamped `synced_at = now`. The push drain (CloudSync.drainKind) selects
 // `WHERE synced_at IS NULL`, so an applied remote row can never be selected
-// for re-push. Ops whose `origin_device` equals this device's own id are
-// skipped outright (echo of our own pushes).
+// for re-push. Ops from this device are ordinary push echoes except for
+// observations allocated after an explicitly restored snapshot.
 //
 // DEVICE IDENTITY: this module never resolves an identity of its own. The
 // caller MUST pass the id resolved by CloudSync.resolveDeviceId
@@ -191,6 +191,7 @@ import { redactSyncDiagnostic } from './diagnostic-redaction.js';
 import { isSharedWorkList } from '../work-view/shared-records.mjs';
 import { redactSharedInboundRow, repairReplayedReviewCard, saveSharedRedactionReceipt } from '../work-view/shared-redaction.mjs';
 import { scheduleChromaRowCleanup, type IndexedRowKind } from './chroma-row-cleanup.js';
+import { RESTORE_OBSERVATION_SYNC_KEY, type RestoreObservationSync } from './restore-observation-sync.js';
 
 /** sync_state key: replaySetAsideWorkState has run on this database. */
 const WORK_STATE_REPLAY_MARKER = 'work_state_set_aside_replayed';
@@ -368,6 +369,7 @@ export interface SyncApplyOptions {
   deviceId: string;
   /** Optional Chroma forwarder; fired after commit, never awaited. */
   chromaSync?: ChromaSyncLike | null;
+  observationSyncScope?: string;
   /** Injectable clock for the synced_at stamp (tests). NEVER row identity. */
   now?: () => number;
 }
@@ -381,6 +383,8 @@ export interface ApplyOpsOptions {
    * the re-pull converges.
    */
   epoch?: string;
+  /** Hub head from this HTTP page, used to bound post-restore catch-up. */
+  headSeq?: string;
   /** HTTP pages must begin at cursor+1 and contain no gaps. */
   requireContiguous?: boolean;
 }
@@ -455,6 +459,7 @@ function fieldNumber(op: SyncOp, obj: Record<string, unknown>, key: string): num
 export class SyncApply {
   private readonly db: Database;
   private readonly deviceId: string;
+  private readonly observationSyncScope: string | undefined;
   private readonly chromaSync: ChromaSyncLike | null;
   private readonly now: () => number;
   private readonly chromaWrites = new Map<string, Promise<void>>();
@@ -467,6 +472,7 @@ export class SyncApply {
     }
     this.db = db;
     this.deviceId = options.deviceId;
+    this.observationSyncScope = options.observationSyncScope;
     this.chromaSync = options.chromaSync ?? null;
     this.now = options.now ?? Date.now;
   }
@@ -490,6 +496,12 @@ export class SyncApply {
       INSERT INTO sync_state (k, v) VALUES (?, ?)
       ON CONFLICT(k) DO UPDATE SET v = excluded.v
     `).run(k, v);
+  }
+
+  private readRestoreObservationSync(options: ApplyOpsOptions): RestoreObservationSync | null {
+    if (!this.observationSyncScope || options.epoch === undefined || options.headSeq === undefined) return null;
+    const row = this.db.query('SELECT v FROM sync_state WHERE k = ?').get(RESTORE_OBSERVATION_SYNC_KEY) as { v: string } | null;
+    return row ? JSON.parse(row.v) as RestoreObservationSync : null;
   }
 
   /**
@@ -593,7 +605,7 @@ export class SyncApply {
       cursor: this.getCursor(),
       epochReset: false,
     };
-    if (ops.length === 0) return result;
+    if (ops.length === 0 && !this.readRestoreObservationSync(options)) return result;
 
     const chromaJobs: ChromaJob[] = [];
     const setAside: Array<Record<string, unknown>> = [];
@@ -606,6 +618,10 @@ export class SyncApply {
     const tx = this.db.transaction(() => {
       const cursor = this.getCursor();
       const epoch = this.getEpoch() ?? '';
+      const restore = this.readRestoreObservationSync(options);
+      const through = restore?.through ?? (options.headSeq === undefined ? null : { epoch, headSeq: options.headSeq });
+      const restoreFloor = restore && restore.scope === this.observationSyncScope && through?.epoch === epoch
+        ? restore.observationIdFloor : null;
       let lastSeq = cursor;
 
       for (const op of ops) {
@@ -632,7 +648,11 @@ export class SyncApply {
           continue;
         }
 
-        if (op.origin_device === this.deviceId) {
+        const own = op.origin_device === this.deviceId;
+        const nativeObservationId = own && restoreFloor !== null && through && compareCanonicalDecimals(seq, through.headSeq) <= 0
+          ? this.restoredObservationId(op, restoreFloor)
+          : undefined;
+        if (own && nativeObservationId === undefined) {
           result.skippedOwn++;
           continue;
         }
@@ -645,7 +665,7 @@ export class SyncApply {
           }
           return op.kind === 'mutation'
             ? this.applyMutation(op, chromaJobs)
-            : this.applyCanonicalRowOp(op, chromaJobs);
+            : this.applyCanonicalRowOp(op, chromaJobs, nativeObservationId);
         });
         if ('unapplicable' in attempt) {
           const error = attempt.unapplicable;
@@ -653,7 +673,9 @@ export class SyncApply {
           // later. Only head-ledger row ops: the ledger orders a late retry
           // (stale once a newer revision applied); mutations depend on log
           // order and are never replayed out of it.
-          const retryable = op.kind !== 'mutation' && Boolean(op.entity_id) && isConstraintViolation(error);
+        // Later quarantine retries use replica identity. Keep failed native
+        // recovery as a diagnostic instead of retrying it as a replica.
+        const retryable = !own && op.kind !== 'mutation' && Boolean(op.entity_id) && isConstraintViolation(error);
           const reason = error instanceof Error ? error.message : String(error);
           setAside.push(this.quarantine(epoch, seq, op, reason, op.body, retryable));
           result.quarantined++;
@@ -684,6 +706,16 @@ export class SyncApply {
       // exactly-once): a crash before COMMIT leaves both unmoved.
       if (compareCanonicalDecimals(lastSeq, cursor) > 0) {
         this.setState('cursor', lastSeq);
+      }
+      if (restore) {
+        if (restoreFloor === null || !through || compareCanonicalDecimals(lastSeq, through.headSeq) >= 0) {
+          this.db.run('DELETE FROM sync_state WHERE k = ?', [RESTORE_OBSERVATION_SYNC_KEY]);
+        } else if (!restore.through) {
+          this.db.run('UPDATE sync_state SET v = ? WHERE k = ?', [
+            JSON.stringify({ ...restore, through }),
+            RESTORE_OBSERVATION_SYNC_KEY,
+          ]);
+        }
       }
       result.cursor = lastSeq;
     });
@@ -979,11 +1011,40 @@ export class SyncApply {
     ).get(originDevice, originId) as RowIdRev | undefined;
   }
 
+  private findNativeObservation(id: number): RowIdRev | undefined {
+    return this.db.query(`
+      SELECT id, CAST(sync_rev AS TEXT) AS sync_rev FROM observations WHERE id = ? AND origin_device_id IS NULL
+    `).get(id) as RowIdRev | undefined;
+  }
+
+  private restoredObservationId(op: SyncOp, floor: string): number | undefined {
+    if (op.kind !== 'observation' || !op.entity_id || !op.entity_rev || !op.operation_sha256) return;
+    const id = Number(op.origin_id);
+    if (!Number.isSafeInteger(id) || id <= 0 || String(id) !== op.origin_id
+      || compareCanonicalDecimals(op.origin_id, floor) <= 0) return;
+
+    // Respect local edits and deletes made while catch-up is running. A row
+    // at this ID is ours to update only when its last revision is acknowledged.
+    const occupied = this.db.query(`
+      SELECT 1 FROM observations o WHERE o.id = ? AND (
+        o.origin_device_id IS NOT NULL OR COALESCE(o.synced_at, 0) <= 0 OR NOT EXISTS (
+          SELECT 1 FROM sync_entity_heads h
+          WHERE h.entity_id = ? AND h.deleted = 0 AND h.entity_rev = CAST(o.sync_rev AS TEXT)
+        )
+      )
+      UNION ALL SELECT 1 FROM sync_content_outbox WHERE entity_id = ?
+      UNION ALL SELECT 1 FROM sync_dead_letter WHERE lane = 'content' AND queue_key = ?
+      LIMIT 1
+    `).get(id, op.entity_id, op.entity_id, op.entity_id);
+    if (occupied || this.findByOrigin('observations', op.origin_device, op.origin_id)) return;
+    return id;
+  }
+
   /**
    * Canonical-v2 head ledger. It survives local row deletion and epoch replay,
    * so a stale live op cannot resurrect a tombstoned entity.
    */
-  private applyCanonicalRowOp(op: SyncOp, chromaJobs: ChromaJob[]): 'applied' | 'stale' {
+  private applyCanonicalRowOp(op: SyncOp, chromaJobs: ChromaJob[], nativeObservationId?: number): 'applied' | 'stale' {
     if (!op.entity_id || !op.entity_rev || !op.operation_sha256) {
       return this.applyRowOp(op, chromaJobs); // internal legacy fixtures only
     }
@@ -1027,12 +1088,17 @@ export class SyncApply {
           : op.kind === 'work_state'
             ? 'work_state_entries'
             : 'user_prompts';
-      // The origin ID belongs to another database. Capture this replica's
-      // row ID before deletion so only its own fragments are removed.
-      const existing = op.kind === 'work_state' ? undefined : this.findByOrigin(table, op.origin_device, op.origin_id);
-      this.db.prepare(
-        `DELETE FROM ${table} WHERE origin_device_id = ? AND origin_local_id = ?`
-      ).run(op.origin_device, op.origin_id);
+      // Capture the local row ID before deletion so only its fragments are removed.
+      const existing = nativeObservationId !== undefined
+        ? this.findNativeObservation(nativeObservationId)
+        : op.kind === 'work_state' ? undefined : this.findByOrigin(table, op.origin_device, op.origin_id);
+      if (nativeObservationId !== undefined) {
+        this.db.prepare('DELETE FROM observations WHERE id = ? AND origin_device_id IS NULL').run(nativeObservationId);
+      } else {
+        this.db.prepare(
+          `DELETE FROM ${table} WHERE origin_device_id = ? AND origin_local_id = ?`
+        ).run(op.origin_device, op.origin_id);
+      }
       const chroma = this.chromaSync;
       if (existing && chroma?.deleteRowDocuments) {
         const kind = op.kind as IndexedRowKind;
@@ -1046,7 +1112,7 @@ export class SyncApply {
       }
       outcome = 'applied';
     } else {
-      outcome = this.applyRowOp(op, chromaJobs);
+      outcome = this.applyRowOp(op, chromaJobs, nativeObservationId);
     }
 
     this.db.prepare(`
@@ -1066,7 +1132,7 @@ export class SyncApply {
     return outcome;
   }
 
-  private applyRowOp(op: SyncOp, chromaJobs: ChromaJob[]): 'applied' | 'stale' {
+  private applyRowOp(op: SyncOp, chromaJobs: ChromaJob[], nativeObservationId?: number): 'applied' | 'stale' {
     const body = this.parseBody(op);
     if (op.kind !== 'work_state' && this.isDeletedSessionIdentity(
       fieldString(op, body, 'memory_session_id'),
@@ -1076,7 +1142,7 @@ export class SyncApply {
     )) return 'stale';
     switch (op.kind) {
       case 'observation':
-        return this.applyObservation(op, body, chromaJobs);
+        return this.applyObservation(op, body, chromaJobs, nativeObservationId);
       case 'summary':
         return this.applySummary(op, body, chromaJobs);
       case 'prompt':
@@ -1355,7 +1421,7 @@ export class SyncApply {
     return sessionId;
   }
 
-  private applyObservation(op: SyncOp, body: Record<string, unknown>, chromaJobs: ChromaJob[]): 'applied' | 'stale' {
+  private applyObservation(op: SyncOp, body: Record<string, unknown>, chromaJobs: ChromaJob[], nativeId?: number): 'applied' | 'stale' {
     body = redactInboundFields(body, OBSERVATION_TEXT_FIELDS, OBSERVATION_JSON_FIELDS);
     const memorySessionId = fieldString(op, body, 'memory_session_id');
     const project = fieldString(op, body, 'project');
@@ -1366,7 +1432,9 @@ export class SyncApply {
     }
     const createdAt = fieldString(op, body, 'created_at') ?? new Date(createdAtEpoch).toISOString();
 
-    const existing = this.findByOrigin('observations', op.origin_device, op.origin_id);
+    const existing = nativeId === undefined
+      ? this.findByOrigin('observations', op.origin_device, op.origin_id)
+      : this.findNativeObservation(nativeId);
     if (existing) {
       if (compareCanonicalDecimals(op.rev, existing.sync_rev) <= 0) return 'stale';
       this.ensureSessionForMemoryId(memorySessionId, project, createdAtEpoch); // FK holds even if the body re-homed the row
@@ -1402,20 +1470,20 @@ export class SyncApply {
     // content already present under another identity is a skip, not a crash.
     const inserted = this.db.prepare(`
       INSERT INTO observations
-        (memory_session_id, project, text, type, title, subtitle, facts, narrative, concepts,
+        (id, memory_session_id, project, text, type, title, subtitle, facts, narrative, concepts,
          files_read, files_modified, prompt_number, discovery_tokens, content_hash, generated_by_model,
          agent_type, agent_id, metadata, merged_into_project, created_at, created_at_epoch,
          synced_at, origin_device_id, origin_local_id, sync_rev)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(memory_session_id, content_hash) DO NOTHING
       RETURNING id
     `).all(
-      memorySessionId, project, fieldString(op, body, 'text'), type, fieldString(op, body, 'title'), fieldString(op, body, 'subtitle'),
+      nativeId ?? null, memorySessionId, project, fieldString(op, body, 'text'), type, fieldString(op, body, 'title'), fieldString(op, body, 'subtitle'),
       fieldString(op, body, 'facts'), fieldString(op, body, 'narrative'), fieldString(op, body, 'concepts'), fieldString(op, body, 'files_read'), fieldString(op, body, 'files_modified'),
       fieldNumber(op, body, 'prompt_number'), fieldNumber(op, body, 'discovery_tokens') ?? 0, fieldString(op, body, 'content_hash'), fieldString(op, body, 'generated_by_model'),
       fieldString(op, body, 'agent_type'), fieldString(op, body, 'agent_id'), fieldString(op, body, 'metadata'), fieldString(op, body, 'merged_into_project'),
       createdAt, createdAtEpoch,
-      this.now(), op.origin_device, op.origin_id, op.rev
+      this.now(), nativeId === undefined ? op.origin_device : null, nativeId === undefined ? op.origin_id : null, op.rev
     )[0] as { id: number } | null;
 
     if (!inserted) {
@@ -1430,7 +1498,8 @@ export class SyncApply {
     // Pulled observations bypass storeObservations, so their paths are
     // indexed here; inside the batch tx, atomic with the row itself.
     replaceObservationFileIndex(this.db, inserted.id, fieldString(op, body, 'files_read'), fieldString(op, body, 'files_modified'));
-    this.forwardObservation(inserted.id, op, body, chromaJobs);
+    // A restored native ID can already have fragments from before the swap.
+    this.forwardObservation(inserted.id, op, body, chromaJobs, nativeId !== undefined);
     return 'applied';
   }
 

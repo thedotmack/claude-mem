@@ -9,6 +9,7 @@ import { runSqliteFileJob, SqliteFileJobError } from './sqlite-file-job.js';
 import { openRestoreStagingLock } from './snapshot-staging.js';
 import { LATEST_SCHEMA_VERSION } from '../sqlite/connection.js';
 import { ChromaSyncState } from '../sync/ChromaSyncState.js';
+import { stageRestoreObservationSync } from '../sync/restore-observation-sync.js';
 import { contextCacheDir, listContextCacheFiles } from '../../shared/context-cache.js';
 import {
   clearPendingRestore,
@@ -34,6 +35,8 @@ export interface SwapOptions {
    * (0 = fail at once). See applyPendingRestore for where the window comes from.
    */
   busyRetryWindowMs?: number;
+  /** The configured SyncHub, account and device for this restore. */
+  observationSyncScope?: string;
 }
 
 /** Pause between "in use" retries: short next to the retry window, long next to a checkpoint. */
@@ -271,6 +274,12 @@ export async function swapDatabaseFromSnapshot(
     // replacing the healthy live database. The startup writer guard would
     // otherwise discover the incompatibility only after the swap committed.
     await runSqliteFileJob({ kind: 'standalone', target: stagedDb, maxSchemaVersion: LATEST_SCHEMA_VERSION });
+    // Keep the catch-up marker in the replacement file so the swap and its
+    // recovery boundary survive the same crash or restart.
+    {
+      using staged = new Database(stagedDb, { readwrite: true, create: false });
+      stageRestoreObservationSync(staged, options.observationSyncScope);
+    }
 
     if (existsSync(dbPath)) {
       // Keep a byte-for-byte copy of the live db and its -wal before anything
@@ -402,7 +411,7 @@ function invalidateSessionStartCache(): void {
 export async function applyPendingRestore(
   dbPath: string,
   backupsDir: string,
-  options: { busyRetryWindowMs?: number } = {},
+  options: Pick<SwapOptions, 'busyRetryWindowMs' | 'observationSyncScope'> = {},
 ): Promise<LastRestoreResult | null> {
   let snapshot = '(unreadable restore marker)';
   let result: LastRestoreResult;
@@ -417,7 +426,7 @@ export async function applyPendingRestore(
     }
     const { preRestoreCopy } = await swapDatabaseFromSnapshot(dbPath, snapshotPath, {
       preRestoreDir: backupsDir,
-      busyRetryWindowMs: options.busyRetryWindowMs,
+      ...options,
     });
     result = { snapshot, at: Date.now(), ok: true, preRestoreCopy, error: null };
     logger.info('BACKUP', 'Pending restore applied', { snapshot, preRestoreCopy });

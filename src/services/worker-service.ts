@@ -238,6 +238,7 @@ import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
 import { applyPendingRestore } from './backup/restore-swap.js';
+import { restoreObservationSyncScope } from './sync/restore-observation-sync.js';
 
 import { CorpusStore } from './worker/knowledge/CorpusStore.js';
 import { CorpusBuilder } from './worker/knowledge/CorpusBuilder.js';
@@ -1191,6 +1192,11 @@ export class WorkerService implements WorkerRef {
       // the database; the restore waits that long for it to let go.
       await applyPendingRestore(DB_PATH, paths.backups(), {
         busyRetryWindowMs: getPlatformTimeout(WORKER_GRACEFUL_SHUTDOWN_DEADLINE_BASE_MS),
+        observationSyncScope: restoreObservationSyncScope(
+          settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL,
+          settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
+          settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID,
+        ),
       });
 
       logger.info('WORKER', 'Checking for one-time CWD remap...');
@@ -1327,6 +1333,11 @@ export class WorkerService implements WorkerRef {
         const syncApply = new SyncApply(this.dbManager.getConnection(), {
           deviceId: pullDeviceId,
           chromaSync: this.dbManager.getChromaSync(),
+          observationSyncScope: restoreObservationSyncScope(
+            settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL,
+            settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
+            pullDeviceId,
+          ),
         });
         this.syncClient = new SyncClient(syncApply, {
           hubUrl: settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL,
