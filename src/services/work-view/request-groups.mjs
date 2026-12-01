@@ -442,7 +442,13 @@ function reviewQuote(value, max, label, options) {
 
 function reviewList(value, max, label, options) {
   const list = value ?? [];
-  if (!Array.isArray(list)) throw new TypeError(`${label} must be an array of at most ${max}.`);
+  if (!Array.isArray(list)) {
+    // A wrong-shape list has no entries to keep. On the retry read it as empty
+    // and name it, rather than dropping the whole review (#6645).
+    if (!options.coerce) throw new TypeError(`${label} must be an array of at most ${max}.`);
+    options.coercedFields.add(label);
+    return [];
+  }
   if (list.length <= max) return list;
   if (!options.coerce) throw new TypeError(`${label} has ${list.length} items; it must have at most ${max}. Keep the ${max} that matter most.`);
   options.coercedFields.add(label);
@@ -481,7 +487,14 @@ export function validateOutcome(outcome, options = {}) {
   const text = (value, max, label, optional = false) => reviewText(value, max, label, { ...options, optional });
   const leveled = (entry, levels, label) => {
     if (entry == null) return null;
-    if (!levels.includes(entry.level)) throw new TypeError(`${label}.level must be one of ${levels.join(', ')}.`);
+    if (!levels.includes(entry.level)) {
+      // On the retry an out-of-enum level is no judgment at all. The whole
+      // field is nullable, so drop it with its text and evidence and name the
+      // drop, rather than holding up every other review in the batch (#6645).
+      if (!options.coerce) throw new TypeError(`${label}.level must be one of ${levels.join(', ')}.`);
+      options.coercedFields.add(`${label}.level`);
+      return null;
+    }
     return { level: entry.level, text: text(entry.text, 400, `${label}.text`), evidence: evidenceList(entry.evidence) };
   };
   const regressions = reviewList(outcome.regressions, 10, 'outcome.regressions', options), changes = reviewList(outcome.changes, 12, 'outcome.changes', options);
@@ -531,12 +544,20 @@ export function validateProgress(entry, knownGroups, options = {}) {
   const milestones = reviewList(entry.milestones, 12, 'milestones', options), preferences = reviewList(quotedPreferences(entry.preferences, options), 10, 'preferences', options);
   // What the owner has to do next (confirm, reply, review, decide, merge), only while the next action is theirs. Its text
   // cap is the milestones' (200). A finished review waits on no one.
+  const dropOwnerMove = entry.ownerMove != null && CLOSED_STATES.has(entry.state);
   if (entry.ownerMove != null) {
     if (typeof entry.ownerMove !== 'object' || Array.isArray(entry.ownerMove)) throw new TypeError('ownerMove must be an object with what and since, or left out.');
-    if (CLOSED_STATES.has(entry.state)) throw new TypeError(`A request reviewed as ${entry.state} waits on no one; leave ownerMove out.`);
-    if (!isIsoOrNull(entry.ownerMove.since ?? null)) throw new TypeError('ownerMove.since must be an ISO date or null.');
+    if (CLOSED_STATES.has(entry.state)) {
+      // A shipped or abandoned request waits on nobody. On the retry the
+      // stale prompt is dropped and named, so one group cannot hold the rest
+      // of the review batch out (#6645).
+      if (!options.coerce) throw new TypeError(`A request reviewed as ${entry.state} waits on no one; leave ownerMove out.`);
+      options.coercedFields.add('ownerMove (closed state)');
+    } else if (!isIsoOrNull(entry.ownerMove.since ?? null)) throw new TypeError('ownerMove.since must be an ISO date or null.');
   }
-  const ownerMove = entry.ownerMove == null ? null : { what: text(entry.ownerMove.what, 200, 'ownerMove.what'), since: entry.ownerMove.since ?? null };
+  const ownerMove = entry.ownerMove == null || dropOwnerMove
+    ? null
+    : { what: text(entry.ownerMove.what, 200, 'ownerMove.what'), since: entry.ownerMove.since ?? null };
   return {
     groupId: entry.groupId, state: entry.state, percent: entry.percent,
     startedAt: entry.startedAt ?? null, shippedAt: entry.shippedAt ?? null, lastActivityAt: entry.lastActivityAt ?? null,

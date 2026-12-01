@@ -189,6 +189,38 @@ describe('overall requests and progress reviews', () => {
   expect(coerce({ milestones: undated }).review.milestones.map((milestone: any) => milestone.text)).toEqual(undated.slice(1).map(milestone => milestone.text));
   });
 
+  it('an out-of-enum level, a non-array list and ownerMove on a closed review are dropped and named on the retry (#6645)', () => {
+    const groups = { g_000000000001: { title: 'Cards' } };
+    const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+    const coerce = (fields: Record<string, unknown>) => {
+      const coercedFields = new Set<string>();
+      return { review: validateProgress({ ...base, ...fields }, groups, { coerce: true, coercedFields }) as any, coercedFields: [...coercedFields] };
+    };
+    const outcome = {
+      usage: { level: 'in-use-right-now', text: 'Still used.', evidence: [] },
+      value: { level: 'life-changing', text: 'It mattered.', evidence: [] },
+      regressions: 'none', changes: [],
+    };
+
+    // One bad optional field on one group used to fail the whole refresh, so
+    // the later steps (titles, focus, story) never ran.
+    const saved = coerce({ outcome });
+    expect(saved.review.outcome.usage).toBeNull();
+    expect(saved.review.outcome.value).toBeNull();
+    expect(saved.review.outcome.regressions).toEqual([]);
+    expect(saved.review.outcome.changes).toEqual([]);
+    expect(saved.coercedFields).toEqual(['outcome.regressions', 'outcome.usage.level', 'outcome.value.level']);
+    expect(() => validateProgress({ ...base, outcome }, groups)).toThrow(/outcome\.regressions must be an array/);
+    expect(() => validateProgress({ ...base, outcome: { ...outcome, regressions: [] } }, groups)).toThrow(/outcome\.usage\.level/);
+    expect(() => validateProgress({ ...base, outcome: { ...outcome, regressions: [], usage: null } }, groups)).toThrow(/outcome\.value\.level/);
+
+    const shipped = { ...base, state: 'shipped', percent: 100, shippedAt: '2026-10-04T00:00:00Z', ownerMove: { what: 'Merge it.', since: null } };
+    const closed = coerce(shipped);
+    expect(Object.hasOwn(closed.review, 'ownerMove')).toBe(false);
+    expect(closed.coercedFields).toEqual(['ownerMove (closed state)']);
+    expect(() => validateProgress(shipped, groups)).toThrow(/waits on no one/);
+  });
+
   it('a preference without its words or the owner\'s quote on the retry is dropped, and the review is saved without it', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
   const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 50, summary: 'Under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
