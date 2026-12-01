@@ -144,7 +144,11 @@ function isPluginDisabledInClaudeSettings(): boolean {
   try {
     const settingsPath = join(resolveClaudeConfigDirectory(), 'settings.json');
     if (!existsSync(settingsPath)) return false;
-    const settings = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+    // Strip a UTF-8 BOM, as parseJsonWithBom does for the same file in
+    // src/shared/plugin-state.ts: an editor that saves with a BOM (Notepad,
+    // PowerShell) would otherwise fail JSON.parse here, and this fast path
+    // would spawn Bun for a plugin the worker then refuses to start.
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf-8').replace(/^\uFEFF/, ''));
     return Boolean(
       settings &&
       settings.enabledPlugins &&

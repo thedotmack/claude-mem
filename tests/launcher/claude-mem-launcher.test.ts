@@ -371,6 +371,21 @@ describe('claude-mem launcher', () => {
     expect(result.stderr).toBe('');
   });
 
+  it('honors the disabled plugin when settings.json starts with a UTF-8 BOM', () => {
+    const temporaryHome = makeTemporaryHome();
+    makeStubPluginRoot(cacheVersionRoot(temporaryHome, '13.12.0'));
+    writeFileSync(
+      path.join(temporaryHome, '.claude', 'settings.json'),
+      '\uFEFF' + JSON.stringify({ enabledPlugins: { 'claude-mem@thedotmack': false } }),
+    );
+
+    const result = runObservationHook({ temporaryHome });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+  });
+
   it('delivers stdin to worker-service.cjs byte for byte', () => {
     const temporaryHome = makeTemporaryHome();
     const environmentRoot = makeStubPluginRoot(path.join(temporaryHome, 'env-root'));
