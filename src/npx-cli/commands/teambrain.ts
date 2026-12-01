@@ -24,6 +24,7 @@ import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { cmemProOrigin } from '../../shared/cmem-gateway.js';
 import { isConnectionRefusedError } from '../../shared/connection-errors.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import type { ViewerSyncStatus } from '../../shared/viewer-sync-status.js';
 import { relayedLine } from '../../shared/relayed-text.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
@@ -347,40 +348,28 @@ async function listLocalProjects(): Promise<{ ok: true; projects: string[] } | {
 
 type SyncBacklog =
   | { ok: true; configured: false }
-  | { ok: true; configured: true; pending: number | null; state: string | null; message: string | null }
+  | { ok: true; configured: true; pending: number | null; state: ViewerSyncStatus['state'] | null; message: string | null }
   | { ok: false; reason: string };
 
 function recordValue(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
-function syncPendingTotal(value: unknown): number | null {
-  const body = recordValue(value);
-  if (!body) return null;
-  const pending = recordValue(body.pending);
-  if (pending) {
-    let total = 0;
-    let seen = false;
-    for (const key of ['observations', 'summaries', 'prompts', 'workState', 'mutations', 'tombstones']) {
-      const count = pending[key];
-      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
-        total += count;
-        seen = true;
-      }
-    }
-    if (seen) return total;
-  }
-  const upload = recordValue(recordValue(body.sync)?.upload);
-  const total = upload?.pending;
-  return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : null;
+function uploadCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function syncViewerState(value: unknown): { state: string | null; message: string | null } {
-  const sync = recordValue(recordValue(value)?.sync);
-  return {
-    state: typeof sync?.state === 'string' ? sync.state : null,
-    message: typeof sync?.message === 'string' ? sync.message : null,
-  };
+/**
+ * The worker's composed upload total (`sync.upload.pending`, every kind). A
+ * worker that predates `sync` sends only the per-kind `pending` object; sum
+ * all of it the way composeViewerSyncStatus does, so no kind drops out.
+ */
+function syncPendingTotal(body: Record<string, unknown>): number | null {
+  const sync = recordValue(body.sync);
+  if (sync) return uploadCount(recordValue(sync.upload)?.pending);
+  const pending = recordValue(body.pending);
+  if (!pending) return null;
+  return Object.values(pending).reduce<number>((sum, count) => sum + (uploadCount(count) ?? 0), 0);
 }
 
 /** Local worker queue depth only; TeamBrain still learns about rows after Cloud Sync uploads them. */
@@ -399,25 +388,30 @@ async function readSyncBacklog(): Promise<SyncBacklog> {
   const value = recordValue(body.value);
   if (!value) return { ok: false, reason: 'the worker sent no sync status' };
   if (value.configured !== true) return { ok: true, configured: false };
-  return { ok: true, configured: true, pending: syncPendingTotal(body.value), ...syncViewerState(body.value) };
-}
-
-function backlogLine(pending: number): string {
-  const count = new Intl.NumberFormat('en-US').format(pending);
-  return styleText('yellow', `  Cloud sync: ${count} record${pending === 1 ? '' : 's'} waiting to upload — TeamBrain sees work after it syncs.`);
+  const sync = recordValue(value.sync);
+  return {
+    ok: true,
+    configured: true,
+    pending: syncPendingTotal(value),
+    // The worker's composeViewerSyncStatus is the one writer of this state.
+    state: typeof sync?.state === 'string' ? sync.state as ViewerSyncStatus['state'] : null,
+    message: typeof sync?.message === 'string' ? sync.message : null,
+  };
 }
 
 function describeSyncBacklog(backlog: SyncBacklog): string {
   if (!backlog.ok) return styleText('dim', `  Cloud sync: status unavailable (${printable(backlog.reason)})`);
   if (!backlog.configured) return styleText('dim', '  Cloud sync: not configured on this worker');
+  const waiting = backlog.pending !== null && backlog.pending > 0
+    ? ` ${new Intl.NumberFormat('en-US').format(backlog.pending)} record${backlog.pending === 1 ? '' : 's'} waiting to upload — TeamBrain sees work after it syncs.`
+    : '';
   if (backlog.state !== null && backlog.state !== 'current') {
-    if (backlog.state === 'catching-up' && backlog.pending !== null && backlog.pending > 0) return backlogLine(backlog.pending);
     const detail = printable(backlog.message ?? backlog.state);
-    return styleText('yellow', /^cloud sync\b/i.test(detail) ? `  ${detail}` : `  Cloud sync: ${detail}`);
+    return styleText('yellow', `  ${/^cloud sync\b/i.test(detail) ? detail : `Cloud sync: ${detail}`}${waiting}`);
   }
-  if (backlog.pending === null) return styleText('dim', '  Cloud sync: configured; upload backlog unknown');
-  if (backlog.pending === 0) return styleText('dim', '  Cloud sync: current');
-  return backlogLine(backlog.pending);
+  if (waiting) return styleText('yellow', `  Cloud sync:${waiting}`);
+  if (backlog.state === 'current' || backlog.pending === 0) return styleText('dim', '  Cloud sync: current');
+  return styleText('dim', '  Cloud sync: configured; upload backlog unknown');
 }
 
 /** TTY only: a multi-select of local projects, defaulting to what is shared now, else this checkout. */

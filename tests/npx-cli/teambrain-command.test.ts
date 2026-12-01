@@ -433,16 +433,33 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
 
   it('status shows the Cloud Sync backlog that delays TeamBrain transfer', async () => {
     server.state.syncConfigured = true;
-    server.state.syncStatus = { body: { configured: true, pending: { observations: 12, summaries: 0, prompts: 3, workState: 1, mutations: 0, tombstones: 0 }, lastFlushAt: null, health: { state: 'ok', message: null }, hub: { reachable: true, error: null } } };
+    server.state.syncStatus = { body: {
+      configured: true,
+      pending: { observations: 12, summaries: 0, prompts: 3, workState: 1, mutations: 0, tombstones: 0 },
+      sync: { state: 'catching-up', message: 'Cloud updates are being synchronized.', upload: { pending: 16, lastSuccessAt: null, error: null } },
+    } };
     const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
     expect(exitCode, output).toBe(0);
+    expect(output).toContain('Cloud updates are being synchronized.');
     expect(output).toContain('16 records waiting to upload');
     expect(output).toContain('TeamBrain sees work after it syncs');
   }, 30_000);
 
+  it('status sums every pending kind from a worker that predates the composed sync state', async () => {
+    server.state.syncConfigured = true;
+    server.state.syncStatus = { body: {
+      configured: true,
+      pending: { observations: 2, summaries: 0, prompts: 1, workState: 0, mutations: 0, tombstones: 0, notes: 4 },
+      hub: { reachable: true, error: null },
+    } };
+    const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('7 records waiting to upload');
+  }, 30_000);
+
   it('status relays a paused Cloud Sync state instead of calling it current', async () => {
     server.state.syncConfigured = true;
-    server.state.syncStatus = { body: { configured: true, pending: { observations: 0, summaries: 0, prompts: 0, workState: 0, mutations: 0, tombstones: 0 }, sync: { state: 'paused', message: 'Cloud sync is paused after authentication or subscription was refused.' } } };
+    server.state.syncStatus = { body: { configured: true, pending: { observations: 0, summaries: 0, prompts: 0, workState: 0, mutations: 0, tombstones: 0 }, sync: { state: 'paused', message: 'Cloud sync is paused after authentication or subscription was refused.', upload: { pending: 0, lastSuccessAt: null, error: null } } } };
     const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
     expect(exitCode, output).toBe(0);
     expect(output).toContain('Cloud sync is paused after authentication or subscription was refused.');

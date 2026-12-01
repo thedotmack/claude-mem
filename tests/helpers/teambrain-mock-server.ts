@@ -183,6 +183,13 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
             lastFlushAt: null,
             health: { state: 'ok', message: null },
             hub: { reachable: true, error: null },
+            // The worker always adds the composed state (ViewerSyncService.statusWithProbe).
+            sync: {
+              configured: true,
+              state: 'current',
+              message: 'Shared records are current with the last confirmed cloud check.',
+              upload: { pending: 0, lastSuccessAt: null, error: null },
+            },
           }
           : { configured: false });
       }
