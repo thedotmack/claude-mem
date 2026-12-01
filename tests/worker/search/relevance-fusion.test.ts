@@ -2,6 +2,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchManager, type SearchTelemetryEnvelope } from '../../../src/services/worker/SearchManager.js';
+import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
 
 // #6539: with Chroma on, a relevance-ordered search read the keyword (FTS5)
 // leg only for a category Chroma left empty. Chroma has no distance cutoff,
@@ -67,6 +68,11 @@ describe('worker relevance search fuses Chroma with keyword matches', () => {
     return new SearchManager(search, store, chroma() as any, {} as any, {} as any);
   }
 
+  function distanceLimitedManager(maxDistance: number): SearchManager {
+    return new SearchManager(search, store, chroma() as any, {} as any, {} as any,
+      undefined, null, null, maxDistance);
+  }
+
   const args = { query: IDENTIFIER, type: 'observations', project: 'app', format: 'json', limit: 10 };
 
   beforeEach(() => {
@@ -87,6 +93,58 @@ describe('worker relevance search fuses Chroma with keyword matches', () => {
     expect(result.observations).toHaveLength(10);
     expect(telemetry.search_strategy).toBe('hybrid');
     expect(telemetry.fallback_reason).toBe('none');
+  });
+
+  it('filters distant semantic rows before fusion without removing exact keyword matches', async () => {
+    setup(2);
+    const result = await distanceLimitedManager(0.205).search(args);
+
+    expect(new Set(result.observations.map((row: { id: number }) => row.id)))
+      .toEqual(new Set([decoyIds[0], targetId]));
+  });
+
+  it('returns no memories for injection when neither the keyword nor distance-filtered leg matches', async () => {
+    setup(2);
+    const result = await distanceLimitedManager(0.1).search({ ...args,
+      query: 'underwater basket weaving certification exam',
+    }, undefined, { keywordRecencyWindow: true });
+
+    expect(result.observations).toEqual([]);
+    expect(result.sessions).toEqual([]);
+    expect(result.prompts).toEqual([]);
+  });
+
+  it('includes a semantic result exactly on the configured distance boundary', async () => {
+    setup(2);
+    const result = await distanceLimitedManager(0.2).search({ ...args,
+      query: 'underwater basket weaving certification exam',
+    });
+
+    expect(result.observations.map((row: { id: number }) => row.id)).toEqual([decoyIds[0]]);
+  });
+
+  it('does not turn a missing Chroma distance into an exact semantic match', async () => {
+    setup(2);
+    const sync = Object.create(ChromaSync.prototype) as ChromaSync;
+    const normalized = (sync as any).deduplicateQueryResults({
+      ids: [[`obs_${decoyIds[0]}_narrative`]],
+      metadatas: [[{ doc_type: 'observation', project: 'app', created_at_epoch: Date.now() }]],
+    });
+    sync.queryChroma = async () => normalized;
+    const searchManager = new SearchManager(search, store, sync, {} as any, {} as any,
+      undefined, null, null, 0.2);
+    const result = await searchManager.search(args);
+
+    expect(result.observations.map((row: { id: number }) => row.id)).toEqual([targetId]);
+  });
+
+  it('does not anchor a query-based timeline on an irrelevant semantic result', async () => {
+    setup(2);
+    const result = await distanceLimitedManager(0.1).timeline({
+      query: 'underwater basket weaving certification exam', project: 'app',
+    });
+
+    expect(result.content[0].text).toContain('No observations found matching');
   });
 
   it('ranks a row both legs find above rows only Chroma finds', async () => {

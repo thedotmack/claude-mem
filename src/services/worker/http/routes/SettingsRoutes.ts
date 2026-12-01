@@ -163,6 +163,10 @@ export const FILE_ONLY_SETTING_KEYS = new Set([
   'CLAUDE_MEM_OPENROUTER_BASE_URL',
   'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL',
   'CLAUDE_MEM_OPENAI_COMPAT_PRESET',
+  // The per-session endpoint map is a destination (and a model translation)
+  // setting, like the two above: the viewer and POST /api/settings may not
+  // point a session's observer at another host or id. File/env only.
+  'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS',
   'CLAUDE_MEM_LOCAL_API_TOKEN',
   // It decides which host receives that token, so it is part of the same boundary:
   // a caller that could point it at its own host over HTTP would only have to wait

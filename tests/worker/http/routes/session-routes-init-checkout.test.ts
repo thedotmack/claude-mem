@@ -446,3 +446,85 @@ describe('session-init carries the per-session observer model onto the ActiveSes
     expect(activeSessions.get(cursorJson.sessionDbId)?.observerModel).toBe('cursor-model');
   });
 });
+
+// The host's provider id rides beside the model: it names the map entry the
+// session's endpoint opt-in reads, never a model name and never a credential.
+// It is live-session state only, so malformed values are dropped, not stored.
+describe('session-init carries the per-session observer provider onto the ActiveSession', () => {
+  it('accepts a valid observer provider on the live session', async () => {
+    const response = await postInit({
+      contentSessionId: 'observer-provider-accepted',
+      project: 'acme/api',
+      prompt: PUBLIC_PROMPT,
+      observerModel: 'endpoint-model',
+      observerProvider: 'opencode-go',
+    });
+    const body = await response.json() as any;
+
+    expect(response.status).toBe(200);
+    expect(body).toMatchObject({ skipped: false, status: 'initialized' });
+    expect(activeSessions.get(body.sessionDbId)?.observerProvider).toBe('opencode-go');
+  });
+
+  it('keeps the last provider when a later prompt arrives without one, and replaces it when one arrives', async () => {
+    // Same rule as observerModel: a prompt that carries no provider is a missed
+    // read, not a session that went back to the configured provider.
+    const contentSessionId = 'observer-provider-missed-read';
+    const first = await postInit({ contentSessionId, project: 'acme/api', prompt: 'first turn', observerProvider: 'provider-a' });
+    const firstJson = await first.json() as any;
+    const liveSession = activeSessions.get(firstJson.sessionDbId)!;
+    expect(liveSession.observerProvider).toBe('provider-a');
+
+    const second = await postInit({ contentSessionId, project: 'acme/api', prompt: 'second turn' });
+    const secondJson = await second.json() as any;
+
+    expect(secondJson).toMatchObject({ skipped: false, status: 'initialized' });
+    expect(activeSessions.get(secondJson.sessionDbId)?.observerProvider).toBe('provider-a');
+
+    await postInit({ contentSessionId, project: 'acme/api', prompt: 'third turn', observerProvider: 'provider-b' });
+    expect(liveSession.observerProvider).toBe('provider-b');
+  });
+
+  it('ignores an empty, whitespace-only, oversized, non-string or space-bearing observerProvider', async () => {
+    const invalidValues: unknown[] = ['', '   ', 'x'.repeat(201), 42, 'two words', 'tab\there'];
+    for (const [index, value] of invalidValues.entries()) {
+      const response = await postInit({
+        contentSessionId: `observer-provider-invalid-${index}`,
+        project: 'acme/api',
+        prompt: `${PUBLIC_PROMPT} ${index}`,
+        observerProvider: value,
+      });
+      const body = await response.json() as any;
+
+      expect(response.status).toBe(200);
+      expect(body).toMatchObject({ skipped: false, status: 'initialized' });
+      expect(activeSessions.get(body.sessionDbId)?.observerProvider).toBeUndefined();
+    }
+  });
+
+  it('keeps the provider on the duplicate-prompt path and its repaired session', async () => {
+    // A retry of the live native turn refreshes the live pair, and a stale live
+    // session repaired by initializeSession gets the retry's provider too.
+    const firstBody = {
+      contentSessionId: 'observer-provider-duplicate',
+      project: 'acme/api',
+      prompt: 'repeat me exactly',
+      nativePromptId: 'observer-dup-provider-turn',
+    };
+    const firstResponse = await postInit({ ...firstBody, observerModel: 'first-model', observerProvider: 'provider-a' });
+    const firstJson = await firstResponse.json() as any;
+
+    expect(firstResponse.status).toBe(200);
+    const staleSession = activeSessions.get(firstJson.sessionDbId)!;
+    expect(staleSession.observerProvider).toBe('provider-a');
+    staleSession.lastPromptNumber = 0;
+
+    const duplicateResponse = await postInit({ ...firstBody, observerModel: 'second-model', observerProvider: 'provider-b' });
+    const duplicateJson = await duplicateResponse.json() as any;
+
+    expect(duplicateResponse.status).toBe(200);
+    expect(duplicateJson).toMatchObject({ skipped: true, reason: 'duplicate' });
+    expect(staleSession.observerProvider).toBe('provider-b');
+    expect(activeSessions.get(duplicateJson.sessionDbId)?.observerProvider).toBe('provider-b');
+  });
+});

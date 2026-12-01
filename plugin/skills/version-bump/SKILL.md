@@ -46,9 +46,11 @@ If either check fails, stop and tell the user this skill does not apply here.
     - `claude-mem-cursor/.cursor-plugin/plugin.json` — Cursor plugin manifest
     - `claude-mem-grok-bot/.cursor-plugin/plugin.json` — Grok Bot Cursor plugin manifest
     - `dsh/package.json` — bundled DSH plugin package
+    - `plugin/server-runtime/package.json` — private server-runtime dependency workspace
+    - `plugin/bun.lock` — the `server-runtime` workspace entry carries the same version (not a manifest, but `git grep` lists it)
     - `README.md` — the version badge (`version-X.Y.Z-green`), not a `"version"` key
 
-    Verify coverage before editing: `git grep -l "\"version\": \"<OLD>\""` should list the fifteen JSON files above, and `git grep -n "version-<OLD>-green"` the README badge. If a new manifest has been added since this doc was last updated, update this list.
+    Verify coverage before editing: `git grep -l "\"version\": \"<OLD>\""` should list the sixteen JSON files above plus `plugin/bun.lock`, and `git grep -n "version-<OLD>-green"` the README badge. If a new manifest has been added since this doc was last updated, update this list.
 
 ## GitHub release request
 
@@ -67,7 +69,7 @@ below. Keep the request branch until its workflow has completed.
 ## Workflow
 
 1.  **Update**: Increment the version string in every path above. Published entries in `docs/CHANGELOG.md` are regenerated; only move pending Unreleased notes as described above.
-2.  **Verify**: `git grep -n "\"version\": \"<NEW>\""` — confirm all fifteen JSON files match, and the README badge reads `version-<NEW>-green`. `git grep -n "\"version\": \"<OLD>\""` — should return zero hits.
+2.  **Verify**: `git grep -n "\"version\": \"<NEW>\""` — confirm all sixteen JSON files and `plugin/bun.lock` match, and the README badge reads `version-<NEW>-green`. `git grep -n "\"version\": \"<OLD>\""` — should return zero hits.
 3.  **Build and sync**: `npm run build-and-sync` to regenerate artifacts, sync the local marketplace copy, restart the worker, and clear the queue. Do not use plain `npm run build` for release validation because it can leave the local marketplace/worker out of sync.
 4.  **Commit**: `git add -A && git commit -m "chore: bump version to X.Y.Z"`.
     For a release PR prepared through the GitHub API, let GitHub transfer the generated files with native Git. Commit the source changes and version manifests to the PR, and record that source commit SHA. Create `release-bundles/<source-sha>` at its first parent in this repository, then advance that build branch to the source SHA. Wait for **Prepare release bundles** to succeed. Its branch tip is either the source itself (already built), or a commit whose sole parent is the source. Verify that parent and fast-forward the original PR only while it still points to the recorded source. Use the connected GitHub account for this update so the ordinary PR workflows run on the prepared head. If the PR moved, rebuild its new source. Merge after CI succeeds, then continue with the normal release tag.
@@ -150,7 +152,7 @@ below. Keep the request branch until its workflow has completed.
 
 ## Checklist
 
-- [ ] All sixteen version files (fifteen JSON manifests and the README badge) have matching versions
+- [ ] All eighteen version files (sixteen JSON manifests, `plugin/bun.lock` and the README badge) have matching versions
 - [ ] `git grep` for old version returns zero hits
 - [ ] `npm run build-and-sync` succeeded
 - [ ] Git tag created and pushed

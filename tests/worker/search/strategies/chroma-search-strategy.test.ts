@@ -1,6 +1,6 @@
 import { describe, it, expect, mock, beforeEach } from 'bun:test';
 import { ChromaSearchStrategy } from '../../../../src/services/worker/search/strategies/ChromaSearchStrategy.js';
-import { parseSearchRecencyWindowMs } from '../../../../src/services/worker/search/types.js';
+import { parseSearchMaxDistance, parseSearchRecencyWindowMs } from '../../../../src/services/worker/search/types.js';
 import type { StrategySearchOptions, ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult } from '../../../../src/services/worker/search/types.js';
 
 const mockObservation: ObservationSearchResult = {
@@ -80,6 +80,21 @@ describe('ChromaSearchStrategy', () => {
   });
 
   describe('search', () => {
+    it('filters each semantic document category before hydration', async () => {
+      const limited = new ChromaSearchStrategy(mockChromaSync, mockSessionStore, undefined, 0.2);
+      const result = await limited.search({ query: 'test query' });
+      expect(result.results.observations).toEqual([mockObservation]);
+      expect(result.results.sessions).toEqual([mockSession]);
+      expect(result.results.prompts).toEqual([]);
+      expect(mockSessionStore.getUserPromptsByIds).not.toHaveBeenCalled();
+    });
+
+    it('accepts zero as a cutoff without disabling the filter', async () => {
+      const limited = new ChromaSearchStrategy(mockChromaSync, mockSessionStore, undefined, 0);
+      const result = await limited.search({ query: 'test query' });
+      expect(result.results).toEqual({ observations: [], sessions: [], prompts: [] });
+    });
+
     it('retains an explicit corpus budget larger than the interactive widening cap', async () => {
       const rows = Array.from({ length: 1700 }, (_, index) => ({ ...mockObservation, id: index + 1 }));
       mockChromaSync.queryChroma = mock((_query: string, limit: number) => Promise.resolve({
@@ -229,6 +244,20 @@ describe('ChromaSearchStrategy', () => {
       };
 
       await expect(strategy.search(options)).rejects.toThrow('SQLite error');
+    });
+  });
+
+  describe('maximum semantic distance setting', () => {
+    it.each([undefined, '', '  '])('disables the cutoff for %p', raw => {
+      expect(parseSearchMaxDistance(raw)).toBe(Infinity);
+    });
+    it.each([0, '0', 0.75, ' 0.75 '])('accepts a finite non-negative cutoff %p', raw => {
+      expect(parseSearchMaxDistance(raw)).toBe(Number(raw));
+    });
+    it('rejects invalid cutoffs', () => {
+      for (const raw of [null, true, [], {}, -1, '-1', 'NaN', 'Infinity', '0.5oops']) {
+        expect(parseSearchMaxDistance(raw)).toBeNull();
+      }
     });
   });
 

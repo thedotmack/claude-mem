@@ -188,7 +188,7 @@ import { ClassifiedProviderError, isClassified, type ProviderErrorClass } from '
 import { PaginationHelper } from './worker/PaginationHelper.js';
 import { SettingsManager } from './worker/SettingsManager.js';
 import { SearchManager } from './worker/SearchManager.js';
-import { parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from './worker/search/types.js';
+import { parseSearchMaxDistance, parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from './worker/search/types.js';
 import { FormattingService } from './worker/FormattingService.js';
 import { TimelineService } from './worker/TimelineService.js';
 import { SessionEventBroadcaster } from './worker/events/SessionEventBroadcaster.js';
@@ -1366,6 +1366,10 @@ export class WorkerService implements WorkerRef {
         logger.warn('WORKER', `CLAUDE_MEM_SEARCH_RECENCY_DAYS: invalid value "${settings.CLAUDE_MEM_SEARCH_RECENCY_DAYS}" — keeping the default ${SEARCH_CONSTANTS.RECENCY_WINDOW_MS / 86_400_000}-day window. Use a non-negative integer of days; 0 disables the window.`, { value: settings.CLAUDE_MEM_SEARCH_RECENCY_DAYS });
       }
       const searchRecencyWindowMs = parsedRecencyWindowMs ?? SEARCH_CONSTANTS.RECENCY_WINDOW_MS;
+      const parsedMaxDistance = parseSearchMaxDistance(settings.CLAUDE_MEM_SEARCH_MAX_DISTANCE);
+      if (parsedMaxDistance === null) {
+        logger.warn('WORKER', 'CLAUDE_MEM_SEARCH_MAX_DISTANCE must be a non-negative finite number or empty; leaving the semantic cutoff disabled.');
+      }
       const contextReader = getContextReadWorker();
       contextReader.setTimeoutListener(({ method, queuedMs, runningMs }) => {
         captureEvent('context_read_timed_out', { read_method: method, queue_wait_ms: queuedMs, duration_ms: runningMs });
@@ -1378,7 +1382,8 @@ export class WorkerService implements WorkerRef {
         timelineService,
         searchRecencyWindowMs,
         contextReader,
-        this.deepSearchClient
+        this.deepSearchClient,
+        parsedMaxDistance ?? Infinity
       );
       // Precomputed SessionStart context (liveness plan, Phase 6): the route
       // records each live render, the service re-renders on writes.

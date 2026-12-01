@@ -1141,6 +1141,8 @@ var init_SettingsDefaultsManager = __esm({
         // opt-in: use the model selected in the host session
         CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: "false",
         // opt-in: read host configured model
+        // JSON provider id → { baseUrl, modelMap?, keyIndexes? }; file/env only; empty = off.
+        CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: "",
         CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: "",
         CLAUDE_MEM_OPENAI_COMPAT_REASONING: "",
         // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
@@ -1248,6 +1250,8 @@ var init_SettingsDefaultsManager = __esm({
         // Top-N most relevant observations to inject per prompt
         CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: "narrative",
         // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
+        CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: "",
+        CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: "",
         CLAUDE_MEM_TIER_ROUTING_ENABLED: "true",
         // Route observations to models by complexity
         CLAUDE_MEM_TIER_SIMPLE_MODEL: "haiku",
@@ -1314,6 +1318,8 @@ var init_SettingsDefaultsManager = __esm({
         // Empty = search uv's install folders, then PATH (#4195)
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Date-less semantic search only ranks matches from the last N days (#4770). 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
+        CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
+        // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -5552,6 +5558,10 @@ function reviewQuote(value, max, label, options) {
 }
 function reviewList(value, max, label, options) {
   const list2 = value ?? [];
+  if (!Array.isArray(list2) && options.coerce) {
+    options.coercedFields.add(`${label} (not a list) dropped`);
+    return [];
+  }
   if (!Array.isArray(list2)) throw new TypeError(`${label} must be an array of at most ${max}.`);
   if (list2.length <= max) return list2;
   if (!options.coerce) throw new TypeError(`${label} has ${list2.length} items; it must have at most ${max}. Keep the ${max} that matter most.`);
@@ -5577,6 +5587,10 @@ function validateOutcome(outcome2, options = {}) {
   const text6 = (value, max, label, optional3 = false) => reviewText(value, max, label, { ...options, optional: optional3 });
   const leveled = (entry, levels, label) => {
     if (entry == null) return null;
+    if (!levels.includes(entry.level) && options.coerce) {
+      options.coercedFields.add(`${label} (invalid level) dropped`);
+      return null;
+    }
     if (!levels.includes(entry.level)) throw new TypeError(`${label}.level must be one of ${levels.join(", ")}.`);
     return { level: entry.level, text: text6(entry.text, 400, `${label}.text`), evidence: evidenceList(entry.evidence) };
   };
@@ -5627,12 +5641,14 @@ function validateProgress(entry, knownGroups, options = {}) {
   if (entry.state === "shipped" && (entry.percent !== 100 || !entry.shippedAt)) throw new TypeError("A shipped request needs percent 100 and shippedAt.");
   if (entry.state !== "shipped" && entry.shippedAt) throw new TypeError("Only a shipped request has shippedAt.");
   const milestones = reviewList(entry.milestones, 12, "milestones", options), preferences = reviewList(quotedPreferences(entry.preferences, options), 10, "preferences", options);
-  if (entry.ownerMove != null) {
+  const ownerMoveDropped = options.coerce && entry.ownerMove != null && typeof entry.ownerMove === "object" && !Array.isArray(entry.ownerMove) && CLOSED_STATES.has(entry.state);
+  if (ownerMoveDropped) options.coercedFields.add(`ownerMove (${entry.state}) dropped`);
+  if (entry.ownerMove != null && !ownerMoveDropped) {
     if (typeof entry.ownerMove !== "object" || Array.isArray(entry.ownerMove)) throw new TypeError("ownerMove must be an object with what and since, or left out.");
     if (CLOSED_STATES.has(entry.state)) throw new TypeError(`A request reviewed as ${entry.state} waits on no one; leave ownerMove out.`);
     if (!isIsoOrNull(entry.ownerMove.since ?? null)) throw new TypeError("ownerMove.since must be an ISO date or null.");
   }
-  const ownerMove = entry.ownerMove == null ? null : { what: text6(entry.ownerMove.what, 200, "ownerMove.what"), since: entry.ownerMove.since ?? null };
+  const ownerMove = entry.ownerMove == null || ownerMoveDropped ? null : { what: text6(entry.ownerMove.what, 200, "ownerMove.what"), since: entry.ownerMove.since ?? null };
   return {
     groupId: entry.groupId,
     state: entry.state,

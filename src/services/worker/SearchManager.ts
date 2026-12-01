@@ -25,7 +25,7 @@ import {
 } from './search/index.js';
 import type { SearchResults, StrategySearchResult, DateRange } from './search/index.js';
 import { assertSearchHasQueryOrFilter } from './search/SearchOrchestrator.js';
-import { isCategoryRequested } from './search/types.js';
+import { acceptsSemanticDistance, isCategoryRequested } from './search/types.js';
 import { ResultFormatter } from './search/ResultFormatter.js';
 import { ChromaUnavailableError } from './search/errors.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from './search/project-where-filter.js';
@@ -71,13 +71,15 @@ export class SearchManager {
      */
     private searchRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
     private contextReader: ContextReadWorkerClient | null = null,
-    private deepReader: DeepSearchExecutor | null = null
+    private deepReader: DeepSearchExecutor | null = null,
+    private maxDistance: number = Infinity
   ) {
     this.orchestrator = new SearchOrchestrator(
       sessionSearch,
       sessionStore,
       chromaSync,
-      searchRecencyWindowMs
+      searchRecencyWindowMs,
+      maxDistance
     );
   }
 
@@ -166,7 +168,8 @@ export class SearchManager {
     while (true) {
       const progress: ChromaQueryProgress = {};
       const chromaResults = await this.queryChroma(query, candidateLimit, whereFilter, requiredResults ? progress : undefined, fallbackRowIds, deadline);
-      const candidateIds = chromaResults.ids.filter((_id, index) => chromaResults.metadatas[index] != null);
+      const candidateIds = chromaResults.ids.filter((_id, index) => chromaResults.metadatas[index] != null
+        && acceptsSemanticDistance(chromaResults.distances?.[index], this.maxDistance));
       // Repeated ranked prefixes reuse successful and rejected native lookups.
       // Build results in the current Chroma order, including cached matches.
       const newIds = candidateIds.filter(id => !visited.has(id));

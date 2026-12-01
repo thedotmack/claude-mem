@@ -20,7 +20,7 @@ import { ModeManager } from '../domain/ModeManager.js';
 import type { ModeConfig } from '../domain/types.js';
 import { resolveSummaryTierModel } from './model-aliases.js';
 import { accumulateObserverUsage, observerUsageLogFields } from './observer-usage.js';
-import { DEADLINE_EXCEEDED_CODE, DEFAULT_MODEL_DISABLED_CODE, HOST_MODEL_NOT_SERVED_CODE, OWN_MODEL_NOT_SERVED_CODE, PAID_SEND_BUDGET_EXHAUSTED_CODE, isClassified, paidSendOutcomeOf, type ClassifiedProviderError } from './provider-errors.js';
+import { DEADLINE_EXCEEDED_CODE, DEFAULT_MODEL_DISABLED_CODE, HOST_MODEL_NOT_SERVED_CODE, OWN_MODEL_NOT_SERVED_CODE, PAID_SEND_BUDGET_EXHAUSTED_CODE, SESSION_ENDPOINT_REFUSED_CODE, isClassified, paidSendOutcomeOf, type ClassifiedProviderError } from './provider-errors.js';
 import { paidSendBudgetForClaimedBatch, type PaidSendBudget } from './paid-send-budget.js';
 import {
   shouldRecycleConversation,
@@ -928,11 +928,13 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       // refused credential: the `auth` category makes the exit discard without
       // arming GeneratorRunner's auth_invalid cooldown (which would stop the
       // configured model too). A deliberately disabled default stops the same
-      // way: no request, no key to rotate, no later paid rescue. All three
-      // codes share the one reason; no new status.
+      // way: no request, no key to rotate, no later paid rescue. A refusal
+      // from a session's mapped endpoint discards the same way without arming
+      // the provider-wide auth or quota breaker. All four codes share the one
+      // reason; no new status.
       case 'unrecoverable':
         return error.code === HOST_MODEL_NOT_SERVED_CODE || error.code === OWN_MODEL_NOT_SERVED_CODE
-          || error.code === DEFAULT_MODEL_DISABLED_CODE
+          || error.code === DEFAULT_MODEL_DISABLED_CODE || error.code === SESSION_ENDPOINT_REFUSED_CODE
           ? 'auth:host_model_not_served'
           : null;
       // A timeout or network fault that outlived the retry policy. Finalizing

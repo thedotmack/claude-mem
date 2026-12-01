@@ -307,6 +307,7 @@ async function initializeSessionForUserPrompt(
   cwd: string,
   prompt: string,
   observerModel?: string,
+  observerProvider?: string,
 ): Promise<void> {
   // This helper is entered only from live v1/v2 user-prompt hooks.
   const telemetryPromptEpochMs = Date.now();
@@ -320,6 +321,9 @@ async function initializeSessionForUserPrompt(
     // The host's chosen observer model rides with this live prompt only. It is
     // not persisted, cached, or replayed: the worker reads it for this session.
     ...(observerModel ? { observerModel } : {}),
+    // The provider id rides with the prompt only; no key, no persistence. It
+    // selects a map entry in the session's endpoints, never a model name.
+    ...(observerProvider ? { observerProvider } : {}),
   });
 }
 
@@ -383,7 +387,7 @@ export interface ClaudeMemCore {
     failed?: boolean;
   }): Promise<void>;
   /** Capture a real user prompt with session init. */
-  captureUserPrompt(sessionID: string, promptText: string, observerModel?: string): Promise<void>;
+  captureUserPrompt(sessionID: string, promptText: string, observerModel?: string, observerProvider?: string): Promise<void>;
   /** Capture an assistant message as an observation. */
   captureAssistantMessage(sessionID: string, messageText: string): Promise<void>;
   /**
@@ -492,8 +496,8 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       });
     },
 
-    async captureUserPrompt(sessionID, promptText, observerModel) {
-      await initializeSessionForUserPrompt(sessionID, ctx.directory, promptText, observerModel);
+    async captureUserPrompt(sessionID, promptText, observerModel, observerProvider) {
+      await initializeSessionForUserPrompt(sessionID, ctx.directory, promptText, observerModel, observerProvider);
     },
 
     async captureAssistantMessage(sessionID, messageText) {

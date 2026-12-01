@@ -12,6 +12,7 @@ import {
   rememberServedModel,
   resetRefusedHostModelsForTesting,
   resetServedModelsForTesting,
+  resetSessionEndpointRoutingForTesting,
   resolveOpenAICompatConfig,
 } from '../../src/services/worker/OpenAICompatProvider.js';
 import { shouldRotateKey } from '../../src/shared/api-key-pool.js';
@@ -46,6 +47,7 @@ const ENV_KEYS = [
   'CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL',
   'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION',
   'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST',
+  'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS',
   'CLAUDE_MEM_OPENROUTER_API_KEY',
   'CLAUDE_MEM_GEMINI_API_KEY',
   'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER',
@@ -101,6 +103,7 @@ describe('resolveOpenAICompatConfig', () => {
   afterEach(() => {
     resetRefusedHostModelsForTesting();
     resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
     for (const key of ENV_KEYS) {
       if (savedEnv[key] === undefined) delete process.env[key];
       else process.env[key] = savedEnv[key];
@@ -133,6 +136,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['straitly', 'https://api.straitly.ai/v1', 'deepseek/deepseek-v4-1-flash-1017'],
     ['teamorouter', 'https://api.teamorouter.com/v1', 'glm-5.3-flash'],
     ['llmtr', 'https://llmtr.com/v1', 'qwen/qwen3.8-flash'],
+    ['synap', 'https://synap402.com/v1', 'qwen3-coder-30b'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
@@ -317,6 +321,7 @@ describe('observer model resolution from the current session', () => {
   afterEach(() => {
     resetRefusedHostModelsForTesting();
     resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
     for (const key of ENV_KEYS) {
       if (savedEnv[key] === undefined) delete process.env[key];
       else process.env[key] = savedEnv[key];
@@ -378,6 +383,289 @@ describe('observer model resolution from the current session', () => {
 });
 
 /**
+ * A session provider may map to its own OpenAI-compatible
+ * endpoint. The map only applies when the session model opt-in is on and the
+ * session carries both a model and a provider; everything else keeps the
+ * pinned config.
+ */
+describe('observer endpoint resolution from the current session provider', () => {
+  let savedEnv: Record<string, string | undefined>;
+
+  const MAP = JSON.stringify({
+    'provider-b': {
+      baseUrl: 'https://endpoint-b.example/v1',
+      modelMap: { 'host-model-b': 'endpoint-model-b' },
+    },
+  });
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const key of ENV_KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    resetRefusedHostModelsForTesting();
+    resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
+    for (const key of ENV_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  function baseEnv(fromSession: 'true' | 'false' = 'true'): void {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = 'nvidia-nim';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-key';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'configured-model';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = fromSession;
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = MAP;
+  }
+
+  const resolvedConfig = (session: ActiveSession) =>
+    (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+      configForSession(s: ActiveSession): ReturnType<typeof resolveOpenAICompatConfig>;
+    }).configForSession(session);
+
+  it('session-provider-endpoint: two providers resolve two endpoints and models', () => {
+    baseEnv();
+
+    const a = resolvedConfig({ observerModel: 'session-model', observerProvider: 'unmapped' } as ActiveSession);
+    const b = resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession);
+
+    expect(a.apiUrl).toBe('https://integrate.api.nvidia.com/v1/chat/completions');
+    expect(a.model).toBe('session-model');
+    expect(b.apiUrl).toBe('https://endpoint-b.example/v1/chat/completions');
+    expect(b.model).toBe('endpoint-model-b');
+    expect(b.sessionEndpointProvider).toBe('provider-b');
+  });
+
+  it('session-provider-unmapped: an absent provider returns the same config as no provider', () => {
+    baseEnv();
+
+    const without = resolvedConfig({ observerModel: 'session-model' } as ActiveSession);
+    const unmapped = resolvedConfig({ observerModel: 'session-model', observerProvider: 'other' } as ActiveSession);
+    expect(unmapped).toEqual(without);
+
+    // An absent or empty map is the same pinned config, not a different path.
+    delete process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS;
+    expect(resolvedConfig({ observerModel: 'session-model', observerProvider: 'provider-b' } as ActiveSession))
+      .toEqual(without);
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = '{}';
+    expect(resolvedConfig({ observerModel: 'session-model', observerProvider: 'provider-b' } as ActiveSession))
+      .toEqual(without);
+  });
+
+  it('session-provider-gate-off: the map is not read when the session opt-in is off', () => {
+    baseEnv('false');
+
+    const config = resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession);
+    expect(config.apiUrl).toBe('https://integrate.api.nvidia.com/v1/chat/completions');
+    expect(config.sessionEndpointProvider).toBeUndefined();
+  });
+
+  it('session-provider-model-map: a mapped host id becomes its endpoint id, an unmapped one is sent verbatim', () => {
+    baseEnv();
+
+    const mapped = resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession);
+    expect(mapped.model).toBe('endpoint-model-b');
+    // The marker must name the id actually sent, not the host spelling: a 404
+    // for the mapped id is the host's choice, and a stale key would classify it
+    // as ours (or replay an id the endpoint refused).
+    expect(mapped.hostChosenModels).toEqual({
+      'endpoint-model-b': 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION',
+    });
+    expect(mapped.hostChosenModels).not.toHaveProperty('host-model-b');
+    expect(resolvedConfig({ observerModel: 'already-endpoint-ready', observerProvider: 'provider-b' } as ActiveSession).model)
+      .toBe('already-endpoint-ready');
+  });
+
+  it('session-provider-refused-fallback: the configured fallback is translated by the same map', async () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      'provider-b': {
+        baseUrl: 'https://endpoint-b.example/v1',
+        modelMap: {
+          'host-model-b': 'endpoint-model-b',
+          'configured-model': 'endpoint-fallback-b',
+        },
+      },
+    });
+    const session = { observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession;
+    const mapped = resolvedConfig(session);
+    // Earn the refusal through the real query path, so it is recorded for the
+    // mapped URL and the id actually sent.
+    const refusal = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      error: { message: 'The model `endpoint-model-b` has been retired' },
+    }), { status: 410 }));
+    try {
+      await (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        query(h: ConversationMessage[], c: unknown): Promise<unknown>;
+      }).query([{ role: 'user', content: 'observe' }], mapped).catch(() => undefined);
+    } finally {
+      refusal.mockRestore();
+    }
+
+    const fallback = resolvedConfig(session);
+    // `configured-model` is another vendor's global id: B would refuse it too,
+    // so the same map must translate the fallback it names.
+    expect(fallback.apiUrl).toBe('https://endpoint-b.example/v1/chat/completions');
+    expect(fallback.model).toBe('endpoint-fallback-b');
+    expect(fallback.sessionEndpointProvider).toBe('provider-b');
+  });
+
+  it('session-provider-refused-fallback-unmapped: an id absent from the map stays verbatim', async () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      'provider-b': {
+        baseUrl: 'https://endpoint-b.example/v1',
+        modelMap: { 'host-model-b': 'endpoint-model-b' },
+      },
+    });
+    const session = { observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession;
+    const mapped = resolvedConfig(session);
+    const refusal = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      error: { message: 'The model `endpoint-model-b` has been retired' },
+    }), { status: 410 }));
+    try {
+      await (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        query(h: ConversationMessage[], c: unknown): Promise<unknown>;
+      }).query([{ role: 'user', content: 'observe' }], mapped).catch(() => undefined);
+    } finally {
+      refusal.mockRestore();
+    }
+
+    const fallback = resolvedConfig(session);
+    // An absent id is already endpoint-ready: the mapped endpoint must serve it.
+    expect(fallback.model).toBe('configured-model');
+    expect(fallback.sessionEndpointProvider).toBe('provider-b');
+  });
+
+  it('session-provider-explicit-setting-match: the translated id equal to the setting keeps the early return', () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'endpoint-model-b';
+
+    const config = resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession);
+    // The comparison must use the translated id: comparing the host spelling
+    // would add a session marker for an id the explicit setting owns.
+    expect(config.model).toBe('endpoint-model-b');
+    expect(config.hostChosenModels).toBeUndefined();
+    // The endpoint is still mapped, so its provider is still named for the
+    // refusal action even on this early return.
+    expect(config.sessionEndpointProvider).toBe('provider-b');
+  });
+
+  it('session-provider-local: a local mapped endpoint needs no key', () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      local: { baseUrl: 'http://127.0.0.1:1234/v1' },
+    });
+
+    const config = resolvedConfig({ observerModel: 'local-model', observerProvider: 'local' } as ActiveSession);
+    expect(config.apiUrl).toBe('http://127.0.0.1:1234/v1/chat/completions');
+    expect(config.requiresApiKey).toBe(false);
+  });
+
+  it('session-provider-requires-model: a provider without a session model keeps the preset endpoint', () => {
+    baseEnv();
+
+    const config = resolvedConfig({ observerProvider: 'provider-b' } as ActiveSession);
+    expect(config.apiUrl).toBe('https://integrate.api.nvidia.com/v1/chat/completions');
+    expect(config.sessionEndpointProvider).toBeUndefined();
+  });
+
+  it('session-provider-empty-override: a blank override is ignored, not a silent fallback', () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://configured.example/v1';
+
+    const config = resolveOpenAICompatConfig(undefined, undefined, { baseUrl: '   ' });
+    expect(config.apiUrl).toBe('https://configured.example/v1/chat/completions');
+    expect(config.requiresApiKey).toBe(true);
+  });
+
+  it('session-provider-availability-non-regression: the map is never consulted for availability', () => {
+    // Non-regression guard, not a proof: with a preset and a key, availability
+    // is true whether or not the map exists. isOpenAICompatAvailable resolves
+    // without a session provider by design; the map is never a source of
+    // endpoint or key availability.
+    baseEnv();
+    expect(isOpenAICompatAvailable(undefined, 'host-model-b')).toBe(true);
+
+    // The documented limit stands: a valid map cannot supply the default
+    // endpoint dispatch requires, so a bare preset stays unavailable.
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = 'custom';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = '';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = '';
+    expect(isOpenAICompatAvailable(undefined, 'host-model-b')).toBe(false);
+  });
+
+  it('session-provider-logs-once: one line per mapping, exact fields and never a key', () => {
+    baseEnv();
+    const info = spyOn(logger, 'info').mockImplementation(() => {});
+    try {
+      resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession);
+      resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession);
+
+      const lines = info.mock.calls.filter(([, message]) => String(message).includes('session provider mapping'));
+      expect(lines.length).toBe(1);
+      expect(lines[0][2]).toEqual({
+        provider: 'provider-b',
+        hostModel: 'host-model-b',
+        endpointModel: 'endpoint-model-b',
+        endpoint: 'https://endpoint-b.example/v1/chat/completions',
+      });
+      expect(JSON.stringify(info.mock.calls)).not.toContain('fixture-key');
+
+      // A provider with no entry follows the pinned endpoint and says nothing.
+      resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'unmapped' } as ActiveSession);
+      expect(info.mock.calls.filter(([, message]) => String(message).includes('session provider mapping')).length)
+        .toBe(1);
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('session-provider-log-redaction: userinfo in a provider id never reaches the log', () => {
+    baseEnv();
+    const provider = 'https://user:pass@host';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      [provider]: { baseUrl: 'https://endpoint-b.example/v1' },
+    });
+    const info = spyOn(logger, 'info').mockImplementation(() => {});
+    try {
+      const config = resolvedConfig({ observerModel: 'host-model-b', observerProvider: provider } as ActiveSession);
+      expect(config.sessionEndpointProvider).toBe(provider);
+      expect(config.apiUrl).toBe('https://endpoint-b.example/v1/chat/completions');
+
+      const lines = info.mock.calls.filter(([, message]) => String(message).includes('session provider mapping'));
+      expect(lines.length).toBe(1);
+      expect(lines[0][2]).toMatchObject({ provider: 'https://***@host' });
+      expect(JSON.stringify(info.mock.calls)).not.toContain('user:pass');
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('session-provider-invalid-setting: a bad map is warned once and the config stays pinned', () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = 'not json';
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      const withProvider = resolvedConfig({ observerModel: 'session-model', observerProvider: 'provider-b' } as ActiveSession);
+      const withoutProvider = resolvedConfig({ observerModel: 'session-model' } as ActiveSession);
+
+      expect(withProvider).toEqual(withoutProvider);
+      const lines = warn.mock.calls.filter(([, message]) => String(message).includes('SESSION_ENDPOINTS'));
+      expect(lines.length).toBe(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+/**
  * Task 4 (#6485): the observer and summary models may come from the host's
  * OpenCode config. Explicit settings still win, and host display keys are
  * translated before they reach an endpoint. The host and session gates remain
@@ -403,6 +691,7 @@ describe('observer model resolution from the host config', () => {
   afterEach(() => {
     resetRefusedHostModelsForTesting();
     resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
     for (const key of HOST_ENV_KEYS) {
       if (savedEnv[key] === undefined) delete process.env[key];
       else process.env[key] = savedEnv[key];
@@ -682,6 +971,53 @@ describe('observer model resolution from the host config', () => {
     // Turning the session opt-in off must not disable host mode.
     process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'false';
     expect(resolvedModel({ observerModel: 'session-model' } as ActiveSession, {}).model).toBe('endpoint-main');
+  });
+
+  it('host-session-refused-fallback: a translated host fallback keeps its origin marker', async () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST = 'true';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'true';
+    writeHost(hostModelConfig);
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      'provider-b': {
+        baseUrl: 'https://endpoint-b.example/v1',
+        modelMap: {
+          'endpoint-main': 'endpoint-fallback-b',
+          'host-model-b': 'endpoint-model-b',
+        },
+      },
+    });
+    const session = { observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession;
+    const resolved = () => (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+      configForSession(s: ActiveSession, h?: { cwd?: string }): ReturnType<typeof resolveOpenAICompatConfig>;
+    }).configForSession(session, {});
+
+    const mapped = resolved();
+    expect(mapped.model).toBe('endpoint-model-b');
+    expect(mapped.hostChosenModels).toMatchObject({
+      'endpoint-main': 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST',
+      'endpoint-model-b': 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION',
+    });
+    const refusal = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      error: { message: 'The model `endpoint-model-b` has been retired' },
+    }), { status: 410 }));
+    try {
+      await (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        query(h: ConversationMessage[], c: unknown): Promise<unknown>;
+      }).query([{ role: 'user', content: 'observe' }], mapped).catch(() => undefined);
+    } finally {
+      refusal.mockRestore();
+    }
+
+    // The host fallback is translated too, and its origin moves to the id that
+    // is actually sent: a later refusal is the host's choice, not ours.
+    const fallback = resolved();
+    expect(fallback.model).toBe('endpoint-fallback-b');
+    expect(fallback.hostChosenModels).toMatchObject({
+      'endpoint-fallback-b': 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST',
+    });
+    expect(fallback.hostChosenModels).not.toHaveProperty('endpoint-main');
+    expect(fallback.hostChosenModels).not.toHaveProperty('endpoint-model-b');
   });
 
   it('host-id-equal-to-preset-default-is-host-chosen', () => {
@@ -1284,6 +1620,7 @@ describe('isOpenAICompatAvailable', () => {
   afterEach(() => {
     resetRefusedHostModelsForTesting();
     resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
     for (const key of ENV_KEYS) {
       if (savedEnv[key] === undefined) delete process.env[key];
       else process.env[key] = savedEnv[key];
@@ -1522,7 +1859,7 @@ describe('classifyOpenAICompatError', () => {
   it('plain-401-403-stay-auth-invalid', () => {
     // Credential wording stays auth_invalid on both statuses. A model-refusal
     // wording on 403 is now the own-model case below, not a bad key; 401 with
-    // that wording is still auth_invalid (the own-model branch needs 400/403/422).
+    // that wording is still auth_invalid (the own-model branch needs 400/403/410/422).
     for (const status of [401, 403] as const) {
       const err = classifyOpenAICompatError({ status, bodyText: 'invalid API key', cause: new Error('x') });
       expect(err.kind).toBe('auth_invalid');
@@ -1549,6 +1886,134 @@ describe('classifyOpenAICompatError', () => {
     expect(err.kind).toBe('unrecoverable');
     expect(err.code).toBeUndefined();
     expect(err.action).toContain('CLAUDE_MEM_OPENAI_COMPAT_BASE_URL');
+  });
+
+  /**
+   * A 410 is the shape providers use for "this model id is gone". It belongs
+   * to the model-refusal family, not to auth_invalid or a generic API error:
+   * the key is healthy, and the refusal must be remembered without rotating
+   * or retiring it. Without a model marker it stays a generic error.
+   */
+  it('410-deprecated-host-id: is host_model_not_served, not auth_invalid or a generic API error', () => {
+    const error = classifyOpenAICompatError({
+      status: 410,
+      bodyText: JSON.stringify({ error: { message: 'Model hy4-flash-free has been deprecated. Use hy4-flash instead.' } }),
+      cause: new Error('410'),
+      hostChosenModel: { id: 'hy4-flash-free', setting: 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION' },
+      sessionEndpointProvider: 'opencode-go',
+    });
+    expect(error).toMatchObject({ kind: 'unrecoverable', code: HOST_MODEL_NOT_SERVED_CODE });
+    expect(error.action).toContain('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS');
+    expect(error.action).toContain('opencode-go');
+    expect(shouldRotateKey(error)).toBe(false);
+  });
+
+  it('410-deprecated-own-id: is own_model_not_served and keeps the key', () => {
+    const error = classifyOpenAICompatError({
+      status: 410,
+      bodyText: '{"error":{"message":"The model kimi-k3 was retired on 2026-11-01"}}',
+      cause: new Error('410'),
+    });
+    expect(error).toMatchObject({ kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
+    expect(shouldRotateKey(error)).toBe(false);
+    expect(error.action).not.toContain('CLAUDE_MEM_OPENAI_COMPAT_API_KEY');
+  });
+
+  it('own-model-refusal-action-names-the-mapped-endpoint', () => {
+    // An own id refused on a mapped endpoint must not send the user to the
+    // pinned base URL: the map entry is the setting that chose this endpoint.
+    const error = classifyOpenAICompatError({
+      status: 410,
+      bodyText: '{"error":{"message":"The model kimi-k3 was retired on 2026-11-01"}}',
+      cause: new Error('410'),
+      sessionEndpointProvider: 'opencode-go',
+    });
+    expect(error).toMatchObject({ kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
+    expect(error.action).toContain('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS');
+    expect(error.action).toContain('opencode-go');
+    expect(error.action).not.toContain('CLAUDE_MEM_OPENAI_COMPAT_BASE_URL');
+  });
+
+  it('410-mapped-provider-userinfo: the action never carries URL userinfo', () => {
+    const error = classifyOpenAICompatError({
+      status: 410,
+      bodyText: '{"error":{"message":"The model endpoint-model-b was decommissioned"}}',
+      cause: new Error('410'),
+      hostChosenModel: { id: 'endpoint-model-b', setting: 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION' },
+      sessionEndpointProvider: 'https://user:pass@host',
+    });
+    expect(error.action).toContain('https://***@host');
+    expect(error.action).not.toContain('user:pass');
+  });
+
+  it('410-without-model-marker: keeps the generic unrecoverable API error', () => {
+    const own = classifyOpenAICompatError({
+      status: 410,
+      bodyText: '{"error":{"message":"Gone"}}',
+      cause: new Error('410'),
+    });
+    expect(own.kind).toBe('unrecoverable');
+    expect(own.code).toBeUndefined();
+    expect(shouldRotateKey(own)).toBe(false);
+
+    // The host branch also needs the marker: a bare 410 is not proof that the
+    // endpoint refuses the host's id.
+    const host = classifyOpenAICompatError({
+      status: 410,
+      bodyText: '{"error":{"message":"Gone"}}',
+      cause: new Error('410'),
+      hostChosenModel: { id: 'endpoint-model-b', setting: 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION' },
+      sessionEndpointProvider: 'opencode-go',
+    });
+    expect(host.kind).toBe('unrecoverable');
+    expect(host.code).toBeUndefined();
+    expect(shouldRotateKey(host)).toBe(false);
+  });
+
+  /**
+   * A retirement body may also mention billing or a credential. Those words
+   * must not turn a permanent 410 into a spent allowance or a bad key: the
+   * refusal stays generic, and the key is neither rotated nor retired.
+   */
+  it.each([
+    ['billing', '{"error":{"message":"The model kimi-k3 was retired; update your billing details"}}'],
+    ['credential', '{"error":{"message":"The model kimi-k3 was retired; invalid API key"}}'],
+    ['quota', '{"error":{"message":"The model kimi-k3 was retired; insufficient_quota"}}'],
+  ])('410-%s-stays-generic: no key rotation, no code', (_name, bodyText) => {
+    const error = classifyOpenAICompatError({ status: 410, bodyText, cause: new Error('410') });
+    expect(error.kind).toBe('unrecoverable');
+    expect(error.code).toBeUndefined();
+    expect(shouldRotateKey(error)).toBe(false);
+  });
+
+  it.each([
+    ['deprecated', 'The model kimi-k3 has been deprecated'],
+    ['retired', 'The model kimi-k3 was retired on 2026-11-01'],
+    ['decommissioned', 'Model kimi-k3 decommissioned'],
+    ['sunset', 'the model kimi-k3 is sunset'],
+    ['no longer available', 'The model kimi-k3 is no longer available'],
+    ['no longer served', 'the model kimi-k3 is no_longer_served'],
+    ['no longer supported', 'This model is no longer supported'],
+  ])('410-retirement-%s: the refusal is recognised', (_name, message) => {
+    const err = classifyOpenAICompatError({
+      status: 410,
+      bodyText: JSON.stringify({ error: { message } }),
+      cause: new Error('410'),
+    });
+    expect(err).toMatchObject({ kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
+  });
+
+  it('400-parameter-deprecated-is-not-a-model-refusal', () => {
+    // "deprecated" may describe another parameter, not the model id. Only a
+    // retirement predicate of the model itself is a refusal; otherwise a valid
+    // id would be remembered as refused until the worker restarts.
+    const err = classifyOpenAICompatError({
+      status: 400,
+      bodyText: JSON.stringify({ message: 'Model gpt-4o: the functions parameter is deprecated' }),
+      cause: new Error('400'),
+    });
+    expect(err.kind).toBe('unrecoverable');
+    expect(err.code).toBeUndefined();
   });
 
   it('classifies 400/422 as unrecoverable and 5xx as transient', () => {
@@ -1752,6 +2217,7 @@ describe('auth policy follows the endpoint actually configured', () => {
   afterEach(() => {
     resetRefusedHostModelsForTesting();
     resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
     for (const key of ENV_KEYS) {
       if (savedEnv[key] === undefined) delete process.env[key];
       else process.env[key] = savedEnv[key];
@@ -1883,6 +2349,7 @@ describe('openai-compatible requests follow the shared observer contract', () =>
   afterEach(() => {
     resetRefusedHostModelsForTesting();
     resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
     for (const spy of spies) spy.mockRestore();
   });
 
@@ -1984,6 +2451,150 @@ describe('openai-compatible requests follow the shared observer contract', () =>
     expect(second.max_tokens).toBeUndefined();
     expect(second.max_completion_tokens).toBe(4096);
     expect(result.content).toBe('ok');
+  });
+
+  /**
+   * The mapped provider must reach the refusal through every
+   * production classify call — the plain HTTP answer, a 200 error envelope and
+   * the reasoning-off retry. Without the wiring the action names the pinned
+   * base URL, and the operator cannot find the map entry that chose this
+   * endpoint. The live endpoint test detects it too, but only end to end.
+   */
+  describe('a 410 on a mapped session endpoint names the map', () => {
+    const mappedConfig = {
+      ...CONFIG,
+      model: 'endpoint-model-b',
+      hostChosenModels: {
+        'endpoint-model-b': 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION' as const,
+      },
+      sessionEndpointProvider: 'opencode-go',
+    };
+    const runMappedQuery = async (config: unknown, budget?: PaidSendBudget) =>
+      (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        query(h: ConversationMessage[], c: unknown, s?: AbortSignal, timeout?: number, b?: PaidSendBudget): Promise<unknown>;
+      }).query([{ role: 'user', content: 'hi' }], config, undefined, undefined, budget);
+
+    const expectMappedRefusal = (failure: unknown): void => {
+      expect(failure).toMatchObject({ kind: 'unrecoverable', code: HOST_MODEL_NOT_SERVED_CODE });
+      expect((failure as { action?: string }).action).toContain('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS');
+      expect((failure as { action?: string }).action).toContain('opencode-go');
+      expect(shouldRotateKey(failure)).toBe(false);
+    };
+
+    it('classify-callback: an HTTP 410 names the mapped provider', async () => {
+      const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(reply({
+        error: { message: 'Model endpoint-model-b has been deprecated' },
+      }, 410));
+      const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+      spies.push(fetchSpy, warn);
+
+      const failure = await runMappedQuery(mappedConfig).catch((error: unknown) => error);
+      expectMappedRefusal(failure);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      // The refusal WARN names the map entry too, so a log reader can fix it.
+      const refusalLine = warn.mock.calls.find(([, message]) => String(message).includes('does not serve a model the host chose'));
+      expect(refusalLine?.[2]).toMatchObject({ provider: 'opencode-go' });
+
+      // The id is remembered per endpoint: the next turn stops before the
+      // socket with the same map-aware action, never sending it again.
+      const stopped = await runMappedQuery(mappedConfig).catch((error: unknown) => error);
+      expectMappedRefusal(stopped);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('warn-redacts: the refusal WARN never carries provider userinfo', async () => {
+      const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(reply({
+        error: { message: 'Model endpoint-model-b has been decommissioned' },
+      }, 410));
+      const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+      spies.push(fetchSpy, warn);
+
+      const failure = await runMappedQuery({
+        ...mappedConfig,
+        apiUrl: 'https://other.example.test/v1/chat/completions',
+        sessionEndpointProvider: 'https://user:pass@host',
+      }).catch((error: unknown) => error);
+      expect(failure).toMatchObject({ kind: 'unrecoverable', code: HOST_MODEL_NOT_SERVED_CODE });
+      expect(shouldRotateKey(failure)).toBe(false);
+      expect((failure as { action?: string }).action).toContain('https://***@host');
+      expect((failure as { action?: string }).action).not.toContain('user:pass');
+      const refusalLine = warn.mock.calls.find(([, message]) => String(message).includes('does not serve a model the host chose'));
+      expect(refusalLine?.[2]).toMatchObject({ provider: 'https://***@host' });
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('user:pass');
+    });
+
+    it('200-envelope: an embedded 410 refusal names the mapped provider', async () => {
+      const fetchSpy = spyOn(globalThis, 'fetch').mockResolvedValue(reply({
+        error: { code: 410, message: 'Model endpoint-model-b has been retired' },
+      }));
+      spies.push(fetchSpy);
+
+      const failure = await runMappedQuery(mappedConfig).catch((error: unknown) => error);
+      expectMappedRefusal(failure);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('reasoning-off-retry: a 410 on the retry names the mapped provider', async () => {
+      settingsOverrides.CLAUDE_MEM_OPENAI_COMPAT_REASONING = 'on';
+      resetReasoningFieldRejectionsForTesting();
+      resetQuotaCooldownsForTesting();
+      const fetchSpy = spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(reply({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }))
+        .mockResolvedValueOnce(reply({ error: { code: 410, message: 'Model endpoint-model-b has been sunset' } }));
+      spies.push(fetchSpy, spyOn(logger, 'error').mockImplementation(() => {}), spyOn(logger, 'warn').mockImplementation(() => {}));
+
+      const failure = await runMappedQuery(mappedConfig).catch((error: unknown) => error);
+      expectMappedRefusal(failure);
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      // A 410 is a model refusal, not a reason to rotate or cooldown the key.
+      expect(getQuotaCooldown('openai-compatible')).toBeNull();
+    });
+  });
+
+  /**
+   * The all-models-refused stop must give the same remedy as a single refusal:
+   * the map entry is the setting to fix when one chose the endpoint, not the
+   * pinned base URL. Both the host and our own exhausted candidates say so.
+   */
+  describe('the all-models-refused stop names the mapped endpoint', () => {
+    const runExhaustedQuery = async (config: unknown) => {
+      const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(() => {
+        throw new Error('no request may be sent without a model');
+      });
+      spies.push(fetchSpy);
+      const failure = await (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        query(h: ConversationMessage[], c: unknown): Promise<unknown>;
+      }).query([{ role: 'user', content: 'hi' }], config).catch((error: unknown) => error);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      return failure as { action?: string; code?: string; kind?: string };
+    };
+
+    it('host: the action names the map entry, not the base URL', async () => {
+      const failure = await runExhaustedQuery({
+        ...CONFIG,
+        model: '',
+        allModelsRefused: true,
+        sessionEndpointProvider: 'opencode-go',
+      });
+      expect(failure).toMatchObject({ kind: 'unrecoverable', code: HOST_MODEL_NOT_SERVED_CODE });
+      expect(failure.action).toContain('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS');
+      expect(failure.action).toContain('opencode-go');
+      expect(failure.action).not.toContain('CLAUDE_MEM_OPENAI_COMPAT_BASE_URL');
+    });
+
+    it('own: the action names the map entry too', async () => {
+      const failure = await runExhaustedQuery({
+        ...CONFIG,
+        model: '',
+        allModelsRefused: true,
+        explicitModelRefused: true,
+        sessionEndpointProvider: 'opencode-go',
+      });
+      expect(failure).toMatchObject({ kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
+      expect(failure.action).toContain('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS');
+      expect(failure.action).toContain('opencode-go');
+      expect(failure.action).not.toContain('CLAUDE_MEM_OPENAI_COMPAT_BASE_URL');
+    });
   });
 
   const compressField = (signal = new AbortController().signal) =>
@@ -2276,6 +2887,7 @@ describe('openai-compatible keys go through the cmem key lock', () => {
   afterEach(() => {
     resetRefusedHostModelsForTesting();
     resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
     for (const key of LOCK_ENV_KEYS) {
       if (savedEnv[key] === undefined) delete process.env[key];
       else process.env[key] = savedEnv[key];
