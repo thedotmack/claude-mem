@@ -7,12 +7,16 @@ import { writeWindsurfContextFile } from '../../src/services/integrations/Windsu
 /**
  * Windsurf loads `.windsurf/rules/claude-mem-context.md` into every prompt, and
  * the writer caps it at 6000 characters. The cap is counted in UTF-16 code
- * units, so a context that is long enough to truncate can put the cut between
+ * units, so a context that is long enough to truncate could put the cut between
  * the two halves of an emoji: the old `slice(0, 5950)` kept the lone high half,
- * and writing that string as UTF-8 stores a stray U+FFFD in the rules file.
+ * and writing that string as UTF-8 stored a stray U+FFFD in the rules file.
  *
- * Pads the context with 0 and 1 leading ASCII characters so the cut lands
- * inside the pair for one of them whatever the fixed header's parity is.
+ * Like every other auto-loaded writer, the context now goes through
+ * `toBmpSafe` (#2787), so no character outside the BMP reaches the file at all,
+ * and the cut itself is made on a code point boundary.
+ *
+ * Pads the context with 0 and 1 leading ASCII characters so the cut would land
+ * inside a pair for one of them whatever the fixed header's parity is.
  */
 describe('Windsurf rules file truncation', () => {
   let workspace: string;
@@ -40,9 +44,12 @@ describe('Windsurf rules file truncation', () => {
     return false;
   };
 
+  const hasAstralCodePoint = (text: string): boolean =>
+    Array.from(text).some((char) => (char.codePointAt(0) ?? 0) > 0xffff);
+
   it('never leaves half an emoji at the cut', () => {
     for (const pad of ['', 'a']) {
-      writeWindsurfContextFile(workspace, pad + '😀'.repeat(4000));
+      writeWindsurfContextFile(workspace, pad + '😀'.repeat(8000));
 
       const text = readFileSync(rulesFile(), 'utf-8');
       expect(text.length).toBeLessThanOrEqual(6000);
@@ -51,9 +58,21 @@ describe('Windsurf rules file truncation', () => {
       // point for it, so the emoji the observation ended with becomes "�".
       expect(text).not.toContain('\uFFFD');
       expect(hasLoneSurrogate(text)).toBe(false);
+      expect(hasAstralCodePoint(text)).toBe(false);
+      // The emoji reaches the file as toBmpSafe's neutral bullet.
+      expect(text).toContain('•'.repeat(100));
       // The file still ends with the whole note, not a half-written one.
       expect(text.endsWith('*[Truncated — use MCP search for full history]*\n')).toBe(true);
     }
+  });
+
+  it('writes the type markers as BMP glyphs, like the other auto-loaded writers', () => {
+    writeWindsurfContextFile(workspace, '🔴 Fixed X\n🟣 Added Y');
+
+    const text = readFileSync(rulesFile(), 'utf-8');
+    expect(text).toContain('● Fixed X');
+    expect(text).toContain('◆ Added Y');
+    expect(hasAstralCodePoint(text)).toBe(false);
   });
 
   it('keeps a character that fits the last slot', () => {
