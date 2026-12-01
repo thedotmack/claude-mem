@@ -263,6 +263,60 @@ describe('overall requests and progress reviews', () => {
   expect((validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields: new Set(), droppedPreferences: new Set() }) as any).outcome.landed).toEqual(landed);
 });
 
+  it('a level outside the enum, a list sent as something else, and an ownerMove on a finished request are refused once, then dropped on the retry (#6645)', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z', summary: 'Cards merged and released.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const bad = {
+    ...base,
+    ownerMove: { what: 'Merge the follow-up once it looks right to you.', since: '2026-10-03T00:00:00Z' },
+    outcome: {
+      usage: { level: 'popular', text: 'Owner opened My Work daily since.', evidence: ['obs 101'] },
+      value: { level: 'priceless', text: 'Replaced the manual standup.', evidence: [] },
+      regressions: 'none',
+    },
+  };
+  // Each defect refuses on the first ask with its own words, so the model can fix it.
+  expect(() => validateProgress({ ...base, outcome: { usage: { level: 'popular', text: 'x' } } }, groups)).toThrow('outcome.usage.level must be one of in-use, some-use, no-evidence, unknown.');
+  expect(() => validateProgress({ ...base, outcome: { value: { level: 'priceless', text: 'x' } } }, groups)).toThrow('outcome.value.level must be one of high, medium, low, unclear.');
+  expect(() => validateProgress({ ...base, outcome: { regressions: 'none' } }, groups)).toThrow('outcome.regressions must be an array of at most 10.');
+  expect(() => validateProgress({ ...base, milestones: 'none' }, groups)).toThrow('milestones must be an array of at most 12.');
+  expect(() => validateProgress(bad, groups)).toThrow('A request reviewed as shipped waits on no one; leave ownerMove out.');
+  // On the retry the same answer is saved without the three fields: none of them can be corrected into
+  // being, and refused on both tries the review could never be saved at all, so its group failed every
+  // refresh (the reporter's count was three failed runs out of eighteen, #6645). The verdict itself —
+  // state, summary, the rest of the review — is untouched, and each drop is reported, never silent.
+  const coercedFields = new Set<string>(), droppedPreferences = new Set<string>();
+  const review = validateProgress(bad, groups, { coerce: true, coercedFields, droppedPreferences }) as any;
+  expect(review.state).toBe('shipped');
+  expect(Object.hasOwn(review, 'ownerMove')).toBe(false);
+  expect(review.outcome.usage).toBeNull();
+  expect(review.outcome.value).toBeNull();
+  expect(review.outcome.regressions).toEqual([]);
+  expect([...coercedFields].sort()).toEqual(['outcome.regressions (not a list) dropped', 'outcome.usage (invalid level) dropped', 'outcome.value (invalid level) dropped', 'ownerMove (shipped) dropped']);
+  // An abandoned request drops its ownerMove the same way, named with its own state.
+  const abandonedFields = new Set<string>();
+  const abandoned = validateProgress({ groupId: 'g_000000000001', state: 'abandoned', percent: 40, summary: 'Set aside.', ownerMove: { what: 'Reply to the agent.', since: null }, reviewBasis: base.reviewBasis }, groups, { coerce: true, coercedFields: abandonedFields, droppedPreferences: new Set() }) as any;
+  expect(Object.hasOwn(abandoned, 'ownerMove')).toBe(false);
+  expect([...abandonedFields]).toEqual(['ownerMove (abandoned) dropped']);
+  // A missing or null list is not a drop: it already reads as no list, and nothing is reported.
+  for (const regressions of [null, undefined]) {
+    const fields = new Set<string>();
+    const review = validateProgress({ ...base, outcome: { regressions } }, groups, { coerce: true, coercedFields: fields, droppedPreferences: new Set() }) as any;
+    expect(review.outcome.regressions).toEqual([]);
+    expect([...fields]).toEqual([]);
+  }
+  // An ownerMove that is not an object is a shape error, not a drop: it still refuses on the retry.
+  expect(() => validateProgress({ ...base, ownerMove: 'Reply.' }, groups, { coerce: true, coercedFields: new Set(), droppedPreferences: new Set() })).toThrow('ownerMove must be an object with what and since, or left out.');
+  // A bad since on an open request still refuses on the retry: the move itself is legitimate there.
+  expect(() => validateProgress({ groupId: 'g_000000000001', state: 'in-progress', percent: 90, summary: 'Under way.', ownerMove: { what: 'Reply.', since: 'last week' }, reviewBasis: base.reviewBasis }, groups, { coerce: true, coercedFields: new Set(), droppedPreferences: new Set() })).toThrow('ownerMove.since must be an ISO date or null.');
+  // Valid levels and an open request's ownerMove are untouched on the retry.
+  const keptFields = new Set<string>();
+  const kept = validateProgress({ groupId: 'g_000000000001', state: 'in-progress', percent: 90, summary: 'Under way.', ownerMove: { what: 'Reply to the agent.', since: null }, outcome: { usage: { level: 'in-use', text: 'Opened daily.', evidence: [] }, regressions: [] }, reviewBasis: base.reviewBasis }, groups, { coerce: true, coercedFields: keptFields, droppedPreferences: new Set() }) as any;
+  expect(kept.ownerMove).toEqual({ what: 'Reply to the agent.', since: null });
+  expect(kept.outcome.usage.level).toBe('in-use');
+  expect([...keptFields]).toEqual([]);
+});
+
   it('a review citing one piece of evidence as a plain string is kept, not thrown (Oct 25)', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
   const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 40, summary: 'Cards under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
