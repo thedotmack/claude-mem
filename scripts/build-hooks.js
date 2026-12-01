@@ -627,6 +627,10 @@ async function buildHooks() {
     };
     fs.writeFileSync('plugin/package.json', JSON.stringify(pluginPackageJson, null, 2) + '\n');
     console.log('✓ plugin/package.json generated');
+    const serverRuntimePath = 'plugin/server-runtime/package.json';
+    const serverRuntimeManifest = JSON.parse(fs.readFileSync(serverRuntimePath, 'utf8'));
+    serverRuntimeManifest.version = version;
+    fs.writeFileSync(serverRuntimePath, JSON.stringify(serverRuntimeManifest, null, 2) + '\n');
 
     console.log('\n📋 Building React viewer...');
     const { spawn } = await import('child_process');
