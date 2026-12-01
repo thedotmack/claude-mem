@@ -141,7 +141,10 @@ function isPluginDisabledInClaudeSettings() {
     const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     const settingsPath = join(configDir, 'settings.json');
     if (!existsSync(settingsPath)) return false;
-    const settings = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+    // Strip a UTF-8 BOM, as the worker's own plugin-state reader does for the
+    // same file: a settings.json saved by Notepad or PowerShell starts with
+    // one, and this runner must reach the same answer as the worker.
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf-8').replace(/^\uFEFF/, ''));
     // No optional chaining (?.) here: this launcher must parse on the oldest
     // Node that any host might invoke it with. Some Claude Code installs run
     // hooks under a bundled pre-ES2020 Node whose ESM loader throws
