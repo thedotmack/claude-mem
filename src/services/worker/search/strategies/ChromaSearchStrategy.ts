@@ -5,6 +5,7 @@ import {
   SearchResults,
   StrategySearchResult,
   SEARCH_CONSTANTS,
+  acceptsSemanticDistance,
   isCategoryRequested,
   buildCategoryWhereFilter,
   ChromaMetadata,
@@ -31,7 +32,8 @@ export class ChromaSearchStrategy {
      * Chroma matches (CLAUDE_MEM_SEARCH_RECENCY_DAYS). 0 disables it; an
      * explicit `dateRange` on a request always wins over it.
      */
-    private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS
+    private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
+    private maxDistance: number = Infinity
   ) {}
 
   private emptyResult(strategy: 'chroma'): StrategySearchResult {
@@ -246,7 +248,7 @@ export class ChromaSearchStrategy {
   }
 
   private categorizeByDocType(
-    chromaResults: { ids: number[]; metadatas: ChromaMetadata[] },
+    chromaResults: { ids: number[]; distances: number[]; metadatas: ChromaMetadata[] },
     options: {
       searchObservations: boolean;
       searchSessions: boolean;
@@ -261,6 +263,7 @@ export class ChromaSearchStrategy {
     // aligned arrays. IDs are table-local: an observation and a prompt can
     // both be id 1, so keying metadata by the numeric id loses one category.
     for (const [index, id] of chromaResults.ids.entries()) {
+      if (!acceptsSemanticDistance(chromaResults.distances?.[index], this.maxDistance)) continue;
       const docType = chromaResults.metadatas[index]?.doc_type;
       if (docType === 'observation' && options.searchObservations) {
         obsIds.push(id);

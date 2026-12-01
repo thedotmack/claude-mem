@@ -2619,7 +2619,7 @@ export class ChromaSync {
         seen.add(dedupeKey);
         ids.push(sqliteId);
         metadatas.push(rawMetadatas[i] ?? null);
-        distances.push(rawDistances[i] ?? 0);
+        distances.push(rawDistances[i] ?? Number.NaN);
       }
     }
 
