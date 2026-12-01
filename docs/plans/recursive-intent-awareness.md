@@ -141,7 +141,7 @@ List name: `awareness`. Project: the home project, same key as My Rules.
 | `add`, tier `ephemeral` | No item row. Daily notes ("we take a shower every day") are not written. |
 | `add`, tier `weeks` or `permanent` | New `active` item. Tier `permanent` is stored as `weeks` until Phase 4's quorum. The quote must occur in this turn's saved prompt after whitespace is collapsed. Otherwise the op is dropped. |
 | `merge` | Appends the new verified quote. Slot 1 stays the earliest quote. Slot 2 becomes the newest. `sessions_seen` and `last_evidence_at` update. `statement` does not change. |
-| `restate` | Stores the new wording on `pending_statement` only, cut to 240 characters. If a later calendar day proposes that same wording, then `statement` updates and `pending_statement` clears. A different proposal clears `pending_statement` and does not change `statement`. A row that still fails `isWorkStateFields` after dropping `pending_statement` is skipped. |
+| `restate` | Stores the new wording on `pending_statement` only, after one shared cut: collapse whitespace, then take 240 characters. A later calendar day commits it only when that same cut of the new proposal equals the stored `pending_statement`. The next day's full sentence is cut before the comparison, so a 5,000-character proposal confirms against the 240 characters already stored. Two proposals that differ only after character 240 count as the same wording, because the tail is not kept. Any other cut result clears `pending_statement` and leaves `statement` unchanged. A row that still fails `isWorkStateFields` after dropping `pending_statement` is skipped. |
 | `contest` | Sets `contested`. Leaves `statement` and both quotes. |
 | `delete` or a full new list | Refused. The function has no delete op. |
 
@@ -167,6 +167,7 @@ Quote check: copy the idea of `save_goals.py` verifying a quote against the prom
 - A second `restate` with different text does not change `statement`.
 - The same `restate` text on a later calendar day does.
 - A `restate` of 5,000 characters stores 240, the row passes `isWorkStateFields`, and a sibling `merge` in the same batch is still returned.
+- The same 5,000-character wording on a later calendar day, compared after the shared cut, updates `statement` to those 240 characters. A later wording that differs inside the first 240 does not.
 - A row that fails `isWorkStateFields` even after `pending_statement` is cleared is omitted, and the other ops in that batch are kept.
 - Adding a throwaway status to the definition fails the typecheck at the word table.
 
