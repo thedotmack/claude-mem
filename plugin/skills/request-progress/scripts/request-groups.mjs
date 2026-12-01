@@ -1081,6 +1081,7 @@ var init_SettingsDefaultsManager = __esm({
         // transcripts have no total cap either. Images stay until their event is
         // deleted. Installs seeded with 'false' move once (CHANGED_SHIPPED_DEFAULTS).
         CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: "true",
+        CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: "false",
         // Stays off: sending images to the observer model is separate and paid.
         CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: "false",
         CLAUDE_MEM_CODEX_MODEL: "",
