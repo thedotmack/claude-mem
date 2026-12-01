@@ -73,6 +73,29 @@ export interface TranscriptFileContext {
 const MAX_REMEMBERED_SUBAGENT_SESSIONS = 4096;
 
 /**
+ * How many live transcript sessions the processor keeps. A transcript that
+ * crashes or is truncated never emits session_end, so without a cap its state
+ * would live for the worker's lifetime.
+ */
+const MAX_REMEMBERED_TRANSCRIPT_SESSIONS = 4096;
+
+/**
+ * Trim the oldest sessions that have no outstanding tools. A session with a
+ * pending tool call is never dropped to satisfy the cap; it waits for its own
+ * cleanup so an interrupted turn keeps the context it needs.
+ */
+export function evictIdleSessions<T extends { pendingTools?: { size: number } }>(
+  sessions: Map<string, T>,
+  max: number,
+): void {
+  if (sessions.size <= max) return;
+  for (const [key, session] of sessions) {
+    if (sessions.size <= max) return;
+    if ((session.pendingTools?.size ?? 0) === 0) sessions.delete(key);
+  }
+}
+
+/**
  * Outstanding tool calls a file keeps, the newest: calls whose result never
  * comes (an interrupted turn, a schema with no matching result event) would
  * otherwise pile up in the watch state, inputs and all.
@@ -152,6 +175,7 @@ export class TranscriptEventProcessor {
         ...(this.subagentSessionKeys.has(key) ? { isSubagent: true } : {}),
       };
       this.sessions.set(key, session);
+      evictIdleSessions(this.sessions, MAX_REMEMBERED_TRANSCRIPT_SESSIONS);
     }
     return session;
   }
