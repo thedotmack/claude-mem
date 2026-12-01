@@ -180,10 +180,8 @@ jobs:
           enable-cache: true
           cache-python: true
 
-      # The Chroma lifecycle tests use the built worker and uv, so this job
-      # can install the bundle dependencies without the grammar postinstalls.
       - name: Install dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       # resolveWorkerScript() falls back to <cwd>/plugin/scripts, so the
       # recycle gate's version-mismatch probe needs a built worker present.
@@ -301,10 +299,8 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # The sync matrix runs the server and viewer. Grammar installation
-      # and its release downloads are covered by the root test job.
       - name: Install repository dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: Install sync-api dependencies
         working-directory: services/sync-api
@@ -381,9 +377,8 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # This job exercises Postgres search and vector storage.
       - name: Install repository dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: bm25 and hybrid search, vector writes and backfill
         env:
@@ -471,10 +466,9 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # The host builds the bundles. Docker installs the runtime dependencies
-      # inside each image.
+      # See note in the build job: no committed lockfile, so npm install.
       - name: Install dependencies
-        run: npm install --ignore-scripts --no-audit --no-fund
+        run: npm install --no-audit --no-fund
 
       - name: Verify Docker is available
         run: docker compose version
