@@ -1,5 +1,5 @@
 import { afterEach, expect, it, spyOn } from 'bun:test';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { swapDatabaseFromSnapshot } from '../../../src/services/backup/restore-swap.js';
@@ -81,6 +81,8 @@ it('recovers post-snapshot observations as native rows across a restore and pull
     live.db.run("UPDATE sqlite_sequence SET seq = 20 WHERE name = 'observations'");
     live.close();
     await swapDatabaseFromSnapshot(livePath, snapshotPath, { preRestoreDir: dir, restoreCatchUpScope: scope });
+    // Staging the marker opens the staged file in-process; it must not leave a WAL behind.
+    expect(readdirSync(dir).filter(name => name.startsWith('live.db.restore-staging'))).toEqual([]);
 
     const recovered = observationChange(12, '3', deviceId, { files_read: ['src/recovered.ts'] });
     const firstWorker = new SessionStore(livePath);
