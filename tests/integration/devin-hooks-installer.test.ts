@@ -146,6 +146,20 @@ describe('installDevinHooks', () => {
     }
   });
 
+  test('refuses a hook event that is not a list instead of spreading it into the config', () => {
+    const configPath = scratchConfigPath();
+    mkdirSync(path.dirname(configPath), { recursive: true });
+    const original = JSON.stringify({ model: 'swe-1', hooks: { PostToolUse: 'audit --log', SessionStart: { matcher: '' } } }, null, 2);
+    writeFileSync(configPath, original);
+    expect(installDevinHooks(configPath)).toBe(1);
+    expect(readFileSync(configPath, 'utf-8')).toBe(original);
+    expect(readdirSync(path.dirname(configPath)).some(name => name.endsWith('.bak-'))).toBe(false);
+
+    // The same shape must not be written by a repair/uninstall either.
+    expect(uninstallDevinHooks(configPath)).toBe(1);
+    expect(readFileSync(configPath, 'utf-8')).toBe(original);
+  });
+
   test('status reports installed state; uninstall removes only claude-mem hooks', () => {
     const configPath = scratchConfigPath();
     mkdirSync(path.dirname(configPath), { recursive: true });

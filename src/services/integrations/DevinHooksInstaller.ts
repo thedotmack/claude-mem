@@ -126,6 +126,14 @@ function readDevinConfig(configPath: string): DevinConfig {
   if (config.hooks !== undefined && (config.hooks === null || typeof config.hooks !== 'object' || Array.isArray(config.hooks))) {
     throw new Error(`"hooks" in ${configPath} is not an object; refusing to overwrite it`);
   }
+  // mergeDevinHooks spreads each event's rules into an array. A string or an
+  // object here would become one entry per character/key of the user's value
+  // on the events claude-mem installs, destroying the hook configuration.
+  for (const [event, rules] of Object.entries(config.hooks ?? {})) {
+    if (!Array.isArray(rules)) {
+      throw new Error(`"hooks.${event}" in ${configPath} is not a JSON array; refusing to overwrite it`);
+    }
+  }
   return config;
 }
 
