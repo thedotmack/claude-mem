@@ -325,21 +325,27 @@ export function uninstallWindsurfHooks(): number {
 
 function removeClaudeMemHookEntries(): void {
   const parsed = parseJsonWithBom<Partial<WindsurfHooksJson>>(readFileSync(WINDSURF_HOOKS_JSON_PATH, 'utf-8'));
-  const config: WindsurfHooksJson = { hooks: parsed.hooks ?? {} };
+  // Uninstalling claude-mem is not a licence to rewrite the file down to
+  // `{ hooks }`: hooks.json is shared with other tools and with the person, so
+  // every key this installer does not own is carried back unchanged. A file
+  // that held nothing but our hooks and no other key still goes away.
+  const config: Record<string, unknown> = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
+  const hooks: Record<string, WindsurfHookEntry[]> = config.hooks && typeof config.hooks === 'object' && !Array.isArray(config.hooks)
+    ? { ...(config.hooks as Record<string, WindsurfHookEntry[]>) }
+    : {};
 
   for (const eventName of WINDSURF_HOOK_EVENTS) {
-    const eventHooks = config.hooks[eventName] ?? [];
-    if (eventHooks.length > 0) {
-      config.hooks[eventName] = eventHooks.filter(
-        (hook) => !isClaudeMemWindsurfHook(hook),
-      );
-      if (config.hooks[eventName].length === 0) {
-        delete config.hooks[eventName];
-      }
-    }
+    const eventHooks = hooks[eventName];
+    if (!Array.isArray(eventHooks) || eventHooks.length === 0) continue;
+    const kept = eventHooks.filter((hook) => !isClaudeMemWindsurfHook(hook));
+    if (kept.length === 0) delete hooks[eventName];
+    else hooks[eventName] = kept;
   }
 
-  if (Object.keys(config.hooks).length === 0) {
+  if (Object.keys(hooks).length === 0) delete config.hooks;
+  else config.hooks = hooks;
+
+  if (Object.keys(config).length === 0) {
     unlinkSync(WINDSURF_HOOKS_JSON_PATH);
     console.log(`  Removed hooks.json (no hooks remaining)`);
   } else {
