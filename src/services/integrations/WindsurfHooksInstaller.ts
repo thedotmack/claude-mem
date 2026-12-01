@@ -358,10 +358,14 @@ function removeClaudeMemHookEntries(): void {
   // `{ hooks }`: hooks.json is shared with other tools and with the person, so
   // every key this installer does not own is carried back unchanged. A file
   // that held nothing but our hooks and no other key still goes away.
-  const config: Record<string, unknown> = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? { ...parsed } : {};
-  const hooks: Record<string, WindsurfHookEntry[]> = config.hooks && typeof config.hooks === 'object' && !Array.isArray(config.hooks)
-    ? { ...(config.hooks as Record<string, WindsurfHookEntry[]>) }
-    : {};
+  // A shape we cannot edit is refused, never coerced to `{}`: the caller then
+  // leaves the file intact instead of deleting it or dropping the value.
+  if (!isPlainObject(parsed)) throw new Error('hooks.json is not an object we can edit');
+  if (parsed.hooks !== undefined && parsed.hooks !== null && !isPlainObject(parsed.hooks)) {
+    throw new Error('"hooks" in hooks.json is not an object we can edit');
+  }
+  const config: Record<string, unknown> = { ...parsed };
+  const hooks = { ...(parsed.hooks ?? {}) } as Record<string, unknown>;
 
   for (const eventName of WINDSURF_HOOK_EVENTS) {
     const eventHooks = hooks[eventName];

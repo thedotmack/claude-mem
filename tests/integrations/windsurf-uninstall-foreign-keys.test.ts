@@ -27,7 +27,8 @@ describe('Windsurf uninstall keeps the keys it does not own', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function uninstall(file: Record<string, unknown>): { code: number; file: string | null } {
+  /** `file` is written as JSON, or verbatim when it is already a string. */
+  function uninstall(file: Record<string, unknown> | string): { code: number; file: string | null } {
     const home = path.join(root, 'home');
     const workspace = path.join(root, 'workspace');
     const hooksPath = path.join(home, '.codeium', 'windsurf', 'hooks.json');
@@ -36,7 +37,7 @@ describe('Windsurf uninstall keeps the keys it does not own', () => {
     for (const dir of [workspace, path.dirname(hooksPath), path.join(pluginRoot, 'scripts'), path.join(bunRoot, 'bin')]) {
       mkdirSync(dir, { recursive: true });
     }
-    writeFileSync(hooksPath, JSON.stringify(file, null, 2));
+    writeFileSync(hooksPath, typeof file === 'string' ? file : JSON.stringify(file, null, 2));
     const bunPath = path.join(bunRoot, 'bin', process.platform === 'win32' ? 'bun.exe' : 'bun');
     writeFileSync(bunPath, 'fixture runtime');
     chmodSync(bunPath, 0o755);
@@ -77,6 +78,19 @@ describe('Windsurf uninstall keeps the keys it does not own', () => {
     const result = uninstall({ version: 2, hooks: { pre_user_prompt: [OWN, USER_HOOK] } });
     expect(result.code).toBe(0);
     expect(JSON.parse(result.file!)).toEqual({ version: 2, hooks: { pre_user_prompt: [USER_HOOK] } });
+  });
+
+  it('leaves a hooks.json whose content is null exactly as it was', () => {
+    const result = uninstall('null');
+    expect(result.code).toBe(0);
+    expect(result.file).toBe('null');
+  });
+
+  it('leaves a hooks.json whose "hooks" is not an object exactly as it was', () => {
+    const raw = JSON.stringify({ version: 2, hooks: 'x' }, null, 2);
+    const result = uninstall(raw);
+    expect(result.code).toBe(0);
+    expect(result.file).toBe(raw);
   });
 
   it('still removes a file that held nothing but claude-mem hooks', () => {
