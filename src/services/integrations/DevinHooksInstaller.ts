@@ -126,14 +126,6 @@ function readDevinConfig(configPath: string): DevinConfig {
   if (config.hooks !== undefined && (config.hooks === null || typeof config.hooks !== 'object' || Array.isArray(config.hooks))) {
     throw new Error(`"hooks" in ${configPath} is not an object; refusing to overwrite it`);
   }
-  // mergeDevinHooks spreads each event's rules into an array. A string or an
-  // object here would become one entry per character/key of the user's value
-  // on the events claude-mem installs, destroying the hook configuration.
-  for (const [event, rules] of Object.entries(config.hooks ?? {})) {
-    if (!Array.isArray(rules)) {
-      throw new Error(`"hooks.${event}" in ${configPath} is not a JSON array; refusing to overwrite it`);
-    }
-  }
   return config;
 }
 
@@ -162,9 +154,20 @@ export function installDevinHooks(configPath: string = devinConfigPath()): numbe
   const bunPath = getBunAbsolutePath();
   try {
     const config = readDevinConfig(configPath);
+    const ours = buildDevinHooks(bunPath, workerPath);
+    // mergeDevinHooks spreads each event's rules into an array. A string or an
+    // object here would become one entry per character/key of the user's own
+    // setting on the events claude-mem installs, destroying the hook config.
+    // Events we do not write are left untouched, like the sibling installers.
+    for (const event of Object.keys(ours)) {
+      const value = config.hooks?.[event];
+      if (value !== undefined && !Array.isArray(value)) {
+        throw new Error(`"hooks.${event}" in ${configPath} is not a JSON array; refusing to overwrite it`);
+      }
+    }
     mkdirSync(path.dirname(configPath), { recursive: true });
     backupOnce(configPath);
-    config.hooks = mergeDevinHooks(config.hooks ?? {}, buildDevinHooks(bunPath, workerPath));
+    config.hooks = mergeDevinHooks(config.hooks ?? {}, ours);
     writeDevinConfig(configPath, config);
     console.log(`  Installed Devin hooks into ${configPath}`);
     console.log(`    Bun runtime: ${bunPath}`);

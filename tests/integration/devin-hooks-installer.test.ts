@@ -155,9 +155,15 @@ describe('installDevinHooks', () => {
     expect(readFileSync(configPath, 'utf-8')).toBe(original);
     expect(readdirSync(path.dirname(configPath)).some(name => name.endsWith('.bak-'))).toBe(false);
 
-    // The same shape must not be written by a repair/uninstall either.
-    expect(uninstallDevinHooks(configPath)).toBe(1);
+    // Uninstall only removes our entries and never spreads, so it stays tolerant.
+    expect(uninstallDevinHooks(configPath)).toBe(0);
     expect(readFileSync(configPath, 'utf-8')).toBe(original);
+
+    // Events we do not write keep a non-array value, as in the sibling installers.
+    const untouched = JSON.stringify({ hooks: { PreToolUse: 'audit --log' } }, null, 2);
+    writeFileSync(configPath, untouched);
+    expect(installDevinHooks(configPath)).toBe(0);
+    expect(readConfig(configPath).hooks.PreToolUse).toBe('audit --log');
   });
 
   test('status reports installed state; uninstall removes only claude-mem hooks', () => {
