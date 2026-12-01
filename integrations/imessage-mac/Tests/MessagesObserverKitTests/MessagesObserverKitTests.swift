@@ -54,6 +54,17 @@ final class CommandEventTests: XCTestCase {
 }
 
 final class CommandRunnerTests: XCTestCase {
+    func testRunThrowsWhenTheExecutableCannotBeLaunched() async {
+        let executable = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).path
+        let runner = CommandRunner(launch: CommandLaunch(executable: executable))
+        do {
+            _ = try await runner.run([])
+            XCTFail("An unavailable executable must fail to launch")
+        } catch {
+            // Launch failures must throw without waiting for an exit notification.
+        }
+    }
+
     func testRunsAndStreamsJsonLines() async throws {
         let launch = CommandLaunch(executable: "/bin/sh", prefix: ["-c"])
         let runner = CommandRunner(launch: launch)
