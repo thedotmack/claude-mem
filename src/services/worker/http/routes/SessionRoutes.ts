@@ -720,6 +720,10 @@ export class SessionRoutes extends BaseRouteHandler {
     // drops a malformed value instead of failing the prompt on safeParse:
     // validateBody would otherwise turn it into a 400 before this handler runs.
     observerModel: z.string().min(1).max(200).refine(value => value.trim().length > 0).optional().catch(undefined),
+    // The host provider id that selected observerModel: a map key for the
+    // session's endpoints, never a model name. Same drop-don't-fail rule; it
+    // must also be a single token (no whitespace or control characters).
+    observerProvider: z.string().min(1).max(200).refine(value => value.trim().length > 0 && !/[\s\x00-\x1f\x7f]/.test(value)).optional().catch(undefined),
   }).passthrough();
 
   private static readonly observationsByClaudeIdSchema = z.object({
@@ -855,7 +859,7 @@ export class SessionRoutes extends BaseRouteHandler {
   }
 
   private handleSessionInitByClaudeId = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
-    const { contentSessionId, observerModel } = req.body;
+    const { contentSessionId, observerModel, observerProvider } = req.body;
 
     const rawPrompt = typeof req.body.prompt === 'string' ? req.body.prompt : undefined;
     const platformSource = this.getPlatformSourceFromRequest(req);
@@ -1066,6 +1070,7 @@ export class SessionRoutes extends BaseRouteHandler {
     if (duplicatePrompt) {
       const activeSession = this.sessionManager.getSession(sessionDbId);
       const hasObserverModel = typeof observerModel === 'string' && observerModel.trim().length > 0;
+      const hasObserverProvider = typeof observerProvider === 'string' && observerProvider.trim().length > 0;
       // A retry still carries the host's current observer model, but only the
       // live turn or a newer durable turn may refresh the live selection. An
       // older retry (or one without a model) must not clear a newer prompt's
@@ -1074,6 +1079,9 @@ export class SessionRoutes extends BaseRouteHandler {
         && (activeSession.lastPromptNumber === duplicatePrompt.prompt_number
           || activeSession.lastPromptNumber < duplicatePrompt.prompt_number);
       if (refreshObserverModel) activeSession.observerModel = observerModel;
+      // The provider follows the model's refresh rule: this retry's turn
+      // refreshes the pair, an older retry never replaces a newer choice.
+      if (refreshObserverModel && hasObserverProvider) activeSession.observerProvider = observerProvider;
       // The durable claim can survive an initialization failure. Repair only
       // a stale live native turn; cold sessions remain lazy and older retries
       // must never replace a newer prompt's context.
@@ -1082,6 +1090,7 @@ export class SessionRoutes extends BaseRouteHandler {
         // The repaired session is a different object: apply the model only in
         // the repair case, and only when the retry actually carried one.
         if (hasObserverModel) repairedSession.observerModel = observerModel;
+        if (hasObserverProvider) repairedSession.observerProvider = observerProvider;
       }
       const contextInjected = activeSession !== undefined;
       logger.debug('SESSION', 'Duplicate user prompt skipped', {
@@ -1144,6 +1153,7 @@ export class SessionRoutes extends BaseRouteHandler {
       // Only a prompt that carried a model changes the choice: the host's model read is best-effort (V2 gives it
       // 250 ms), so a prompt without one is a missed read, not a session that went back to the configured model.
       if (observerModel) session.observerModel = observerModel;
+      if (observerProvider) session.observerProvider = observerProvider;
 
       // The row this request saved, by id. A newest-by-timestamp lookup can
       // return a neighbouring turn saved in the same millisecond.
@@ -1196,6 +1206,7 @@ export class SessionRoutes extends BaseRouteHandler {
       if (this.sessionManager.getSession(sessionDbId)) {
         const session = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
         if (observerModel) session.observerModel = observerModel;
+        if (observerProvider) session.observerProvider = observerProvider;
       }
       logger.debug('HTTP', 'session-init: Skipping SDK agent init for Cursor platform', { sessionDbId, promptNumber });
     }

@@ -201,6 +201,12 @@ export interface ActiveSession {
    * and not observedModel (telemetry of the IDE's own model).
    */
   observerModel?: string;
+  /**
+   * Host provider id that selected `observerModel` (OpenCode's `providerID`).
+   * Live session state only: a map key, never an endpoint model name and never
+   * a credential. Ignored unless the session-model opt-in is on.
+   */
+  observerProvider?: string;
   /** Billing posture of the observed Claude Code session (closed enum, see observed-billing.ts) — telemetry observed_billing. */
   observedBilling?: string;
   /** Whether the OpenRouter provider targets openrouter.ai or a custom OpenAI-compatible gateway — telemetry endpoint_class. */

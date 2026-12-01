@@ -165,9 +165,10 @@ export interface OpenCodePluginContextV2 extends CoreContext {
     context?: (input: { sessionID: string }) => Promise<readonly unknown[]>;
     /**
      * V2 exposes the session's selected model here, rather than on a
-     * chat-message input. Only `id` is endpoint-ready; `providerID/id` is a
-     * display key, not an inference endpoint model name, so it must never be
-     * forwarded as one. The read is best-effort (see the `prompt` hook).
+     * chat-message input. Only `id` is endpoint-ready; `providerID` is a map
+     * key for the session's endpoints, never an inference model name, and the
+     * two must never be concatenated. The read is best-effort (see the
+     * `prompt` hook).
      */
     get?: (input: { sessionID: string }) => Promise<{
       model?: { providerID?: string; id?: string };
@@ -211,16 +212,17 @@ function waitUnlessAborted(milliseconds: number, signal: AbortSignal): Promise<v
 }
 
 /**
- * Best-effort, time-bounded read of the prompt's own selected model. A missing
- * `get`, a failed read, or one that never settles all degrade to `undefined`
- * (the worker's global model fallback) without rejecting or stalling the prompt.
+ * Best-effort, time-bounded read of the prompt's own selected model and
+ * provider. A missing `get`, a failed read, or one that never settles all
+ * degrade to `{}` (the worker's global model fallback applies) without
+ * rejecting or stalling the prompt.
  */
-async function readObserverModel(
+async function readObserverSelection(
   sessionDomain: OpenCodePluginContextV2["session"],
   sessionID: string,
-): Promise<string | undefined> {
+): Promise<{ model?: string; provider?: string }> {
   const get = sessionDomain?.get;
-  if (!get) return undefined;
+  if (!get) return {};
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Resolve instead of reject on timeout: the race stays settled even if the
   // real read finishes later, so no rejection goes unhandled.
@@ -235,11 +237,21 @@ async function readObserverModel(
       get.call(sessionDomain, { sessionID }),
       deadline,
     ]);
-    const modelID = session?.model?.id;
-    return typeof modelID === "string" && modelID.trim() ? modelID : undefined;
+    // Both fields come from the same read: the model is the endpoint-ready id,
+    // the provider is the map key that selected it. They travel side by side.
+    // Trim like V1 before deciding anything: a padded value is still the same
+    // id, and a whitespace-only one is no value at all.
+    const rawModelID = session?.model?.id;
+    const modelID = typeof rawModelID === "string" ? rawModelID.trim() : "";
+    const rawProviderID = session?.model?.providerID;
+    const providerID = typeof rawProviderID === "string" ? rawProviderID.trim() : "";
+    return {
+      ...(modelID ? { model: modelID } : {}),
+      ...(providerID ? { provider: providerID } : {}),
+    };
   } catch {
     // Model capture is best-effort; never reject a prompt for it.
-    return undefined;
+    return {};
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
@@ -544,14 +556,14 @@ export async function setupV2(
           return;
         }
         trackSession(event.sessionID);
-        // Read the selected model from this prompt's own session, before the
-        // session-init POST runs. The V2 API is beta: a missing `get`, a failed
-        // read, or one that never settles must not fail or delay the prompt.
-        // Forward `model.id` only as a non-empty string and let core omit the
-        // key (the worker's global fallback applies). Never send
-        // `providerID/model.id`.
-        const observerModel = await readObserverModel(sessionDomain, event.sessionID);
-        await core.captureUserPrompt(event.sessionID, promptText, observerModel);
+        // Read the selected model and provider from this prompt's own session,
+        // before the session-init POST runs. The V2 API is beta: a missing
+        // `get`, a failed read, or one that never settles must not fail or
+        // delay the prompt. Forward `model.id` only as a non-empty string and
+        // let core omit the key (the worker's global fallback applies). Never
+        // send `providerID/model.id`: the provider id rides beside the model.
+        const observer = await readObserverSelection(sessionDomain, event.sessionID);
+        await core.captureUserPrompt(event.sessionID, promptText, observer.model, observer.provider);
         core.primeSemanticContext(event.sessionID, promptText);
       }),
     );

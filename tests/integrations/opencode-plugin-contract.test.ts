@@ -635,6 +635,47 @@ describe("OpenCode core observer model payload", () => {
     }
   });
 
+  it("v1-first-prompt-provider: sends providerID beside the endpoint-ready modelID", async () => {
+    // The provider id selects a map entry in the session's endpoint opt-in. It
+    // travels beside the model, never concatenated into it, and the model stays
+    // the endpoint-ready modelID.
+    const { posts, restore } = stubInitCapture();
+    try {
+      const plugin = await ClaudeMemPlugin.server(pluginCtx);
+      await plugin["chat.message"](
+        { model: { providerID: "opencode-go", modelID: "endpoint-model" } },
+        {
+          message: { role: "user", sessionID: "ses_v1_provider" },
+          parts: [{ type: "text", text: "prompt" }],
+        },
+      );
+
+      const initPost = posts.find((p) => p.url.includes("/api/sessions/init"));
+      expect(initPost, "chat.message(user) must post session init").toBeTruthy();
+      expect(initPost!.body.observerProvider).toBe("opencode-go");
+      expect(initPost!.body.observerModel).toBe("endpoint-model");
+      expect(initPost!.body.observerModel).not.toContain("opencode-go/");
+    } finally {
+      restore();
+    }
+  });
+
+  it("carries the observer provider in the session-init payload and omits it when absent", async () => {
+    const { posts, restore } = stubInitCapture();
+    try {
+      const { createCore } = await import("../../src/integrations/opencode-plugin/core.ts");
+      const core = createCore({ directory: "/tmp/x" });
+      await core.captureUserPrompt("ses_with_provider", "prompts", "endpoint-model", "opencode-go");
+      await core.captureUserPrompt("ses_without_provider", "prompts");
+      const bySession = (id: string) => posts.find((p) => p.url.includes("/api/sessions/init") && p.body.contentSessionId === id);
+
+      expect(bySession("ses_with_provider")!.body.observerProvider).toBe("opencode-go");
+      expect(Object.prototype.hasOwnProperty.call(bySession("ses_without_provider")!.body, "observerProvider")).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
   it("v1-model-absent: omits observerModel so the global fallback applies", async () => {
     // With no model on the input, V1 must not send the key at all: the worker
     // then falls back to CLAUDE_MEM_OPENAI_COMPAT_MODEL. No new fallback logic

@@ -875,6 +875,40 @@ describe("OpenCode V2 callbacks drive the worker", () => {
     expect(init.body!.contentSessionId).toBe("ses_v2_explicit");
   });
 
+  it("v2-explicit-provider: sends model.providerID beside model.id", async () => {
+    // `providerID` names the map entry the session's endpoint opt-in reads. It
+    // rides beside the endpoint-ready model id, never concatenated into it.
+    const host = await start(createV2Host("/work/project", async () => ({
+      model: { providerID: "opencode-go", id: "endpoint-model" },
+    })));
+    await host.call("session.prompt", {
+      sessionID: "ses_v2_provider",
+      prompt: { text: "first prompt" },
+    });
+
+    const [init] = worker.to("/api/sessions/init");
+    expect(init, "session.prompt must post session init").toBeTruthy();
+    expect(init.body!.observerModel).toBe("endpoint-model");
+    expect(init.body!.observerProvider).toBe("opencode-go");
+    expect(init.body!.observerModel).not.toContain("opencode-go/");
+  });
+
+  it("v2-trim: trims model.id and providerID before sending, like V1", async () => {
+    // A padded value is the same id; a whitespace-only one is no value. V1
+    // already trims both, so V2 must not forward the padding either.
+    const host = await start(createV2Host("/work/project", async () => ({
+      model: { providerID: "  opencode-go\t", id: " endpoint-model " },
+    })));
+    await host.call("session.prompt", {
+      sessionID: "ses_v2_trim",
+      prompt: { text: "first prompt" },
+    });
+
+    const [init] = worker.to("/api/sessions/init");
+    expect(init.body!.observerModel).toBe("endpoint-model");
+    expect(init.body!.observerProvider).toBe("opencode-go");
+  });
+
   it("v2-default-model-omitted: omits observerModel when session.get has no model", async () => {
     // An object without `model` must leave the key out so the worker's global
     // CLAUDE_MEM_OPENAI_COMPAT_MODEL fallback applies. No fallback in V2.
@@ -918,6 +952,7 @@ describe("OpenCode V2 callbacks drive the worker", () => {
     const [init] = worker.to("/api/sessions/init");
     expect(init, "session.prompt must post session init").toBeTruthy();
     expect(Object.prototype.hasOwnProperty.call(init.body, "observerModel")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(init.body, "observerProvider")).toBe(false);
   });
 
   it("v2-model-read-never-settles: a hanging session.get cannot hold the prompt hook", async () => {
@@ -939,6 +974,7 @@ describe("OpenCode V2 callbacks drive the worker", () => {
     const [init] = worker.to("/api/sessions/init");
     expect(init, "session.prompt must post session init").toBeTruthy();
     expect(Object.prototype.hasOwnProperty.call(init.body, "observerModel")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(init.body, "observerProvider")).toBe(false);
     expect(init.body!.prompt).toBe("prompt");
   });
 
