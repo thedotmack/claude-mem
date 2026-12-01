@@ -74,7 +74,7 @@ export default function ReviewStack() {
       if (group) { setUndoGroup(group.id); setNotice(interpolate(t('{count} marked seen in {focus}.'), { count: group.count, focus: group.focus })) }
     } else if (action.action === 'bookmark') setNotice(action.saved ? t('Saved to review history.') : t('Bookmark removed.'))
     else if (action.action === 'follow-up') setNotice(t('Follow-up saved.'))
-    else if (action.action === 'undo' || action.action === 'undo-group') setNotice(t('Returned to the review queue.'))
+    else if (action.action === 'undo' || action.action === 'undo-group') setNotice(t('Review undone.'))
     else if (action.action === 'set-follow-up') setNotice(action.closed ? t('Follow-up completed.') : t('Follow-up reopened.'))
     if (next && (action.action === 'seen' || action.action === 'seen-group')) {
       const after = next.reviews.filter(review => review.action === 'seen').length
@@ -130,9 +130,9 @@ export default function ReviewStack() {
         </div>}
       </ReviewCard>
     </> : <div className="stack-empty"><h2 className="text-lg font-semibold">{snapshot.cards.length ? t('You’ve reached the end of this stack.') : t('Your Review Stack is empty.')}</h2>
-      {snapshot.cards.length ? <div className="flex flex-wrap justify-center gap-2">{deck.skipped.length > 0 && <Button variant="outline" onClick={() => setRevisit(new Set(deck.skipped))}>{interpolate(t('Revisit {count} skipped'), { count: deck.skipped.length })}</Button>}
-        <Button variant="outline" onClick={() => switchMode('browse')}>{t('Browse all cards')}</Button></div>
-        : <><p>{t('Deliverables and decisions that need your attention appear here automatically.')}</p><Button onClick={() => setShowImport(true)}>{t('Import cards')}</Button></>}
+      {deck.cards.length > 0 && <div className="flex flex-wrap justify-center gap-2">{deck.skipped.length > 0 && <Button variant="outline" onClick={() => setRevisit(new Set(deck.skipped))}>{interpolate(t('Revisit {count} skipped'), { count: deck.skipped.length })}</Button>}
+        <Button variant="outline" onClick={() => switchMode('browse')}>{t('Browse all cards')}</Button></div>}
+      {!snapshot.cards.length && <><p>{t('Deliverables and decisions that need your attention appear here automatically.')}</p><Button onClick={() => setShowImport(true)}>{t('Import cards')}</Button></>}
     </div>}
     {showHistory && <ReviewHistory snapshot={snapshot} focus={area} disabled={disabled} onAction={action => void apply(action)} onNote={openNote}
       onOpen={card => { switchMode('browse'); setBrowseId(card.id); setShowHistory(false) }} />}

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { automaticReviewCards, prepareReviewStackWrite, renderReviewStack, type ReviewStackRecord } from '../../../src/services/work-view/review-stack.js';
+import { automaticReviewCards, automaticReviewSources, prepareReviewStackWrite, renderReviewStack, type ReviewStackRecord } from '../../../src/services/work-view/review-stack.js';
 import type { ReviewStackAction, ReviewStackImportCard } from '../../../src/shared/review-stack.js';
 import { sharedValueHash } from '../../../src/services/work-view/shared-records.mjs';
 
@@ -101,4 +101,50 @@ describe('automatic review cards', () => {
     commit('action',{action:'undo-group',groupId:group});
     expect(read().reviews.map(r=>r.id)).toEqual([swipe]);
   });
+
+  test('retains only deliberate history while its request is visible, without copying old decisions or URLs', () => {
+    const records: ReviewStackRecord[] = [];
+    const before = {humanRequests:[{...request, workProduct:[link]}]};
+    const after = {humanRequests:[{...request, title:'Published launch', progress:{...request.progress,state:'shipped' as const, ownerMove:undefined}}]};
+    const open = {automaticCards:automaticReviewCards(before), automaticSources:automaticReviewSources(before)};
+    const closed = {automaticCards:automaticReviewCards(after), automaticSources:automaticReviewSources(after)};
+    const decision = open.automaticCards.find(card => card.category === 'decision')!;
+    const product = open.automaticCards.find(card => card.source === link.url)!;
+    const write = (action:ReviewStackAction, options = open) => {
+      const mutationId = randomUUID();
+      const write = prepareReviewStackWrite(records, 'action', action, mutationId, revision, options);
+      for (const {kind,key,value} of write.updates) records.push({kind,key,value,hash:sharedValueHash(kind,key,value),revision:'1',deleted:false});
+      return mutationId;
+    };
+    expect(renderReviewStack(records,closed).cards).toHaveLength(0);
+    write({action:'bookmark',cardId:decision.id,revision:0,saved:true});
+    const note = write({action:'follow-up',cardId:product.id,body:'Revisit next week.'});
+    const groupId = write({action:'seen-group',focus:decision.focus,cardId:decision.id});
+    const history = renderReviewStack(records,closed);
+    expect(history.cards).toHaveLength(2);
+    for (const card of history.cards) expect(card).toMatchObject({historical:true, title:'Published launch', requestId:request.id});
+    expect(history.followUps[0].body).toBe('Revisit next week.');
+    expect(history.reviews).toHaveLength(2);
+    expect(history.bookmarks[0]).toMatchObject({cardId:decision.id,saved:true});
+    expect(JSON.stringify(history)).not.toContain(request.progress.ownerMove.what);
+    expect(JSON.stringify(history)).not.toContain(link.url);
+    expect(JSON.stringify(records)).not.toContain(request.id);
+    expect(JSON.stringify(records)).not.toContain(request.progress.ownerMove.what);
+    expect(() => write({action:'seen',cardId:product.id,expectedReviewId:null},closed)).toThrow();
+    expect(() => write({action:'seen-group',focus:decision.focus,cardId:decision.id},closed)).toThrow();
+    const erased = renderReviewStack(records,{automaticSources:[]});
+    expect([erased.cards,erased.followUps,erased.reviews,erased.groups,erased.bookmarks]).toEqual([[],[],[],[],[]]);
+    expect(renderReviewStack(records,{...closed,redactText:s => s === request.id ? 'private' : s}).cards).toEqual([]);
+    write({action:'undo-group',groupId},closed);
+    expect(renderReviewStack(records,closed).reviews).toHaveLength(0);
+    write({action:'bookmark',cardId:decision.id,revision:1,saved:false},closed);
+    write({action:'set-follow-up',cardId:product.id,followUpId:note,closed:true,revision:1},closed);
+    const latest = renderReviewStack(records,closed);
+    expect(latest.cards.map(c=>c.id)).toEqual([product.id]);
+    expect(latest.followUps[0].closedAt).toBe(revision);
+    expect(renderReviewStack(records,open).cards.some(card => card.historical)).toBe(false);
+    const tombstone: ReviewStackRecord = {kind:'stack-card',key:product.id,deleted:true,value:null,hash:'removed',revision:'1'};
+    expect(renderReviewStack([...records,tombstone],closed).followUps).toEqual([]);
+  });
+
 });

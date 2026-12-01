@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   REVIEW_STACK_CARD_KIND, isReviewStackKind,
-  type ReviewStackAction, type ReviewStackBookmark, type ReviewStackCard, type ReviewStackFollowUp,
+  type ReviewStackAction, type ReviewStackAutomaticSource, type ReviewStackBookmark, type ReviewStackCard, type ReviewStackFollowUp,
   type ReviewStackGroup, type ReviewStackImportCard, type ReviewStackImportResult, type ReviewStackPage,
   type ReviewStackRecordKind, type ReviewStackReview, type ReviewStackSnapshot, type ReviewStackWriteResult,
 } from '../../shared/review-stack.js';
@@ -13,7 +13,8 @@ import {
   type GroupMember, type StoredCard, type StoredEvent, type StoredReceipt,
 } from './review-stack-schema.js';
 
-export { automaticReviewCards } from './automatic-review-cards.js';
+import { historyCardResolver } from './automatic-review-cards.js';
+export { automaticReviewCards, automaticReviewSources } from './automatic-review-cards.js';
 export { ReviewStackError, isReviewStackValue } from './review-stack-schema.js';
 export { REVIEW_STACK_CARD_KIND, REVIEW_STACK_CARD_TOOL_SCHEMA, REVIEW_STACK_IMPORT_LIMIT, isReviewStackKind } from '../../shared/review-stack.js';
 
@@ -24,7 +25,7 @@ export interface ReviewStackRecord {
   valueOmitted?: true;
 }
 export interface ReviewStackUpdate { kind: ReviewStackRecordKind; key: string; value: unknown; expectedHash: string | null }
-type DisclosureOptions = { redactText?: (text: string) => string; automaticCards?: readonly ReviewStackCard[] };
+type DisclosureOptions = { redactText?: (text: string) => string; automaticCards?: readonly ReviewStackCard[]; automaticSources?: readonly ReviewStackAutomaticSource[] };
 type ReadOptions = DisclosureOptions & { thumbnailUrl?: (cardId: string, imageHash: string) => string };
 const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const identity = (kind: string, key: string) => kind + '/' + key;
@@ -185,6 +186,7 @@ function applyAction(state: State, id: string, input: ReviewStackAction, at: num
   switch (input.action) {
     case 'seen':
     case 'skip': {
+      if (!replay && state.cards.get(input.cardId)?.historical) throw missing();
       const current = state.reviews.get(input.cardId);
       if ((current?.id ?? null) !== input.expectedReviewId || current?.action === 'seen') throw stale();
       changeReview(state, input.cardId, { id, cardId: input.cardId, action: input.action, createdAt: at });
@@ -234,6 +236,8 @@ function applyAction(state: State, id: string, input: ReviewStackAction, at: num
         displaced.set(card.id, old);
         changeReview(state, card.id, { id: groupReviewId(id, card.id), cardId: card.id, groupId: id, action: 'seen', createdAt: at });
       }
+      // A group whose every source was removed cannot disclose the previous area's name.
+      if (replay && members.length && members.every(member => !state.cards.has(member.cardId))) break;
       state.groups.set(id, {
         summary: { id, focus: label, focusId, createdAt: at, count: displaced.size, activeCount: displaced.size }, displaced,
       });
@@ -270,6 +274,16 @@ function readState(index: RecordIndex, options: ReadOptions) {
       ...(card.localPreview && { localPreview: card.localPreview }),
     } : card);
   }
+  const historyCard = historyCardResolver((options.automaticSources ?? []).filter(
+    source => !options.redactText || options.redactText(source.id) === source.id,
+  ));
+  const historical = new Set<string>();
+  function restoreActedCard(id: string, at: number) {
+    // A durable manifest or its deletion supersedes any projected history, even if its parts have not arrived.
+    if (state.cards.has(id) || index.rows.has(identity(REVIEW_STACK_CARD_KIND, id))) return;
+    const card = historyCard(id, at);
+    if (card) { state.cards.set(id, card); historical.add(id); }
+  }
   // The logical clock is derived from every action known to its writer. Wall-clock skew can never
   // order an undo before the swipe it observed. Offline siblings use the same UUID tie-break everywhere.
   events.sort((a, b) => a.value.order - b.value.order || cmp(a.id, b.id));
@@ -283,11 +297,17 @@ function readState(index: RecordIndex, options: ReadOptions) {
       members.push(...part);
     }
     if (!complete) continue;
+    if ('cardId' in value.input && value.input.cardId) restoreActedCard(value.input.cardId, value.createdAt);
+    for (const member of members) restoreActedCard(member.cardId, value.createdAt);
     try { applyAction(state, id, value.input, value.createdAt, members, value.focusId, true); }
     catch (error) {
       // A losing concurrent action is still a receipt. It cannot overwrite the winning decision on replay.
       if (!(error instanceof ReviewStackError)) throw error;
     }
+  }
+  const noted = new Set([...state.followUps.values()].map(note => note.cardId));
+  for (const id of historical) {
+    if (!state.reviews.has(id) && !state.bookmarks.get(id)?.saved && !noted.has(id)) state.cards.delete(id);
   }
   return state;
 }
@@ -463,20 +483,20 @@ export function prepareReviewStackWrite(
   if (previous) return { updates, result: { ok: true } };
   let action = options.redactText && parsedAction.action === 'follow-up'
     ? { ...parsedAction, body: options.redactText(parsedAction.body) } : parsedAction;
-  const state = readState(index, { automaticCards: options.automaticCards, thumbnailUrl: id => id });
+  const state = readState(index, { ...options, thumbnailUrl: id => id });
   const members: GroupMember[] = [];
   let groupFocusId: string | undefined;
   if (action.action === 'seen-group') {
     const selected = focusKey(action.focus);
     const displayKey = (card: ReviewStackCard) => focusKey(options.redactText?.(card.focus) ?? card.focus);
     const anchor = action.cardId ? state.cards.get(action.cardId) : undefined;
-    if (action.cardId && !anchor) throw missing();
+    if (action.cardId && (!anchor || anchor.historical)) throw missing();
     if (anchor && displayKey(anchor) !== selected) throw stale();
-    const matching = anchor ? [anchor] : [...state.cards.values()].filter(c => displayKey(c) === selected);
+    const matching = anchor ? [anchor] : [...state.cards.values()].filter(c => !c.historical && displayKey(c) === selected);
     if (!matching.length) throw missing();
     const scope = matching[0].focusId!;
     if (matching.some(c => c.focusId !== scope)) throw stale();
-    const groupCards = [...state.cards.values()].filter(c => c.focusId === scope);
+    const groupCards = [...state.cards.values()].filter(c => !c.historical && c.focusId === scope);
     for (const card of groupCards.sort((a, b) => cmp(a.id, b.id))) {
       const review = state.reviews.get(card.id);
       if (review?.action !== 'seen') members.push({ cardId: card.id, previous: review?.id ?? null });

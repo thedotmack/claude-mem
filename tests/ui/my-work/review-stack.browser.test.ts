@@ -324,3 +324,84 @@ browserTest('Back to Review Stack lands where the person left it scrolled, once 
     page?.close(); await chrome.close(); server.closeAllConnections(); server.close();
   }
 }, 30_000);
+
+browserTest('past decisions and withdrawn links retain personal history only while their request is visible', async () => {
+  const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
+  const overview = await Bun.file(join(REPOSITORY_ROOT, 'src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json')).json();
+  const store = new SessionStore(':memory:');
+  const owner = 'history-browser-test';
+  store.setLocalSyncDeviceId(owner);
+  const request = { id: 'history-request', title: 'Choose a cover', titleSource: 'request-group',
+    projects: ['Illustrations'], updatedAtEpoch: 10_000, lifecycle: { explicit: true, status: 'awaiting-approval' },
+    workProduct: [{ kind: 'deck', title: 'Cover drafts', url: 'https://design.example/withdrawn', atEpoch: 1 }] };
+  const source = { revision: 1, source: { connected: true }, humanRequests: [request] };
+  const app = express();
+  app.use(express.json());
+  new ReviewStackRoutes(store.db, owner, () => {}, async () => source).setupRoutes(app);
+  app.get('/api/work-view/overview', (_req, res) => res.json(overview));
+  app.get('/api/work-view/session', (_req, res) => res.json({ ok:true }));
+  app.get('/api/cloud-sync/renewal-status', (_req, res) => res.json({ trialEndsAt:null, onboarding:null }));
+  app.get('/api/work-view/events', (_req, res) => { res.type('text/event-stream'); res.write(': connected\n\n'); });
+  app.use('/api', (_req, res) => res.sendStatus(404));
+  app.use('/work-view', express.static(bundle));
+  const html = await Bun.file(join(bundle, 'index.html')).text();
+  app.get('/work', (_req, res) => res.type('html').send(html.replace('<head>', '<head><meta name="cmem-work-owner" content="fixture-owner">')));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const url = origin + '/work?view=review-stack';
+  const chrome = launchChrome(url, { remoteDebugging: true, extraFlags: ['--no-proxy-server', '--disable-dev-shm-usage'] });
+  const history = 'section[aria-label="Review history"]';
+  let page: DevToolsPage | undefined;
+  try {
+    page = await connectToPage(chrome, url);
+    await waitFor(page, "document.querySelector('.stack-card h2')?.textContent === 'Choose a cover'");
+    await click(page, 'Save', '.stack-actions');
+    await waitFor(page, `!!(${button('Saved', '.stack-actions')})`);
+    await click(page, 'Seen', '.stack-actions');
+    await waitFor(page, "document.querySelector('.stack-card h2')?.textContent === 'Cover drafts'");
+    await click(page, 'Follow up', '.stack-actions');
+    await waitFor(page, "!!document.querySelector('[role=dialog] textarea')");
+    await page.evaluate(`(() => { const field = document.querySelector('textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, 'Ask for the print proof.');
+      field.dispatchEvent(new Event('input', {bubbles:true})); })()`);
+    await click(page, 'Save follow-up', '[role=dialog]');
+    await waitFor(page, "!document.querySelector('[role=dialog]')");
+    request.lifecycle = {explicit:true, status:'in-progress'};
+    request.workProduct = [];
+    request.title = 'Published cover';
+    source.revision++;
+    await page.evaluate("window.dispatchEvent(new Event('focus'))");
+    await waitFor(page, "!!document.querySelector('.stack-empty')");
+    expect(await (await fetch(origin + stack + '?summary=1')).json()).toMatchObject({itemCount:0});
+    await click(page, 'Browse');
+    expect(await page.evaluate("document.querySelector('.stack-card')")).toBeNull();
+    expect(await page.evaluate(`!!(${button('Browse all cards')})`)).toBe(false);
+    await click(page, 'History');
+    await waitFor(page, `document.querySelector('${history}')?.innerText.includes('This decision is no longer waiting for review.')`);
+    const historyText = await page.evaluate(`document.querySelector('${history}').innerText`);
+    expect(historyText).toContain('This link is no longer listed on the request.');
+    expect(historyText).toContain('Ask for the print proof.');
+    expect(historyText).toContain('Published cover');
+    expect(historyText).not.toContain('Cover drafts');
+    expect(historyText).not.toContain('Return to deck');
+    expect(await page.evaluate(`[...document.querySelectorAll('${history} a')].map(a => a.getAttribute('href'))`))
+      .toEqual(Array(2).fill('?view=requests&request=history-request'));
+    await page.evaluate(`document.querySelector('${history} input[type=checkbox]').click()`);
+    await waitFor(page, `document.querySelectorAll('${history} li').length === 1`);
+    await click(page, 'Undo review', history);
+    await waitFor(page, `!(${button('Undo review', history)})`);
+    await click(page, 'Unsave', history);
+    await waitFor(page, `document.querySelectorAll('${history} li').length === 0`);
+    await page.evaluate(`document.querySelector('${history} input[type=checkbox]').click()`);
+    await click(page, 'Complete follow-up', history);
+    await waitFor(page, `!!(${button('Reopen follow-up', history)})`);
+    source.humanRequests = [];
+    source.revision++;
+    await page.evaluate("window.dispatchEvent(new Event('focus'))");
+    await waitFor(page, `document.querySelectorAll('${history} li').length === 0`);
+    expect(await page.evaluate("document.querySelector('.review-stack').innerText")).not.toContain('Ask for the print proof.');
+  } finally {
+    page?.close(); await chrome.close(); server.closeAllConnections(); server.close(); store.close();
+  }
+}, 30_000);

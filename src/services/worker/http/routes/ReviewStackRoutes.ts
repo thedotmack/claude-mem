@@ -4,7 +4,7 @@ import type { ReviewStackSnapshot } from '../../../../shared/review-stack.js';
 import { getRedactionConfig } from '../../../../utils/redaction.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import {
-  automaticReviewCards, prepareReviewStackWrite, renderReviewStack, reviewStackImage, reviewStackPage, ReviewStackError,
+  automaticReviewCards, automaticReviewSources, prepareReviewStackWrite, renderReviewStack, reviewStackImage, reviewStackPage, ReviewStackError,
 } from '../../../work-view/review-stack.js';
 import type { WorkViewSnapshot } from '../../../work-view/data-source.mjs';
 import { decorateLocalDeliverableCards } from '../../../work-view/automatic-deliverable-reviews.js';
@@ -48,13 +48,14 @@ export class ReviewStackRoutes extends BaseRouteHandler {
       if (this.rendered?.sourceRevision !== revision || this.rendered.workRevision !== work?.revision || this.rendered.redactionKey !== redactionKey) {
         const snapshot = renderReviewStack(records.values(), {
           automaticCards: work ? automaticReviewCards(work, { localFiles: true }) : [],
+          automaticSources: work ? automaticReviewSources(work) : [],
           thumbnailUrl: (id, imageHash) => `${stackPath}/media/${encodeURIComponent(id)}?revision=${imageHash}`,
           redactText: stripMemoryTags,
         });
         this.rendered = { sourceRevision: revision, workRevision: work?.revision, redactionKey, snapshot };
       }
       if (req.query.summary === '1') {
-        res.json({ deckUrl: deckUrl(req), itemCount: this.rendered.snapshot.cards.length });
+        res.json({ deckUrl: deckUrl(req), itemCount: this.rendered.snapshot.cards.filter(card => !card.historical).length });
         return;
       }
       const page = reviewStackPage(this.rendered.snapshot, req.query.cursor);
@@ -85,11 +86,12 @@ export class ReviewStackRoutes extends BaseRouteHandler {
         if (!id) { this.badRequest(res, 'Include an Idempotency-Key for this review change.'); return; }
         const work = operation === 'action' ? await this.readWork?.() : undefined;
         const automaticCards = work ? automaticReviewCards(work, { localFiles: true }) : [];
+        const automaticSources = work ? automaticReviewSources(work) : [];
         this.readRecords();
         // The read, state changes and replay receipt commit under the same SQLite writer lock.
         const { result, changed } = this.db.transaction(() => {
           const write = prepareReviewStackWrite(this.readRecords().records.values(), operation, req.body, id, Date.now(), {
-            automaticCards, redactText: stripMemoryTags,
+            automaticCards, automaticSources, redactText: stripMemoryTags,
           });
           const { changed } = publishSharedRecords(this.db, {
             deviceId: this.deviceId, project: '__my_work__', reader: this.readRecords,
