@@ -337,6 +337,20 @@ await new Promise((resolve) => {
 });
 const fb = received.find(r => r.url.startsWith('/api/hooks/ingest'));
 check('~/.claude-mem/settings.json fallback used', fb?.auth === 'Bearer cm_test_fallback');
+// 7c: the same fallback tolerates a UTF-8 BOM (an editor that writes one, common on Windows)
+received = [];
+writeFileSync(join(unpairedHome, '.claude-mem/settings.json'), '\uFEFF' + JSON.stringify({
+  CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'cm_bom_fallback', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'u-bom', CLAUDE_MEM_WORKER_PORT: '37777',
+}));
+await new Promise((resolve) => {
+  const child = execFile(process.execPath, [join(blankPlugin, 'scripts/cmem-hook.mjs'), 'observation'], {
+    env: { ...process.env, HOME: unpairedHome, USERPROFILE: unpairedHome, CLAUDE_CONFIG_DIR: unpairedHome + '/.claude', CMEM_API_BASE: `http://127.0.0.1:${PORT}`, CMEM_API_KEY: '', CMEM_USER_ID: '', CMEM_SYNC_HUB_URL: '' },
+    encoding: 'utf8', timeout: 45000
+  }, () => resolve());
+  child.stdin.end(JSON.stringify({ session_id: 's1', tool_name: 'Write', tool_use_id: 'tu_9c' }));
+});
+const fbBom = received.find(r => r.url.startsWith('/api/hooks/ingest'));
+check('~/.claude-mem/settings.json fallback tolerates a BOM', fbBom?.auth === 'Bearer cm_bom_fallback');
 
 // ---- 8. server down → skip inference, then fresh capture ----
 console.log('\n[8] failed inference is not replayed');

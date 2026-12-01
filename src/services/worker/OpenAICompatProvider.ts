@@ -89,6 +89,10 @@ import {
   type OpenAIChatMessage,
   type ProviderQueryResult,
 } from './OpenAICompatibleProvider.js';
+import {
+  extractPromptCacheUsage,
+  type OpenAICompatUsagePayload,
+} from './observer-usage.js';
 
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 
@@ -98,11 +102,7 @@ interface ChatCompletionResponse {
     message?: { role?: string; content?: unknown };
     finish_reason?: string;
   }>;
-  usage?: {
-    prompt_tokens?: number;
-    completion_tokens?: number;
-    total_tokens?: number;
-  };
+  usage?: OpenAICompatUsagePayload;
   error?: { message?: string; code?: string | number; type?: string };
 }
 
@@ -1591,12 +1591,17 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     const inputTokens = data.usage?.prompt_tokens;
     const outputTokens = data.usage?.completion_tokens;
     const tokensUsed = data.usage?.total_tokens;
+    const { cachedInputTokens, cacheWriteInputTokens, uncachedInputTokens } =
+      extractPromptCacheUsage(data.usage);
     const servedModel = typeof data.model === 'string' && data.model ? data.model : undefined;
 
     if (tokensUsed) {
       logger.info('SDK', `${label} API usage`, {
         model: servedModel ?? config.model,
         inputTokens: inputTokens ?? 0,
+        ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+        ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
+        ...(uncachedInputTokens !== undefined ? { uncachedInputTokens } : {}),
         outputTokens: outputTokens ?? 0,
         totalTokens: tokensUsed,
         messagesInContext: history.length,
@@ -1609,6 +1614,8 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       ...(tokensUsed !== undefined ? { tokensUsed } : {}),
       ...(inputTokens !== undefined ? { inputTokens } : {}),
       ...(outputTokens !== undefined ? { outputTokens } : {}),
+      ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+      ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
       ...(servedModel ? { servedModel } : {}),
       ...(finishReason ? { finishReason } : {}),
     };

@@ -14,6 +14,7 @@ import {
 import type { SyncApiEnv } from "./env";
 import { formatHostForUrl, loadEnv } from "./env";
 import { startForwardProxy } from "./forward";
+import { MAX_PUSH_BODY_BYTES } from "./limits";
 import {
 	decimalAtLeast,
 	drainProjection,
@@ -34,7 +35,6 @@ import {
 import { CLIENT_CLOSED_REQUEST_ERROR, SYNC_HUB_BUSY_ERROR } from "./user-queue";
 
 const MAX_OPS_PER_PUSH = 500;
-const MAX_PUSH_BODY_BYTES = 8_000_000;
 const CANONICAL_DECIMAL = /^(?:0|[1-9][0-9]*)$/;
 const STORE_RETRY_AFTER_SECONDS = "5";
 const encoder = new TextEncoder();

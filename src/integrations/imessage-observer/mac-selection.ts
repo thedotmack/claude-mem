@@ -18,6 +18,7 @@
  * notes, never messages.
  */
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { dirname } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 
@@ -133,7 +134,7 @@ export class MacSelection {
       return true;
     }
     try {
-      this.current = parseSelection(JSON.parse(readFileSync(this.path, 'utf8')));
+      this.current = parseSelection(parseJsonWithBom(readFileSync(this.path, 'utf8')));
     } catch {
       // A half-written or broken file keeps the last good selection.
       this.stamp = '';
