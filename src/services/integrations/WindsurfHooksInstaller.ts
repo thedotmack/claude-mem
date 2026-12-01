@@ -6,6 +6,7 @@ import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { getWorkerBaseUrl, withWorkerAuth } from '../../shared/worker-utils.js';
 import { parseJsonWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 import { DATA_DIR } from '../../shared/paths.js';
 import { getBunAbsolutePath as findBunPath, getWorkerServiceAbsolutePath as findWorkerServicePath } from './install-paths.js';
 
@@ -31,6 +32,9 @@ const WINDSURF_HOOKS_DIR = path.join(homedir(), '.codeium', 'windsurf');
 const WINDSURF_HOOKS_JSON_PATH = path.join(WINDSURF_HOOKS_DIR, 'hooks.json');
 
 const WINDSURF_CONTEXT_CHAR_LIMIT = 6000;
+
+/** Kept inside the cap, so a truncated file is still at most WINDSURF_CONTEXT_CHAR_LIMIT characters. */
+const WINDSURF_TRUNCATION_NOTE = '\n\n*[Truncated — use MCP search for full history]*\n';
 
 const WINDSURF_REGISTRY_FILE = path.join(DATA_DIR, 'windsurf-projects.json');
 
@@ -97,8 +101,13 @@ ${context}
 `;
 
   if (content.length > WINDSURF_CONTEXT_CHAR_LIMIT) {
-    content = content.slice(0, WINDSURF_CONTEXT_CHAR_LIMIT - 50) +
-      '\n\n*[Truncated — use MCP search for full history]*\n';
+    // The cap is in characters, but a cut index can land between the halves of a
+    // surrogate pair — an emoji in an observation summary. slice() then keeps
+    // the lone high half, and the UTF-8 write turns it into a stray U+FFFD in
+    // the rules file Windsurf loads into every prompt. Step back one code unit
+    // instead, the same cut the work-product title makes (#6613).
+    const room = WINDSURF_CONTEXT_CHAR_LIMIT - WINDSURF_TRUNCATION_NOTE.length;
+    content = retainTextHeadTail(content, room, 0).head + WINDSURF_TRUNCATION_NOTE;
   }
 
   writeTextFileAtomic(rulesFile, content);
