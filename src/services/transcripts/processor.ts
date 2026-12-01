@@ -73,26 +73,41 @@ export interface TranscriptFileContext {
 const MAX_REMEMBERED_SUBAGENT_SESSIONS = 4096;
 
 /**
- * How many live transcript sessions the processor keeps. A transcript that
- * crashes or is truncated never emits session_end, so without a cap its state
- * would live for the worker's lifetime.
+ * How many transcript sessions the processor keeps in memory. A transcript
+ * that crashes, is truncated, or uses a schema with no session_end never ends
+ * its session, so without a cap that state would live for the worker's
+ * lifetime. Reason for 4096 (memory protection): each entry is a few short
+ * strings, its last user and assistant message, and at most
+ * MAX_PENDING_TOOLS_PER_FILE tools per file; the number matches
+ * MAX_REMEMBERED_SUBAGENT_SESSIONS, the marker set that already outlives these
+ * sessions, and is far above the transcripts one worker tails at once, so a
+ * live session is evicted only after thousands of newer ones were used.
  */
 const MAX_REMEMBERED_TRANSCRIPT_SESSIONS = 4096;
 
 /**
- * Trim the oldest sessions that have no outstanding tools. A session with a
- * pending tool call is never dropped to satisfy the cap; it waits for its own
- * cleanup so an interrupted turn keeps the context it needs.
+ * Trim the least recently used sessions that have no outstanding tools, never
+ * the one named by keepKey (the session the caller is about to use). A session
+ * with a pending tool call is never dropped to satisfy the cap; it waits for
+ * its own cleanup so an interrupted turn keeps the context it needs.
+ * Map order is use order: callers move a session to the end on each use.
+ * Returns how many sessions were evicted.
  */
 export function evictIdleSessions<T extends { pendingTools?: { size: number } }>(
   sessions: Map<string, T>,
   max: number,
-): void {
-  if (sessions.size <= max) return;
+  keepKey?: string,
+): number {
+  let evicted = 0;
   for (const [key, session] of sessions) {
-    if (sessions.size <= max) return;
-    if ((session.pendingTools?.size ?? 0) === 0) sessions.delete(key);
+    if (sessions.size <= max) break;
+    if (key === keepKey) continue;
+    if ((session.pendingTools?.size ?? 0) === 0) {
+      sessions.delete(key);
+      evicted++;
+    }
   }
+  return evicted;
 }
 
 /**
@@ -103,9 +118,15 @@ export function evictIdleSessions<T extends { pendingTools?: { size: number } }>
 const MAX_PENDING_TOOLS_PER_FILE = 64;
 
 export class TranscriptEventProcessor {
-  constructor(private observationTransport: TranscriptObservationTransport = 'in-process') {}
+  constructor(
+    private observationTransport: TranscriptObservationTransport = 'in-process',
+    private maxRememberedTranscriptSessions: number = MAX_REMEMBERED_TRANSCRIPT_SESSIONS,
+  ) {}
 
+  /** In least-recently-used order: getOrCreateSession moves a session to the end on each use. */
   private sessions = new Map<string, SessionState>();
+  /** Set while every session over the cap is busy, so that is reported once, not per event. */
+  private sessionCapExceededReported = false;
   /** Ownership is in-memory only; durable snapshots below contain each file's tools. */
   private fileContexts = new Set<TranscriptFileContext>();
   private fileSessionKeys = new WeakMap<TranscriptFileContext, Set<string>>();
@@ -168,16 +189,34 @@ export class TranscriptEventProcessor {
   private getOrCreateSession(watch: WatchTarget, sessionId: string): SessionState {
     const key = this.getSessionKey(watch, sessionId);
     let session = this.sessions.get(key);
-    if (!session) {
-      session = {
-        sessionId,
-        platformSource: normalizePlatformSource(watch.name),
-        ...(this.subagentSessionKeys.has(key) ? { isSubagent: true } : {}),
-      };
+    if (session) {
+      // Move it to the end so eviction goes by last use, not creation.
+      this.sessions.delete(key);
       this.sessions.set(key, session);
-      evictIdleSessions(this.sessions, MAX_REMEMBERED_TRANSCRIPT_SESSIONS);
+      return session;
     }
+    session = {
+      sessionId,
+      platformSource: normalizePlatformSource(watch.name),
+      ...(this.subagentSessionKeys.has(key) ? { isSubagent: true } : {}),
+    };
+    this.sessions.set(key, session);
+    this.enforceSessionCap(key);
     return session;
+  }
+
+  private enforceSessionCap(keepKey: string): void {
+    const cap = this.maxRememberedTranscriptSessions;
+    const evicted = evictIdleSessions(this.sessions, cap, keepKey);
+    if (evicted > 0) {
+      logger.debug('TRANSCRIPT', 'Evicted idle transcript sessions over cap', { evicted, cap, remaining: this.sessions.size });
+    }
+    if (this.sessions.size <= cap) {
+      this.sessionCapExceededReported = false;
+    } else if (!this.sessionCapExceededReported) {
+      this.sessionCapExceededReported = true;
+      logger.warn('TRANSCRIPT', 'Transcript sessions over cap: every older session has a pending tool, none evicted', { cap, remaining: this.sessions.size });
+    }
   }
 
   private rememberSubagentSession(key: string): void {
