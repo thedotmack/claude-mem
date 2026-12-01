@@ -1255,6 +1255,10 @@ describe('SettingsDefaultsManager', () => {
       expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS).toBe('250');
     });
 
+    it('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS defaults to empty (off)', () => {
+      expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS).toBe('');
+    });
+
     it('cloud sync content flush knobs default to 40 ops / 90s', () => {
       const defaults = SettingsDefaultsManager.getAllDefaults();
       expect(defaults.CLAUDE_MEM_CLOUD_SYNC_CONTENT_BATCH_SIZE).toBe('40');

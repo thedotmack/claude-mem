@@ -299,6 +299,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL: string;
   CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: string;
   CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: string;
+  // PR-017: JSON provider id → { baseUrl, modelMap? }; file/env only; '' = off.
+  CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: string;
   CLAUDE_MEM_OPENAI_COMPAT_REASONING: string;
   CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: string;
   CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: string;
@@ -647,6 +649,8 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL: '',  // Override of the implicit default chain (last served, then preset.defaultModel): empty keeps it, 'none' removes both, any other id replaces both.
     CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: 'false',  // opt-in: use the model selected in the host session
     CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST: 'false',  // opt-in: read host configured model
+    // PR-017: JSON provider → { baseUrl, modelMap }; file/env only; empty = off.
+    CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: '',
     CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: '',
     CLAUDE_MEM_OPENAI_COMPAT_REASONING: '',  // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
     CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per observer prompt (1-32); opt-in.

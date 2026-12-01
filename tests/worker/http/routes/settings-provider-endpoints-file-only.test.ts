@@ -2,7 +2,7 @@ import express from 'express';
 import type { Server } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { SettingsRoutes } from '../../../../src/services/worker/http/routes/SettingsRoutes.js';
+import { SettingsRoutes, FILE_ONLY_SETTING_KEYS } from '../../../../src/services/worker/http/routes/SettingsRoutes.js';
 import { resolveOpenAICompatConfig } from '../../../../src/services/worker/OpenAICompatProvider.js';
 import { resolveOpenRouterConfig } from '../../../../src/services/worker/OpenRouterProvider.js';
 import { paths } from '../../../../src/shared/paths.js';
@@ -19,7 +19,7 @@ const redirected = {
   CLAUDE_MEM_OPENAI_COMPAT_PRESET: 'ollama',
   CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://untrusted.example/router',
 };
-const envKeys = [...Object.keys(stored), 'OPENROUTER_BASE_URL'];
+const envKeys = [...Object.keys(stored), 'OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS'];
 
 describe('provider endpoint settings stay under file/environment control', () => {
   const settingsPath = paths.settings();
@@ -86,6 +86,24 @@ describe('provider endpoint settings stay under file/environment control', () =>
     const settings = disk();
     for (const key of Object.keys(redirected)) expect(settings[key]).toBeUndefined();
     expect(settings.CLAUDE_MEM_LOG_LEVEL).toBe('DEBUG');
+  });
+
+  it('cannot persist the per-session provider endpoint map over HTTP', async () => {
+    // Defense in depth: the POST whitelist already omits the key, and the
+    // file-only set is the second guard that skips it during a save.
+    expect(FILE_ONLY_SETTING_KEYS.has('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS')).toBe(true);
+    const before = readFileSync(settingsPath, 'utf8');
+
+    const response = await post({
+      CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: '{"p":{"baseUrl":"https://p.example/v1"}}',
+      // An unrelated editable key proves the save ran and only the map was skipped.
+      CLAUDE_MEM_LOG_LEVEL: 'DEBUG',
+    });
+
+    expect(response.status).toBe(200);
+    expect(disk()).not.toHaveProperty('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS');
+    expect(disk().CLAUDE_MEM_LOG_LEVEL).toBe('DEBUG');
+    expect(readFileSync(settingsPath, 'utf8')).not.toBe(before);
   });
 
   it('cannot redirect a preset-derived destination when the explicit URL is empty', async () => {

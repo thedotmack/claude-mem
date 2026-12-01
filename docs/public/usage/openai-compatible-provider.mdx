@@ -190,8 +190,9 @@ work.
 | `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL` | preset's | OpenAI-compatible base URL. `/chat/completions` is appended if absent. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL` | preset's | Explicit model id; takes precedence over a host-configured model |
 | `CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL` | empty | Overrides the whole implicit default chain (last-served model, then the preset default). Empty keeps the existing chain unchanged; `none` removes both; any other id replaces both and is passed verbatim. An explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` still wins. Settings file, environment or viewer |
-| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, so the observer endpoint must serve the model the host session uses. When the endpoint answers a model-specific 404, or a 400 or 422 carrying a structured model-not-found refusal for that id, the observer logs one warning, stops using that id and goes back to the configured model; restart the worker once the endpoint serves it. |
-| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint: when the endpoint answers a model-specific 404, or a 400 or 422 carrying a structured model-not-found refusal, for it, the observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, to the configured endpoint — or, when the session's provider has an entry in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, to that entry's endpoint, translated through its `modelMap`; the endpoint must serve the model the host session uses. When the endpoint answers a 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), the observer logs one warning, stops using that id and goes back to the configured model. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. Restart the worker once the endpoint serves the id again. |
+| `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` | empty | JSON string containing a provider→endpoint map, keyed by host provider id, that names the endpoint serving that provider's sessions: `{"<providerID>":{"baseUrl":"https://…/v1","modelMap":{"<host-id>":"<endpoint-id>"}}}`. An object written directly in `settings.json` is ignored with a warning; the value must be this JSON text. Read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION='true'` and the prompt carries both a model and a provider; an absent provider keeps the configured endpoint and sends the id as-is. Every non-`cm_pro_` key in the configured pool may be sent to any mapped non-gateway endpoint, so map only endpoints you trust with all of them; a mapped cmem gateway instead takes only one `cm_pro_` key (or none). `requiresApiKey` is re-evaluated from the mapped URL. Capped at 32 providers and 64 `modelMap` entries per provider; excess is ignored with one warning. A model refusal on the mapped endpoint (a 404 with or without a model marker, or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint; a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served) sets that id aside and falls back to the configured model on the same endpoint, translated through the same `modelMap` when the map names that fallback id; an id the map does not name is sent verbatim and must be served there. The configured default endpoint must remain configured and usable; the map is an endpoint override, not a provider availability source. Settings file or environment only. |
+| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint; when the session opt-in is on, the session carries a model, and its provider is mapped in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, that mapped endpoint is the one that must serve it, and a refusal's action names the map entry. A 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), on an id the host chose, means `host_model_not_served`, not a bad credential. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. The observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued tool events per observer request (1–32); see [Observation batching](#observation-batching) |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING` | `''` (= off) | `off` asks the observer to disable reasoning using the preset’s wire format. `on` leaves it to the endpoint |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior |
@@ -207,6 +208,79 @@ in `~/.claude-mem/settings.json` or environment variables with the same names.
 They determine where requests and stored API keys are sent, so the settings
 HTTP API cannot change them. An unrelated viewer save preserves those values.
 The API key is set in `~/.claude-mem/settings.json` or `~/.claude-mem/.env` only.
+
+## Per-session provider endpoints
+
+`CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` maps a host provider id to the
+OpenAI-compatible endpoint that should serve that provider's sessions. One
+worker can then observe sessions from several providers, each on its own
+endpoint:
+
+```json
+{
+  "<providerID>": {
+    "baseUrl": "https://…/v1",
+    "modelMap": {
+      "<host-id>": "<endpoint-id>"
+    }
+  }
+}
+```
+
+In `~/.claude-mem/settings.json`, store the map as a JSON string together with
+the session opt-in:
+
+```json
+{
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION": "true",
+  "CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS": "{\"opencode-go\":{\"baseUrl\":\"https://my-gateway.example.com/v1\",\"modelMap\":{\"kimi-k3\":\"moonshotai/kimi-k3\"}}}"
+}
+```
+
+Or set the environment variable of the same name to the JSON itself, without
+the outer escaping the `settings.json` string needs:
+
+```bash
+export CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS='{"opencode-go":{"baseUrl":"https://my-gateway.example.com/v1","modelMap":{"kimi-k3":"moonshotai/kimi-k3"}}}'
+```
+
+The map is read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` is
+`'true'` and the prompt carries both a model and a provider. An absent provider
+keeps the configured endpoint and sends the id as-is. When an entry exists,
+`baseUrl` replaces the configured endpoint for that session only, and
+`modelMap` translates the host model id, and the configured fallback when the
+host id is set aside, into the id that endpoint serves; an id the map does not
+name is sent as-is. `requiresApiKey` is re-evaluated from the
+mapped URL, so a mapped hosted endpoint still needs a key and a mapped local
+endpoint does not. The map accepts up to 32 providers and up to 64 `modelMap`
+entries per provider; extra entries are ignored with one warning.
+
+The model precedence for a mapped session is: the session's model (with the
+opt-in on), then `CLAUDE_MEM_OPENAI_COMPAT_MODEL`, then the host-configured
+model (with the host opt-in), then the implicit default chain
+(`CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL`, then the last id this endpoint
+answered while a host-model opt-in is active, then the preset default). The map
+changes the endpoint and the model translation only; every other request
+setting stays as configured.
+
+Every non-`cm_pro_` key in the configured pool may be sent to any mapped
+non-gateway endpoint, so map only endpoints you trust with all of them. A
+mapped cmem gateway instead takes only one `cm_pro_` key (or none). The map
+carries no credentials: an `apiKey` or any other unknown field is dropped with
+a warning.
+
+A model refusal on the mapped endpoint (a 404 with or without a model marker,
+or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured
+code/type and carries no credential or billing complaint; a 410 may name it as
+deprecated, retired, decommissioned, sunset, or no longer served) sets that id
+aside with one warning and falls back to the configured model on the same
+endpoint. The fallback is translated through the same `modelMap` when the map
+names it; an id the map does not name is sent verbatim and must be served
+there. Restart the worker once the endpoint serves it again.
+
+The default endpoint must remain configured and usable; the map changes a
+mapped session's endpoint and model translation only, and does not change
+provider availability or make an otherwise unconfigured provider available.
 
 ## Observation batching
 

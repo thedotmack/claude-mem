@@ -38,20 +38,20 @@ export const CODEX_AUTH_FROM_EXIT_TEXT_CODE = 'codex_auth_from_exit_text';
 
 /**
  * `code` on an unrecoverable refusal of a request sent on a model id the host
- * chose (a 401, 403 or 404 from an endpoint that does not serve that id). It is
- * deliberately not `auth_invalid`: the credential is fine and arming a long
- * auth cooldown would only stop later work on a configured model. It maps to
- * the `auth` abort category so pending inference inputs are discarded, without
- * booking a credential cooldown.
+ * chose (a 401, 403, 404 or 410 from an endpoint that does not serve that id).
+ * It is deliberately not `auth_invalid`: the credential is fine and arming a
+ * long auth cooldown would only stop later work on a configured model. It maps
+ * to the `auth` abort category so pending inference inputs are discarded,
+ * without booking a credential cooldown.
  */
 export const HOST_MODEL_NOT_SERVED_CODE = 'host_model_not_served';
 
 /**
  * `code` on the same unrecoverable refusal when the model id was ours — an
  * explicit setting, a preset-default override or the preset default itself.
- * The endpoint answered 400/403/422 with a model refusal and no credential or
- * billing marker. Like the host case it is deliberately not `auth_invalid`: a
- * healthy key must not be rotated or retired over a bad id. It shares the
+ * The endpoint answered 400/403/410/422 with a model refusal and no credential
+ * or billing marker. Like the host case it is deliberately not `auth_invalid`:
+ * a healthy key must not be rotated or retired over a bad id. It shares the
  * `auth:host_model_not_served` abort reason, so pending inference inputs are
  * discarded without an auth cooldown or a later paid rescue.
  */
