@@ -138,7 +138,7 @@ function projectNameFromSource(cwd: string, nameSource: string): string {
   if (basename === '') {
     const isWindows = process.platform === 'win32';
     if (isWindows) {
-      const driveMatch = cwd.match(/^([A-Z]):\\/i);
+      const driveMatch = cwd.match(/^([A-Z]):[\\/]/i);
       if (driveMatch) {
         const driveLetter = driveMatch[1].toUpperCase();
         const projectName = `drive-${driveLetter}`;
