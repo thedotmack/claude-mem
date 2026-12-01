@@ -59,7 +59,7 @@ import { paths } from '../../shared/paths.js';
 import { findOrphanedChromaRoots, readProcessTablePosix } from '../../supervisor/orphan-chroma-sweep.js';
 import { isPidAlive } from '../../supervisor/process-registry.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { SNAPSHOT_FILE_PATTERN } from '../../services/backup/snapshot-files.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
 import {
@@ -1276,6 +1276,47 @@ export function databaseFileCheck(
   };
 }
 
+/**
+ * Report the settings file a user can actually fix: missing, unparsable, or
+ * written with a UTF-8 BOM (readers strip it, but the user should know), plus
+ * which Cloud Sync hub the worker resolves. Warn-only: a settings problem must
+ * be visible without turning `doctor` into a failing gate for every install.
+ */
+export function settingsFileCheck(settingsPath: string, configuredHubUrl: string): CheckResult {
+  const name = 'Settings file';
+  if (!existsSync(settingsPath)) {
+    return { name, status: 'warn', detail: `not found at ${settingsPath} — defaults apply`, required: false };
+  }
+  let raw: string;
+  try {
+    raw = readFileSync(settingsPath, 'utf8');
+  } catch (error: unknown) {
+    return { name, status: 'fail', detail: `unreadable: ${error instanceof Error ? error.message : String(error)}`, required: false };
+  }
+  const hasBom = raw.charCodeAt(0) === 0xFEFF;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+  } catch {
+    return { name, status: 'fail', detail: 'not valid JSON — readers fall back to defaults (check for a truncated write)', required: false };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { name, status: 'fail', detail: 'not a JSON object — readers fall back to defaults', required: false };
+  }
+  const hub = configuredHubUrl.trim();
+  const sync = hub === ''
+    ? 'Cloud Sync: off'
+    : hub === CANONICAL_CLOUD_SYNC_HUB_URL
+      ? 'Cloud Sync: canonical hub'
+      : 'Cloud Sync: custom hub';
+  return {
+    name,
+    status: hasBom ? 'warn' : 'ok',
+    detail: `${hasBom ? 'UTF-8 BOM (readers strip it)' : 'valid JSON'} · ${sync}${hub ? ` (${hub})` : ''}`,
+    required: false,
+  };
+}
+
 export async function runDoctorCommand(): Promise<void> {
   const checks: CheckResult[] = [];
   const dataDir = resolveDataDir();
@@ -1327,6 +1368,7 @@ export async function runDoctorCommand(): Promise<void> {
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
   const doctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+  checks.push(settingsFileCheck(USER_SETTINGS_PATH, doctorSettings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL));
   const compatPreset = resolveOpenAICompatPreset(doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
   const compatConfiguredModel = (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim();
   // One resolution, shared by the Host model row and the observer provider row:
