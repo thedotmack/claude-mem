@@ -47,6 +47,7 @@ import { randomUUID } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
+import { checkCloudSyncHubUrl } from '../../shared/cloud-sync-hub-url.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { isSharedWorkList, sharedWorkListSql } from '../work-view/shared-records.mjs';
 import {
@@ -619,6 +620,16 @@ export function workspaceSyncDestinationAccount(hubUrl: string, userId: string):
   return hubUrl.trim().replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL ? userId : '';
 }
 
+/** Scheme and host only: never userinfo, path or query, which can carry secrets. */
+function hubUrlForLog(raw: string): { scheme: string | null; host: string | null } {
+  try {
+    const url = new URL(raw.trim());
+    return { scheme: url.protocol.replace(/:$/, ''), host: url.host };
+  } catch {
+    return { scheme: null, host: null };
+  }
+}
+
 export class CloudSync {
   readonly recovery: SyncRecovery;
   private readonly db: Database;
@@ -626,7 +637,12 @@ export class CloudSync {
   private readonly userId: string;
   private readonly accountSql: string | undefined;
   private readonly contentKinds: KindSpec[];
+  /** Validated request URL; '' when the setting is empty or refused. */
   private readonly hubUrl: string;
+  /** The setting is non-empty (sync is configured), even if it was refused. */
+  private readonly hubUrlSet: boolean;
+  /** Why a non-empty hub URL was refused; null when it is usable or empty. */
+  private readonly hubUrlRefusal: string | null;
   private readonly deviceName: string;
   private readonly sharedWorkWritesEnabled: boolean;
   private readonly fetchImpl: typeof fetch;
@@ -711,8 +727,13 @@ export class CloudSync {
     this.token = settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '';
     this.userId = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? '';
     // Launch contract: the Hub URL has no default. Empty means sync is off;
-    // there is no application-API or per-kind fallback lane.
-    this.hubUrl = (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim().replace(/\/+$/, '');
+    // there is no application-API or per-kind fallback lane. A value that
+    // cannot carry the bearer token safely stays configured (the outbox is
+    // kept and the device id resolved) but sends nothing, and says why.
+    const hub = checkCloudSyncHubUrl(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL);
+    this.hubUrl = hub.url;
+    this.hubUrlSet = (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim() !== '';
+    this.hubUrlRefusal = this.isConfigured() ? hub.refusal : null;
     this.accountSql = workspaceAccountSql(db, this.workspaceSyncAccount());
     this.contentKinds = contentKindSpecs(this.accountSql);
     // Human-readable device label for the dashboard's Devices panel.
@@ -740,15 +761,26 @@ export class CloudSync {
     if (this.isConfigured()) {
       this.deviceId = this.resolveDeviceId(settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? '');
     }
+    if (this.hubUrlRefusal) {
+      this.lastError = this.hubUrlRefusal;
+      this.hubStatus.error = this.hubUrlRefusal;
+      logger.warn('CLOUD_SYNC', `${this.hubUrlRefusal}; nothing is sent until CLAUDE_MEM_CLOUD_SYNC_HUB_URL is fixed, and queued uploads stay on this device`,
+        hubUrlForLog(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? ''));
+    }
     this.recovery = new SyncRecovery(db, this.deviceId, {
       snapshotNative: (kind, id) => getNativeContentOperation(db, kind, id, this.deviceId, undefined, this.workspaceSyncAccount()),
       flags: () => this.recoveryFlags(),
     });
   }
 
-  /** Active ⇔ token AND user id AND hub URL are all non-empty. */
+  /** Configured ⇔ token AND user id AND hub URL are all non-empty (isCloudSyncConfigured). */
   isConfigured(): boolean {
-    return this.token !== '' && this.userId !== '' && this.hubUrl !== '';
+    return this.token !== '' && this.userId !== '' && this.hubUrlSet;
+  }
+
+  /** The validated hub URL for token-bearing clients, or null when it is refused or empty. */
+  requestHubUrl(): string | null {
+    return this.isConfigured() && this.hubUrl !== '' ? this.hubUrl : null;
   }
 
   workspaceSyncAccount(): string { return workspaceSyncDestinationAccount(this.hubUrl, this.userId); }
@@ -759,8 +791,13 @@ export class CloudSync {
   }
 
   /** Configured AND holding a usable device id (resolution can fail closed). */
-  private isActive(): boolean {
+  private hasIdentity(): boolean {
     return this.isConfigured() && this.deviceId !== '';
+  }
+
+  /** Holding an identity AND a hub URL that may carry the token: the only state that sends. */
+  private isActive(): boolean {
+    return this.hasIdentity() && this.hubUrl !== '';
   }
 
   /** SyncClient wiring: called with head_seq after every successful push. */
@@ -991,7 +1028,7 @@ export class CloudSync {
         : null,
       health: {
         state: this.healthStateName(),
-        message: this.authFailure?.message ?? (this.consecutiveFailures > 0 ? this.lastError : null),
+        message: this.authFailure?.message ?? this.hubUrlRefusal ?? (this.consecutiveFailures > 0 ? this.lastError : null),
         consecutiveFailures: this.consecutiveFailures,
         failingSinceAt: this.failingSinceAt,
       },
@@ -1001,7 +1038,7 @@ export class CloudSync {
 
   private healthStateName(): SyncHealthState['state'] {
     if (this.authFailure) return 'auth_paused';
-    return this.consecutiveFailures > 0 ? 'failing' : 'ok';
+    return this.consecutiveFailures > 0 || this.hubUrlRefusal ? 'failing' : 'ok';
   }
 
   /** 401/403: stop the retry ladder, keep one clear status, log once per cause. */
@@ -1207,7 +1244,7 @@ export class CloudSync {
       const signal = AbortSignal.timeout(this.statusTimeoutMs);
       const response = await this.fetchImpl(`${this.hubUrl}/v1/sync/status`, {
         method: 'GET',
-        ...(this.workspaceSyncAccount() ? { redirect: 'error' as const } : {}),
+        redirect: 'error',
         headers: {
           'Authorization': `Bearer ${this.token}`,
           'X-User-Id': this.userId,
@@ -1293,7 +1330,7 @@ export class CloudSync {
    * durable in sync_content_outbox until Hub projection acknowledges it.
    */
   queueDelete(kind: RowKind, originLocalId: string, deletedAt = new Date().toISOString()): string {
-    if (!this.isActive()) throw new Error('cloud sync must be configured before queueDelete');
+    if (!this.hasIdentity()) throw new Error('cloud sync must be configured before queueDelete');
     assertCanonicalDecimal(originLocalId);
     const entityId = stableDocumentId(kind, this.deviceId, originLocalId);
     const table = TABLE_BY_KIND[kind];
@@ -2026,7 +2063,7 @@ export class CloudSync {
     }
     const res = await this.fetchImpl(`${this.hubUrl}/v1/sync/ops`, {
       method: 'POST',
-      ...(this.workspaceSyncAccount() ? { redirect: 'error' as const } : {}),
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this.token}`,
