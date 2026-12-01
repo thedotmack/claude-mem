@@ -263,6 +263,46 @@ describe('overall requests and progress reviews', () => {
   expect((validateProgress({ ...base, outcome: { landed } }, groups, { coerce: true, coercedFields: new Set(), droppedPreferences: new Set() }) as any).outcome.landed).toEqual(landed);
 });
 
+  it('a bad usage or value level, a non-list outcome list and ownerMove on a closed request are refused once, then dropped on the retry (#6645)', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const base = { groupId: 'g_000000000001', state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z', summary: 'Cards merged and released.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };
+  const retry = (fields: Record<string, unknown>) => {
+    const coercedFields = new Set<string>();
+    return { review: validateProgress({ ...base, ...fields }, groups, { coerce: true, coercedFields, droppedPreferences: new Set() }) as any, coercedFields: [...coercedFields] };
+  };
+  // An out-of-list level: the first ask keeps its refusal so the model can pick a listed level; the retry saves the
+  // review without that entry instead of failing the whole refresh on one optional field.
+  const usage = { level: 'heavy', text: 'Opened daily.', evidence: ['obs 1'] };
+  expect(() => validateProgress({ ...base, outcome: { usage } }, groups)).toThrow('outcome.usage.level must be one of in-use, some-use, no-evidence, unknown.');
+  expect(retry({ outcome: { usage } })).toMatchObject({ review: { outcome: { usage: null } }, coercedFields: ['outcome.usage (invalid level) dropped'] });
+  const value = { level: 'huge', text: 'Worth it.', evidence: [] };
+  expect(() => validateProgress({ ...base, outcome: { value } }, groups)).toThrow('outcome.value.level must be one of high, medium, low, unclear.');
+  expect(retry({ outcome: { value } })).toMatchObject({ review: { outcome: { value: null } }, coercedFields: ['outcome.value (invalid level) dropped'] });
+  // A listed level is kept on the retry, and nothing is reported.
+  expect(retry({ outcome: { usage: { ...usage, level: 'in-use' } } })).toMatchObject({ review: { outcome: { usage: { level: 'in-use', text: 'Opened daily.' } } }, coercedFields: [] });
+  // A list given as a string or an object: refused first, read as no entries on the retry.
+  for (const regressions of ['none', { text: 'Broke the grid.' }]) {
+    expect(() => validateProgress({ ...base, outcome: { regressions } }, groups)).toThrow('outcome.regressions must be an array of at most 10.');
+    expect(retry({ outcome: { regressions } })).toMatchObject({ review: { outcome: { regressions: [] } }, coercedFields: ['outcome.regressions (not a list) dropped'] });
+  }
+  expect(retry({ milestones: 'Merged.' })).toMatchObject({ review: { milestones: [] }, coercedFields: ['milestones (not a list) dropped'] });
+  // A missing list is not a drop.
+  expect(retry({ outcome: { regressions: null } }).coercedFields).toEqual([]);
+  // ownerMove on a closed request: refused first, dropped on the retry with the state kept.
+  const ownerMove = { what: 'Merge it.', since: 'not a date' };
+  expect(() => validateProgress({ ...base, ownerMove }, groups)).toThrow('A request reviewed as shipped waits on no one; leave ownerMove out.');
+  const shipped = retry({ ownerMove });
+  expect(shipped.review.state).toBe('shipped');
+  expect(Object.hasOwn(shipped.review, 'ownerMove')).toBe(false);
+  expect(shipped.coercedFields).toEqual(['ownerMove (shipped) dropped']);
+  const abandoned = retry({ state: 'abandoned', percent: 30, shippedAt: null, ownerMove });
+  expect(Object.hasOwn(abandoned.review, 'ownerMove')).toBe(false);
+  expect(abandoned.coercedFields).toEqual(['ownerMove (abandoned) dropped']);
+  // An ownerMove that is not an object is still refused on the retry, and an open request keeps its move.
+  expect(() => retry({ ownerMove: 'Merge it.' })).toThrow('ownerMove must be an object with what and since, or left out.');
+  expect(retry({ state: 'in-progress', percent: 50, shippedAt: null, ownerMove: { what: 'Merge it.', since: null } }).review.ownerMove).toEqual({ what: 'Merge it.', since: null });
+});
+
   it('a review citing one piece of evidence as a plain string is kept, not thrown (Oct 25)', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
   const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 40, summary: 'Cards under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };

@@ -13,6 +13,96 @@ export interface ObserverUsageSample {
   tokensUsed?: number;
   inputTokens?: number;
   outputTokens?: number;
+  cachedInputTokens?: number;
+}
+
+/**
+ * Raw `usage` payload returned by OpenAI-compatible `/chat/completions`
+ * endpoints, including provider-specific prompt-cache counters.
+ */
+export interface OpenAICompatUsagePayload {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  prompt_tokens_details?: {
+    cached_tokens?: number;
+  };
+  prompt_cache_hit_tokens?: number;
+  prompt_cache_miss_tokens?: number;
+  cache_read_input_tokens?: number;
+  cache_creation_input_tokens?: number;
+  opencode?: {
+    tokens?: {
+      cache_read?: number;
+      [key: string]: unknown;
+    };
+  };
+}
+
+/** Normalized per-turn prompt-cache telemetry for an OpenAI-compatible response. */
+export interface PromptCacheUsage {
+  cachedInputTokens?: number;
+  cacheWriteInputTokens?: number;
+  uncachedInputTokens?: number;
+}
+
+function asNonNegativeFinite(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function pickReportedCount(values: Array<number | undefined>): number | undefined {
+  const reported = values.filter((v): v is number => v !== undefined);
+  if (reported.length === 0) return undefined;
+  return reported.find(v => v > 0) ?? reported[0];
+}
+
+function sumOpencodeCacheWrites(tokens: Record<string, unknown> | undefined): number | undefined {
+  if (!tokens || typeof tokens !== 'object') return undefined;
+  let total = 0;
+  let found = false;
+  for (const [key, value] of Object.entries(tokens)) {
+    if (!key.startsWith('cache_write_')) continue;
+    const count = asNonNegativeFinite(value);
+    if (count !== undefined) {
+      total += count;
+      found = true;
+    }
+  }
+  return found ? total : undefined;
+}
+
+/**
+ * Normalize prompt-cache counters across OpenAI, DeepSeek, OpenCode Go, and
+ * Anthropic-compatible response shapes. Fields the endpoint did not report
+ * stay undefined rather than being coerced to 0, and redundant fields on the
+ * same payload (e.g. OpenAI + vendor mirror) are never summed twice.
+ */
+export function extractPromptCacheUsage(usage: OpenAICompatUsagePayload | undefined): PromptCacheUsage {
+  if (!usage) return {};
+
+  const cachedInputTokens = pickReportedCount([
+    asNonNegativeFinite(usage.prompt_tokens_details?.cached_tokens),
+    asNonNegativeFinite(usage.prompt_cache_hit_tokens),
+    asNonNegativeFinite(usage.opencode?.tokens?.cache_read),
+    asNonNegativeFinite(usage.cache_read_input_tokens),
+  ]);
+
+  const cacheWriteInputTokens = pickReportedCount([
+    sumOpencodeCacheWrites(usage.opencode?.tokens),
+    asNonNegativeFinite(usage.cache_creation_input_tokens),
+  ]);
+
+  const grossInputTokens = asNonNegativeFinite(usage.prompt_tokens);
+  const uncachedInputTokens =
+    cachedInputTokens !== undefined && grossInputTokens !== undefined
+      ? Math.max(0, grossInputTokens - cachedInputTokens)
+      : undefined;
+
+  return {
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
+    ...(uncachedInputTokens !== undefined ? { uncachedInputTokens } : {}),
+  };
 }
 
 /** The subset of the Claude SDK's usage block that feeds the session counters. */
@@ -35,6 +125,12 @@ export interface ClaudeUsageSample {
  * a gateway reporting only one of the two must not produce a half-real number.
  */
 export function accumulateObserverUsage(session: ActiveSession, sample: ObserverUsageSample): void {
+  const cachedInputTokens = asNonNegativeFinite(sample.cachedInputTokens);
+  if (cachedInputTokens && cachedInputTokens > 0) {
+    session.cumulativeCacheReadTokens =
+      (session.cumulativeCacheReadTokens ?? 0) + cachedInputTokens;
+  }
+
   if (typeof sample.inputTokens === 'number' && typeof sample.outputTokens === 'number') {
     session.cumulativeInputTokens += sample.inputTokens;
     session.cumulativeOutputTokens += sample.outputTokens;
