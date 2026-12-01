@@ -442,6 +442,9 @@ function reviewQuote(value, max, label, options) {
 
 function reviewList(value, max, label, options) {
   const list = value ?? [];
+  // On the retry, a list given as something else (a string, an object) is read as no entries (#6645): refused on
+  // both tries, that one optional field failed the whole refresh. The drop is named in `coercedFields`.
+  if (!Array.isArray(list) && options.coerce) { options.coercedFields.add(`${label} (not a list) dropped`); return []; }
   if (!Array.isArray(list)) throw new TypeError(`${label} must be an array of at most ${max}.`);
   if (list.length <= max) return list;
   if (!options.coerce) throw new TypeError(`${label} has ${list.length} items; it must have at most ${max}. Keep the ${max} that matter most.`);
@@ -481,6 +484,9 @@ export function validateOutcome(outcome, options = {}) {
   const text = (value, max, label, optional = false) => reviewText(value, max, label, { ...options, optional });
   const leveled = (entry, levels, label) => {
     if (entry == null) return null;
+    // On the retry, an entry whose level is outside the list is read as no entry (#6645), the way a landed entry with
+    // no text is: its text was written for a level that can't be saved, so none of it is kept. The drop is reported.
+    if (!levels.includes(entry.level) && options.coerce) { options.coercedFields.add(`${label} (invalid level) dropped`); return null; }
     if (!levels.includes(entry.level)) throw new TypeError(`${label}.level must be one of ${levels.join(', ')}.`);
     return { level: entry.level, text: text(entry.text, 400, `${label}.text`), evidence: evidenceList(entry.evidence) };
   };
@@ -531,12 +537,16 @@ export function validateProgress(entry, knownGroups, options = {}) {
   const milestones = reviewList(entry.milestones, 12, 'milestones', options), preferences = reviewList(quotedPreferences(entry.preferences, options), 10, 'preferences', options);
   // What the owner has to do next (confirm, reply, review, decide, merge), only while the next action is theirs. Its text
   // cap is the milestones' (200). A finished review waits on no one.
-  if (entry.ownerMove != null) {
+  // On the retry, an owner's move on a shipped or abandoned request is dropped instead of refused again (#6645): the
+  // state is the review's answer and the move contradicts it, so the move goes. The drop is named in `coercedFields`.
+  const ownerMoveDropped = options.coerce && entry.ownerMove != null && typeof entry.ownerMove === 'object' && !Array.isArray(entry.ownerMove) && CLOSED_STATES.has(entry.state);
+  if (ownerMoveDropped) options.coercedFields.add(`ownerMove (${entry.state}) dropped`);
+  if (entry.ownerMove != null && !ownerMoveDropped) {
     if (typeof entry.ownerMove !== 'object' || Array.isArray(entry.ownerMove)) throw new TypeError('ownerMove must be an object with what and since, or left out.');
     if (CLOSED_STATES.has(entry.state)) throw new TypeError(`A request reviewed as ${entry.state} waits on no one; leave ownerMove out.`);
     if (!isIsoOrNull(entry.ownerMove.since ?? null)) throw new TypeError('ownerMove.since must be an ISO date or null.');
   }
-  const ownerMove = entry.ownerMove == null ? null : { what: text(entry.ownerMove.what, 200, 'ownerMove.what'), since: entry.ownerMove.since ?? null };
+  const ownerMove = entry.ownerMove == null || ownerMoveDropped ? null : { what: text(entry.ownerMove.what, 200, 'ownerMove.what'), since: entry.ownerMove.since ?? null };
   return {
     groupId: entry.groupId, state: entry.state, percent: entry.percent,
     startedAt: entry.startedAt ?? null, shippedAt: entry.shippedAt ?? null, lastActivityAt: entry.lastActivityAt ?? null,
