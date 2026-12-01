@@ -271,6 +271,17 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from the API keys page at llmtr.com/dashboard/keys; vendor-prefixed model ids such as qwen/qwen3.8-flash or qwen/qwen3.8-max, listed by GET llmtr.com/v1/models, no key needed.',
   },
   {
+    id: 'synap',
+    label: 'Synap (synap402.com)',
+    baseUrl: 'https://synap402.com/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. It is also the model the free tier covers, so a new key
+    // works before any top-up. Ids are passed verbatim.
+    defaultModel: 'qwen3-coder-30b',
+    requiresApiKey: true,
+    hint: 'Key (sk-pool-...) from synap402.com/ai/account.html; model ids such as qwen3-coder-30b or qwen/qwen3-30b-a3b-instruct-2507, listed with prices by GET synap402.com/v1/models, no key needed.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
