@@ -50,21 +50,27 @@ public final class CommandRunner: @unchecked Sendable {
         process.standardOutput = out
         process.standardError = err
         process.standardInput = stdin
-        try process.run()
+        let group = DispatchGroup()
+        group.enter()
+        process.terminationHandler = { _ in group.leave() }
+        do {
+            try process.run()
+        } catch {
+            process.terminationHandler = nil
+            group.leave()
+            throw error
+        }
         if let input { stdin.fileHandleForWriting.write(input) }
         try? stdin.fileHandleForWriting.close()
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                // Read both pipes before waiting, so a chatty child cannot fill a pipe and stall.
-                let stdoutData = DataBox()
-                let stderrData = DataBox()
-                let group = DispatchGroup()
-                group.enter()
-                DispatchQueue.global().async { stdoutData.set(out.fileHandleForReading.readDataToEndOfFile()); group.leave() }
-                group.enter()
-                DispatchQueue.global().async { stderrData.set(err.fileHandleForReading.readDataToEndOfFile()); group.leave() }
-                group.wait()
-                process.waitUntilExit()
+            // Drain both pipes and wait for exit without blocking a thread's run loop.
+            let stdoutData = DataBox()
+            let stderrData = DataBox()
+            group.enter()
+            group.enter()
+            DispatchQueue.global().async { stdoutData.set(out.fileHandleForReading.readDataToEndOfFile()); group.leave() }
+            DispatchQueue.global().async { stderrData.set(err.fileHandleForReading.readDataToEndOfFile()); group.leave() }
+            group.notify(queue: .global(qos: .userInitiated)) {
                 continuation.resume(returning: CommandResult(status: process.terminationStatus, stdout: stdoutData.get(), stderr: stderrData.get()))
             }
         }

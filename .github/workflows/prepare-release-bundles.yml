@@ -66,6 +66,7 @@ jobs:
             .claude-plugin/{marketplace,plugin}.json .{codex,grok,qoder}-plugin/plugin.json
             claude-mem-{cursor,grok-bot}/.cursor-plugin/plugin.json openclaw/openclaw.plugin.json dsh/package.json
             plugin/.{claude,codex,devin,qoder}-plugin/plugin.json plugin/package.json plugin/bun.lock
+            plugin/server-runtime/package.json
             plugin/scripts/{worker-service,hook-service,mcp-server,server-service,transcript-watcher}.cjs{,.map}
             plugin/scripts/{claude-mem-launcher,ensure-launcher,context-generator,context-read-worker,work-view-read-worker}.cjs{,.map}
             plugin/sqlite/{SessionStore,observations/files}.js{,.map} plugin/hooks/hooks-module.js

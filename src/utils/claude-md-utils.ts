@@ -396,8 +396,9 @@ export async function updateFolderClaudeMdFiles(
 
     let response: Response;
     try {
+      // The folder mirror is chronological. An explicit date order keeps the lookup on SQLite.
       response = await workerHttpRequest(
-        `/api/search/by-file?filePath=${encodeURIComponent(folderPath)}&limit=${limit}&project=${encodeURIComponent(project)}&isFolder=true`
+        `/api/search/by-file?filePath=${encodeURIComponent(folderPath)}&limit=${limit}&project=${encodeURIComponent(project)}&isFolder=true&orderBy=date_desc`
       );
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);

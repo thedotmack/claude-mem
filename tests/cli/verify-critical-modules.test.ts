@@ -111,4 +111,17 @@ describe('verifyCriticalModules', () => {
 
     expect(() => verifyCriticalModules(tempDir)).not.toThrow();
   });
+
+  it('rejects a resolvable sharp package whose native decoder cannot load', () => {
+    writeRootPackage(tempDir, { sharp: '0.35.5' });
+    writeFakePackage(tempDir, 'sharp', { '.': './index.js' });
+    writeFileSync(join(tempDir, 'node_modules', 'sharp', 'index.js'), 'throw new Error("Missing platform binding");\n');
+    expect(() => verifyCriticalModules(tempDir)).toThrow(/sharp.*native decoder/);
+  });
+
+  it('accepts a sharp package that can load its decoder', () => {
+    writeRootPackage(tempDir, { sharp: '0.35.5' });
+    writeFakePackage(tempDir, 'sharp', { '.': './index.js' });
+    expect(() => verifyCriticalModules(tempDir)).not.toThrow();
+  });
 });

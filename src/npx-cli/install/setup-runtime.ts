@@ -10,6 +10,7 @@ import { IS_WINDOWS } from '../utils/paths.js';
 import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { settingsTarget } from '../../shared/settings-document.js';
 import { getUvxBinDirs } from '../../shared/uvx-bin-dirs.js';
+import { MINIMUM_BUN_VERSION_FOR_BUN_BE_BUN, bunVersionHonoursBunBeBun } from '../../launcher/bun-be-bun-support.js';
 import {
   ensureTreeSitterCliBinary,
   type TreeSitterReleaseAssetDownload,
@@ -278,6 +279,17 @@ export function verifyCriticalModules(targetDir: string): void {
     }
   }
 
+  // Resolving sharp's JavaScript entry does not load its platform-specific
+  // optional package. A missing native decoder must fail install/repair here,
+  // rather than silently disabling image capture in an otherwise healthy worker.
+  if (dependencies.includes('sharp')) {
+    try {
+      requireFromTarget('sharp');
+    } catch {
+      unresolvable.push('sharp (native decoder)');
+    }
+  }
+
   if (unresolvable.length > 0) {
     throw new Error(
       `Post-install check failed: unresolvable modules: ${unresolvable.join(', ')}`,
@@ -337,6 +349,16 @@ export async function ensureBun(summary?: InstallSummary): Promise<{ bunPath: st
       cause: new Error(`Bun at ${bunPath} did not respond to --version after retry`),
     }, sum);
     return { bunPath, version: 'unknown' };
+  }
+  // The launcher's existing minimum also supports filtered workspace installs
+  // and the shipped text lockfile. Reject older runtimes before installing.
+  if (!bunVersionHonoursBunBeBun(version)) {
+    installerError(ErrorSeverity.ABORT, {
+      component: 'bun-version-probe',
+      phase: 'setup-runtime',
+      cause: new Error(`Bun ${version} at ${bunPath} is older than ${MINIMUM_BUN_VERSION_FOR_BUN_BE_BUN}, which the claude-mem installer and launcher need`),
+      remediation: 'Run `bun upgrade` (or update Bun with your version manager), then re-run `npx claude-mem install`.',
+    }, sum);
   }
   return { bunPath, version };
 }
@@ -411,9 +433,9 @@ export async function ensureUv(
 }
 
 /**
- * `optional` also installs plugin/package.json's optional dependencies: the
- * server's embedder, about 300 MB, which only a server runs
- * (scripts/build-hooks.js), so a plugin install leaves it out.
+ * `optional` also installs the server-runtime workspace's embedder, about
+ * 300 MB. Plugin installs select only the root workspace, preserving native
+ * optional dependencies such as sharp's platform packages.
  */
 export async function installPluginDependencies(
   targetDir: string,
@@ -434,7 +456,7 @@ export async function installPluginDependencies(
   // resolved path with spaces or shell metacharacters is never parsed.
   const runBunInstall = (): Promise<void> =>
     new Promise<void>((resolve, reject) => {
-      execFile(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--omit=optional'])], {
+      execFile(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--filter', 'claude-mem-plugin'])], {
         cwd: targetDir,
         timeout: INSTALL_TIMEOUT_MS,
         maxBuffer: 16 * 1024 * 1024,

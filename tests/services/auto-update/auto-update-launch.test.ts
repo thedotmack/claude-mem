@@ -932,6 +932,44 @@ describe('runAutoUpdateApplyCommand', () => {
     expect(harness.unrefs()).toBe(1);
   });
 
+  it('records hop milestones in the attempt log before the supervisor spawn', async () => {
+    const logPath = freshLogPath();
+    const launcher = new URL('../../../src/services/auto-update/auto-update-launch.ts', import.meta.url).href;
+    const hop = await startDetachedAutoUpdateProcess(process.execPath, ['-e', `
+      import assert from 'node:assert/strict';
+      import { EventEmitter } from 'node:events';
+      import { readFileSync } from 'node:fs';
+      import { runAutoUpdateApplyCommand, startDetachedAutoUpdateProcess } from ${JSON.stringify(launcher)};
+
+      const logPath = ${JSON.stringify(logPath)};
+      const readLog = () => readFileSync(logPath, 'utf8');
+      process.exit(await runAutoUpdateApplyCommand(${JSON.stringify(hopArgs)}, {
+        startSupervisor: (_attempt, beforeSpawn) => {
+          assert.match(readLog(), /Auto-update hop started/);
+          assert.doesNotMatch(readLog(), /Auto-update hop is spawning the supervisor/);
+          return startDetachedAutoUpdateProcess(process.execPath, [], {
+            logPath, beforeSpawn, env: {}, cwd: process.cwd(),
+            spawnImplementation: () => {
+              assert.match(readLog(), /Auto-update hop is spawning the supervisor/);
+              const child = Object.assign(new EventEmitter(), { pid: process.pid, unref() {} });
+              queueMicrotask(() => child.emit('spawn'));
+              return child;
+            },
+          });
+        },
+        buildApplyDeps: () => { throw new Error('unexpected supervisor code'); },
+        flushTelemetry: () => { throw new Error('unexpected telemetry'); },
+      }));
+    `], { logPath, env: { ...process.env }, cwd: runDirectory });
+    const exit = await hop.exited;
+
+    expect(readFileSync(logPath, 'utf8').trim().split('\n')).toEqual([
+      expect.stringMatching(/^\[auto-update .*\] Auto-update hop started$/),
+      expect.stringMatching(/^\[auto-update .*\] Auto-update hop is spawning the supervisor$/),
+    ]);
+    expect(exit).toEqual({ exitCode: 0, signal: null });
+  }, REAL_PROCESS_TEST_TIMEOUT_MS);
+
   it('as the hop: exits 1 when the supervisor cannot be started', async () => {
     const logs = silenceLogger();
     const harness = commandHarness({ startSupervisor: async () => { throw new Error('could not start bun: spawn ENOENT'); } });
