@@ -1,0 +1,8 @@
+{
+  "name": "claude-mem-server-runtime",
+  "private": true,
+  "description": "Optional dependencies installed when starting a Claude-Mem server",
+  "optionalDependencies": {
+    "@huggingface/transformers": "^4.2.0"
+  }
+}

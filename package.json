@@ -57,6 +57,8 @@
     "plugin/qoder.mcp.json",
     "plugin/package.json",
     "plugin/bun.lock",
+    "plugin/bunfig.toml",
+    "plugin/server-runtime/package.json",
     "plugin/hooks",
     "plugin/modes",
     "plugin/scripts/*.js",
@@ -79,7 +81,7 @@
   ],
   "engines": {
     "node": "^20.19.0 || >=22.12.0",
-    "bun": ">=1.1.31"
+    "bun": ">=1.2.16"
   },
   "scripts": {
     "dev": "npm run build-and-sync",

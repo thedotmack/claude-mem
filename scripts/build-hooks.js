@@ -581,24 +581,12 @@ async function buildHooks() {
         'tree-sitter-delphi': '0.1.0',
         'shell-quote': '1.11.0',
       },
-      // The server's embedder, about 300 MB, which only server mode runs. The
-      // plugin install omits optional dependencies (installPluginDependencies),
-      // and `npx claude-mem server start` installs them before it starts a
-      // server; the Docker image's npm install includes them. LocalEmbedder
-      // reaches these through a request-time
-      // `await import('@huggingface/transformers')`, and they are kept EXTERNAL
-      // from the bundles below — so a server needs them in the plugin's own
-      // runtime closure or the lazy path dies with "Cannot find module
-      // 'onnxruntime-node'".
-      // sharp is declared above as a direct dependency (the media decoder);
-      // @huggingface/transformers depends on it too and shares the hoisted copy
-      // in plugin/node_modules when their ranges overlap. sharp 0.35
-      // ships no install/preinstall/postinstall script, so it passes
-      // scripts/check-postinstall-allowlist.js. It is still marked external in
-      // the bundles below so it resolves at runtime, never at build time.
-      optionalDependencies: {
-        '@huggingface/transformers': '^4.2.0',
-      },
+      // Keep the ~300 MB server embedder in its own dependency workspace.
+      // Plugin installs filter to this root instead of globally omitting
+      // optional dependencies, which sharp needs for its native decoder.
+      // Server starts and Docker installs include the workspace; bunfig.toml
+      // retains the hoisted module paths used by the external bundle imports.
+      workspaces: ['server-runtime'],
       overrides: {
         'tree-sitter': '^0.25.0',
         // MUST live here, not only in the root package.json. npm/bun apply
@@ -634,7 +622,7 @@ async function buildHooks() {
       allowScripts: allowScriptsMap(),
       engines: {
         node: '>=20.12.0',
-        bun: '>=1.1.31'
+        bun: packageJson.engines.bun
       }
     };
     fs.writeFileSync('plugin/package.json', JSON.stringify(pluginPackageJson, null, 2) + '\n');
