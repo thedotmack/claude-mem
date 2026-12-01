@@ -39,6 +39,19 @@ export function parseSearchRecencyWindowMs(raw: unknown): number | null {
   return milliseconds;
 }
 
+/** Empty disables the cutoff; zero is a valid cutoff. Null marks invalid settings. */
+export function parseSearchMaxDistance(raw: unknown): number | null {
+  if (raw === undefined || (typeof raw === 'string' && raw.trim() === '')) return Infinity;
+  if (typeof raw !== 'number' && typeof raw !== 'string') return null;
+  const distance = Number(raw);
+  return Number.isFinite(distance) && distance >= 0 ? distance : null;
+}
+
+export function acceptsSemanticDistance(distance: unknown, maxDistance: number): boolean {
+  return maxDistance === Infinity
+    || (typeof distance === 'number' && Number.isFinite(distance) && distance <= maxDistance);
+}
+
 export type ChromaDocType = 'observation' | 'session_summary' | 'user_prompt';
 
 export const SEARCH_CATEGORIES = ['observations', 'sessions', 'prompts'] as const;
