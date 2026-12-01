@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'fs';
 import { spawnSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { removeTempDir } from '../helpers/temp-dir.js';
 import { LAUNCHER_PROTOCOL } from '../../src/launcher/launcher-protocol.js';
 
 // Runs the BUILT bundle (plugin/scripts/claude-mem-launcher.cjs) under Bun, the
@@ -99,9 +100,7 @@ describe('claude-mem launcher', () => {
     mkdirSync(scratchParentDirectory, { recursive: true });
   });
 
-  afterAll(() => {
-    rmSync(scratchParentDirectory, { recursive: true, force: true });
-  });
+  afterAll(() => removeTempDir(scratchParentDirectory));
 
   // #4719: the bash hooks exited before node/bun on these switches; the exec-form launcher must too.
   for (const [hookEvent, optOutVariable] of [
