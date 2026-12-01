@@ -47,6 +47,7 @@ import { randomUUID } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
+import { isLoopbackHostname } from '../../shared/worker-url.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { isSharedWorkList, sharedWorkListSql } from '../work-view/shared-records.mjs';
 import {
@@ -619,6 +620,28 @@ export function workspaceSyncDestinationAccount(hubUrl: string, userId: string):
   return hubUrl.trim().replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL ? userId : '';
 }
 
+/**
+ * Validate the configured Cloud Sync hub URL before any token-bearing request.
+ * Every sync sink sends the bearer token, so plain HTTP is acceptable only on
+ * loopback, and a URL cannot smuggle credentials, a query, or a fragment. An
+ * unusable value disables sync (fail closed) instead of crashing the worker or
+ * sending the token somewhere the operator did not name.
+ */
+export function normalizeCloudSyncHubUrl(raw: unknown): string {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  if (value === '') return '';
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return '';
+  if (url.username || url.password || url.search || url.hash) return '';
+  if (url.protocol === 'http:' && !isLoopbackHostname(url.hostname)) return '';
+  return url.toString().replace(/\/+$/, '');
+}
+
 export class CloudSync {
   readonly recovery: SyncRecovery;
   private readonly db: Database;
@@ -711,8 +734,9 @@ export class CloudSync {
     this.token = settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '';
     this.userId = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? '';
     // Launch contract: the Hub URL has no default. Empty means sync is off;
-    // there is no application-API or per-kind fallback lane.
-    this.hubUrl = (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim().replace(/\/+$/, '');
+    // there is no application-API or per-kind fallback lane. A value that
+    // cannot carry the bearer token safely also means sync is off.
+    this.hubUrl = normalizeCloudSyncHubUrl(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL);
     this.accountSql = workspaceAccountSql(db, this.workspaceSyncAccount());
     this.contentKinds = contentKindSpecs(this.accountSql);
     // Human-readable device label for the dashboard's Devices panel.
@@ -1207,7 +1231,7 @@ export class CloudSync {
       const signal = AbortSignal.timeout(this.statusTimeoutMs);
       const response = await this.fetchImpl(`${this.hubUrl}/v1/sync/status`, {
         method: 'GET',
-        ...(this.workspaceSyncAccount() ? { redirect: 'error' as const } : {}),
+        redirect: 'error',
         headers: {
           'Authorization': `Bearer ${this.token}`,
           'X-User-Id': this.userId,
@@ -2026,7 +2050,7 @@ export class CloudSync {
     }
     const res = await this.fetchImpl(`${this.hubUrl}/v1/sync/ops`, {
       method: 'POST',
-      ...(this.workspaceSyncAccount() ? { redirect: 'error' as const } : {}),
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this.token}`,
