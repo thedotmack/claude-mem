@@ -281,6 +281,10 @@ The installer handles dependencies, plugin setup, AI provider configuration, wor
 2. **The observer takes notes.** A second agent turns that activity into short observations, and writes a summary when the session ends.
 3. **The next session starts with them.** When a session starts, your agent gets a compact index of the observations that matter for this project, and fetches full details only when it needs them.
 
+### Awareness (planned, not built yet)
+
+After a session stores a summary, one extra pass reads what you just asked against a short list of what you want right now. The list updates as a diff: keep an item, merge it, or add it with the date and a couple of your own sentences as evidence, so one unusual session cannot wipe out a month of them. Something true only for today is not saved. Something you keep repeating for weeks stays on the list. Something that stays true for good becomes a normal observation. About seven lines of that list ride in the context a new session already receives, so the agent sees them without being asked to look them up. The plan is [docs/plans/recursive-intent-awareness.md](docs/plans/recursive-intent-awareness.md). Alex approves that plan before any of it is built.
+
 Memory injection starts on your second session in a project. To front-load a whole repo instead, run `/learn-codebase` (~5 minutes on a typical repo, optional).
 
 See [Architecture Overview](https://docs.claude-mem.ai/architecture/overview) for details.
