@@ -9,7 +9,7 @@ import { runSqliteFileJob, SqliteFileJobError } from './sqlite-file-job.js';
 import { openRestoreStagingLock } from './snapshot-staging.js';
 import { LATEST_SCHEMA_VERSION } from '../sqlite/connection.js';
 import { ChromaSyncState } from '../sync/ChromaSyncState.js';
-import { stageRestoreObservationSync } from '../sync/restore-observation-sync.js';
+import { stageRestoreCatchUp } from '../sync/restore-catch-up.js';
 import { contextCacheDir, listContextCacheFiles } from '../../shared/context-cache.js';
 import {
   clearPendingRestore,
@@ -36,7 +36,7 @@ export interface SwapOptions {
    */
   busyRetryWindowMs?: number;
   /** The configured SyncHub, account and device for this restore. */
-  observationSyncScope?: string;
+  restoreCatchUpScope?: string;
 }
 
 /** Pause between "in use" retries: short next to the retry window, long next to a checkpoint. */
@@ -278,7 +278,7 @@ export async function swapDatabaseFromSnapshot(
     // recovery boundary survive the same crash or restart.
     {
       using staged = new Database(stagedDb, { readwrite: true, create: false });
-      stageRestoreObservationSync(staged, options.observationSyncScope);
+      stageRestoreCatchUp(staged, options.restoreCatchUpScope);
     }
 
     if (existsSync(dbPath)) {
@@ -411,7 +411,7 @@ function invalidateSessionStartCache(): void {
 export async function applyPendingRestore(
   dbPath: string,
   backupsDir: string,
-  options: Pick<SwapOptions, 'busyRetryWindowMs' | 'observationSyncScope'> = {},
+  options: Pick<SwapOptions, 'busyRetryWindowMs' | 'restoreCatchUpScope'> = {},
 ): Promise<LastRestoreResult | null> {
   let snapshot = '(unreadable restore marker)';
   let result: LastRestoreResult;
