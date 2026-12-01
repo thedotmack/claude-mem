@@ -1,3 +1,4 @@
+import type { SettingsDefaults } from './SettingsDefaultsManager.js';
 import { isLoopbackHostname } from './worker-url.js';
 
 /**
@@ -32,4 +33,15 @@ export function checkCloudSyncHubUrl(raw: unknown): { url: string; refusal: stri
 /** The hub URL requests may use, or '' when it is empty or refused. */
 export function normalizeCloudSyncHubUrl(raw: unknown): string {
   return checkCloudSyncHubUrl(raw).url;
+}
+
+/**
+ * Cloud sync is configured iff token, user id and Hub URL are all non-empty. The
+ * one shared predicate (CloudSync, DatabaseManager, the media cloud plane and
+ * `doctor`). A configured but refused hub URL keeps queued uploads and sends nothing.
+ */
+export function isCloudSyncConfigured(settings: Pick<SettingsDefaults, 'CLAUDE_MEM_CLOUD_SYNC_TOKEN' | 'CLAUDE_MEM_CLOUD_SYNC_USER_ID' | 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL'>): boolean {
+  return (settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '') !== ''
+    && (settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? '') !== ''
+    && (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim() !== '';
 }
