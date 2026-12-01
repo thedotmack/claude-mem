@@ -120,6 +120,7 @@ endpoint or model you pinned yourself.
 | `straitly` | `https://api.straitly.ai/v1` | yes |
 | `teamorouter` | `https://api.teamorouter.com/v1` | yes |
 | `llmtr` | `https://llmtr.com/v1` | yes |
+| `synap` | `https://synap402.com/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -698,6 +699,35 @@ third-party providers, as the [terms](https://llmtr.com/terms) describe.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "llmtr",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your LLMTR key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen/qwen3.8-flash"
+}
+```
+
+## Synap
+
+[Synap](https://synap402.com) is a pay-as-you-go OpenAI-compatible API for
+open-weight models such as Qwen3, Gemma, GLM and DeepSeek behind one key, at
+`https://synap402.com/v1`. Model ids are passed verbatim, such as
+`qwen3-coder-30b` (the preset's default, which the free tier also covers) or
+`qwen/qwen3-30b-a3b-instruct-2507`. `GET https://synap402.com/v1/models` lists
+every id with its price per million tokens and needs no key; keys come from
+the [Synap account page](https://synap402.com/ai/account.html#keys). Setup notes
+are in [the Synap docs](https://synap402.com/docs).
+
+Synap is operated by Linkrra LLC, a Wyoming company, and its
+[terms](https://synap402.com/terms) are governed by Wyoming law. The
+[privacy policy](https://synap402.com/privacy) says prompt and completion text
+of API requests is not retained or used for training. A model whose
+`pricing.basis` in `/v1/models` is `engine` runs on cloud GPUs Synap rents
+and operates (the machines belong to the marketplace hosts that list them); a
+`brokered` model, or an `engine` model while that capacity is short, is served
+by a commercial upstream provider restricted to zero data retention.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "synap",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Synap key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen3-coder-30b"
 }
 ```
 
