@@ -156,6 +156,50 @@ describe('accumulateObserverUsage', () => {
 
     expect(session.cumulativeInputTokens).toBe(5);
     expect(session.cumulativeOutputTokens).toBe(2);
+    expect(session.cumulativeCacheReadTokens).toBeUndefined();
+  });
+
+  it('folds cachedInputTokens into cumulativeCacheReadTokens without widening cumulativeInputTokens', () => {
+    const session = makeSession();
+
+    accumulateObserverUsage(session, {
+      tokensUsed: 9720,
+      inputTokens: 9717,
+      outputTokens: 3,
+      cachedInputTokens: 9600,
+    });
+    accumulateObserverUsage(session, {
+      tokensUsed: 9720,
+      inputTokens: 9717,
+      outputTokens: 3,
+      cachedInputTokens: 0,
+    });
+
+    expect(session.cumulativeInputTokens).toBe(19_434);
+    expect(session.cumulativeOutputTokens).toBe(6);
+    expect(session.cumulativeCacheReadTokens).toBe(9600);
+    expect(observerUsageLogFields(session)).toEqual({
+      cumulativeInputTokens: 19_434,
+      cumulativeOutputTokens: 6,
+      cumulativeCacheReadTokens: 9600,
+    });
+  });
+
+  it('omits cumulativeCacheReadTokens when cachedInputTokens is zero or absent', () => {
+    const session = makeSession();
+
+    accumulateObserverUsage(session, {
+      tokensUsed: 9720,
+      inputTokens: 9717,
+      outputTokens: 3,
+      cachedInputTokens: 0,
+    });
+
+    expect(session.cumulativeCacheReadTokens).toBeUndefined();
+    expect(observerUsageLogFields(session)).toEqual({
+      cumulativeInputTokens: 9717,
+      cumulativeOutputTokens: 3,
+    });
   });
 });
 
