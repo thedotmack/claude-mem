@@ -158,6 +158,17 @@ export function installZCode(configPath: string = zcodeConfigPath()): number {
   const bunPath = getBunAbsolutePath();
   try {
     const config = readZCodeConfig(configPath);
+    const ours = buildZCodeHooks(bunPath, workerPath);
+    // mergeZCodeHooks spreads each event's rules into an array. A string or an
+    // object here would become one entry per character/key of the user's own
+    // setting on the events claude-mem installs; sibling installers (Muse Code,
+    // mcode) refuse the same file. Events we do not write are left untouched.
+    for (const event of Object.keys(ours)) {
+      const value = config.hooks?.events?.[event];
+      if (value !== undefined && !Array.isArray(value)) {
+        throw new Error(`"hooks.events.${event}" in ${configPath} is not a JSON array; refusing to overwrite it`);
+      }
+    }
     mkdirSync(path.dirname(configPath), { recursive: true });
     backupOnce(configPath);
     const hooks = config.hooks ?? {};
@@ -165,7 +176,7 @@ export function installZCode(configPath: string = zcodeConfigPath()): number {
     // means off. Turning it on for ours also starts the user's own hooks.
     const userHooksTurnedOn = hooks.enabled === undefined ? countUserZCodeHooks(hooks.events ?? {}) : 0;
     if (hooks.enabled === undefined) hooks.enabled = true;
-    hooks.events = mergeZCodeHooks(hooks.events ?? {}, buildZCodeHooks(bunPath, workerPath));
+    hooks.events = mergeZCodeHooks(hooks.events ?? {}, ours);
     config.hooks = hooks;
     const mcp = config.mcp ?? {};
     mcp.servers = { ...mcp.servers, [MCP_SERVER_NAME]: buildMcpServerEntry(mcpServerPath) };
