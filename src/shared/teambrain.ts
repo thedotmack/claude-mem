@@ -138,7 +138,7 @@ export interface TeamBrainSearch {
 export interface TeamBrainMembership extends TeamBrainTeamRef {
   role: string;
   broadcasting: boolean;
-  /** null shares every project, including ones started later. */
+  /** null is the legacy "all projects" scope, including ones started later; new CLI writes use fixed lists. */
   projects: string[] | null;
   seatsUsed: number | null;
   seatLimit: number | null;

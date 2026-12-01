@@ -74,8 +74,7 @@ describe('share flags', () => {
     expect(parseShareFlags({ share: ' , ' }).ok).toBe(false);
   });
 
-  it('turns a choice into the membership body: null shares everything, none stops sharing', () => {
-    expect(membershipForChoice({ kind: 'all' })).toEqual({ broadcasting: true, projects: null });
+  it('turns a fixed choice into the membership body; none stops sharing', () => {
     expect(membershipForChoice({ kind: 'projects', projects: ['a'] })).toEqual({ broadcasting: true, projects: ['a'] });
     expect(membershipForChoice({ kind: 'none' })).toEqual({ broadcasting: false, projects: [] });
   });
@@ -162,6 +161,7 @@ beforeEach(() => {
   server.state.health = null;
   server.state.syncConfiguredAfterRestart = true;
   server.state.readyBody = seatReadyBody(server.origin);
+  server.state.projects = ['proj-a', 'proj-b'];
   server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: false, projects: null, seats_used: 2, seat_limit: 5 }];
 });
 
@@ -434,10 +434,38 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     expect(server.requests).toHaveLength(0);
   }, 30_000);
 
-  it('share --share-all sends projects: null for the install team', async () => {
+  it('share --share-all sends the current project snapshot, not projects: null', async () => {
     const { exitCode, output } = await runCli(['teambrain', 'share', '--share-all'], joinedSettings());
     expect(exitCode, output).toBe(0);
-    expect(server.requestsTo('/api/teambrain/cli/membership')[0].body).toEqual({ team_id: MOCK_TEAM.id, broadcasting: true, projects: null });
+    expect(server.requestsTo('/api/teambrain/cli/membership')[0].body).toEqual({ team_id: MOCK_TEAM.id, broadcasting: true, projects: ['proj-a', 'proj-b'] });
+    expect(output).toContain('Sharing 2 current projects with Acme Eng.');
+  }, 30_000);
+
+  it('share --share-all keeps fixed projects, drops my-work and blanks, and dedupes', async () => {
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-old', '__my_work__', ''], seats_used: 2, seat_limit: 5 }];
+    server.state.projects = ['proj-a', '__my_work__', 'proj-b', ''];
+    const { exitCode, output } = await runCli(['teambrain', 'share', '--share-all'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(server.requestsTo('/api/teambrain/cli/membership')[0].body).toEqual({ team_id: MOCK_TEAM.id, broadcasting: true, projects: ['proj-old', 'proj-a', 'proj-b'] });
+  }, 30_000);
+
+  it('share --share-all caps at the server project limit and warns', async () => {
+    server.state.projects = Array.from({ length: 55 }, (_, index) => `proj-${String(index).padStart(2, '0')}`);
+    const { exitCode, output } = await runCli(['teambrain', 'share', '--share-all'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    const body = server.requestsTo('/api/teambrain/cli/membership')[0].body as { projects: string[] };
+    expect(body.projects).toHaveLength(50);
+    expect(body.projects[0]).toBe('proj-00');
+    expect(body.projects[49]).toBe('proj-49');
+    expect(output).toContain('More than 50 projects');
+  }, 30_000);
+
+  it('share --share-all refuses when no projects are known and sends no membership change', async () => {
+    server.state.projects = [];
+    const { exitCode, output } = await runCli(['teambrain', 'share', '--share-all'], joinedSettings());
+    expect(exitCode).toBe(1);
+    expect(output).toContain('no projects are known to this install yet');
+    expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
   }, 30_000);
 
   it('share without a terminal needs a flag', async () => {

@@ -66,7 +66,10 @@ const isInteractive = process.stdin.isTTY === true;
 
 const TEAMBRAIN_REQUEST_TIMEOUT_MS = 15_000;
 const MAX_LISTED_PROJECTS = 40;
+// The server stores at most this many named projects per member.
+const TEAMBRAIN_MAX_PROJECTS = 50;
 const SHARE_ALL_OPTION = '__teambrain_all_projects__';
+const MY_WORK_PROJECT = '__my_work__';
 
 /** Invite tokens are URL-safe; the server checks the exact shape. */
 const INVITE_TOKEN_SHAPE = /^[A-Za-z0-9_-]{16,128}$/;
@@ -149,9 +152,8 @@ export function parseShareFlags(values: { share?: string; shareAll?: boolean }):
   return { ok: true, choice: { kind: 'projects', projects } };
 }
 
-/** The membership change a share choice makes. */
-export function membershipForChoice(choice: ShareChoice): { broadcasting: boolean; projects: string[] | null } {
-  if (choice.kind === 'all') return { broadcasting: true, projects: null };
+/** The membership change for an explicit fixed choice. "All" is resolved to a snapshot before this. */
+export function membershipForChoice(choice: Exclude<ShareChoice, { kind: 'all' }>): { broadcasting: boolean; projects: string[] } {
   if (choice.kind === 'none') return { broadcasting: false, projects: [] };
   return { broadcasting: true, projects: choice.projects };
 }
@@ -310,7 +312,7 @@ function describeSharing(team: TeamBrainMembership): string {
 }
 
 function describeChoice(choice: ShareChoice): string {
-  if (choice.kind === 'all') return 'all projects (including new ones)';
+  if (choice.kind === 'all') return 'all current projects';
   if (choice.kind === 'none') return 'no projects';
   return describeProjects(choice.projects);
 }
@@ -345,6 +347,38 @@ async function listLocalProjects(): Promise<{ ok: true; projects: string[] } | {
   return { ok: true, projects: projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '') };
 }
 
+function shareableProjectName(project: string): string | null {
+  const name = project.trim();
+  return name === '' || name === MY_WORK_PROJECT ? null : name;
+}
+
+/**
+ * The fixed project list "share all" means: what this install knows now, not
+ * future projects. The worker catalog is the source when it answers; otherwise
+ * this checkout's projects are the fallback. Projects already shared as a
+ * fixed list stay shared. Never returns an empty success: [] would mean "none".
+ */
+async function shareAllProjects(current: TeamBrainMembership | null): Promise<{ ok: true; projects: string[]; truncated: number } | { ok: false; reason: string }> {
+  const fixedNow = current?.broadcasting && current.projects ? current.projects : [];
+  const listed = await listLocalProjects();
+  const known = listed.ok ? listed.projects : checkoutProjects();
+  if (!listed.ok) {
+    log.warn(`Could not read your project list from the claude-mem worker (${listed.reason}); using this checkout's projects and your current shares only.`);
+  }
+  const projects: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [...fixedNow, ...known]) {
+    const project = shareableProjectName(raw);
+    if (!project || seen.has(project)) continue;
+    seen.add(project);
+    projects.push(project);
+  }
+  if (projects.length === 0) {
+    return { ok: false, reason: 'no projects are known to this install yet; share named projects with --share <a,b>' };
+  }
+  return { ok: true, projects: projects.slice(0, TEAMBRAIN_MAX_PROJECTS), truncated: Math.max(0, projects.length - TEAMBRAIN_MAX_PROJECTS) };
+}
+
 /** TTY only: a multi-select of local projects, defaulting to what is shared now, else this checkout. */
 async function promptShareChoice(teamName: string, current: TeamBrainMembership | null): Promise<ShareChoice | null> {
   const checkout = checkoutProjects();
@@ -361,7 +395,7 @@ async function promptShareChoice(teamName: string, current: TeamBrainMembership 
   const picked = await p.multiselect<string>({
     message: `Share which projects with ${teamName}? Teammates see observations from them, from now on.`,
     options: [
-      { value: SHARE_ALL_OPTION, label: 'All projects, including new ones' },
+      { value: SHARE_ALL_OPTION, label: 'All projects on this install now' },
       ...projects.map(project => (checkout.includes(project)
         ? { value: project, label: printable(project), hint: 'this checkout' }
         : { value: project, label: printable(project) })),
@@ -376,15 +410,37 @@ async function promptShareChoice(teamName: string, current: TeamBrainMembership 
   return { kind: 'projects', projects: picked };
 }
 
-async function applyShareChoice(connection: TeamBrainConnection, team: TeamBrainTeamRef, choice: ShareChoice): Promise<boolean> {
-  const result = await updateTeamBrainMembership(connection, { teamId: team.id, ...membershipForChoice(choice) }, TEAMBRAIN_REQUEST_TIMEOUT_MS);
+async function applyShareChoice(
+  connection: TeamBrainConnection,
+  team: TeamBrainTeamRef,
+  current: TeamBrainMembership | null,
+  choice: ShareChoice,
+): Promise<boolean> {
+  let membership: { broadcasting: boolean; projects: string[] };
+  let description: string;
+  if (choice.kind === 'all') {
+    const snapshot = await shareAllProjects(current);
+    if (!snapshot.ok) {
+      log.error(`Could not share all projects with ${team.name}: ${snapshot.reason}`);
+      return false;
+    }
+    if (snapshot.truncated > 0) {
+      log.warn(`More than ${TEAMBRAIN_MAX_PROJECTS} projects are known to this install; sharing the first ${TEAMBRAIN_MAX_PROJECTS}. Choose a fixed list with --share <a,b> instead.`);
+    }
+    membership = { broadcasting: true, projects: snapshot.projects };
+    description = `${snapshot.projects.length} current project${snapshot.projects.length === 1 ? '' : 's'}`;
+  } else {
+    membership = membershipForChoice(choice);
+    description = describeChoice(choice);
+  }
+  const result = await updateTeamBrainMembership(connection, { teamId: team.id, ...membership }, TEAMBRAIN_REQUEST_TIMEOUT_MS);
   if (!result.ok) {
     log.error(`Could not update what you share with ${team.name}: ${result.reason}`);
     return false;
   }
   log.success(choice.kind === 'none'
     ? `Not sharing any projects with ${team.name}.`
-    : `Sharing ${describeChoice(choice)} with ${team.name}.`);
+    : `Sharing ${description} with ${team.name}.`);
   return true;
 }
 
@@ -525,7 +581,7 @@ async function runJoin(argv: string[]): Promise<number> {
 
   const choice = shareFlags.choice ?? (isInteractive ? await promptShareChoice(team.name, membership) : null);
   if (choice) {
-    if (!await applyShareChoice(connection, team, choice)) return 1;
+    if (!await applyShareChoice(connection, team, membership, choice)) return 1;
   } else {
     log.info('Not sharing any projects yet. Choose them with: npx claude-mem teambrain share');
   }
@@ -561,7 +617,7 @@ async function runShare(argv: string[]): Promise<number> {
     log.info('Nothing changed.');
     return 0;
   }
-  return await applyShareChoice(connection, chosen.team, choice) ? 0 : 1;
+  return await applyShareChoice(connection, chosen.team, chosen.team, choice) ? 0 : 1;
 }
 
 async function runStatus(): Promise<number> {
