@@ -157,6 +157,7 @@ beforeEach(() => {
   server.state.syncConfigured = false;
   server.state.membership = {};
   server.state.leave = {};
+  server.state.backfill = {};
   server.state.poll = null;
   server.state.status = null;
   server.state.health = null;
@@ -411,7 +412,7 @@ describe('npx claude-mem teambrain join', () => {
   });
 });
 
-describe('npx claude-mem teambrain status, share, leave, start', () => {
+describe('npx claude-mem teambrain status, share, backfill, leave, start', () => {
   const joinedSettings = () => ({
     ...JOINED,
     CLAUDE_MEM_TEAMBRAIN_URL: server.origin,
@@ -494,6 +495,37 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     expect(exitCode).toBe(1);
     expect(output).toContain('--share <a,b>');
     expect(server.requestsTo('/api/teambrain/cli/membership')).toHaveLength(0);
+  }, 30_000);
+
+  it('backfill --days copies recent shared observations for the install team', async () => {
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = { body: { ok: true, run_id: 7, copied: 2, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '30'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(server.requestsTo('/api/teambrain/cli/backfill')[0].body).toEqual({ team_id: MOCK_TEAM.id, days: 30 });
+    expect(output).toContain('Copied 2 observations from the last 30 days');
+  }, 30_000);
+
+  it('backfill requires a whole number of days from 1 to 90 before contacting TeamBrain', async () => {
+    for (const args of [[], ['--days', '0'], ['--days', '91'], ['--days', 'x']]) {
+      const { exitCode, output } = await runCli(['teambrain', 'backfill', ...args], joinedSettings());
+      expect(exitCode).toBe(1);
+      expect(output).toContain('--days');
+    }
+    expect(server.requests).toHaveLength(0);
+  }, 30_000);
+
+  it('backfill refuses when the team is not sharing and relays the server not_sharing answer', async () => {
+    const notSharing = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
+    expect(notSharing.exitCode).toBe(1);
+    expect(notSharing.output).toContain('is not sharing projects');
+    expect(server.requestsTo('/api/teambrain/cli/backfill')).toHaveLength(0);
+
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = { status: 409, body: { error: 'Turn on sharing for this team before backfilling recent work.', code: 'not_sharing' } };
+    const refused = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
+    expect(refused.exitCode).toBe(1);
+    expect(refused.output).toContain('turn on sharing for this team before backfilling recent work');
   }, 30_000);
 
   it('leave posts the team and switches TeamBrain off when no team is left', async () => {

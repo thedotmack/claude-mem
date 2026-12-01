@@ -30,6 +30,7 @@ import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/Set
 import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import {
+  backfillTeamBrain,
   fetchTeamBrainStatus,
   leaveTeamBrainTeam,
   parseUrl,
@@ -94,6 +95,7 @@ const USAGE = [
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
   '  share               Choose again which projects you share (--share <a,b>, --share-all, --team <id>)',
+  '  backfill --days <1-90>  Copy recent shared observations into the team feed (--team <id>)',
   '  leave [team-id]     Leave a team; TeamBrain removes what you shared with it',
 ].join('\n');
 
@@ -633,6 +635,46 @@ async function runShare(argv: string[]): Promise<number> {
   return await applyShareChoice(connection, chosen.team, choice) ? 0 : 1;
 }
 
+async function runBackfill(argv: string[]): Promise<number> {
+  const parsed = parseFlags(() => parseArgs({
+    args: argv,
+    options: { days: { type: 'string' }, team: { type: 'string' } },
+    allowPositionals: false,
+    strict: true,
+  }));
+  if (!parsed) return 1;
+  const daysText = parsed.values.days?.trim() ?? '';
+  if (!/^\d+$/.test(daysText)) {
+    log.error('Pass how many days of recent work to copy: npx claude-mem teambrain backfill --days 30 (1–90).');
+    return 1;
+  }
+  const days = Number(daysText);
+  if (days < 1 || days > 90) {
+    log.error('Pass a whole number of days from 1 to 90: npx claude-mem teambrain backfill --days 30.');
+    return 1;
+  }
+  const connection = requireJoined(readEffectiveSettings());
+  if (!connection) return 1;
+  const chosen = await chooseTeam(connection, parsed.values.team);
+  if (!chosen) return 1;
+  const { team } = chosen;
+  if (!team.broadcasting) {
+    log.error(`${team.name} is not sharing projects with the team yet. Choose what to share first: npx claude-mem teambrain share`);
+    return 1;
+  }
+  const result = await backfillTeamBrain(connection, { teamId: team.id, days }, TEAMBRAIN_REQUEST_TIMEOUT_MS);
+  if (!result.ok) {
+    log.error(`Could not backfill ${team.name}: ${result.reason}`);
+    return 1;
+  }
+  const copied = result.value.copied;
+  log.success(copied === 0
+    ? `Nothing new to copy into the TeamBrain feed for ${team.name} from the last ${days} days.`
+    : `Copied ${copied} observation${copied === 1 ? '' : 's'} from the last ${days} days into the TeamBrain feed for ${team.name}.`);
+  if (result.value.truncated) log.warn("Stopped at this call's row cap; run the same command again to continue.");
+  return 0;
+}
+
 async function runStatus(): Promise<number> {
   const connection = teamBrainConnection(readEffectiveSettings());
   if (!connection) {
@@ -797,6 +839,8 @@ export async function runTeamBrainCommand(argv: string[] = []): Promise<number> 
       return runStatus();
     case 'share':
       return runShare(argv.slice(1));
+    case 'backfill':
+      return runBackfill(argv.slice(1));
     case 'leave':
       return runLeave(argv.slice(1));
     case 'help':
