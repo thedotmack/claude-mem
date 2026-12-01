@@ -393,6 +393,12 @@ describe('server REST API v1 routes', () => {
     expect(ftsCount.count).toBe(0);
   });
 
+  it('rejects an oversized projectId on GET /v1/audit', async () => {
+    const response = await fetch(`http://127.0.0.1:${port}/v1/audit?projectId=${'x'.repeat(300)}`);
+    expect(response.status).toBe(400);
+    expect((await response.json()).error).toBe('ValidationError');
+  });
+
   it('denies writes when an API key lacks write scope', async () => {
     const key = createServerApiKey(db, {
       name: 'read only',

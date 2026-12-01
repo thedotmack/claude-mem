@@ -309,6 +309,10 @@ export class ServerV1Routes implements RouteHandler {
         res.status(400).json({ error: 'ValidationError', message: 'projectId query parameter is required' });
         return;
       }
+      if (projectId.length > 256) {
+        res.status(400).json({ error: 'ValidationError', message: 'projectId must be 256 characters or fewer' });
+        return;
+      }
       if (!this.ensureProjectAllowed(req, res, projectId)) return;
       res.json({ audit: new AuthRepository(this.options.getDatabase()).listAuditLogByProject(projectId) });
     });
