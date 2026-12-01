@@ -173,6 +173,55 @@ describe('setup-runtime binary detection honours installer env vars', () => {
   });
 });
 
+describe('ensureBun validates the installer runtime', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'bun-installer-version-'));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  function checkBunVersion(version: string) {
+    const executable = join(root, IS_WINDOWS ? 'bun.cmd' : 'bun');
+    writeFileSync(executable, IS_WINDOWS
+      ? `@echo off\r\necho ${version}\r\n`
+      : `#!/bin/sh\nprintf '${version}\\n'\n`);
+    if (!IS_WINDOWS) chmodSync(executable, 0o755);
+    const source = new URL('../src/npx-cli/install/setup-runtime.ts', import.meta.url).href;
+    return spawnSync(process.execPath, ['--eval', `
+      const { ensureBun } = await import(${JSON.stringify(source)});
+      try { console.log(JSON.stringify(await ensureBun())); }
+      catch (error) { console.error(error.message); process.exitCode = 1; }
+    `], {
+      encoding: 'utf8', timeout: 10_000,
+      env: {
+        ...process.env,
+        PATH: [root, process.env.PATH].filter(Boolean).join(delimiter),
+        CLAUDE_MEM_DATA_DIR: join(root, 'data'),
+      },
+    });
+  }
+
+  it.each(['1.1.42', '1.2.15'])('rejects Bun %s before dependency installation and explains the upgrade', version => {
+    const result = checkBunVersion(version);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(`Bun ${version}`);
+    const error = JSON.parse(readFileSync(join(root, 'data', 'last-install-error.json'), 'utf8'));
+    expect(error.cause).toContain('older than 1.2.16');
+    expect(error.remediation).toContain('bun upgrade');
+  });
+
+  it('accepts the existing launcher minimum', () => {
+    const result = checkBunVersion('1.2.16');
+    expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
+    expect(JSON.parse(result.stdout).version).toBe('1.2.16');
+    expect(existsSync(join(root, 'data', 'last-install-error.json'))).toBe(false);
+  });
+});
+
 describe('installPluginDependencies passes the bun path as an argument, not through a shell', () => {
   // The bun path now flows from installer env vars (e.g. $BUN_INSTALL) that can
   // hold spaces or shell metacharacters. execFile must pass it as argv[0] so it
@@ -198,7 +247,7 @@ describe('installPluginDependencies passes the bun path as an argument, not thro
     try {
       await installPluginDependencies(targetDir, fakeBun);
       const recorded = readFileSync(argsFile, 'utf-8').trim().split('\n');
-      expect(recorded).toEqual(['install', '--frozen-lockfile', '--ignore-scripts', '--omit=optional']);
+      expect(recorded).toEqual(['install', '--frozen-lockfile', '--ignore-scripts', '--filter', 'claude-mem-plugin']);
       // The $(touch ...) in the path must NOT have executed.
       expect(existsSync(marker)).toBe(false);
     } finally {

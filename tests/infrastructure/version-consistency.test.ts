@@ -76,6 +76,7 @@ describe('Version Consistency', () => {
       'plugin/.devin-plugin/plugin.json',
       'plugin/.qoder-plugin/plugin.json',
       'plugin/package.json',
+      'plugin/server-runtime/package.json',
     ]);
   });
 
