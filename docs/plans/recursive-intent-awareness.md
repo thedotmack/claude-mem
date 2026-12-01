@@ -44,7 +44,7 @@ Do not write awareness into `owner-goals`, `my-rules`, `my-focus`, or `MY-RULES.
 **Work state (the canonical list).**
 
 - Table `work_state_entries`: append-only, latest value of each key wins. `src/services/sqlite/work-state.ts` `appendWorkStateEntry`, `getWorkStateEntries`, `foldWorkStateList` in `WorkStateRenderer.ts`.
-- One write is at most 2,000 characters of JSON (`MAX_WORK_STATE_FIELDS_JSON_CHARS` in `src/services/work-view/work-state-limits.mjs`).
+- One write is at most 2,000 characters of JSON (`MAX_WORK_STATE_FIELDS_JSON_CHARS` in `src/services/work-view/work-state-limits.mjs`). The HTTP route checks this with `isWorkStateFields` (`src/shared/work-state-fields.ts`). `appendWorkStateEntry` does not, so a direct writer has to check before it inserts.
 - My Rules and My Focus are rejected on `POST /api/work-state/entries` (`WorkStateRoutes.ts` around lines 91–100) so an agent cannot rewrite them. Awareness must get the same rejection. The worker writes with `appendWorkStateEntry`, not the agent tool.
 - Rows sync as content kind `work_state` with no extra registration (`src/services/sync/CloudSync.ts`, `SyncApply.applyWorkState`).
 - The person's one list, not one list per repo, uses the home project: `WorkViewRoutes` `this.homeProject ?? getProjectContext(homedir()).primary` (around line 1499). My Rules already lives there (`src/services/work-view/my-rules.mjs`).
@@ -123,7 +123,9 @@ Add one module, for example `src/services/work-view/awareness.mjs`, that owns th
 }
 ```
 
-`aw_` plus the first 8 hex chars of a hash of the normalized statement. The id is stable for the life of the item.
+`aw_` plus the first 8 hex chars of a hash of the normalized statement. The id is stable for the life of the item. Cut `statement` and `pending_statement` to 240 characters before that hash and before the row is built, the same cut `quoteLines` uses, so the id matches the text that is stored.
+
+**Write size.** One work-state write is at most 2,000 characters of JSON (`MAX_WORK_STATE_FIELDS_JSON_CHARS`). The HTTP route enforces that with `isWorkStateFields` in `src/shared/work-state-fields.ts`. `appendWorkStateEntry` does not. The awareness writer calls `appendWorkStateEntry` directly, so it must run `isWorkStateFields` on the row first. With both statements capped at 240 and both quotes capped at 240, a normal row is about 1,300 characters and fits. A row that still fails the check is skipped. It does not throw, and it does not drop the other ops from that summary. Drop `pending_statement` (set it to null) and recheck once before skipping, so a sticky statement and its quotes survive a long restate.
 
 Statuses, one list, one `Record` of words for people: `active`, `contested`, `faded`, `dropped`, `promoted`. `active` and `contested` can appear in the seven lines. The others do not. `dropped` and `promoted` are closed for the header and still readable with `work_state_read`.
 
@@ -139,7 +141,7 @@ List name: `awareness`. Project: the home project, same key as My Rules.
 | `add`, tier `ephemeral` | No item row. Daily notes ("we take a shower every day") are not written. |
 | `add`, tier `weeks` or `permanent` | New `active` item. Tier `permanent` is stored as `weeks` until Phase 4's quorum. The quote must occur in this turn's saved prompt after whitespace is collapsed. Otherwise the op is dropped. |
 | `merge` | Appends the new verified quote. Slot 1 stays the earliest quote. Slot 2 becomes the newest. `sessions_seen` and `last_evidence_at` update. `statement` does not change. |
-| `restate` | Stores the new wording on `pending_statement` only. If a later calendar day proposes that same wording, then `statement` updates and `pending_statement` clears. A different proposal clears `pending_statement` and does not change `statement`. |
+| `restate` | Stores the new wording on `pending_statement` only, cut to 240 characters. If a later calendar day proposes that same wording, then `statement` updates and `pending_statement` clears. A different proposal clears `pending_statement` and does not change `statement`. A row that still fails `isWorkStateFields` after dropping `pending_statement` is skipped. |
 | `contest` | Sets `contested`. Leaves `statement` and both quotes. |
 | `delete` or a full new list | Refused. The function has no delete op. |
 
@@ -164,12 +166,15 @@ Quote check: copy the idea of `save_goals.py` verifying a quote against the prom
 - Day 22 without evidence is `faded`. Day 43 is `dropped`. A quote on day 30 returns it to `active`.
 - A second `restate` with different text does not change `statement`.
 - The same `restate` text on a later calendar day does.
+- A `restate` of 5,000 characters stores 240, the row passes `isWorkStateFields`, and a sibling `merge` in the same batch is still returned.
+- A row that fails `isWorkStateFields` even after `pending_statement` is cleared is omitted, and the other ops in that batch are kept.
 - Adding a throwaway status to the definition fails the typecheck at the word table.
 
 ### Anti-pattern guards
 
 - Do not add a table. Do not add a sync content kind.
-- Do not store more than two quotes. Three quotes would either blow the 2,000-character write or push out the earliest one.
+- Do not store more than two quotes, and do not store a statement longer than 240 characters. Three quotes, or an uncapped `pending_statement`, can push one row past 2,000 characters.
+- Do not treat a single oversized row as a failed pass. The cursor still records the summary, and the ops that fit are still written.
 - Do not let `work_state_write` target `awareness`. Reject it in `WorkStateRoutes.handleWrite` the way `my-rules` is rejected.
 
 ## Phase 2: The pass after a stored summary
@@ -187,8 +192,8 @@ In `processAgentResponse`, after `confirmClaimedMessages` and only when `result.
 3. Fold the `awareness` list from the home project.
 4. One provider call on the summary tier. One attempt. No `withRetry`. Do not record it against the summary batch's `PaidSendBudget`. Do not `queueSummarize` or `SessionMessageBuffer.enqueue`.
 5. The prompt receives the folded active and contested items (cap 24 items) and this turn's prompt (cap 8,000 characters). It returns JSON ops: `keep`, `add`, `merge`, `restate`, `contest`, each add/merge carrying a tier of `permanent`, `weeks`, or `ephemeral`. The tier is a field on the op, not a second call. Copy the "reply with only this shape" discipline from `buildSummaryPrompt`, but the root is JSON, not `<summary>`, so a bad reply cannot fall into the observation parser.
-6. Run the Phase 1 function. Append one work-state row per accepted item change, then the applied-cursor row, then `getCloudSync()?.notify()` the way other work-state writes do.
-7. On throw, quota, auth, or unparseable output: append the applied-cursor row with outcome `failed` and no item writes. Log the reason, not the prompt. Then stop.
+6. Run the Phase 1 function. Append each accepted row on its own. A row that fails `isWorkStateFields`, and a throw from one `appendWorkStateEntry`, is logged and skipped. The remaining rows are still appended. Then append the applied-cursor row, then `getCloudSync()?.notify()` the way other work-state writes do. One bad row does not erase the cursor or the other updates from that summary.
+7. On a throw from the provider call, quota, auth, or unparseable output, before any item row is written: append the applied-cursor row with outcome `failed` and no item writes. Log the reason, not the prompt. Then stop. A failure while appending rows is step 6, not this step.
 
 Input the model sees, besides the rules above: the current statement, id, first-seen date, and the two quotes. Not the month of history. The month replay is Phase 5, and it is a test.
 
@@ -203,6 +208,7 @@ Gate it with `CLAUDE_MEM_AWARENESS=1`, default off, checked beside `isSummarizeD
 - `src/services/worker/paid-send-budget.ts` (do not share this budget).
 - `src/services/worker/model-aliases.ts` `resolveSummaryTierModel`.
 - `SessionStore.getUserPrompt`.
+- `src/shared/work-state-fields.ts` `isWorkStateFields` (the 2,000-character check the SQLite helper does not apply).
 
 ### Verification checklist
 
@@ -210,6 +216,7 @@ Gate it with `CLAUDE_MEM_AWARENESS=1`, default off, checked beside `isSummarizeD
 - The same `summaryId` invokes it zero times on a second call.
 - A private prompt and a null prompt invoke it zero times and still write the cursor.
 - A thrown provider call writes the cursor and no item, and leaves no buffer message and no spool file.
+- A batch of two accepted rows, the first of which fails `isWorkStateFields`, still appends the second row and the cursor. The summary is not left for a later pass.
 - Restarting the worker does not call the provider for that `summaryId` again.
 - `CLAUDE_MEM_AWARENESS` unset leaves the provider uncalled.
 - Grep: the awareness function is not referenced from `queueSummarize`, `SessionMessageBuffer`, or `HookSpool`.
