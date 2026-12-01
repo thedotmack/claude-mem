@@ -47,7 +47,7 @@ import { randomUUID } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
-import { checkCloudSyncHubUrl } from '../../shared/cloud-sync-hub-url.js';
+import { checkCloudSyncHubUrl, isCloudSyncConfigured } from '../../shared/cloud-sync-hub-url.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { isSharedWorkList, sharedWorkListSql } from '../work-view/shared-records.mjs';
 import {
@@ -605,15 +605,8 @@ export interface CloudSyncStatus {
   };
 }
 
-/**
- * Cloud sync is active iff token, user id and Hub URL are all non-empty. The
- * one shared predicate (CloudSync, DatabaseManager and the media cloud plane).
- */
-export function isCloudSyncConfigured(settings: Pick<SettingsDefaults, 'CLAUDE_MEM_CLOUD_SYNC_TOKEN' | 'CLAUDE_MEM_CLOUD_SYNC_USER_ID' | 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL'>): boolean {
-  return (settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '') !== ''
-    && (settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? '') !== ''
-    && (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim() !== '';
-}
+// The one configured predicate lives beside the hub URL check so the CLI can share it.
+export { isCloudSyncConfigured };
 
 /** Checkout authorizes personal prompt history at exactly the cmem.ai SyncHub. */
 export function workspaceSyncDestinationAccount(hubUrl: string, userId: string): string {
