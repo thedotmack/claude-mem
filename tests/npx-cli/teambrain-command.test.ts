@@ -440,6 +440,15 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     expect(output).toContain('TeamBrain sees work after it syncs');
   }, 30_000);
 
+  it('status relays a paused Cloud Sync state instead of calling it current', async () => {
+    server.state.syncConfigured = true;
+    server.state.syncStatus = { body: { configured: true, pending: { observations: 0, summaries: 0, prompts: 0, workState: 0, mutations: 0, tombstones: 0 }, sync: { state: 'paused', message: 'Cloud sync is paused after authentication or subscription was refused.' } } };
+    const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('Cloud sync is paused after authentication or subscription was refused.');
+    expect(output).not.toContain('Cloud sync: current');
+  }, 30_000);
+
   it('status keeps team status usable when the worker sync status fails', async () => {
     server.state.syncConfigured = true;
     server.state.syncStatus = { status: 500, body: { error: 'boom' } };

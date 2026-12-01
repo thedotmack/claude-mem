@@ -347,7 +347,7 @@ async function listLocalProjects(): Promise<{ ok: true; projects: string[] } | {
 
 type SyncBacklog =
   | { ok: true; configured: false }
-  | { ok: true; configured: true; pending: number | null }
+  | { ok: true; configured: true; pending: number | null; state: string | null; message: string | null }
   | { ok: false; reason: string };
 
 function recordValue(value: unknown): Record<string, unknown> | null {
@@ -375,6 +375,14 @@ function syncPendingTotal(value: unknown): number | null {
   return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : null;
 }
 
+function syncViewerState(value: unknown): { state: string | null; message: string | null } {
+  const sync = recordValue(recordValue(value)?.sync);
+  return {
+    state: typeof sync?.state === 'string' ? sync.state : null,
+    message: typeof sync?.message === 'string' ? sync.message : null,
+  };
+}
+
 /** Local worker queue depth only; TeamBrain still learns about rows after Cloud Sync uploads them. */
 async function readSyncBacklog(): Promise<SyncBacklog> {
   let response: Response;
@@ -391,16 +399,25 @@ async function readSyncBacklog(): Promise<SyncBacklog> {
   const value = recordValue(body.value);
   if (!value) return { ok: false, reason: 'the worker sent no sync status' };
   if (value.configured !== true) return { ok: true, configured: false };
-  return { ok: true, configured: true, pending: syncPendingTotal(body.value) };
+  return { ok: true, configured: true, pending: syncPendingTotal(body.value), ...syncViewerState(body.value) };
+}
+
+function backlogLine(pending: number): string {
+  const count = new Intl.NumberFormat('en-US').format(pending);
+  return styleText('yellow', `  Cloud sync: ${count} record${pending === 1 ? '' : 's'} waiting to upload — TeamBrain sees work after it syncs.`);
 }
 
 function describeSyncBacklog(backlog: SyncBacklog): string {
   if (!backlog.ok) return styleText('dim', `  Cloud sync: status unavailable (${printable(backlog.reason)})`);
   if (!backlog.configured) return styleText('dim', '  Cloud sync: not configured on this worker');
+  if (backlog.state !== null && backlog.state !== 'current') {
+    if (backlog.state === 'catching-up' && backlog.pending !== null && backlog.pending > 0) return backlogLine(backlog.pending);
+    const detail = printable(backlog.message ?? backlog.state);
+    return styleText('yellow', /^cloud sync\b/i.test(detail) ? `  ${detail}` : `  Cloud sync: ${detail}`);
+  }
   if (backlog.pending === null) return styleText('dim', '  Cloud sync: configured; upload backlog unknown');
   if (backlog.pending === 0) return styleText('dim', '  Cloud sync: current');
-  const count = new Intl.NumberFormat('en-US').format(backlog.pending);
-  return styleText('yellow', `  Cloud sync: ${count} record${backlog.pending === 1 ? '' : 's'} waiting to upload — TeamBrain sees work after it syncs.`);
+  return backlogLine(backlog.pending);
 }
 
 /** TTY only: a multi-select of local projects, defaulting to what is shared now, else this checkout. */
