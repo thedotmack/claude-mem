@@ -63,6 +63,8 @@ export interface TeamBrainMockState {
   syncConfigured: boolean;
   /** What /api/sync/status reports after a restart. */
   syncConfiguredAfterRestart: boolean;
+  /** Replaces the worker's /api/sync/status answer (e.g. a backlog or an HTTP failure). */
+  syncStatus: MockReply | null;
   /** The bearer and user id TeamBrain calls must carry. */
   expectedToken: string;
   expectedUserId: string;
@@ -173,7 +175,23 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
         return json({ status: 'restarting' });
       }
       if (route === 'GET /api/sync/status') {
-        return json(state.syncConfigured ? { configured: true, hub: { reachable: true, error: null } } : { configured: false });
+        if (state.syncStatus) return reply(state.syncStatus, {});
+        return json(state.syncConfigured
+          ? {
+            configured: true,
+            pending: { observations: 0, summaries: 0, prompts: 0, workState: 0, mutations: 0, tombstones: 0 },
+            lastFlushAt: null,
+            health: { state: 'ok', message: null },
+            hub: { reachable: true, error: null },
+            // The worker always adds the composed state (ViewerSyncService.statusWithProbe).
+            sync: {
+              configured: true,
+              state: 'current',
+              message: 'Shared records are current with the last confirmed cloud check.',
+              upload: { pending: 0, lastSuccessAt: null, error: null },
+            },
+          }
+          : { configured: false });
       }
       if (route === 'GET /api/projects') return json({ projects: state.projects, sources: [], projectsBySource: {} });
 
@@ -201,6 +219,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     workerPid: 100,
     syncConfigured: false,
     syncConfiguredAfterRestart: true,
+    syncStatus: null,
     expectedToken: MOCK_SEAT_SETUP_TOKEN,
     expectedUserId: MOCK_SEAT_USER_ID,
     ...overrides,
