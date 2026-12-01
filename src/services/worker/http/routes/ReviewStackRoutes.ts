@@ -1,11 +1,13 @@
 import type { Database } from 'bun:sqlite';
 import type { Application, Request, Response } from 'express';
-import { REVIEW_STACK_CARD_KIND, type ReviewStackSnapshot } from '../../../../shared/review-stack.js';
+import type { ReviewStackSnapshot } from '../../../../shared/review-stack.js';
 import { getRedactionConfig } from '../../../../utils/redaction.js';
 import { stripMemoryTags } from '../../../../utils/tag-stripping.js';
 import {
-  prepareReviewStackWrite, renderReviewStack, reviewStackImage, reviewStackPage, ReviewStackError,
+  automaticReviewCards, prepareReviewStackWrite, renderReviewStack, reviewStackImage, reviewStackPage, ReviewStackError,
 } from '../../../work-view/review-stack.js';
+import type { WorkViewSnapshot } from '../../../work-view/data-source.mjs';
+import { decorateLocalDeliverableCards } from '../../../work-view/automatic-deliverable-reviews.js';
 import { createSharedRecordReader, publishSharedRecords, readSharedRecordValue } from '../../../work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../work-view/shared-projection.mjs';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
@@ -25,38 +27,38 @@ function validateReviewValue(...args: Parameters<typeof isSharedProjectionValue>
 /** Review data belongs to this installation. Cloud Sync transfers its reserved rows only when shared My Work is enabled. */
 export class ReviewStackRoutes extends BaseRouteHandler {
   private readonly readRecords;
-  private rendered?: { sourceRevision: string; redactionKey: string; snapshot: ReviewStackSnapshot };
+  private rendered?: { sourceRevision: string; workRevision?: string | number; redactionKey: string; snapshot: ReviewStackSnapshot };
 
-  constructor(private readonly db: Database, private readonly deviceId: string, private readonly notify: () => void) {
+  constructor(private readonly db: Database, private readonly deviceId: string, private readonly notify: () => void,
+    private readonly readWork?: () => Promise<WorkViewSnapshot>) {
     super();
     this.readRecords = createSharedRecordReader(db, { deviceId, validateValue: validateReviewValue, reviewStack: 'metadata' });
   }
 
   setupRoutes(app: Application): void {
-    app.get(stackPath, workViewLoopbackOnly, requireWorkViewReadOrigin, this.stackHandler((req, res) => {
-      const { records, revision } = this.readRecords();
-      if (req.query.summary === '1') {
-        let itemCount = 0;
-        for (const record of records.values()) {
-          if (record.kind === REVIEW_STACK_CARD_KIND && !record.deleted) itemCount++;
-        }
-        res.json({ deckUrl: deckUrl(req), itemCount });
-        return;
-      }
+    app.get(stackPath, workViewLoopbackOnly, requireWorkViewReadOrigin, this.stackHandler(async (req, res) => {
       if (req.query.cursor !== undefined && typeof req.query.cursor !== 'string') {
         this.badRequest(res, 'Invalid review stack cursor.'); return;
       }
       // All cursor pages in a read share one revision. Keep their rendered metadata, which includes only image URLs.
+      const work = await this.readWork?.();
+      const { records, revision } = this.readRecords();
       const policy = getRedactionConfig();
       const redactionKey = policy.enabled ? JSON.stringify(policy) : 'off';
-      if (this.rendered?.sourceRevision !== revision || this.rendered.redactionKey !== redactionKey) {
+      if (this.rendered?.sourceRevision !== revision || this.rendered.workRevision !== work?.revision || this.rendered.redactionKey !== redactionKey) {
         const snapshot = renderReviewStack(records.values(), {
+          automaticCards: work ? automaticReviewCards(work, { localFiles: true }) : [],
           thumbnailUrl: (id, imageHash) => `${stackPath}/media/${encodeURIComponent(id)}?revision=${imageHash}`,
           redactText: stripMemoryTags,
         });
-        this.rendered = { sourceRevision: revision, redactionKey, snapshot };
+        this.rendered = { sourceRevision: revision, workRevision: work?.revision, redactionKey, snapshot };
       }
-      res.json(reviewStackPage(this.rendered.snapshot, req.query.cursor));
+      if (req.query.summary === '1') {
+        res.json({ deckUrl: deckUrl(req), itemCount: this.rendered.snapshot.cards.length });
+        return;
+      }
+      const page = reviewStackPage(this.rendered.snapshot, req.query.cursor);
+      res.json({ ...page, cards: decorateLocalDeliverableCards(this.db, page.cards) });
     }));
 
     app.get(`${stackPath}/media/:id`, workViewLoopbackOnly, requireWorkViewReadOrigin, this.stackHandler((req, res) => {
@@ -78,14 +80,16 @@ export class ReviewStackRoutes extends BaseRouteHandler {
     }));
 
     for (const operation of ['import', 'action'] as const) {
-      app.post(`${stackPath}/${operation}`, workViewLoopbackOnly, requireWorkViewOrigin, this.stackHandler((req, res) => {
+      app.post(`${stackPath}/${operation}`, workViewLoopbackOnly, requireWorkViewOrigin, this.stackHandler(async (req, res) => {
         const id = req.get('Idempotency-Key');
         if (!id) { this.badRequest(res, 'Include an Idempotency-Key for this review change.'); return; }
+        const work = operation === 'action' ? await this.readWork?.() : undefined;
+        const automaticCards = work ? automaticReviewCards(work, { localFiles: true }) : [];
         this.readRecords();
         // The read, state changes and replay receipt commit under the same SQLite writer lock.
         const { result, changed } = this.db.transaction(() => {
           const write = prepareReviewStackWrite(this.readRecords().records.values(), operation, req.body, id, Date.now(), {
-            redactText: stripMemoryTags,
+            automaticCards, redactText: stripMemoryTags,
           });
           const { changed } = publishSharedRecords(this.db, {
             deviceId: this.deviceId, project: '__my_work__', reader: this.readRecords,
@@ -99,10 +103,10 @@ export class ReviewStackRoutes extends BaseRouteHandler {
     }
   }
 
-  private stackHandler(handler: (req: Request, res: Response) => void) {
-    return this.wrapHandler((req, res) => {
+  private stackHandler(handler: (req: Request, res: Response) => void | Promise<void>) {
+    return this.wrapHandler(async (req, res) => {
       res.setHeader('Cache-Control', 'private, no-store');
-      try { handler(req, res); }
+      try { await handler(req, res); }
       catch (error) {
         if (error instanceof ReviewStackError) { res.status(error.status).json({ error: error.message }); return; }
         throw error;

@@ -23,15 +23,15 @@ import { committedMediaEventResult } from '../../media/linkage.js';
 import { captureObservationMedia } from '../../media/capture.js';
 import type { MediaEventIdentity } from '../../../shared/media-contract.js';
 import type { SpooledDeliverablesPayload } from '../../../shared/hook-spool.js';
-import { isInsideDeliverablesDir, resolveDeliverablesDir } from '../../../shared/deliverables.js';
+import { admitDeliverableReviews, safeReviewBucketPath } from '../../work-view/automatic-deliverable-reviews.js';
 import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
-import { statSync } from 'fs';
 import { isExpiredObserverEvent } from '../../../shared/observer-work-policy.js';
 
 export interface IngestContext {
   sessionManager: SessionManager;
   dbManager: DatabaseManager;
   eventBroadcaster: SessionEventBroadcaster;
+  notifyReviewStackChanged?: () => void;
   ensureGeneratorRunning?: (sessionDbId: number, source: string) => void | Promise<void>;
 }
 
@@ -655,10 +655,6 @@ export interface DeliverablesIngestResult {
   unavailable: number;
 }
 
-function isRegularFile(path: string): boolean {
-  try { return statSync(path).isFile(); } catch { return false; }
-}
-
 /**
  * Records the bucket copies a Stop (or SubagentStop) hook made
  * (src/cli/deliverables-capture.ts). The files are already in the bucket; this
@@ -702,43 +698,48 @@ export function ingestDeliverables(
     }
   }
 
-  const deliverablesDir = resolveDeliverablesDir();
+  const ids: number[] = [];
   let stored = 0;
   let duplicates = 0;
   let unavailable = 0;
   let beforeDeletion = 0;
-  for (const file of files) {
-    // A recreated session takes only deliverables made after the deletion.
-    if (sessionDeleted && store.isBeforeSessionDeletion(platformSource, contentSessionId, file.occurredAtEpoch)) {
-      beforeDeletion++;
-      continue;
+  const reviewChanges = store.db.transaction(() => {
+    for (const file of files) {
+      // A recreated session takes only deliverables made after the deletion.
+      if (sessionDeleted && store.isBeforeSessionDeletion(platformSource, contentSessionId, file.occurredAtEpoch)) {
+        beforeDeletion++;
+        continue;
+      }
+      if (!safeReviewBucketPath(file.bucketPath)) {
+        unavailable++;
+        logger.warn('HOOK', 'A deliverable names a bucket copy this worker cannot open; not recorded', { project, bucketPath: file.bucketPath, sourcePath: file.sourcePath });
+        continue;
+      }
+      const result = store.recordDeliverable({
+        project,
+        contentSessionId,
+        platformSource,
+        agentId: agentId ?? null,
+        title: file.title,
+        kind: file.kind,
+        sourcePath: file.sourcePath,
+        bucketPath: file.bucketPath,
+        bytes: file.bytes,
+        sha256: file.sha256,
+        declared: file.declared,
+        listName: file.list ?? null,
+        field: file.field ?? null,
+        toolUseId: file.toolUseId ?? null,
+        occurredAtEpoch: file.occurredAtEpoch,
+        createdAtEpoch: payload.enqueuedAtEpochMs,
+      });
+      ids.push(result.id);
+      if (result.inserted) stored++;
+      else duplicates++;
     }
-    if (!isInsideDeliverablesDir(file.bucketPath, deliverablesDir) || !isRegularFile(file.bucketPath)) {
-      unavailable++;
-      logger.warn('HOOK', 'A deliverable names a bucket copy this worker cannot open; not recorded', { project, bucketPath: file.bucketPath, sourcePath: file.sourcePath, deliverablesDir });
-      continue;
-    }
-    const result = store.recordDeliverable({
-      project,
-      contentSessionId,
-      platformSource,
-      agentId: agentId ?? null,
-      title: file.title,
-      kind: file.kind,
-      sourcePath: file.sourcePath,
-      bucketPath: file.bucketPath,
-      bytes: file.bytes,
-      sha256: file.sha256,
-      declared: file.declared,
-      listName: file.list ?? null,
-      field: file.field ?? null,
-      toolUseId: file.toolUseId ?? null,
-      occurredAtEpoch: file.occurredAtEpoch,
-      createdAtEpoch: payload.enqueuedAtEpochMs,
-    });
-    if (result.inserted) stored++;
-    else duplicates++;
-  }
+    return admitDeliverableReviews(store, ids, settings);
+  }).immediate();
+  if (reviewChanges && ctx?.dbManager === dbManager) ctx.notifyReviewStackChanged?.();
   if (beforeDeletion > 0) {
     logDeletedSessionSkip(`${beforeDeletion} deliverable(s)`, 'not_newer_than_deletion', platformSource, contentSessionId);
   }

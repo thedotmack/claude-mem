@@ -13,6 +13,7 @@ import {
   type GroupMember, type StoredCard, type StoredEvent, type StoredReceipt,
 } from './review-stack-schema.js';
 
+export { automaticReviewCards } from './automatic-review-cards.js';
 export { ReviewStackError, isReviewStackValue } from './review-stack-schema.js';
 export { REVIEW_STACK_CARD_KIND, REVIEW_STACK_CARD_TOOL_SCHEMA, REVIEW_STACK_IMPORT_LIMIT, isReviewStackKind } from '../../shared/review-stack.js';
 
@@ -23,7 +24,7 @@ export interface ReviewStackRecord {
   valueOmitted?: true;
 }
 export interface ReviewStackUpdate { kind: ReviewStackRecordKind; key: string; value: unknown; expectedHash: string | null }
-type DisclosureOptions = { redactText?: (text: string) => string };
+type DisclosureOptions = { redactText?: (text: string) => string; automaticCards?: readonly ReviewStackCard[] };
 type ReadOptions = DisclosureOptions & { thumbnailUrl?: (cardId: string, imageHash: string) => string };
 const cmp = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const identity = (kind: string, key: string) => kind + '/' + key;
@@ -179,7 +180,7 @@ function changeReview(state: State, id: string, incoming?: ReviewStackReview) {
   if (incoming) state.reviews.set(id, incoming);
   else state.reviews.delete(id);
 }
-function applyAction(state: State, id: string, input: ReviewStackAction, at: number, members: GroupMember[], groupFocusId?: string) {
+function applyAction(state: State, id: string, input: ReviewStackAction, at: number, members: GroupMember[], groupFocusId?: string, replay = false) {
   if (input.action !== 'seen-group' && 'cardId' in input && !state.cards.has(input.cardId)) throw missing();
   switch (input.action) {
     case 'seen':
@@ -225,8 +226,11 @@ function applyAction(state: State, id: string, input: ReviewStackAction, at: num
         const old = state.reviews.get(member.cardId);
         // Preserve the original area and the decision observed by its writer,
         // regardless of how the recipient currently discloses that area's name.
-        if (!card || card.focusId !== focusId || (old?.id ?? null) !== member.previous || old?.action === 'seen') continue;
-        if (groupFocusId) label = card.focus;
+        // A projected request can be moved to a different focus after this group was seen. Its
+        // durable membership records what was swiped, independent of today's placement.
+        if (!card || (card.focusId !== focusId && !(replay && card.requestId && groupFocusId)) ||
+            (old?.id ?? null) !== member.previous || old?.action === 'seen') continue;
+        if (groupFocusId && card.focusId === focusId) label = card.focus;
         displaced.set(card.id, old);
         changeReview(state, card.id, { id: groupReviewId(id, card.id), cardId: card.id, groupId: id, action: 'seen', createdAt: at });
       }
@@ -256,6 +260,16 @@ function readState(index: RecordIndex, options: ReadOptions) {
       if (card) state.cards.set(card.id, card);
     } else if (row.kind === 'stack-event') events.push({ id: row.key, value: row.value as StoredEvent });
   }
+  for (const card of options.automaticCards ?? []) {
+    if (index.rows.get(identity(REVIEW_STACK_CARD_KIND, card.id))?.deleted) continue;
+    const stored = state.cards.get(card.id);
+    // A captured file and its request projection have the same origin identity. Keep the persisted
+    // card's focus, creation time, preview and excerpt, and attach links known only on this reader.
+    state.cards.set(card.id, stored ? {
+      ...stored, ...(card.requestId && { requestId: card.requestId }), ...(card.localSource && { localSource: card.localSource }),
+      ...(card.localPreview && { localPreview: card.localPreview }),
+    } : card);
+  }
   // The logical clock is derived from every action known to its writer. Wall-clock skew can never
   // order an undo before the swipe it observed. Offline siblings use the same UUID tie-break everywhere.
   events.sort((a, b) => a.value.order - b.value.order || cmp(a.id, b.id));
@@ -269,7 +283,7 @@ function readState(index: RecordIndex, options: ReadOptions) {
       members.push(...part);
     }
     if (!complete) continue;
-    try { applyAction(state, id, value.input, value.createdAt, members, value.focusId); }
+    try { applyAction(state, id, value.input, value.createdAt, members, value.focusId, true); }
     catch (error) {
       // A losing concurrent action is still a receipt. It cannot overwrite the winning decision on replay.
       if (!(error instanceof ReviewStackError)) throw error;
@@ -287,8 +301,15 @@ export function renderReviewStack(records: Iterable<ReviewStackRecord>, options:
   const newest = (a: { createdAt: number; id: string }, b: { createdAt: number; id: string }) =>
     b.createdAt - a.createdAt || cmp(a.id, b.id);
   const cards = [...state.cards.values()].sort(newest).map(card => {
-    const meta = index.get<StoredCard>(REVIEW_STACK_CARD_KIND, card.id)!;
-    return discloseCard(card, card.id, options.redactText, !!options.thumbnailUrl && meta.imageParts > 0);
+    const meta = index.get<StoredCard>(REVIEW_STACK_CARD_KIND, card.id);
+    const disclosed = discloseCard(card, card.id, options.redactText, !!options.thumbnailUrl && !!meta?.imageParts);
+    if (options.redactText) {
+      for (const field of ['requestId', 'localSource', 'localPreview'] as const) {
+        const value = disclosed[field];
+        if (value && options.redactText(value) !== value) delete disclosed[field];
+      }
+    }
+    return disclosed;
   });
   const followUps = [...state.followUps.values()].sort(newest).map(note => options.redactText
     ? { ...note, body: options.redactText(note.body) } : note);
@@ -297,10 +318,10 @@ export function renderReviewStack(records: Iterable<ReviewStackRecord>, options:
   // A changed policy can affect existing metadata and notes without a shared write.
   // Pin the actual disclosure in deterministic order; verified image bytes are already bound by their head hashes.
   for (const { imageData, preview, ...metadata } of cards) {
-    const manifest = index.get<StoredCard>(REVIEW_STACK_CARD_KIND, metadata.id)!;
+    const manifest = index.get<StoredCard>(REVIEW_STACK_CARD_KIND, metadata.id);
     // An authenticated thumbnail path depends on the host, while the original
     // payload and any policy-controlled external preview belong to the deck.
-    const authoredPreview = manifest.imageParts ? manifest.preview : preview;
+    const authoredPreview = manifest?.imageParts ? manifest.preview : preview;
     if (authoredPreview !== undefined && (!options.redactText || options.redactText(authoredPreview) === authoredPreview)) {
       revision.update(canonicalJson(authoredPreview));
     }
@@ -442,7 +463,7 @@ export function prepareReviewStackWrite(
   if (previous) return { updates, result: { ok: true } };
   let action = options.redactText && parsedAction.action === 'follow-up'
     ? { ...parsedAction, body: options.redactText(parsedAction.body) } : parsedAction;
-  const state = readState(index, { thumbnailUrl: id => id });
+  const state = readState(index, { automaticCards: options.automaticCards, thumbnailUrl: id => id });
   const members: GroupMember[] = [];
   let groupFocusId: string | undefined;
   if (action.action === 'seen-group') {

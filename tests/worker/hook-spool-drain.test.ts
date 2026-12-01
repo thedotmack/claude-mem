@@ -119,6 +119,7 @@ describe('drainHookSpool', () => {
       contentSessionId: 'session-a', platformSource: 'claude', cwd: '/repo',
       calls: [{ toolUseId: 'srvtoolu_1', advice: 'Look at the retry budget.', occurredAtEpoch: 1 }],
     });
+    store.setLocalSyncDeviceId('file-review-drain');
     // One copy the hook made on this disk, and one a hook on another host would name: only the first becomes a row.
     const bucketDir = resolveDeliverableBucketDir('repo');
     mkdirSync(bucketDir, { recursive: true });
@@ -155,6 +156,7 @@ describe('drainHookSpool', () => {
     expect(store.getAdvisorCalls(0, 10).items.map(call => call.tool_use_id)).toEqual(['srvtoolu_1']);
     expect(store.getDeliverable(1)).toMatchObject({ project: 'repo', content_session_id: 'session-a', bucket_path: bucketPath, kind: 'page' });
     expect(store.getDeliverable(2)).toBeNull();
+    expect(store.db.query('SELECT deliverable_id FROM deliverable_review_files').all()).toEqual([{ deliverable_id: 1 }]);
     expect(ensureGeneratorRunning).not.toHaveBeenCalled();
 
     Object.values(spies).forEach(spy => spy.mockRestore());

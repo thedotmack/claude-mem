@@ -3,7 +3,7 @@
 // nothing is estimated or made up (spec §12). Relative imports with .ts extensions so `node --test` can load it.
 import { assertConsistentRequest, EVIDENCE_KINDS, type WorkProductKind, type Agent, type AgentTool, type CurrentPeriod, type Device, type EvidenceKind, type NextStep, type NextStepMissing, type PastPeriod, type Request, type SkillRun } from '../data.ts'
 import { createFocusAreaResolver, toFocusModel, type MinedGoalItem } from './to-focus-model.ts'
-import { normalizeRequestStatus, presentStatus, STALE_AFTER_MS, type NormalizedStatus } from './status-normalization.ts'
+import { currentOwnerMove, normalizeRequestStatus, presentStatus, reviewIsNewerThanLifecycle, STALE_AFTER_MS, type NormalizedStatus } from './status-normalization.ts'
 import type { MappedWorkModel, RequestReadError } from './work-data-source.ts'
 import type { OwnerRule, RuleQuote, RuleRecord } from '../data-rules.ts'
 import type { AutoRefresh, BuildStory, StoryChapter } from './work-data-source.ts'
@@ -366,13 +366,6 @@ function storySteps(progress: WorkViewProgress, now: number): Request['story'] {
     .filter((step) => step.label)
 }
 
-/** The worker's check route uses the same rule (WorkViewRoutes.ts reviewIsNewerThanLifecycle). */
-function reviewIsNewerThanLifecycle(review: Pick<WorkViewProgress, 'checkedAt'>, lifecycle: WorkViewHumanRequest['lifecycle']): boolean {
-  if (!lifecycle?.explicit || !lifecycle.atEpoch) return true
-  const reviewedAt = Date.parse(review.checkedAt ?? '')
-  return Number.isFinite(reviewedAt) && reviewedAt >= lifecycle.atEpoch
-}
-
 /** One human request → one Request. Its area follows merges; a placement in no live area reads "Not sorted yet" (absent).
  * Throws when the result breaks the lifecycle rules; the caller turns that into a read-error card. */
 function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: number, resolveArea: ReturnType<typeof createFocusAreaResolver>): Request {
@@ -388,16 +381,16 @@ function toRequest(raw: WorkViewHumanRequest, agents: WorkViewAgent[], now: numb
   // The owner's move the review recorded holds only while nothing was recorded after what the reviewer saw
   // (reviewedThrough, the comparison request-groups.mjs reviewIsCurrent makes): any later activity clears it until the
   // next review decides it again. A review without reviewedThrough records no move here.
-  const currentOwnerMove = reviewCounts && recordedReview.ownerMove && Date.parse(recordedReview.reviewedThrough ?? '') >= updatedAt ? recordedReview.ownerMove : null
+  const ownerMove = currentOwnerMove(reviewCounts ? recordedReview : null, updatedAt)
   // With only asks, the latest ask is the request's last update.
   const statusItems = raw.items.length ? raw.items : [{ kind: 'prompt', status: '', lastUpdateEpoch: updatedAt }]
-  const status = normalizeRequestStatus({ items: statusItems, lifecycle: raw.lifecycle, checked: raw.review?.checked === true, progressState: reviewCounts ? review?.state : null, progressPercent: reviewCounts ? review?.percent : null, ownerMoveRecorded: !!currentOwnerMove }, now)
+  const status = normalizeRequestStatus({ items: statusItems, lifecycle: raw.lifecycle, checked: raw.review?.checked === true, progressState: reviewCounts ? review?.state : null, progressPercent: reviewCounts ? review?.percent : null, ownerMoveRecorded: !!ownerMove }, now)
   const shippedAt = review?.state === 'shipped' && review.shippedAt ? Date.parse(review.shippedAt) : NaN
   const completedEpoch = raw.completedAtEpoch ?? (Number.isFinite(shippedAt) ? shippedAt : null)
   const { state, stage, who } = presentStatus(status, now - updatedAt <= STALE_AFTER_MS)
   // The recorded sentence is the step while the request waits on the owner: their move, or a 100% review to check.
   // 200: the review check's cap for it (request-groups.mjs validateProgress).
-  const recordedNext = (currentOwnerMove && (status === 'needs-you' || status === 'needs-review') && cleanText(currentOwnerMove.what, 200))
+  const recordedNext = (ownerMove && (status === 'needs-you' || status === 'needs-review') && cleanText(ownerMove.what, 200))
     || (copyReady && cleanText(copy.next, 240))
     || cleanText(raw.items.find((item) => item.nextStep?.text)?.nextStep?.text, 140)
     || null

@@ -59,6 +59,12 @@ export async function uploadRemoteHookSpool(): Promise<void> {
           try { rejection = await response.json(); } catch {}
           if (response.status === 413 || (response.status === 400 && rejection !== null
             && typeof rejection === 'object' && (rejection as Record<string, unknown>).code === 'INVALID_SPOOL_ENTRY')) {
+            // Workers predating pathless deliverable capture reject the new kind with this code.
+            // Acknowledge this optional item locally without holding up existing hook events.
+            if (entry.kind === 'remote_deliverables' && response.status === 400) {
+              logger.warn('HOOK', 'Remote worker declined deliverable metadata; update the remote worker to receive review cards');
+              return true;
+            }
             logger.error('HOOK', 'Remote worker rejected a capture event; preserving it in corrupt/ and continuing', { status: response.status });
             return 'rejected';
           }

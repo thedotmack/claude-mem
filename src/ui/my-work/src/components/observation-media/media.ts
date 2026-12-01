@@ -41,6 +41,14 @@ export const THUMBNAIL_LIMIT = 4;
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+/** The durable attachment locator used by automatic review cards; the viewer opens it on its own media surface. */
+export function reviewAttachmentId(preview: string | undefined): string | undefined {
+  const prefix = 'https://cmem.ai/api/work-view/media/'
+  if (!preview?.startsWith(prefix) || !preview.endsWith('/llm')) return undefined
+  const id = preview.slice(prefix.length, -4)
+  return UUID_V4.test(id) ? id : undefined
+}
+
 function assertAttachmentId(id: string): string {
   if (!UUID_V4.test(id)) throw new Error('invalid attachment id');
   return id;

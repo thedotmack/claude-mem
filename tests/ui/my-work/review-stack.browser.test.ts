@@ -53,6 +53,32 @@ async function drag(page: DevToolsPage, offset: number, hold: 'complete' | 'aban
   await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + offset, y, button: 'left', buttons: 0, clickCount: 1 });
 }
 
+/** A real touch starts on a child that Chrome implicitly captures, unlike the mouse gesture above. */
+async function touchCard(page: DevToolsPage, selector: string, travel = 0, hold = false) {
+  const { x, y } = await page.evaluate(`(() => {
+    const child = document.querySelector(${JSON.stringify(selector)});
+    child.scrollIntoView({ block: 'center' });
+    const box = child.getBoundingClientRect();
+    return {x: box.left + Math.min(box.width / 2, 30), y: box.top + box.height / 2};
+  })()`);
+  expect(await page.evaluate(`document.elementFromPoint(${x}, ${y}).matches(${JSON.stringify(selector)})`)).toBe(true);
+  const checkingSwipe = travel > 0 && !hold;
+  if (checkingSwipe) await page.evaluate(`(() => {
+    const child = document.elementFromPoint(${x}, ${y});
+    window.childLostDuringSwipe = false;
+    const captureLost = () => { window.childLostDuringSwipe = true };
+    child.addEventListener('lostpointercapture', captureLost);
+    document.addEventListener('pointerup', () => child.removeEventListener('lostpointercapture', captureLost), { once: true, capture: true });
+  })()`);
+  await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+  for (let step = 1; step <= 5 && travel; step++) {
+    await page.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + step * travel / 5, y }] });
+  }
+  if (hold) await waitFor(page, `document.querySelector('.stack-feedback')?.textContent.includes('marked seen in Illustrations')`);
+  await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  if (checkingSwipe) expect(await page.evaluate('window.childLostDuringSwipe')).toBe(false);
+}
+
 browserTest('the built phone and desktop reviewer reads private thumbnails and keeps Work actions out of Browse', async () => {
   const bundle = process.env.CMEM_TEST_WORK_VIEW_BUNDLE || join(REPOSITORY_ROOT, 'plugin/ui/work-view');
   const overview = await Bun.file(join(REPOSITORY_ROOT, 'src/ui/my-work/test-fixtures/work-view-snapshot.trimmed.json')).json();
@@ -132,14 +158,20 @@ browserTest('the built phone and desktop reviewer reads private thumbnails and k
     await waitFor(page, `document.querySelector('.stack-card h2')?.textContent === ${JSON.stringify(first)}`);
     await click(page, 'Work', '.stack-modes');
     await drag(page, 90, 'abandon');
-    await drag(page, 90, 'complete');
+    await page.send('Emulation.setTouchEmulationEnabled', { enabled: true });
+    await touchCard(page, '.stack-preview img');
+    await waitFor(page, `!!document.querySelector('[role=dialog] img')`);
+    await page.send('Input.dispatchKeyEvent', { type:'keyDown', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+    await page.send('Input.dispatchKeyEvent', { type:'keyUp', key:'Escape', code:'Escape', windowsVirtualKeyCode:27 });
+    await waitFor(page, `!document.querySelector('[role=dialog]')`);
+    await touchCard(page, '.stack-card h2', 130, true);
     expect(groupAnchors).toEqual([projected.cards.find((item: {title:string}) => item.title === first).id]);
     await waitFor(page, `!!document.querySelector('.stack-empty') && document.querySelector('.stack-toolbar') && document.querySelector('.review-stack').innerText.includes('20 XP')`);
     await click(page, 'Undo group', '.stack-feedback');
     await waitFor(page, `document.querySelector('.stack-card h2')?.textContent === ${JSON.stringify(first)} && document.querySelector('.review-stack').innerText.includes('0 XP')`);
     await click(page, 'Skip for now', '.stack-actions');
     await waitFor(page, `document.querySelector('.stack-card h2')?.textContent !== ${JSON.stringify(first)}`);
-    await click(page, 'Seen', '.stack-actions');
+    await touchCard(page, '.stack-card h2', 130);
     await click(page, 'Revisit 1 skipped', '.stack-empty');
     await waitFor(page, `document.querySelector('.stack-card h2')?.textContent === ${JSON.stringify(first)}`);
     await click(page, 'History');

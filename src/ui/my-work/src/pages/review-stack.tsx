@@ -132,7 +132,7 @@ export default function ReviewStack() {
     </> : <div className="stack-empty"><h2 className="text-lg font-semibold">{snapshot.cards.length ? t('You’ve reached the end of this stack.') : t('Your Review Stack is empty.')}</h2>
       {snapshot.cards.length ? <div className="flex flex-wrap justify-center gap-2">{deck.skipped.length > 0 && <Button variant="outline" onClick={() => setRevisit(new Set(deck.skipped))}>{interpolate(t('Revisit {count} skipped'), { count: deck.skipped.length })}</Button>}
         <Button variant="outline" onClick={() => switchMode('browse')}>{t('Browse all cards')}</Button></div>
-        : <><p>{t('Ask your agent to add deliverables to your Review Stack, or import an existing deck.')}</p><Button onClick={() => setShowImport(true)}>{t('Import cards')}</Button></>}
+        : <><p>{t('Deliverables and decisions that need your attention appear here automatically.')}</p><Button onClick={() => setShowImport(true)}>{t('Import cards')}</Button></>}
     </div>}
     {showHistory && <ReviewHistory snapshot={snapshot} focus={area} disabled={disabled} onAction={action => void apply(action)} onNote={openNote}
       onOpen={card => { switchMode('browse'); setBrowseId(card.id); setShowHistory(false) }} />}

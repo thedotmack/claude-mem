@@ -52,6 +52,10 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
           sectionOpen: !el.closest('.settings-category-panel').hidden,
         };
       })()`);
+      const reviewPreview = 'document.getElementById("review-stack-image-previews")';
+      expect(await evaluate(`${reviewPreview}.getAttribute('aria-checked')`)).toBe('false');
+      await evaluate(`${reviewPreview}.click()`);
+      await settle();
       await evaluate(`${keepImages}.click()`);
       await settle();
       const afterClick = await evaluate(`${keepImages}.getAttribute('aria-checked')`);
@@ -68,6 +72,7 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
       expect(shown.description).toContain('never sends images to an AI model');
       expect(afterClick).toBe('false');
       expect(posted.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED).toBe('false');
+      expect(posted.CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS).toBe('true');
       // Turning capture off never turns inference on.
       expect(posted.CLAUDE_MEM_MEDIA_INFERENCE_ENABLED ?? 'false').toBe('false');
     } finally {
