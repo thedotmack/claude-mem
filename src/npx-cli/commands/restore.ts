@@ -26,7 +26,7 @@ function printRestoreUsage(): void {
 
 export function runRestoreCommand(argv: string[] = []): void {
   const requested = argv[0];
-  if (!requested) {
+  if (argv.length !== 1 || !requested) {
     printRestoreUsage();
     process.exit(1);
   }

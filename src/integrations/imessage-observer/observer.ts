@@ -10,6 +10,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { ChatWindowBatcher, DEFAULT_BATCHER_OPTIONS, type BatcherAction, type BatcherOptions } from './batcher.js';
 import { conversationPrompt, normalizeNames, type ChatVia, type PeopleBook } from './transcript.js';
@@ -81,7 +82,7 @@ export function projectNameFor(chat: ChatInfo): string {
 
 function readState(path: string): StateFile {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as StateFile;
+    const parsed = parseJsonWithBom<StateFile>(readFileSync(path, 'utf8'));
     return parsed && typeof parsed.chats === 'object' && parsed.chats ? parsed : { chats: {} };
   } catch {
     return { chats: {} };
