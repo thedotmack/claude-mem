@@ -19,6 +19,8 @@ import {
   renderSemanticContext,
 } from '../../../../shared/semantic-context.js';
 import { countObservationsByProjects } from '../../../context/ObservationCompiler.js';
+import { filterToActiveModeIds } from '../../../context/ContextConfigLoader.js';
+import { ModeManager } from '../../../domain/ModeManager.js';
 import { observerHealthWarning, withObserverHealthWarning } from '../../../context/ContextBuilder.js';
 import type { ContextInjectStats } from '../../../context/ContextBuilder.js';
 import {
@@ -679,6 +681,19 @@ export class SearchRoutes extends BaseRouteHandler {
       }
     }
 
+    const settings = this.getCachedSettings();
+    const modeFilter = (
+      key: 'CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES' | 'CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS',
+      kind: 'observation_types' | 'observation_concepts',
+    ): string[] | undefined => {
+      const raw = process.env[key] ?? settings[key];
+      if (!raw?.split(',').some(value => value.trim())) return undefined;
+      const modeIds = ModeManager.getInstance().getActiveMode()[kind].map(value => value.id);
+      return [...filterToActiveModeIds(key, raw, modeIds)];
+    };
+    const observationTypes = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES', 'observation_types');
+    const observationConcepts = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS', 'observation_concepts');
+
     let result: any;
     try {
       // Nobody asked for these rows, so an old keyword match stays out of the
@@ -688,6 +703,8 @@ export class SearchRoutes extends BaseRouteHandler {
         type: 'observations',
         project,
         ...(projects.length > 0 ? { projects } : {}),
+        ...(observationTypes ? { obs_type: observationTypes } : {}),
+        ...(observationConcepts ? { concepts: observationConcepts } : {}),
         limit: String(limit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
