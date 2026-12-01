@@ -229,6 +229,18 @@ describe('installZCode', () => {
     expect(backups(configPath)).toEqual([]);
   });
 
+  test('refuses a hook event that is not a list instead of spreading it into the config', () => {
+    const errors = quiet();
+    const configPath = scratchConfigPath();
+    const text = writeConfig(configPath, {
+      hooks: { enabled: true, events: { PostToolUse: 'audit --log', SessionStart: { matcher: '' } } },
+    });
+    expect(installZCode(configPath)).toBe(1);
+    expect(readFileSync(configPath, 'utf-8')).toBe(text);
+    expect(backups(configPath)).toEqual([]);
+    expect(String(errors.mock.calls[0]?.[0])).toContain('hooks.events.');
+  });
+
   test('stores a worker path with spaces as one args item and recognises it on uninstall', () => {
     quiet();
     const configPath = scratchConfigPath('zcode install test with spaces');

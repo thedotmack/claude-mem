@@ -424,6 +424,7 @@ describe('updateFolderClaudeMdFiles', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const callUrl = (fetchMock.mock.calls[0] as unknown[])[0] as string;
     expect(callUrl).toContain(encodeURIComponent(folder));
+    expect(new URL(callUrl).searchParams.get('orderBy')).toBe('date_desc');
     expect(callUrl.replace('http://', '')).not.toContain('//');
   });
 
