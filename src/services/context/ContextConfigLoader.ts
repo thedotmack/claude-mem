@@ -34,7 +34,7 @@ function parseCsvSetting(raw: string | undefined): string[] | null {
 // after a CLAUDE_MEM_MODE switch they can name ids the active mode never emits
 // and filter every observation out. Keep only the active mode's ids; if none
 // survive (or nothing is configured), use the mode's full list.
-function filterToActiveModeIds(settingKey: string, raw: string | undefined, modeIds: string[]): Set<string> {
+export function filterToActiveModeIds(settingKey: string, raw: string | undefined, modeIds: string[]): Set<string> {
   const configuredIds = parseCsvSetting(raw);
   if (!configuredIds) return new Set(modeIds);
 
