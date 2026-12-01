@@ -185,8 +185,10 @@ export function ReviewCard({ card, mode, disabled, onSeen, onGroup, onBrowse, on
 
   return <article className="stack-card" tabIndex={0} aria-label={card.title}
     style={travel ? { transform: `translateX(${travel}px)` } : undefined}
-    onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={abandon}
-    onLostPointerCapture={event => { if (press.current && !event.currentTarget.hasPointerCapture(event.pointerId)) abandon() }} onPointerLeave={event => { if (press.current && !event.currentTarget.hasPointerCapture(event.pointerId) && !press.current.button) abandon() }}
+    onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
+    onPointerCancel={event => { if (press.current?.id === event.pointerId) abandon() }}
+    onLostPointerCapture={event => { if (press.current?.id === event.pointerId && !event.currentTarget.hasPointerCapture(event.pointerId)) abandon() }}
+    onPointerLeave={event => { if (press.current?.id === event.pointerId && !press.current.button && !event.currentTarget.hasPointerCapture(event.pointerId)) abandon() }}
     onClickCapture={event => { if (consumed.current) { consumed.current = false; event.preventDefault(); event.stopPropagation() } }}
     onKeyDown={keyDown} onKeyUp={event => { if (press.current?.id === 'keyboard' && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); cancel(); onSeen() } }}
     onBlur={() => { if (press.current?.id === 'keyboard') abandon() }}>

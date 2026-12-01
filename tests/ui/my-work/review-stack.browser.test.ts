@@ -63,9 +63,15 @@ async function touchCard(page: DevToolsPage, selector: string, travel = 0, hold 
   })()`);
   expect(await page.evaluate(`document.elementFromPoint(${x}, ${y}).matches(${JSON.stringify(selector)})`)).toBe(true);
   const checkingSwipe = travel > 0 && !hold;
+  // A mouse may still be over the card after opening an image. Its departure must not cancel this touch.
+  if (checkingSwipe) await page.send('Input.dispatchMouseEvent', { type:'mouseMoved', x, y });
   if (checkingSwipe) await page.evaluate(`(() => {
     const child = document.elementFromPoint(${x}, ${y});
     window.childLostDuringSwipe = false;
+    window.mouseLeftDuringSwipe = false;
+    child.closest('article').addEventListener('pointerleave', e => {
+      if (e.pointerType === 'mouse') window.mouseLeftDuringSwipe = true;
+    }, { once:true });
     const captureLost = () => { window.childLostDuringSwipe = true };
     child.addEventListener('lostpointercapture', captureLost);
     document.addEventListener('pointerup', () => child.removeEventListener('lostpointercapture', captureLost), { once: true, capture: true });
@@ -73,10 +79,14 @@ async function touchCard(page: DevToolsPage, selector: string, travel = 0, hold 
   await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
   for (let step = 1; step <= 5 && travel; step++) {
     await page.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x + step * travel / 5, y }] });
+    if (checkingSwipe && step === 1) await page.send('Input.dispatchMouseEvent', { type:'mouseMoved', x:1, y:1 });
   }
   if (hold) await waitFor(page, `document.querySelector('.stack-feedback')?.textContent.includes('marked seen in Illustrations')`);
   await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  if (checkingSwipe) expect(await page.evaluate('window.childLostDuringSwipe')).toBe(false);
+  if (checkingSwipe) {
+    expect(await page.evaluate('window.childLostDuringSwipe')).toBe(false);
+    expect(await page.evaluate('window.mouseLeftDuringSwipe')).toBe(true);
+  }
 }
 
 browserTest('the built phone and desktop reviewer reads private thumbnails and keeps Work actions out of Browse', async () => {
