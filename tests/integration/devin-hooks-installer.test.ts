@@ -153,7 +153,7 @@ describe('installDevinHooks', () => {
     writeFileSync(configPath, original);
     expect(installDevinHooks(configPath)).toBe(1);
     expect(readFileSync(configPath, 'utf-8')).toBe(original);
-    expect(readdirSync(path.dirname(configPath)).some(name => name.endsWith('.bak-'))).toBe(false);
+    expect(readdirSync(path.dirname(configPath)).some((name) => name.startsWith('config.json.bak-'))).toBe(false);
 
     // Uninstall only removes our entries and never spreads, so it stays tolerant.
     expect(uninstallDevinHooks(configPath)).toBe(0);
