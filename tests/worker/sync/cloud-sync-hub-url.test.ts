@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { CloudSync, checkCloudSyncHubUrl, normalizeCloudSyncHubUrl } from '../../../src/services/sync/CloudSync.js';
+import { CloudSync } from '../../../src/services/sync/CloudSync.js';
+import { checkCloudSyncHubUrl, normalizeCloudSyncHubUrl } from '../../../src/shared/cloud-sync-hub-url.js';
 import { SyncApply } from '../../../src/services/sync/SyncApply.js';
 import { SyncClient } from '../../../src/services/sync/SyncClient.js';
 
