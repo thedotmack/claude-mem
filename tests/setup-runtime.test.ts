@@ -13,6 +13,7 @@ import {
   bunCommonPaths,
   uvCommonPaths,
   installPluginDependencies,
+  installCompletePluginDependencies,
   ensureServerEmbedder,
   provisionTreeSitterCli,
 } from '../src/npx-cli/install/setup-runtime';
@@ -205,6 +206,27 @@ describe('installPluginDependencies passes the bun path as an argument, not thro
       rmSync(base, { recursive: true, force: true });
       rmSync(marker, { force: true });
       rmSync(argsFile, { force: true });
+    }
+  });
+});
+
+describe('installCompletePluginDependencies', () => {
+  it('keeps optional packages so the worker root gets sharp\'s platform decoder (#6657)', async () => {
+    if (IS_WINDOWS) return; // POSIX fake-bin shell script
+    const root = mkdtempSync(join(tmpdir(), 'cm-complete-deps-'));
+    const argsFile = join(root, 'args.txt');
+    try {
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: {} }));
+      const fakeBun = join(root, 'bun');
+      writeFileSync(fakeBun, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\nexit 0\n`);
+      chmodSync(fakeBun, 0o755);
+
+      await installCompletePluginDependencies(root, fakeBun);
+      // No --omit=optional: sharp's sharp-<os>-<cpu> package is an optional
+      // dependency, and without it require('sharp') throws in the worker.
+      expect(readFileSync(argsFile, 'utf-8').trim().split('\n')).toEqual(['install', '--frozen-lockfile', '--ignore-scripts']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

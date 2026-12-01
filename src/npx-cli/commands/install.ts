@@ -20,6 +20,7 @@ import { clearPortCache, formatHostForUrl, workerAuthHeaders } from '../../share
 import {
   ensureBun,
   ensureUv,
+  installCompletePluginDependencies,
   installPluginDependencies,
   provisionTreeSitterCli,
   writeInstallMarker,
@@ -4242,7 +4243,12 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         applyInstalledSkillSelection(cacheDir);
         message('Reinstalling plugin dependencies…');
         const { bunPath } = bun;
-        await installPluginDependencies(cacheDir, bunPath);
+        // Repair restores the whole runtime, including the optional platform
+        // packages sharp needs to decode images (#6657). The plain install
+        // above deliberately omits them; a repair that did the same leaves the
+        // worker's cache root without sharp-darwin-arm64 (etc.) and drops every
+        // image with decoder_unavailable.
+        await installCompletePluginDependencies(cacheDir, bunPath);
         message('Provisioning the tree-sitter CLI…');
         await provisionTreeSitterCli(cacheDir, ErrorSeverity.ABORT, summary);
         writeInstallMarker(cacheDir, version, bunVersion, uvVersion);

@@ -201,6 +201,15 @@ describe('installerError decision logic', () => {
     expect(source).toMatch(/await runRepairCommandInner\(summary\);\r?\n\s*clearLastInstallError\(\);/);
   });
 
+  it('repair reinstalls optional packages in the worker root; the first install still omits them (#6657)', () => {
+    const source = readFileSync(join(import.meta.dir, '..', 'src', 'npx-cli', 'commands', 'install.ts'), 'utf-8');
+    const repair = source.slice(source.indexOf('async function runRepairCommandInner'));
+    expect(repair).toMatch(/await installCompletePluginDependencies\(cacheDir, bunPath\);/);
+    // The first install stays small: the server start installs the embedder
+    // separately through ensureServerEmbedder.
+    expect(source).toMatch(/await installPluginDependencies\(cacheDir, bunPath\);/);
+  });
+
   it('WARN_CONTINUE appends to summary and does not throw', () => {
     const summary = createInstallSummary();
     installerError(ErrorSeverity.WARN_CONTINUE, {

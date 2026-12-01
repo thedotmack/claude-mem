@@ -454,6 +454,17 @@ export async function installPluginDependencies(
   verifyCriticalModules(targetDir);
 }
 
+/**
+ * Install a plugin root completely, optional dependencies included. The
+ * default install omits them to keep a first install small, but they carry the
+ * platform binaries a worker cannot run without: sharp's `sharp-<os>-<cpu>`
+ * packages (#6657), and the server's embedder. A repair must restore the same
+ * tree the updater leaves, not a smaller one that silently drops every image.
+ */
+export function installCompletePluginDependencies(targetDir: string, bunPath: string): Promise<void> {
+  return installPluginDependencies(targetDir, bunPath, { optional: true });
+}
+
 export function hasServerEmbedder(pluginRoot: string): boolean {
   return existsSync(join(pluginRoot, 'node_modules', '@huggingface', 'transformers', 'package.json'));
 }
@@ -461,7 +472,7 @@ export function hasServerEmbedder(pluginRoot: string): boolean {
 /** Install the server's embedder into a plugin root that lacks it. */
 export async function ensureServerEmbedder(pluginRoot: string, bunPath: string): Promise<void> {
   if (hasServerEmbedder(pluginRoot)) return;
-  await installPluginDependencies(pluginRoot, bunPath, { optional: true });
+  await installCompletePluginDependencies(pluginRoot, bunPath);
 }
 
 /**
