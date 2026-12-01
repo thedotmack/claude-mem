@@ -345,6 +345,64 @@ async function listLocalProjects(): Promise<{ ok: true; projects: string[] } | {
   return { ok: true, projects: projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '') };
 }
 
+type SyncBacklog =
+  | { ok: true; configured: false }
+  | { ok: true; configured: true; pending: number | null }
+  | { ok: false; reason: string };
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function syncPendingTotal(value: unknown): number | null {
+  const body = recordValue(value);
+  if (!body) return null;
+  const pending = recordValue(body.pending);
+  if (pending) {
+    let total = 0;
+    let seen = false;
+    for (const key of ['observations', 'summaries', 'prompts', 'workState', 'mutations', 'tombstones']) {
+      const count = pending[key];
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) {
+        total += count;
+        seen = true;
+      }
+    }
+    if (seen) return total;
+  }
+  const upload = recordValue(recordValue(body.sync)?.upload);
+  const total = upload?.pending;
+  return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+/** Local worker queue depth only; TeamBrain still learns about rows after Cloud Sync uploads them. */
+async function readSyncBacklog(): Promise<SyncBacklog> {
+  let response: Response;
+  try {
+    response = await workerHttpRequest('/api/sync/status', { timeoutMs: WORKER_REQUEST_TIMEOUT_MS });
+  } catch (error: unknown) {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    logger.debug('SYSTEM', 'Sync status request failed', {}, cause);
+    return { ok: false, reason: isConnectionRefusedError(error) ? 'the worker is not running' : printable(cause.message) || cause.name };
+  }
+  if (!response.ok) return { ok: false, reason: `the worker answered HTTP ${response.status}` };
+  const body = await readWorkerJson(response, 'sync status');
+  if (!body.ok) return body;
+  const value = recordValue(body.value);
+  if (!value) return { ok: false, reason: 'the worker sent no sync status' };
+  if (value.configured !== true) return { ok: true, configured: false };
+  return { ok: true, configured: true, pending: syncPendingTotal(body.value) };
+}
+
+function describeSyncBacklog(backlog: SyncBacklog): string {
+  if (!backlog.ok) return styleText('dim', `  Cloud sync: status unavailable (${printable(backlog.reason)})`);
+  if (!backlog.configured) return styleText('dim', '  Cloud sync: not configured on this worker');
+  if (backlog.pending === null) return styleText('dim', '  Cloud sync: configured; upload backlog unknown');
+  if (backlog.pending === 0) return styleText('dim', '  Cloud sync: current');
+  const count = new Intl.NumberFormat('en-US').format(backlog.pending);
+  return styleText('yellow', `  Cloud sync: ${count} record${backlog.pending === 1 ? '' : 's'} waiting to upload — TeamBrain sees work after it syncs.`);
+}
+
 /** TTY only: a multi-select of local projects, defaulting to what is shared now, else this checkout. */
 async function promptShareChoice(teamName: string, current: TeamBrainMembership | null): Promise<ShareChoice | null> {
   const checkout = checkoutProjects();
@@ -583,6 +641,7 @@ async function runStatus(): Promise<number> {
     return 0;
   }
   for (const team of status.value) console.log(describeTeam(team, team.id === connection.teamId));
+  console.log(describeSyncBacklog(await readSyncBacklog()));
   console.log(styleText('dim', 'Change what you share: npx claude-mem teambrain share'));
   return 0;
 }
