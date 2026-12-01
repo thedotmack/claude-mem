@@ -10,12 +10,10 @@ import { releaseOnnxRuntimeForExit } from './helpers/onnxruntime-exit-guard.js';
  * real ~/.claude-mem. src/shared/paths.ts freezes DATA_DIR at first evaluation
  * (env CLAUDE_MEM_DATA_DIR wins), and module-level consts like ProcessManager's
  * PID_FILE inherit that frozen value — so the env var must point at a safe
- * directory BEFORE any module loads. This preload runs first (bunfig.toml
- * [test].preload), so when the env var is unset we pin it to a fresh per-run
- * temp dir. Tests that want tighter isolation still override it per-file /
- * per-test; this only fills the default so nothing can fall through to the
- * real data dir. Cleanup waits for process exit so frozen module constants
- * stay valid while later test files run.
+ * directory BEFORE any application module loads. The runner preload clears
+ * the inherited setting before importing this module. Fixture subprocesses
+ * can also preload this module directly with their own data directory.
+ * Only the process that creates a temporary directory removes it on exit.
  */
 if (!process.env.CLAUDE_MEM_DATA_DIR) {
   const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-test-run-'));
