@@ -1,5 +1,5 @@
 import { expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { GroupChatObserver, projectNameFor } from '../../src/integrations/imessage-observer/observer';
@@ -49,6 +49,32 @@ it('retries a failed project-map save without changing the project after rename 
     }).run();
     expect(projects).toEqual([projectNameFor(chat), projectNameFor(chat)]);
     expect(JSON.parse(readFileSync(statePath, 'utf8')).chats[guid].project).toBe(projectNameFor(chat));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('reads a BOM-prefixed project map instead of renaming the project', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'cmem-project-state-bom-'));
+  const statePath = join(directory, 'state.json');
+  writeFileSync(statePath, '\uFEFF' + JSON.stringify({
+    chats: { [guid]: { project: 'imessage-kept-project', name: 'Dinner crew' } },
+  }));
+  const projects: string[] = [];
+  const post: WorkerPost = async (route, body) => {
+    if (route.endsWith('/init')) projects.push((body as { project: string }).project);
+    return {};
+  };
+  const log = { info() {}, warn() {} };
+  try {
+    const source: MessageSource = {
+      name: 'bom-fixture',
+      chat: async () => ({ ...chat }),
+      stop() {},
+      async *events() { yield message(1); },
+    };
+    await new GroupChatObserver({ source, post, statePath, log, clock: 'event', batcher: { maxEntries: 1 } }).run();
+    expect(projects).toEqual(['imessage-kept-project']);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
