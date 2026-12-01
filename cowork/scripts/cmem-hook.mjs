@@ -54,7 +54,9 @@ function loadConfig() {
   // Lets one credential set serve both worlds.
   let local = {};
   try {
-    local = JSON.parse(readFileSync(join(process.env.HOME || '', '.claude-mem', 'settings.json'), 'utf8'));
+    // Strip a UTF-8 BOM first: an editor that writes one (common on Windows)
+    // otherwise makes JSON.parse throw here and silently drops the pairing.
+    local = JSON.parse(readFileSync(join(process.env.HOME || '', '.claude-mem', 'settings.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch { /* not a claude-mem host — fine */ }
   const pick = (...vals) => vals.find(v => typeof v === 'string' && v.trim()) || '';
   const cfg = {
