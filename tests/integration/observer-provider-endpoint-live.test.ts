@@ -6,9 +6,12 @@ import path from 'node:path';
 import {
   HOST_MODEL_NOT_SERVED_CODE,
   OpenAICompatProvider,
+  SESSION_ENDPOINT_REFUSED_CODE,
   resetRefusedHostModelsForTesting,
   resetServedModelsForTesting,
+  resetSessionEndpointRoutingForTesting,
 } from '../../src/services/worker/OpenAICompatProvider.js';
+import { keyCooldownRemainingMs, resetKeyPoolStateForTesting } from '../../src/shared/api-key-pool.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
@@ -17,7 +20,8 @@ import type { ActiveSession, PendingMessageWithId } from '../../src/services/wor
 import { logger } from '../../src/utils/logger.js';
 
 /**
- * End-to-end guard for the per-session observer endpoint map (PR-017).
+ * End-to-end guard for the per-session observer endpoint map
+ * (CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS).
  *
  * CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS lets a session's observer provider
  * choose both the endpoint and a model translation. The resolution lives in
@@ -71,6 +75,8 @@ afterEach(() => {
   SettingsDefaultsManager.loadFromFile = originalLoad;
   resetRefusedHostModelsForTesting();
   resetServedModelsForTesting();
+  resetSessionEndpointRoutingForTesting();
+  resetKeyPoolStateForTesting();
   for (const spy of spies.splice(0)) spy.mockRestore();
   for (const key of ENV_KEYS) {
     const previous = savedEnv.get(key);
@@ -91,6 +97,10 @@ interface HarnessOptions {
   cmemKeyFirst?: boolean;
   /** Write this value as provider['provider-b'].options.apiKey in the host config. */
   hostSecret?: string;
+  /** The provider-b entry's keyIndexes; null leaves the field out. Default: every pool position. */
+  keyIndexes?: number[] | null;
+  /** Keys server B answers 401 "Invalid API key" for. */
+  refuseKeysOnB?: string[];
 }
 
 /** Unique per harness so the global warn-once sets never suppress a needed line. */
@@ -134,6 +144,13 @@ function harness(opts: HarnessOptions = {}) {
         authorization: request.headers.get('authorization') ?? '',
         messages: body.messages,
       });
+      const authorization = request.headers.get('authorization') ?? '';
+      if (opts.refuseKeysOnB?.some(key => authorization === `Bearer ${key}`)) {
+        return Response.json(
+          { error: { message: 'Invalid API key provided', type: 'invalid_request_error', code: 'invalid_api_key' } },
+          { status: 401 },
+        );
+      }
       if (opts.refuse410Models?.includes(body.model)) {
         // The retirement shape: a 410 that names the model, not a bare "Gone".
         return Response.json(
@@ -195,6 +212,9 @@ function harness(opts: HarnessOptions = {}) {
           'host-model-b': ENDPOINT_MODEL_B,
           [GLOBAL_MODEL]: ENDPOINT_FALLBACK_B,
         },
+        // The pool holds three keys, so the entry must say which ones B may
+        // receive; keysForEndpoint still keeps cm_pro_ off the wire.
+        ...(opts.keyIndexes === null ? {} : { keyIndexes: opts.keyIndexes ?? [0, 1, 2] }),
       },
     }),
     CLAUDE_MEM_OBSERVE_BARE_PROMPTS: observeBarePrompts ? 'true' : 'false',
@@ -405,7 +425,7 @@ describe('a refused model on a mapped endpoint', () => {
     expect(failure).toMatchObject({ kind: 'unrecoverable', code: HOST_MODEL_NOT_SERVED_CODE });
     const action = (failure as { action: string }).action;
     // The remedy names the map entry that chose this endpoint, not the pinned
-    // base URL (Task 4 wiring).
+    // base URL.
     expect(action).toContain('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS');
     expect(action).toContain('provider-b');
     expect(h.requests.map(request => ({ endpoint: request.endpoint, model: request.model }))).toEqual([
@@ -501,5 +521,107 @@ describe('a host key on a mapped provider', () => {
     // which is diagnosed from the OPENCODE_CONFIG fixture carrying the secret.
     expect(calls.some(args => args[1] === 'OpenAI-compatible agent completed')).toBe(true);
     expect(logText).toContain('host model: masked');
+  });
+});
+
+describe('keys and refusals on a mapped endpoint', () => {
+  it('a key the entry does not list never reaches the mapped endpoint', async () => {
+    // Pool: [fixture-key, cm_pro_fixture, fixture-key-2]. Only position 2 is B's.
+    const h = harness({ keyIndexes: [2] });
+    for (const id of ['endpoint-live-index-1', 'endpoint-live-index-2']) {
+      await h.provider.startSession(h.createSession(id, {
+        observerProvider: 'provider-b',
+        observerModel: 'host-model-b',
+      }));
+    }
+
+    const toB = h.requests.filter(request => request.endpoint === 'b');
+    expect(toB).toHaveLength(2);
+    expect(toB.map(request => request.authorization)).toEqual([
+      `Bearer ${SECOND_FIXTURE_KEY}`,
+      `Bearer ${SECOND_FIXTURE_KEY}`,
+    ]);
+  });
+
+  it('an entry without keyIndexes is ignored while the pool holds several keys', async () => {
+    const h = harness({ keyIndexes: null });
+    await h.provider.startSession(h.createSession('endpoint-live-no-index', {
+      observerProvider: 'provider-b',
+      observerModel: 'host-model-b',
+    }));
+
+    // Rotation would otherwise send every vendor's key to B; the session stays
+    // on the configured endpoint with its own model sent as-is.
+    expect(h.requests.map(request => ({ endpoint: request.endpoint, model: request.model }))).toEqual([
+      { endpoint: 'a', model: 'host-model-b' },
+    ]);
+  });
+
+  it("a key the mapped endpoint refuses still works on the default endpoint", async () => {
+    // B refuses fixture-key and accepts fixture-key-2: the pool rotates within
+    // B's own pool, and the refusal never cools fixture-key for endpoint A.
+    const h = harness({ keyIndexes: [0, 2], refuseKeysOnB: [FIXTURE_KEY] });
+    await h.provider.startSession(h.createSession('endpoint-live-rotate', {
+      observerProvider: 'provider-b',
+      observerModel: 'host-model-b',
+    }));
+    expect(keyCooldownRemainingMs('openai-compatible', FIXTURE_KEY)).toBe(0);
+
+    await h.provider.startSession(h.createSession('endpoint-live-rotate-default', {
+      observerProvider: 'provider-a',
+      observerModel: 'model-a',
+    }));
+    // B's own pool did cool the refused key: a second B session goes straight
+    // to the key B accepts.
+    await h.provider.startSession(h.createSession('endpoint-live-rotate-again', {
+      observerProvider: 'provider-b',
+      observerModel: 'host-model-b',
+    }));
+
+    expect(h.requests.map(request => ({ endpoint: request.endpoint, authorization: request.authorization }))).toEqual([
+      { endpoint: 'b', authorization: `Bearer ${FIXTURE_KEY}` },
+      { endpoint: 'b', authorization: `Bearer ${SECOND_FIXTURE_KEY}` },
+      { endpoint: 'a', authorization: `Bearer ${FIXTURE_KEY}` },
+      { endpoint: 'b', authorization: `Bearer ${SECOND_FIXTURE_KEY}` },
+    ]);
+  });
+
+  it('a mapped endpoint that refuses every key sets the mapping aside without stopping the default endpoint', async () => {
+    const h = harness({ refuseKeysOnB: [FIXTURE_KEY, SECOND_FIXTURE_KEY] });
+    const session = h.createSession('endpoint-live-refused', {
+      observerProvider: 'provider-b',
+      observerModel: 'host-model-b',
+    });
+
+    const failure = await h.provider.startSession(session).catch((error: unknown) => error);
+
+    // Not auth_invalid: GeneratorRunner books that as the provider-wide auth
+    // cooldown, which would stop sessions on endpoint A too. This code shares
+    // the discard-only abort reason instead.
+    expect(failure).toMatchObject({ kind: 'unrecoverable', code: SESSION_ENDPOINT_REFUSED_CODE });
+    expect((failure as { action: string }).action).toContain('provider-b');
+    const abortReason = (h.provider as unknown as {
+      preservingAbortReason(error: unknown): string | null;
+    }).preservingAbortReason(failure);
+    expect(abortReason).toBe('auth:host_model_not_served');
+    const toBAtRefusal = h.requests.filter(request => request.endpoint === 'b').length;
+    expect(toBAtRefusal).toBe(2);
+    expect(keyCooldownRemainingMs('openai-compatible', FIXTURE_KEY)).toBe(0);
+    expect(keyCooldownRemainingMs('openai-compatible', SECOND_FIXTURE_KEY)).toBe(0);
+
+    // A session on the default endpoint still sends.
+    await h.provider.startSession(h.createSession('endpoint-live-refused-default', {
+      observerProvider: 'provider-a',
+      observerModel: 'model-a',
+    }));
+    // The refused provider's next turn goes to the configured endpoint, and
+    // nothing from the discarded batch is sent to B again.
+    await h.provider.startSession(session);
+
+    expect(h.requests.filter(request => request.endpoint === 'b')).toHaveLength(toBAtRefusal);
+    expect(h.requests.slice(toBAtRefusal).map(request => ({ endpoint: request.endpoint, model: request.model }))).toEqual([
+      { endpoint: 'a', model: 'model-a' },
+      { endpoint: 'a', model: 'host-model-b' },
+    ]);
   });
 });

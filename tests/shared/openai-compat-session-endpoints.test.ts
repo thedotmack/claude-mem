@@ -26,6 +26,29 @@ describe('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS', () => {
     expect(parsed.endpoints.get('local')).toEqual({ baseUrl: 'http://127.0.0.1:1234/v1' });
   });
 
+  it('keeps keyIndexes as de-duplicated pool positions', () => {
+    const parsed = parseOpenAICompatSessionEndpoints(JSON.stringify({
+      vendor: { baseUrl: 'https://vendor.example/v1', keyIndexes: [2, 0, 2] },
+    }));
+    expect(parsed.warning).toBeUndefined();
+    expect(parsed.endpoints.get('vendor')).toEqual({ baseUrl: 'https://vendor.example/v1', keyIndexes: [2, 0] });
+  });
+
+  it('drops an entry whose keyIndexes is malformed instead of sending it every key', () => {
+    // keyIndexes decides which secrets leave for a host: a bad list must never
+    // fall back to "every key in the pool".
+    const parsed = parseOpenAICompatSessionEndpoints(JSON.stringify({
+      empty: { baseUrl: 'https://a.example/v1', keyIndexes: [] },
+      negative: { baseUrl: 'https://b.example/v1', keyIndexes: [-1] },
+      fraction: { baseUrl: 'https://c.example/v1', keyIndexes: [0.5] },
+      text: { baseUrl: 'https://d.example/v1', keyIndexes: ['0'] },
+      scalar: { baseUrl: 'https://e.example/v1', keyIndexes: 0 },
+      ok: { baseUrl: 'https://ok.example/v1', keyIndexes: [1] },
+    }));
+    expect([...parsed.endpoints.keys()]).toEqual(['ok']);
+    expect(parsed.warning).toContain('ignored invalid entries for provider ids: empty, negative, fraction, text, scalar');
+  });
+
   it('treats only an absent or blank string as off, without a warning', () => {
     for (const value of [undefined, null, '', '   ']) {
       expect(parseOpenAICompatSessionEndpoints(value)).toEqual({ endpoints: new Map() });

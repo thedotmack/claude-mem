@@ -35,7 +35,7 @@ export const DEFAULT_SETTINGS = {
   CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: '',
   CLAUDE_MEM_OPENAI_COMPAT_MODEL: '',
   CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL: '',
-  // PR-017: provider id → { baseUrl, modelMap }; file/env only; empty = off.
+  // Provider id → { baseUrl, modelMap?, keyIndexes? }; file/env only; empty = off.
   CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: '',
   CLAUDE_MEM_OPENAI_COMPAT_REASONING: '',
   CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: '',

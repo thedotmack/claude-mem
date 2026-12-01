@@ -382,7 +382,7 @@ describe('observer model resolution from the current session', () => {
 });
 
 /**
- * PR-017 Task 3: a session provider may map to its own OpenAI-compatible
+ * A session provider may map to its own OpenAI-compatible
  * endpoint. The map only applies when the session model opt-in is on and the
  * session carries both a model and a provider; everything else keeps the
  * pinned config.
@@ -2453,11 +2453,11 @@ describe('openai-compatible requests follow the shared observer contract', () =>
   });
 
   /**
-   * Task 4 PR-017: the mapped provider must reach the refusal through every
+   * The mapped provider must reach the refusal through every
    * production classify call — the plain HTTP answer, a 200 error envelope and
    * the reasoning-off retry. Without the wiring the action names the pinned
    * base URL, and the operator cannot find the map entry that chose this
-   * endpoint. The live Task 5 test detects it too, but only end to end.
+   * endpoint. The live endpoint test detects it too, but only end to end.
    */
   describe('a 410 on a mapped session endpoint names the map', () => {
     const mappedConfig = {

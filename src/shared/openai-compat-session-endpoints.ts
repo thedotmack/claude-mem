@@ -1,18 +1,21 @@
 /**
- * CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS (PR-017): a JSON object mapping a
+ * CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS: a JSON object mapping a
  * session's observer provider id to the OpenAI-compatible endpoint that should
  * serve that session, e.g.
- * {"opencode-go":{"baseUrl":"https://…/v1","modelMap":{"session-model":"endpoint-model"}}}.
+ * {"opencode-go":{"baseUrl":"https://…/v1","modelMap":{"session-model":"endpoint-model"},"keyIndexes":[1]}}.
  *
- * NO CREDENTIAL LIVES IN THIS MAP. A mapping only chooses a destination and a
- * model translation; the configured CLAUDE_MEM_OPENAI_COMPAT_API_KEY /
- * CLAUDE_MEM_OPENAI_COMPAT_API_KEYS pool stays the only credential store, so an
- * unknown field such as `apiKey` is dropped with a warning instead of being
- * read. The setting is file/env only (never the HTTP settings API),
+ * NO CREDENTIAL LIVES IN THIS MAP. A mapping only chooses a destination, a
+ * model translation and which keys of the configured
+ * CLAUDE_MEM_OPENAI_COMPAT_API_KEY / CLAUDE_MEM_OPENAI_COMPAT_API_KEYS pool that
+ * destination may receive (`keyIndexes`, 0-based positions in that pool). The
+ * pool stays the only credential store, so an unknown field such as `apiKey`
+ * is dropped with a warning instead of being read. The setting is file/env only (never the HTTP settings API),
  * empty means off, and it is capped so one bad value cannot grow unbounded.
  *
  * One parse for every consumer, so validation warnings and dispatch agree.
  */
+
+import { MAX_POOL_KEYS } from './api-key-pool.js';
 
 export const MAX_SESSION_ENDPOINTS = 32;
 export const MAX_SESSION_MODEL_MAP_ENTRIES = 64;
@@ -21,6 +24,13 @@ const SESSION_ENDPOINTS_SETTING = 'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS';
 export interface OpenAICompatSessionEndpoint {
   baseUrl: string;
   modelMap?: Readonly<Record<string, string>>;
+  /**
+   * 0-based positions in the configured key pool that this endpoint may
+   * receive. Absent means the entry names no key, which the provider accepts
+   * only while the pool holds at most one key, so one vendor's key is never
+   * rotated onto another vendor's endpoint.
+   */
+  keyIndexes?: readonly number[];
 }
 
 export interface ParsedOpenAICompatSessionEndpoints {
@@ -100,7 +110,7 @@ export function parseOpenAICompatSessionEndpoints(raw: unknown): ParsedOpenAICom
   if (typeof raw !== 'string') {
     // An object written directly in settings.json is the common mistake; the
     // setting is the JSON TEXT, so name the string, not another object.
-    return { endpoints, warning: invalidValueWarning('must be a JSON string containing an object mapping a provider id to { baseUrl, modelMap? }') };
+    return { endpoints, warning: invalidValueWarning('must be a JSON string containing an object mapping a provider id to { baseUrl, modelMap?, keyIndexes? }') };
   }
   const text = raw.trim();
   if (text === '') return { endpoints };
@@ -112,7 +122,7 @@ export function parseOpenAICompatSessionEndpoints(raw: unknown): ParsedOpenAICom
     return { endpoints, warning: invalidValueWarning('is not valid JSON') };
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return { endpoints, warning: invalidValueWarning('must be a JSON object mapping a provider id to { baseUrl, modelMap? }') };
+    return { endpoints, warning: invalidValueWarning('must be a JSON object mapping a provider id to { baseUrl, modelMap?, keyIndexes? }') };
   }
 
   const ignoredEntries = new Set<string>();
@@ -173,13 +183,24 @@ export function parseOpenAICompatSessionEndpoints(raw: unknown): ParsedOpenAICom
       continue;
     }
 
-    if (Object.keys(entry).some((field) => field !== 'baseUrl' && field !== 'modelMap')) {
+    if (Object.keys(entry).some((field) => field !== 'baseUrl' && field !== 'modelMap' && field !== 'keyIndexes')) {
       // A field this map does not define, typically an `apiKey`: ignored, and
       // the provider id is named without recopying the field name or its value.
       report(providerID, 'fields');
     }
 
-    const endpoint: { baseUrl: string; modelMap?: Record<string, string> } = { baseUrl };
+    const endpoint: { baseUrl: string; modelMap?: Record<string, string>; keyIndexes?: number[] } = { baseUrl };
+    if (Object.hasOwn(entry, 'keyIndexes')) {
+      // The list decides which secrets leave for this host, so a malformed one
+      // drops the whole entry rather than falling back to "every key".
+      const rawIndexes = entry.keyIndexes;
+      if (!Array.isArray(rawIndexes) || rawIndexes.length === 0 || rawIndexes.length > MAX_POOL_KEYS
+        || !rawIndexes.every((index) => Number.isInteger(index) && index >= 0 && index < MAX_POOL_KEYS)) {
+        report(providerID, 'ignored');
+        continue;
+      }
+      endpoint.keyIndexes = [...new Set(rawIndexes as number[])];
+    }
     if (Object.hasOwn(entry, 'modelMap')) {
       const rawMap = entry.modelMap;
       if (typeof rawMap !== 'object' || rawMap === null || Array.isArray(rawMap)) {

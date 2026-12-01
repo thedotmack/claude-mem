@@ -14,8 +14,8 @@ import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.
 /**
  * End-to-end attribution guard for the per-session observer endpoint map.
  *
- * The brief for PR-017 asks that observations stored from two mapped sessions
- * carry the model that actually served each one. generated_by_model is written
+ * Observations stored from two mapped sessions must carry the model that
+ * actually served each one. generated_by_model is written
  * by the storage path from the model on the wire, so this drives the real
  * SessionManager (queue -> iterator -> provider -> ResponseProcessor ->
  * SessionStore) against two loopback endpoints and reads the column back.
@@ -82,6 +82,8 @@ describe('OpenAI-compatible served-model attribution', () => {
         'provider-b': {
           baseUrl: `http://127.0.0.1:${serverB.port}/v1`,
           modelMap: { 'host-model-b': ENDPOINT_MODEL_B },
+          // Pool: [fixture-key, cm_pro_fixture, fixture-key-2]; B takes the last.
+          keyIndexes: [2],
         },
       }),
       CLAUDE_MEM_OBSERVE_BARE_PROMPTS: 'false',

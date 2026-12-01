@@ -66,6 +66,18 @@ export const OWN_MODEL_NOT_SERVED_CODE = 'own_model_not_served';
 export const DEFAULT_MODEL_DISABLED_CODE = 'default_model_disabled';
 
 /**
+ * `code` on the unrecoverable stop that replaces an `auth_invalid`,
+ * `quota_exhausted` or `rate_limit` answer from an endpoint chosen by a
+ * CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS entry. The map holds no credential
+ * of its own, so that refusal says nothing about the default endpoint: booking
+ * it as the provider-wide auth cooldown or quota breaker would stop every
+ * OpenAI-compatible session, mapped or not. It shares the
+ * `auth:host_model_not_served` abort reason, so the batch is discarded with no
+ * replay, and the provider sets that mapping aside until the worker restarts.
+ */
+export const SESSION_ENDPOINT_REFUSED_CODE = 'session_endpoint_refused';
+
+/**
  * What one paid send ended as, for the "never pay twice" rule (xAI SDK retry
  * rules; retry.ts decides from it):
  *  - `refused_before_work`: the backend said no before doing anything (a 429,
