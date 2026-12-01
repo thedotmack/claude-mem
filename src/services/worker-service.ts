@@ -1323,13 +1323,15 @@ export class WorkerService implements WorkerRef {
       // count the health endpoint reports.
       const cloudSyncForPull = this.dbManager.getCloudSync();
       const pullDeviceId = cloudSyncForPull?.status().deviceId ?? '';
-      if (cloudSyncForPull && pullDeviceId !== '') {
+      // Pulls carry the token, so they use only the hub URL CloudSync validated.
+      const pullHubUrl = cloudSyncForPull?.requestHubUrl() ?? null;
+      if (cloudSyncForPull && pullDeviceId !== '' && pullHubUrl) {
         const syncApply = new SyncApply(this.dbManager.getConnection(), {
           deviceId: pullDeviceId,
           chromaSync: this.dbManager.getChromaSync(),
         });
         this.syncClient = new SyncClient(syncApply, {
-          hubUrl: settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL,
+          hubUrl: pullHubUrl,
           token: settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN,
           userId: settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
           deviceId: pullDeviceId,

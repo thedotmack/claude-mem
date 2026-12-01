@@ -116,12 +116,17 @@ export class DatabaseManager {
       const deviceId = this.cloudSync.status().deviceId;
       this.syncRecoveryReader = new SyncRecoveryReader(DB_PATH, deviceId, () => this.cloudSync!.recoveryFlags());
       initializeConflictRecoverySchema(this.db);
-      this.syncConflictRecovery = new SyncConflictRecovery(this.db, {
-        deviceId, userId: settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
-        hubUrl: settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL, authToken: settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN,
-        readEvidence: (kind, originLocalId) => this.syncRecoveryReader!.conflictEvidence(kind, originLocalId),
-        listEvidence: limit => this.syncRecoveryReader!.conflicts(limit),
-      });
+      // Repair POSTs carry the token, so they get only the hub URL CloudSync
+      // validated; a refused URL leaves repair unavailable, not pointed at it.
+      const hubUrl = this.cloudSync.requestHubUrl();
+      if (hubUrl) {
+        this.syncConflictRecovery = new SyncConflictRecovery(this.db, {
+          deviceId, userId: settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
+          hubUrl, authToken: settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN,
+          readEvidence: (kind, originLocalId) => this.syncRecoveryReader!.conflictEvidence(kind, originLocalId),
+          listEvidence: limit => this.syncRecoveryReader!.conflicts(limit),
+        });
+      }
     } else {
       // Sync is off: no banner for a feature not in use, and no queue that
       // nothing will ever drain (#4228).
