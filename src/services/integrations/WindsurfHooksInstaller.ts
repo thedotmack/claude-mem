@@ -354,21 +354,31 @@ export function uninstallWindsurfHooks(): number {
 
 function removeClaudeMemHookEntries(): void {
   const parsed = parseJsonWithBom<Partial<WindsurfHooksJson>>(readFileSync(WINDSURF_HOOKS_JSON_PATH, 'utf-8'));
-  const config: WindsurfHooksJson = { hooks: parsed.hooks ?? {} };
+  // Uninstalling claude-mem is not a licence to rewrite the file down to
+  // `{ hooks }`: hooks.json is shared with other tools and with the person, so
+  // every key this installer does not own is carried back unchanged. A file
+  // that held nothing but our hooks and no other key still goes away.
+  // A shape we cannot edit is refused, never coerced to `{}`: the caller then
+  // leaves the file intact instead of deleting it or dropping the value.
+  if (!isPlainObject(parsed)) throw new Error('hooks.json is not an object we can edit');
+  if (parsed.hooks !== undefined && parsed.hooks !== null && !isPlainObject(parsed.hooks)) {
+    throw new Error('"hooks" in hooks.json is not an object we can edit');
+  }
+  const config: Record<string, unknown> = { ...parsed };
+  const hooks = { ...(parsed.hooks ?? {}) } as Record<string, unknown>;
 
   for (const eventName of WINDSURF_HOOK_EVENTS) {
-    const eventHooks = config.hooks[eventName] ?? [];
-    if (eventHooks.length > 0) {
-      config.hooks[eventName] = eventHooks.filter(
-        (hook) => !isClaudeMemWindsurfHook(hook),
-      );
-      if (config.hooks[eventName].length === 0) {
-        delete config.hooks[eventName];
-      }
-    }
+    const eventHooks = hooks[eventName];
+    if (!Array.isArray(eventHooks) || eventHooks.length === 0) continue;
+    const kept = eventHooks.filter((hook) => !isClaudeMemWindsurfHook(hook));
+    if (kept.length === 0) delete hooks[eventName];
+    else hooks[eventName] = kept;
   }
 
-  if (Object.keys(config.hooks).length === 0) {
+  if (Object.keys(hooks).length === 0) delete config.hooks;
+  else config.hooks = hooks;
+
+  if (Object.keys(config).length === 0) {
     unlinkSync(WINDSURF_HOOKS_JSON_PATH);
     console.log(`  Removed hooks.json (no hooks remaining)`);
   } else {
