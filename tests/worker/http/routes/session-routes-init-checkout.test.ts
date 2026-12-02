@@ -466,23 +466,46 @@ describe('session-init carries the per-session observer provider onto the Active
     expect(activeSessions.get(body.sessionDbId)?.observerProvider).toBe('opencode-go');
   });
 
-  it('keeps the last provider when a later prompt arrives without one, and replaces it when one arrives', async () => {
-    // Same rule as observerModel: a prompt that carries no provider is a missed
-    // read, not a session that went back to the configured provider.
+  it('stores the provider only with the model that arrived with it', async () => {
+    // The model and the provider are one host choice: the provider selects the
+    // map entry that translates the model. A provider alone is a missed model
+    // read, and a model alone must not be translated through the provider of
+    // an earlier turn.
     const contentSessionId = 'observer-provider-missed-read';
     const first = await postInit({ contentSessionId, project: 'acme/api', prompt: 'first turn', observerProvider: 'provider-a' });
     const firstJson = await first.json() as any;
     const liveSession = activeSessions.get(firstJson.sessionDbId)!;
-    expect(liveSession.observerProvider).toBe('provider-a');
+    expect(liveSession.observerModel).toBeUndefined();
+    expect(liveSession.observerProvider).toBeUndefined();
 
-    const second = await postInit({ contentSessionId, project: 'acme/api', prompt: 'second turn' });
+    const second = await postInit({ contentSessionId, project: 'acme/api', prompt: 'second turn', observerModel: 'model-b' });
     const secondJson = await second.json() as any;
 
     expect(secondJson).toMatchObject({ skipped: false, status: 'initialized' });
-    expect(activeSessions.get(secondJson.sessionDbId)?.observerProvider).toBe('provider-a');
+    expect(liveSession.observerModel).toBe('model-b');
+    expect(liveSession.observerProvider).toBeUndefined();
 
-    await postInit({ contentSessionId, project: 'acme/api', prompt: 'third turn', observerProvider: 'provider-b' });
+    await postInit({ contentSessionId, project: 'acme/api', prompt: 'third turn', observerModel: 'model-c', observerProvider: 'provider-b' });
+    expect(liveSession.observerModel).toBe('model-c');
     expect(liveSession.observerProvider).toBe('provider-b');
+
+    // A provider without a model changes nothing: the live pair stays the one
+    // the last model arrived with.
+    await postInit({ contentSessionId, project: 'acme/api', prompt: 'fourth turn', observerProvider: 'provider-c' });
+    expect(liveSession.observerModel).toBe('model-c');
+    expect(liveSession.observerProvider).toBe('provider-b');
+
+    // A model-only prompt with the SAME id keeps the provider: the host's
+    // provider read missed once, but nothing makes the stored provider stale.
+    await postInit({ contentSessionId, project: 'acme/api', prompt: 'fifth turn', observerModel: 'model-c' });
+    expect(liveSession.observerModel).toBe('model-c');
+    expect(liveSession.observerProvider).toBe('provider-b');
+
+    // A model-only prompt with a DIFFERENT id clears it: the old provider's
+    // map no longer describes the model this session sends.
+    await postInit({ contentSessionId, project: 'acme/api', prompt: 'sixth turn', observerModel: 'model-d' });
+    expect(liveSession.observerModel).toBe('model-d');
+    expect(liveSession.observerProvider).toBeUndefined();
   });
 
   it('ignores an empty, whitespace-only, oversized, non-string or space-bearing observerProvider', async () => {
@@ -526,5 +549,41 @@ describe('session-init carries the per-session observer provider onto the Active
     expect(duplicateJson).toMatchObject({ skipped: true, reason: 'duplicate' });
     expect(staleSession.observerProvider).toBe('provider-b');
     expect(activeSessions.get(duplicateJson.sessionDbId)?.observerProvider).toBe('provider-b');
+  });
+
+  it('keeps a provider on a same-model retry and clears it when the model changes', async () => {
+    // The retry refreshes the pair like the accepted path: an unchanged model
+    // keeps the provider that translates it, a new model carries its own
+    // provider or none.
+    const firstBody = {
+      contentSessionId: 'observer-provider-duplicate-atomic',
+      project: 'acme/api',
+      prompt: 'repeat atomic exactly',
+      nativePromptId: 'observer-dup-provider-atomic-turn',
+    };
+    const firstResponse = await postInit({ ...firstBody, observerModel: 'first-model', observerProvider: 'provider-a' });
+    const firstJson = await firstResponse.json() as any;
+
+    expect(firstResponse.status).toBe(200);
+    const liveSession = activeSessions.get(firstJson.sessionDbId)!;
+    expect(liveSession.observerProvider).toBe('provider-a');
+
+    // Same model, provider read missed: the provider still describes it.
+    const sameModelResponse = await postInit({ ...firstBody, observerModel: 'first-model' });
+    const sameModelJson = await sameModelResponse.json() as any;
+    expect(sameModelResponse.status).toBe(200);
+    expect(sameModelJson).toMatchObject({ skipped: true, reason: 'duplicate' });
+    expect(liveSession.observerModel).toBe('first-model');
+    expect(liveSession.observerProvider).toBe('provider-a');
+
+    // New model without a provider: the old provider would translate an id it
+    // never saw, so it goes away with the model it described.
+    const retryResponse = await postInit({ ...firstBody, observerModel: 'second-model' });
+    const retryJson = await retryResponse.json() as any;
+
+    expect(retryResponse.status).toBe(200);
+    expect(retryJson).toMatchObject({ skipped: true, reason: 'duplicate' });
+    expect(liveSession.observerModel).toBe('second-model');
+    expect(liveSession.observerProvider).toBeUndefined();
   });
 });

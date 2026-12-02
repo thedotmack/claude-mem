@@ -251,12 +251,18 @@ The map is read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` is
 `'true'` and the prompt carries both a model and a provider. An absent provider
 keeps the configured endpoint and sends the id as-is. When an entry exists,
 `baseUrl` replaces the configured endpoint for that session only, and
-`modelMap` translates the host model id, and the configured fallback when the
-host id is set aside, into the id that endpoint serves; an id the map does not
-name is sent as-is. `requiresApiKey` is re-evaluated from the
+`modelMap` translates the host model id, the host's title/small model used by
+the summary tier, an explicit `CLAUDE_MEM_TIER_SUMMARY_MODEL`, and the
+configured fallback when the host id is set aside, into the id that endpoint
+serves; an id the map does not name is sent as-is. A translation this endpoint
+already refused is skipped like any refused id, so the configured id is sent
+verbatim instead. `requiresApiKey` is re-evaluated from the
 mapped URL, so a mapped hosted endpoint still needs a key and a mapped local
 endpoint does not. The map accepts up to 32 providers and up to 64 `modelMap`
-entries per provider; extra entries are ignored with one warning.
+entries per provider; extra entries are ignored with one warning. A `modelMap`
+key or value that is blank, contains whitespace or a control character, or
+exceeds 200 characters is dropped and reported once; the entry's remaining
+pairs still apply.
 
 The model precedence for a mapped session is: the session's model (with the
 opt-in on), then `CLAUDE_MEM_OPENAI_COMPAT_MODEL`, then the host-configured
@@ -276,7 +282,10 @@ receives its own key. An entry without `keyIndexes` is used only while the pool
 holds at most one key; with more, it is ignored with one warning, so one
 vendor's key is never rotated onto another vendor's endpoint. A malformed
 `keyIndexes` ignores the entry. A mapped cmem gateway takes only one `cm_pro_`
-key (or none), and a `cm_pro_` key never goes to any other host.
+key (or none), and a `cm_pro_` key never goes to any other host. A mapped
+`http://` URL sends that key pool in clear text, exactly like
+`CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`; use it only for a loopback, private-network
+or otherwise trusted endpoint.
 
 Each mapped endpoint keeps its own key cooldowns, so a key it refuses still
 works on the configured endpoint. When a mapped endpoint answers with an
