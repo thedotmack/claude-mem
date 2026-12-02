@@ -2,8 +2,7 @@
 
 A minimal container for exercising claude-mem end-to-end without polluting your
 host. Not a dev environment — just enough to boot `claude` with the locally-built
-plugin and capture observations into a throwaway SQLite DB you can inspect
-afterwards.
+plugin and inspect the files it writes to the mounted data directory.
 
 ## Files
 
@@ -11,30 +10,38 @@ afterwards.
 |------|---------|
 | `Dockerfile` | Image definition (node:20-trixie + Bun + uv + Claude Code CLI + local `plugin/`) |
 | `build.sh` | Runs `npm run build` then `docker build`. Tag defaults to `claude-mem:basic`. |
-| `entrypoint.sh` | Runs inside the container. Seeds OAuth creds into `$HOME/.claude/` if mounted, then `exec "$@"`. |
-| `run.sh` | Host-side launcher. Extracts creds (Keychain → file → env), mounts a persistent data dir, drops you into an interactive shell. |
+| `entrypoint.sh` | Runs inside the container. Copies mounted OAuth credentials, then starts the server, worker, or shell. |
+| `run.sh` | Host-side launcher. Uses an API key or extracts OAuth credentials, mounts a persistent data directory, and uses the image's default server mode. |
 
 ## Quick start
 
+Build the image from the repository root:
+
 ```bash
-# From the repo root:
 docker/claude-mem/build.sh
-docker/claude-mem/run.sh
 ```
 
-`run.sh` drops you into `bash` inside the container with `claude` on `PATH` and
-the plugin pre-staged at `/opt/claude-mem`. Launch it with:
+The image starts the server by default, including when launched with `run.sh`.
+For a local shell with an existing `ANTHROPIC_API_KEY` in your environment,
+select shell mode explicitly:
+
+```bash
+mkdir -p .docker-claude-mem-data
+docker run --rm -it \
+  -e CLAUDE_MEM_CONTAINER_MODE=shell \
+  -e ANTHROPIC_API_KEY \
+  -v "$PWD/.docker-claude-mem-data:/home/node/.claude-mem" \
+  claude-mem:basic
+```
+
+Inside the shell, launch Claude Code with the staged plugin:
 
 ```bash
 claude --plugin-dir /opt/claude-mem
 ```
 
-On exit, the SQLite DB survives at `./.docker-claude-mem-data/claude-mem.db` on
-the host — inspect with:
-
-```bash
-sqlite3 .docker-claude-mem-data/claude-mem.db 'select count(*) from observations'
-```
+Files written under `/home/node/.claude-mem` remain in
+`./.docker-claude-mem-data` on the host after the shell exits.
 
 ## What's in the image
 
@@ -93,22 +100,14 @@ deletes the temp file when `run.sh` returns — `docker run` is deliberately **n
 If no auth source is found, `run.sh` exits with an error pointing you at
 `claude login` or `ANTHROPIC_API_KEY`.
 
-## Manual invocation (without `run.sh`)
+## Shell mode with an OAuth credentials file
 
 ```bash
 docker run --rm -it \
-  -v $(mktemp -d):/home/node/.claude-mem \
+  -v "$(mktemp -d):/home/node/.claude-mem" \
+  -e CLAUDE_MEM_CONTAINER_MODE=shell \
   -e CLAUDE_MEM_CREDENTIALS_FILE=/auth/.credentials.json \
   -v /path/to/creds.json:/auth/.credentials.json:ro \
-  claude-mem:basic
-```
-
-Or with API key auth:
-
-```bash
-docker run --rm -it \
-  -v $(mktemp -d):/home/node/.claude-mem \
-  -e ANTHROPIC_API_KEY \
   claude-mem:basic
 ```
 
@@ -119,14 +118,17 @@ docker run --rm -it \
 | `TAG` | `build.sh`, `run.sh` | Override image tag (default `claude-mem:basic`). |
 | `HOST_MEM_DIR` | `run.sh` | Override host path for the persistent `.claude-mem` volume (default `$REPO_ROOT/.docker-claude-mem-data`). |
 | `ANTHROPIC_API_KEY` | `run.sh`, entrypoint | API-key auth. Skips the OAuth creds extraction. |
+| `CLAUDE_MEM_CONTAINER_MODE` | entrypoint | Select `server` (default), `worker`, or `shell`. Pass `-e CLAUDE_MEM_CONTAINER_MODE=shell` to `docker run` for a shell or a custom command. |
 | `CLAUDE_MEM_CREDENTIALS_FILE` | entrypoint | Path (inside the container) to a mounted OAuth creds JSON. Copied to `$HOME/.claude/.credentials.json` at startup. |
 
 ## Passing args through
 
-Anything after `run.sh` is forwarded to the container as the command:
+The entrypoint runs a custom command only in shell mode. Appending arguments to
+`run.sh` leaves the entrypoint in server mode, so it does not run that command.
+To check that Claude Code is installed without starting it:
 
 ```bash
-docker/claude-mem/run.sh claude --plugin-dir /opt/claude-mem --print "what did we learn yesterday?"
+docker run --rm -e CLAUDE_MEM_CONTAINER_MODE=shell claude-mem:basic bash -c 'command -v claude'
 ```
 
 ## Cleanup
