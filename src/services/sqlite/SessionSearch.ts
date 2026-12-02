@@ -745,6 +745,7 @@ export class SessionSearch {
     ]);
     const filterOptions = { ...filters };
     delete filterOptions.type;
+    delete filterOptions.concepts;
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filterOptions, filterParams, 's');
     const orderClause = orderBy === 'date_asc'
