@@ -158,10 +158,12 @@ describe('setup bottom row Back', () => {
 });
 
 describe('setup scan bottom row', () => {
-  it('offers nothing to press forward while the scan runs: the page moves on by itself when it finishes', () => {
+  it('offers no forward action while the scan reads: the page moves on by itself when it finishes', () => {
     const running = app.renderScan('reading', { back: { onBack: () => {}, waitsFor: 'scan' } });
     expect(filledButtons(running)).toEqual([]);
     expect(running).not.toContain('Continue');
+    // At 98% the outline Continue is the one way on (scan-screen tests it); the filled action stays the consent one.
+    expect(filledButtons(app.renderScan('organizing')).join('')).not.toContain('primary');
     // The done state, seen only on the way Back from the Reveal, has its Continue.
     expect(filledButtons(app.renderScan('done')).join('')).toContain('primary');
     expect(app.renderScan('done')).toContain('Continue');

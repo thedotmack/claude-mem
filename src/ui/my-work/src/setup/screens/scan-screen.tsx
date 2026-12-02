@@ -3,16 +3,17 @@ import { ArrowRightIcon, CheckIcon } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { uploadTooLarge, type SetupFailure, type SetupScanPhase, type SetupScanView } from '../setup-data'
-import { scanAgentStatus } from '../setup-scan-status'
+import { organizingStatus, scanAgentStatus } from '../setup-scan-status'
+import type { WorkerExtraction } from '../setup-reveal'
 import { PageHeading, SETUP_WAITING_LINE_ID, SetupActions, SetupButton, SetupError, ToolMark, type SetupBack } from './shared'
 
 /** PROTO savings.js status phrases, one per scan phase. A stopped scan says what happened in its own alert instead. */
-const STATUS: Record<SetupScanPhase, string | null> = {
+// Organizing is worded per pass by organizingStatus() below, so its static phrase would be a second definition.
+const STATUS: Record<Exclude<SetupScanPhase, 'organizing'>, string | null> = {
   idle: 'Finding your recent work.',
   reading: 'Finding your recent work.',
   checking: 'Finding the context behind your work.',
   saving: 'Preparing your overview.',
-  organizing: 'Finding your focus areas with your own AI.',
   'awaiting-consent': null,
   uploading: 'Discovering your work, rules and focus…',
   done: 'Your scan is done. Continue to see what it found.',
@@ -27,8 +28,10 @@ const STATUS: Record<SetupScanPhase, string | null> = {
  * A stopped scan keeps its outcome, its two ways on and the usage tick box together in the one panel (design pass
  * Phase 12, Codex D15); a scan that could not start draws no meter beside the failure (it would read 0%).
  */
-export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload, consentError, consentSending, preferenceError, onRetry, retrying, retryError, onSkip, onContinue }: {
+export function ScanScreen({ scan, organizingStep, back, onImproveProductChange, onConfirmUpload, consentError, consentSending, preferenceError, onRetry, retrying, retryError, onSkip, onContinue, onContinueScan, continueError, continuing }: {
   scan: SetupScanView
+  /** Which of the owner's own AI's passes is running, while the scan sits at 98% (the work view's extraction step). */
+  organizingStep?: WorkerExtraction['step']
   back?: SetupBack | null
   onImproveProductChange: (improveProduct: boolean) => void
   onConfirmUpload: (upload: boolean, agents?: string[]) => void
@@ -41,6 +44,10 @@ export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload
   /** "Skip the scan" after it stopped: setup goes on without it, and nothing is sent. */
   onSkip?: () => void
   onContinue?: () => void
+  /** The 98% Continue: ends the wait for the owner's own AI and goes on; the refresh keeps running. */
+  onContinueScan?: () => void
+  continueError?: SetupFailure | null
+  continuing?: boolean
 }) {
   const { t } = useI18n()
   const detected = scan.agents.filter((agent) => agent.detected)
@@ -56,9 +63,9 @@ export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload
   // The same rule as the alert's title: the start itself failed (an error kind) or nothing was read yet (0%).
   const couldNotStart = stopped && (!!scan.errorKind || scan.percent === 0)
   const count = (prompts: number) => interpolate(t('{count} messages'), { count: prompts.toLocaleString('en-US') })
-  const status = STATUS[scan.phase]
-  // While the scan runs the row has nothing to press forward (the page moves on by itself), so its only line is
-  // Back's reason, which the bottom row words (BACK_WAIT_WORDS).
+  // At 98% the line follows the refresh as each part lands instead of holding one sentence (#6615).
+  const status = scan.phase === 'organizing' ? organizingStatus(organizingStep ?? null) : STATUS[scan.phase]
+  // While the scan runs, Back waits (the page moves on by itself); the 98% Continue below is the one way forward.
   const waiting = tooLarge ? t('Choose fewer tools or turn off recent conversations to continue.') : undefined
   return (
     <section aria-labelledby="scan-title">
@@ -88,6 +95,7 @@ export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload
           </div>
         )}
         {status && <p className="scan-status" role="status" aria-live="polite">{t(status)}</p>}
+        {scan.phase === 'organizing' && continueError && <SetupError title={t('Couldn’t end the wait.')} failure={continueError} />}
         {stopped && <div className="scan-outcome">
           {retryError
             ? <SetupError title={t('Couldn’t start the scan again.')} failure={retryError} />
@@ -146,6 +154,8 @@ export function ScanScreen({ scan, back, onImproveProductChange, onConfirmUpload
       <SetupActions back={back} waiting={waiting}>
         {asking && <SetupButton aria-disabled={tooLarge || consentSending || undefined} aria-describedby={tooLarge ? SETUP_WAITING_LINE_ID : undefined}
           onClick={() => onConfirmUpload(chosen.length > 0, chosen)}>{chosen.length > 0 ? t('Find my focus areas') : t('Continue with new work')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
+        {/* 98% is not a dead end: it ends the wait at once, the refresh keeps running, and setup goes on (#6615). */}
+        {scan.phase === 'organizing' && onContinueScan && <SetupButton look="outline" busy={continuing} busyLabel={t('Continuing…')} onClick={onContinueScan}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
         {scan.phase === 'done' && onContinue && <SetupButton onClick={onContinue}>{t('Continue')} <ArrowRightIcon aria-hidden="true" /></SetupButton>}
       </SetupActions>
     </section>
