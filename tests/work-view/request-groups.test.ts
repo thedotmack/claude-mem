@@ -303,6 +303,19 @@ describe('overall requests and progress reviews', () => {
   expect(retry({ state: 'in-progress', percent: 50, shippedAt: null, ownerMove: { what: 'Merge it.', since: null } }).review.ownerMove).toEqual({ what: 'Merge it.', since: null });
 });
 
+  it('on the retry a bad since on an open request still refuses, and a missing list is not a drop (#6645)', () => {
+  const groups = { g_000000000001: { title: 'Cards' } };
+  const reviewBasis = { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] };
+  const retryOptions = () => ({ coerce: true, coercedFields: new Set<string>(), droppedPreferences: new Set<string>() });
+  // The move itself is legitimate on an open request, so a bad since there is still the model's to fix.
+  expect(() => validateProgress({ groupId: 'g_000000000001', state: 'in-progress', percent: 90, summary: 'Under way.', ownerMove: { what: 'Reply.', since: 'last week' }, reviewBasis }, groups, retryOptions())).toThrow('ownerMove.since must be an ISO date or null.');
+  // An undefined list already reads as no list, so nothing is reported as dropped.
+  const options = retryOptions();
+  const review = validateProgress({ groupId: 'g_000000000001', state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z', summary: 'Cards merged and released.', reviewBasis, outcome: { regressions: undefined } }, groups, options) as any;
+  expect(review.outcome.regressions).toEqual([]);
+  expect([...options.coercedFields]).toEqual([]);
+});
+
   it('a review citing one piece of evidence as a plain string is kept, not thrown (Oct 25)', () => {
   const groups = { g_000000000001: { title: 'Cards' } };
   const base = { groupId: 'g_000000000001', state: 'in-progress', percent: 40, summary: 'Cards under way.', reviewBasis: { checkedThrough: '2026-10-04T00:00:00Z', conversations: [key('a')] } };

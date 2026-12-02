@@ -49,6 +49,19 @@ function postScan(headers: Record<string, string> = { 'Content-Type': 'applicati
   return fetch(`${origin}/api/setup/scan`, { method: 'POST', headers, body });
 }
 
+function postContinue(headers: Record<string, string> = { 'Content-Type': 'application/json', Origin: origin }) {
+  return fetch(`${origin}/api/setup/scan/continue`, { method: 'POST', headers });
+}
+
+/** Waits for the scan to reach a phase the test can only observe through its own state. */
+async function untilPhase(scan: SetupScan, phase: string) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    if (scan.state().phase === phase) return scan.state();
+    await Bun.sleep(10);
+  }
+  throw new Error(`The scan never reached ${phase}; it is ${scan.state().phase}.`);
+}
+
 /** Reads `setup-scan` events from the work view stream until one reports done. */
 async function scanEventsUntilDone(connected: () => void): Promise<any[]> {
   const controller = new AbortController();
@@ -137,5 +150,22 @@ describe('setup scan endpoints', () => {
       ['antigravity-cli', 'Antigravity CLI', true, 2, 0, 2],
       ['opencode', 'OpenCode', true, 1, 0, 1],
     ]);
+  });
+
+  it('ends the 98% wait from the page and refuses that Continue from outside it', async () => {
+    const setupScan = scanWithFixtures();
+    // The owner's own AI never answers: the scan waits at 98% until the page's Continue ends that wait.
+    setupScan.setLocalExtractor(() => new Promise(() => {}));
+    await start(setupScan);
+    expect((await postScan()).status).toBe(202);
+    expect(await untilPhase(setupScan, 'organizing')).toMatchObject({ percent: 98, done: false });
+
+    expect((await postContinue({ 'Content-Type': 'application/json', Origin: 'https://evil.example' })).status).toBe(403);
+
+    const continued = await postContinue();
+    expect(continued.status).toBe(200);
+    // The answer is the finished scan, so the page's Continue can leave the scan in the same click.
+    expect(await continued.json()).toMatchObject({ phase: 'done', done: true, percent: 100, error: null });
+    expect(setupScan.state()).toMatchObject({ phase: 'done', done: true });
   });
 });
