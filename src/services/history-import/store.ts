@@ -1,9 +1,9 @@
-import { createHash } from 'node:crypto';
 import type { ParsedObservation } from '../../sdk/parser.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { hasStorableTitle } from '../sqlite/observations/store.js';
 import type { HistoricalChat } from './chat-shape.js';
+import { historyContentId } from './content-id.js';
 import type { ReplayReceipt, ReplayUnit } from './replay.js';
 
 type DatedSource = Pick<ReplayUnit, 'key' | 'source' | 'conversationId' | 'messageId' | 'project' | 'projectId' | 'projectOrigin' | 'at' | 'sourceDigest'>;
@@ -67,9 +67,7 @@ export class HistoryReplayStore {
       }
 
       const platform = normalizePlatformSource(unit.source);
-      const contentId = 'history-' + createHash('sha256').update(JSON.stringify([
-        unit.source, unit.conversationId, unit.projectId ?? null, unit.project,
-      ])).digest('hex');
+      const contentId = historyContentId(unit.source, unit.conversationId, unit.projectId ?? null, unit.project);
       const deletedAt = this.store.getSessionDeletedAtEpochMs(platform, contentId);
       let ids: number[] = [];
       if (observations.length && (deletedAt === null || unit.at > deletedAt)) {

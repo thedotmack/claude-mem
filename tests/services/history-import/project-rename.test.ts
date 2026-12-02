@@ -48,6 +48,22 @@ for (const legacy of [false, true]) {
   });
 }
 
+test('an upgrade does not bind a group to a project renamed after import', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cmem-project-remap-'));
+  const path = join(dir, 'history.db');
+  let store = new SessionStore(path);
+  try {
+    await replay(store, 'Alpha', [first]);
+    store.db.run(`UPDATE observations SET project = 'Renamed'`);
+    store.db.exec('DROP TABLE IF EXISTS history_replay_projects; DELETE FROM schema_versions WHERE version = 78; PRAGMA user_version = 77');
+    store.close();
+    store = new SessionStore(path);
+    expect(store.db.query('SELECT COUNT(*) AS n FROM history_replay_projects').get()).toEqual({ n: 0 });
+    expect(await replay(store, 'Alpha', [first, second])).toMatchObject({ existing: 1, stored: 1 });
+    expect(store.db.query('SELECT project FROM history_replay_projects').all()).toEqual([{ project: 'Alpha' }]);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('remembers the project when the first imported turn was a skip', async () => {
   const store = new SessionStore(':memory:');
   try {
