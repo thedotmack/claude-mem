@@ -379,4 +379,6 @@ export const setupPtBr: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': '{today} hoje e depois {price} por ano. Sem período de teste.',
   'We found {count} focus area in your work.': 'Encontramos {count} área de foco no seu trabalho.',
   'We found {count} focus areas in your work.': 'Encontramos {count} áreas de foco no seu trabalho.',
+  'Continuing…': 'Continuando…',
+  'Couldn’t end the wait.': 'Não foi possível encerrar a espera.',
 };
