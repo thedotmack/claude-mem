@@ -34,6 +34,14 @@ describe('historical export file selection', () => {
     ]);
   });
 
+  it.each([true, false])('ignores macOS root metadata when detecting a wrapper (metadata first: %s)', async first => {
+    const archive = join(root, 'export.zip');
+    const metadata = { '.DS_Store': Buffer.from('metadata') };
+    const contents = { 'export/conversations.json': Buffer.from('[]') };
+    await writeFile(archive, zipOf(first ? { ...metadata, ...contents } : { ...contents, ...metadata }));
+    expect(await read(archive)).toEqual([{ name: 'conversations.json', value: [] }]);
+  });
+
   it.each(['', 'work/'])('reads native JSONL from the archive root or one wrapper (%s)', async prefix => {
     const archive = join(root, 'native.zip');
     await writeFile(archive, zipOf({

@@ -108,7 +108,7 @@ async function* readZip(path: string): AsyncGenerator<ExportFile> {
     let commonFolder: string | null | undefined;
     for await (const entry of zip.eachEntry()) {
       const name = entry.fileName;
-      if (name.endsWith('/') || name.startsWith('__MACOSX/')) continue;
+      if (name.endsWith('/') || name.startsWith('__MACOSX/') || name === '.DS_Store') continue;
       const slash = name.indexOf('/');
       const folder = slash < 0 ? null : name.slice(0, slash);
       commonFolder = commonFolder === undefined || commonFolder === folder ? folder : null;
