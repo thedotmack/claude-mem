@@ -43,6 +43,8 @@ optional.
    this session. To make pairing permanent, repackage — zip the plugin
    directory as `<plugin-name>.plugin` and send it to the user to re-install
    (the cowork-plugin skill's packaging flow). Tell the user this is why.
+   Also tell them the `.plugin` file contains their sync token: keep it to
+   themselves and don't share or upload it.
 3. If this machine also has a local claude-mem install (a `~/.claude-mem/`
    directory exists), write the same values to
    `~/.claude-mem/settings.json` with mode 0600 (`CLAUDE_MEM_CLOUD_SYNC_TOKEN`,
