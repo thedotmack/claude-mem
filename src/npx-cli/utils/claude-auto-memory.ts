@@ -4,12 +4,11 @@ import { readFlatSettings } from './settings.js';
 
 const OWNERSHIP_KEY = 'CLAUDE_MEM_CLAUDE_AUTO_MEMORY_DISABLED';
 
-/** True only when an install of claude-mem wrote the override itself. */
+/** True only when an install of claude-mem wrote the override itself. An unreadable record leaves the override in place. */
 export function ownsClaudeAutoMemoryOverride(settingsPath: string = USER_SETTINGS_PATH): boolean {
   try {
     return readFlatSettings(settingsPath)?.[OWNERSHIP_KEY] === 'true';
-  } catch (error: unknown) {
-    console.warn('[auto-memory] Could not read the ownership record, leaving the override in place:', error instanceof Error ? error.message : String(error));
+  } catch {
     return false;
   }
 }
