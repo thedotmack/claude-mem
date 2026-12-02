@@ -390,6 +390,22 @@ describe('setup prompt scan: organizing with the owner\'s own AI', () => {
     expect(scan.state()).toMatchObject({ phase: 'done', error: null });
   });
 
+  it('Continue ends the wait at once and the refresh keeps running in the background', async () => {
+    const { scan, phase, settle, calls } = organizingScan(60_000);
+    scan.start();
+    await phase('organizing');
+    // The page's Continue must answer the finished scan, not the organizing state it interrupts.
+    expect(await scan.continueNow()).toMatchObject({ phase: 'done', done: true, percent: 100, error: null });
+    expect(calls()).toBe(1);
+    // The refresh was not abandoned with the wait: a new scan joins it instead of starting a second one.
+    scan.start();
+    await phase('organizing');
+    expect(calls()).toBe(1);
+    settle(true);
+    await Bun.sleep(0);
+    expect(scan.state()).toMatchObject({ phase: 'done', error: null });
+  });
+
   it('a second scan joins the refresh still running in the background instead of starting another', async () => {
     const { scan, phase, settle, calls } = organizingScan(15);
     scan.start();

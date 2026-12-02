@@ -902,7 +902,7 @@ Control how observations appear in the context:
 **Full Observations**:
 | Setting | Default | Options | Description |
 |---------|---------|---------|-------------|
-| **Count** | 5 | 0-20 | How many observations show expanded details |
+| **Count** | 0 | 0-20 | How many observations show expanded details |
 | **Field** | narrative | narrative, facts | Which field to expand |
 
 The most recent N observations (set by Count) show their full narrative or facts. Remaining observations show only title, type, and token counts in a compact table format.
@@ -910,8 +910,8 @@ The most recent N observations (set by Count) show their full narrative or facts
 **Token Economics** (toggles):
 | Setting | Default | Description |
 |---------|---------|-------------|
-| **Read cost** | true | Show tokens to read each observation |
-| **Work investment** | true | Show tokens spent creating the observation |
+| **Read cost** | false | Show tokens to read each observation |
+| **Work investment** | false | Show tokens spent creating the observation |
 
 Token economics help you understand the value of cached observations vs. re-reading files.
 
@@ -931,10 +931,10 @@ missing fields add no content. The setup Token Savings page uses the same estima
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| **Model** | sonnet | AI model for generating observations |
+| **Model** | haiku | AI model for generating observations |
 | **Worker Port** | `37700 + (uid % 100)` | Port for background worker service (override with `CLAUDE_MEM_WORKER_PORT`) |
 | **MCP search server** | true | Enable Model Context Protocol search tools |
-| **Include last summary** | false | Add previous session's summary to context |
+| **Include last summary** | true | Add previous session's summary to context |
 | **Include last message** | false | Add previous session's final message |
 | **Block full-file reads** | true | Block whole-file Reads of code files of 32 KB and up that have observation history ([File Read Gate](/file-read-gate)) |
 

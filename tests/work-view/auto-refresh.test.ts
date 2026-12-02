@@ -1759,6 +1759,39 @@ describe('a group left without a review (#6432)', () => {
     } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('a review re-sent on the retry with an unusable level, a non-list regressions, and an ownerMove on a shipped request is saved without those fields, and the later steps run (#6645)', async () => {
+    const dir = scratchDir('auto-refresh-review-resent-bad-fields');
+    const database = fixtureDatabase();
+    try {
+      const task = buildRefreshTask(threeDueRequests(dir, database));
+      const shippedGroup = groupIdFor(key('a'));
+      const laterSteps: string[] = [];
+      let reviewAsks = 0;
+      // The same review comes back on the retry, its three unusable fields unchanged: a level outside the
+      // enum, regressions as a plain string, and an owner's move on a request already reviewed as shipped.
+      const resent = (show: { groupId: string; reviewBasis: unknown }) => ({
+        groupId: show.groupId, state: 'shipped', percent: 100, shippedAt: '2026-10-03T00:00:00Z',
+        summary: 'Feature a shipped.', reviewBasis: show.reviewBasis,
+        ownerMove: { what: 'Merge the follow-up once it looks right to you.', since: '2026-10-03T00:00:00Z' },
+        outcome: { usage: { level: 'popular', text: 'Opened daily.', evidence: [] }, value: null, regressions: 'none', changes: [] },
+      });
+      const result = await task.run(async (prompt: string) => {
+        if (!prompt.includes('Do only section 2')) { laterSteps.push(prompt); return defaultAnswer(prompt); }
+        reviewAsks++;
+        return JSON.stringify({ reviews: showsIn(prompt).map(show => show.groupId === shippedGroup ? resent(show) : reviewOf(show)) });
+      }, 'claude-code');
+      expect(reviewAsks).toBe(2);
+      expect(result).toContain('3 requests reviewed (3 fields trimmed or dropped after retry)');
+      expect(laterSteps.length).toBeGreaterThan(0);
+      const saved = readLedger(dir).progress[shippedGroup] as any;
+      expect(saved.state).toBe('shipped');
+      expect(Object.hasOwn(saved, 'ownerMove')).toBe(false);
+      expect(saved.outcome.usage).toBeNull();
+      expect(saved.outcome.regressions).toEqual([]);
+      expect(task.groupsLeftWithoutReview).toBe(0);
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('a review refused for ownerMove on a shipped request, a bad usage level and non-list regressions, then left out of the retry, is saved without them (#6645)', async () => {
     const dir = scratchDir('auto-refresh-review-refused-fields-left-out');
     const database = fixtureDatabase();

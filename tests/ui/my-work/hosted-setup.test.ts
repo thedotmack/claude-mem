@@ -18,8 +18,8 @@ const compiled = buildSync({
       export const renderInstall = (install) => renderToStaticMarkup(<InstallScreen install={install} onInstall={async () => {}} />);
       export { SAMPLE_REQUESTS } from './src/data';
       export { SAMPLE_FOCUS_AREAS } from './src/data-goals';
-      export const renderScan = (scan, preferenceError = null, retrying = false, retryError = null, consentError = null, consentSending = false) => renderToStaticMarkup(
-        <ScanScreen scan={scan} onImproveProductChange={() => {}} onConfirmUpload={() => {}} consentError={consentError} consentSending={consentSending} preferenceError={preferenceError} onRetry={() => {}} retrying={retrying} retryError={retryError} />
+      export const renderScan = (scan, preferenceError = null, retrying = false, retryError = null, consentError = null, consentSending = false, extra = {}) => renderToStaticMarkup(
+        <ScanScreen scan={scan} onImproveProductChange={() => {}} onConfirmUpload={() => {}} consentError={consentError} consentSending={consentSending} preferenceError={preferenceError} onRetry={() => {}} retrying={retrying} retryError={retryError} {...extra} />
       );
     `,
   },
@@ -272,6 +272,35 @@ describe('hosted setup scan control', () => {
     expect(consent).toContain('session IDs, project names, folder paths and timestamps');
     expect(app.renderScan(scan({ phase: 'saving' }))).not.toContain('disabled=""');
     expect(app.renderScan(scan({ phase: 'uploading' }))).toContain('disabled=""');
+  });
+
+  it('offers a secondary Continue at 98% and words the part of the refresh that has not landed', () => {
+    const app = fixture();
+    const organizing = app.renderScan(scan({ phase: 'organizing', percent: 98 }), null, false, null, null, false, {
+      organizingStep: 'work', onContinueScan: () => {},
+    });
+    expect(organizing).toContain('Finding the context behind your work.');
+    const continueButton = organizing.match(/<button[^>]*>Continue[^<]*</)?.[0];
+    if (!continueButton) throw new Error('The 98% Continue is missing');
+    // The scan's one filled button stays the consent action; Continue is the outlined way forward.
+    expect(continueButton).toContain('secondary');
+    expect(organizing).not.toContain('Find my focus areas');
+
+    const continuing = app.renderScan(scan({ phase: 'organizing', percent: 98 }), null, false, null, null, false, {
+      organizingStep: 'work', onContinueScan: () => {}, continuing: true,
+    });
+    expect(continuing).toContain('aria-busy="true"');
+    expect(continuing).toContain('Continuing…');
+
+    const failed = app.renderScan(scan({ phase: 'organizing', percent: 98 }), null, false, null, null, false, {
+      organizingStep: 'work', onContinueScan: () => {}, continueError: { kind: 'refused', detail: 'The worker refused.' },
+    });
+    expect(failed).toContain('Couldn’t end the wait.');
+    expect(failed).toContain('The worker refused.');
+
+    // Below 98% the action is not offered: the page still moves on by itself. The button's label is followed by its
+    // arrow, so match the opening instead of a closing '>Continue<'.
+    expect(app.renderScan(scan({ phase: 'saving', percent: 96 }), null, false, null, null, false, { onContinueScan: () => {} })).not.toContain('>Continue');
   });
 
   it('shows one forward action for the selected conversations and for starting with new work', () => {
@@ -752,6 +781,26 @@ describe('setup failures in plain words', () => {
     await starting;
     // The page knows the upload runs, so its import screen stays up instead of going back to Finish Setup.
     expect(latest.historyImport).toMatchObject({ state: 'running', sent: 0, total: 128 });
+    stop();
+  });
+
+  it('sends the 98% Continue to the worker and shows its finished scan', async () => {
+    const app = fixture();
+    const organizing = scan({ phase: 'organizing', percent: 98, agents: [] });
+    const done = { ...organizing, phase: 'done', done: true, percent: 100 };
+    const posts: string[] = [];
+    useNetwork((url, init) => {
+      if (url === '/api/setup/scan/continue') { posts.push(url); return Response.json(done); }
+      if (url === '/api/setup/scan' && init.method === 'POST') return Response.json(organizing);
+      return url === '/api/setup/state' ? Response.json({ status: 'pending', alreadyPro: false }) : Response.json(organizing);
+    });
+    let latest: any;
+    const stop = app.localSetupSource.subscribe((data: any) => { latest = data; });
+    await until(() => latest?.scan.phase === 'organizing');
+    await app.localSetupSource.continueScan();
+    expect(posts).toEqual(['/api/setup/scan/continue']);
+    // The answer is what makes scanComplete true, so the page can leave the scan on the same click.
+    expect(latest.scan).toMatchObject({ phase: 'done', done: true, percent: 100 });
     stop();
   });
 
