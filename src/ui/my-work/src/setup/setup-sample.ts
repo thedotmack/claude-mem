@@ -182,13 +182,22 @@ export function createSampleSetupSource(newInstall: boolean, holdScanAtPercent: 
         return
       }
       const done = share === 1
+      const percent = Math.floor(share * 100)
+      // Held at 98% the real scan is organizing with the owner's own AI: the sample names that pass so the page's
+      // Continue and its per-pass line can be reviewed, screenshotted and walked by the browser suite (#6615).
+      // `waitingForAgent` keeps its own extraction: that fixture shows the prompts-only Reveal, not a running refresh.
+      const organizing = !done && percent >= 98 && !waitingForAgent
       if (holdScanAtPercent !== null && share === holdScanAtPercent / 100) clearInterval(timer)
       if (done && stopAt === 'consent') {
         clearInterval(timer)
         publish({ scan: { ...data.scan, agents, percent: 100, phase: 'awaiting-consent', done: false, error: null } })
         return
       }
-      publish({ scan: { ...data.scan, agents, percent: Math.floor(share * 100), phase: done ? 'done' : share < 0.5 ? 'reading' : share < 0.95 ? 'checking' : 'saving', done, error: null } })
+      publish({
+        scan: { ...data.scan, agents, percent, phase: done ? 'done' : share < 0.5 ? 'reading' : share < 0.95 ? 'checking' : organizing ? 'organizing' : 'saving', done, error: null },
+        ...(organizing ? { extraction: { state: 'running' as const, step: 'work' as const } }
+          : done && data.extraction?.state === 'running' ? { extraction: { state: 'ok' as const, step: null } } : {}),
+      })
       if (!done) return
       clearInterval(timer)
       land()
@@ -214,6 +223,14 @@ export function createSampleSetupSource(newInstall: boolean, holdScanAtPercent: 
     async retryScan() {
       await new Promise((resolve) => setTimeout(resolve, ANSWER_MS))
       if (!playing) play()
+    },
+    // Preview of the page's Continue at 98%: the sample finishes the wait on the spot.
+    async continueScan() {
+      publish({
+        scan: { ...data.scan, phase: 'done', done: true, percent: 100 },
+        extraction: waitingForAgent ? { state: 'waiting-for-agent', step: null } : { state: 'ok', step: null },
+      })
+      land()
     },
     async confirmUpload(upload, agents) {
       publish({ scan: { ...data.scan, phase: 'done', done: true, percent: 100, uploadedAgents: upload ? agents ?? data.scan.agents.map((agent) => agent.id) : [] } })
