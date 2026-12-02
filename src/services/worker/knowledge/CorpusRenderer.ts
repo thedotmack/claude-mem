@@ -1,5 +1,6 @@
 
 import type { CorpusFile, CorpusObservation, CorpusFilter } from './types.js';
+import { epochMs } from '../../../shared/epoch-ms.js';
 
 export class CorpusRenderer {
   renderCorpus(corpus: CorpusFile): string {
@@ -24,11 +25,16 @@ export class CorpusRenderer {
     return sections.join('\n');
   }
 
-  private renderObservation(observation: CorpusObservation): string {
+  /**
+   * One observation as the corpus text. Public because the API corpus agent
+   * renders only the observations it selected, in the same shape the whole
+   * corpus is rendered in.
+   */
+  renderObservation(observation: CorpusObservation): string {
     const lines: string[] = [];
 
-    const dateStr = new Date(observation.created_at_epoch).toISOString().split('T')[0];
-    lines.push(`## [${observation.type.toUpperCase()}] ${observation.title}`);
+    const dateStr = new Date(epochMs(observation.created_at_epoch)).toISOString().split('T')[0];
+    lines.push(`## [${observation.type.toUpperCase()}] ${observation.title} (#${observation.id})`);
     lines.push(`*${dateStr}* | Project: ${observation.project}`);
 
     if (observation.subtitle) {

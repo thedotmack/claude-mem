@@ -1,6 +1,9 @@
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
 import { logger } from '../../../../src/utils/logger.js';
 import { handleGeneratorExit } from '../../../../src/services/worker/session/GeneratorExitHandler.js';
+import { abortCategoryOf } from '../../../../src/services/worker/session/abort-reason.js';
+import { OpenAICompatProvider } from '../../../../src/services/worker/OpenAICompatProvider.js';
+import { ClassifiedProviderError, HOST_MODEL_NOT_SERVED_CODE, OWN_MODEL_NOT_SERVED_CODE } from '../../../../src/services/worker/provider-errors.js';
 import type { ActiveSession } from '../../../../src/services/worker-types.js';
 
 /**
@@ -58,13 +61,15 @@ function makeDeps() {
   const sessionManager = {
     getMessageBuffer: mock(() => messageBuffer),
     removeSessionImmediate: mock(() => {}),
+    clearPendingForSession: mock(async () => 2),
+    discardBufferedWork: mock(() => 2),
   };
   const completionHandler = { finalizeSession: mock(() => Promise.resolve()) };
   return { sessionManager, completionHandler, messageBuffer };
 }
 
 describe('handleGeneratorExit reason branching (#2756)', () => {
-  it('quota: skips finalize/removeSessionImmediate, preserving the buffered queue', async () => {
+  it('quota: keeps session identity but discards the pending inputs', async () => {
     const session = makeSession(910001);
     const { sessionManager, completionHandler } = makeDeps();
 
@@ -75,11 +80,13 @@ describe('handleGeneratorExit reason branching (#2756)', () => {
 
     expect(session.generatorPromise).toBeNull();
     expect(session.currentProvider).toBeNull();
+    // discardBufferedWork also resets the claims; its own test covers that.
+    expect(sessionManager.discardBufferedWork).toHaveBeenCalledWith(910001);
     expect(completionHandler.finalizeSession).not.toHaveBeenCalled();
     expect(sessionManager.removeSessionImmediate).not.toHaveBeenCalled();
   });
 
-  it('provider_switch: behaves exactly like quota — skips finalize/removeSessionImmediate (#2756 requirement: preserve queue/conversationHistory across a switch)', async () => {
+  it('provider_switch preserves the live buffer across a switch', async () => {
     const session = makeSession(910002);
     const { sessionManager, completionHandler } = makeDeps();
 
@@ -90,6 +97,7 @@ describe('handleGeneratorExit reason branching (#2756)', () => {
 
     expect(session.generatorPromise).toBeNull();
     expect(session.currentProvider).toBeNull();
+    expect(session.pausedReason).toBe('provider_switch');
     expect(completionHandler.finalizeSession).not.toHaveBeenCalled();
     expect(sessionManager.removeSessionImmediate).not.toHaveBeenCalled();
   });
@@ -136,4 +144,57 @@ describe('handleGeneratorExit reason branching (#2756)', () => {
 
     expect(sessionManager.removeSessionImmediate).toHaveBeenCalledTimes(1);
   });
+
+  /**
+   * C1: a model id the endpoint does not serve — whether the host chose it or
+   * we did — is an auth-category exit, so pending inference inputs are discarded
+   * and no later paid rescue starts. It is NOT auth_invalid, so no long
+   * credential cooldown is armed. Both codes share the same abort reason and
+   * the same discard path; only the classified code differs.
+   */
+  for (const [name, code] of [
+    ['host-not-served-discards-pending', HOST_MODEL_NOT_SERVED_CODE],
+    ['own-not-served-discards-pending', OWN_MODEL_NOT_SERVED_CODE],
+  ] as const) {
+    it(name, async () => {
+      const provider = new OpenAICompatProvider({} as never, {} as never);
+      const error = new ClassifiedProviderError('OpenAI-compatible endpoint refused the model id', {
+        kind: 'unrecoverable',
+        cause: new Error('x'),
+        code,
+      });
+
+      // preservingAbortReason is the single mapping from a classified error to
+      // the exit reason the handler consumes; exercised here through the real
+      // provider instance rather than by hard-coding the reason string.
+      const reason = (provider as any).preservingAbortReason(error) as string | null;
+      expect(reason).toBe('auth:host_model_not_served');
+      expect(abortCategoryOf(reason)).toBe('auth');
+
+      const session = makeSession(910006);
+      const { sessionManager, completionHandler, messageBuffer } = makeDeps();
+      const claimSummarizeRescue = mock(() => true);
+      const hasPendingSummarize = mock(() => true);
+      const resumeGenerator = mock(() => {});
+
+      await handleGeneratorExit(session, reason, {
+        sessionManager: {
+          ...sessionManager,
+          claimSummarizeRescue,
+          hasPendingSummarize,
+        } as any,
+        completionHandler: completionHandler as any,
+        resumeGenerator,
+      });
+
+      expect(messageBuffer.getPendingCount).not.toHaveBeenCalled();
+      expect(sessionManager.discardBufferedWork).toHaveBeenCalledWith(910006);
+      expect(sessionManager.clearPendingForSession).not.toHaveBeenCalled();
+      expect(claimSummarizeRescue).not.toHaveBeenCalled();
+      expect(resumeGenerator).not.toHaveBeenCalled();
+      expect(completionHandler.finalizeSession).not.toHaveBeenCalled();
+      expect(sessionManager.removeSessionImmediate).not.toHaveBeenCalled();
+      expect(session.pausedReason).toBe('auth');
+    });
+  }
 });

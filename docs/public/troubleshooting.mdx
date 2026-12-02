@@ -63,6 +63,29 @@ PORT=${CLAUDE_MEM_WORKER_PORT:-$(jq -r .CLAUDE_MEM_WORKER_PORT ~/.claude-mem/set
    npm run worker:restart
    ```
 
+### Observer Paused After a Provider Timeout
+
+If an observer request times out, Claude-Mem keeps its queued observations and
+schedules another attempt after a delay. The delay starts near the configured
+`CLAUDE_MEM_LLM_TIMEOUT_MS` and grows when consecutive attempts time out. A
+successful queued observation resets that backoff. No new Claude Code hook is
+needed, even when the original session has ended.
+
+Check the worker logs for `Transport pause: scheduled buffered-work resume` and
+then `Generator auto-starting (transport-resume)`. If the provider remains
+unavailable, the worker keeps probing at a slower rate and admits one
+unattended transport resume at a time. On the cmem.ai memory gateway, retries
+that run with no Claude Code activity behind them — after a timeout, after a
+rate limit's wait, or when memory moves to your Anthropic plan — stop after
+three in a row that get no answer, so they do not spend your plan; the queued
+observations then wait for your next Claude Code activity (the log says
+`Unattended resumes stopped on the cmem gateway`). Authentication and quota
+pauses still require their existing recovery paths.
+
+The queued observations in this path are held in worker memory. A worker restart
+before they are processed can still discard them; see the separate persistence
+work tracked in [issue #4068](https://github.com/thedotmack/claude-mem/issues/4068).
+
 ### Theme Toggle Not Persisting
 
 **Symptoms**: Theme preference (light/dark mode) resets after browser refresh.
@@ -149,6 +172,24 @@ PORT=${CLAUDE_MEM_WORKER_PORT:-$(jq -r .CLAUDE_MEM_WORKER_PORT ~/.claude-mem/set
    ```
 
 5. If Chroma continues to fail, hybrid search will gracefully degrade to SQLite FTS5 only
+
+### Turning off tool-hook capture (PreToolUse / PostToolUse)
+
+**When to use it**: you want claude-mem to stop capturing tool calls (`PostToolUse` `observation`) or injecting file history before `Read` (`PreToolUse` `file-context`), for example because the per-tool-call hook cost is too high on your machine. Do not rename those keys in `hooks.json` instead: Claude Code rejects unknown hook keys and drops the entire plugin hook set.
+
+**Opt-out** (SessionStart context, UserPromptSubmit and Stop summaries keep working):
+
+```json
+{
+  "env": {
+    "CLAUDE_MEM_DISABLE_TOOL_HOOKS": "1"
+  }
+}
+```
+
+Add that to `~/.claude/settings.json` (or export the variable in your shell). To turn off just one of the two hooks, use `CLAUDE_MEM_DISABLE_OBSERVATION=1` or `CLAUDE_MEM_DISABLE_FILE_CONTEXT=1`. See [Configuration](configuration).
+
+**Windows console windows**: this switch is not needed for the console window that older versions flashed on each tool call. Claude Code now runs each hook as the `claude-mem` launcher directly, with no bash in between ([#3605](https://github.com/thedotmack/claude-mem/issues/3605)). The switch still only makes each tool hook exit right away; Claude Code still starts the `claude-mem` process.
 
 ### Smart Install Caching Issues (v5.0.3+)
 
@@ -291,110 +332,88 @@ PORT=${CLAUDE_MEM_WORKER_PORT:-$(jq -r .CLAUDE_MEM_WORKER_PORT ~/.claude-mem/set
 
 ### Manual Recovery for Stuck Observations
 
-**Symptoms**: Observations stuck in processing queue after worker crash or restart, no new summaries appearing despite worker running.
+**Symptoms**: The worker is running, but `/api/processing-status` shows buffered work that is not moving, observations are saved but no summaries appear, or `lastSuccessfulStoreAt` is old.
 
-**Background**: As of v5.x, automatic queue recovery on worker startup is disabled. Users must manually trigger recovery to maintain explicit control over reprocessing and prevent unexpected duplicate observations.
+**Background**: Live work is buffered in memory and is never replayed automatically. A crash or restart loses whatever was buffered, so recovery cannot bring that work back; the Claude Code transcript JSONL remains the only record of it. Recovery only helps a running worker whose buffered work is not moving. See [Manual Recovery](usage/manual-recovery) for the full guide.
 
 **Solutions**:
 
 #### Option 1: Use CLI Recovery Tool (Recommended)
 
-The interactive CLI tool provides the safest and most user-friendly recovery experience:
-
 ```bash
-# Check queue status and prompt for recovery
+# Check status and prompt before recovering
 bun scripts/check-pending-queue.ts
 
-# Auto-process without prompting
+# Recover without prompting
 bun scripts/check-pending-queue.ts --process
-
-# Process up to 5 sessions
-bun scripts/check-pending-queue.ts --process --limit 5
 ```
 
 **What it does**:
-- ✅ Checks worker health before proceeding
-- ✅ Shows detailed queue summary (pending, processing, failed, stuck)
-- ✅ Groups messages by session with age and status breakdown
-- ✅ Prompts user to confirm processing (unless `--process` flag used)
-- ✅ Shows recently processed messages for feedback
+- Checks worker health before proceeding
+- Reads `/api/processing-status` and prints whether work is in flight and the queue depth
+- Exits if nothing is queued
+- Asks before it triggers processing (unless `--process` is passed), then prints the worker's reply
 
-**Interactive Example**:
+**Example**:
 ```
-Worker is healthy ✓
+=== Claude-Mem Pending Queue Status ===
+
+Worker status: Running at http://127.0.0.1:<your worker port>
 
 Queue Summary:
-  Pending: 12 messages
-  Processing: 2 messages (1 stuck)
-  Failed: 0 messages
-  Recently Processed: 5 messages in last 30 minutes
+  Processing: yes
+  Queue depth: 3
 
-Sessions with pending work: 3
-  Session 44: 5 pending, 1 processing (age: 2m)
-  Session 45: 4 pending, 1 processing (age: 7m - STUCK)
-  Session 46: 2 pending
-
-Would you like to process these pending queues? (y/n)
+Trigger processing for 3 queued items? [y/N]:
 ```
 
 #### Option 2: Use HTTP API Directly
 
 For automation or scripting scenarios:
 
-1. **Check queue status**:
+1. **Check processing status**:
    ```bash
-   curl http://127.0.0.1:$PORT/api/pending-queue
+   curl http://127.0.0.1:$PORT/api/processing-status
    ```
 
    Response shows:
-   - `queue.totalPending`: Messages waiting to process
-   - `queue.totalProcessing`: Messages currently processing
-   - `queue.stuckCount`: Processing messages >5 minutes old
-   - `sessionsWithPendingWork`: Session IDs needing recovery
+   - `isProcessing`: Whether any live work is buffered or in flight (a paused session still reports `true`)
+   - `queueDepth`: Live work waiting or in flight
+   - `parkedSessions`: Sessions waiting for a concurrency slot
+   - `lastSuccessfulStoreAt`: Last successful observation store
+   - `abandonedStallSessions`: Sessions the stall pacer abandoned
+   - `expiredObserverInputs`: Inputs discarded by expiry
 
-2. **Trigger manual recovery**:
+2. **Trigger processing**:
    ```bash
-   curl -X POST http://127.0.0.1:$PORT/api/pending-queue/process \
+   curl -X POST http://127.0.0.1:$PORT/api/processing \
      -H "Content-Type: application/json" \
-     -d '{"sessionLimit": 10}'
+     -d '{"isProcessing": false}'
    ```
 
-   Response includes:
-   - `totalPendingSessions`: Total sessions with pending messages
-   - `sessionsStarted`: Number of sessions we started processing
-   - `sessionsSkipped`: Sessions already processing (not restarted)
-   - `startedSessionIds`: Database IDs of sessions started
+   The route is localhost-only and rejects a foreign browser page on another local port.
 
-#### Understanding Queue States
+#### What Recovery Can and Cannot Do
 
-Messages progress through these states:
-
-1. **pending** - Queued, waiting to process
-2. **processing** - Currently being processed by SDK agent
-3. **processed** - Completed successfully
-4. **failed** - Failed after 3 retry attempts
-
-**Stuck Detection**: Messages in `processing` state for >5 minutes are considered stuck and automatically reset to `pending` on worker startup (but not automatically reprocessed).
+`POST /api/processing` starts generators for pending sessions and retries the pauses the automatic sweep leaves alone. It does not replay inputs discarded by quota or authentication pauses, or inputs that expired out of the in-memory buffer. The Claude Code transcript JSONL remains the durable source of truth.
 
 #### Recovery Strategy
 
 **When to use manual recovery**:
-- After worker crashes or unexpected restarts
-- When observations appear saved but no summaries generated
-- When queue status shows stuck messages (processing >5 minutes)
-- After system crashes or forced shutdowns
+- `/api/processing-status` shows work that is not moving
+- Observations are being saved but no summaries appear
+- `lastSuccessfulStoreAt` is old while the worker still reports healthy
 
 **Best practices**:
-1. Always check queue status before triggering recovery
-2. Use the CLI tool for interactive sessions (provides feedback)
-3. Use the HTTP API for automation/scripting
-4. Start with a low session limit (5-10) to avoid overwhelming the worker
-5. Monitor worker logs during recovery: `npm run worker:logs`
-6. Check recently processed messages to confirm recovery worked
+1. Check status before triggering recovery
+2. Use the CLI tool for interactive sessions and the HTTP API for scripts
+3. Recover one burst at a time: trigger once, watch `queueDepth` fall, then decide whether to trigger again
+4. Monitor worker logs during recovery: `npm run worker:logs`
+5. Verify with `lastSuccessfulStoreAt`: a moving timestamp is the real proof that storage recovered
 
 #### Troubleshooting Recovery Issues
 
-If recovery fails or messages remain stuck:
+If recovery fails or buffered work still does not move:
 
 1. **Verify worker is healthy**:
    ```bash
@@ -407,29 +426,18 @@ If recovery fails or messages remain stuck:
    sqlite3 ~/.claude-mem/claude-mem.db "PRAGMA integrity_check;"
    ```
 
-3. **View stuck messages directly**:
+3. **Read the live processing state**:
    ```bash
-   sqlite3 ~/.claude-mem/claude-mem.db "
-     SELECT id, session_db_id, status, retry_count,
-            (strftime('%s', 'now') * 1000 - started_processing_at_epoch) / 60000 as age_minutes
-     FROM pending_messages
-     WHERE status = 'processing'
-     ORDER BY started_processing_at_epoch;
-   "
+   curl -s http://127.0.0.1:$PORT/api/processing-status | jq
    ```
 
-4. **Force reset stuck messages** (nuclear option):
-   ```bash
-   sqlite3 ~/.claude-mem/claude-mem.db "
-     UPDATE pending_messages
-     SET status = 'pending', started_processing_at_epoch = NULL
-     WHERE status = 'processing';
-   "
-   ```
+   `queueDepth`, `abandonedStallSessions`, and `expiredObserverInputs` tell a busy observer from a stalled one. Inputs that expired are not replayed.
 
-   Then trigger recovery:
+4. **Trigger processing**:
    ```bash
-   bun scripts/check-pending-queue.ts --process
+   curl -X POST http://127.0.0.1:$PORT/api/processing \
+     -H "Content-Type: application/json" \
+     -d '{"isProcessing": false}'
    ```
 
 5. **Check worker logs for SDK errors**:
@@ -437,54 +445,64 @@ If recovery fails or messages remain stuck:
    npm run worker:logs | grep -i error
    ```
 
-#### Understanding the Queue Table
+#### About the `pending_messages` Table
 
-The `pending_messages` table tracks all messages with these key fields:
-
-```sql
-CREATE TABLE pending_messages (
-  id INTEGER PRIMARY KEY,
-  session_db_id INTEGER,          -- Foreign key to sdk_sessions
-  claude_session_id TEXT,          -- Claude session ID
-  message_type TEXT,               -- 'observation' | 'summarize'
-  status TEXT,                     -- 'pending' | 'processing' | 'processed' | 'failed'
-  retry_count INTEGER,             -- Current retry attempt (max: 3)
-  created_at_epoch INTEGER,        -- When message was queued
-  started_processing_at_epoch INTEGER,  -- When marked 'processing'
-  completed_at_epoch INTEGER       -- When completed/failed
-)
-```
-
-**Query examples**:
-
-```bash
-# Count messages by status
-sqlite3 ~/.claude-mem/claude-mem.db "
-  SELECT status, COUNT(*)
-  FROM pending_messages
-  GROUP BY status;
-"
-
-# Find sessions with pending work
-sqlite3 ~/.claude-mem/claude-mem.db "
-  SELECT session_db_id, COUNT(*) as pending_count
-  FROM pending_messages
-  WHERE status IN ('pending', 'processing')
-  GROUP BY session_db_id;
-"
-
-# View recent failures
-sqlite3 ~/.claude-mem/claude-mem.db "
-  SELECT id, session_db_id, message_type, retry_count,
-         datetime(completed_at_epoch/1000, 'unixepoch') as failed_at
-  FROM pending_messages
-  WHERE status = 'failed'
-  ORDER BY completed_at_epoch DESC
-  LIMIT 10;
-"
-```
+`pending_messages` is a **legacy** table. The live observer keeps its buffer in memory, and the Claude Code transcript JSONL is the durable source of truth. Do not write to `pending_messages` to unstick a session; use `/api/processing-status` and `/api/processing` instead.
 
 ## Hook Issues
+
+### claude-mem: command not found in hooks
+
+**Symptoms**: Every hook reports a non-blocking error, and no context or observations appear. In the transcript or in `claude --debug` output:
+
+```
+Error occurred while executing hook command: Executable not found in $PATH: "claude-mem"
+```
+
+or, for the startup self-heal entry:
+
+```
+Error occurred while executing hook command: Executable not found in $PATH: "node"
+```
+
+Session start may also show:
+
+```
+claude-mem: memory hooks are not active: <reason>. Fix: run `npx claude-mem install`, then restart Claude Code.
+```
+
+**Cause**: Claude Code runs each hook as `claude-mem hook claude-code <event>` with no shell, so it needs the `claude-mem` launcher on the PATH it inherited when it started. The launcher lives at `~/.local/bin/claude-mem` (macOS/Linux) or `%LOCALAPPDATA%\claude-mem\bin\claude-mem.exe` (Windows). The `node` error means Node.js is not on that PATH either, so the self-heal entry (`node ${CLAUDE_PLUGIN_ROOT}/scripts/ensure-launcher.cjs`) cannot run to place the launcher.
+
+**Solutions**:
+
+1. Install or refresh the launcher:
+   ```bash
+   npx claude-mem install
+   ```
+   It compiles the launcher, places it, and adds its directory to PATH (your shell rc file on macOS/Linux, your user Path on Windows). For the `node` error, install Node.js 20+ first.
+
+2. Restart your terminal or IDE, then Claude Code. A running Claude Code, or an IDE that launched it, keeps the PATH it started with and does not see the change.
+
+3. Check the **Hook launcher** row:
+   ```bash
+   npx claude-mem doctor
+   ```
+   - `ok` — `<path> (protocol N, --version N ms)`: the launcher resolves; restart Claude Code from a fresh terminal.
+   - `installed at <path> but its directory is not on PATH` — open a new terminal, or re-run `npx claude-mem install`.
+   - `claude-mem not on PATH` — run `npx claude-mem install`.
+   - `<path> is not the claude-mem hook launcher` — another `claude-mem` comes first on PATH (see the next step).
+   - `speaks protocol N, expected M` (warn) — the launcher is from another release; run `npx claude-mem install`.
+
+4. Look for a shadowing npm-global `claude-mem`. `npm install -g claude-mem` installs the npm CLI as `claude-mem`; if its directory comes before the launcher's on PATH, hooks run the wrong program:
+   ```bash
+   which -a claude-mem      # macOS/Linux
+   where.exe claude-mem     # Windows
+   ```
+   Remove it with `npm uninstall -g claude-mem`, or put `~/.local/bin` (or `%LOCALAPPDATA%\claude-mem\bin`) ahead of it on PATH. The installer never overwrites a `claude-mem` it did not place.
+
+5. Check your Claude Code version with `claude --version`. The exec-form hooks need **Claude Code 2.1.139 or later**; an older Claude Code ignores the hook `args` and runs bare `claude-mem`, which prints usage and captures nothing, with no error shown. `npx claude-mem doctor` warns on the **Claude Code version** row. Update with `claude update`.
+
+6. Expect one gap after an update. On a marketplace-only install, the startup self-heal compiles the launcher during session start when it is missing or out of date. The first session after that update may miss memory context while it compiles; the next session has it. Running `npx claude-mem update` instead avoids the gap.
 
 ### Hooks Not Firing
 
@@ -500,13 +518,14 @@ sqlite3 ~/.claude-mem/claude-mem.db "
 2. Test hooks manually:
    ```bash
    # Test context hook
-   echo '{"session_id":"test-123","cwd":"'$(pwd)'","source":"startup"}' | node plugin/scripts/context-hook.js
+   echo '{"session_id":"test-123","cwd":"'$(pwd)'","source":"startup"}' | claude-mem hook claude-code context
    ```
 
-3. Check hook permissions:
+3. Check the launcher is on PATH:
    ```bash
-   ls -la plugin/scripts/*.js
+   command -v claude-mem && claude-mem --version   # prints the launcher protocol number
    ```
+   If it is missing, see [claude-mem: command not found in hooks](#claude-mem-command-not-found-in-hooks).
 
 4. Verify hooks.json is valid JSON:
    ```bash
@@ -578,11 +597,11 @@ Failed with non-blocking status code: ""bun"" is not recognized as an internal o
 
 (or the localized equivalent), even though `bun --version` works fine in any terminal and `where bun` resolves correctly.
 
-**Cause**: cmd.exe silently drops environment variables longer than ~8,191 characters. The hooks prepend the login-shell PATH to the inherited PATH, which can double it past that limit — inside cmd.exe the PATH is then empty, so a bare `bun` command cannot be resolved even though `where.exe` (which uses Win32 APIs and has no such limit) finds it. This only reproduces when the combined PATH exceeds the limit, which is why the same setup works on machines with a shorter PATH.
+**Cause**: cmd.exe silently drops environment variables longer than ~8,191 characters. Older bash-based hooks prepended the login-shell PATH to the inherited PATH, which could double it past that limit — inside cmd.exe the PATH was then empty, so a bare `bun` command could not be resolved even though `where.exe` (which uses Win32 APIs and has no such limit) finds it. This only reproduces when the combined PATH exceeds the limit, which is why the same setup works on machines with a shorter PATH.
 
 **Solutions**:
 
-1. Update claude-mem — the launcher now resolves the absolute `bun.exe` path and spawns it directly without cmd.exe.
+1. Update claude-mem with `npx claude-mem install`. Hooks now run the `claude-mem` launcher directly with no bash or cmd.exe, and it resolves the absolute `bun.exe` path and spawns it directly. Git Bash is no longer needed for runtime hooks.
 
 2. Check your PATH length; if it is near or above ~4,000 characters it will exceed the cmd.exe limit once doubled:
    ```powershell
@@ -685,7 +704,6 @@ Failed with non-blocking status code: ""bun"" is not recognized as an internal o
    sqlite3 ~/.claude-mem/claude-mem.db "
      INSERT INTO observations_fts(observations_fts) VALUES('rebuild');
      INSERT INTO session_summaries_fts(session_summaries_fts) VALUES('rebuild');
-     INSERT INTO user_prompts_fts(user_prompts_fts) VALUES('rebuild');
    "
    ```
 
@@ -794,7 +812,10 @@ Failed with non-blocking status code: ""bun"" is not recognized as an internal o
    # Start with search to get index
    search(query="...", limit=10)
 
-   # Review IDs, then fetch only relevant ones
+   # Review the index and inspect context around a relevant ID
+   timeline(anchor=<relevant_id>, depth_before=2, depth_after=2)
+
+   # Review that context, then fetch only the selected records
    get_observations(ids=[<2-3 relevant IDs>])
    ```
 
@@ -921,7 +942,7 @@ Failed with non-blocking status code: ""bun"" is not recognized as an internal o
 
 2. Check Node.js version:
    ```bash
-   node --version  # Should be >= 20.0.0
+   node --version  # Should be >= 20.19 in the 20.x line, or >= 22.12
    ```
 
 3. Check for TypeScript errors:

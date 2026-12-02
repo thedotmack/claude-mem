@@ -1,61 +1,40 @@
 import { useState, useEffect } from 'react';
+import { readSavedThemeChoice, resolveTheme, saveThemeChoice, type ThemeChoice } from '../../theme-choice';
 
-export type ThemePreference = 'system' | 'light' | 'dark';
-export type ResolvedTheme = 'light' | 'dark';
+/**
+ * The theme choices, in the order the "…" menu offers them, from their one definition (src/ui/theme-choice.ts), which
+ * My Work uses too: a choice saved in either app is the other's on its next load.
+ */
+export { THEME_CHOICES as THEME_PREFERENCES, type ThemeChoice as ThemePreference } from '../../theme-choice';
 
-const STORAGE_KEY = 'claude-mem-theme';
+const SYSTEM_DARK_QUERY = '(prefers-color-scheme: dark)';
 
-function getSystemTheme(): ResolvedTheme {
-  if (typeof window === 'undefined') return 'dark';
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-}
-
-function getStoredPreference(): ThemePreference {
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (stored === 'system' || stored === 'light' || stored === 'dark') {
-      return stored;
-    }
-  } catch (e: unknown) {
-    console.warn('Failed to read theme preference from localStorage:', e instanceof Error ? e.message : String(e));
-  }
-  return 'system';
-}
-
-function resolveTheme(preference: ThemePreference): ResolvedTheme {
-  if (preference === 'system') {
-    return getSystemTheme();
-  }
-  return preference;
-}
-
+/**
+ * The saved choice on <html> as `data-theme`, following the operating system while the choice is "system". The inline
+ * script in viewer-template.html's <head> sets the same attribute from the same saved choice before the first paint.
+ */
 export function useTheme() {
-  const [preference, setPreference] = useState<ThemePreference>(getStoredPreference);
+  const [preference, setPreference] = useState<ThemeChoice>(() => readSavedThemeChoice() ?? 'system');
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', resolveTheme(preference));
+    document.documentElement.setAttribute('data-theme', resolveTheme(preference, window.matchMedia(SYSTEM_DARK_QUERY).matches));
   }, [preference]);
 
   useEffect(() => {
     if (preference !== 'system') return;
 
-    const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
+    const mediaQuery = window.matchMedia(SYSTEM_DARK_QUERY);
     const handleChange = (e: MediaQueryListEvent) => {
-      document.documentElement.setAttribute('data-theme', e.matches ? 'dark' : 'light');
+      document.documentElement.setAttribute('data-theme', resolveTheme(preference, e.matches));
     };
 
     mediaQuery.addEventListener('change', handleChange);
     return () => mediaQuery.removeEventListener('change', handleChange);
   }, [preference]);
 
-  const setThemePreference = (newPreference: ThemePreference) => {
-    try {
-      localStorage.setItem(STORAGE_KEY, newPreference);
-      setPreference(newPreference);
-    } catch (e: unknown) {
-      console.warn('Failed to save theme preference to localStorage:', e instanceof Error ? e.message : String(e));
-      setPreference(newPreference);
-    }
+  const setThemePreference = (newPreference: ThemeChoice) => {
+    saveThemeChoice(newPreference);
+    setPreference(newPreference);
   };
 
   return {

@@ -153,20 +153,83 @@ check_git() {
   exit 1
 }
 
-check_port_37777() {
+# Resolve the worker port the same way the shipped code does
+# (src/shared/install-port.ts + SettingsDefaultsManager.applyEnvOverrides):
+#   1. An explicit CLAUDE_MEM_WORKER_PORT env override wins over settings.
+#   2. settings.json — the nested `env` block when it carries CLAUDE_MEM_*
+#      keys, the flat document otherwise (mirrors readSettings), BOM-tolerant.
+#   3. Otherwise the derived install default: 37700 + (uid % 100).
+#
+# The installer previously hardcoded the Windows-era legacy port 37777 into
+# settings defaults, the worker spawn, worker.pid, health checks and the
+# OpenClaw plugin config alike. A user with a different configured port then
+# got a worker the hooks could never reach — and, if a worker was already
+# running on the configured port, a second worker and a second Chroma writer
+# on the same data directory.
+resolve_worker_port() {
+  local raw="${CLAUDE_MEM_WORKER_PORT:-}"
+
+  # 1. Explicit env override wins, matching applyEnvOverrides. An invalid
+  #    value falls through to the next source instead of being used as-is.
+  if [[ "$raw" =~ ^[0-9]+$ ]]; then
+    if (( raw >= 1024 && raw <= 65535 )); then
+      echo "$raw"
+      return 0
+    fi
+  fi
+
+  # 2. Persisted settings. settings.json is hand-editable, so the port can be
+  #    a JSON string or number; both spellings mean the same thing.
+  if command -v node &>/dev/null; then
+    INSTALLER_RESOLVE_DATA_DIR="${CLAUDE_MEM_DATA_DIR:-$HOME/.claude-mem}" node -e '
+      const fs = require("fs");
+      const path = require("path");
+      const os = require("os");
+      const dataDir = String(process.env.INSTALLER_RESOLVE_DATA_DIR || "").replace(/^~(?=\/|$)/, os.homedir());
+      try {
+        const settingsPath = path.join(dataDir, "settings.json");
+        const document = JSON.parse(fs.readFileSync(settingsPath, "utf8").replace(/^\uFEFF/, ""));
+        const nested = document.env;
+        const source = (nested && typeof nested === "object" && !Array.isArray(nested)
+          && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")))
+          ? nested
+          : document;
+        const raw = source.CLAUDE_MEM_WORKER_PORT;
+        if (raw === undefined || raw === null) process.exit(1);
+        const text = String(raw).trim();
+        if (!/^\d+$/.test(text)) process.exit(1);
+        const port = Number(text);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) process.exit(1);
+        process.stdout.write(String(port));
+      } catch (e) {
+        process.exit(1);
+      }
+    ' && return 0
+  fi
+
+  # 3. Derived install default. install-port.ts also carries a Windows-only
+  #    legacy-37777 branch and a no-uid dataDir hash; this installer targets
+  #    POSIX (lsof/ss/nohup), where the uid is always available.
+  local uid
+  uid="$(id -u 2>/dev/null)" || uid=0
+  echo $(( 37700 + (uid % 100 + 100) % 100 ))
+}
+
+worker_port_in_use() {
+  local port="${1:?worker port required}"
   local port_in_use=""
 
   if command -v lsof &>/dev/null; then
-    if lsof -i :37777 -sTCP:LISTEN &>/dev/null; then
+    if lsof -i ":$port" -sTCP:LISTEN &>/dev/null; then
       port_in_use="true"
     fi
   elif command -v ss &>/dev/null; then
-    if ss -tlnp 2>/dev/null | grep -q ':37777 '; then
+    if ss -tlnp 2>/dev/null | grep -q ":$port "; then
       port_in_use="true"
     fi
   elif command -v curl &>/dev/null; then
     local response
-    response="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:37777/api/health" 2>/dev/null)" || true
+    response="$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/api/health" 2>/dev/null)" || true
     if [[ "$response" == "200" ]]; then
       port_in_use="true"
     fi
@@ -211,7 +274,6 @@ parse_health_json() {
 
   WORKER_VERSION=""
   WORKER_AI_PROVIDER=""
-  WORKER_AI_AUTH_METHOD=""
   WORKER_INITIALIZED=""
   WORKER_REPORTED_PID=""
   WORKER_UPTIME=""
@@ -223,7 +285,6 @@ parse_health_json() {
   if command -v jq &>/dev/null; then
     WORKER_VERSION="$(echo "$raw_json" | jq -r '.version // empty' 2>/dev/null)" || true
     WORKER_AI_PROVIDER="$(echo "$raw_json" | jq -r '.ai.provider // empty' 2>/dev/null)" || true
-    WORKER_AI_AUTH_METHOD="$(echo "$raw_json" | jq -r '.ai.authMethod // empty' 2>/dev/null)" || true
     WORKER_INITIALIZED="$(echo "$raw_json" | jq -r '.initialized // empty' 2>/dev/null)" || true
     WORKER_REPORTED_PID="$(echo "$raw_json" | jq -r '.pid // empty' 2>/dev/null)" || true
     WORKER_UPTIME="$(echo "$raw_json" | jq -r '.uptime // empty' 2>/dev/null)" || true
@@ -240,14 +301,13 @@ try:
     fields = [
         str(data.get('version', '')),
         str(ai.get('provider', '')),
-        str(ai.get('authMethod', '')),
         str(data.get('initialized', '')),
         str(data.get('pid', '')),
         str(data.get('uptime', '')),
     ]
     sys.stdout.write('\n'.join(fields))
 except Exception:
-    sys.stdout.write('\n\n\n\n\n')
+    sys.stdout.write('\n\n\n\n')
 " 2>/dev/null)" || true
 
     if [[ -n "$parsed" ]]; then
@@ -255,13 +315,11 @@ except Exception:
       IFS=$'\n' read -r -d '' -a health_fields <<< "$parsed" || true
       WORKER_VERSION="${health_fields[0]:-}"
       WORKER_AI_PROVIDER="${health_fields[1]:-}"
-      WORKER_AI_AUTH_METHOD="${health_fields[2]:-}"
-      WORKER_INITIALIZED="${health_fields[3]:-}"
-      WORKER_REPORTED_PID="${health_fields[4]:-}"
-      WORKER_UPTIME="${health_fields[5]:-}"
+      WORKER_INITIALIZED="${health_fields[2]:-}"
+      WORKER_REPORTED_PID="${health_fields[3]:-}"
+      WORKER_UPTIME="${health_fields[4]:-}"
       [[ "$WORKER_VERSION" == "None" ]] && WORKER_VERSION=""
       [[ "$WORKER_AI_PROVIDER" == "None" ]] && WORKER_AI_PROVIDER=""
-      [[ "$WORKER_AI_AUTH_METHOD" == "None" ]] && WORKER_AI_AUTH_METHOD=""
       [[ "$WORKER_INITIALIZED" == "None" ]] && WORKER_INITIALIZED=""
       [[ "$WORKER_REPORTED_PID" == "None" ]] && WORKER_REPORTED_PID=""
       [[ "$WORKER_UPTIME" == "None" ]] && WORKER_UPTIME=""
@@ -277,14 +335,13 @@ except Exception:
       const fields = [
         data.version ?? '',
         ai.provider ?? '',
-        ai.authMethod ?? '',
         data.initialized != null ? String(data.initialized) : '',
         data.pid != null ? String(data.pid) : '',
         data.uptime != null ? String(data.uptime) : '',
       ];
       process.stdout.write(fields.join('\n'));
     } catch (e) {
-      process.stdout.write('\n\n\n\n\n');
+      process.stdout.write('\n\n\n\n');
     }
   " 2>/dev/null)" || true
 
@@ -293,10 +350,9 @@ except Exception:
     IFS=$'\n' read -r -d '' -a health_fields <<< "$parsed" || true
     WORKER_VERSION="${health_fields[0]:-}"
     WORKER_AI_PROVIDER="${health_fields[1]:-}"
-    WORKER_AI_AUTH_METHOD="${health_fields[2]:-}"
-    WORKER_INITIALIZED="${health_fields[3]:-}"
-    WORKER_REPORTED_PID="${health_fields[4]:-}"
-    WORKER_UPTIME="${health_fields[5]:-}"
+    WORKER_INITIALIZED="${health_fields[2]:-}"
+    WORKER_REPORTED_PID="${health_fields[3]:-}"
+    WORKER_UPTIME="${health_fields[4]:-}"
   fi
 }
 
@@ -570,7 +626,13 @@ resolve_extension_dir() {
         if (p) console.log(p);
       } catch {}
     " 2>/dev/null)" || true
-    if [[ -n "$existing_path" ]]; then
+    # install.sh removes this directory before re-cloning, so the configured
+    # installPath is deleted verbatim on every run. The plugin's own writer
+    # (OpenClawInstaller) always lands under the extensions dir, so accept
+    # only the same shape the load.paths branch below accepts: a path that
+    # ends in /claude-mem. Anything else falls through to the default path
+    # instead of handing `rm -rf` an arbitrary directory from the config.
+    if [[ -n "$existing_path" && "$existing_path" == */claude-mem ]]; then
       echo "$existing_path"
       return
     fi
@@ -591,12 +653,66 @@ resolve_extension_dir() {
   echo "${HOME}/.openclaw/extensions/claude-mem"
 }
 
+# install_plugin deletes the extension directory and later copies plugin/ into
+# it and rewrites its package.json. A path ending in /claude-mem can still be
+# something else (a git clone at ~/claude-mem, say), so only a directory that
+# is missing, empty, or holds claude-mem's own openclaw.plugin.json (every
+# install this script makes copies that manifest in) may be replaced.
+is_replaceable_claude_mem_plugin_dir() {
+  local dir="$1"
+  [[ -e "$dir" ]] || return 0
+  [[ -d "$dir" ]] || return 1
+  [[ -z "$(ls -A "$dir" 2>/dev/null)" ]] && return 0
+  [[ -f "${dir}/openclaw.plugin.json" ]] || return 1
+  INSTALLER_PLUGIN_MANIFEST="${dir}/openclaw.plugin.json" node -e "
+    const manifest = JSON.parse(require('fs').readFileSync(process.env.INSTALLER_PLUGIN_MANIFEST, 'utf8'));
+    process.exit(manifest && manifest.id === 'claude-mem' ? 0 : 1);
+  " 2>/dev/null
+}
+
+# Prints the extension directory install_plugin may delete and re-populate.
+# A configured directory that is not a claude-mem plugin install is left alone
+# (with a warning) and the default extensions path is used instead. If the
+# default path is also taken by something else, fail rather than delete it.
+resolve_replaceable_extension_dir() {
+  local default_dir="${HOME}/.openclaw/extensions/claude-mem"
+  local dir
+  dir="$(resolve_extension_dir)"
+  if ! is_replaceable_claude_mem_plugin_dir "$dir"; then
+    warn "Leaving ${dir} untouched: it is not a claude-mem plugin install (no openclaw.plugin.json with id \"claude-mem\"). Installing to ${default_dir} instead." >&2
+    dir="$default_dir"
+  fi
+  if ! is_replaceable_claude_mem_plugin_dir "$dir"; then
+    error "${dir} exists but is not a claude-mem plugin install (no openclaw.plugin.json with id \"claude-mem\")."
+    error "Move it aside and run the installer again."
+    return 1
+  fi
+  echo "$dir"
+}
+
 CLAUDE_MEM_EXTENSION_DIR=""
+
+# Newer OpenClaw asks before installing from any source outside ClawHub and,
+# with no terminal to answer (curl | bash), cancels unless --force confirms the
+# source. A local copy also needs --accept-capabilities. Running this installer
+# is the request to install this build, so confirm both. Older OpenClaw rejects
+# either flag as unknown, so print only the ones its CLI lists, one per line.
+openclaw_install_confirmation_flags() {
+  local install_help flag
+  install_help="$(run_openclaw plugins install --help 2>&1)" || true
+  for flag in --force --accept-capabilities; do
+    if grep -qE -- "(^|[[:space:],])${flag}([[:space:],]|$)" <<<"$install_help"; then
+      echo "$flag"
+    fi
+  done
+}
 
 install_plugin() {
   check_git
 
-  CLAUDE_MEM_EXTENSION_DIR="$(resolve_extension_dir)"
+  if ! CLAUDE_MEM_EXTENSION_DIR="$(resolve_replaceable_extension_dir)"; then
+    exit 1
+  fi
 
   local existing_plugin_dir="$CLAUDE_MEM_EXTENSION_DIR"
   if [[ -d "$existing_plugin_dir" ]]; then
@@ -670,10 +786,19 @@ install_plugin() {
     " 2>/dev/null) || true
   fi
 
+  local -a install_flags=()
+  local flag
+  while IFS= read -r flag; do
+    install_flags+=("$flag")
+  done < <(openclaw_install_confirmation_flags)
+
   info "Installing claude-mem plugin into OpenClaw..."
-  if ! run_openclaw plugins install "$installable_dir" 2>&1; then
+  if [[ ${#install_flags[@]} -gt 0 ]]; then
+    info "Confirming this claude-mem build from ${CLAUDE_MEM_REPO} (${CLAUDE_MEM_BRANCH}) with: ${install_flags[*]}"
+  fi
+  if ! run_openclaw plugins install ${install_flags[@]+"${install_flags[@]}"} "$installable_dir" 2>&1; then
     error "Failed to install claude-mem plugin"
-    error "Try manually: ${OPENCLAW_PATH} plugins install <path>"
+    error "Try manually: ${OPENCLAW_PATH} plugins install ${install_flags[*]+"${install_flags[*]} "}<path>"
     exit 1
   fi
 
@@ -771,7 +896,15 @@ configure_memory_slot() {
 
   if [[ ! -f "$config_file" ]]; then
     info "Creating OpenClaw configuration with claude-mem memory slot..."
-    INSTALLER_CONFIG_FILE="$config_file" node -e "
+    INSTALLER_CONFIG_FILE="$config_file" INSTALLER_WORKER_PORT="${WORKER_PORT:-}" node -e "
+      // The resolved worker port (resolve_worker_port). Without one, the plugin
+      // uses its own default, which matches the worker's derived default.
+      const rawWorkerPort = process.env.INSTALLER_WORKER_PORT || '';
+      if (rawWorkerPort && !/^[0-9]+$/.test(rawWorkerPort)) {
+        console.error('Invalid worker port: ' + rawWorkerPort);
+        process.exit(1);
+      }
+      const workerPort = rawWorkerPort ? Number(rawWorkerPort) : undefined;
       const config = {
         plugins: {
           slots: { memory: 'claude-mem' },
@@ -779,7 +912,7 @@ configure_memory_slot() {
             'claude-mem': {
               enabled: true,
               config: {
-                workerPort: 37777,
+                ...(workerPort === undefined ? {} : { workerPort }),
                 syncMemoryFile: true
               }
             }
@@ -794,9 +927,17 @@ configure_memory_slot() {
 
   info "Updating OpenClaw configuration to use claude-mem memory slot..."
 
-  INSTALLER_CONFIG_FILE="$config_file" node -e "
+  INSTALLER_CONFIG_FILE="$config_file" INSTALLER_WORKER_PORT="${WORKER_PORT:-}" node -e "
     const fs = require('fs');
     const configPath = process.env.INSTALLER_CONFIG_FILE;
+    // The resolved worker port (resolve_worker_port). Without one, the plugin
+    // uses its own default, which matches the worker's derived default.
+    const rawWorkerPort = process.env.INSTALLER_WORKER_PORT || '';
+    if (rawWorkerPort && !/^[0-9]+$/.test(rawWorkerPort)) {
+      console.error('Invalid worker port: ' + rawWorkerPort);
+      process.exit(1);
+    }
+    const workerPort = rawWorkerPort ? Number(rawWorkerPort) : undefined;
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
 
     // Ensure plugins structure exists
@@ -804,20 +945,31 @@ configure_memory_slot() {
     if (!config.plugins.slots) config.plugins.slots = {};
     if (!config.plugins.entries) config.plugins.entries = {};
 
-    // Set memory slot to claude-mem
-    config.plugins.slots.memory = 'claude-mem';
+    // Remember who owned the memory slot before install takes it; uninstall
+    // restores it instead of leaving the slot permanently reassigned.
+    const previousMemorySlot = config.plugins.slots.memory;
 
     // Ensure claude-mem entry exists and is enabled
     if (!config.plugins.entries['claude-mem']) {
       config.plugins.entries['claude-mem'] = {
         enabled: true,
         config: {
-          workerPort: 37777,
+          ...(workerPort === undefined ? {} : { workerPort }),
           syncMemoryFile: true
         }
       };
     } else {
       config.plugins.entries['claude-mem'].enabled = true;
+      // Point the plugin at the resolved worker port when it names none, or
+      // names the 37777 older installers wrote whatever the worker's port was.
+      // Any other value is the user's deliberate choice.
+      if (workerPort !== undefined) {
+        const entry = config.plugins.entries['claude-mem'];
+        const entryConfig = entry.config && typeof entry.config === 'object' ? entry.config : (entry.config = {});
+        if (entryConfig.workerPort === undefined || entryConfig.workerPort === 37777) {
+          entryConfig.workerPort = workerPort;
+        }
+      }
       // Remove unrecognized keys that cause OpenClaw config validation errors
       const allowedKeys = new Set(['enabled', 'config']);
       for (const key of Object.keys(config.plugins.entries['claude-mem'])) {
@@ -827,10 +979,48 @@ configure_memory_slot() {
       }
     }
 
+    // Written only when another plugin really owned the slot (fresh installs
+    // keep the plain config shape) and never overwritten (a reinstall cannot
+    // erase the original owner). previousMemorySlot is declared in
+    // openclaw.plugin.json configSchema, which rejects undeclared keys.
+    const displacedAnotherOwner = typeof previousMemorySlot === 'string'
+      && previousMemorySlot.length > 0 && previousMemorySlot !== 'claude-mem';
+    if (displacedAnotherOwner) {
+      const entryConfig = config.plugins.entries['claude-mem'].config
+        || (config.plugins.entries['claude-mem'].config = {});
+      if (entryConfig.previousMemorySlot === undefined) {
+        entryConfig.previousMemorySlot = previousMemorySlot;
+      }
+    }
+    config.plugins.slots.memory = 'claude-mem';
+
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
   "
 
   success "Memory slot set to claude-mem in ${config_file}"
+}
+
+# Newer OpenClaw blocks before_prompt_build and agent_end for plugins that are
+# not bundled with it unless the plugin's entry allows conversation access.
+# Those hooks record the prompt, inject context and summarize the session, so
+# claude-mem does nothing useful without the grant. Older OpenClaw has no such
+# gate and rejects the key, so let OpenClaw's own config validation decide.
+allow_conversation_hooks() {
+  local grant_key="plugins.entries.claude-mem.hooks.allowConversationAccess"
+  local output
+  if output="$(run_openclaw config set "$grant_key" true 2>&1)"; then
+    success "Allowed claude-mem's conversation hooks (${grant_key})"
+    return 0
+  fi
+  if grep -qF 'plugins.entries.claude-mem: Unrecognized key: "hooks"' <<<"$output"; then
+    info "This OpenClaw version does not gate conversation hooks; nothing to allow"
+    return 0
+  fi
+  echo "$output" >&2
+  error "Could not allow claude-mem's conversation hooks"
+  error "Without this, OpenClaw blocks prompt capture, context injection and session summaries."
+  error "Run: ${OPENCLAW_PATH} config set ${grant_key} true"
+  exit 1
 }
 
 AI_PROVIDER=""
@@ -961,10 +1151,18 @@ write_settings() {
   INSTALLER_AI_PROVIDER="$AI_PROVIDER" \
   INSTALLER_AI_API_KEY="$AI_PROVIDER_API_KEY" \
   INSTALLER_SETTINGS_FILE="$settings_file" \
+  INSTALLER_WORKER_PORT="${WORKER_PORT:-}" \
   node -e "
     const fs = require('fs');
     const path = require('path');
     const homedir = require('os').homedir();
+    // The resolved worker port (resolve_worker_port). Without one the key is
+    // left out and the worker derives its own default.
+    const workerPort = process.env.INSTALLER_WORKER_PORT || '';
+    if (workerPort && !/^[0-9]+$/.test(workerPort)) {
+      console.error('Invalid worker port: ' + workerPort);
+      process.exit(1);
+    }
     const provider = process.env.INSTALLER_AI_PROVIDER;
     const apiKey = process.env.INSTALLER_AI_API_KEY || '';
     const settingsPath = process.env.INSTALLER_SETTINGS_FILE;
@@ -973,7 +1171,7 @@ write_settings() {
     const defaults = {
       CLAUDE_MEM_MODEL: 'claude-sonnet-5',
       CLAUDE_MEM_CONTEXT_OBSERVATIONS: '50',
-      CLAUDE_MEM_WORKER_PORT: '37777',
+      ...(workerPort ? { CLAUDE_MEM_WORKER_PORT: workerPort } : {}),
       CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
       CLAUDE_MEM_SKIP_TOOLS: 'ListMcpResourcesTool,SlashCommand,Skill,TodoWrite,AskUserQuestion',
       CLAUDE_MEM_PROVIDER: 'claude',
@@ -982,7 +1180,7 @@ write_settings() {
       CLAUDE_MEM_GEMINI_MODEL: 'gemini-2.5-flash-lite',
       CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'true',
       CLAUDE_MEM_OPENROUTER_API_KEY: '',
-      CLAUDE_MEM_OPENROUTER_MODEL: 'xiaomi/mimo-v2-flash:free',
+      CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
       CLAUDE_MEM_OPENROUTER_SITE_URL: '',
       CLAUDE_MEM_OPENROUTER_APP_NAME: 'claude-mem',
       CLAUDE_MEM_DATA_DIR: path.join(homedir, '.claude-mem'),
@@ -992,8 +1190,6 @@ write_settings() {
       CLAUDE_MEM_MODE: 'code',
       CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS: 'true',
       CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS: 'true',
-      CLAUDE_MEM_CONTEXT_SHOW_SAVINGS_AMOUNT: 'true',
-      CLAUDE_MEM_CONTEXT_SHOW_SAVINGS_PERCENT: 'true',
       CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES: 'bugfix,feature,refactor,discovery,decision,change',
       CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS: 'how-it-works,why-it-exists,what-changed,problem-solution,gotcha,pattern,trade-off',
       CLAUDE_MEM_CONTEXT_FULL_COUNT: '5',
@@ -1015,7 +1211,7 @@ write_settings() {
       overrides.CLAUDE_MEM_GEMINI_MODEL = 'gemini-2.5-flash-lite';
     } else if (provider === 'openrouter') {
       overrides.CLAUDE_MEM_OPENROUTER_API_KEY = apiKey;
-      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'xiaomi/mimo-v2-flash:free';
+      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'cohere/north-mini-code:free';
     }
 
     const settings = Object.assign(defaults, overrides);
@@ -1028,9 +1224,13 @@ write_settings() {
         if (existing.env && typeof existing.env === 'object') {
           existing = existing.env;
         }
-        // Existing settings take priority, except for provider settings we just set
+        // Existing settings take priority, except for provider settings we
+        // just set. Preserve EVERY existing key — not only ones the installer
+        // happens to know — so a reinstall can never silently drop a secret
+        // (e.g. CLAUDE_MEM_LOCAL_API_TOKEN) while keeping the non-loopback bind that
+        // secret was protecting (CLAUDE_MEM_WORKER_HOST is a known default).
         for (const key of Object.keys(existing)) {
-          if (!(key in overrides) && key in defaults) {
+          if (!(key in overrides)) {
             settings[key] = existing[key];
           }
         }
@@ -1086,13 +1286,17 @@ find_claude_mem_install_dir() {
 WORKER_PID=""
 WORKER_VERSION=""
 WORKER_AI_PROVIDER=""
-WORKER_AI_AUTH_METHOD=""
 WORKER_INITIALIZED=""
 WORKER_REPORTED_PID=""
 WORKER_UPTIME=""
 
 start_worker() {
   info "Starting claude-mem worker service..."
+
+  # The port everything below uses — spawn env, worker.pid — must be the
+  # resolved one, or the recorded pid file points at a port no component
+  # actually binds.
+  WORKER_PORT="${WORKER_PORT:-$(resolve_worker_port)}"
 
   if ! find_claude_mem_install_dir; then
     error "Cannot find claude-mem plugin installation directory"
@@ -1119,16 +1323,16 @@ start_worker() {
     fi
   fi
 
-  CLAUDE_MEM_WORKER_PORT=37777 nohup "$BUN_PATH" "$worker_script" \
+  CLAUDE_MEM_WORKER_PORT="$WORKER_PORT" nohup "$BUN_PATH" "$worker_script" \
     >> "$log_file" 2>&1 &
   WORKER_PID=$!
 
   local pid_file="${HOME}/.claude-mem/worker.pid"
   mkdir -p "${HOME}/.claude-mem"
-  INSTALLER_PID_FILE="$pid_file" INSTALLER_WORKER_PID="$WORKER_PID" node -e "
+  INSTALLER_PID_FILE="$pid_file" INSTALLER_WORKER_PID="$WORKER_PID" INSTALLER_WORKER_PORT="$WORKER_PORT" node -e "
     const info = {
       pid: parseInt(process.env.INSTALLER_WORKER_PID, 10),
-      port: 37777,
+      port: parseInt(process.env.INSTALLER_WORKER_PORT, 10),
       startedAt: new Date().toISOString(),
       version: 'installer'
     };
@@ -1140,10 +1344,11 @@ start_worker() {
 }
 
 verify_health() {
+  local port="${WORKER_PORT:-$(resolve_worker_port)}"
   local max_attempts=30
   local attempt=1
-  local health_url="http://127.0.0.1:37777/api/health"
-  local readiness_url="http://127.0.0.1:37777/api/readiness"
+  local health_url="http://127.0.0.1:$port/api/health"
+  local readiness_url="http://127.0.0.1:$port/api/readiness"
   local health_alive=false
 
   info "Verifying worker health..."
@@ -1172,7 +1377,7 @@ verify_health() {
   if [[ "$health_alive" != "true" ]]; then
     warn "Worker health check timed out after ${max_attempts} attempts"
     warn "The worker may still be starting up. Check status with:"
-    warn "  curl http://127.0.0.1:37777/api/health"
+    warn "  curl http://127.0.0.1:$port/api/health"
     warn "  Or check logs: ~/.claude-mem/logs/"
     return 1
   fi
@@ -1194,7 +1399,7 @@ verify_health() {
 
   warn "Worker is running but initialization is still in progress"
   warn "This is normal on first run — the worker will finish initializing in the background."
-  warn "Check readiness with: curl http://127.0.0.1:37777/api/readiness"
+  warn "Check readiness with: curl http://127.0.0.1:$port/api/readiness"
   return 0
 }
 
@@ -1425,7 +1630,7 @@ print_completion_summary() {
   case "$AI_PROVIDER" in
     claude)    provider_display="Claude Max Plan (CLI authentication)" ;;
     gemini)    provider_display="Gemini (gemini-2.5-flash-lite)" ;;
-    openrouter) provider_display="OpenRouter (xiaomi/mimo-v2-flash:free)" ;;
+    openrouter) provider_display="OpenRouter (cohere/north-mini-code:free)" ;;
     *)         provider_display="$AI_PROVIDER" ;;
   esac
 
@@ -1447,20 +1652,18 @@ print_completion_summary() {
 
   echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  Memory slot configured"
 
-  if [[ -n "$WORKER_AI_AUTH_METHOD" ]]; then
-    echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  AI provider: ${COLOR_BOLD}${WORKER_AI_PROVIDER} (${WORKER_AI_AUTH_METHOD})${COLOR_RESET}"
-  else
-    echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  AI provider: ${COLOR_BOLD}${provider_display}${COLOR_RESET}"
-  fi
+  # /api/health names the provider but not its auth method (#6309), so the
+  # summary describes the provider this install configured.
+  echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  AI provider: ${COLOR_BOLD}${provider_display}${COLOR_RESET}"
 
   echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  Settings written to ~/.claude-mem/settings.json"
 
   if [[ -n "$WORKER_PID" ]] && kill -0 "$WORKER_PID" 2>/dev/null; then
-    echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  Worker running on port ${COLOR_BOLD}37777${COLOR_RESET} (PID: ${WORKER_PID})"
+    echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  Worker running on port ${COLOR_BOLD}$WORKER_PORT${COLOR_RESET} (PID: ${WORKER_PID})"
   elif [[ -n "$WORKER_UPTIME" && "$WORKER_UPTIME" =~ ^[0-9]+$ ]] && (( WORKER_UPTIME > 0 )); then
     local uptime_formatted
     uptime_formatted="$(format_uptime_ms "$WORKER_UPTIME")"
-    echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  Worker running on port ${COLOR_BOLD}37777${COLOR_RESET} (PID: ${WORKER_REPORTED_PID}, uptime: ${uptime_formatted})"
+    echo -e "  ${COLOR_GREEN}✓${COLOR_RESET}  Worker running on port ${COLOR_BOLD}$WORKER_PORT${COLOR_RESET} (PID: ${WORKER_REPORTED_PID}, uptime: ${uptime_formatted})"
   else
     echo -e "  ${COLOR_YELLOW}⚠${COLOR_RESET}  Worker may not be running — check logs at ~/.claude-mem/logs/"
   fi
@@ -1482,7 +1685,7 @@ print_completion_summary() {
   echo ""
   echo -e "  ${COLOR_CYAN}1.${COLOR_RESET} Restart your OpenClaw gateway to load the plugin"
   echo -e "  ${COLOR_CYAN}2.${COLOR_RESET} Verify with ${COLOR_BOLD}/claude-mem-status${COLOR_RESET} in any OpenClaw chat"
-  echo -e "  ${COLOR_CYAN}3.${COLOR_RESET} Check the viewer UI at ${COLOR_BOLD}http://localhost:37777${COLOR_RESET}"
+  echo -e "  ${COLOR_CYAN}3.${COLOR_RESET} Check the viewer UI at ${COLOR_BOLD}http://localhost:$WORKER_PORT${COLOR_RESET}"
   if [[ "$FEED_CONFIGURED" == "true" ]]; then
     echo -e "  ${COLOR_CYAN}4.${COLOR_RESET} Run ${COLOR_BOLD}/claude-mem-feed${COLOR_RESET} to check feed status"
   fi
@@ -1496,6 +1699,12 @@ main() {
   setup_tty
   print_banner
   detect_platform
+
+  # One resolved port for every consumer below: settings defaults, the
+  # OpenClaw plugin config, the worker spawn, worker.pid, health checks and
+  # the completion summary all previously repeated a hardcoded 37777.
+  WORKER_PORT="$(resolve_worker_port)"
+  export WORKER_PORT
 
   echo ""
   info "${COLOR_BOLD}[1/8]${COLOR_RESET} Checking dependencies..."
@@ -1529,6 +1738,7 @@ main() {
   echo ""
   info "${COLOR_BOLD}[4/8]${COLOR_RESET} Configuring memory slot..."
   configure_memory_slot
+  allow_conversation_hooks
 
   echo ""
   info "${COLOR_BOLD}[5/8]${COLOR_RESET} AI provider setup..."
@@ -1541,8 +1751,8 @@ main() {
   echo ""
   info "${COLOR_BOLD}[7/8]${COLOR_RESET} Starting worker service..."
 
-  if check_port_37777; then
-    warn "Port 37777 is already in use (worker may already be running)"
+  if worker_port_in_use "$WORKER_PORT"; then
+    warn "Port $WORKER_PORT is already in use (worker may already be running)"
     info "Checking if the existing service is healthy..."
     if verify_health; then
       local expected_version=""
@@ -1576,10 +1786,10 @@ main() {
 
       if [[ "$needs_restart" == "true" ]]; then
         info "Stopping existing worker..."
-        curl -s -X POST "http://127.0.0.1:37777/api/admin/shutdown" >/dev/null 2>&1 || true
+        curl -s -X POST "http://127.0.0.1:$WORKER_PORT/api/admin/shutdown" >/dev/null 2>&1 || true
         sleep 2
 
-        if check_port_37777; then
+        if worker_port_in_use "$WORKER_PORT"; then
           if [[ -n "$WORKER_REPORTED_PID" ]]; then
             kill "$WORKER_REPORTED_PID" 2>/dev/null || true
             sleep 1
@@ -1627,7 +1837,7 @@ main() {
         fi
       fi
     else
-      warn "Port 37777 is occupied but not responding to health checks"
+      warn "Port $WORKER_PORT is occupied but not responding to health checks"
       warn "Another process may be using this port. Stop it and re-run the installer,"
       warn "or change CLAUDE_MEM_WORKER_PORT in ~/.claude-mem/settings.json"
     fi

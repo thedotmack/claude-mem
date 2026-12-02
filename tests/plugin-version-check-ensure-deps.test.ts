@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 
@@ -197,7 +197,12 @@ type BunBehavior =
   // Exits 0 without writing anything: bun's integrity check silently failed.
   | 'noop-zero'
   // Creates a partial node_modules THEN exits non-zero (network timeout / OOM).
-  | 'partial-then-fail';
+  | 'partial-then-fail'
+  // Installs a sharp whose native decoder loads.
+  | 'install-loadable-sharp'
+  // Installs a sharp that resolves but throws on load, as it does when bun
+  // skipped its @img/sharp-<os>-<cpu> platform package (gh #6657).
+  | 'install-sharp-without-decoder';
 
 function makeFreshPlugin(
   name: string,
@@ -228,6 +233,19 @@ function makeFreshPlugin(
       ...fakeInstallLinesFor(pluginRoot, 'late-added-dep', { '.': './index.js' }),
       '  exit 0',
     ];
+  } else if (bunBehavior === 'install-loadable-sharp' || bunBehavior === 'install-sharp-without-decoder') {
+    const sharpDir = join(pluginRoot, 'node_modules', 'sharp');
+    const sharpSource = bunBehavior === 'install-loadable-sharp'
+      ? 'module.exports = {};'
+      : 'throw new Error(\'Could not load the "sharp" module using the test runtime\');';
+    installBody = [
+      `  mkdir -p "${sharpDir}"`,
+      `  printf '%s' '${JSON.stringify({ name: 'sharp', version: '0.0.0', main: 'index.js' })}' > "${sharpDir}/package.json"`,
+      `  cat > "${sharpDir}/index.js" <<'SHARPJS'`,
+      sharpSource,
+      'SHARPJS',
+      '  exit 0',
+    ];
   } else if (bunBehavior === 'noop-zero') {
     installBody = [
       '  echo "fake bun integrity check silently failed" 1>&2',
@@ -244,8 +262,10 @@ function makeFreshPlugin(
 
   const fakeBunScript = [
     '#!/usr/bin/env bash',
+    // The install marker records bun's version (#3092).
+    'if [ "$1" = "--version" ]; then echo 9.9.9; exit 0; fi',
     'if [ "$1" = "install" ]; then',
-    `  : > "${join(pluginRoot, BUN_INVOKED_MARKER)}"`,
+    `  printf '%s\\n' "$@" > "${join(pluginRoot, BUN_INVOKED_MARKER)}"`,
     ...installBody,
     'fi',
     'exit 0',
@@ -497,5 +517,111 @@ describe.skipIf(SKIP_NON_UNIX)('version-check Setup-phase ensurePluginDependenci
     expect(stderr).toContain(INSTALL_SUCCESS_DIAGNOSTIC);
     // And the repair must have populated the plugin's OWN tree.
     expect(existsSync(join(pluginRoot, 'node_modules', 'zod', 'package.json'))).toBe(true);
+  });
+});
+
+// #3092: only the npx installer writes .install-version, so every
+// marketplace-only install used to print "runtime not yet set up" on every
+// Setup run. The Setup hook now records the marker itself once the dependency
+// closure checks complete, and hints only when modules are still missing.
+describe.skipIf(SKIP_NON_UNIX)('version-check install marker self-heal (#3092)', () => {
+  const RUNTIME_NOT_SET_UP_HINT = 'runtime not yet set up';
+
+  function readMarker(pluginRoot: string): Record<string, unknown> {
+    return JSON.parse(readFileSync(join(pluginRoot, '.install-version'), 'utf-8'));
+  }
+
+  test('writes the marker for a complete marketplace-only install and stays quiet', async () => {
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('marker-missing-complete');
+    rmSync(join(pluginRoot, '.install-version'));
+    writeFakePackage(pluginRoot, 'zod', ZOD_COMPLETE_EXPORTS);
+
+    const { stderr, code } = await runVersionCheck(pluginRoot, fakeBinDir);
+
+    expect(code).toBe(0);
+    expect(stderr).not.toContain(RUNTIME_NOT_SET_UP_HINT);
+    expect(bunWasInvoked(pluginRoot)).toBe(false);
+    const marker = readMarker(pluginRoot);
+    expect(marker.version).toBe('0.0.0');
+    expect(typeof marker.installedAt).toBe('string');
+    // isInstallCurrent() treats a marker without `bun` as stale whenever bun is
+    // present, so the hook records the bun it found (the fake reports 9.9.9).
+    expect(marker.bun).toBe('9.9.9');
+  });
+
+  test('writes the marker after it installs the missing dependencies', async () => {
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('marker-missing-installs');
+    rmSync(join(pluginRoot, '.install-version'));
+
+    const { stderr, code } = await runVersionCheck(pluginRoot, fakeBinDir);
+
+    expect(code).toBe(0);
+    expect(stderr).toContain(INSTALL_SUCCESS_DIAGNOSTIC);
+    expect(stderr).not.toContain(RUNTIME_NOT_SET_UP_HINT);
+    expect(readMarker(pluginRoot).version).toBe('0.0.0');
+  });
+
+  test('refreshes a stale marker instead of nagging when the closure is complete', async () => {
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('marker-stale-complete');
+    writeFileSync(join(pluginRoot, '.install-version'), JSON.stringify({ version: '0.0.0-old' }));
+    writeFakePackage(pluginRoot, 'zod', ZOD_COMPLETE_EXPORTS);
+
+    const { stderr, code } = await runVersionCheck(pluginRoot, fakeBinDir);
+
+    expect(code).toBe(0);
+    expect(stderr).not.toContain('upgraded to v');
+    expect(readMarker(pluginRoot).version).toBe('0.0.0');
+  });
+
+  test('keeps the marker absent and names the missing modules when the install fails', async () => {
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('marker-missing-install-fails', 'partial-then-fail');
+    rmSync(join(pluginRoot, '.install-version'));
+
+    const { stderr, code } = await runVersionCheck(pluginRoot, fakeBinDir);
+
+    expect(code).toBe(0);
+    expect(stderr).toContain('plugin dependencies missing (zod');
+    expect(stderr).toContain('npx claude-mem@latest install');
+    expect(existsSync(join(pluginRoot, '.install-version'))).toBe(false);
+    // The partial tree is preserved (#3972): no forced delete-and-reinstall.
+    expect(existsSync(join(pluginRoot, PARTIAL_FETCH_ARTIFACT_REL))).toBe(true);
+  });
+});
+
+describe.skipIf(SKIP_NON_UNIX)('version-check keeps sharp\'s native image decoder (gh #6657)', () => {
+  test('installs only the plugin workspace and keeps optional platform packages', async () => {
+    // `--omit=optional` also dropped sharp's @img/sharp-<os>-<cpu> and libvips
+    // packages, so every image observation failed with the decoder missing.
+    // Filtering to the plugin workspace leaves the ~300 MB server embedder
+    // (plugin/server-runtime) out without omitting transitive optionals.
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('install-args-filter');
+
+    const { code } = await runVersionCheck(pluginRoot, fakeBinDir);
+
+    expect(code).toBe(0);
+    const bunArgs = readFileSync(join(pluginRoot, BUN_INVOKED_MARKER), 'utf-8').trim().split('\n');
+    expect(bunArgs).toEqual(['install', '--production', '--filter', 'claude-mem-plugin']);
+    expect(bunArgs).not.toContain('--omit=optional');
+  });
+
+  test('warns when the installed sharp cannot load its native decoder', async () => {
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('sharp-without-decoder', 'install-sharp-without-decoder', { sharp: '0.35.5' });
+
+    const { stderr, code } = await runVersionCheck(pluginRoot, fakeBinDir);
+
+    expect(code).toBe(0);
+    expect(stderr).toContain(INSTALL_SUCCESS_DIAGNOSTIC);
+    expect(stderr).toContain("[version-check] sharp's native image decoder could not load");
+    expect(stderr).toContain('npx claude-mem@latest repair');
+  });
+
+  test('stays quiet when the installed sharp loads', async () => {
+    const { pluginRoot, fakeBinDir } = makeFreshPlugin('sharp-with-decoder', 'install-loadable-sharp', { sharp: '0.35.5' });
+
+    const { stderr, code } = await runVersionCheck(pluginRoot, fakeBinDir);
+
+    expect(code).toBe(0);
+    expect(stderr).toContain(INSTALL_SUCCESS_DIAGNOSTIC);
+    expect(stderr).not.toContain('image decoder');
   });
 });

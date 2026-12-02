@@ -1,0 +1,67 @@
+import { expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir, homedir } from 'node:os';
+import { join, parse } from 'node:path';
+import { readWorkspaceChats, workspaceScope } from '../../../src/services/history-import/workspace.js';
+
+test('workspace discovery checks real checkout paths, nested repositories and exclusions', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dated-import-scope-'));
+  try {
+    const root = join(base, 'owner', 'app');
+    const other = join(base, 'other', 'app');
+    const sub = join(root, 'src');
+    const privateDir = join(root, 'private');
+    const nested = join(root, 'vendor', 'module');
+    for (const dir of [other, sub, privateDir, join(nested, '.git')]) mkdirSync(dir, { recursive: true });
+    const scope = workspaceScope(root, privateDir);
+    expect(scope.accepts(root)).toBe(true);
+    expect(scope.accepts(sub)).toBe(true);
+    expect(scope.accepts(other)).toBe(false);
+    expect(scope.accepts(join(root, 'missing'))).toBe(false);
+    expect(scope.accepts('app')).toBe(false);
+    expect(scope.accepts('')).toBe(false);
+    expect(scope.accepts(privateDir)).toBe(false);
+    expect(scope.accepts(nested)).toBe(false);
+    const link = join(root, 'external');
+    symlinkSync(other, link, process.platform === 'win32' ? 'junction' : 'dir');
+    expect(scope.accepts(link)).toBe(false);
+    expect(() => workspaceScope(homedir(), '')).toThrow();
+    expect(() => workspaceScope(parse(root).root, '')).toThrow();
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('a live Claude Code session whose last line was cut off still yields its complete turns', async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'dated-import-torn-')));
+  const saved = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, CODEX_HOME: process.env.CODEX_HOME,
+    CLAUDE_MEM_EXCLUDED_PROJECTS: process.env.CLAUDE_MEM_EXCLUDED_PROJECTS };
+  try {
+    const workspace = join(base, 'app');
+    const sessionDir = join(base, 'claude', 'projects', 'app');
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(sessionDir, { recursive: true });
+    mkdirSync(join(base, 'codex'));
+    process.env.CLAUDE_CONFIG_DIR = join(base, 'claude');
+    process.env.CODEX_HOME = join(base, 'codex');
+    process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = '';
+    const now = Date.now();
+    // Structural rows only: identity, cwd, time and a placeholder body.
+    const turn = (uuid: string, type: 'user' | 'assistant', at: number) => JSON.stringify({
+      type, sessionId: 'session-1', uuid, cwd: workspace, timestamp: new Date(at).toISOString(),
+      message: { content: [{ type: 'text', text: 'row ' + uuid }] },
+    });
+    writeFileSync(join(sessionDir, 'session-1.jsonl'),
+      [turn('u1', 'user', now - 3_000), turn('a1', 'assistant', now - 2_000), '{"type":"user","sessionId":"sess'].join('\n'));
+
+    const result = await readWorkspaceChats(workspace, now);
+    expect(result.unreadable).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(result.chats.flatMap(chat => chat.messages.map(message => message.id))).toEqual(['u1', 'a1']);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    rmSync(base, { recursive: true, force: true });
+  }
+});

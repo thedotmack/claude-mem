@@ -1,0 +1,792 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+/* Geist Mono for monospace words (`font-terminal`: Focus areas' numbers, the bar's shortcut, My Rules' file preview). The
+   browser fetches the face only when text is drawn in it. */
+@import "@fontsource-variable/geist-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+/*
+ * Hover and press looks for controls that can act. Disabled controls keep pointer events so the not-allowed cursor
+ * shows (G16), so their hover and press looks must be skipped here instead. Hover stays inside (hover: hover), as
+ * Tailwind's own hover does, so a tap on a phone does not leave a stuck hover look. The condition sits in :where(),
+ * so these weigh what one class weighs: they still follow a primitive's base classes, and a caller's own `hover:` or
+ * `active:` class (two classes' weight) wins over them, as it would over the primitive's plain classes.
+ */
+@custom-variant hover-enabled {
+  @media (hover: hover) {
+    &:where(:hover:not(:disabled, [aria-disabled="true"], [aria-busy="true"])) {
+      @slot;
+    }
+  }
+}
+@custom-variant active-enabled (&:where(:active:not(:disabled, [aria-disabled="true"], [aria-busy="true"])));
+
+/*
+ * The bar and the page heading (design pass Phase 3), Codex's sizes (design.css): the bar is 72px tall in a 1380px row
+ * from 768px up and 57px on a phone; the phone's bottom bar is 63px; pages sit in a 1296px column. A page's h1 is
+ * clamp(38px, 3.55vw, 53px) at weight 575, 34px on a phone; a place in the bar is 15px at weight 550 (14px below
+ * 1024px); the name beside the brain mark 22px at 660 (20px below 1024px). Under the bottom bar's places Codex keeps
+ * at least 5px (`padding-bottom: max(5px, env(safe-area-inset-bottom))`), and a phone page ends 24px above the bar
+ * (its page padding, 24px). cn() knows each `--text-*` here (lib/utils.ts CUSTOM_FONT_SIZES).
+ */
+@theme {
+    --spacing-top-bar: 4.5rem;
+    --spacing-top-bar-phone: 3.5625rem;
+    --spacing-bottom-bar: 3.9375rem;
+    --spacing-bottom-bar-floor: 5px;
+    --spacing-bottom-bar-gap: 1.5rem;
+    --container-bar-content: 86.25rem;
+    --container-page: 81rem;
+    --text-page-title: clamp(2.375rem, 3.55vw, 3.3125rem);
+    --text-page-title--line-height: 1.13;
+    --text-page-title--letter-spacing: -0.052em;
+    --text-page-title--font-weight: 575;
+    --text-page-title-phone: 2.125rem;
+    --text-page-title-phone--line-height: 1.13;
+    --text-page-title-phone--letter-spacing: -0.048em;
+    --text-page-title-phone--font-weight: 575;
+    --text-place: 0.9375rem;
+    --text-place--font-weight: 550;
+    --text-place-narrow: 0.875rem;
+    --text-place-narrow--font-weight: 550;
+    --text-brand: 1.375rem;
+    --text-brand--letter-spacing: -0.058em;
+    --text-brand--font-weight: 660;
+    --text-brand-phone: 1.25rem;
+    --text-brand-phone--letter-spacing: -0.058em;
+    --text-brand-phone--font-weight: 660;
+    /*
+     * Requests (Phase 5), Find work, Workspace and Machine and sync (design pass Phase 4) sit in Codex's narrower column (`.compact`: 1064px
+     * with its 56px sides, as --container-page is 1296px with them). A section's heading is 26px (22px on a phone), a panel's 28px (24px), both at weight 575;
+     * a row's title 17px at 565 (design.css `.sectionline h2`, `h2`, `.rowtitle`).
+     */
+    --container-compact: 66.5rem;
+    /* Build story (design pass Phase 7) is a reading page: Codex's `.reading`, 900px with its 56px sides. */
+    --container-reading: 56.25rem;
+    --text-section-title: 1.625rem;
+    --text-section-title--line-height: 1.13;
+    --text-section-title--letter-spacing: -0.043em;
+    --text-section-title--font-weight: 575;
+    --text-section-title-phone: 1.375rem;
+    --text-section-title-phone--line-height: 1.13;
+    --text-section-title-phone--letter-spacing: -0.043em;
+    --text-section-title-phone--font-weight: 575;
+    --text-panel-title: 1.75rem;
+    --text-panel-title--line-height: 1.13;
+    --text-panel-title--letter-spacing: -0.043em;
+    --text-panel-title--font-weight: 575;
+    --text-panel-title-phone: 1.5rem;
+    --text-panel-title-phone--line-height: 1.13;
+    --text-panel-title-phone--letter-spacing: -0.043em;
+    --text-panel-title-phone--font-weight: 575;
+    --text-row-title: 1.0625rem;
+    --text-row-title--line-height: 1.35;
+    --text-row-title--letter-spacing: -0.016em;
+    --text-row-title--font-weight: 565;
+    /* Two panels side by side, the second at least 240px (design.css `.split`): Workspace and Machine and sync (`grid-cols-panels`). */
+    --grid-template-columns-panels: minmax(0, 1.35fr) minmax(15rem, 0.65fr);
+    /*
+     * A request's page (design pass Phase 9; design.css `.detailgrid`, `.routecard`): the lead box beside the request's
+     * details, 1.8 to 0.86 with the details at least 245px (`grid-cols-request`); on a phone a door is one row, its mark,
+     * its name and its count at the right (`grid-cols-door-row`).
+     */
+    --grid-template-columns-request: minmax(0, 1.8fr) minmax(15.3125rem, 0.86fr);
+    --grid-template-columns-door-row: auto minmax(0, 1fr) auto;
+    /*
+     * The home page (design pass Phase 6; design.css `.home-grid`, `.leadcard`, `.also h2`, `.feature-body h3`, `.eyedate`,
+     * `.cardend`): the lead card beside its lists, 1.82 to 1 with the lists at least 260px from 1024px and 1.5 to 1 below
+     * (`grid-cols-home`, `grid-cols-home-narrow`); the lead request's name clamp(31px, 3vw, 47px) at 575 and 31px on a
+     * phone, set tighter, at most 19 characters wide, and its sentence 54 (`max-w-lead-title`, `max-w-lead-text`); a list's
+     * heading beside it 21px; a focus area card's name 20px (17px on a phone); the date and a card's count 13px.
+     */
+    --grid-template-columns-home: minmax(0, 1.82fr) minmax(16.25rem, 1fr);
+    --grid-template-columns-home-narrow: minmax(0, 1.5fr) minmax(0, 1fr);
+    --container-lead-title: 19ch;
+    --container-lead-text: 54ch;
+    --text-lead-title: clamp(1.9375rem, 3vw, 2.9375rem);
+    --text-lead-title--line-height: 1.13;
+    --text-lead-title--letter-spacing: -0.055em;
+    --text-lead-title--font-weight: 575;
+    --text-lead-title-phone: 1.9375rem;
+    --text-lead-title-phone--line-height: 1.08;
+    --text-lead-title-phone--letter-spacing: -0.045em;
+    --text-lead-title-phone--font-weight: 575;
+    --text-aside-title: 1.3125rem;
+    --text-aside-title--line-height: 1.13;
+    --text-aside-title--letter-spacing: -0.043em;
+    --text-aside-title--font-weight: 575;
+    --text-card-title: 1.25rem;
+    --text-card-title--line-height: 1.13;
+    --text-card-title--letter-spacing: -0.034em;
+    --text-card-title--font-weight: 575;
+    --text-card-title-phone: 1.0625rem;
+    --text-card-title-phone--line-height: 1.13;
+    --text-card-title-phone--letter-spacing: -0.034em;
+    --text-card-title-phone--font-weight: 575;
+    --text-caption: 0.8125rem;
+    --text-caption--line-height: 1.45;
+    /* Focus areas (design pass Phase 7; design.css `.area-index h3`): an area card's name 19px at 575, 17px on a phone. */
+    --text-index-title: 1.1875rem;
+    --text-index-title--line-height: 1.13;
+    --text-index-title--font-weight: 575;
+    --text-index-title-phone: 1.0625rem;
+    --text-index-title-phone--line-height: 1.13;
+    --text-index-title-phone--font-weight: 575;
+    /*
+     * My Rules' Suggestions (design pass Phase 10; design.css `.large-quote`): the suggestion's statement 24px (20px on a
+     * phone) at 575, set at 1.4 and a little tighter, at most 40 characters wide.
+     */
+    --text-statement: 1.5rem;
+    --text-statement--line-height: 1.4;
+    --text-statement--letter-spacing: -0.03em;
+    --text-statement--font-weight: 575;
+    --text-statement-phone: 1.25rem;
+    --text-statement-phone--line-height: 1.4;
+    --text-statement-phone--letter-spacing: -0.03em;
+    --text-statement-phone--font-weight: 575;
+    --container-statement: 40ch;
+    /*
+     * My Rules' "Preview rules file": the file's lines scroll in a box at most half the window tall, so at 390x844 the
+     * facts, Copy path, Copy, Load and the preview all fit in the dialog (60svh, the old right-rail card's, ran past that
+     * window once Copy path and Load moved into the dialog with it, as Phase 10's phone check found).
+     */
+    --spacing-rules-file-preview: 50svh;
+}
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+    /* `font-terminal`: Geist Mono for monospace words (Focus areas' numbers, the bar's shortcut), the system mono after it. */
+    --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --color-working: var(--working);
+    --color-working-foreground: var(--working-foreground);
+    --color-working-border: var(--working-border);
+    --color-review: var(--review);
+    --color-review-foreground: var(--review-foreground);
+    --color-review-border: var(--review-border);
+    --color-attention: var(--attention);
+    --color-attention-foreground: var(--attention-foreground);
+    --color-attention-border: var(--attention-border);
+    --color-idle: var(--idle);
+    --color-idle-foreground: var(--idle-foreground);
+    --color-idle-border: var(--idle-border);
+    --color-shipped: var(--shipped);
+    --color-shipped-foreground: var(--shipped-foreground);
+    --color-shipped-border: var(--shipped-border);
+    --color-goal: var(--goal);
+    --color-goal-foreground: var(--goal-foreground);
+    --color-goal-border: var(--goal-border);
+    --color-goal-heading: var(--goal-heading);
+    --color-agent-claude: var(--agent-claude);
+    --color-agent-claude-foreground: var(--agent-claude-foreground);
+    --color-agent-claude-border: var(--agent-claude-border);
+    --color-agent-codex: var(--agent-codex);
+    --color-agent-codex-foreground: var(--agent-codex-foreground);
+    --color-agent-codex-border: var(--agent-codex-border);
+    --color-agent-gemini: var(--agent-gemini);
+    --color-agent-gemini-foreground: var(--agent-gemini-foreground);
+    --color-agent-gemini-border: var(--agent-gemini-border);
+    --color-terminal: var(--terminal);
+    --color-terminal-foreground: var(--terminal-foreground);
+    --color-terminal-border: var(--terminal-border);
+    --color-surface: var(--surface);
+    --color-surface-warm: var(--surface-warm);
+    --color-surface-cool: var(--surface-cool);
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+    --color-sidebar-primary: var(--sidebar-primary);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar: var(--sidebar);
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-control-edge: var(--control-edge);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-primary-bright: var(--primary-bright);
+    --color-primary-deep: var(--primary-deep);
+    --color-accent-border: var(--accent-border);
+    --color-place-active: var(--place-active);
+    --color-place-active-foreground: var(--place-active-foreground);
+    --color-brand-mark: var(--brand-mark);
+    /* A sub focus card with work moving (design pass Phase 8; design.css `.subcard.highlight`): Codex's --greenbg, which is
+       the active place's fill, at 37% over the card, in both themes. Its edge is the goal family's (Codex's --leadline). */
+    --color-sub-card-highlight: color-mix(in srgb, var(--place-active) 37%, var(--card));
+    --color-overlay-dim: var(--overlay-dim);
+    --shadow-panel: var(--panel-shadow);
+    --shadow-control: var(--control-shadow);
+    --shadow-primary: var(--primary-shadow);
+    --shadow-popover: var(--popover-shadow);
+    --shadow-tile: var(--tile-shadow);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    --radius-sm: calc(var(--radius) * 0.6);
+    --radius-md: calc(var(--radius) * 0.8);
+    --radius-lg: var(--radius);
+    --radius-xl: calc(var(--radius) * 1.4);
+    --radius-2xl: calc(var(--radius) * 1.8);
+    --radius-3xl: calc(var(--radius) * 2.2);
+    --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/*
+ * One visual language (My Work design pass, Phase 3; Codex D21): Codex's ink-and-paper palette with one green action
+ * colour, copied from its design.css (codex-astra/.review/design.css lines 3-4) into these token names. The orange brain
+ * mark keeps its own colour (--brand-mark). Mapping: --bg to --background; --paper to --card and --popover;
+ * --alt to --muted, --secondary and --accent; --ink to --foreground; --muted to --muted-foreground; --line to --border;
+ * --button and --onbutton to --primary and --primary-foreground; --focus to --ring; --green and --greenbg to the active
+ * place (--place-active) and to working; --amber and --amberbg to attention (your move); --purple to done-not-checked;
+ * --blue to shipped; --lead to goals; --brand to Claude's agent mark. Codex has no value for a few tokens the primitives
+ * need; those are written from its palette and named in their comments.
+ *
+ * Contrast (tests/ui/my-work/token-contrast.test.ts is the judge, plan rule 7 and G12): text ≥4.5:1; control
+ * edges, the focus ring and state marks ≥3:1 on every surface they sit on, in both themes.
+ * - --control-edge is the edge of inputs, selects, outline buttons, chips, switches when off, toggles, the progress
+ *   track and dialog panels (G12). Codex draws its controls with --line, which is decorative (1.4:1), so the
+ *   edge is its palette's grey-green, darkened in light and lightened in dark until it clears 3:1 everywhere.
+ *   --border stays for decorative lines.
+ */
+:root {
+    --background: #f6f5f0;
+    --foreground: #202923;
+    --card: #fffef9;
+    --card-foreground: #202923;
+    --popover: #fffef9;
+    --popover-foreground: #202923;
+    /* Codex's button is one flat colour; its hover is the same colour at 94% brightness (--primary-deep). */
+    --primary: #203e30;
+    --primary-bright: #203e30;
+    --primary-deep: #1e3a2d;
+    --primary-foreground: #fbfff8;
+    --secondary: #eeeee7;
+    --secondary-foreground: #202923;
+    --muted: #eeeee7;
+    --muted-foreground: #536057;
+    /* The hover fill, and the link and hover text: Codex's green (its text buttons and link hovers). */
+    --accent: #eeeee7;
+    --accent-foreground: #1b664e;
+    --accent-border: #b7cbb9;
+    --destructive: #a33733;
+    --border: #cfd2c8;
+    /* A field's fill and a highlighted menu row: Codex's --soft. */
+    --input: #dfe2d8;
+    /* ≥3.29:1 on every light surface and field fill (see above). */
+    --control-edge: #7a857c;
+    --ring: #22684f;
+    --chart-1: #1b664e;
+    --chart-2: #285d72;
+    --chart-3: #654a73;
+    --chart-4: #784b09;
+    --chart-5: #b44627;
+    --radius: 0.625rem;
+    --sidebar: #fffef9;
+    --sidebar-foreground: #202923;
+    --sidebar-primary: #203e30;
+    --sidebar-primary-foreground: #fbfff8;
+    --sidebar-accent: #e1eee4;
+    --sidebar-accent-foreground: #1b664e;
+    --sidebar-border: #cfd2c8;
+    --sidebar-ring: #22684f;
+    /* The bar's active place: Codex's green on its green tint. */
+    --place-active: #e1eee4;
+    --place-active-foreground: #1b664e;
+
+    /* Surfaces: the hover and inset fill is Codex's --alt; the warm and cool ones are its paper and page. */
+    --surface: #eeeee7;
+    --surface-warm: #fffef9;
+    --surface-cool: #f6f5f0;
+    --working: #e1eee4;
+    --working-foreground: #1b664e;
+    --working-border: #b7cbb9;
+    --review: #eee5f1;
+    --review-foreground: #654a73;
+    --review-border: #d8c9de;
+    --attention: #f7ecd6;
+    --attention-foreground: #784b09;
+    --attention-border: #e6d2a8;
+    --idle: #eeeee7;
+    --idle-foreground: #536057;
+    --idle-border: #cfd2c8;
+    --shipped: #deeaf0;
+    --shipped-foreground: #285d72;
+    --shipped-border: #b9d0db;
+    --goal: #e5eee3;
+    --goal-foreground: #385d46;
+    --goal-border: #b7cbb9;
+    /* The home page's lead card is this goal family (Codex's --lead, --leadsub, --leadline); its request's name is Codex's --onlead. */
+    --goal-heading: #173e2c;
+    --agent-claude: #f8e8df;
+    --agent-claude-foreground: #b44627;
+    --agent-claude-border: #ecc9b8;
+    --agent-codex: #eeeee7;
+    --agent-codex-foreground: #536057;
+    --agent-codex-border: #cfd2c8;
+    --agent-gemini: #deeaf0;
+    --agent-gemini-foreground: #285d72;
+    --agent-gemini-border: #b9d0db;
+    --terminal: #f2f2ec;
+    --terminal-foreground: #536057;
+    --terminal-border: #dfe2d8;
+
+    /* Elevation: Codex's one soft shadow on panels and controls; popovers and the image viewer lift further. */
+    --panel-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --popover-shadow: 0 2px 6px rgb(30 41 31 / 0.06), 0 18px 44px -16px rgb(30 41 31 / 0.22);
+    --control-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
+    /*
+     * The image viewer floats highest and dims the page more than Dialog does (0.4 light, 0.6 dark): nobody
+     * reads the page behind an image they opened, so the image gets the attention (owner, 2026-11-18).
+     */
+    --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.7);
+    /* What Dialog dims the page with: the same darkest green-black, lighter, so the page stays readable. */
+    --overlay-dim: rgb(17 22 18 / 0.4);
+    /* The brain mark's own orange beside the product name, the same in both themes and in Memory (viewer-template.html
+       --color-brand-mark); the mark fills with currentColor (src/ui/brand-mark.ts). */
+    --brand-mark: #d86441;
+}
+
+.dark {
+    --background: #171b18;
+    --foreground: #f4f3e9;
+    --card: #202520;
+    --card-foreground: #f4f3e9;
+    --popover: #202520;
+    --popover-foreground: #f4f3e9;
+    --primary: #c3e4c7;
+    --primary-bright: #c3e4c7;
+    --primary-deep: #b7d6bb;
+    --primary-foreground: #173426;
+    --secondary: #262d26;
+    --secondary-foreground: #f4f3e9;
+    --muted: #262d26;
+    --muted-foreground: #b4bcb1;
+    --accent: #262d26;
+    --accent-foreground: #a1d6b5;
+    --accent-border: #415e49;
+    /* The old #f08a86, lighter: on its own 18% tint over Codex's --alt it was 4.27:1; this is ≥4.69:1. */
+    --destructive: #f39a96;
+    --border: #434b42;
+    --input: #343d35;
+    /* ≥3.65:1 on every dark surface and field fill (see above). */
+    --control-edge: #7e897f;
+    --ring: #b2e0bb;
+    --chart-1: #a1d6b5;
+    --chart-2: #afd3dd;
+    --chart-3: #d9bedf;
+    --chart-4: #efd096;
+    --chart-5: #f1a183;
+    --sidebar: #202520;
+    --sidebar-foreground: #f4f3e9;
+    --sidebar-primary: #c3e4c7;
+    --sidebar-primary-foreground: #173426;
+    --sidebar-accent: #2a3d30;
+    --sidebar-accent-foreground: #a1d6b5;
+    --sidebar-border: #434b42;
+    --sidebar-ring: #b2e0bb;
+    --place-active: #2a3d30;
+    --place-active-foreground: #a1d6b5;
+
+    --surface: #262d26;
+    --surface-warm: #202520;
+    --surface-cool: #171b18;
+    --working: #2a3d30;
+    --working-foreground: #a1d6b5;
+    --working-border: #415e49;
+    --review: #382e3c;
+    --review-foreground: #d9bedf;
+    --review-border: #5a4a61;
+    --attention: #382f22;
+    --attention-foreground: #efd096;
+    --attention-border: #5c4b31;
+    --idle: #262d26;
+    --idle-foreground: #b4bcb1;
+    --idle-border: #434b42;
+    --shipped: #29383e;
+    --shipped-foreground: #afd3dd;
+    --shipped-border: #41575f;
+    --goal: #263c30;
+    --goal-foreground: #c1d6c4;
+    --goal-border: #415e49;
+    --goal-heading: #f1f5e9;
+    --agent-claude: #382b24;
+    --agent-claude-foreground: #f1a183;
+    --agent-claude-border: #5c4234;
+    --agent-codex: #262d26;
+    --agent-codex-foreground: #b4bcb1;
+    --agent-codex-border: #434b42;
+    --agent-gemini: #29383e;
+    --agent-gemini-foreground: #afd3dd;
+    --agent-gemini-border: #41575f;
+    --terminal: #1b1f1c;
+    --terminal-foreground: #b4bcb1;
+    --terminal-border: #343d35;
+
+    /*
+     * Codex draws no shadow in dark; popovers and the image viewer keep a lift so they read above the page. "No shadow"
+     * is a transparent one, not `none`: Tailwind lists the shadow after the focus ring in one box-shadow, and a `none`
+     * in that list makes the whole value invalid, which drew no focus ring on a primary button.
+     */
+    --panel-shadow: 0 0 #0000;
+    --popover-shadow: 0 18px 44px -14px rgb(0 0 0 / 0.75);
+    --control-shadow: 0 0 #0000;
+    --primary-shadow: 0 0 #0000;
+    --tile-shadow: 0 0 #0000;
+    --image-viewer-shadow: 0 4px 12px rgb(0 0 0 / 0.5), 0 32px 80px -24px rgb(0 0 0 / 0.9);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.75);
+    /* Stronger in dark, where the page is already dark. */
+    --overlay-dim: rgb(17 22 18 / 0.6);
+    --brand-mark: #d86441;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  html {
+    /* 16px at every width (Codex design.css line 6: body 16px/1.54). Rem sizes are 16px. */
+    font-size: 100%;
+    color-scheme: light;
+    @apply font-sans;
+    }
+  html.dark {
+    color-scheme: dark;
+    }
+  /*
+   * A focused control never sits under the sticky bar or the phone's bottom bar (F focus-not-obscured; WCAG 2.4.11):
+   * scrolling something into view (focus, a board the page opens at) keeps this much room, Codex's numbers: 82px under
+   * the 72px bar, 65px under the phone's 57px bar, and 82px above the 63px bottom bar plus the safe area. Only while
+   * the My Work shell is on the page: the install funnel keeps its own layout.
+   */
+  html:has([data-slot="work-shell"]) {
+    scroll-padding-top: 65px;
+    scroll-padding-bottom: calc(82px + env(safe-area-inset-bottom));
+    @media (width >= 48rem) {
+      scroll-padding-top: 82px;
+      scroll-padding-bottom: 0;
+    }
+    }
+  body {
+    @apply bg-background text-foreground antialiased;
+    line-height: 1.54;
+    }
+}
+
+/* Small caps section label, as in the fly.io sidebar (BUILD, MONITOR). */
+@utility section-label {
+  /* 12px at the 16px root: the review's Keep line "card text ≥12px". */
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted-foreground);
+}
+
+/*
+ * Touch size (plan rule 6; UI UX Pro Max touch-target-size, WCAG 2.5.5 and Apple's 44pt): on a coarse pointer or a
+ * phone-width screen every control is at least 44×44px. The primitive owns this rule: interactive primitives carry
+ * the class, pages never add their own 44px classes. A min-height, so a page's h-8 cannot shrink a control on touch.
+ * 48rem is the md breakpoint pages already switch on.
+ */
+@utility touch-target-size {
+  @media (pointer: coarse), (width < 48rem) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/*
+ * A control that looks smaller than 44px still takes presses across 44×44px (UI UX Pro Max touch-target-size; the
+ * review's "sm keeps its look with a 44px hit area"): an invisible box centred on it. The host must be positioned
+ * and must not clip its overflow. Not for stacked rows, where the boxes would overlap the neighbours.
+ */
+@utility expanded-hit-area {
+  &::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 100%;
+    height: 100%;
+    min-width: 44px;
+    min-height: 44px;
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* Numbers that change in place (counts, percents, durations, times) keep their width (plan rule 9, number-tabular). */
+@utility tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The number beside a progress bar, table numbers and times: the app's system mono stack, tabular (D b14, b20, b22). */
+@utility mono-number {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/*
+ * SplitFlapText (components/split-flap.tsx): one tile per character, a hairline across its middle where the flap
+ * splits; the fold on each flap is a Web Animation in the component. Colors come from the tile's state classes. The
+ * tiles ride inside a row's status pill (components/request-rows.tsx ListStatus), so each is one character wide, a
+ * little under the pill's own size, with no frame and no gap: the longest label, "Done, not checked", stays as wide as
+ * its words (c-split-flap F; framed 12.5px tiles were twice that and covered what sat beside them while they riffled).
+ */
+.split-flap-tile {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 1ch; height: 1.3em; border-radius: 1px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; font-weight: 600; line-height: 1;
+  perspective: 120px; overflow: hidden;
+}
+.split-flap-tile::after {
+  content: ''; position: absolute; inset-inline: 0; top: 50%; height: 1px;
+  background: color-mix(in oklab, currentColor 18%, transparent);
+}
+
+/*
+ * Live motion on My Work. A glow in the accent color that plays when a record just
+ * changed; it stops under reduced motion (the rule below). My Work's own cards show the still mark below instead (rule 8:
+ * two moving things per view at most); the class stays for other layouts (PR #6054's rows use it). The progress bar's light sweep is gone: every working bar ran it, past rule 8's two moving things per view.
+ */
+@keyframes just-updated-glow {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--primary) 55%, transparent); }
+  35% { box-shadow: 0 0 0 6px color-mix(in oklab, var(--primary) 22%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.just-updated { animation: just-updated-glow 1.6s ease-out 2; }
+/*
+ * A Team row whose record just changed (components/request-rows.tsx RequestRow), for the store's
+ * FRESHLY_UPDATED_FOR_MS: a still mark, never the glow, so one live model that changes
+ * several rows moves only the newest change's riffle (rule 8: two moving things per view). A
+ * 3px bar in the accent text colour (5.57:1 on the light card, high on the dark one: ≥3:1 for a state mark, rule 7) at
+ * the row's start, over a faint accent tint; a table row draws its bar on its first cell. The tint is drawn as an image,
+ * which no row's or card's colour fade (transition-colors) animates, so the mark comes and goes at once, also when the
+ * next live change moves it to other rows and when it ends: as a colour, every row losing it faded out, one moving thing
+ * each (Phase 6 verify V2).
+ */
+.just-updated-mark { background-image: linear-gradient(color-mix(in oklab, var(--accent) 45%, transparent), color-mix(in oklab, var(--accent) 45%, transparent)); }
+.just-updated-mark:not(tr), tr.just-updated-mark > :first-child { box-shadow: inset 3px 0 0 var(--accent-foreground); }
+
+/* Reduced motion everywhere: spinners stop, pulses and slides are instant, the text simply swaps (decision 5). */
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── observation images (components/observation-media/ObsMedia.tsx) ─────
+   Ported from thedotmack/claude-mem-pro PR #265 at 3dd60b18,
+   src/components/timeline-viewer/cards.css (the "observation images" block).
+   Selectors lose the `.tcv` viewer root and use the obs-media- prefix. Pro's
+   theme tokens (deleted with its timeline viewer; read from 3dd60b18
+   tokens.css) map onto My Work's own variables, so light and dark follow
+   the app theme:
+     --ink-1 → --foreground       --ink-2 → --muted-foreground
+     --ink-3 → --muted-foreground 70% on --card
+     --line-1 → --border          --paper → --card     --canvas → --muted
+     --accent → --ring (focus)    --accent-soft → --accent (soft tint)
+     --font-mono → system mono    --font-sans → inherit
+   The backdrop is a fixed dark scrim: Pro mixed --ink-1, which turns light
+   in dark themes. Its z-index (80) sits above dialogs (z-50). */
+.obs-media-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--muted-foreground);
+  flex: none;
+}
+.obs-media { display: flex; flex-direction: column; gap: 6px; max-width: 700px; }
+/* 16.0.0 (c-obs-media): the count reads at 13px (11px before); "N not read by the agent" is a neutral chip with its
+   eye mark and the ≥3:1 control edge, since colour is kept for state (it was an orange tint). */
+.obs-media-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+.obs-media-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--control-edge);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.obs-media-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+.obs-media-thumb,
+.obs-media-more {
+  position: relative;
+  width: 88px;
+  height: 64px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  color: var(--muted-foreground);
+  overflow: hidden;
+  cursor: pointer;
+  font-family: inherit;
+  /* 12px: the tile's words ("+4 more", "Processing…") were 10.5px. */
+  font-size: 12px;
+  font-weight: 600;
+}
+.obs-media-thumb:focus-visible,
+.obs-media-more:focus-visible,
+.obs-media-gallery button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+.obs-media-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.obs-media-thumb[data-state="deleted"],
+.obs-media-thumb[data-state="rejected"],
+.obs-media-thumb[data-state="failed"],
+.obs-media-thumb[data-state="unavailable"] { border-style: dashed; }
+.obs-media-state { display: flex; align-items: center; justify-content: center; height: 100%; padding: 4px; text-align: center; }
+/* The corner mark of an image the agent has not read: a hollow ring (the strip's "{count} not read by the agent" tag counts them; each image's name says it), the text
+   colour on a card-coloured disc, so it shows on any picture. */
+.obs-media-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px solid var(--foreground);
+  background: var(--card);
+  box-shadow: 0 0 0 1.5px var(--card);
+}
+.obs-media-gallerybackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: var(--image-viewer-backdrop);
+  /* Unlike Dialog, which keeps the page readable, the image viewer blurs it: only the image matters here. */
+  backdrop-filter: blur(8px);
+}
+.obs-media-gallery {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(960px, 100%);
+  max-height: calc(100dvh - 32px);
+  padding: 14px;
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--border);
+  box-shadow: var(--image-viewer-shadow);
+  overflow: auto;
+}
+.obs-media-galleryhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.obs-media-galleryhead h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.obs-media-galleryhead h2 span { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 500; color: var(--muted-foreground); }
+/* Close, Previous and Next take 44×44px (c-obs-media M; they were 32×32, under the touch target). */
+.obs-media-galleryclose,
+.obs-media-gallerynav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  cursor: pointer;
+  flex: none;
+}
+.obs-media-galleryframe {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 160px;
+  border-radius: 10px;
+  background: var(--muted);
+}
+.obs-media-galleryframe img {
+  max-width: calc(100% - 96px);
+  max-height: calc(100dvh - 260px);
+  object-fit: contain;
+  display: block;
+}
+.obs-media-gallerystate { margin: 0; padding: 24px; font-size: 13px; color: var(--muted-foreground); text-align: center; }
+.obs-media-gallerystate p { margin: 0; }
+.obs-media-galleryretry {
+  margin-top: 12px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  font: inherit;
+  cursor: pointer;
+}
+.obs-media-gallerydetails {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 6px 16px;
+  margin: 0;
+  font-size: 12px;
+}
+.obs-media-gallerydetails div { display: flex; gap: 6px; min-width: 0; }
+.obs-media-gallerydetails dt { color: color-mix(in srgb, var(--muted-foreground) 70%, var(--card)); flex: none; }
+.obs-media-gallerydetails dd { margin: 0; color: var(--foreground); overflow-wrap: anywhere; }
+.obs-media-galleryhint { margin: 0; font-size: 11px; color: color-mix(in srgb, var(--muted-foreground) 70%, var(--card)); }
+/* The viewer's first line: whether the agent has read the image, with its size at the right in monospace. */
+.obs-media-lead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
+.obs-media-lead svg { flex: none; color: var(--muted-foreground); }
+.obs-media-size { margin-left: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.75px; font-variant-numeric: tabular-nums; color: var(--muted-foreground); }
+@media (max-width: 640px) {
+  .obs-media-gallerybackdrop { padding: 16px; align-items: stretch; }
+  .obs-media-gallery { max-height: none; height: 100%; }
+  .obs-media-galleryframe img { max-width: 100%; max-height: 60dvh; }
+  .obs-media-gallerynav { position: absolute; bottom: 8px; }
+  .obs-media-gallerynav.is-prev { left: 8px; }
+  .obs-media-gallerynav.is-next { right: 8px; }
+  .obs-media-galleryhint { display: none; }
+}
+
+/* Hide the page and every portaled dialog while a restored tab verifies its signed-in account. */
+:root[data-work-session-checking] body > :not([data-work-session-status]) {
+  display: none !important;
+}

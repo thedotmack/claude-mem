@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'bun:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { RecordRow, observationText } from '../../src/ui/viewer/components/RecordRow';
+import { KIND_LOOK } from '../../src/ui/viewer/components/RecordKind';
+import type { FeedItem, Observation, UserPrompt } from '../../src/ui/viewer/types';
+
+const prompt = (id: number, text: string): UserPrompt => ({
+  id, content_session_id: 's', project: 'p', platform_source: 'claude', prompt_number: id, prompt_text: text,
+  created_at_epoch: Date.UTC(2026, 10, 15, 18, 0, 0) - id * 1000,
+});
+const promptRow = (id: number, text: string) => ({ ...prompt(id, text), itemType: 'prompt' as const }) as FeedItem;
+
+describe('folded prompt repeats keep what each one said (G1, PR #6229 review)', () => {
+  it('shows an earlier time\'s own words when its case or spacing differ, and not again when they are the same', () => {
+    const html = renderToStaticMarkup(<RecordRow item={promptRow(1, 'fix the bug')} open onToggle={() => {}}
+      repeats={[prompt(2, 'Fix the BUG'), prompt(3, 'fix the bug'), prompt(4, 'def f():\n    return 1')]} />);
+    // The row says how many times it was typed in a row, and the opened row lists the earlier times.
+    expect(html).toContain('4 times in a row');
+    const earlier = html.slice(html.indexOf('mem-record-repeats'));
+    expect(earlier).toContain('Fix the BUG');
+    expect(earlier).toContain('def f():\n    return 1');
+    // The identical repeat adds its time, id, source and project, not its words a second time.
+    expect(earlier.match(/mem-record-repeat-text/g)?.length).toBe(2);
+    expect(earlier.match(/>fix the bug</g)).toBeNull();
+  });
+});
+
+describe('Copy text on an observation (G4, PR #6229 review)', () => {
+  const observation: Observation = {
+    id: 4242, project: 'p', platform_source: 'claude', type: 'discovery', title: 'Observation title words',
+    subtitle: 'Subtitle words', narrative: 'Narrative words', text: null, facts: '["fact alpha","fact beta"]',
+    concepts: '["concept-zeta"]', files_read: '["src/read-only-file.ts"]', files_modified: '["src/modified-only-file.ts"]',
+    prompt_number: 1, memory_session_id: 'm', content_session_id: 's', created_at: '', created_at_epoch: 1,
+  } as Observation;
+
+  it('copies every section the opened row shows, as a summary\'s does, with the row\'s labels in the reader\'s language', () => {
+    const copied = observationText(observation, english => `<${english}>`);
+    expect(copied).toBe([
+      'Observation title words', 'Subtitle words', 'Narrative words',
+      '<Facts>\n- fact alpha\n- fact beta', 'concept-zeta', '<read:> src/read-only-file.ts', '<modified:> src/modified-only-file.ts',
+    ].join('\n\n'));
+  });
+
+  it('leaves out what the observation does not have', () => {
+    const bare = { ...observation, subtitle: null, narrative: null, facts: '[]', concepts: null, files_read: '[]', files_modified: null } as unknown as Observation;
+    expect(observationText(bare, english => english)).toBe('Observation title words');
+  });
+});
+
+describe('a record row says its kind under its title', () => {
+  const observation = (type: string) => ({
+    id: 7, project: 'p', platform_source: 'claude', type, title: 'Row title', subtitle: null, narrative: null, text: null,
+    facts: '[]', concepts: '[]', files_read: '[]', files_modified: '[]', prompt_number: 1, memory_session_id: 'm',
+    content_session_id: 's', created_at: '', created_at_epoch: 1, itemType: 'observation' as const,
+  }) as unknown as FeedItem;
+  const meta = (html: string) => html.slice(html.indexOf('mem-row-meta'), html.indexOf('mem-record-project'));
+
+  it('in its kind\'s words for a known kind', () => {
+    expect(meta(renderToStaticMarkup(<RecordRow item={observation('discovery')} open={false} onToggle={() => {}} />)))
+      .toContain(`>${KIND_LOOK.discovery.words(english => english)}<`);
+  });
+
+  it('in its own type word for a type outside the known kinds (another mode\'s), not "Other", as its card did', () => {
+    const html = meta(renderToStaticMarkup(<RecordRow item={observation('pattern')} open={false} onToggle={() => {}} />));
+    expect(html).toContain('>pattern<');
+    expect(html).not.toContain(`>${KIND_LOOK.other.words(english => english)}<`);
+  });
+});
