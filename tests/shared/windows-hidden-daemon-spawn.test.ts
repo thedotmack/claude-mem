@@ -1,5 +1,8 @@
-import { describe, it, expect } from 'bun:test';
-import { buildDetachedWorkerDaemonSpawn, isUserManagerScope } from '../../src/services/infrastructure/ProcessManager.js';
+import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { buildDetachedWorkerDaemonSpawn, isUserBusReachable, isUserManagerScope } from '../../src/services/infrastructure/ProcessManager.js';
 import { buildSpawnSyncInvocation } from '../../src/shared/spawn.js';
 
 /**
@@ -114,6 +117,34 @@ describe('Windows #5240 — worker daemon launch contract', () => {
     // Containers and cgroup v1 hosts.
     expect(isUserManagerScope('0::/\n')).toBe(false);
     expect(isUserManagerScope('1:name=systemd:/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope\n')).toBe(false);
+  });
+
+  // Without the bus socket, systemd-run exits before the daemon starts, so the
+  // worker would never come up instead of only dying with the session.
+  describe('user bus check', () => {
+    let runtimeDir: string;
+
+    beforeEach(() => {
+      runtimeDir = mkdtempSync(join(tmpdir(), 'xdg-runtime-'));
+    });
+
+    afterEach(() => {
+      rmSync(runtimeDir, { recursive: true, force: true });
+    });
+
+    it('reports the user bus reachable when XDG_RUNTIME_DIR holds the bus socket', () => {
+      writeFileSync(join(runtimeDir, 'bus'), '');
+
+      expect(isUserBusReachable({ XDG_RUNTIME_DIR: runtimeDir })).toBe(true);
+    });
+
+    it('reports the user bus unreachable when XDG_RUNTIME_DIR has no bus socket', () => {
+      expect(isUserBusReachable({ XDG_RUNTIME_DIR: runtimeDir })).toBe(false);
+    });
+
+    it('reports the user bus unreachable when XDG_RUNTIME_DIR is unset', () => {
+      expect(isUserBusReachable({})).toBe(false);
+    });
   });
 
   it('buildSpawnSyncInvocation forces windowsHide even when options try to disable it', () => {

@@ -587,11 +587,21 @@ export function isUserManagerScope(cgroupListing: string): boolean {
 }
 
 /**
+ * Whether `systemd-run --user` can reach the user manager: it connects over
+ * the bus socket in XDG_RUNTIME_DIR. Without that socket it exits before
+ * starting the daemon, and with stderr ignored nothing would say why.
+ */
+export function isUserBusReachable(env: NodeJS.ProcessEnv): boolean {
+  const runtimeDir = env.XDG_RUNTIME_DIR;
+  return runtimeDir ? existsSync(path.join(runtimeDir, 'bus')) : false;
+}
+
+/**
  * Whether this process runs in such a scope and `systemd-run --user` can
- * reach the manager (it needs XDG_RUNTIME_DIR) to start the daemon in its own.
+ * reach the manager to start the daemon in a scope of its own.
  */
 function isCallerInUserManagerScope(env: NodeJS.ProcessEnv): boolean {
-  return Boolean(env.XDG_RUNTIME_DIR)
+  return isUserBusReachable(env)
     && existsSync(SYSTEMD_RUN_PATH)
     && existsSync(OWN_CGROUP_PATH)
     && isUserManagerScope(readFileSync(OWN_CGROUP_PATH, 'utf-8'));
