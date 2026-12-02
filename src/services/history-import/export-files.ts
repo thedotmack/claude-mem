@@ -108,12 +108,16 @@ async function* readZip(path: string): AsyncGenerator<ExportFile> {
     let commonFolder: string | null | undefined;
     for await (const entry of zip.eachEntry()) {
       const name = entry.fileName;
-      if (name.endsWith('/') || name.startsWith('__MACOSX/') || name === '.DS_Store') continue;
+      if (name.endsWith('/') || name.startsWith('__MACOSX/')) continue;
       const slash = name.indexOf('/');
+      const inner = slash < 0 ? name : name.slice(slash + 1);
+      const candidate = [name, inner].some(file => CHAT_FILE.test(file) || isProjectFile(file) || NATIVE_FILE.test(file));
+      // A stray root file (.DS_Store, Thumbs.db, a readme) is not part of the
+      // export, so it must not cancel the single enclosing folder.
+      if (slash < 0 && !candidate) continue;
       const folder = slash < 0 ? null : name.slice(0, slash);
       commonFolder = commonFolder === undefined || commonFolder === folder ? folder : null;
-      const inner = slash < 0 ? name : name.slice(slash + 1);
-      if (![name, inner].some(file => CHAT_FILE.test(file) || isProjectFile(file) || NATIVE_FILE.test(file))) continue;
+      if (!candidate) continue;
       if (selected.has(name)) throw new Error('Export contains duplicate JSON entries.');
       selected.set(name, entry);
       if (selected.size > MAX_SELECTED_FILES) throw new Error('Too many JSON files in this export.');

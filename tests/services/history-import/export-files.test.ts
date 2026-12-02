@@ -42,6 +42,25 @@ describe('historical export file selection', () => {
     expect(await read(archive)).toEqual([{ name: 'conversations.json', value: [] }]);
   });
 
+  it('ignores any stray root file when detecting a wrapper', async () => {
+    const archive = join(root, 'export.zip');
+    await writeFile(archive, zipOf({
+      'Thumbs.db': Buffer.from('thumbnails'),
+      'README.txt': Buffer.from('readme'),
+      'export/conversations.json': Buffer.from('[]'),
+    }));
+    expect(await read(archive)).toEqual([{ name: 'conversations.json', value: [] }]);
+  });
+
+  it('does not treat one of two top-level folders as the wrapper', async () => {
+    const archive = join(root, 'export.zip');
+    await writeFile(archive, zipOf({
+      'export/conversations.json': Buffer.from('[]'),
+      'other/notes.txt': Buffer.from('notes'),
+    }));
+    await expect(read(archive)).rejects.toThrow('No conversations JSON');
+  });
+
   it.each(['', 'work/'])('reads native JSONL from the archive root or one wrapper (%s)', async prefix => {
     const archive = join(root, 'native.zip');
     await writeFile(archive, zipOf({
