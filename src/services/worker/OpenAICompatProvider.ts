@@ -196,6 +196,19 @@ export interface OpenAICompatConfig {
    * names the provider in the action a refusal shows.
    */
   sessionEndpointProvider?: string;
+  /**
+   * Internal: the modelMap of the session endpoint that chose this config.
+   * The summary tier resolves after config build and reads its own settings
+   * first, so it needs the same translation the observer model received; the
+   * map is ids only, never a credential.
+   */
+  sessionModelMap?: Readonly<Record<string, string>>;
+  /**
+   * Internal: this config pays for a summary turn whose model differs from the
+   * observer model. A refusal of that id must name the tier setting, not
+   * CLAUDE_MEM_OPENAI_COMPAT_MODEL.
+   */
+  summaryTurn?: true;
 }
 
 /** The opt-ins that take a model id from the host instead of from claude-mem's own settings. */
@@ -608,9 +621,11 @@ function textualEnvelopeStatus(envelope: ErrorEnvelope | null): number {
  * predicate — an optional id token, then "has been"/"was"/"is" or the bare
  * participle. It deliberately cannot walk across another clause, so
  * "Model gpt-4o: the functions parameter is deprecated" is not a model
- * refusal and a valid id is not remembered as refused.
+ * refusal and a valid id is not remembered as refused. An attribute noun
+ * ("the model parameter/field/name/list is deprecated") describes the API
+ * surface, not a model id, so the optional id token cannot start with one.
  */
-const MODEL_REFUSAL = /model[_\s-]*(?:access[_\s-]+is[_\s-]+disabled|not[_\s-]+(?:served|supported|found|enabled)|disabled|does[_\s-]+not[_\s-]+exist)|model(?:[_\s-]+[`"']?[\w./:@-]+[`"']?)?[_\s-]*(?:(?:has[_\s-]+been|was|is)[_\s-]+(?:deprecated|retired|decommissioned|sunset)|(?:deprecated|retired|decommissioned|sunset)|(?:is[_\s-]+)?no[_\s-]+longer[_\s-]+(?:available|served|supported))/i;
+const MODEL_REFUSAL = /model[_\s-]*(?:access[_\s-]+is[_\s-]+disabled|not[_\s-]+(?:served|supported|found|enabled)|disabled|does[_\s-]+not[_\s-]+exist)|model(?![-_\s]+(?:name|field|parameter|list)[-_\s]+(?:is|was|has[-_\s]+been|deprecated|retired|decommissioned|sunset|no[-_\s]+longer)\b)(?:[_\s-]+[`"']?[\w./:@-]+[`"']?)?[_\s-]*(?:(?:has[_\s-]+been|was|is)[_\s-]+(?:deprecated|retired|decommissioned|sunset)|(?:deprecated|retired|decommissioned|sunset)|(?:is[_\s-]+)?no[_\s-]+longer[_\s-]+(?:available|served|supported))/i;
 /** A 404 that names a model ("model_not_found", "model `x` does not exist") rather than a missing route. */
 const MODEL_SPECIFIC_404 = /model[^\n]{0,120}(?:not[_\s-]+found|does[_\s-]+not[_\s-]+exist)/i;
 const CREDENTIAL_REFUSAL = /(?:invalid|revoked|expired|bad)[_\s-]+(?:api[_\s-]+)?key|(?:api[_\s-]+)?key[_\s-]+(?:is[_\s-]+)?(?:invalid|revoked|expired|bad)|unauthori[sz]ed|billing|credit|quota|insufficient/i;
@@ -646,6 +661,12 @@ export function classifyOpenAICompatError(input: {
    * the pinned base URL, which would be the wrong setting to fix.
    */
   sessionEndpointProvider?: string;
+  /**
+   * True when this request pays for the summary turn rather than the observer
+   * model. The refusal action then names the tier setting instead of the
+   * observer one.
+   */
+  summaryTurn?: true;
 }): ClassifiedProviderError {
   const body = input.bodyText ?? '';
   const lower = body.toLowerCase();
@@ -716,7 +737,9 @@ export function classifyOpenAICompatError(input: {
       kind: 'unrecoverable',
       code: OWN_MODEL_NOT_SERVED_CODE,
       cause: input.cause,
-      action: `The endpoint does not serve the model id in this request. Set CLAUDE_MEM_OPENAI_COMPAT_MODEL to an id this endpoint serves on ${serveRefusedModelAt(input.sessionEndpointProvider)}, or use CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL to replace or disable the preset default. The API key was not changed.`,
+      action: input.summaryTurn
+        ? `The endpoint does not serve the summary model in this request. Set CLAUDE_MEM_TIER_SUMMARY_MODEL to an id this endpoint serves on ${serveRefusedModelAt(input.sessionEndpointProvider)}, or turn off CLAUDE_MEM_TIER_ROUTING_ENABLED. The API key was not changed.`
+        : `The endpoint does not serve the model id in this request. Set CLAUDE_MEM_OPENAI_COMPAT_MODEL to an id this endpoint serves on ${serveRefusedModelAt(input.sessionEndpointProvider)}, or use CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL to replace or disable the preset default. The API key was not changed.`,
     });
   }
 
@@ -932,6 +955,22 @@ function warnHostModelDiagnostic(diagnostic: HostModelDiagnostic, apiUrl: string
       small.line,
     );
   }
+}
+
+/**
+ * Translate one id through a modelMap. An id the map does not name is already
+ * endpoint-ready and passes through verbatim; the caller still checks the
+ * refusal record, because a translation may have been tried and refused on an
+ * earlier turn.
+ */
+function mapModelMap(modelMap: Readonly<Record<string, string>> | undefined, id: string): string {
+  if (!modelMap || !Object.hasOwn(modelMap, id)) return id;
+  return modelMap[id];
+}
+
+/** Translate one id through a mapped endpoint's modelMap. */
+function mapEndpointModel(endpoint: OpenAICompatSessionEndpoint | undefined, id: string): string {
+  return mapModelMap(endpoint?.modelMap, id);
 }
 
 /**
@@ -1153,12 +1192,20 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
    * resolution, so it would otherwise bypass the shared refusal record. Narrow
    * each candidate with that record, then let the shared resolver keep its one
    * precedence rule for everyone.
+   *
+   * On a mapped session endpoint the tier setting is read here, after
+   * configForSession built the config, so it must be translated through the
+   * same map as the observer id. config.model and config.summaryModel are
+   * already endpoint ids; mapping them again could follow a second entry for
+   * the translated id.
    */
   protected override resolveSummaryModel(config: OpenAICompatConfig, settings: SettingsDefaults): string {
     const usable = (id: string | undefined): string => (id && !isModelRefused(config.apiUrl, id) ? id : '');
+    const usableTier = (id: string | undefined): string =>
+      (id ? usable(mapModelMap(config.sessionModelMap, id)) : '');
     return resolveSummaryTierModel(
       usable(config.model),
-      { ...settings, CLAUDE_MEM_TIER_SUMMARY_MODEL: usable(settings.CLAUDE_MEM_TIER_SUMMARY_MODEL) },
+      { ...settings, CLAUDE_MEM_TIER_SUMMARY_MODEL: usableTier(settings.CLAUDE_MEM_TIER_SUMMARY_MODEL) },
       usable(config.summaryModel),
     );
   }
@@ -1182,8 +1229,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
    * session carries both a model and a provider: without the model there is
    * nothing to send there, and without the provider no entry can apply. A
    * provider with no entry keeps the pinned endpoint. The map translates the
-   * host model and, when that id is refused, the fallback id it names; it is
-   * never a source of availability or credentials.
+   * host model, the host small model used by the summary tier, an explicit tier
+   * summary id, and, when the session id is refused, the fallback id it names;
+   * it is never a source of availability or credentials.
    *
    * Only model and endpoint fields are touched. Init, availability, wrap-up,
    * WorkView and api-agent resolve without host options and keep the pinned
@@ -1223,23 +1271,48 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     if (!fromSession || !sessionModel) return config;
     // The mapping translates the host id into what this endpoint serves. An id
     // the map does not name is already endpoint-ready and is sent verbatim.
-    const endpointModel = endpoint?.modelMap && Object.hasOwn(endpoint.modelMap, sessionModel)
-      ? endpoint.modelMap[sessionModel]
-      : sessionModel;
+    const endpointModel = mapEndpointModel(endpoint, sessionModel);
     // Every return that carries the mapped config names the provider that chose
-    // it, so a refusal's action can say which entry to fix. Empty when no entry
-    // applied, which leaves the pinned config untouched.
-    const endpointMarker = endpoint ? { sessionEndpointProvider: sessionProvider } : {};
+    // it, so a refusal's action can say which entry to fix. The map travels too:
+    // the summary tier resolves after this build and translates an explicit
+    // tier setting through the same entries.
+    const endpointMarker = endpoint
+      ? {
+        sessionEndpointProvider: sessionProvider,
+        ...(endpoint.modelMap ? { sessionModelMap: endpoint.modelMap } : {}),
+      }
+      : {};
+    // The host's small model is translated for the host's own endpoint. On a
+    // mapped endpoint it needs the same translation, or the first summary sends
+    // an id that endpoint never served. Re-key its host marker onto the id
+    // actually sent, so a refusal names the host choice and the map entry.
+    const withMappedSummary = (base: OpenAICompatConfig): OpenAICompatConfig => {
+      const sourceSummaryModel = base.summaryModel;
+      if (!sourceSummaryModel) return base;
+      const summaryModel = mapEndpointModel(endpoint, sourceSummaryModel);
+      if (!summaryModel || summaryModel === sourceSummaryModel) return base;
+      let hostChosenModels = base.hostChosenModels;
+      if (hostChosenModels && Object.hasOwn(hostChosenModels, sourceSummaryModel)) {
+        hostChosenModels = { ...hostChosenModels, [summaryModel]: hostChosenModels[sourceSummaryModel] };
+        // The source id is no longer the summary; keep its marker only while
+        // the observer model still sends it.
+        if (base.model !== sourceSummaryModel) delete hostChosenModels[sourceSummaryModel];
+      }
+      return { ...base, summaryModel, ...(hostChosenModels ? { hostChosenModels } : {}) };
+    };
     // An id this endpoint answered 404 for is not sent again; a different
     // selection later in the session applies as usual. The configured fallback
     // is translated by the same map: the fallback is often another vendor's
     // global id, which this endpoint would refuse too. An id the map does not
     // name is sent verbatim, as before, and must be served by this endpoint.
     if (isHostModelRefused(config.apiUrl, endpointModel)) {
-      const fallbackModel = endpoint?.modelMap && Object.hasOwn(endpoint.modelMap, config.model)
-        ? endpoint.modelMap[config.model]
-        : config.model;
-      if (fallbackModel === config.model) return { ...config, ...endpointMarker };
+      const mappedFallback = mapEndpointModel(endpoint, config.model);
+      // A translation this endpoint already refused is no better than the id it
+      // came from. Send the configured id verbatim instead: the next refusal is
+      // then attributed to the setting that actually chose it, not to a map
+      // entry the remedy would not name.
+      const fallbackModel = !isHostModelRefused(config.apiUrl, mappedFallback) ? mappedFallback : config.model;
+      if (fallbackModel === config.model) return withMappedSummary({ ...config, ...endpointMarker });
       // Re-key the origin marker on the id actually sent: the marker names the
       // choice that took the id, so a later refusal of the translated fallback
       // stays classified as that choice, not as a wrong configured model. A
@@ -1250,12 +1323,12 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
           setting,
         ]))
         : config.hostChosenModels;
-      return {
+      return withMappedSummary({
         ...config,
         model: fallbackModel,
         ...(hostChosenModels ? { hostChosenModels } : {}),
         ...endpointMarker,
-      };
+      });
     }
     // One line per mapping, and only when the entry's model is the one this
     // session sends. An absent provider never logs.
@@ -1265,7 +1338,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     // An explicit setting naming the same id stays ours: its 404 is a bad
     // base URL or model, not a refusal of the host's choice.
     if (settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL?.trim() === endpointModel) {
-      return { ...config, ...endpointMarker };
+      return withMappedSummary({ ...config, ...endpointMarker });
     }
     // At equality the id is already the one being sent, but it may have been
     // supplied by lastServed, which records no origin. Restore the session
@@ -1275,7 +1348,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     const hostChosenModels = config.hostChosenModels && Object.hasOwn(config.hostChosenModels, endpointModel)
       ? config.hostChosenModels
       : { ...config.hostChosenModels, [endpointModel]: 'CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION' as const };
-    return {
+    return withMappedSummary({
       ...config,
       model: endpointModel,
       hostChosenModels,
@@ -1286,7 +1359,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       ...(config.allModelsRefused ? { allModelsRefused: false } : {}),
       ...(config.defaultDisabled ? { defaultDisabled: false } : {}),
       ...(config.explicitModelRefused ? { explicitModelRefused: false } : {}),
-    };
+    });
   }
 
   /** Extend this turn with already-queued events; normal confirm/reset covers every claim. */
@@ -1423,7 +1496,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
           code: hostChosen ? HOST_MODEL_NOT_SERVED_CODE : OWN_MODEL_NOT_SERVED_CODE,
           action: hostChosen
             ? `The endpoint refused "${config.model}", ${HOST_MODEL_ORIGIN[hostChosen.setting]}. The observer does not send that id again; serve it on ${serveRefusedModelAt(config.sessionEndpointProvider)} and restart the worker, or turn off the host model opt-in.`
-            : `The endpoint does not serve the model id in this request. Set CLAUDE_MEM_OPENAI_COMPAT_MODEL to an id this endpoint serves on ${serveRefusedModelAt(config.sessionEndpointProvider)}, or use CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL to replace or disable the preset default. The API key was not changed.`,
+            : config.summaryTurn
+              ? `The endpoint does not serve the summary model in this request. Set CLAUDE_MEM_TIER_SUMMARY_MODEL to an id this endpoint serves on ${serveRefusedModelAt(config.sessionEndpointProvider)}, or turn off CLAUDE_MEM_TIER_ROUTING_ENABLED. The API key was not changed.`
+              : `The endpoint does not serve the model id in this request. Set CLAUDE_MEM_OPENAI_COMPAT_MODEL to an id this endpoint serves on ${serveRefusedModelAt(config.sessionEndpointProvider)}, or use CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL to replace or disable the preset default. The API key was not changed.`,
         },
       );
     }
@@ -1540,7 +1615,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       signal: attemptSignal,
       liveness,
       label,
-      classify: (input) => classifyOpenAICompatError({ ...input, endpointLabel: label, requestUrl: config.apiUrl, hostChosenModel: hostChosenModelOfRequest(config), sessionEndpointProvider: config.sessionEndpointProvider }),
+      classify: (input) => classifyOpenAICompatError({ ...input, endpointLabel: label, requestUrl: config.apiUrl, hostChosenModel: hostChosenModelOfRequest(config), sessionEndpointProvider: config.sessionEndpointProvider, summaryTurn: config.summaryTurn }),
     });
     try {
       return await send(includeReasoning);

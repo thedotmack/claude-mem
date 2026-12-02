@@ -354,6 +354,12 @@ export class SearchOrchestrator {
     delete normalized.date_from;
     delete normalized.date_to;
 
+    if (normalized.isFolder === 'true') {
+      normalized.isFolder = true;
+    } else if (normalized.isFolder === 'false') {
+      normalized.isFolder = false;
+    }
+
     const rawPlatformSource = normalized.platformSource ?? normalized.platform_source;
     if (typeof rawPlatformSource === 'string' && rawPlatformSource.trim()) {
       normalized.platformSource = normalizePlatformSource(rawPlatformSource);

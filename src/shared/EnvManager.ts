@@ -412,6 +412,7 @@ export function buildOpenCodeEnv(): NodeJS.ProcessEnv {
  *
  * Behavior per OAuthTokenResult:
  *   - present: inject as CLAUDE_CODE_OAUTH_TOKEN env var, clear stale marker.
+ *     A stored login close to expiry is left to the CLI instead (#6650).
  *   - expired: do NOT inject. Log re-login message. Write stale marker so
  *     the session-start hook can surface the message to the user.
  *   - absent: proceed without the token. Worker may fall back to
@@ -539,6 +540,18 @@ export async function buildIsolatedEnvWithFreshOAuth(
 
   switch (result.kind) {
     case 'present':
+      // #6650: a child given the token by env keeps it for its whole run and
+      // cannot refresh it. Claude Code refreshes a stored login in its last
+      // minutes and revokes the old token, so near expiry the child reads
+      // the store itself, as it does once the login has lapsed.
+      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
+        logger.info('OAUTH', 'Stored Claude Code login is about to be refreshed; leaving it to the CLI', {
+          source: result.source,
+          expiresAt: result.expiresAt,
+        });
+        clearStaleMarker();
+        break;
+      }
       isolatedEnv.CLAUDE_CODE_OAUTH_TOKEN = result.token;
       logger.info('OAUTH', 'Injected fresh CLAUDE_CODE_OAUTH_TOKEN at spawn-time', {
         source: result.source,
@@ -601,6 +614,17 @@ export function hasAnthropicAuthToken(): boolean {
 /** Whether a JWT `exp` (ms) has passed. An opaque `claude setup-token` token has none and never counts as expired. */
 function isPastExpiry(expiresAt: number | undefined): boolean {
   return expiresAt !== undefined && expiresAt <= Date.now();
+}
+
+/**
+ * #6650: how long before expiry a stored login stops being injected. Claude
+ * Code refreshes in the last 5 minutes, and the observers revoked in #6650
+ * had been running for up to 6 minutes by then.
+ */
+const STORED_LOGIN_REFRESH_MARGIN_MS = 15 * 60_000;
+
+function isNearExpiry(expiresAt: number | undefined): boolean {
+  return expiresAt !== undefined && expiresAt - STORED_LOGIN_REFRESH_MARGIN_MS <= Date.now();
 }
 
 /**
