@@ -1,8 +1,14 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { buildDetachedWorkerDaemonSpawn, isUserBusReachable, isUserManagerScope } from '../../src/services/infrastructure/ProcessManager.js';
+import {
+  buildDetachedWorkerDaemonSpawn,
+  canStartProcessInOwnUserScope,
+  isUserBusReachable,
+  isUserManagerScope,
+} from '../../src/services/infrastructure/ProcessManager.js';
+import { logger } from '../../src/utils/logger.js';
 import { buildSpawnSyncInvocation } from '../../src/shared/spawn.js';
 
 /**
@@ -144,6 +150,63 @@ describe('Windows #5240 — worker daemon launch contract', () => {
 
     it('reports the user bus unreachable when XDG_RUNTIME_DIR is unset', () => {
       expect(isUserBusReachable({})).toBe(false);
+    });
+  });
+
+  // The bus socket can exist while systemd-run still fails. The real launch is
+  // detached with stderr discarded, so without a trial launch the worker would
+  // never start and nothing would say why. These run real executables standing
+  // in for systemd-run.
+  describe.skipIf(process.platform === 'win32')('systemd-run trial launch', () => {
+    let binDir: string;
+    let warnSpy: ReturnType<typeof spyOn>;
+
+    const fakeSystemdRun = (name: string, body: string): string => {
+      const scriptPath = join(binDir, name);
+      writeFileSync(scriptPath, `#!/bin/sh\n${body}\n`);
+      chmodSync(scriptPath, 0o755);
+      return scriptPath;
+    };
+
+    beforeEach(() => {
+      binDir = mkdtempSync(join(tmpdir(), 'fake-systemd-run-'));
+      warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warnSpy.mockRestore();
+      rmSync(binDir, { recursive: true, force: true });
+    });
+
+    it('logs the failure and falls back when systemd-run exits non-zero', () => {
+      const systemdRun = fakeSystemdRun('systemd-run', 'echo "Failed to start transient scope unit: Access denied" >&2\nexit 1');
+
+      expect(canStartProcessInOwnUserScope(process.execPath, {}, systemdRun)).toBe(false);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      const [, message, context] = warnSpy.mock.calls[0] as [string, string, Record<string, unknown>];
+      expect(message).toContain('starting the worker without its own systemd scope');
+      expect(context.exitStatus).toBe(1);
+      expect(context.stderr).toBe('Failed to start transient scope unit: Access denied');
+    });
+
+    it('logs and falls back when systemd-run hangs past the timeout', () => {
+      const systemdRun = fakeSystemdRun('systemd-run', 'exec sleep 10');
+
+      expect(canStartProcessInOwnUserScope(process.execPath, {}, systemdRun, 200)).toBe(false);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs and falls back when systemd-run cannot be executed', () => {
+      expect(canStartProcessInOwnUserScope(process.execPath, {}, join(binDir, 'missing-systemd-run'))).toBe(false);
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the scope when systemd-run runs the command after --', () => {
+      // Like `systemd-run --scope`: drop its own flags, exec the command in place.
+      const systemdRun = fakeSystemdRun('systemd-run', 'while [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"');
+
+      expect(canStartProcessInOwnUserScope(process.execPath, {}, systemdRun)).toBe(true);
+      expect(warnSpy).not.toHaveBeenCalled();
     });
   });
 
