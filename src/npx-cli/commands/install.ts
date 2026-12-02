@@ -307,7 +307,14 @@ export function disableClaudeAutoMemory(): boolean {
 
   recordClaudeAutoMemoryOwnership();
   settings.env = { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
-  writeJsonFileAtomic(claudeSettingsPath(), settings);
+  try {
+    writeJsonFileAtomic(claudeSettingsPath(), settings);
+  } catch (error: unknown) {
+    // A record without the key would let a later uninstall remove a "1" the
+    // user sets by hand afterwards.
+    forgetClaudeAutoMemoryOwnership();
+    throw error;
+  }
   return true;
 }
 

@@ -13,6 +13,7 @@ import {
   writeJsonFileAtomic,
 } from '../utils/paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
+import { logger } from '../../utils/logger.js';
 import {
   clearClaudeAutoMemoryOverride,
   forgetClaudeAutoMemoryOwnership,
@@ -238,7 +239,12 @@ export function stripLegacyClaudeMemAliasUnlessSkipped(options: {
   }
 }
 
-export function removeFromClaudeSettings(): void {
+/**
+ * Removes claude-mem's entries from ~/.claude/settings.json. Returns a notice
+ * for the uninstall output when a CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 was left in
+ * place because claude-mem has no record of setting it, otherwise undefined.
+ */
+export function removeFromClaudeSettings(): string | undefined {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
   let dirty = false;
 
@@ -260,7 +266,17 @@ export function removeFromClaudeSettings(): void {
   if (dirty) {
     writeJsonFileAtomic(claudeSettingsPath(), settings);
   }
-  if (ownsAutoMemoryOverride) forgetClaudeAutoMemoryOwnership();
+  if (ownsAutoMemoryOverride) {
+    forgetClaudeAutoMemoryOwnership();
+    return undefined;
+  }
+  // Installs made before the ownership record existed wrote this key with no
+  // record, so an unowned "1" may still be ours. Leave it, but say so: a silent
+  // leftover would keep Claude Code's auto-memory off after uninstall.
+  if (settings.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== '1') return undefined;
+  const notice = `Left CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in ${claudeSettingsPath()}: claude-mem has no record of setting it. Delete it to turn Claude Code auto-memory back on.`;
+  logger.warn('SETTINGS', 'Uninstall left an unowned CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in place', { path: claudeSettingsPath() });
+  return notice;
 }
 
 /** Exported for tests; `home` is injectable so tests never touch the real home directory. */
@@ -514,8 +530,10 @@ export async function runUninstallCommand(): Promise<void> {
     {
       title: 'Removing from Claude settings',
       task: async () => {
-        removeFromClaudeSettings();
-        return `Claude settings updated ${styleText('green', 'OK')}`;
+        const autoMemoryNotice = removeFromClaudeSettings();
+        return autoMemoryNotice
+          ? `Claude settings updated. ${autoMemoryNotice} ${styleText('yellow', 'WARN')}`
+          : `Claude settings updated ${styleText('green', 'OK')}`;
       },
     },
     {

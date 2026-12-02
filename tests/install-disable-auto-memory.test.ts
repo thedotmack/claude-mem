@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { disableClaudeAutoMemory } from '../src/npx-cli/commands/install.js';
@@ -85,6 +85,25 @@ describe('Install: disable Claude Code auto-memory', () => {
       expect(disableClaudeAutoMemory()).toBe(false);
       expect(ownsClaudeAutoMemoryOverride()).toBe(false);
     });
+
+    // chmod does not block writes on Windows or for root.
+    it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+      'issue #6710: forgets the ownership record when the settings write fails',
+      () => {
+        // settings.json reads fine, but its read-only directory refuses the
+        // atomic write's temp file.
+        writeFileSync(join(tempDir, 'settings.json'), JSON.stringify({ env: { AWS_REGION: 'us-east-1' } }));
+        chmodSync(tempDir, 0o555);
+        try {
+          expect(() => disableClaudeAutoMemory()).toThrow();
+        } finally {
+          chmodSync(tempDir, 0o755);
+        }
+        // A record left behind would let a later uninstall remove a "1" the
+        // user sets by hand.
+        expect(ownsClaudeAutoMemoryOverride()).toBe(false);
+      },
+    );
 
     it('writes the env var when settings.json is missing', () => {
       const wrote = disableClaudeAutoMemory();

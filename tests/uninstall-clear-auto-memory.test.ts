@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { removeFromClaudeSettings } from '../src/npx-cli/commands/uninstall.js';
 import { USER_SETTINGS_PATH } from '../src/shared/paths.js';
+import { logger } from '../src/utils/logger.js';
 import {
   ownsClaudeAutoMemoryOverride,
   recordClaudeAutoMemoryOwnership,
@@ -57,9 +58,20 @@ describe('Uninstall: clear Claude Code auto-memory env var', () => {
       );
       const before = readFileSync(settingsPath, 'utf-8');
 
-      removeFromClaudeSettings();
+      const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        const notice = removeFromClaudeSettings();
 
-      expect(readFileSync(settingsPath, 'utf-8')).toBe(before);
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(before);
+        // Installs from before the ownership record wrote this key with no
+        // record, so leaving it must be visible in the uninstall output and log.
+        expect(notice).toBe(
+          `Left CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in ${settingsPath}: claude-mem has no record of setting it. Delete it to turn Claude Code auto-memory back on.`,
+        );
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
     });
 
     it('issue #6710: removes the value claude-mem set and forgets the ownership record', () => {
@@ -67,7 +79,7 @@ describe('Uninstall: clear Claude Code auto-memory env var', () => {
       recordClaudeAutoMemoryOwnership();
       expect(ownsClaudeAutoMemoryOverride()).toBe(true);
 
-      removeFromClaudeSettings();
+      expect(removeFromClaudeSettings()).toBeUndefined();
 
       expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).env).toBeUndefined();
       expect(ownsClaudeAutoMemoryOverride()).toBe(false);
@@ -77,7 +89,7 @@ describe('Uninstall: clear Claude Code auto-memory env var', () => {
       writeFileSync(settingsPath, JSON.stringify({ env: { AWS_REGION: 'us-east-1' } }, null, 2));
       const before = readFileSync(settingsPath, 'utf-8');
 
-      removeFromClaudeSettings();
+      expect(removeFromClaudeSettings()).toBeUndefined();
 
       expect(readFileSync(settingsPath, 'utf-8')).toBe(before);
     });
