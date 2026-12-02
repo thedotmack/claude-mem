@@ -47,6 +47,40 @@ test('bounds excerpt size and preserves complete graphemes in a shortened title'
   expect(observationsFromReply(xml('<source_quote>' + long + '</source_quote>'), long, 'user', mode)).toBeNull();
 });
 
+test.each([
+  ['ASCII', 'b'],
+  ['BMP', '界'],
+  ['emoji', '😀'],
+  ['combining mark', 'e\u0301'],
+  ['ZWJ sequence', '🧑🏽‍💻'],
+  ['unpaired high surrogate', '\ud800'],
+  ['unpaired low surrogate', '\udc00'],
+])('preserves %s evidence at the grapheme limit', (_name, grapheme) => {
+  for (const count of [319, 320, 321]) {
+    const text = 'a'.repeat(count - 1) + grapheme;
+    const choices = sourcePassages(text, text, 7);
+    const observation = observationsFromReply(xml('<source_quote>' + text + '</source_quote>'), text, 'user', mode);
+    if (count <= 320) {
+      expect(choices).toEqual([{ id: 'T7.1', text }]);
+      expect(observation?.[0].facts).toEqual([text]);
+      expect(observation?.[0].title).toBe('User said “' + 'a'.repeat(76) + '…”');
+    } else {
+      expect(choices).toEqual([]);
+      expect(observation).toBeNull();
+    }
+  }
+});
+
+test('enforces the UTF-8 byte limit even when a quote contains only a few graphemes', () => {
+  const atLimit = 'a' + '\u0301'.repeat(1023) + 'b';
+  expect(Buffer.byteLength(atLimit, 'utf8')).toBe(2048);
+  expect(sourcePassages(atLimit, atLimit, 1)).toEqual([{ id: 'T1.1', text: atLimit }]);
+  expect(observationsFromReply(xml('<source_quote>' + atLimit + '</source_quote>'), atLimit, 'user', mode)?.[0].facts).toEqual([atLimit]);
+  const overLimit = atLimit + 'c';
+  expect(sourcePassages(overLimit, overLimit, 1)).toEqual([]);
+  expect(observationsFromReply(xml('<source_quote>' + overLimit + '</source_quote>'), overLimit, 'user', mode)).toBeNull();
+});
+
 test('numbered choices resolve exact current-turn passages and reject other turns and ambiguous references', () => {
   const source = mode.prompts.skip_guidance;
   const choices = sourcePassages(source, source, 7);
