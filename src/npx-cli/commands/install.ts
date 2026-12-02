@@ -16,6 +16,7 @@ import { resolveDbPath, USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
 import { loadClaudeMemEnv, saveClaudeMemEnv } from '../../shared/EnvManager.js';
 import { ensureWorkerStarted, getLastWorkerBootFailure, type WorkerStartResult } from '../../services/worker-spawner.js';
+import { getInstalledPluginPath } from '../../services/integrations/OpenCodeInstaller.js';
 import { clearPortCache, formatHostForUrl, workerAuthHeaders } from '../../shared/worker-utils.js';
 import {
   ensureBun,
@@ -3523,9 +3524,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     const savedAgents = savedSetup.install?.selection?.agents ?? [];
     const savedTools = (savedSetup.tools ?? []).map(tool => FINISH_SETUP_LOCAL_TOOL_IDES[tool]).filter(Boolean);
     selectedIDEs = [...new Set([...savedAgents, ...savedTools].map(canonicalIntegrationId))];
-    // Legacy installers did not record agent selections. Refresh the shared
-    // plugin without opting into every agent merely detected on the machine.
-    if (!selectedIDEs.length) selectedIDEs = ['claude-code'];
+    // With no recorded agents, refresh the shared plugin and any existing OpenCode copy.
+    if (!selectedIDEs.length) {
+      selectedIDEs = ['claude-code'];
+      if (existsSync(getInstalledPluginPath())) selectedIDEs.push('opencode');
+    }
     options.dshProfile ??= savedSetup.install?.selection?.dshProfile;
   } else if (process.stdin.isTTY) {
     selectedIDEs = await promptForIDESelection();
