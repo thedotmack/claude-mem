@@ -3,6 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { disableClaudeAutoMemory } from '../src/npx-cli/commands/install.js';
+import { USER_SETTINGS_PATH } from '../src/shared/paths.js';
+import { ownsClaudeAutoMemoryOverride } from '../src/npx-cli/utils/claude-auto-memory.js';
 
 /**
  * Tests for auto-memory disable behavior in the install command.
@@ -67,6 +69,21 @@ describe('Install: disable Claude Code auto-memory', () => {
         process.env.CLAUDE_CONFIG_DIR = originalConfigDir;
       }
       rmSync(tempDir, { recursive: true, force: true });
+      rmSync(USER_SETTINGS_PATH, { force: true });
+    });
+
+    it('issue #6710: records ownership only when it writes the env var', () => {
+      expect(disableClaudeAutoMemory()).toBe(true);
+      expect(ownsClaudeAutoMemoryOverride()).toBe(true);
+    });
+
+    it('issue #6710: records no ownership for a value the user already set', () => {
+      writeFileSync(
+        join(tempDir, 'settings.json'),
+        JSON.stringify({ env: { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } }),
+      );
+      expect(disableClaudeAutoMemory()).toBe(false);
+      expect(ownsClaudeAutoMemoryOverride()).toBe(false);
     });
 
     it('writes the env var when settings.json is missing', () => {

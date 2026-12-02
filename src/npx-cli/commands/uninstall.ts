@@ -13,7 +13,11 @@ import {
   writeJsonFileAtomic,
 } from '../utils/paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
-import { clearClaudeAutoMemoryOverride } from '../utils/claude-auto-memory.js';
+import {
+  clearClaudeAutoMemoryOverride,
+  forgetClaudeAutoMemoryOwnership,
+  ownsClaudeAutoMemoryOverride,
+} from '../utils/claude-auto-memory.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { isShellRcSkipRequested, SKIP_SHELL_RC_ENV_VAR } from '../../launcher/install-launcher.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -244,23 +248,19 @@ export function removeFromClaudeSettings(): void {
   }
 
   // Symmetric counterpart to disableClaudeAutoMemory() in install.ts. The
-  // installer sets env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1" to suppress
-  // Claude Code's built-in auto-memory; on uninstall we restore the host
-  // CLI's default behavior by removing that key. The value-equality guard
-  // (=== '1') ensures we only strip the specific token the installer wrote
-  // — if a user had pre-set this key to something else (e.g. '0' to force
-  // auto-memory on), or to '1' themselves before installing claude-mem,
-  // their intent is preserved. The installer's own no-op-when-already-'1'
-  // path means the worst case is leaving behind a value claude-mem would
-  // have written anyway. Any other env entries the user added themselves
-  // (ANTHROPIC_AUTH_TOKEN, AWS_REGION, etc.) are preserved. If the env
-  // block becomes empty as a result, the block itself is dropped to keep
-  // settings.json tidy.
-  if (clearClaudeAutoMemoryOverride(settings)) dirty = true;
+  // installer records in ~/.claude-mem/settings.json when it wrote
+  // env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1" itself. Only then is the key
+  // removed, restoring the host CLI's default. A "1" the user set before
+  // installing has no record and stays, as does any other value. Other env
+  // entries (ANTHROPIC_AUTH_TOKEN, AWS_REGION, etc.) are preserved, and an
+  // env block left empty is dropped to keep settings.json tidy.
+  const ownsAutoMemoryOverride = ownsClaudeAutoMemoryOverride();
+  if (ownsAutoMemoryOverride && clearClaudeAutoMemoryOverride(settings)) dirty = true;
 
   if (dirty) {
     writeJsonFileAtomic(claudeSettingsPath(), settings);
   }
+  if (ownsAutoMemoryOverride) forgetClaudeAutoMemoryOwnership();
 }
 
 /** Exported for tests; `home` is injectable so tests never touch the real home directory. */
