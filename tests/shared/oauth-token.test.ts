@@ -965,3 +965,36 @@ describe('stored-login shapes the CLI writes, and which item was read (#6319)', 
     expect(result.kind === 'absent' && result.reason).toContain('account=finn');
   });
 });
+
+/**
+ * #6650 — an observer keeps the token it was given by env for its whole run,
+ * and Claude Code revokes that token when it refreshes the login in its last
+ * minutes. A stored login that close to expiry is left for the CLI to read
+ * (and refresh) itself.
+ */
+describe('buildIsolatedEnvWithFreshOAuth — stored login close to expiry (#6650)', () => {
+  const originalApiKey = process.env.ANTHROPIC_API_KEY;
+
+  beforeEach(() => {
+    setPlatform('linux');
+    delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+    delete process.env.ANTHROPIC_API_KEY;
+  });
+
+  afterEach(() => {
+    if (originalApiKey !== undefined) process.env.ANTHROPIC_API_KEY = originalApiKey;
+  });
+
+  it('does not inject a stored login that expires in 10 minutes', async () => {
+    writeCredentialsFile(credentialJson('sk-ant-oat01-expiring', Date.now() + 10 * 60 * 1000));
+    const env = await buildIsolatedEnvWithFreshOAuth(true);
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(readStaleMarker()).toBeUndefined();
+  });
+
+  it('still injects a stored login that expires in an hour', async () => {
+    writeCredentialsFile(credentialJson('sk-ant-oat01-fresh'));
+    const env = await buildIsolatedEnvWithFreshOAuth(true);
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe('sk-ant-oat01-fresh');
+  });
+});
