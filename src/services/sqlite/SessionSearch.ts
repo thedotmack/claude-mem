@@ -359,6 +359,7 @@ export class SessionSearch {
     if (!query) {
       const filterOptions = { ...filters };
       delete filterOptions.type;
+      delete filterOptions.concepts;
       const filterClause = this.buildFilterClause(filterOptions, params, 's');
       if (!filterClause) {
         throw new AppError(SessionSearch.MISSING_SEARCH_INPUT_MESSAGE, 400, 'INVALID_SEARCH_REQUEST');
@@ -383,6 +384,7 @@ export class SessionSearch {
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query)) {
       const filterOptions = { ...filters };
       delete filterOptions.type;
+      delete filterOptions.concepts;
       const filterClause = this.buildFilterClause(filterOptions, params, 's');
       const orderClause = orderBy === 'date_asc'
         ? 'ORDER BY s.created_at_epoch ASC'
@@ -408,6 +410,7 @@ export class SessionSearch {
     if (this._fts5Available) {
       const filterOptions = { ...filters };
       delete filterOptions.type;
+      delete filterOptions.concepts;
       const filterClause = this.buildFilterClause(filterOptions, params, 's');
 
       const orderClause = orderBy === 'date_asc'
