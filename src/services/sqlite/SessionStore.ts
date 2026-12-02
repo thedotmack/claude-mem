@@ -376,6 +376,7 @@ export class SessionStore {
     this.ensureObservationFileIndex();
     this.ensureHistoryReplayReceiptsTable();
     this.ensurePrivatePromptTurnsTable();
+    this.ensureHistoryReplayProjects();
     ensureMediaSchema(this.db);
   }
 
@@ -391,6 +392,30 @@ export class SessionStore {
       source_key TEXT PRIMARY KEY, source_digest TEXT NOT NULL, observation_ids TEXT NOT NULL
     )`);
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(76, new Date().toISOString());
+  }
+
+  /** v78: pin the local destination of an exported project across catalog renames. */
+  private ensureHistoryReplayProjects(): void {
+    if (this.db.query('SELECT 1 FROM schema_versions WHERE version = 78').get()) return;
+    this.db.transaction(() => {
+      this.db.run(`CREATE TABLE IF NOT EXISTS history_replay_projects (
+        provider TEXT NOT NULL, conversation_id TEXT NOT NULL, project_id TEXT NOT NULL, project TEXT NOT NULL,
+        PRIMARY KEY (provider, conversation_id, project_id)
+      ) WITHOUT ROWID`);
+      // Recover the original destination from observations still owned by a v76 receipt.
+      // Skips/deletions can leave no evidence of the former name. Never guess a binding.
+      this.db.run(`INSERT OR IGNORE INTO history_replay_projects
+        SELECT o.metadata ->> '$.importSource.provider', o.metadata ->> '$.importSource.conversationId',
+               o.metadata ->> '$.importSource.projectId', MIN(o.project)
+        FROM history_replay_receipts r
+        JOIN json_each(r.observation_ids) ids
+        JOIN observations o ON o.id = ids.value
+        WHERE CASE WHEN json_valid(o.metadata) THEN o.metadata ->> '$.sourceFingerprint' END = 'history:' || r.source_key
+          AND o.metadata ->> '$.importSource.provider' IN ('claude', 'chatgpt')
+          AND o.metadata ->> '$.importSource.projectId' IS NOT NULL
+        GROUP BY 1, 2, 3 HAVING MIN(o.project) = MAX(o.project)`);
+      this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(78, new Date().toISOString());
+    }).immediate();
   }
 
   /**

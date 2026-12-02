@@ -4,6 +4,7 @@ import {
   decodeXmlReferences, hasUnfinishedObservationBlock, maskXmlLiteralMarkup, OBSERVATION_BLOCK,
   SKIP_SUMMARY_TAG, stripCodeFences, type ParsedObservation,
 } from '../../sdk/parser.js';
+import { isProjectExcluded } from '../../utils/project-filter.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import type { ModeConfig } from '../domain/types.js';
 import type { HistoricalChat, HistoricalMessage } from './sources.js';
@@ -23,6 +24,7 @@ export interface ReplayUnit {
 export interface ReplayReceipt { ids: number[]; titles: string[]; existing?: boolean }
 
 interface ReplayStore {
+  exportProject(chat: HistoricalChat, verifyUnboundReceipts: () => void): string;
   lookup(key: string, sourceDigest: string): ReplayReceipt | undefined;
   commit(unit: ReplayUnit, observations: ParsedObservation[], model: string): ReplayReceipt;
 }
@@ -187,14 +189,23 @@ export function observationsFromReply(reply: string, currentText: string, role: 
 }
 
 
+function replayUnit(chat: HistoricalChat, project: string, message: HistoricalMessage, text: string): ReplayUnit {
+  return {
+    key: hash([chat.source, chat.id, message.id]), source: chat.source, conversationId: chat.id,
+    messageId: message.id, project, projectId: chat.projectId, projectOrigin: chat.projectOrigin,
+    at: message.timestampMs, sourceDigest: hash([project, chat.projectId ?? null, message.role, message.timestampMs, text]),
+  };
+}
+
 /** Per-conversation reconstruction boundary: preceding turns and completed memories, then the one new event. */
 export async function replayHistoricalChats(chats: HistoricalChat[], store: ReplayStore,
   observerForRun: () => Promise<ChatObserver>, mode: ModeConfig, limit: number,
-  report: (unit: ReplayUnit, receipt: ReplayReceipt) => void) {
+  report: (unit: ReplayUnit, receipt: ReplayReceipt) => void, excludedProjects = '') {
   const system = historicalObserverInstructions(mode);
   let observer: ChatObserver | undefined;
   let turnNumber = 0;
   let calls = 0, stored = 0, existing = 0, skipped = 0, unverified = 0;
+  const projects = new Map<HistoricalChat, string>();
   for (const turns of chronologicalConversations(chats)) {
     const previous: Array<{role: string; at: string; text: string}> = [];
     const remembered: string[] = [];
@@ -202,11 +213,18 @@ export async function replayHistoricalChats(chats: HistoricalChat[], store: Repl
       turnNumber++;
       const text = stripMemoryTags(message.text);
       if (!text.trim()) { skipped++; continue; }
-      const unit: ReplayUnit = {
-        key: hash([chat.source, chat.id, message.id]), source: chat.source, conversationId: chat.id,
-        messageId: message.id, project: chat.project, projectId: chat.projectId, projectOrigin: chat.projectOrigin,
-        at: message.timestampMs, sourceDigest: hash([chat.project, chat.projectId ?? null, message.role, message.timestampMs, text]),
-      };
+      let project = projects.get(chat);
+      if (project === undefined) {
+        project = store.exportProject(chat, () => {
+          for (const prior of chat.messages) {
+            const candidate = replayUnit(chat, chat.project, prior, stripMemoryTags(prior.text));
+            store.lookup(candidate.key, candidate.sourceDigest);
+          }
+        });
+        projects.set(chat, project);
+      }
+      if (project !== chat.project && isProjectExcluded(project, excludedProjects)) { skipped++; continue; }
+      const unit = replayUnit(chat, project, message, text);
       // Prompt budget (see NUM_CTX in local-observer.ts): 8,000 characters of the current turn, 1,200 of each
       // of the 4 previous turns, and the 8 latest remembered titles. truncatePromptText marks what it elides.
       const event = { role: message.role, at: new Date(unit.at).toISOString(), text: truncatePromptText(text, CURRENT_TURN_CHARS) };
