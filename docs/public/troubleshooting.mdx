@@ -451,6 +451,14 @@ If recovery fails or buffered work still does not move:
 
 ## Hook Issues
 
+### Older Codex plugin hooks remain installed
+
+**Symptoms**: In an older installation, Claude-Mem can still be listed as the source of the hooks in Codex. After a plugin update, those hooks can need review again and memory capture can stop.
+
+**Solution**: Run `npx claude-mem@latest install` and select **Codex** to move the hooks into Codex's user `hooks.json`. Codex can keep the approval across plugin updates as long as a hook's definition and position stay the same. Review the hooks in Codex Desktop's **Settings > Hooks** or with `/hooks` in an interactive Codex session. See [Hooks architecture](/hooks-architecture) for details.
+
+Run `npx claude-mem doctor` to check the **Codex hooks** row. In a fresh Codex chat, send a prompt and run a harmless shell command. Confirm both appear in Claude-Mem's session activity. Worker health alone shows availability, not event intake.
+
 ### claude-mem: command not found in hooks
 
 **Symptoms**: Every hook reports a non-blocking error, and no context or observations appear. In the transcript or in `claude --debug` output:
