@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test';
-import { buildDetachedWorkerDaemonSpawn } from '../../src/services/infrastructure/ProcessManager.js';
+import { buildDetachedWorkerDaemonSpawn, isUserManagerScope } from '../../src/services/infrastructure/ProcessManager.js';
 import { buildSpawnSyncInvocation } from '../../src/shared/spawn.js';
 
 /**
@@ -45,6 +45,7 @@ describe('Windows #5240 — worker daemon launch contract', () => {
       {},
       'linux',
       true,
+      false,
     );
 
     expect(plan.command).toBe('/usr/bin/setsid');
@@ -58,10 +59,61 @@ describe('Windows #5240 — worker daemon launch contract', () => {
       {},
       'linux',
       false,
+      false,
     );
 
     expect(plan.command).toBe('/home/me/.bun/bin/bun');
     expect(plan.args).toEqual(['--no-install', '/plugin/worker-service.cjs', '--daemon']);
+  });
+
+  // #6686: setsid leaves the daemon in the caller's cgroup, so a host that
+  // stops the session's systemd scope (T3 Code) SIGTERMed the shared worker.
+  it('starts the daemon in its own systemd scope when the caller runs in a user-manager scope', () => {
+    const plan = buildDetachedWorkerDaemonSpawn(
+      '/home/me/.bun/bin/bun',
+      '/plugin/worker-service.cjs',
+      {},
+      'linux',
+      true,
+      true,
+    );
+
+    expect(plan.command).toBe('/usr/bin/setsid');
+    expect(plan.args).toEqual([
+      '/usr/bin/systemd-run', '--user', '--scope', '--collect', '--',
+      '/home/me/.bun/bin/bun', '--no-install', '/plugin/worker-service.cjs', '--daemon',
+    ]);
+  });
+
+  it('starts the daemon through systemd-run without setsid when setsid is absent', () => {
+    const plan = buildDetachedWorkerDaemonSpawn('/home/me/.bun/bin/bun', '/plugin/worker-service.cjs', {}, 'linux', false, true);
+
+    expect(plan.command).toBe('/usr/bin/systemd-run');
+    expect(plan.args).toEqual([
+      '--user', '--scope', '--collect', '--',
+      '/home/me/.bun/bin/bun', '--no-install', '/plugin/worker-service.cjs', '--daemon',
+    ]);
+  });
+
+  it('never uses systemd-run outside Linux', () => {
+    const plan = buildDetachedWorkerDaemonSpawn('/opt/bun', '/plugin/worker-service.cjs', {}, 'darwin', true, true);
+
+    expect(plan.command).toBe('/usr/bin/setsid');
+    expect(plan.args).toEqual(['/opt/bun', '--no-install', '/plugin/worker-service.cjs', '--daemon']);
+  });
+
+  it('recognizes a transient scope of the user manager, and nothing else, in /proc/self/cgroup', () => {
+    // The T3 Code session scope from #6686.
+    expect(isUserManagerScope(
+      '0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slice/app-t3code-agents.slice/app-t3code-agents-1.slice/t3code-claude-d0695cd0.scope\n',
+    )).toBe(true);
+    // A login session (SSH, TTY) belongs to the system manager.
+    expect(isUserManagerScope('0::/user.slice/user-1000.slice/session-3.scope\n')).toBe(false);
+    // A user service is already its own unit.
+    expect(isUserManagerScope('0::/user.slice/user-1000.slice/user@1000.service/app.slice/claude-mem-worker.service\n')).toBe(false);
+    // Containers and cgroup v1 hosts.
+    expect(isUserManagerScope('0::/\n')).toBe(false);
+    expect(isUserManagerScope('1:name=systemd:/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope\n')).toBe(false);
   });
 
   it('buildSpawnSyncInvocation forces windowsHide even when options try to disable it', () => {

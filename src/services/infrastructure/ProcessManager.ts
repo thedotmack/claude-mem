@@ -573,6 +573,29 @@ export function probeWorkerBootFailure(
 }
 
 const SETSID_PATH = '/usr/bin/setsid';
+const SYSTEMD_RUN_PATH = '/usr/bin/systemd-run';
+const OWN_CGROUP_PATH = '/proc/self/cgroup';
+
+/**
+ * #6686: whether a /proc/<pid>/cgroup listing places the process in a
+ * transient scope of the user's systemd manager (under user@<uid>.service).
+ * Agent hosts such as T3 Code start each session in one and stop it when the
+ * session ends, which SIGTERMs every process still in it.
+ */
+export function isUserManagerScope(cgroupListing: string): boolean {
+  return /^0::\/.*\/user@\d+\.service\/.*\.scope$/m.test(cgroupListing);
+}
+
+/**
+ * Whether this process runs in such a scope and `systemd-run --user` can
+ * reach the manager (it needs XDG_RUNTIME_DIR) to start the daemon in its own.
+ */
+function isCallerInUserManagerScope(env: NodeJS.ProcessEnv): boolean {
+  return Boolean(env.XDG_RUNTIME_DIR)
+    && existsSync(SYSTEMD_RUN_PATH)
+    && existsSync(OWN_CGROUP_PATH)
+    && isUserManagerScope(readFileSync(OWN_CGROUP_PATH, 'utf-8'));
+}
 
 export interface DetachedWorkerDaemonSpawn {
   command: string;
@@ -600,6 +623,13 @@ export interface DetachedWorkerDaemonSpawn {
  * let the daemon keep the caller's process group and receive its terminal's
  * signals.
  *
+ * setsid does not move the daemon out of the caller's cgroup. When the caller
+ * runs in a transient scope of the user's systemd manager, the daemon is
+ * started in a scope of its own (`systemd-run --user --scope`, which execs it
+ * in place), so stopping the session's scope does not stop the shared worker
+ * (#6686). `--collect` unloads that scope even when it ends failed (a killed
+ * worker), so respawns leave no units behind.
+ *
  * Bun's auto-install is off (BUN_NO_AUTO_INSTALL_FLAG): from a plugin root
  * without node_modules it resolves sharp to its wasm32 build, whose first
  * decode freezes the daemon for good (#5601).
@@ -609,13 +639,17 @@ export function buildDetachedWorkerDaemonSpawn(
   scriptPath: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
-  setsidAvailable: boolean = existsSync(SETSID_PATH)
+  setsidAvailable: boolean = existsSync(SETSID_PATH),
+  callerInUserManagerScope: boolean = platform === 'linux' && isCallerInUserManagerScope(env)
 ): DetachedWorkerDaemonSpawn {
   const useSetsid = platform !== 'win32' && setsidAvailable;
   const runtimeArgs = [BUN_NO_AUTO_INSTALL_FLAG, scriptPath, '--daemon'];
+  const launch = platform === 'linux' && callerInUserManagerScope
+    ? [SYSTEMD_RUN_PATH, '--user', '--scope', '--collect', '--', runtimePath, ...runtimeArgs]
+    : [runtimePath, ...runtimeArgs];
   return {
-    command: useSetsid ? SETSID_PATH : runtimePath,
-    args: useSetsid ? [runtimePath, ...runtimeArgs] : runtimeArgs,
+    command: useSetsid ? SETSID_PATH : launch[0],
+    args: useSetsid ? launch : launch.slice(1),
     options: {
       detached: true,
       stdio: 'ignore',
