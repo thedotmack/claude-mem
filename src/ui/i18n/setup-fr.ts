@@ -409,4 +409,6 @@ export const setupFr: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': '{today} aujourd’hui, puis {price} par an. Sans essai.',
   'We found {count} focus area in your work.': 'Nous avons trouvé {count} domaine dans votre travail.',
   'We found {count} focus areas in your work.': 'Nous avons trouvé {count} domaines dans votre travail.',
+  'Continuing…': 'Suite…',
+  'Couldn’t end the wait.': 'Impossible de terminer l’attente.',
 };

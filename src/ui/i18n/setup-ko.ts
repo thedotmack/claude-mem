@@ -386,4 +386,6 @@ export const setupKo: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': '오늘 {today}, 이후 연 {price}. 체험 기간은 없습니다.',
   'We found {count} focus area in your work.': '작업에서 집중 영역 {count}개를 찾았습니다.',
   'We found {count} focus areas in your work.': '작업에서 집중 영역 {count}개를 찾았습니다.',
+  'Continuing…': '계속하는 중…',
+  'Couldn’t end the wait.': '대기를 끝내지 못했습니다.',
 };

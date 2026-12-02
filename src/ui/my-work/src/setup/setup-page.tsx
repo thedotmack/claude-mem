@@ -124,6 +124,8 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     retryPending.current = true
     setRetrying(true)
     setRetryError(null)
+    // A new run starts clean: an earlier failed Continue must not reappear when this run reaches 98%.
+    setContinueError(null)
     // A new run is a first pass again: it moves on to the Reveal by itself when it finishes.
     update({ scanSkipped: false, scanReview: false })
     telemetry.action('retry_scan')
@@ -134,6 +136,28 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     } finally {
       retryPending.current = false
       setRetrying(false)
+    }
+  }
+
+  const [continueError, setContinueError] = useState<SetupFailure | null>(null)
+  const [continuing, setContinuing] = useState(false)
+  const continuePending = useRef(false)
+  // The 98% Continue: the worker finishes the wait, the refresh keeps running, and setup moves on as if it had ended
+  // by itself (#6615).
+  const continueScan = async () => {
+    if (!source || continuePending.current) return
+    continuePending.current = true
+    setContinuing(true)
+    setContinueError(null)
+    // The step transition to the Reveal is what telemetry records; this action needs no new funnel code.
+    try {
+      await source.continueScan()
+      update({ scanReview: false }, 'reveal')
+    } catch (error) {
+      setContinueError(toSetupFailure(error))
+    } finally {
+      continuePending.current = false
+      setContinuing(false)
     }
   }
 
@@ -338,13 +362,14 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       const failed = telemetry.failure('installer_failed')
       try { await source!.configureInstall(selection) } catch (error) { failed(); throw error }
     }} onContinue={() => update({ installReview: false }, 'scan')} />,
-    scan: () => <ScanScreen scan={{ ...data.scan, improveProduct: improveProduct ?? data.scan.improveProduct }} back={back}
+    scan: () => <ScanScreen scan={{ ...data.scan, improveProduct: improveProduct ?? data.scan.improveProduct }} organizingStep={data.extraction?.step ?? null} back={back}
       onImproveProductChange={(checked) => void changeImproveProduct(checked)} onConfirmUpload={(upload, agents) => void confirmUpload(upload, agents)}
       consentError={consentError} consentSending={consentSending} preferenceError={preferenceError}
       onRetry={() => void retryScan()} retrying={retrying} retryError={retryError}
       // Never while "Try again" is starting the scan (the button is dimmed then too): a skip would leave that new scan
       // running behind a Reveal that says it was skipped.
       onSkip={() => { if (!retryPending.current) update({ scanSkipped: true }, 'reveal') }}
+      onContinueScan={() => void continueScan()} continueError={continueError} continuing={continuing}
       onContinue={() => update({ scanReview: false }, 'reveal')} />,
     reveal: () => <RevealScreen agents={data.scan.agents} reveal={data.reveal} extraction={data.extraction} uploadedAgents={data.scan.uploadedAgents} recentPrompts={data.recentPrompts} hostedNotice={data.scan.hostedNotice}
       scanComplete={scanComplete} installedAgentCount={data.install?.status === 'ready' ? data.install.selection?.agents.length : undefined}

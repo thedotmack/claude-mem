@@ -8,8 +8,8 @@
  * One scan runs at a time; a second start returns the running scan's state.
  * Reading has no time limit: the scan reports `done` only after every file is read.
  * Organizing (the owner's own AI refreshing My Work) does: that refresh covers everything due on this install, which
- * on an install with existing memory took 19 minutes at 98% (#6615). The scan waits ORGANIZING_WAIT_MS for it, then
- * finishes and leaves the refresh running in the background.
+ * on an install with existing memory took 19 minutes at 98% (#6615). The scan waits ORGANIZING_WAIT_MS for it, or
+ * until the person presses Continue (continueNow), then finishes and leaves the refresh running in the background.
  */
 
 import { logger } from '../../utils/logger.js';
@@ -148,6 +148,8 @@ export class SetupScan {
   private localExtraction: (() => Promise<boolean>) | null = null;
   /** The owner's own AI at work, from its start until it ends: a scan waits for it, or finished without it. */
   private organizing: Promise<boolean> | null = null;
+  /** Ends a running wait for the owner's own AI: the page's Continue at 98%, or undefined outside a wait. */
+  private continueWait: (() => void) | undefined;
   private pendingUpload: { ownerPrompts: OwnerPrompt[]; summary: Partial<SetupScanState>; startedAt: number } | null = null;
   private listeners = new Set<(state: SetupScanState) => void>();
   private lastNotified = 0;
@@ -174,8 +176,8 @@ export class SetupScan {
 
   /**
    * Waits for the owner's own AI: 'finished' or 'unavailable' when it ends in time, 'background' when the wait limit
-   * passes. A refresh an earlier scan left in the background is joined, not started again. Its failure rejects only
-   * while a scan waits; after that it is logged, and the scan stays finished.
+   * passes or the person presses Continue. A refresh an earlier scan left in the background is joined, not started
+   * again. Its failure rejects only while a scan waits; after that it is logged, and the scan stays finished.
    */
   private async organize(): Promise<'finished' | 'unavailable' | 'background'> {
     const work = this.organizing ??= (async () => {
@@ -186,19 +188,38 @@ export class SetupScan {
       }
     })();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let release: (() => void) | undefined;
+    // The person may end the wait themselves: setup must not hold them at 98% (#6615).
+    const continued = new Promise<'background'>(resolve => { release = () => resolve('background') });
+    this.continueWait = release;
     const waitLimit = new Promise<'background'>(resolve => {
       timer = setTimeout(() => resolve('background'), this.options.organizingWaitMs ?? ORGANIZING_WAIT_MS);
     });
     try {
-      const outcome = await Promise.race([work.then(finished => finished ? 'finished' as const : 'unavailable' as const), waitLimit]);
+      const outcome = await Promise.race([work.then(finished => finished ? 'finished' as const : 'unavailable' as const), waitLimit, continued]);
       if (outcome === 'background') {
         logger.info('IMPORT', 'Setup scan finished without waiting for the owner\'s own AI; it continues in the background');
         work.catch(error => logger.warn('IMPORT', 'The owner\'s own AI stopped after setup moved on', { error: String(error) }));
       }
       return outcome;
     } finally {
+      this.continueWait = undefined;
       clearTimeout(timer);
     }
+  }
+
+  /**
+   * Ends the 98% wait at once, from the page's Continue, and answers the finished scan. The refresh it waited for
+   * keeps running in the background, so this never stops the owner's own AI. Outside that wait it answers the state
+   * as it is, so a stray request never parks on a reading scan, which has no time limit.
+   */
+  async continueNow(): Promise<SetupScanState> {
+    const release = this.continueWait;
+    if (release === undefined) return this.state();
+    release();
+    // The wait resolves first; the scan's own finish is what the page must see, not the organizing state.
+    await this.running?.catch(() => {});
+    return this.state();
   }
 
   /** Hosted setup runs for the prompts the owner explicitly selects. */
