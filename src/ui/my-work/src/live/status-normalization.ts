@@ -6,6 +6,7 @@
 // - the LiveState, stage and next.who columns the wireframe needs.
 // One normalized status drives state, stage and whose move is next, so those fields agree by construction.
 import type { LiveState, Stage } from '../data.ts'
+import type { WorkViewLifecycle, WorkViewProgress } from './work-view-api-types.ts'
 
 export const STALE_AFTER_MS = 6 * 60 * 60 * 1000
 
@@ -71,6 +72,18 @@ export interface RequestStatusInput {
   /** The latest review recorded a move the owner has to make (its `ownerMove`) and nothing was recorded after it. The
    * caller decides that (to-work-model.ts); this rule only reads it. */
   ownerMoveRecorded?: boolean
+}
+
+/** An explicit lifecycle change after a review supersedes that review. */
+export function reviewIsNewerThanLifecycle(review: Pick<WorkViewProgress, 'checkedAt'>, lifecycle?: Partial<WorkViewLifecycle> | null): boolean {
+  if (!lifecycle?.explicit || !lifecycle.atEpoch) return true
+  const reviewedAt = Date.parse(review.checkedAt ?? '')
+  return Number.isFinite(reviewedAt) && reviewedAt >= lifecycle.atEpoch
+}
+
+/** A recorded owner move remains current only until new evidence arrives. Call with a review that counts. */
+export function currentOwnerMove(review: WorkViewProgress | null, updatedAt: number) {
+  return review?.ownerMove && Date.parse(review.reviewedThrough ?? '') >= updatedAt ? review.ownerMove : null
 }
 
 /** What recorded items leave open: a review that counts decides these (done at 100%, or the owner's move). */

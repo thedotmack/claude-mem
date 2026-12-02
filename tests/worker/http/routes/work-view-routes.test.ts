@@ -312,6 +312,8 @@ describe('local work view', () => {
     expect(file.headers.get('content-type')).toContain('image/png');
     expect(file.headers.get('content-security-policy')).toBe('sandbox allow-scripts');
     expect(await file.text()).toBe('png-bytes');
+    const download = await fetch(`${origin}${products[0].fileUrl}?token=fixture`);
+    expect(download.headers.get('content-disposition')).toMatch(/^attachment; filename="?hero\.png"?$/);
     // Another local page cannot read the file through worker CORS.
     const foreign = await fetch(`${origin}${products[0].fileUrl}`, { headers: { Origin: 'http://localhost:1' } });
     expect(foreign.status).toBe(403);

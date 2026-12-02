@@ -206,6 +206,8 @@ export const settingsZh: Record<string, string> = {
   'Discard changes': '放弃更改',
   'Enter a whole number from {min} to {max}.': '请输入 {min} 到 {max} 之间的整数。',
   'Show {field}': '显示{field}',
+  'Share file previews in Review Stack': '在审阅卡片中共享文件预览',
+  'Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.': '为已保存的 PNG、JPEG 和 WebP 交付文件添加缩略图，包括以前保存的文件。共享“我的工作”会将这些缩略图同步到你的帐户。关闭此项将停止添加预览。',
   'Keep images': '保留图片',
   'Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay.': '保留智能体读取或生成的截图和图片，使它们显示在“我的工作”中您的请求上。图片会保存在这台电脑上，直到其事件被删除。开启云同步后，它们还会以私密方式上传到您的 cmem.ai 账户。此开关绝不会把图片发送给 AI 模型。关闭后不再保留新图片；已保留的图片仍会保留。',
   'Memory capture': '记忆捕获',

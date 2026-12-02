@@ -1,3 +1,4 @@
+import { safeReviewBucketPath } from '../../../work-view/automatic-deliverable-reviews.js';
 import type express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -19,7 +20,6 @@ import { boundedDurationMs, type WorkViewReadPurpose } from '../../../work-view/
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
 import { workViewOverview, workViewRequestDetail } from '../../../work-view/overview.js';
 import { FILE_CONTENT_TYPES } from '../../../work-view/work-product.mjs';
-import { isInsideDeliverablesDir } from '../../../../shared/deliverables.js';
 import { contentFingerprint, priorContentFingerprint, LocalReviewStore } from '../../../work-view/review-store.js';
 import { MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
 import { claudeCodeImportLine, hasImportLine, homeRelativePath, RULES_AND_TOOLS_FILENAME } from '../../../../shared/claude-code-rules-import.js';
@@ -579,6 +579,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private signature = '';
+  private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
   private pollIntervalMs: number;
   private getLocalDeviceId: () => string;
@@ -846,7 +847,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }));
     app.get('/api/work-view/overview', workViewLoopbackOnly, this.wrapHandler(async (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
-      res.json(workViewOverview(await this.bootstrapSnapshot()));
+      res.json(workViewOverview(await this.readWorkSnapshot()));
     }));
     app.get('/api/work-view/requests/:id', workViewLoopbackOnly, this.wrapHandler(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -900,6 +901,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      // A token-bearing navigation downloads the original. Its scripts must never see the viewer credential.
+      if (req.query.token) res.attachment(basename(path));
       res.type(FILE_CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream');
       res.sendFile(path, { dotfiles: 'allow' });
     }));
@@ -914,13 +917,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
       const id = this.parseIntParam(req, res, 'id');
       if (id === null) return;
       const deliverable = this.source.deliverable(id);
-      if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !isInsideDeliverablesDir(deliverable.path)) {
+      if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !safeReviewBucketPath(deliverable.path)) {
         this.notFound(res, 'Deliverable not found.');
         return;
       }
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      if (req.query.token) res.attachment(basename(deliverable.path));
       res.type(DELIVERABLE_CONTENT_TYPES[extname(deliverable.path).toLowerCase()] ?? 'application/octet-stream');
       res.sendFile(deliverable.path, { dotfiles: 'allow' });
     }));
@@ -1268,7 +1272,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   /** Only simultaneous read-only bootstrap callers share this work. Owner edits
    * and every committed context change fence it off; write responses always use
    * their own fresh ordered read. No completed snapshot is cached here. */
-  private bootstrapSnapshot(): Promise<WorkViewSnapshot> {
+  readWorkSnapshot(): Promise<WorkViewSnapshot> {
     // File-writing agents and the copy worker can finish outside an HTTP edit.
     // Their cheap signatures participate without scanning the source database.
     const fence = JSON.stringify([currentContextGeneration(), this.ownerReadFence,
@@ -2028,7 +2032,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     socket?.on('close', cleanup);
     res.on('error', () => { cleanup(); res.destroy(); });
     let initial: WorkViewSnapshot;
-    try { initial = await (overview ? this.bootstrapSnapshot() : this.snapshot(0, 'event-initial')); }
+    try { initial = await (overview ? this.readWorkSnapshot() : this.snapshot(0, 'event-initial')); }
     catch (error) {
       // An open stream with no first view would look connected forever. Ending it makes the page reconnect.
       logger.warn('HTTP', 'Could not read work view for a new event stream', { error: error instanceof Error ? error.message : String(error) });
@@ -2088,6 +2092,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }
     // Mapped time labels age once a minute even while the underlying activity
     // snapshot is cached; this does not renew its source data freshness.
+    // A new deliverable or owner move changes the swipe deck without a stack write.
+    if (snapshot.revision !== this.reviewStackWorkRevision) {
+      this.reviewStackWorkRevision = snapshot.revision;
+      this.publishReviewStackChanged();
+    }
     const overviewSignature = `${signature}:${Math.floor(Date.now() / 60_000)}`;
     if (this.overviewClients.size && overviewSignature !== this.overviewSignature) {
       this.overviewSignature = overviewSignature;

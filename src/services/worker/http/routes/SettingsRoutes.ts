@@ -330,6 +330,7 @@ export class SettingsRoutes extends BaseRouteHandler {
       // The viewer's "Keep images" switch. Inference stays file/env only: it
       // sends images to a paid model and has no switch.
       'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED',
+      'CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS',
       'CLAUDE_MEM_CODEX_MODEL',
       'CLAUDE_MEM_CODEX_REASONING_EFFORT',
       'CLAUDE_MEM_CLAUDE_AUTH_METHOD',
@@ -447,7 +448,7 @@ export class SettingsRoutes extends BaseRouteHandler {
   });
 
   private validateSettings(settings: any): { valid: boolean; error?: string } {
-    for (const key of ['CLAUDE_MEM_OBSERVER_ENABLED', 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED'] as const) {
+    for (const key of ['CLAUDE_MEM_OBSERVER_ENABLED', 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED', 'CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS'] as const) {
       if (settings[key] !== undefined && !['true', 'false'].includes(settings[key])) {
         return { valid: false, error: `${key} must be "true" or "false"` };
       }

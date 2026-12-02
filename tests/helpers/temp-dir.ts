@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { rmSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -27,6 +28,14 @@ export async function removeTempDir(target: string): Promise<void> {
     } catch (error) {
       lastError = error;
       const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === 'win32' && process.versions.bun && code === 'EFAULT') {
+        // Bun 1.4.4 can fail to traverse a Windows launcher fixture even after every child has exited.
+        // Node uses its own filesystem implementation. Propagate its error if the tree cannot be removed.
+        execFileSync('node', ['-e',
+          "require('node:fs').rmSync(process.argv[1], { recursive: true, force: true, maxRetries: 3 })",
+          '--', target], { timeout: 10000 });
+        return;
+      }
       if (code && !RETRYABLE_CODES.has(code)) break;
     }
   }

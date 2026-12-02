@@ -197,6 +197,7 @@ export function createMediaConverter(options: {
   };
   return async function convertMedia(
     source: Uint8Array, claimedMime: string, recipe: MediaRecipe = 'screenshot-v1',
+    reviewThumbnail?: { maxDimension: number; maxBytes: number },
   ): Promise<ConvertedMedia> {
     if (source.byteLength === 0) throw new MediaError('invalid_image');
     if (source.byteLength > LOCAL_MAX_SOURCE_BYTES) throw new MediaError('source_too_large');
@@ -269,11 +270,12 @@ export function createMediaConverter(options: {
           return variant;
         };
         const webp = recipe === 'screenshot-v1' ? SCREENSHOT_WEBP : PHOTO_WEBP;
-        const viewer = await shrinkUntilFits(
-          await encode(canonicalLongestEdge, webp), MEDIA_LIMITS.maxEncodedCanonicalBytes, webp);
-        const derivativeLongestEdge = Math.min(sourceLongestEdge, MEDIA_LIMITS.maxDerivativeDimension);
+        const derivativeLongestEdge = Math.min(sourceLongestEdge, MEDIA_LIMITS.maxDerivativeDimension, reviewThumbnail?.maxDimension ?? Infinity);
         const llm = await shrinkUntilFits(
-          await encode(derivativeLongestEdge, webp), MEDIA_LIMITS.maxDerivativeBytes, webp);
+          await encode(derivativeLongestEdge, webp), Math.min(MEDIA_LIMITS.maxDerivativeBytes, reviewThumbnail?.maxBytes ?? Infinity), webp);
+        // A review card only needs its thumbnail. Avoid encoding a second, full-size copy.
+        const viewer = reviewThumbnail ? llm : await shrinkUntilFits(
+          await encode(canonicalLongestEdge, webp), MEDIA_LIMITS.maxEncodedCanonicalBytes, webp);
         return {
           viewer, llm, source: {
             sha256: createHash('sha256').update(bytes).digest('hex'),

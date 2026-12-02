@@ -205,6 +205,8 @@ export const settingsPtBr: Record<string, string> = {
   'Discard changes': 'Descartar alterações',
   'Enter a whole number from {min} to {max}.': 'Insira um número inteiro de {min} a {max}.',
   'Show {field}': 'Mostrar {field}',
+  'Share file previews in Review Stack': 'Compartilhar prévias na pilha de revisão',
+  'Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.': 'Adicione miniaturas dos arquivos PNG, JPEG e WebP salvos aos cartões de revisão, inclusive dos arquivos antigos. O compartilhamento de Meu trabalho sincroniza as miniaturas com sua conta. Desative esta opção para parar de adicionar prévias.',
   'Keep images': 'Guardar imagens',
   'Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay.': 'Guarde as capturas de tela e imagens que o agente lê ou cria para vê-las nos pedidos em Meu trabalho. Elas ficam neste computador até o evento correspondente ser excluído. Se o Cloud Sync estiver ativo, elas também serão enviadas de forma privada à sua conta cmem.ai. Esta opção nunca envia imagens a um modelo de IA. Ao desativá-la, as imagens já guardadas são mantidas e as novas deixam de ser salvas.',
   'Memory capture': 'Captura de memórias',

@@ -175,6 +175,10 @@ jobs:
           Set-Content -Path (Join-Path $dep 'index.js') -Value 'installed'
 
           $env:USERPROFILE = $scratchHome
+          # The synthetic profile has no Windows user temp directory. Give Bun a writable
+          # directory on the same runner volume as the marketplace fixture.
+          $env:BUN_TMPDIR = Join-Path $env:RUNNER_TEMP 'marketplace-bun-tmp'
+          New-Item -ItemType Directory -Force -Path $env:BUN_TMPDIR | Out-Null
           node scripts/sync-marketplace.cjs
 
           if (-not (Test-Path (Join-Path $marketplace 'plugin\.claude-plugin\plugin.json'))) {

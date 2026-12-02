@@ -523,6 +523,13 @@ export function SettingsPage({
                   checked={keepImages}
                   onChange={(checked) => updateSetting('CLAUDE_MEM_MEDIA_CAPTURE_ENABLED', checked ? 'true' : 'false')}
                 />
+                <ToggleSwitch
+                  id="review-stack-image-previews"
+                  label={t('Share file previews in Review Stack')}
+                  description={t('Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.')}
+                  checked={formState.CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS === 'true'}
+                  onChange={checked => updateSetting('CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS', checked ? 'true' : 'false')}
+                />
               </div>
             ))}
 

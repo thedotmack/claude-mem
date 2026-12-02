@@ -206,6 +206,8 @@ export const settingsFr: Record<string, string> = {
   'Discard changes': 'Abandonner les modifications',
   'Enter a whole number from {min} to {max}.': 'Saisissez un nombre entier de {min} à {max}.',
   'Show {field}': 'Afficher {field}',
+  'Share file previews in Review Stack': 'Partager les aperçus dans la pile de révision',
+  'Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.': 'Ajoutez aux cartes de révision des miniatures des livrables PNG, JPEG et WebP enregistrés, y compris les anciens fichiers. Le partage de Mon travail synchronise les miniatures avec votre compte. Désactivez cette option pour cesser d’ajouter des aperçus.',
   'Keep images': 'Conserver les images',
   'Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay.': 'Conserve les captures d’écran et les images que votre agent lit ou crée, pour qu’elles s’affichent sur vos demandes dans My Work. Les images restent sur cet ordinateur jusqu’à la suppression de leur événement. Avec la synchronisation cloud activée, elles sont aussi envoyées en privé sur votre compte cmem.ai. Cet interrupteur n’envoie jamais d’images à un modèle d’IA. Le désactiver arrête la conservation des nouvelles images ; celles déjà conservées restent.',
   'Memory capture': 'Capture des mémoires',

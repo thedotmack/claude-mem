@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { spawnSync } from 'child_process';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { removeTempDir } from '../helpers/temp-dir.js';
 import {
   appendDirectoryToWindowsPathValue,
   createAdhocCodesigner,
@@ -158,9 +159,7 @@ beforeAll(() => {
   mkdirSync(scratchParentDirectory, { recursive: true });
 });
 
-afterAll(() => {
-  rmSync(scratchParentDirectory, { recursive: true, force: true });
-});
+afterAll(() => removeTempDir(scratchParentDirectory));
 
 // bun build --compile on Windows cannot open its own bun.exe when that path has
 // non-ASCII characters (#5038), so the compile goes through the 8.3 short path.

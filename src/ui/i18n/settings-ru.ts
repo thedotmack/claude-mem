@@ -206,6 +206,8 @@ export const settingsRu: Record<string, string> = {
   'Discard changes': 'Отменить изменения',
   'Enter a whole number from {min} to {max}.': 'Введите целое число от {min} до {max}.',
   'Show {field}': 'Показать {field}',
+  'Share file previews in Review Stack': 'Показывать миниатюры файлов в карточках проверки',
+  'Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.': 'Добавлять в карточки проверки миниатюры сохранённых файлов PNG, JPEG и WebP, в том числе старых. При включённом общем доступе к разделу «Моя работа» миниатюры синхронизируются с вашим аккаунтом. Отключите этот параметр, чтобы больше не добавлять миниатюры.',
   'Keep images': 'Сохранять изображения',
   'Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay.': 'Сохранять скриншоты и изображения, которые читает или создаёт ваш агент, чтобы они показывались у ваших запросов в My Work. Изображения остаются на этом компьютере, пока их событие не удалено. С включённой Cloud Sync они также приватно загружаются в ваш аккаунт cmem.ai. Этот переключатель никогда не отправляет изображения в AI-модель. Выключение прекращает сохранять новые изображения; уже сохранённые остаются.',
   'Memory capture': 'Захват памяти',

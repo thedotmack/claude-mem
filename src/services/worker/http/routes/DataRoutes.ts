@@ -33,6 +33,7 @@ import { listingOffsetCapMessage, capListingPage } from '../../../../shared/list
 import { parseStringListField } from '../../../sync/string-list-field.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
 import { scheduleChromaRowCleanup, type IndexedRowKind } from '../../../sync/chroma-row-cleanup.js';
+import { eraseDeliverableReviews } from '../../../work-view/automatic-deliverable-reviews.js';
 import { withObservationMedia } from '../../../media/feed.js';
 import type { StoredSummary, StoredUserPrompt } from '../../../sync/ChromaSync.js';
 import { ChromaSyncState } from '../../../sync/ChromaSyncState.js';
@@ -790,6 +791,7 @@ export class DataRoutes extends BaseRouteHandler {
         SELECT COUNT(*) AS n FROM deliverables
         WHERE content_session_id = ? AND platform_source = ?
       `).get(contentSessionId, platformSource) as { n: number };
+      eraseDeliverableReviews(store, platformSource, contentSessionId);
       store.db.prepare(`
         DELETE FROM deliverables WHERE content_session_id = ? AND platform_source = ?
       `).run(contentSessionId, platformSource);

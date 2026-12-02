@@ -206,6 +206,8 @@ export const settingsKo: Record<string, string> = {
   'Discard changes': '변경 사항 버리기',
   'Enter a whole number from {min} to {max}.': '{min}에서 {max} 사이의 정수를 입력하세요.',
   'Show {field}': '{field} 표시',
+  'Share file previews in Review Stack': '검토 카드에 파일 미리보기 공유',
+  'Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.': '이전에 저장한 파일을 포함해 PNG, JPEG, WebP 결과물의 썸네일을 검토 카드에 추가합니다. 공유된 내 작업을 통해 썸네일이 계정에 동기화됩니다. 이 설정을 끄면 새 미리보기가 추가되지 않습니다.',
   'Keep images': '이미지 보관',
   'Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay.': '에이전트가 읽거나 만든 스크린샷과 이미지를 보관해 내 작업의 요청에 표시합니다. 이미지는 해당 이벤트가 삭제될 때까지 이 컴퓨터에 남습니다. 클라우드 동기화를 켜면 cmem.ai 계정에도 비공개로 업로드됩니다. 이 스위치는 이미지를 AI 모델에 보내지 않습니다. 끄면 새 이미지를 더 이상 보관하지 않으며, 이미 보관한 이미지는 그대로 남습니다.',
   'Memory capture': '메모리 캡처',

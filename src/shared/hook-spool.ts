@@ -32,7 +32,7 @@ import type { AgentRole, InstructionState, WorkStateOutcome } from './work-state
  * each file all-or-nothing.
  */
 
-export const HOOK_SPOOL_KINDS = ['observation', 'file_edit', 'summarize', 'session_end', 'subagent_stop', 'advisor_calls', 'deliverables', 'work_state_telemetry'] as const;
+export const HOOK_SPOOL_KINDS = ['observation', 'file_edit', 'summarize', 'session_end', 'subagent_stop', 'advisor_calls', 'deliverables', 'remote_deliverables', 'work_state_telemetry'] as const;
 export type HookSpoolKind = typeof HOOK_SPOOL_KINDS[number];
 /** Inference kinds are legacy read/wire shapes, not writable spool kinds. */
 export type DurableHookSpoolKind = Exclude<HookSpoolKind, 'observation' | 'file_edit' | 'summarize'>;
@@ -135,6 +135,12 @@ export interface SpooledDeliverablesPayload {
   errors?: Array<{ sourcePath: string; error: string }>;
 }
 
+/** Name and opaque revision of an output on a direct remote worker client's disk. */
+export interface RemoteDeliverablesPayload {
+  contentSessionId: string;
+  platformSource: string;
+  files: { name: string; version: string; occurredAtEpoch: number }[];
+}
 export interface HookSpoolPayloadByKind {
   observation: SpooledObservationPayload;
   file_edit: SpooledObservationPayload;
@@ -143,6 +149,7 @@ export interface HookSpoolPayloadByKind {
   subagent_stop: SpooledSubagentStopPayload;
   advisor_calls: SpooledAdvisorCallsPayload;
   deliverables: SpooledDeliverablesPayload;
+  remote_deliverables: RemoteDeliverablesPayload;
   work_state_telemetry: {
     contentSessionId: string;
     platformSource: string;
@@ -317,6 +324,9 @@ function parseHookSpoolEntry(raw: string): HookSpoolEntry | { corruptReason: str
   }
   if (kind === 'advisor_calls' && (!Array.isArray(payload.calls) || payload.calls.length === 0)) {
     return { corruptReason: 'advisor_calls payload has no calls' };
+  }
+  if (kind === 'remote_deliverables' && (!Array.isArray(payload.files) || !payload.files.length || payload.files.length > 50)) {
+    return { corruptReason: 'remote deliverable metadata has no valid file list' };
   }
   if (kind === 'deliverables' && (!Array.isArray(payload.files) || payload.files.length === 0 || !isNonEmptyString(payload.project))) {
     return { corruptReason: 'deliverables payload has no files or no project' };

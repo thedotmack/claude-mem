@@ -1,7 +1,7 @@
 // Node consumable boundary. The rich record codecs keep their native wire fields.
-import type { ReviewStackSnapshot, ReviewStackPage, ReviewStackWriteResult, ReviewStackRecordKind } from './review-stack.js';
+import type { ReviewStackAutomaticSource, ReviewStackCard, ReviewStackSnapshot, ReviewStackPage, ReviewStackWriteResult, ReviewStackRecordKind } from './review-stack.js';
 export type {
-  ReviewStackSnapshot, ReviewStackCard, ReviewStackPage, ReviewStackImportCard, ReviewStackAction,
+  ReviewStackAutomaticSource, ReviewStackSnapshot, ReviewStackCard, ReviewStackPage, ReviewStackImportCard, ReviewStackAction,
   ReviewStackWriteResult, ReviewStackImportResult, ReviewStackActionResult, ReviewStackReview,
   ReviewStackBookmark, ReviewStackFollowUp, ReviewStackGroup,
 } from './review-stack.js';
@@ -15,15 +15,20 @@ export declare class ReviewStackError extends Error {
   readonly status: 400 | 404 | 409 | 413;
   constructor(status: 400 | 404 | 409 | 413, message: string);
 }
-export function renderReviewStack(records: Iterable<ReviewStackRecord>, options?: {
-  thumbnailUrl?: (cardId: string, imageHash: string) => string; redactText?: (text: string) => string;
+interface ReviewStackOptions {
+  automaticCards?: readonly ReviewStackCard[];
+  automaticSources?: readonly ReviewStackAutomaticSource[];
+  redactText?: (text: string) => string;
+}
+export function renderReviewStack(records: Iterable<ReviewStackRecord>, options?: ReviewStackOptions & {
+  thumbnailUrl?: (cardId: string, imageHash: string) => string;
 }): ReviewStackSnapshot;
 export function reviewStackPage(snapshot: ReviewStackSnapshot, cursor?: string | null): ReviewStackPage;
 export function reviewStackImage(records: Iterable<ReviewStackRecord>, cardId: string,
   loadValue?: (head: ReviewStackRecord) => unknown, expectedImageHash?: string): { bytes: Uint8Array; mimeType: string } | null;
 export function reviewStackWinners(records: Iterable<ReviewStackRecord>): ReviewStackRecord[];
 export function prepareReviewStackWrite(records: Iterable<ReviewStackRecord>, operation: 'import' | 'action', input: unknown,
-  mutationId: string, now?: number, options?: { redactText?: (text: string) => string }): {
+  mutationId: string, now?: number, options?: ReviewStackOptions): {
     updates: ReviewStackUpdate[]; result: ReviewStackWriteResult;
   };
 
