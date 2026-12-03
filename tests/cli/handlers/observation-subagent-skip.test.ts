@@ -282,4 +282,31 @@ describe('observationHandler — subagent observation filtering (#2736)', () => 
     expect(recordEventLog.length).toBe(0);
     expect((await spooled()).length).toBe(0);
   });
+
+  it('honors CLAUDE_MEM_SKIP_BASH_PATTERNS on the server runtime', async () => {
+    mockRuntime = serverRuntime();
+    mockSettings.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat)\\b';
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+
+    const skipped = await observationHandler.execute(baseInput()); // command 'ls'
+    expect(skipped.continue).toBe(true);
+    expect(recordEventLog).toHaveLength(0);
+
+    await observationHandler.execute(baseInput({ toolInput: { command: 'git status' } }));
+    expect(recordEventLog).toHaveLength(1);
+    expect((await spooled()).length).toBe(0);
+  });
+
+  it('applies CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT on the server runtime', async () => {
+    mockRuntime = serverRuntime();
+    mockSettings.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat)\\b';
+    mockSettings.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = 'true';
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+
+    await observationHandler.execute(baseInput({ toolInput: { command: 'ls && cat a' } }));
+    expect(recordEventLog).toHaveLength(0);
+
+    await observationHandler.execute(baseInput({ toolInput: { command: 'cat a && rm -rf b' } }));
+    expect(recordEventLog).toHaveLength(1);
+  });
 });
