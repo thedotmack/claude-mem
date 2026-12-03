@@ -46,7 +46,9 @@ const HTTP_TIMEOUT_MS = { fast: 4000, normal: 8000, context: 12000 };
 function loadConfig() {
   let file = {};
   try {
-    file = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'config.json'), 'utf8'));
+    // Strip a UTF-8 BOM first: an editor that writes one (common on Windows)
+    // otherwise makes JSON.parse throw here and silently drops every setting.
+    file = JSON.parse(readFileSync(join(PLUGIN_ROOT, 'config.json'), 'utf8').replace(/^\uFEFF/, ''));
   } catch { /* no config.json — other sources may still carry it */ }
   // compat fallback: a local claude-mem install's settings. The cloud-sync pairing
   // writes CLAUDE_MEM_CLOUD_SYNC_TOKEN / _USER_ID / _HUB_URL there (see
