@@ -169,7 +169,12 @@ import {
 import { describeProcessNameOverride, describePrunedVersion, prunePluginCacheSafely } from '../utils/prune-cache.js';
 import { isUserScopeRegistration } from '../../shared/claude-code-plugin-paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
-import { clearClaudeAutoMemoryOverride } from '../utils/claude-auto-memory.js';
+import {
+  clearClaudeAutoMemoryOverride,
+  forgetClaudeAutoMemoryOwnership,
+  ownsClaudeAutoMemoryOverride,
+  recordClaudeAutoMemoryOwnership,
+} from '../utils/claude-auto-memory.js';
 import { readFlatSettings } from '../utils/settings.js';
 import { shutdownWorkerAndWait, WORKER_EXIT_WAIT_MS, type ShutdownBlocker } from '../../services/install/shutdown-helper.js';
 import { holdSpawnLock, SPAWN_LOCK_STALE_MS } from '../../shared/worker-spawn-gate.js';
@@ -290,7 +295,8 @@ function enablePluginInClaudeSettings(): void {
  *
  * Idempotent: only writes when not already set, preserves existing env vars and other
  * settings keys, and merges atomically. Returns true when a write happened (for the
- * caller to surface in the install summary).
+ * caller to surface in the install summary). A write is recorded in
+ * ~/.claude-mem/settings.json so uninstall removes only a value claude-mem set.
  */
 export function disableClaudeAutoMemory(): boolean {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
@@ -300,8 +306,16 @@ export function disableClaudeAutoMemory(): boolean {
     return false;
   }
 
+  recordClaudeAutoMemoryOwnership();
   settings.env = { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
-  writeJsonFileAtomic(claudeSettingsPath(), settings);
+  try {
+    writeJsonFileAtomic(claudeSettingsPath(), settings);
+  } catch (error: unknown) {
+    // A record without the key would let a later uninstall remove a "1" the
+    // user sets by hand afterwards.
+    forgetClaudeAutoMemoryOwnership();
+    throw error;
+  }
   return true;
 }
 
@@ -309,6 +323,7 @@ export function disableClaudeAutoMemory(): boolean {
 export function enableClaudeAutoMemory(): void {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
   if (clearClaudeAutoMemoryOverride(settings)) writeJsonFileAtomic(claudeSettingsPath(), settings);
+  if (ownsClaudeAutoMemoryOverride()) forgetClaudeAutoMemoryOwnership();
 }
 
 type ClaudeAutoMemoryChoice = 'disable' | 'leave-enabled' | 'not-applicable';
