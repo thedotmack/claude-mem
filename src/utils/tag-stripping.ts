@@ -49,9 +49,8 @@ function stripBalancedMemoryTags(input: string): {
     TAG_NAMES.map(name => [name, 0])
   ) as Record<TagName, number>;
 
-  // No `<` means no memory tag can start, so skip the lookup table and the
-  // scan entirely. Tool responses are usually untagged, and this keeps a large
-  // one from paying a per-character table plus a second pass.
+  // No `<` means no memory tag can start, so skip the scan entirely.
+  // Tool responses are usually untagged; avoid visiting every character.
   if (!input.includes('<')) {
     return { text: input, counts, total: 0 };
   }
