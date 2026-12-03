@@ -31,7 +31,34 @@ If the user wants a single sweeping report, use `timeline-report` instead. This 
 **Resolve the worker port** (do this once, reuse `$WORKER_PORT`):
 
 ```bash
-WORKER_PORT="${CLAUDE_MEM_WORKER_PORT:-$(node -e "const fs=require('fs'),p=require('path'),os=require('os');const uid=(typeof process.getuid==='function'?process.getuid():77);const fallback=String(37700+(uid%100));try{const s=JSON.parse(fs.readFileSync(p.join(os.homedir(),'.claude-mem','settings.json'),'utf-8'));process.stdout.write(String(s.CLAUDE_MEM_WORKER_PORT||fallback));}catch{process.stdout.write(fallback);}" 2>/dev/null)}"
+WORKER_PORT="${CLAUDE_MEM_WORKER_PORT:-$(node -e '
+  const fs = require("node:fs"), path = require("node:path");
+  const home = require("node:os").homedir();
+  const windows = process.platform === "win32";
+  let dir = process.env.CLAUDE_MEM_DATA_DIR || path.join(home, ".claude-mem");
+  if (dir === "~") dir = home;
+  else if (dir.startsWith("~/") || (windows && dir.startsWith("~\\"))) {
+    dir = path.join(home, dir.slice(2));
+  }
+  let port;
+  try {
+    const doc = JSON.parse(fs.readFileSync(path.join(dir, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+    const env = doc?.env;
+    const settings = env && typeof env === "object" && !Array.isArray(env)
+      && Object.keys(env).some(key => key.startsWith("CLAUDE_MEM_")) ? env : doc;
+    port = settings?.CLAUDE_MEM_WORKER_PORT;
+  } catch {}
+  // Keep the default in step with src/shared/install-port.ts.
+  if (!port) {
+    const uid = process.getuid?.();
+    const folder = windows ? path.win32.resolve(dir).toLowerCase() : path.resolve(dir);
+    const offset = uid === undefined
+      ? require("node:crypto").createHash("sha256").update(folder, "utf8").digest().readUInt32BE(0) % 100
+      : ((uid % 100) + 100) % 100;
+    port = 37700 + offset;
+  }
+  process.stdout.write(String(port));
+' 2>/dev/null)}"
 ```
 
 ## Workflow
