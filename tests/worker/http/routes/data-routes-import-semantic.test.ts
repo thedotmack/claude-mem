@@ -188,6 +188,45 @@ describe('HTTP imports enter the semantic index', () => {
     expect(ChromaSyncState.getPending('backup-project', 'prompts')).toContain(1);
   });
 
+  it.each(['backup-project', true])('backfills a queued observation below a later import checkpoint (project %s)', async project => {
+    const observation = (parent: ReturnType<typeof session>, narrative: string) => ({
+      memory_session_id: parent.memory_session_id, project: parent.project,
+      type: 'discovery', narrative, prompt_number: 1,
+      created_at: new Date(NOW).toISOString(), created_at_epoch: NOW,
+    });
+    const blocking = { ...session('cursor'), project: 'blocking-project' };
+    const target = session();
+    const targetObservation = (narrative: string) => ({ ...observation(target, narrative), project });
+    let release!: () => void;
+    writeGate = new Promise<void>(resolve => { release = resolve; });
+    try {
+      const result = await importRows({
+        sessions: [blocking, target],
+        observations: [
+          ...Array.from({ length: 8 }, (_, i) => observation(blocking, `Blocking row ${i}`)),
+          targetObservation('Waiting for the second batch'),
+        ],
+      });
+      expect(result.stats.observationsImported).toBe(9);
+      expect(activeWrites).toBe(8);
+
+      // The first batch keeps its gate. A second request can finish a higher ID.
+      writeGate = undefined;
+      const later = await importRows({ observations: [targetObservation('Later import')] });
+      expect(later.stats.observationsImported).toBe(1);
+      const saved = store.db.query('SELECT project FROM observations WHERE id = 9').get() as { project: string };
+      expect(documents.get('obs_10_narrative')).toMatchObject({ text: 'Later import', metadata: { project: saved.project } });
+      expect(documents.has('obs_9_narrative')).toBe(false);
+
+      ChromaSyncState.resetCacheForTests();
+      expect(ChromaSyncState.get(saved.project).observations).toBe(10);
+      const restarted = new ChromaSync('import-semantic');
+      expect(await restarted.ensureBackfilled(saved.project, store)).toBe('completed');
+      expect(documents.get('obs_9_narrative')?.text).toBe('Waiting for the second batch');
+      expect(ChromaSyncState.getPending(saved.project, 'observations')).toEqual([]);
+    } finally { release(); await drain(); }
+  });
+
   it('bounds mixed imports and reads queued rows after revisions or deletion', async () => {
     let release!: () => void;
     writeGate = new Promise<void>(resolve => { release = resolve; });
