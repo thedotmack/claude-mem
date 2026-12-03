@@ -409,4 +409,6 @@ export const setupZh: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': '今日 {today}，之后每年 {price}。无试用期。',
   'We found {count} focus area in your work.': '我们在您的工作中找到了 {count} 个焦点区域。',
   'We found {count} focus areas in your work.': '我们在您的工作中找到了 {count} 个焦点区域。',
+  'Continuing…': '正在继续…',
+  'Couldn’t end the wait.': '无法结束等待。',
 };

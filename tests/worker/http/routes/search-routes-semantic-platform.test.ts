@@ -174,6 +174,8 @@ describe('/api/context/semantic format', () => {
 describe('/api/context/semantic observation filters', () => {
   const typesKey = 'CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES';
   const conceptsKey = 'CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS';
+  const capKey = 'CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION';
+  const envKeys = [typesKey, conceptsKey, capKey];
   const query = 'semanticfiltertarget';
   const readSettingsFile = SettingsDefaultsManager.loadFromFile.bind(SettingsDefaultsManager);
   let store: SessionStore;
@@ -183,9 +185,8 @@ describe('/api/context/semantic observation filters', () => {
   let oldEnv: Array<string | undefined>;
 
   beforeEach(() => {
-    oldEnv = [process.env[typesKey], process.env[conceptsKey]];
-    delete process.env[typesKey];
-    delete process.env[conceptsKey];
+    oldEnv = envKeys.map(key => process.env[key]);
+    for (const key of envKeys) delete process.env[key];
     settingsSpy = spyOn(SettingsDefaultsManager, 'loadFromFile');
     settingsSpy.mockReturnValue(SettingsDefaultsManager.getAllDefaults());
     modeSpy = spyOn(ModeManager.getInstance(), 'getActiveMode').mockReturnValue({
@@ -193,13 +194,16 @@ describe('/api/context/semantic observation filters', () => {
       observation_concepts: [{ id: 'how-it-works' }, { id: 'problem-solution' }],
     } as any);
     store = new SessionStore(':memory:');
-    const sessionId = store.createSDKSession('filter-content', 'filter-project', 'filter test');
-    store.ensureMemorySessionIdRegistered(sessionId, 'filter-memory');
+    const otherSessionsByRank = new Map([[5, 'filter-second'], [8, 'filter-third']]);
+    for (const memoryId of ['filter-memory', ...otherSessionsByRank.values()]) {
+      const sessionId = store.createSDKSession(`content-${memoryId}`, 'filter-project', 'filter test');
+      store.ensureMemorySessionIdRegistered(sessionId, memoryId);
+    }
     const ids: number[] = [];
     const now = Date.now();
     for (let index = 0; index < 24; index++) {
       const name = index === 0 ? 'legacy' : index < 21 ? `decoy${index}` : `allowed${index}`;
-      ids.push(store.storeObservation('filter-memory', 'filter-project', {
+      ids.push(store.storeObservation(otherSessionsByRank.get(index) ?? 'filter-memory', 'filter-project', {
         type: index === 0 ? 'legacy-type' : index < 21 ? 'discovery' : 'bugfix',
         title: `${query} ${name}`, subtitle: null, narrative: `Details for ${name}`,
         facts: [], concepts: [index === 0 ? 'old-concept' : index < 21 ? 'how-it-works' : 'problem-solution'],
@@ -223,13 +227,13 @@ describe('/api/context/semantic observation filters', () => {
     store.close();
     settingsSpy.mockRestore();
     modeSpy.mockRestore();
-    [typesKey, conceptsKey].forEach((key, index) => {
+    envKeys.forEach((key, index) => {
       if (oldEnv[index] === undefined) delete process.env[key];
       else process.env[key] = oldEnv[index];
     });
   });
 
-  async function render(settings: Record<string, string>, format = 'index'): Promise<{ context: string; count: number }> {
+  async function render(settings: Record<string, string>, format = 'index', limit = 3): Promise<{ context: string; count: number }> {
     const directory = mkdtempSync(join(tmpdir(), 'semantic-filters-'));
     try {
       const file = join(directory, 'settings.json');
@@ -237,7 +241,7 @@ describe('/api/context/semantic observation filters', () => {
       settingsSpy.mockReturnValue(readSettingsFile(file, false));
       const handler = captureSemanticHandler(new SearchRoutes(manager));
       const response = makeResponse();
-      handler(makeRequest({ body: { q: query, project: 'filter-project', limit: 3, format } }), response.res);
+      handler(makeRequest({ body: { q: query, project: 'filter-project', limit, format } }), response.res);
       await flushAsyncHandlers();
       expect(response.json).toHaveBeenCalledTimes(1);
       return (response.json as any).mock.calls[0][0];
@@ -281,5 +285,48 @@ describe('/api/context/semantic observation filters', () => {
   it('gives environment filters precedence over persisted settings', async () => {
     process.env[typesKey] = 'bugfix';
     expectAllowedRows(await render({ [typesKey]: 'discovery' }));
+  });
+
+  it.each(['index', 'narrative'])('keeps the default ranking and exact output when the per-session cap is zero in %s format', async format => {
+    const search = spyOn(manager, 'search');
+    const unconfigured = await render({}, format, 5);
+    expect(unconfigured.context).toContain('decoy4');
+    expect(unconfigured.context).not.toContain('decoy5');
+    expect(await render({ [capKey]: '0' }, format, 5)).toEqual(unconfigured);
+    expect(search.mock.calls.map(([options]) => options.limit)).toEqual(['5', '5']);
+  });
+
+  function renderedTitles(context: string): Array<string | undefined> {
+    return context.split('\n')
+      .filter(line => line.startsWith('- #') || line.startsWith('### '))
+      .map(line => line.match(/\b(legacy|decoy\d+)\b/)?.[1]);
+  }
+
+  it.each(['index', 'narrative'])('selects from more sessions in rank order with a per-session cap of one in %s format', async format => {
+    const search = spyOn(manager, 'search');
+    const result = await render({ [capKey]: '1' }, format);
+    expect(renderedTitles(result.context)).toEqual(['legacy', 'decoy5', 'decoy8']);
+    expect(result.count).toBe(3);
+    expect(search.mock.calls.map(([options]) => options.limit)).toEqual(['9']);
+  });
+
+  it('takes the requested output limit after keeping up to two matches from each session', async () => {
+    const result = await render({ [capKey]: '2' });
+    expect(renderedTitles(result.context)).toEqual(['legacy', 'decoy1', 'decoy5']);
+    expect(result.count).toBe(3);
+  });
+
+  it('bounds the requested candidates and reports how many distinct matches were rendered', async () => {
+    const search = spyOn(manager, 'search');
+    const result = await render({ [capKey]: '1' }, 'index', 8);
+    expect(search.mock.calls.map(([options]) => options.limit)).toEqual(['20']);
+    expect(result.count).toBe(3);
+    expect(renderedTitles(result.context)).toEqual(['legacy', 'decoy5', 'decoy8']);
+  });
+
+  it('lets the environment disable the cap in persisted settings', async () => {
+    const unconfigured = await render({});
+    process.env[capKey] = '0';
+    expect(await render({ [capKey]: '1' })).toEqual(unconfigured);
   });
 });

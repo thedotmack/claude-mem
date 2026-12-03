@@ -405,4 +405,6 @@ export const setupRu: Record<string, string> = {
   '{today} today, then {price} a year. No trial.': 'Сегодня {today}, затем {price} в год. Без пробного периода.',
   'We found {count} focus area in your work.': 'Мы нашли в вашей работе фокусных областей: {count}.',
   'We found {count} focus areas in your work.': 'Мы нашли в вашей работе фокусных областей: {count}.',
+  'Continuing…': 'Продолжение…',
+  'Couldn’t end the wait.': 'Не удалось завершить ожидание.',
 };

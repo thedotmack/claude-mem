@@ -67,6 +67,26 @@ import type { TelegramWrapupFormatterInput } from '../../../integrations/Telegra
 
 export const MAX_USER_PROMPT_BYTES = 256 * 1024;
 
+/**
+ * Apply one prompt's observer selection to a live session. The model and the
+ * provider are one host choice: the provider selects the map entry that
+ * translates the model. A provider replaces the stored one whenever it
+ * arrives; a prompt without a provider keeps the previous one only while the
+ * model is unchanged, because only a new model makes that provider stale. A
+ * prompt without a model changes nothing.
+ */
+function applyObserverSelection(
+  session: { observerModel?: string; observerProvider?: string },
+  observerModel: string | undefined,
+  observerProvider: string | undefined,
+): void {
+  if (!observerModel) return;
+  const modelChanged = session.observerModel !== observerModel;
+  session.observerModel = observerModel;
+  if (observerProvider) session.observerProvider = observerProvider;
+  else if (modelChanged) session.observerProvider = undefined;
+}
+
 // The session write endpoints are state-changing, so a browser page served
 // from a different local port may not call them. Origin-less callers (hooks,
 // the CLI, curl) pass. There is deliberately no requireLocalhost here: remote
@@ -864,6 +884,12 @@ export class SessionRoutes extends BaseRouteHandler {
     const rawPrompt = typeof req.body.prompt === 'string' ? req.body.prompt : undefined;
     const platformSource = this.getPlatformSourceFromRequest(req);
     const customTitle = req.body.customTitle || undefined;
+    // The model and provider are one host choice, even though they arrive as
+    // two fields: a provider selects the map entry that translates the model.
+    // A provider without a model is a missed model read and changes nothing;
+    // a model without a provider only drops the old provider when the model
+    // changed, so an unchanged id keeps the map that already translates it.
+    const hasObserverModel = typeof observerModel === 'string' && observerModel.trim().length > 0;
 
     if (rawPrompt && isInternalProtocolPayload(rawPrompt)) {
       logger.debug('HTTP', 'session-init: skipping internal protocol payload before session creation', { contentSessionId });
@@ -1069,8 +1095,6 @@ export class SessionRoutes extends BaseRouteHandler {
 
     if (duplicatePrompt) {
       const activeSession = this.sessionManager.getSession(sessionDbId);
-      const hasObserverModel = typeof observerModel === 'string' && observerModel.trim().length > 0;
-      const hasObserverProvider = typeof observerProvider === 'string' && observerProvider.trim().length > 0;
       // A retry still carries the host's current observer model, but only the
       // live turn or a newer durable turn may refresh the live selection. An
       // older retry (or one without a model) must not clear a newer prompt's
@@ -1078,19 +1102,18 @@ export class SessionRoutes extends BaseRouteHandler {
       const refreshObserverModel = hasObserverModel && activeSession !== undefined
         && (activeSession.lastPromptNumber === duplicatePrompt.prompt_number
           || activeSession.lastPromptNumber < duplicatePrompt.prompt_number);
-      if (refreshObserverModel) activeSession.observerModel = observerModel;
-      // The provider follows the model's refresh rule: this retry's turn
-      // refreshes the pair, an older retry never replaces a newer choice.
-      if (refreshObserverModel && hasObserverProvider) activeSession.observerProvider = observerProvider;
+      // A retry refreshes the pair like the accepted path: an unchanged model
+      // keeps its provider, a new model carries its own provider or none.
+      if (refreshObserverModel) applyObserverSelection(activeSession, observerModel, observerProvider);
       // The durable claim can survive an initialization failure. Repair only
       // a stale live native turn; cold sessions remain lazy and older retries
       // must never replace a newer prompt's context.
       if (nativeAnchor && activeSession && activeSession.lastPromptNumber < duplicatePrompt.prompt_number) {
         const repairedSession = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, duplicatePrompt.prompt_number, project);
-        // The repaired session is a different object: apply the model only in
-        // the repair case, and only when the retry actually carried one.
-        if (hasObserverModel) repairedSession.observerModel = observerModel;
-        if (hasObserverProvider) repairedSession.observerProvider = observerProvider;
+        // The repaired session is a different object: apply the pair only in
+        // the repair case. An unchanged model keeps its provider; a new one
+        // never outlives it.
+        applyObserverSelection(repairedSession, observerModel, observerProvider);
       }
       const contextInjected = activeSession !== undefined;
       logger.debug('SESSION', 'Duplicate user prompt skipped', {
@@ -1152,8 +1175,10 @@ export class SessionRoutes extends BaseRouteHandler {
       const session = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
       // Only a prompt that carried a model changes the choice: the host's model read is best-effort (V2 gives it
       // 250 ms), so a prompt without one is a missed read, not a session that went back to the configured model.
-      if (observerModel) session.observerModel = observerModel;
-      if (observerProvider) session.observerProvider = observerProvider;
+      // A provider is stored only with the model that arrived with it: an
+      // unchanged model keeps the provider that already translates it, a new
+      // model carries its own provider or none.
+      applyObserverSelection(session, observerModel, observerProvider);
 
       // The row this request saved, by id. A newest-by-timestamp lookup can
       // return a neighbouring turn saved in the same millisecond.
@@ -1205,8 +1230,9 @@ export class SessionRoutes extends BaseRouteHandler {
       // Cursor creates its observer lazily, but accepted prompts still update an existing session.
       if (this.sessionManager.getSession(sessionDbId)) {
         const session = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
-        if (observerModel) session.observerModel = observerModel;
-        if (observerProvider) session.observerProvider = observerProvider;
+        // Same pair rule as the OpenCode branch: an unchanged model keeps its
+        // provider, a new model carries its own provider or none.
+        applyObserverSelection(session, observerModel, observerProvider);
       }
       logger.debug('HTTP', 'session-init: Skipping SDK agent init for Cursor platform', { sessionDbId, promptNumber });
     }

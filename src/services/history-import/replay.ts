@@ -113,7 +113,15 @@ const MAX_OBSERVATIONS_PER_TURN = 4;
 export interface SourcePassage { id: string; text: string }
 
 function fitsExcerpt(text: string): boolean {
-  return Buffer.byteLength(text, 'utf8') <= MAX_EXCERPT_BYTES && [...graphemes.segment(text)].length <= MAX_EXCERPT_GRAPHEMES;
+  if (Buffer.byteLength(text, 'utf8') > MAX_EXCERPT_BYTES) return false;
+  // Every grapheme occupies at least one UTF-16 code unit. Short text needs
+  // no segmented copy, while longer text still uses the exact Unicode rule.
+  if (text.length <= MAX_EXCERPT_GRAPHEMES) return true;
+  let count = 0;
+  for (const _segment of graphemes.segment(text)) {
+    if (++count > MAX_EXCERPT_GRAPHEMES) return false;
+  }
+  return true;
 }
 
 /** Segment original text so neither a display truncation marker nor a cut-off sentence can become evidence. */
