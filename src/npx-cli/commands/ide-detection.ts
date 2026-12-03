@@ -127,6 +127,14 @@ export function detectInstalledIDEs(): IDEInfo[] {
       hint: 'hooks + MCP integration',
     },
     {
+      id: 'atomcode',
+      label: 'AtomCode',
+      detected:
+        existsSync(process.env.ATOMCODE_HOME?.trim() || join(home, '.atomcode')) ||
+        isCommandInPath('atomcode'),
+      hint: 'hooks + MCP integration',
+    },
+    {
       id: 'cursor',
       label: 'Cursor',
       detected: existsSync(join(home, '.cursor')),

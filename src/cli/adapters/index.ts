@@ -1,5 +1,6 @@
 import type { PlatformAdapter } from '../types.js';
 import { antigravityCliAdapter } from './antigravity-cli.js';
+import { atomcodeAdapter } from './atomcode.js';
 import { claudeCodeAdapter } from './claude-code.js';
 import { codexAdapter } from './codex.js';
 import { cursorAdapter } from './cursor.js';
@@ -26,9 +27,10 @@ export function getPlatformAdapter(platform: string): PlatformAdapter {
     case 'windsurf': return windsurfAdapter;
     case 'zcode': return zcodeAdapter;
     case 'antigravity': case 'antigravity-cli': return antigravityCliAdapter;
+    case 'atomcode': return atomcodeAdapter;
     case 'raw': return rawAdapter;
     default: return rawAdapter;
   }
 }
 
-export { antigravityCliAdapter, claudeCodeAdapter, codexAdapter, cursorAdapter, devinAdapter, kimiAdapter, mcodeAdapter, museCodeAdapter, rawAdapter, windsurfAdapter, zcodeAdapter };
+export { antigravityCliAdapter, atomcodeAdapter, claudeCodeAdapter, codexAdapter, cursorAdapter, devinAdapter, kimiAdapter, mcodeAdapter, museCodeAdapter, rawAdapter, windsurfAdapter, zcodeAdapter };
