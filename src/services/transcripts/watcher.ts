@@ -157,14 +157,14 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
       const newline = bytes.indexOf(0x0a);
       parts.push(newline < 0 ? bytes : bytes.subarray(0, newline));
       // Decode only after the line is complete: a frame can also split UTF-8.
-      if (newline >= 0) return Buffer.concat(parts).toString('utf8');
+      if (newline >= 0) return Buffer.concat(parts).toString('utf8').replace(/^\uFEFF/, '');
       offset = frame.end;
     }
     return null;
   }
   const text = (await readByteRange(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
   const newline = text.indexOf('\n');
-  return newline < 0 ? null : text.slice(0, newline);
+  return newline < 0 ? null : text.slice(0, newline).replace(/^\uFEFF/, '');
 }
 
 /**
@@ -1202,7 +1202,7 @@ export class TranscriptWatcher {
             primeFirstLine = false;
             await this.primeFromFirstLine(filePath, offset, watch, schema, sessionIdOverride, fileContext);
           }
-          await this.handleLine(line, watch, schema, filePath, sessionIdOverride, fileContext);
+          await this.handleLine(line.replace(/^\uFEFF/, ''), watch, schema, filePath, sessionIdOverride, fileContext);
         } finally {
           // Saved with the next checkpoint.
           if (fileContext.pendingTools) {
