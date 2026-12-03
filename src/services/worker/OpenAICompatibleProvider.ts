@@ -756,7 +756,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     // can pick a summary window narrower than the observation one.
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     const summaryModel = this.resolveSummaryModel(config, settings);
-    const summaryConfig = summaryModel === config.model ? config : { ...config, model: summaryModel };
+    const summaryConfig = summaryModel === config.model ? config : { ...config, model: summaryModel, summaryTurn: true as const };
     if (summaryConfig !== config) {
       logger.debug('SESSION', 'Tier routing: summary model', {
         sessionId: session.sessionDbId, model: summaryModel
