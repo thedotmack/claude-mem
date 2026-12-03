@@ -13,7 +13,12 @@ import {
   writeJsonFileAtomic,
 } from '../utils/paths.js';
 import { readJsonSafe } from '../../utils/json-utils.js';
-import { clearClaudeAutoMemoryOverride } from '../utils/claude-auto-memory.js';
+import { logger } from '../../utils/logger.js';
+import {
+  clearClaudeAutoMemoryOverride,
+  forgetClaudeAutoMemoryOwnership,
+  ownsClaudeAutoMemoryOverride,
+} from '../utils/claude-auto-memory.js';
 import { writeTextFileAtomic } from '../../shared/atomic-json.js';
 import { isShellRcSkipRequested, SKIP_SHELL_RC_ENV_VAR } from '../../launcher/install-launcher.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -234,7 +239,12 @@ export function stripLegacyClaudeMemAliasUnlessSkipped(options: {
   }
 }
 
-export function removeFromClaudeSettings(): void {
+/**
+ * Removes claude-mem's entries from ~/.claude/settings.json. Returns a notice
+ * for the uninstall output when a CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 was left in
+ * place because claude-mem has no record of setting it, otherwise undefined.
+ */
+export function removeFromClaudeSettings(): string | undefined {
   const settings = readJsonSafe<Record<string, any>>(claudeSettingsPath(), {});
   let dirty = false;
 
@@ -244,23 +254,29 @@ export function removeFromClaudeSettings(): void {
   }
 
   // Symmetric counterpart to disableClaudeAutoMemory() in install.ts. The
-  // installer sets env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1" to suppress
-  // Claude Code's built-in auto-memory; on uninstall we restore the host
-  // CLI's default behavior by removing that key. The value-equality guard
-  // (=== '1') ensures we only strip the specific token the installer wrote
-  // — if a user had pre-set this key to something else (e.g. '0' to force
-  // auto-memory on), or to '1' themselves before installing claude-mem,
-  // their intent is preserved. The installer's own no-op-when-already-'1'
-  // path means the worst case is leaving behind a value claude-mem would
-  // have written anyway. Any other env entries the user added themselves
-  // (ANTHROPIC_AUTH_TOKEN, AWS_REGION, etc.) are preserved. If the env
-  // block becomes empty as a result, the block itself is dropped to keep
-  // settings.json tidy.
-  if (clearClaudeAutoMemoryOverride(settings)) dirty = true;
+  // installer records in ~/.claude-mem/settings.json when it wrote
+  // env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = "1" itself. Only then is the key
+  // removed, restoring the host CLI's default. A "1" the user set before
+  // installing has no record and stays, as does any other value. Other env
+  // entries (ANTHROPIC_AUTH_TOKEN, AWS_REGION, etc.) are preserved, and an
+  // env block left empty is dropped to keep settings.json tidy.
+  const ownsAutoMemoryOverride = ownsClaudeAutoMemoryOverride();
+  if (ownsAutoMemoryOverride && clearClaudeAutoMemoryOverride(settings)) dirty = true;
 
   if (dirty) {
     writeJsonFileAtomic(claudeSettingsPath(), settings);
   }
+  if (ownsAutoMemoryOverride) {
+    forgetClaudeAutoMemoryOwnership();
+    return undefined;
+  }
+  // Installs made before the ownership record existed wrote this key with no
+  // record, so an unowned "1" may still be ours. Leave it, but say so: a silent
+  // leftover would keep Claude Code's auto-memory off after uninstall.
+  if (settings.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY !== '1') return undefined;
+  const notice = `Left CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in ${claudeSettingsPath()}: claude-mem has no record of setting it. Delete it to turn Claude Code auto-memory back on.`;
+  logger.warn('SETTINGS', 'Uninstall left an unowned CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 in place', { path: claudeSettingsPath() });
+  return notice;
 }
 
 /** Exported for tests; `home` is injectable so tests never touch the real home directory. */
@@ -514,8 +530,10 @@ export async function runUninstallCommand(): Promise<void> {
     {
       title: 'Removing from Claude settings',
       task: async () => {
-        removeFromClaudeSettings();
-        return `Claude settings updated ${styleText('green', 'OK')}`;
+        const autoMemoryNotice = removeFromClaudeSettings();
+        return autoMemoryNotice
+          ? `Claude settings updated. ${autoMemoryNotice} ${styleText('yellow', 'WARN')}`
+          : `Claude settings updated ${styleText('green', 'OK')}`;
       },
     },
     {

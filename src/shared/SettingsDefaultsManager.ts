@@ -367,6 +367,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: string;
   CLAUDE_MEM_SEMANTIC_INJECT: string;        
   CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: string;  
+  CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: string;
   CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: string;
   CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: string;
@@ -452,6 +453,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_ONLINE_SIGNUP_NOTE: string;
   CLAUDE_MEM_ONLINE_SIGNUP_AT: string;
   CLAUDE_MEM_ONLINE_SIGNUP_SENT: string;
+  CLAUDE_MEM_CLAUDE_AUTO_MEMORY_DISABLED: string;
   CLAUDE_MEM_PRO_PLAN: string;
   CLAUDE_MEM_PRO_FALLBACK_AT: string;
   // The gateway's own words for the rejection that set CLAUDE_MEM_PRO_FALLBACK_AT,
@@ -724,6 +726,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: '[]',  // #2400 — JSON array of glob patterns; when a folder matches AND its generated CLAUDE.md would be empty/skeleton, skip injection (avoids polluting non-content dirs with empty skeletons). Default [] preserves existing behavior.
     CLAUDE_MEM_SEMANTIC_INJECT: 'false',             // Inject relevant past observations on every UserPromptSubmit (experimental, disabled by default)
     CLAUDE_MEM_SEMANTIC_INJECT_LIMIT: '5',           // Top-N most relevant observations to inject per prompt
+    CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION: '0',
     CLAUDE_MEM_SEMANTIC_INJECT_FORMAT: 'narrative',  // 'narrative' = title + full narrative per match; 'index' = id + title + subtitle, expanded via get_observations
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES: '',
     CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS: '',
@@ -811,6 +814,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_ONLINE_SIGNUP_NOTE: '',
     CLAUDE_MEM_ONLINE_SIGNUP_AT: '',
     CLAUDE_MEM_ONLINE_SIGNUP_SENT: '',  // 'true' once the waitlist accepted it, 'false' to retry next install
+    CLAUDE_MEM_CLAUDE_AUTO_MEMORY_DISABLED: '', // 'true' when install wrote CLAUDE_CODE_DISABLE_AUTO_MEMORY itself; uninstall removes only then
     CLAUDE_MEM_PRO_PLAN: '',            // 'trial' | 'pro' | 'none' — plan reported by the poll on ready
     CLAUDE_MEM_PRO_FALLBACK_AT: '',     // ISO timestamp when the cmem gateway terminally rejected the delivered key and memory fell back to the Anthropic plan; '' = no fallback. Event-driven only (never set from trial dates); cleared by a successful gateway response or fresh installer key material.
     CLAUDE_MEM_PRO_FALLBACK_MESSAGE: '', // The gateway's message for that rejection ('' = plan-neutral notice copy)

@@ -971,6 +971,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
       res.setHeader('Cache-Control', 'no-store');
       res.status(202).json(this.setupScan.start(req.body.improveProduct));
     }));
+    // The page's Continue at 98%: ends the wait for the owner's own AI at once; the refresh keeps running.
+    app.post('/api/setup/scan/continue', workViewLoopbackOnly, requireWorkViewOrigin, this.wrapHandler(async (_req, res) => {
+      if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await this.setupScan.continueNow());
+    }));
     app.post('/api/setup/scan/consent', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupScanConsentBody), this.wrapHandler(async (req, res) => {
       if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
       res.setHeader('Cache-Control', 'no-store');

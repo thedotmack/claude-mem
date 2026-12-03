@@ -129,6 +129,10 @@ async function applyBm25Index(client: PostgresQueryable): Promise<void> {
   await client.query('SAVEPOINT bm25_index');
   try {
     await client.query('CREATE EXTENSION IF NOT EXISTS pg_textsearch SCHEMA public');
+    // A rebuilt image can carry a newer pg_textsearch library than the
+    // extension version this database was created with; move it to the
+    // library's version (a no-op when they already match).
+    await client.query('ALTER EXTENSION pg_textsearch UPDATE');
     await client.query(
       `CREATE INDEX IF NOT EXISTS ${BM25_INDEX_NAME} ON observations USING bm25 (content) WITH (text_config = 'english')`
     );

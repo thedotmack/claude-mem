@@ -151,11 +151,10 @@ function toCatalogModel(raw: unknown): OpenRouterCatalogModel | null {
 }
 
 /**
- * The catalogue is fetched at most once per TTL window (idiom:
- * telemetry.ts consentCache) and cached whole, so one fetch serves every
- * context-window lookup and every image-capability qualification in the
- * window. A failed fetch is negative-cached for CATALOGUE_FAILURE_TTL_MS,
- * then retried.
+ * The catalogue is fetched at most once per TTL window and cached whole, so
+ * one fetch serves every context-window lookup and every image-capability
+ * qualification in the window. A failed fetch is negative-cached for
+ * CATALOGUE_FAILURE_TTL_MS, then retried.
  */
 const CATALOGUE_CACHE_TTL_MS = 60 * 60 * 1000;
 let catalogueCache: { value: OpenRouterCatalog; expiresAt: number } | null = null;

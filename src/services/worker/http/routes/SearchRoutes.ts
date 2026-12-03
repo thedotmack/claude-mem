@@ -682,6 +682,10 @@ export class SearchRoutes extends BaseRouteHandler {
     }
 
     const settings = this.getCachedSettings();
+    const maxPerSession = Number(process.env.CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION
+      ?? settings.CLAUDE_MEM_SEMANTIC_INJECT_MAX_PER_SESSION);
+    const useSessionCap = Number.isSafeInteger(maxPerSession) && maxPerSession > 0;
+    const searchLimit = useSessionCap ? Math.min(limit * 3, SEMANTIC_CONTEXT_MAX_LIMIT) : limit;
     const modeFilter = (
       key: 'CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES' | 'CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS',
       kind: 'observation_types' | 'observation_concepts',
@@ -694,7 +698,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const observationTypes = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_TYPES', 'observation_types');
     const observationConcepts = modeFilter('CLAUDE_MEM_SEMANTIC_INJECT_OBSERVATION_CONCEPTS', 'observation_concepts');
 
-    let result: any;
+    let result: { observations?: ObservationSearchResult[] } | undefined;
     try {
       // Nobody asked for these rows, so an old keyword match stays out of the
       // prompt: the keyword leg keeps the semantic recency window (#6539).
@@ -705,7 +709,7 @@ export class SearchRoutes extends BaseRouteHandler {
         ...(projects.length > 0 ? { projects } : {}),
         ...(observationTypes ? { obs_type: observationTypes } : {}),
         ...(observationConcepts ? { concepts: observationConcepts } : {}),
-        limit: String(limit),
+        limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
       }, undefined, { keywordRecencyWindow: true });
@@ -716,34 +720,45 @@ export class SearchRoutes extends BaseRouteHandler {
       return;
     }
 
-    const observations = result?.observations || [];
+    let observations = result?.observations || [];
     if (!observations.length) {
       res.json({ context: '', count: 0 });
       return;
     }
 
+    if (useSessionCap) {
+      const matchesBySession = new Map<string, number>();
+      observations = observations.filter(({ memory_session_id }) => {
+        const matches = matchesBySession.get(memory_session_id) ?? 0;
+        if (matches >= maxPerSession) return false;
+        matchesBySession.set(memory_session_id, matches + 1);
+        return true;
+      });
+    }
+    const matches = observations.slice(0, limit);
+    const count = useSessionCap ? matches.length : observations.length;
     const format = SearchRoutes.firstString(req.body?.format) ?? SearchRoutes.firstString(req.query.format);
     if (format === 'index') {
       // Progressive disclosure: one line per match, expanded on demand. Costs a
       // fraction of a narrative per match, but a match only becomes content if
       // the model calls get_observations, which is why narrative is the default.
       const lines: string[] = ['## Relevant Past Work (semantic match)\n'];
-      for (const obs of observations.slice(0, limit)) {
+      for (const obs of matches) {
         const date = obs.created_at?.slice(0, 10) || '';
         lines.push(`- #${obs.id} ${obs.title || 'Observation'}${obs.subtitle ? ` — ${obs.subtitle}` : ''} (${date})`);
       }
       lines.push('', 'Call get_observations with the ids above to read the full details of any that bear on this prompt.');
-      res.json({ context: lines.join('\n'), count: observations.length });
+      res.json({ context: lines.join('\n'), count });
       return;
     }
 
-    const context = renderSemanticContext(observations.slice(0, limit).map((obs: any) => ({
+    const context = renderSemanticContext(matches.map(obs => ({
       title: obs.title,
       narrative: obs.narrative,
       date: obs.created_at?.slice(0, 10) || '',
     })));
 
-    res.json({ context, count: observations.length });
+    res.json({ context, count });
   });
 
   /**
