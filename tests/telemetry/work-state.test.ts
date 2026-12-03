@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { postHogCaptureCalls } from '../preload';
-import { __resetTelemetryForTests } from '../../src/services/telemetry/telemetry';
+import { __resetTelemetryForTests, hasTelemetryConsent } from '../../src/services/telemetry/telemetry';
 import { telemetryBuffer } from '../../src/services/telemetry/buffer';
 import { recordWorkStateInstruction, recordWorkStateMcp, recordWorkStatePrompt, recordWorkStateTool } from '../../src/services/telemetry/work-state';
 import { workStateOutcome, workStatePlatform, workStateTool } from '../../src/shared/work-state-telemetry';
@@ -9,7 +9,7 @@ import { scrubProperties } from '../../src/services/telemetry/scrub';
 import { mkdtempSync, rmSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
-import * as consent from '../../src/services/telemetry/consent';
+import { saveTelemetryConfig } from '../../src/services/telemetry/consent';
 import { WORK_STATE_REPLAY_WINDOW_MS, recordWorkStatePrivacy, isPublicWorkStateTurn } from '../../src/services/telemetry/work-state';
 
 let db: Database;
@@ -140,19 +140,35 @@ describe('work-state usage telemetry', () => {
     expect(isPublicWorkStateTurn(db, { ...attribution, enqueuedAtEpochMs: now + 1 })).toBe(false);
   });
 
-  it('shares the worker consent cache and observes opt-out after its existing TTL', () => {
-    const base = Date.now();
-    const clock = spyOn(Date, 'now').mockReturnValue(base);
-    const config = spyOn(consent, 'loadTelemetryConfig').mockReturnValue({ enabled: true, installId: 'test-install' });
+  it('observes CLI opt-out on the next worker consent check', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'work-state-consent-'));
+    const previousDataDir = process.env.CLAUDE_MEM_DATA_DIR;
+    delete process.env.CLAUDE_MEM_TELEMETRY;
+    process.env.CLAUDE_MEM_DATA_DIR = directory;
     try {
-      for (let i = 0; i < 3; i++) recordWorkStateMcp(db, 'read', 'ok', `cached-${i}`);
-      expect(config).toHaveBeenCalledTimes(1);
-      events();
-      process.env.DO_NOT_TRACK = '1';
-      clock.mockReturnValue(base + 30_001);
-      recordWorkStateMcp(db, 'read', 'ok', 'after-opt-out');
-      expect(events().reduce((n, r) => n + Number(r.mcp_read_count ?? 0), 0)).toBe(3);
-    } finally { config.mockRestore(); clock.mockRestore(); }
+      saveTelemetryConfig({ enabled: true, installId: 'test-install', decidedAt: '' });
+      expect(hasTelemetryConsent()).toBe(true);
+
+      const child = Bun.spawnSync([
+        process.execPath,
+        join(import.meta.dir, '../../src/npx-cli/index.ts'),
+        'telemetry',
+        'disable',
+      ], {
+        cwd: join(import.meta.dir, '../..'),
+        env: { ...process.env, CLAUDE_MEM_TELEMETRY: '0' },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+
+      expect(child.exitCode).toBe(0);
+      expect(child.stdout.toString()).toContain('Telemetry disabled.');
+      expect(hasTelemetryConsent()).toBe(false);
+    } finally {
+      if (previousDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
+      else process.env.CLAUDE_MEM_DATA_DIR = previousDataDir;
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it('retains only a local privacy bit during opt-out so re-enabling cannot revive a public turn', () => {

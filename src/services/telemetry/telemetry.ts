@@ -25,25 +25,11 @@ import { logger } from '../../utils/logger.js';
 let client: PostHog | null = null;
 let isShutdown = false;
 
-/**
- * Consent is re-resolved at most once per TTL window so the capture path does
- * not touch the filesystem per event (telemetry.json read). A consent change
- * via the CLI is picked up by a running worker within the TTL.
- */
-const CONSENT_CACHE_TTL_MS = 30_000;
-let consentCache: { value: boolean; expiresAt: number } | null = null;
-
 function hasConsent(): boolean {
-  const now = Date.now();
-  if (consentCache && now < consentCache.expiresAt) {
-    return consentCache.value;
-  }
-  const value = resolveTelemetryConsent(process.env, loadTelemetryConfig());
-  consentCache = { value, expiresAt: now + CONSENT_CACHE_TTL_MS };
-  return value;
+  return resolveTelemetryConsent(process.env, loadTelemetryConfig());
 }
 
-/** Worker-side collectors share the transport's bounded consent cache. */
+/** Worker-side collectors use the transport's consent decision. */
 export function hasTelemetryConsent(): boolean { return hasConsent(); }
 
 /** Structural setup events must retain their episode identity and order, never enter daily rollups. */
@@ -671,14 +657,13 @@ function emitStoredException(props: Record<string, unknown>): void {
 }
 
 /**
- * Test-only. The module state (singleton client, 30s consent TTL cache,
- * shutdown latch) is process-wide, and the whole bun test suite shares one
- * process — without a reset, a test asserting client construction inherits
- * whatever earlier test files did. Never called by production code.
+ * Test-only. The module state (singleton client and shutdown latch) is
+ * process-wide, and the whole bun test suite shares one process — without a
+ * reset, a test asserting client construction inherits whatever earlier test
+ * files did. Never called by production code.
  */
 export function __resetTelemetryForTests(): void {
   client = null;
-  consentCache = null;
   isShutdown = false;
   autocaptureEnabled = false;
   errorRateMap.clear();
