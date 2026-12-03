@@ -20,7 +20,8 @@ jobs:
           cp openclaw/install.sh install/public/openclaw.sh
 
       - name: Deploy to Vercel
-        uses: amondnet/vercel-action@v25
+        # Third-party action that receives VERCEL_TOKEN: pinned to a commit so a moved tag can't change it (#6711).
+        uses: amondnet/vercel-action@16e87c0a08142b0d0d33b76aeaf20823c381b9b9 # v25 (v25.2.0)
         with:
           vercel-token: ${{ secrets.VERCEL_TOKEN }}
           vercel-org-id: ${{ secrets.VERCEL_ORG_ID }}

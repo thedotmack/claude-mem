@@ -453,6 +453,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_ONLINE_SIGNUP_NOTE: string;
   CLAUDE_MEM_ONLINE_SIGNUP_AT: string;
   CLAUDE_MEM_ONLINE_SIGNUP_SENT: string;
+  CLAUDE_MEM_CLAUDE_AUTO_MEMORY_DISABLED: string;
   CLAUDE_MEM_PRO_PLAN: string;
   CLAUDE_MEM_PRO_FALLBACK_AT: string;
   // The gateway's own words for the rejection that set CLAUDE_MEM_PRO_FALLBACK_AT,
@@ -813,6 +814,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_ONLINE_SIGNUP_NOTE: '',
     CLAUDE_MEM_ONLINE_SIGNUP_AT: '',
     CLAUDE_MEM_ONLINE_SIGNUP_SENT: '',  // 'true' once the waitlist accepted it, 'false' to retry next install
+    CLAUDE_MEM_CLAUDE_AUTO_MEMORY_DISABLED: '', // 'true' when install wrote CLAUDE_CODE_DISABLE_AUTO_MEMORY itself; uninstall removes only then
     CLAUDE_MEM_PRO_PLAN: '',            // 'trial' | 'pro' | 'none' — plan reported by the poll on ready
     CLAUDE_MEM_PRO_FALLBACK_AT: '',     // ISO timestamp when the cmem gateway terminally rejected the delivered key and memory fell back to the Anthropic plan; '' = no fallback. Event-driven only (never set from trial dates); cleared by a successful gateway response or fresh installer key material.
     CLAUDE_MEM_PRO_FALLBACK_MESSAGE: '', // The gateway's message for that rejection ('' = plan-neutral notice copy)

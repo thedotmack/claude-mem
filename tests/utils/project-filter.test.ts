@@ -17,6 +17,12 @@ describe('Project Filter', () => {
         expect(isProjectExcluded('/tmp/secret', '/tmp/secret')).toBe(true);
         expect(isProjectExcluded('/tmp/public', '/tmp/secret')).toBe(false);
       });
+
+      it('ignores a trailing slash on the pattern', () => {
+        expect(isProjectExcluded('/tmp/secret', '/tmp/secret/')).toBe(true);
+        expect(isProjectExcluded(`${homedir()}/work/client`, '~/work/client/')).toBe(true);
+        expect(isProjectExcluded('/tmp/public', '/tmp/secret/')).toBe(false);
+      });
     });
 
     describe('with * wildcard (single directory level)', () => {

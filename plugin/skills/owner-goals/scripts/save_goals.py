@@ -47,7 +47,7 @@ Usage: python3 save_goals.py --goals owner-goals.json --prompts owner-prompts.md
                              [--ledger-dir <dir>] [--dry-run]
        python3 save_goals.py --print-focus-areas
 """
-import argparse, datetime, json, os, re, sys, traceback, urllib.error, urllib.parse, urllib.request
+import argparse, datetime, hashlib, json, ntpath, os, re, sys, traceback, urllib.error, urllib.parse, urllib.request
 
 LIST_NAME = "owner-goals"
 MAX_FIELDS_JSON_CHARS = 2000  # MAX_WORK_STATE_FIELDS_JSON_CHARS in WorkStateRoutes.ts
@@ -73,14 +73,24 @@ RULE_SOURCE = "owner-goals"
 
 
 def data_dir():
-    return os.environ.get("CLAUDE_MEM_DATA_DIR") or os.path.expanduser("~/.claude-mem")
+    directory = os.environ.get("CLAUDE_MEM_DATA_DIR") or "~/.claude-mem"
+    if directory == "~":
+        return os.path.expanduser("~")
+    if directory.startswith("~/") or (os.name == "nt" and directory.startswith("~\\")):
+        return os.path.join(os.path.expanduser("~"), directory[2:])
+    return directory
 
 
 def read_settings():
     try:
-        with open(os.path.join(data_dir(), "settings.json")) as settings_file:
+        with open(os.path.join(data_dir(), "settings.json"), encoding="utf-8-sig") as settings_file:
             settings = json.load(settings_file)
-            return settings if isinstance(settings, dict) else {}
+        if not isinstance(settings, dict):
+            return {}
+        nested = settings.get("env")
+        if isinstance(nested, dict) and any(key.startswith("CLAUDE_MEM_") for key in nested):
+            return nested
+        return settings
     except (OSError, ValueError):
         return {}
 
@@ -95,9 +105,25 @@ def local_api_token_headers():
     return {"X-Claude-Mem-Token": token} if token and loopback else {}
 
 
+def default_worker_port():
+    # Keep the default in step with src/shared/install-port.ts.
+    if hasattr(os, "getuid"):
+        return 37700 + os.getuid() % 100
+
+    if os.name == "nt":
+        folder = ntpath.normpath(ntpath.abspath(data_dir())).lower()
+        drive, tail = ntpath.splitdrive(folder)
+        if drive and not tail:  # Node's win32.resolve includes a separator at a UNC share root.
+            folder = drive + "\\"
+    else:
+        folder = os.path.abspath(data_dir())
+    digest = hashlib.sha256(folder.encode("utf-8")).digest()
+    return 37700 + int.from_bytes(digest[:4], "big") % 100
+
+
 def worker_base_url():
     settings = read_settings()
-    port = os.environ.get("CLAUDE_MEM_WORKER_PORT") or settings.get("CLAUDE_MEM_WORKER_PORT") or str(37700 + (os.getuid() if hasattr(os, "getuid") else 77) % 100)
+    port = os.environ.get("CLAUDE_MEM_WORKER_PORT") or settings.get("CLAUDE_MEM_WORKER_PORT") or default_worker_port()
     host = os.environ.get("CLAUDE_MEM_WORKER_HOST") or settings.get("CLAUDE_MEM_WORKER_HOST") or "127.0.0.1"
     host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
     return f"http://{host}:{port}"
