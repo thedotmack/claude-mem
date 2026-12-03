@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'fs';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
+import { once } from 'node:events';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { removeTempDir } from '../helpers/temp-dir.js';
@@ -402,6 +403,39 @@ describe('claude-mem launcher', () => {
 
     expect(result.status).toBe(0);
     expect(parseStubWorkerOutput(result.stdout).stdin).toBe(stdinPayload);
+  });
+
+  it('runs SessionStart context before the host closes its input pipe', async () => {
+    const temporaryHome = makeTemporaryHome();
+    const pluginRoot = makeStubPluginRoot(path.join(temporaryHome, 'plugin'));
+    const child = spawn(process.execPath, [launcherBundlePath, 'hook', 'claude-code', 'context'], {
+      env: {
+        ...process.env,
+        BUN: process.execPath,
+        CLAUDE_CONFIG_DIR: temporaryHome,
+        CLAUDE_MEM_DATA_DIR: temporaryHome,
+        CLAUDE_PLUGIN_ROOT: pluginRoot,
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const finished = once(child, 'close');
+    const output: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => output.push(chunk));
+    child.stderr.resume();
+    const deadline = setTimeout(() => child.kill(), 3500);
+    try {
+      const payload = Buffer.from('{"hook_event_name":"SessionStart","message":"🧠"}');
+      const split = payload.indexOf(Buffer.from('🧠')) + 2;
+      child.stdin.write(payload.subarray(0, split));
+      child.stdin.write(payload.subarray(split));
+
+      expect(await finished).toEqual([0, null]);
+      expect(parseStubWorkerOutput(Buffer.concat(output).toString('utf8')).stdin).toBe(payload.toString('utf8'));
+    } finally {
+      clearTimeout(deadline);
+      child.stdin.destroy();
+    }
   });
 
   it('propagates a failed message acknowledgment, including when the plugin is missing', () => {

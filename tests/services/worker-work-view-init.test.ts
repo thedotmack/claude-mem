@@ -39,7 +39,7 @@ beforeEach(async () => {
   spyOn(preflight, 'runWorkerDependencyPreflight').mockReturnValue({ degraded: false, statuses: [] } as any);
   spyOn(provisioning, 'provisionTreeSitterCliForPluginRoot').mockResolvedValue('no-package');
   spyOn(restore, 'applyPendingRestore').mockResolvedValue(undefined as any);
-  spyOn(processManager, 'runOneTimeCwdRemap').mockImplementation(() => {});
+  spyOn(processManager, 'runOneTimeCwdRemap').mockResolvedValue(undefined);
   spyOn(cleanup, 'runOneTimeV12_4_3Cleanup').mockImplementation(() => {});
   spyOn(fts, 'scheduleOneTimeFtsBloatReclaim').mockImplementation(() => {});
   spyOn(adoption, 'adoptMergedWorktreesForAllKnownRepos').mockResolvedValue([]);

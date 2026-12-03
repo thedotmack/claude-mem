@@ -467,8 +467,19 @@ function scanJsoncValue(text: string, i: number): number {
     }
     throw new Error('Unterminated value in Zed settings');
   }
-  // Literal or number: runs to the next structural character.
-  while (i < text.length && text[i] !== ',' && text[i] !== '}' && text[i] !== ']') i++;
+  // Literal or number: stop at whitespace, comment start, or structural punctuation
+  // so inline comments containing `,`, `}`, or `]` are skipped as trivia rather than
+  // swallowed into the value span.
+  while (
+    i < text.length &&
+    !/\s/.test(text[i]) &&
+    text[i] !== ',' &&
+    text[i] !== '}' &&
+    text[i] !== ']' &&
+    !(text[i] === '/' && (text[i + 1] === '/' || text[i + 1] === '*'))
+  ) {
+    i++;
+  }
   return i;
 }
 
@@ -528,6 +539,37 @@ function formatJsoncValue(value: unknown, indent: string): string {
 }
 
 /**
+ * End of any inline comments that follow `start` on the same line (before `limit`).
+ * Returns `start` when no comment appears before the line break or closing brace.
+ */
+function endOfSameLineComments(text: string, start: number, limit: number): number {
+  let i = start;
+  let end = start;
+  while (i < limit) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t') {
+      i++;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/') {
+      const nl = text.indexOf('\n', i + 2);
+      i = nl === -1 || nl > limit ? limit : nl;
+      if (i > start && text[i - 1] === '\r') i--;
+      return i;
+    }
+    if (ch === '/' && text[i + 1] === '*') {
+      const close = text.indexOf('*/', i + 2);
+      if (close === -1 || close + 2 > limit) return end;
+      i = close + 2;
+      end = i;
+      continue;
+    }
+    break;
+  }
+  return end;
+}
+
+/**
  * Insert a `"key": value` member (already formatted as `memberText`) into
  * the object spanning [objStart, objEnd), preserving every existing byte:
  * comments, trailing commas and other members are untouched.
@@ -548,10 +590,21 @@ function insertJsoncMember(text: string, objStart: number, objEnd: number, membe
     );
   }
   const last = members[members.length - 1];
+  const closeBrace = objEnd - 1;
   if (last.commaAfter !== -1) {
-    return text.slice(0, last.commaAfter + 1) + '\n' + memberIndent + memberText + text.slice(last.commaAfter + 1);
+    const insertAt = endOfSameLineComments(text, last.commaAfter + 1, closeBrace);
+    return text.slice(0, insertAt) + '\n' + memberIndent + memberText + text.slice(insertAt);
   }
-  return text.slice(0, last.valueEnd) + ',\n' + memberIndent + memberText + text.slice(last.valueEnd);
+  const insertAt = endOfSameLineComments(text, last.valueEnd, closeBrace);
+  return (
+    text.slice(0, last.valueEnd) +
+    ',' +
+    text.slice(last.valueEnd, insertAt) +
+    '\n' +
+    memberIndent +
+    memberText +
+    text.slice(insertAt)
+  );
 }
 
 /**
@@ -579,8 +632,9 @@ function removeJsoncMember(text: string, objStart: number, objEnd: number, key: 
     // one, and keeping it preserves a trailing comma the file already had.
     // The comma after this member is its own trailing comma: it must go
     // with the member, or the file is left with `,,` and no longer parses.
+    const keepUntil = endOfSameLineComments(text, members[index - 1].commaAfter + 1, member.keyStart);
     const afterMember = member.commaAfter === -1 ? member.valueEnd : member.commaAfter + 1;
-    return text.slice(0, members[index - 1].commaAfter + 1) + text.slice(afterMember);
+    return text.slice(0, keepUntil) + text.slice(afterMember);
   }
   // Only member: take its line too, plus the newline after its value —
   // and the comma after it when there is one, or the file is left with
