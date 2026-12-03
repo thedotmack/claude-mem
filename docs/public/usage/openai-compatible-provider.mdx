@@ -121,6 +121,7 @@ endpoint or model you pinned yourself.
 | `teamorouter` | `https://api.teamorouter.com/v1` | yes |
 | `llmtr` | `https://llmtr.com/v1` | yes |
 | `synap` | `https://synap402.com/v1` | yes |
+| `uncensoredlabs` | `https://uncensoredlabs.dev/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -826,6 +827,32 @@ by a commercial upstream provider restricted to zero data retention.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "synap",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Synap key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen3-coder-30b"
+}
+```
+
+## UncensoredLabs
+
+[UncensoredLabs](https://uncensoredlabs.dev) is a privacy-first API for standard
+and abliterated frontier open-weight models (DeepSeek V4.1 Flash, MiniMax M3.1
+Flash, Kimi K3.1 Pro, and GLM-5.3) behind one key at
+`https://uncensoredlabs.dev/v1`. Model ids are passed verbatim, such as
+`deepseek-v4.1-flash-fast` (the preset's default) or
+`deepseek-v4.1-flash-1017-abliterated`. `GET https://uncensoredlabs.dev/v1/models`
+lists every id with context limits, capabilities, and pricing with no key needed;
+keys come from the [UncensoredLabs dashboard](https://uncensoredlabs.dev/dashboard/keys)
+(new accounts receive a $0.10 trial credit with no card required). Setup notes
+are in [the UncensoredLabs docs](https://uncensoredlabs.dev/docs).
+
+Per the [privacy policy](https://uncensoredlabs.dev/privacy), prompt and
+completion text is not stored or logged, and paid accounts can enable Stealth
+Mode for zero request-metadata retention.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "uncensoredlabs",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your UncensoredLabs key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-v4.1-flash-fast"
 }
 ```
 

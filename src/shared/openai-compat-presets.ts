@@ -282,6 +282,16 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key (sk-pool-...) from synap402.com/ai/account.html; model ids such as qwen3-coder-30b or qwen/qwen3-30b-a3b-instruct-2507, listed with prices by GET synap402.com/v1/models, no key needed.',
   },
   {
+    id: 'uncensoredlabs',
+    label: 'UncensoredLabs (uncensoredlabs.dev)',
+    baseUrl: 'https://uncensoredlabs.dev/v1',
+    // Fast, low-cost model well suited for high-volume memory extraction
+    // ($0.01/M input, $0.08/M output). Model ids are passed verbatim.
+    defaultModel: 'deepseek-v4.1-flash-fast',
+    requiresApiKey: true,
+    hint: 'Key from uncensoredlabs.dev/dashboard/keys; model ids such as deepseek-v4.1-flash-fast or deepseek-v4.1-flash-1017-abliterated, listed with prices by GET uncensoredlabs.dev/v1/models, no key needed.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
