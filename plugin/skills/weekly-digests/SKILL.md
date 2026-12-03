@@ -54,13 +54,33 @@ echo "$parent_project"
 ### Step 2: Fetch the Full Timeline and Save It
 
 ```bash
-mkdir -p .scratch
-curl -s "http://localhost:${WORKER_PORT}/api/context/inject?project=PROJECT_NAME&full=true" \
-  > .scratch/cm-timeline.md
-wc -l .scratch/cm-timeline.md
+(
+  mkdir -p .scratch || exit 1
+  timeline_tmp=$(mktemp .scratch/cm-timeline.md.XXXXXX) || exit 1
+  trap 'rm -f "$timeline_tmp"' EXIT
+
+  if ! http_status=$(curl -sS --no-location -o "$timeline_tmp" -w '%{http_code}' \
+    "http://localhost:${WORKER_PORT}/api/context/inject?project=PROJECT_NAME&full=true"); then
+    echo "Timeline fetch failed." >&2
+    exit 1
+  fi
+  if [[ "$http_status" != 2[0-9][0-9] ]]; then
+    echo "Timeline fetch failed (HTTP $http_status)." >&2
+    exit 1
+  fi
+  if [ ! -s "$timeline_tmp" ]; then
+    echo "Timeline fetch returned an empty body." >&2
+    exit 1
+  fi
+  if [ -d .scratch/cm-timeline.md ]; then
+    echo "Cannot save the timeline because .scratch/cm-timeline.md is a directory." >&2
+    exit 1
+  fi
+  mv -f "$timeline_tmp" .scratch/cm-timeline.md && wc -l .scratch/cm-timeline.md
+)
 ```
 
-Sanity-check: confirm the file is non-empty and has the expected structure (preamble, then date headers like `### Mon DD, YYYY`, then numeric observation lines `<id> <time> <emoji> <title>` and session boundary lines `S<n> <prompt> (Mon DD at HH:MMpm)`).
+If the fetch fails, report the error and stop. Proceed to Step 3 only with a timeline saved by this run. Confirm it has the expected structure (preamble, then date headers like `### Mon DD, YYYY`, then numeric observation lines `<id> <time> <emoji> <title>` and session boundary lines `S<n> <prompt> (Mon DD at HH:MMpm)`).
 
 ### Step 3: Split the Timeline Into Per-ISO-Week Files
 
@@ -229,7 +249,7 @@ These rules emerged from running the pipeline end-to-end. Encode them every time
 
 ## Error Handling
 
-- **Empty timeline**: project name wrong, or worker not running. `curl -s "http://localhost:${WORKER_PORT}/api/search?query=*&limit=1"` to verify.
+- **Step 2 failed**: report the fetch error and stop before splitting the timeline or launching digest agents. For an empty response, check the project name.
 - **Worker not running**: start it via your usual method or check `ps aux | grep worker-service`.
 - **Subagent returns malformed carry-forward**: extract the carry-forward block by regex (` ```carry-forward ... ``` `) and pass forward verbatim. If missing, ask the agent to retry with the explicit instruction "your reply MUST include the carry-forward block fenced as ```carry-forward ... ``` at the very end."
 - **One agent fails mid-pipeline**: retry that week with the same carry-forward. Don't skip — the chain breaks.
