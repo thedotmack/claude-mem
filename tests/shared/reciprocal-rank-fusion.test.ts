@@ -19,6 +19,19 @@ describe('fuseByReciprocalRank', () => {
     expect(fused.map(entry => entry.id)).toEqual([3, 2, 1]);
   });
 
+  it('compares mixed legacy seconds and milliseconds by their actual instants', () => {
+    const newer = row(1, Date.parse('2026-01-02T00:00:00Z') / 1000);
+    const older = row(2, Date.parse('2025-01-01T00:00:00Z'));
+    expect(fuseByReciprocalRank([[older], [newer]])).toEqual([newer, older]);
+  });
+
+  it('uses the id tiebreak when seconds and milliseconds describe the same instant', () => {
+    const instant = Date.parse('2026-01-02T00:00:00Z');
+    const seconds = row(2, instant / 1000);
+    const milliseconds = row(1, instant);
+    expect(fuseByReciprocalRank([[milliseconds], [seconds]])).toEqual([seconds, milliseconds]);
+  });
+
   it('returns the other list unchanged when one list is empty', () => {
     const keyword = [row(4, 1), row(9, 3), row(2, 2)];
     expect(fuseByReciprocalRank([[], keyword])).toEqual(keyword);
