@@ -1,7 +1,7 @@
 
 import { describe, it, expect, afterEach } from 'bun:test';
 
-import { readJsonFromStdin } from '../../src/cli/stdin-reader.js';
+import { MAX_STDIN_BYTES, readJsonFromStdin } from '../../src/cli/stdin-reader.js';
 import { installFakeStdin, restoreStdin } from '../fake-stdin.js';
 import { PassThrough } from 'node:stream';
 
@@ -44,5 +44,16 @@ describe('readJsonFromStdin — onEnd contract (#2089)', () => {
   it('rejects when stdin closes with junk that is clearly not JSON', async () => {
     installFakeStdin('not json at all');
     await expect(readJsonFromStdin()).rejects.toThrow(/Malformed JSON at stdin EOF/);
+  });
+
+  it('rejects input beyond the stdin byte cap instead of buffering it', async () => {
+    const input = new PassThrough();
+    try {
+      const pending = readJsonFromStdin({ stdin: input, safetyTimeoutMs: 1000 });
+      input.write(Buffer.alloc(MAX_STDIN_BYTES + 1, 0x20));
+      await expect(pending).rejects.toThrow(/exceeded \d+ bytes/);
+    } finally {
+      input.destroy();
+    }
   });
 });

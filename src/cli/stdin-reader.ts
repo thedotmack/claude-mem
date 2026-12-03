@@ -34,6 +34,8 @@ function tryParseJson(input: string): { success: true; value: unknown } | { succ
 }
 
 export const SAFETY_TIMEOUT_MS = 30000;
+/** Match the worker's hook-body cap so oversized input is refused before it is buffered. */
+export const MAX_STDIN_BYTES = 5 * 1024 * 1024;
 
 export interface ReadJsonFromStdinOptions {
   safetyTimeoutMs?: number;
@@ -51,6 +53,7 @@ export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}):
 
   return new Promise((resolve, reject) => {
     let input = '';
+    let receivedBytes = 0;
     let resolved = false;
 
     const cleanup = () => {
@@ -101,7 +104,13 @@ export async function readJsonFromStdin(options: ReadJsonFromStdinOptions = {}):
     }, safetyTimeoutMs);
 
     const onData = (chunk: Buffer | string) => {
+      receivedBytes += typeof chunk === 'string' ? Buffer.byteLength(chunk, 'utf8') : chunk.byteLength;
       input += chunk;
+
+      if (receivedBytes > MAX_STDIN_BYTES) {
+        rejectWith(new Error(`Hook stdin exceeded ${MAX_STDIN_BYTES} bytes`));
+        return;
+      }
 
       if (tryResolveWithJson()) {
         return;
