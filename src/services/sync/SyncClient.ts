@@ -734,13 +734,14 @@ export class SyncClient {
           throw new Error('sync hub pull: malformed /changes response');
         }
         const epoch = assertCanonicalDecimal(page.epoch);
-        assertCanonicalDecimal(page.head_seq);
+        const headSeq = assertCanonicalDecimal(page.head_seq);
         if (typeof page.more !== 'boolean') throw new Error('sync hub pull: more must be boolean');
         if (this.stopped) return;
 
         const decodedOps = decodeChanges(page.ops);
         const result = this.apply.applyOps(decodedOps, {
           epoch,
+          headSeq,
           requireContiguous: true,
         });
         pages++;

@@ -352,6 +352,20 @@ await new Promise((resolve) => {
 const fbBom = received.find(r => r.url.startsWith('/api/hooks/ingest'));
 check('~/.claude-mem/settings.json fallback tolerates a BOM', fbBom?.auth === 'Bearer cm_bom_fallback');
 
+// 7d: the plugin's own config.json tolerates a BOM too (an editor that writes one)
+received = [];
+rmSync(join(unpairedHome, '.claude-mem/settings.json'), { force: true });
+writeFileSync(blankConfigPath, '\uFEFF' + JSON.stringify({ apiKey: 'cm_cfg_bom', userId: 'u-cfg-bom', syncHubUrl: '' }));
+await new Promise((resolve) => {
+  const child = execFile(process.execPath, [join(blankPlugin, 'scripts/cmem-hook.mjs'), 'observation'], {
+    env: { ...process.env, HOME: unpairedHome, USERPROFILE: unpairedHome, CLAUDE_CONFIG_DIR: unpairedHome + '/.claude', CMEM_API_BASE: `http://127.0.0.1:${PORT}`, CMEM_API_KEY: '', CMEM_USER_ID: '', CMEM_SYNC_HUB_URL: '' },
+    encoding: 'utf8', timeout: 45000
+  }, () => resolve());
+  child.stdin.end(JSON.stringify({ session_id: 's1', tool_name: 'Write', tool_use_id: 'tu_9d' }));
+});
+const cfgBom = received.find(r => r.url.startsWith('/api/hooks/ingest'));
+check('plugin config.json tolerates a BOM', cfgBom?.auth === 'Bearer cm_cfg_bom');
+
 // ---- 8. server down → skip inference, then fresh capture ----
 console.log('\n[8] failed inference is not replayed');
 rmSync(SPOOL, { force: true });

@@ -35,6 +35,7 @@ import { basename, dirname, join } from 'path';
 import { OBSERVER_SESSIONS_DIR } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
 import { streamRows } from '../sqlite/stream-rows.js';
+import { cwdToDashed } from '../context/ObservationCompiler.js';
 import { calculateTokenEconomics, combineTokenEconomics, type ObservationTokenFields } from '../context/TokenCalculator.js';
 import type { TokenEconomics } from '../context/types.js';
 import { PROMPT_SCAN_WINDOW_DAYS } from './index.js';
@@ -107,9 +108,6 @@ function tally(usage: UsageTally, at: number | null, tokens: number, sinceEpochM
 }
 
 const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
-
-/** Claude Code's project folder name for a working directory. */
-const claudeProjectFolder = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-');
 
 function claudeRetentionDays(homeDirectory: string): number {
   try {
@@ -279,7 +277,7 @@ const openCodeUsage: UsageReader = {
 export async function scanTokenUsage(options: TokenUsageScanOptions): Promise<{ windowStart: string; windowDays: number; agents: AgentTokenUsage[] }> {
   const homeDirectory = options.homeDirectory ?? homedir();
   const windowDays = options.windowDays ?? PROMPT_SCAN_WINDOW_DAYS;
-  const excludedFolders = new Set((options.excludedClaudeCwds ?? [OBSERVER_SESSIONS_DIR]).map(claudeProjectFolder));
+  const excludedFolders = new Set((options.excludedClaudeCwds ?? [OBSERVER_SESSIONS_DIR]).map(cwdToDashed));
   const usageReaders: Partial<Record<PromptAgentId, UsageReader>> = {
     'claude-code': claudeCodeUsage(), codex: codexUsage, 'gemini-cli': geminiCliUsage, opencode: openCodeUsage,
   };
