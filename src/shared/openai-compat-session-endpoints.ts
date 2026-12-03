@@ -19,6 +19,8 @@ import { MAX_POOL_KEYS } from './api-key-pool.js';
 
 export const MAX_SESSION_ENDPOINTS = 32;
 export const MAX_SESSION_MODEL_MAP_ENTRIES = 64;
+/** Same ceiling as the session-init model and provider ids these translate. */
+export const MAX_MODEL_ID_LENGTH = 200;
 const SESSION_ENDPOINTS_SETTING = 'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS';
 
 export interface OpenAICompatSessionEndpoint {
@@ -39,7 +41,12 @@ export interface ParsedOpenAICompatSessionEndpoints {
   warning?: string;
 }
 
-/** Provider ids and model ids name a key, not a payload: no spaces or controls. */
+/**
+ * Provider ids and model ids name a key, not a payload: no spaces or controls,
+ * and no longer than the session-init schema accepts. The rule applies to both
+ * sides of a model-map pair; a value is sent verbatim, so it cannot be looser
+ * than the key that selects it.
+ */
 const KEY_WITH_SPACE_OR_CONTROL = /[\s\x00-\x1f\x7f]/;
 /** Hard cap on provider ids named in the aggregated warning; the rest are counted. */
 const MAX_REPORTED_PROVIDER_IDS = 20;
@@ -216,7 +223,9 @@ export function parseOpenAICompatSessionEndpoints(raw: unknown): ParsedOpenAICom
         }
         const modelID = rawModelID.trim();
         const endpointModelID = typeof rawEndpointModelID === 'string' ? rawEndpointModelID.trim() : '';
-        if (modelID === '' || KEY_WITH_SPACE_OR_CONTROL.test(modelID) || endpointModelID === '') {
+        if (modelID === '' || KEY_WITH_SPACE_OR_CONTROL.test(modelID) || modelID.length > MAX_MODEL_ID_LENGTH
+          || endpointModelID === '' || KEY_WITH_SPACE_OR_CONTROL.test(endpointModelID)
+          || endpointModelID.length > MAX_MODEL_ID_LENGTH) {
           report(providerID, 'fields');
           continue;
         }

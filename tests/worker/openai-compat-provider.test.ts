@@ -543,6 +543,129 @@ describe('observer endpoint resolution from the current session provider', () =>
     expect(fallback.sessionEndpointProvider).toBe('provider-b');
   });
 
+  it('session-provider-refused-fallback-refused: a translation the endpoint refused is not sent again', async () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      'provider-b': {
+        baseUrl: 'https://endpoint-b.example/v1',
+        modelMap: {
+          'host-model-b': 'endpoint-model-b',
+          'configured-model': 'endpoint-fallback-b',
+        },
+      },
+    });
+    const session = { observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession;
+    const runQuery = (config: ReturnType<typeof resolveOpenAICompatConfig>) =>
+      (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        query(h: ConversationMessage[], c: unknown): Promise<unknown>;
+      }).query([{ role: 'user', content: 'observe' }], config).catch(() => undefined);
+    const refuseWith = async (message: string): Promise<void> => {
+      const refusal = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+        error: { message },
+      }), { status: 410 }));
+      try {
+        await runQuery(resolvedConfig(session));
+      } finally {
+        refusal.mockRestore();
+      }
+    };
+
+    await refuseWith('The model `endpoint-model-b` has been retired');
+    await refuseWith('The model `endpoint-fallback-b` has been retired');
+
+    // The translated fallback is refused too, so it is not sent again: the
+    // configured id goes out verbatim, and its own refusal is the one a remedy
+    // can name. Returning the refused translation would stop the turn with an
+    // action pointing at a setting that was never at fault.
+    const third = resolvedConfig(session);
+    expect(third.model).toBe('configured-model');
+    expect(third.sessionEndpointProvider).toBe('provider-b');
+    expect(third.hostChosenModels).toBeUndefined();
+
+    const sent: string[] = [];
+    const wire = spyOn(globalThis, 'fetch').mockImplementation(async (_input: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { model: string };
+      sent.push(body.model);
+      return new Response(JSON.stringify({
+        error: { message: `The model \`${body.model}\` has been retired` },
+      }), { status: 410 });
+    });
+    try {
+      await runQuery(third);
+    } finally {
+      wire.mockRestore();
+    }
+    expect(sent).toEqual(['configured-model']);
+  });
+
+  it('session-provider-summary-tier: the tier summary id is translated by the same map', () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      'provider-b': {
+        baseUrl: 'https://endpoint-b.example/v1',
+        modelMap: {
+          'host-model-b': 'endpoint-model-b',
+          'host-small-b': 'endpoint-small-b',
+        },
+      },
+    });
+    const config = resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession);
+    expect(config.model).toBe('endpoint-model-b');
+
+    // The tier setting is read after the session config is built, so the
+    // summary tier must translate it through the same map: the mapped endpoint
+    // never served the host's own id.
+    const provider = new OpenAICompatProvider({} as never, {} as never) as unknown as {
+      resolveSummaryModel(config: unknown, settings: unknown): string;
+    };
+    const settings = {
+      ...SettingsDefaultsManager.getAllDefaults(),
+      CLAUDE_MEM_TIER_ROUTING_ENABLED: 'true',
+      CLAUDE_MEM_TIER_SUMMARY_MODEL: 'host-small-b',
+    };
+    expect(provider.resolveSummaryModel(config, settings)).toBe('endpoint-small-b');
+  });
+
+  it('session-provider-summary-tier-refused: a refused translation falls back to the paid model', async () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      'provider-b': {
+        baseUrl: 'https://endpoint-b.example/v1',
+        modelMap: {
+          'host-model-b': 'endpoint-model-b',
+          'host-small-b': 'endpoint-small-b',
+        },
+      },
+    });
+    const config = resolvedConfig({ observerModel: 'host-model-b', observerProvider: 'provider-b' } as ActiveSession);
+    expect(config.model).toBe('endpoint-model-b');
+
+    // A first summary turn earns the refusal for the translated tier id.
+    const refusal = spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      error: { message: 'The model `endpoint-small-b` has been retired' },
+    }), { status: 410 }));
+    try {
+      await (new OpenAICompatProvider({} as never, {} as never) as unknown as {
+        query(h: ConversationMessage[], c: unknown): Promise<unknown>;
+      }).query([{ role: 'user', content: 'observe' }], { ...config, model: 'endpoint-small-b' }).catch(() => undefined);
+    } finally {
+      refusal.mockRestore();
+    }
+
+    // The tier setting still names the host id, but its translation is in the
+    // refusal record: the summary must not send it again and falls back to the
+    // model the session already pays for.
+    const provider = new OpenAICompatProvider({} as never, {} as never) as unknown as {
+      resolveSummaryModel(config: unknown, settings: unknown): string;
+    };
+    const settings = {
+      ...SettingsDefaultsManager.getAllDefaults(),
+      CLAUDE_MEM_TIER_ROUTING_ENABLED: 'true',
+      CLAUDE_MEM_TIER_SUMMARY_MODEL: 'host-small-b',
+    };
+    expect(provider.resolveSummaryModel(config, settings)).toBe('endpoint-model-b');
+  });
+
   it('session-provider-explicit-setting-match: the translated id equal to the setting keeps the early return', () => {
     baseEnv();
     process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'endpoint-model-b';
@@ -779,6 +902,45 @@ describe('observer model resolution from the host config', () => {
     const config = hostConfig();
     expect(config.model).toBe('endpoint-main');
     expect(config.summaryModel).toBe('endpoint-small');
+  });
+
+  it('host-and-session-summary: the mapped endpoint translates the host small model too', () => {
+    baseEnv();
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST = 'true';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'true';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({
+      'provider-b': {
+        baseUrl: 'https://endpoint-b.example/v1',
+        modelMap: { 'endpoint-main': 'gateway-main', 'endpoint-small': 'gateway-small' },
+      },
+    });
+    writeHost(hostModelConfig);
+
+    const provider = new OpenAICompatProvider({} as never, {} as never) as unknown as {
+      configForSession(session: ActiveSession, host?: { cwd?: string }): ReturnType<typeof resolveOpenAICompatConfig>;
+      resolveSummaryModel(config: unknown, settings: unknown): string;
+    };
+    // The turn config carries the host options, like the observation and
+    // summary turns do.
+    const config = provider.configForSession({
+      observerModel: 'endpoint-main',
+      observerProvider: 'provider-b',
+    } as ActiveSession, {});
+
+    // The host small model was translated for the host's own endpoint; on the
+    // mapped endpoint it needs the same translation, or the first summary
+    // sends an id that endpoint never served.
+    expect(config.model).toBe('gateway-main');
+    expect(config.summaryModel).toBe('gateway-small');
+    // The host marker follows the id actually sent, so a refusal of the
+    // translated summary is a refusal of the host's choice.
+    expect(config.hostChosenModels?.['gateway-small']).toBe('CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST');
+    const settings = {
+      ...SettingsDefaultsManager.getAllDefaults(),
+      CLAUDE_MEM_TIER_ROUTING_ENABLED: 'true',
+      CLAUDE_MEM_TIER_SUMMARY_MODEL: '',
+    };
+    expect(provider.resolveSummaryModel(config, settings)).toBe('gateway-small');
   });
 
   it('host-unmapped-warn-once: an untranslatable host model falls back to the preset and warns once', () => {
@@ -1832,8 +1994,21 @@ describe('classifyOpenAICompatError', () => {
     }));
   });
 
-  it('host-401-invalid-key-stays-auth-invalid', () => {
-    // A credential failure is not proof that the endpoint refuses the id: the
+  it('summary-turn-refusal-names-the-tier-setting', () => {
+    // A summary turn pays for a model the tier chose, not for the observer
+    // model; its remedy must name the tier setting it came from.
+    const err = classifyOpenAICompatError({
+      status: 400,
+      bodyText: JSON.stringify({ error: { message: 'The model `small-id` has been retired' } }),
+      cause: new Error('x'),
+      summaryTurn: true,
+    });
+    expect(err).toMatchObject({ kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
+    expect(err.action).toContain('CLAUDE_MEM_TIER_SUMMARY_MODEL');
+    expect(err.action).not.toContain('Set CLAUDE_MEM_OPENAI_COMPAT_MODEL');
+  });
+
+  it('host-401-invalid-key-stays-auth-invalid', () => {    // A credential failure is not proof that the endpoint refuses the id: the
     // pool must rotate to the next healthy key, not retire a valid model.
     const err = classifyOpenAICompatError({
       status: 401,
@@ -2003,17 +2178,34 @@ describe('classifyOpenAICompatError', () => {
     expect(err).toMatchObject({ kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
   });
 
-  it('400-parameter-deprecated-is-not-a-model-refusal', () => {
-    // "deprecated" may describe another parameter, not the model id. Only a
-    // retirement predicate of the model itself is a refusal; otherwise a valid
-    // id would be remembered as refused until the worker restarts.
+  it.each([
+    // "deprecated" may describe another parameter or an attribute of the model
+    // payload, not the model id. Only a retirement predicate of the model
+    // itself is a refusal; otherwise a valid id would be remembered as refused
+    // until the worker restarts.
+    ['another parameter', 'Model gpt-4o: the functions parameter is deprecated'],
+    ['the model parameter', 'the model parameter is deprecated'],
+    ['the model field', 'the model field is deprecated'],
+    ['the model name', 'model name is deprecated'],
+  ])('400-attribute-deprecated-is-not-a-model-refusal: %s', (_name, message) => {
     const err = classifyOpenAICompatError({
       status: 400,
-      bodyText: JSON.stringify({ message: 'Model gpt-4o: the functions parameter is deprecated' }),
+      bodyText: JSON.stringify({ message }),
       cause: new Error('400'),
     });
     expect(err.kind).toBe('unrecoverable');
     expect(err.code).toBeUndefined();
+  });
+
+  it('400-named-model-deprecated-is-still-a-model-refusal', () => {
+    // The negative lookahead only excludes attribute nouns; a named id keeps
+    // the permanent-refusal classification.
+    const err = classifyOpenAICompatError({
+      status: 400,
+      bodyText: JSON.stringify({ error: { message: 'The model `gpt-4o` has been deprecated' } }),
+      cause: new Error('400'),
+    });
+    expect(err).toMatchObject({ kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
   });
 
   it('classifies 400/422 as unrecoverable and 5xx as transient', () => {
