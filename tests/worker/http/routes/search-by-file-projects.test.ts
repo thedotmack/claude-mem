@@ -139,3 +139,21 @@ describe('GET /api/search/by-file scoped by a projects list', () => {
     expect(body.code).toBe('INVALID_PROJECTS');
   });
 });
+
+describe('GET /api/search/by-file folder flag', () => {
+  for (const backend of ['sqlite', 'hybrid']) {
+    it(`treats explicit false as a file lookup with ${backend}`, async () => {
+      const handler = byFileHandler(backend === 'hybrid' ? fakeChromaSync() : null);
+      const query = { filePath: 'src/app.ts', project: 'other', orderBy: 'date_desc' };
+      const lookup = async (options: Record<string, unknown>) => {
+        const result = await requestByFile(handler, options);
+        expect(result.status).toBe(200);
+        return titlesIn(result.body);
+      };
+      expect(await lookup(query)).toEqual(['UNRELATED_RECORD']);
+      expect(await lookup({ ...query, isFolder: 'false' })).toEqual(['UNRELATED_RECORD']);
+      expect(await lookup({ ...query, filePath: 'src', isFolder: 'true' })).toEqual(['UNRELATED_RECORD']);
+      expect(await lookup({ ...query, isFolder: 'true' })).toEqual([]);
+    });
+  }
+});

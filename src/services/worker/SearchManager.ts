@@ -365,12 +365,6 @@ export class SearchManager {
     delete normalized.date_from;
     delete normalized.date_to;
 
-    if (normalized.isFolder === 'true') {
-      normalized.isFolder = true;
-    } else if (normalized.isFolder === 'false') {
-      normalized.isFolder = false;
-    }
-
     // Source-scoping (#2389): normalize the platform_source filter so that a
     // codex/cursor/etc. agent only sees its own memory. Accept both the
     // camelCase API param and the snake_case column name for robustness.
