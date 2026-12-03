@@ -56,15 +56,11 @@ function stripBalancedMemoryTags(input: string): {
     return { text: input, counts, total: 0 };
   }
 
-  // `nextGt[j]` is the index of the first `>` at or after `j`, or the input
-  // length when there is none. Precomputing it keeps every opener's span lookup
-  // O(1) so the scan stays linear.
+  // Opener names are visited in order. Reuse the next `>` until a later name
+  // passes it, then search only the remaining suffix. These disjoint searches
+  // keep the scan linear without a per-character delimiter table.
   const len = input.length;
-  const nextGt = new Int32Array(len + 1);
-  nextGt[len] = len;
-  for (let j = len - 1; j >= 0; j--) {
-    nextGt[j] = input.charCodeAt(j) === 0x3e /* > */ ? j : nextGt[j + 1];
-  }
+  let nextGt = -1;
 
   // Per name, the opens whose close tag has not been seen yet, consumed from
   // `head` upward. `removed` collects the half-open ranges `[start, end)` to
@@ -103,7 +99,11 @@ function stripBalancedMemoryTags(input: string): {
     if (open && MEMORY_TAG_NAMES.has(open[1])) {
       const name = open[1] as TagName;
       const nameEnd = i + open[0].length;
-      const item = { start: i, attrEnd: nextGt[nameEnd] };
+      if (nameEnd > nextGt) {
+        const delimiter = input.indexOf('>', nameEnd);
+        nextGt = delimiter === -1 ? len : delimiter;
+      }
+      const item = { start: i, attrEnd: nextGt };
       const entry = opens.get(name);
       if (entry) {
         entry.items.push(item);
