@@ -6,6 +6,8 @@ import type { SaveOutcome, SaveStatus } from '../hooks/useSettings';
 import { replaceAddress, type SettingsDraft } from '../hooks/useSettingsDraft';
 import type { Settings } from '../types';
 import { InlineConfirm } from './InlineConfirm';
+import { AppearanceSettings } from './AppearanceSettings';
+import { APPEARANCE_WORDS as APPEARANCE_WORDS_SETTINGS } from '../../theme-appearance';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon, EyeIcon, EyeOffIcon, LockIcon, WarningIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { DEFAULT_SETTINGS } from '../constants/settings';
@@ -449,6 +451,9 @@ export function SettingsPage({
             </>)}
 
             {panel('display', <>
+              <Subsection label={t(APPEARANCE_WORDS_SETTINGS.appearance)}>
+                <AppearanceSettings />
+              </Subsection>
               <Subsection label={t('Full Observations')}>
                 <NumberField
                   label={t('Count')}

@@ -3,6 +3,7 @@ import { MotionConfig } from 'motion/react'
 import { FlaskConicalIcon } from 'lucide-react'
 import { useI18n } from '@/lib/i18n'
 import { useAppliedTheme } from '@/lib/use-applied-theme'
+import { useAppearance } from '@/lib/use-appearance'
 import { crumbOf, PAGE_FRAME, type PageColumn } from '@/lib/page-frame'
 import { areaShown } from '@/live/area-page'
 import { requestsHeading } from '@/lib/requests-heading'
@@ -117,6 +118,8 @@ export default function App() {
   const finishSetup = useStore.use.finishSetup()
   // G8: one theme for every screen, the loading and failed ones and setup included.
   useAppliedTheme(theme)
+  // The shared reading palette, face and size, on every screen as the theme is.
+  useAppearance()
   // Once per mount, read from the store at effect time. Depending on the action
   // identity re-posted an open whenever that function was replaced.
   useEffect(() => { useStore.getState().reportOpen() }, [])

@@ -21,6 +21,11 @@ import { RowMark, RowWords } from '@/components/page-controls'
 import { interpolate, LOCALE_NAMES, LOCALES, useI18n } from '@/lib/i18n'
 import { placeLinkPress, usePageHref } from '@/lib/place-link'
 import { isThemeChoice, THEME_CHOICES, type ThemeChoice } from '@/lib/theme'
+import { useAppearance } from '@/lib/use-appearance'
+import {
+  APPEARANCE_WORDS, FONT_CHOICES, FONT_CHOICE_LABELS, READING_CHOICES, READING_CHOICE_LABELS,
+  THEME_PRESETS, THEME_PRESET_LABELS, type FontChoice, type ReadingChoice, type ThemePreset,
+} from '../../../theme-appearance'
 import { cn } from '@/lib/utils'
 import { Req } from '@/spec/req'
 import { isServedFromCloud } from '@/live/served-from'
@@ -106,6 +111,7 @@ export function Workspace() {
   const feedLabel = useStore((state) => state.work.connection?.label ?? null)
   const sample = useStore((state) => state.work.sourceKind === 'sample')
   const theme = useStore((state) => themeChoiceInUse(state.view))
+  const { appearance, update: updateAppearance } = useAppearance()
   const showSpec = useStore((state) => state.view.showSpec)
   const artwork = useStore((state) => state.view.focusArtwork)
   const { setTheme, setShowSpec, setWorkspace, setFocusArtwork, goToPage } = useStore.getState()
@@ -139,12 +145,45 @@ export function Workspace() {
       <PanelPair>
         <Panel title={t('Appearance')}>
           <ChoiceRow icon={SunMoonIcon} title={t('Theme')} value={THEME_CHOICE_LOOK[theme].words(t)} open={open === 'theme'} onToggle={toggle('theme')}>
-            <ToggleGroup type="single" variant="outline" size="sm" spacing={1} value={theme} onValueChange={chooseTheme} aria-label={t('Theme')}>
-              {THEME_CHOICES.map((choice) => {
-                const { words, icon: Icon } = THEME_CHOICE_LOOK[choice]
-                return <ToggleGroupItem key={choice} value={choice} data-theme-choice={choice} className="gap-1.5 px-3"><Icon aria-hidden="true" />{words(t)}</ToggleGroupItem>
-              })}
-            </ToggleGroup>
+            <div className="space-y-4">
+              <ToggleGroup type="single" variant="outline" size="sm" spacing={1} value={theme} onValueChange={chooseTheme} aria-label={t('Theme')}>
+                {THEME_CHOICES.map((choice) => {
+                  const { words, icon: Icon } = THEME_CHOICE_LOOK[choice]
+                  return <ToggleGroupItem key={choice} value={choice} data-theme-choice={choice} className="gap-1.5 px-3"><Icon aria-hidden="true" />{words(t)}</ToggleGroupItem>
+                })}
+              </ToggleGroup>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.palette)}
+                  <select className="min-h-10 rounded-md border border-control-edge bg-card px-2 text-sm font-normal" value={appearance.preset}
+                    onChange={(event) => updateAppearance({ preset: event.target.value as ThemePreset })}>
+                    {THEME_PRESETS.map((preset) => <option key={preset} value={preset}>{t(THEME_PRESET_LABELS[preset])}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.font)}
+                  <select className="min-h-10 rounded-md border border-control-edge bg-card px-2 text-sm font-normal" value={appearance.font}
+                    onChange={(event) => updateAppearance({ font: event.target.value as FontChoice })}>
+                    {FONT_CHOICES.map((font) => <option key={font} value={font}>{t(FONT_CHOICE_LABELS[font])}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.reading)}
+                  <select className="min-h-10 rounded-md border border-control-edge bg-card px-2 text-sm font-normal" value={appearance.reading}
+                    onChange={(event) => updateAppearance({ reading: event.target.value as ReadingChoice })}>
+                    {READING_CHOICES.map((reading) => <option key={reading} value={reading}>{t(READING_CHOICE_LABELS[reading])}</option>)}
+                  </select>
+                </label>
+                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.background)}
+                  <input className="min-h-10 w-full rounded-md border border-control-edge bg-card p-1" type="color" value={appearance.background ?? '#f6f5f0'}
+                    onChange={(event) => updateAppearance({ background: event.target.value })} />
+                </label>
+                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.text)}
+                  <input className="min-h-10 w-full rounded-md border border-control-edge bg-card p-1" type="color" value={appearance.text ?? '#202923'}
+                    onChange={(event) => updateAppearance({ text: event.target.value })} />
+                </label>
+                {(appearance.background !== null || appearance.text !== null) && (
+                  <Button type="button" variant="outline" className="self-end" onClick={() => updateAppearance({ background: null, text: null })}>{t(APPEARANCE_WORDS.reset)}</Button>
+                )}
+              </div>
+            </div>
           </ChoiceRow>
           <ChoiceRow icon={LanguagesIcon} title={t('Language')} value={LOCALE_NAMES[locale]} open={open === 'language'} onToggle={toggle('language')}>
             <ToggleGroup type="single" variant="outline" size="sm" spacing={1} value={locale} onValueChange={chooseLocale} aria-label={t('Language')}>

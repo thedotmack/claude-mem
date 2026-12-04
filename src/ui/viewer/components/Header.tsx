@@ -3,6 +3,8 @@ import { LOCALES, LOCALE_NAMES, useI18n, interpolate } from '../../i18n';
 import { FIND_WORK_PLACE, MEMORY_PLACE, MY_WORK_PLACES, type MyWorkPlaceId } from '../../app-places';
 import { THEME_LABELS } from './ThemeToggle';
 import { THEME_PREFERENCES, type ThemePreference } from '../hooks/useTheme';
+import { useAppearance } from '../hooks/useAppearance';
+import { APPEARANCE_WORDS, THEME_PRESETS, THEME_PRESET_LABELS, type ThemePreset } from '../../theme-appearance';
 import { useSpinningFavicon } from '../hooks/useSpinningFavicon';
 import { formatStarCount, useGitHubStars } from '../hooks/useGitHubStars';
 import { PRO_TRIAL_PITCH, PRO_TRIAL_SHORT, PRO_TRIAL_URL, TEAMBRAIN_PITCH, TEAMBRAIN_START_URL } from '../constants/promo';
@@ -158,6 +160,7 @@ export function Header({
   showProTrialLink = true,
 }: HeaderProps) {
   const { t, locale, setLocale } = useI18n();
+  const { appearance, update: updateAppearance } = useAppearance();
   useSpinningFavicon(isProcessing);
   // The star count is only seen inside the "…" menu, so GitHub is asked once, when the menu first opens.
   const [starsWanted, setStarsWanted] = React.useState(false);
@@ -198,6 +201,14 @@ export function Header({
               <MenuRadioItem key={choice} checked={themePreference === choice} className="menu-segment"
                 onSelect={() => onThemeChange(choice)}>
                 {t(THEME_LABELS[choice])}
+              </MenuRadioItem>
+            ))}
+          </MenuGroup>
+          <MenuGroup label={t(APPEARANCE_WORDS.palette)}>
+            {THEME_PRESETS.map(preset => (
+              <MenuRadioItem key={preset} checked={appearance.preset === preset}
+                onSelect={() => updateAppearance({ preset: preset as ThemePreset })}>
+                {t(THEME_PRESET_LABELS[preset])}
               </MenuRadioItem>
             ))}
           </MenuGroup>
