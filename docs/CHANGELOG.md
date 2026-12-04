@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.2.2] - 2026-12-04
+
+## Fixes
+
+- **Refused cloud uploads no longer retry every pending screenshot with its full body** (#6755). When the server refuses an account (HTTP 402, 403, or 409), every pending observation-media upload pauses instead of being retried about once an hour. Images an older worker had already parked as failed are queued again so they can upload later if the account is paid up.
+- **Import** keeps the destination of renamed export projects (#6706).
+- **Uninstall** leaves a pre-set `CLAUDE_CODE_DISABLE_AUTO_MEMORY` in place (#6710, #6714).
+- **Launcher** forwards the complete hook JSON before stdin closes (#6736).
+- **Transcripts** strip a UTF-8 BOM before parsing JSONL records (#6743).
+- **Backup** includes committed WAL rows in the CWD remap snapshot (#6732).
+- **Skills** use the same default port as the Windows worker (#6726).
+- **Sync hub** refuses redirects when proxying in forward mode (#6741).
+- **OpenCode** refreshes installed plugins during unconfigured updates (#6722).
+- **Docker quickstart** starts `run.sh` in shell mode so a shell actually opens (#6712).
+- **CLAUDE.md / folder lists** reads folder-list settings that were saved as a JSON list (#6720).
+- **Weekly digest** keeps the saved timeline when a fetch fails (#6727).
+
 ## [17.2.1] - 2026-12-03
 
 ## Critical fixes
