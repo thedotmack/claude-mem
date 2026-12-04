@@ -163,7 +163,9 @@ describe('initial owner-goals batches', () => {
     let probeBytes = 0;
     try {
       expect(await run(probe, async question => {
-        probeBytes = Buffer.byteLength(question);
+        // Every question now carries a language line; measure the overhead without it, as the calibration intends.
+        const line = question.indexOf("\n\nThe owner's language for this run");
+        probeBytes = Buffer.byteLength(line >= 0 ? question.slice(0, line) : question);
         return answer(question, [], true);
       }, 'api')).toBe('goals mapped.');
     } finally { probe.close(); }

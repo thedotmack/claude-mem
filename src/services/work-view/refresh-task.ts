@@ -10,7 +10,7 @@
  * same validators the skills' CLI uses.
  */
 
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
@@ -23,6 +23,7 @@ import { parseBoundedNumber } from '../../shared/bounded-setting.js';
 import { DEFAULT_API_AGENT_LIMITS, type ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../utils/logger.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { FOCUS_BATCH, readGoals, readLedger, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
 import { OWNER_REFRESH_REASON } from './auto-refresh-worker.mjs';
 import { FOCUS_AUTO_PLACE_THRESHOLD, judgeFocusBatch, placesAlone, type FocusJudge, type FocusJudgement } from './focus-judge.mjs';
@@ -174,8 +175,8 @@ export function resolveRefreshAgents(dataDir: string, setup = false): RefreshAge
 const LANGUAGE_NAME = /^\p{L}[\p{L} ()'-]{0,39}$/u;
 
 /** The language My Work's generated text is written in, from CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE, read at the start of
- * every run. Empty or not a language name gives null: the run then uses the language its grouping step decides from
- * the owner's asks (decidedTextLanguage), and only with neither does each step apply the skills' own Language rule. */
+ * every run. Empty or not a language name gives null: the run then uses the language its grouping step finds in the
+ * owner's asks, else the one an earlier run recorded, else the computer's own language (see buildRefreshTask). */
 export function resolveTextLanguage(dataDir: string): string | null {
   const value = String(SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE ?? '').trim();
   return LANGUAGE_NAME.test(value) ? value : null;
@@ -194,6 +195,55 @@ export function decidedTextLanguage(value: unknown): string | null {
 export function readDecidedTextLanguage(ledgerDir: string): string | null {
   try { return decidedTextLanguage(JSON.parse(readFileSync(join(ledgerDir, DECIDED_LANGUAGE_FILE), 'utf8'))?.language); }
   catch { return null; }
+}
+
+/** Where the computer says its language is: the locale variables, and on macOS the system's preferred languages. */
+export interface SystemLocaleSources {
+  env: Record<string, string | undefined>;
+  platform: string;
+  /** The first of macOS's preferred languages (AppleLanguages), such as "es-ES", or null. */
+  macLanguage: () => string | null;
+  /** The runtime's default locale, such as "en-US". */
+  runtimeLocale: () => string | null;
+}
+
+function readMacLanguage(): string | null {
+  try {
+    const result = spawnSync('defaults', ['read', '-g', 'AppleLanguages'], { encoding: 'utf8', timeout: 2000, env: sanitizeEnv(process.env) });
+    return /"([^"]+)"|^\s*([A-Za-z][\w-]*)\s*,?\s*$/m.exec(result.stdout ?? '')?.slice(1).find(Boolean) ?? null;
+  } catch { return null; }
+}
+
+const SYSTEM_LOCALE_SOURCES: SystemLocaleSources = {
+  env: process.env, platform: process.platform, macLanguage: readMacLanguage,
+  runtimeLocale: () => { try { return Intl.DateTimeFormat().resolvedOptions().locale; } catch { return null; } },
+};
+
+/** "es_ES.UTF-8", "es-ES" or "es" to "Spanish"; null for "C", "POSIX" or anything that is not a language. */
+function languageNameOf(locale: string | null | undefined): string | null {
+  const code = /^([A-Za-z]{2,3})(?:[_-]|$|\.)/.exec((locale ?? '').trim())?.[1];
+  if (!code) return null;
+  try {
+    const name = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' }).of(code.toLowerCase());
+    return name && LANGUAGE_NAME.test(name) ? name : null;
+  } catch { return null; }
+}
+
+/**
+ * The computer's own language, as an English name such as "English" or "Spanish": the first of LC_ALL, LC_MESSAGES
+ * and LANG that names one; then, on macOS, the system's first preferred language (a worker started at login often
+ * has no LANG, and Bun's Intl does not read it); then the runtime's default locale; else English.
+ * The last fallback for the run's language, used only when there is no setting, no grouping answer this run and no
+ * recorded one (a first goals-only run, #6185).
+ */
+export function systemTextLanguage(sources: SystemLocaleSources = SYSTEM_LOCALE_SOURCES): string {
+  for (const key of ['LC_ALL', 'LC_MESSAGES', 'LANG']) {
+    const name = languageNameOf(sources.env[key]);
+    if (name) return name;
+  }
+  return (sources.platform === 'darwin' ? languageNameOf(sources.macLanguage()) : null)
+    ?? languageNameOf(sources.runtimeLocale())
+    ?? 'English';
 }
 
 const strictObject = (properties: Record<string, unknown>) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
@@ -263,6 +313,8 @@ export interface RefreshTaskOptions {
    * unless a test injects one. */
   focusAutoPlaceThreshold?: number | null;
   now?: () => number;
+  /** The computer's own language, the last fallback for the run's language (systemTextLanguage); tests pass a fixed one. */
+  systemLanguage?: () => string;
   spawnImpl?: typeof spawn;
   /** This worker's sync device id ('' when cloud sync never started), so my-focus rows replay in the same order the
    * worker's snapshot uses. Required. */
@@ -528,17 +580,17 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
     /**
      * The owner's language for this run is named in every step's question: grouping, review, naming, focus, story and goals.
      * Those run as separate agents that each see only their own input (a review batch in "amend" mode sees only its
-     * later asks; a goals batch in an initial mapping sees only its slice of the prompts, and a goals-only run has no
-     * grouping at all), so left to the skill's rule they could each pick a different language (#5660, #6185). It is
-     * decided once: CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE when set; otherwise the first grouping answer's "language"
-     * (the grouping question already reads the asks, so this costs no extra model call), recorded for runs with
-     * nothing to group; otherwise the language an earlier run recorded. With none, each step keeps the skill's own
-     * rule. The rule keeps kept wording as it was, so naming the language never renames a kept title or rule.
+     * later asks; a goals batch sees only its slice of the prompts, and a goals-only run has no grouping at all), so left
+     * to the skills' rule they could each pick a different language (#5660, #6185). The run's language is, in order:
+     * CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE; this run's first valid grouping answer's "language" (the grouping question
+     * already reads the asks, so it costs no extra model call), recorded for runs with nothing to group; the language an
+     * earlier run recorded; the computer's own language. The rule keeps kept wording as it was, so naming the language
+     * never renames a kept title or rule.
      */
     const configuredLanguage = resolveTextLanguage(dataDir);
-    let textLanguage = configuredLanguage ?? readDecidedTextLanguage(ledgerDir);
+    let textLanguage = configuredLanguage ?? readDecidedTextLanguage(ledgerDir) ?? (options.systemLanguage ?? systemTextLanguage)();
     let languageDecidedThisRun = false;
-    const languageRule = () => textLanguage ? `The owner's language for this run is ${textLanguage}. Wherever these instructions ask for the owner's language (the human language most of the owner's asks are written in), use ${textLanguage}; quotes stay as typed, and the wording the instructions say to keep stays as it was.` : '';
+    const languageRule = () => `The owner's language for this run is ${textLanguage}. Wherever these instructions ask for the owner's language (the human language most of the owner's asks are written in), use ${textLanguage}; quotes stay as typed, and the wording the instructions say to keep stays as it was.`;
     /** The first valid grouping answer decides the run's language when the setting names none. */
     const noteGroupingLanguage = (value: unknown) => {
       const decided = decidedTextLanguage(value);
@@ -548,8 +600,10 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       writeFileSync(join(ledgerDir, DECIDED_LANGUAGE_FILE), JSON.stringify({ language: decided, decidedAt: new Date(now()).toISOString() }, null, 2), { mode: 0o600 });
     };
     const step = <T>(name: Step, question: string, save: (answer: any, retry: boolean) => T | Promise<T>, answerSchema?: AnswerSchema): Promise<T> => {
-      const rule = languageRule();
-      return timed(name, () => askAndSave(name, rule ? `${question}\n\n${rule}` : question, save, answerSchema));
+      // The grouping question asks the model which language the asks are in. Naming a recorded or fallback language there
+      // made the model echo it back, so one wrong guess re-confirmed itself on every run; only the owner's setting is named.
+      const askedQuestion = name === 'grouping' && !configuredLanguage ? question : `${question}\n\n${languageRule()}`;
+      return timed(name, () => askAndSave(name, askedQuestion, save, answerSchema));
     };
     /** Write a part's input file, then measure its question exactly as step() will ask it: with the run's language line, and
      * with the input files the question names supplied inline. The story and sub focus steps size their parts with it. */
@@ -557,7 +611,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       writeFileSync(path, contents, { mode: 0o600 });
       inlineEvidence.set(path, contents);
       const rule = languageRule();
-      return Buffer.byteLength(expandedQuestion(rule ? `${question}\n\n${rule}` : question), 'utf8');
+      return Buffer.byteLength(expandedQuestion(`${question}\n\n${rule}`), 'utf8');
     };
     /** A failed answer kept for diagnosis, named by step and agent. Returns its path. Review batches run
      * concurrently, so a name already taken in the same millisecond gets a numeric suffix instead of
@@ -633,7 +687,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           focusAreasNote(focusPath),
         ].join('\n\n');
         const initialRule = languageRule();
-        if (goalsCheckpoint || (!since && ownerPrompts > 0 && Buffer.byteLength(expandedQuestion(initialRule ? `${initialQuestion}\n\n${initialRule}` : initialQuestion), 'utf8') > OWNER_GOALS_QUESTION_BYTES)) {
+        if (goalsCheckpoint || (!since && ownerPrompts > 0 && Buffer.byteLength(expandedQuestion(`${initialQuestion}\n\n${initialRule}`), 'utf8') > OWNER_GOALS_QUESTION_BYTES)) {
           if (!exported.sections) throw batchFailure('The prompt export has no source identities for the checked owner-goals progress.');
           let progress: OwnerGoalsCheckpoint = goalsCheckpoint ?? {
             version: 1, deviceId: localDeviceId, baseGeneratedAt: saved.generatedAt || null, exportedAt,
@@ -693,7 +747,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
               // step() appends the run's language line to the question, so size the batch against the question
               // as it will actually be asked: a batch packed to the budget must not push it past the ask limit.
               const rule = languageRule();
-              const available = Math.min(OWNER_GOALS_BATCH_BYTES, OWNER_GOALS_QUESTION_BYTES - Buffer.byteLength(expandedQuestion(rule ? `${question}\n\n${rule}` : question), 'utf8'));
+              const available = Math.min(OWNER_GOALS_BATCH_BYTES, OWNER_GOALS_QUESTION_BYTES - Buffer.byteLength(expandedQuestion(`${question}\n\n${rule}`), 'utf8'));
               const batch = nextOwnerGoalsBatch(exported.sections, processed, available);
               const contents = renderOwnerGoalsBatch(batch);
               writeFileSync(batchPath, contents, { mode: 0o600 });
