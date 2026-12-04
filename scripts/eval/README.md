@@ -4,12 +4,15 @@
 
 ## What it compares
 
-- **Keyword leg:** the real `SessionSearch.searchObservations` over FTS5, read to `KEYWORD_LEG_CANDIDATES` rows.
-- **Vector leg:** `LocalEmbedder` with all-MiniLM-L6-v2. Its vectors match Chroma's default embedding. The leg reads `CHROMA_BATCH_SIZE` rows, the rows of Chroma's first candidate window. Each observation is embedded the way `ChromaSync` indexes it, and ranks by its nearest document.
-- **before:** Chroma's order, with keyword rows only when the vector leg is empty. This is the worker before #6539.
+- **Keyword leg:** the real `SessionSearch.searchObservations` over FTS5, read to `KEYWORD_LEG_CANDIDATES` rows, with no date window.
+- **Vector leg:** `LocalEmbedder` with all-MiniLM-L6-v2. Its vectors match Chroma's default embedding. Each observation is embedded the way `ChromaSync` indexes it, and ranks by its nearest document.
+- **Dates:** each observation keeps its real date: the LOCOMO session date, or the merge date of the pull request. "Now" is the newest observation of the query's project. Results are also grouped by the age of a question's evidence.
 - **keyword:** the keyword leg alone.
-- **after:** `fuseByReciprocalRank` with `RRF_K`. This is the worker after #6539, and the server's hybrid search.
-- **rrf k=5:** the same fusion with a smaller k, for comparison.
+- **vector 90d:** `fuseByReciprocalRank` with `RRF_K`. The vector leg drops rows older than the default 90-day window the way `ChromaSearchStrategy` does: it widens 100..1600 candidates until a page of 20 rows survives. This is a typed search after #6539.
+- **no window:** the same fusion, with the vector leg's first `CHROMA_BATCH_SIZE` rows of any age. This is the server's hybrid search.
+- **decay:** "no window", with each fused score multiplied by age^-0.5 in days, the ACT-R decay of `src/services/reinforcement/rank.ts`.
+- **recency list:** "no window", plus a third ranked list: the fused rows, newest first.
+- **rrf k=5:** "no window" with a smaller k, for comparison.
 
 ## Data
 
@@ -33,7 +36,26 @@ CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/search-fusion-eval.ts locomo <
 
 The first run downloads the model and embeds every document, which takes a few minutes. It caches the vectors in `<folder>/*.f32`.
 
-## Results (2026-11-30)
+## Results (2026-12-04): recency window on the vector leg
+
+R@10 / nDCG@10, real dates:
+
+| Ranking | LOCOMO, all (1,535) | LOCOMO, evidence older than 90 days (674) | LOCOMO, evidence within 90 days (667) | LOCOMO, mixed (194) | Identifiers, all (600) | Identifiers, evidence older than 90 days (66) |
+| --- | --- | --- | --- | --- | --- | --- |
+| keyword | 0.569 / 0.444 | 0.583 / 0.432 | 0.654 / 0.530 | 0.230 / 0.191 | 0.987 / 0.971 | 1.000 / 0.971 |
+| vector 90d | 0.326 / 0.246 | 0.024 / 0.008 | 0.678 / 0.514 | 0.170 / 0.151 | 0.986 / 0.873 | 0.985 / 0.608 |
+| no window | 0.557 / 0.399 | 0.557 / 0.393 | 0.635 / 0.455 | 0.287 / 0.226 | 0.985 / 0.912 | 0.992 / 0.823 |
+| decay | 0.143 / 0.074 | 0.001 / 0.000 | 0.304 / 0.156 | 0.079 / 0.049 | 0.596 / 0.342 | 0.023 / 0.008 |
+| recency list | 0.518 / 0.318 | 0.464 / 0.233 | 0.650 / 0.445 | 0.254 / 0.177 | 0.818 / 0.732 | 0.485 / 0.468 |
+| rrf k=5 | 0.615 / 0.441 | 0.623 / 0.436 | 0.701 / 0.510 | 0.289 / 0.222 | 0.985 / 0.906 | 0.992 / 0.819 |
+
+- The window on the vector leg also hides old keyword matches. A recent row that both legs rank scores twice, so such rows fill the page. For the 674 LOCOMO questions with only old evidence, the keyword leg's top 10 held evidence for 422 of them. The "vector 90d" top 10 held it for 17.
+- Questions whose evidence is all recent lose a little without the window (LOCOMO R@10 0.678 to 0.635), because old rows compete for the page.
+- Both decay rankings are worse than "no window" in every group.
+
+## Results (2026-11-30): fusion (#6539)
+
+These numbers came from fake dates (every observation one second apart) and no window. Commit 72637708 reproduces them.
 
 R@10 / nDCG@10:
 

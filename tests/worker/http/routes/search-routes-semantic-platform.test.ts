@@ -129,7 +129,7 @@ describe('/api/context/semantic platform scoping', () => {
         project: 'semantic-platform-project',
         platformSource: 'cursor',
         format: 'json',
-      }), undefined, { keywordRecencyWindow: true });
+      }), undefined, { recencyWindow: true });
       expect(response.json).toHaveBeenCalledWith(expect.objectContaining({ count: 1 }));
       const body = (response.json as any).mock.calls[0][0] as { context: string };
       expect(body.context).toContain('CURSOR_SCOPED_OBS');

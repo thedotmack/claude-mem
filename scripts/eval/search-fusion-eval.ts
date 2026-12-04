@@ -2,19 +2,27 @@
  * Offline retrieval eval for the worker's relevance search (#6539). See
  * scripts/eval/README.md for the data, the commands and the last results.
  *
- * Keyword leg: the real SessionSearch over FTS5, read to KEYWORD_LEG_CANDIDATES.
+ * Keyword leg: the real SessionSearch over FTS5, read to KEYWORD_LEG_CANDIDATES,
+ * with no date window, as a typed search reads it.
  * Vector leg: LocalEmbedder with all-MiniLM-L6-v2, whose vectors match Chroma's
- * default embedding, read to CHROMA_BATCH_SIZE, the rows of Chroma's first
- * candidate window. Documents are embedded the way ChromaSync indexes an
+ * default embedding. Documents are embedded the way ChromaSync indexes an
  * observation: one document per narrative, the title only without one; an
  * observation ranks by its nearest document.
  *
+ * Every observation keeps its real date (the LOCOMO session date, the PR merge
+ * date). "Now" is the newest observation of the query's project.
+ *
  * Rankings compared:
- * - "before": Chroma's order, keyword rows only when the vector leg is empty
- *   (supplementEmptyCategories before #6539);
  * - "keyword": the keyword leg alone;
- * - "after": fuseByReciprocalRank with RRF_K, as the worker now ranks;
- * - "rrf k=5": the same fusion with a smaller k, for a later change.
+ * - "vector 90d": fuseByReciprocalRank with RRF_K, the vector leg limited to
+ *   the default 90-day window the way ChromaSearchStrategy applies it: widen
+ *   100..1600 candidates until a page of PAGE rows survives the window;
+ * - "no window": the same fusion, the vector leg's first 100 rows of any age;
+ * - "decay": "no window" with each fused score times age^-0.5, the ACT-R decay
+ *   of src/services/reinforcement/rank.ts;
+ * - "recency list": "no window" plus a third ranked list, the fused rows
+ *   newest first;
+ * - "rrf k=5": "no window" with a smaller k, for a later change.
  */
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
@@ -27,6 +35,18 @@ import { RRF_K, fuseByReciprocalRank } from '../../src/shared/reciprocal-rank-fu
 interface Doc { key: string; project: string; title: string; narrative: string | null; createdAt: number }
 interface Query { project: string; text: string; relevant: string[]; group: string }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const PAGE = SEARCH_CONSTANTS.DEFAULT_LIMIT;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+// LOCOMO session dates read like "1:56 pm on 8 May, 2023".
+function parseLocomoDate(text: string): number {
+  const m = /^(\d{1,2}):(\d{2})\s*(am|pm) on (\d{1,2}) (\w+),? (\d{4})$/i.exec(text.trim());
+  if (!m) throw new Error(`unparsed LOCOMO date: ${text}`);
+  const month = MONTHS.indexOf(m[5].slice(0, 3).toLowerCase());
+  const hour = (Number(m[1]) % 12) + (m[3].toLowerCase() === 'pm' ? 12 : 0);
+  return Date.UTC(Number(m[6]), month, Number(m[4]), hour, Number(m[2]));
+}
 
 function loadLocomo(dir: string): { docs: Doc[]; queries: Query[] } {
   const samples = JSON.parse(readFileSync(join(dir, 'locomo10.json'), 'utf8'));
@@ -37,14 +57,15 @@ function loadLocomo(dir: string): { docs: Doc[]; queries: Query[] } {
     const conv = sample.conversation;
     for (let s = 1; conv[`session_${s}`]; s++) {
       const date = conv[`session_${s}_date_time`] ?? '';
-      for (const turn of conv[`session_${s}`]) {
+      const start = parseLocomoDate(date);
+      conv[`session_${s}`].forEach((turn: any, t: number) => {
         const text = turn.blip_caption ? `${turn.text} [shares ${turn.blip_caption}]` : turn.text;
         docs.push({
           key: `${project}:${turn.dia_id}`, project,
           title: `${turn.speaker} on ${date}`, narrative: `${turn.speaker}: ${text}`,
-          createdAt: Date.parse('2026-11-01T00:00:00Z') + docs.length * 1000,
+          createdAt: start + t * 1000,
         });
-      }
+      });
     }
     for (const qa of sample.qa) {
       if (![1, 2, 3, 4].includes(qa.category) || !qa.evidence?.length) continue;
@@ -156,7 +177,9 @@ async function main() {
   const projectOf = new Map(docs.map(doc => [idByKey.get(doc.key)!, doc.project]));
   const epochOf = new Map(docs.map(doc => [idByKey.get(doc.key)!, doc.createdAt]));
 
-  const policies = ['before', 'keyword', 'after', 'rrf k=5'] as const;
+  const nowOf = new Map<string, number>();
+  for (const doc of docs) nowOf.set(doc.project, Math.max(nowOf.get(doc.project) ?? 0, doc.createdAt));
+  const policies = ['keyword', 'vector 90d', 'no window', 'decay', 'recency list', 'rrf k=5'] as const;
   const totals = new Map<string, Map<string, { n: number; r5: number; r10: number; ndcg10: number; mrr10: number }>>();
   const ftsMs: number[] = [];
   let keywordEmpty = 0;
@@ -168,9 +191,19 @@ async function main() {
       const sim = dot(vector, queryVectors[qi]);
       if (sim > (best.get(owner) ?? -Infinity)) best.set(owner, sim);
     });
-    const vector = [...best.entries()].sort((a, b) => b[1] - a[1])
-      .slice(0, SEARCH_CONSTANTS.CHROMA_BATCH_SIZE)
+    const now = nowOf.get(query.project)!;
+    const byRelevance = [...best.entries()].sort((a, b) => b[1] - a[1])
       .map(([id]) => ({ id, created_at_epoch: epochOf.get(id)! }));
+    const vector = byRelevance.slice(0, SEARCH_CONSTANTS.CHROMA_BATCH_SIZE);
+    // ChromaSearchStrategy: drop rows older than the window, and widen the
+    // candidate window until a page survives, at most 1600 rows.
+    const windowStart = now - SEARCH_CONSTANTS.RECENCY_WINDOW_MS;
+    let candidates: number = SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
+    let windowed = byRelevance.slice(0, candidates).filter(row => row.created_at_epoch >= windowStart);
+    while (windowed.length < PAGE && candidates < byRelevance.length && candidates < 1600) {
+      candidates = Math.min(candidates * 2, 1600);
+      windowed = byRelevance.slice(0, candidates).filter(row => row.created_at_epoch >= windowStart);
+    }
     const t0 = performance.now();
     const keyword = search.searchObservations(query.text, {
       project: query.project, limit: SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES, orderBy: 'relevance',
@@ -178,15 +211,30 @@ async function main() {
     ftsMs.push(performance.now() - t0);
     if (keyword.length === 0) keywordEmpty++;
     const ids = (rows: Array<{ id: number }>) => rows.map(row => row.id);
+    const fused = fuseByReciprocalRank([vector, keyword], RRF_K);
+    const rrfScore = (id: number, lists: Array<Array<{ id: number }>>) => lists.reduce((sum, list) => {
+      const rank = list.findIndex(row => row.id === id);
+      return rank < 0 ? sum : sum + 1 / (RRF_K + rank + 1);
+    }, 0);
+    const age = (id: number) => Math.max(1, Math.floor((now - epochOf.get(id)!) / DAY_MS));
+    const decayed = fused.map(row => ({ row, score: rrfScore(row.id, [vector, keyword]) * Math.pow(age(row.id), -0.5) }))
+      .sort((a, b) => b.score - a.score).map(entry => entry.row);
+    const newestFirst = [...fused].sort((a, b) => b.created_at_epoch - a.created_at_epoch || b.id - a.id);
     const ranked: Record<(typeof policies)[number], number[]> = {
-      before: ids(vector.length ? vector : keyword),
       keyword: ids(keyword),
-      after: ids(fuseByReciprocalRank([vector, keyword], RRF_K)),
+      'vector 90d': ids(fuseByReciprocalRank([windowed, keyword], RRF_K)),
+      'no window': ids(fused),
+      decay: ids(decayed),
+      'recency list': ids(fuseByReciprocalRank([vector, keyword, newestFirst], RRF_K)),
       'rrf k=5': ids(fuseByReciprocalRank([vector, keyword], 5)),
     };
     const relevant = new Set(query.relevant.filter(k => idByKey.has(k)));
     if (relevant.size === 0) return;
-    for (const group of [query.group, 'all']) {
+    const ages = [...relevant].map(k => now - epochOf.get(idByKey.get(k)!)!);
+    const ageGroup = ages.every(a => a > SEARCH_CONSTANTS.RECENCY_WINDOW_MS) ? 'evidence all older than 90 days'
+      : ages.every(a => a <= SEARCH_CONSTANTS.RECENCY_WINDOW_MS) ? 'evidence all within 90 days'
+        : 'evidence mixed';
+    for (const group of [query.group, ageGroup, 'all']) {
       if (!totals.has(group)) totals.set(group, new Map());
       for (const policy of policies) {
         const m = metrics(ranked[policy].map(id => keyById.get(id)!), relevant);

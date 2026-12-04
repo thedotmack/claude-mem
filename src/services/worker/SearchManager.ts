@@ -65,9 +65,10 @@ export class SearchManager {
     private timelineService: TimelineService,
     /**
      * Implicit window, in milliseconds, that date-less semantic searches
-     * apply (CLAUDE_MEM_SEARCH_RECENCY_DAYS). Defaults to the shipped 90
-     * days; 0 disables the window so every semantic match stays eligible.
-     * An explicit `dateRange` on a request always wins over it.
+     * apply (CLAUDE_MEM_SEARCH_RECENCY_DAYS), except a typed relevance
+     * search (see `search`). Defaults to the shipped 90 days; 0 disables the
+     * window so every semantic match stays eligible. An explicit `dateRange`
+     * on a request always wins over it.
      */
     private searchRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
     private contextReader: ContextReadWorkerClient | null = null,
@@ -464,20 +465,21 @@ export class SearchManager {
   }
 
   /**
-   * `keywordRecencyWindow`: per-prompt injection sets it so a relevance search's
-   * keyword leg keeps the semantic recency window. A typed search leaves it off
-   * and reads keyword matches of any age (#6539).
+   * `recencyWindow`: per-prompt injection sets it, so a relevance search keeps
+   * the default recency window (CLAUDE_MEM_SEARCH_RECENCY_DAYS) on both legs.
+   * A typed search leaves it off and ranks Chroma and keyword matches of any
+   * age, as the server's hybrid search does (#6539).
    */
   async search(
     args: any,
     telemetryOut?: SearchTelemetryEnvelope,
-    { keywordRecencyWindow = false }: { keywordRecencyWindow?: boolean } = {}
+    { recencyWindow = false }: { recencyWindow?: boolean } = {}
   ): Promise<any> {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
     const state: ObservationSearchState = { status: 'not_requested' };
-    const result = await this.searchMemory(args, telemetryOut, state, keywordRecencyWindow);
+    const result = await this.searchMemory(args, telemetryOut, state, recencyWindow);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
@@ -514,7 +516,7 @@ export class SearchManager {
     args: any,
     telemetryOut: SearchTelemetryEnvelope | undefined,
     state: ObservationSearchState,
-    keywordRecencyWindow: boolean
+    recencyWindow: boolean
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
@@ -582,6 +584,9 @@ export class SearchManager {
       const dateOrdered = options.orderBy === 'date_desc' || options.orderBy === 'date_asc';
       const limit = options.limit ? Number(options.limit) : (dateOrdered ? SEARCH_CONSTANTS.DEFAULT_LIMIT : undefined);
       const candidateOptions = { ...options, offset: 0, limit: limit === undefined ? undefined : offset + limit };
+      // A typed relevance search ranks Chroma's matches of any age, as its
+      // keyword leg does; injection keeps the window (`recencyWindow`).
+      const relevanceOrder = (options.orderBy ?? 'relevance') === 'relevance';
 
       try {
         chromaResult = await this.orchestrator.searchChroma({
@@ -597,7 +602,8 @@ export class SearchManager {
           orderBy: options.orderBy ?? 'relevance',
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
-          keepCandidateWindow: (options.orderBy ?? 'relevance') === 'relevance',
+          keepCandidateWindow: relevanceOrder,
+          ...(relevanceOrder && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
         });
       } catch (chromaError) {
         const errorObject = chromaError instanceof Error ? chromaError : new Error(String(chromaError));
@@ -616,7 +622,7 @@ export class SearchManager {
         // Same policies as the orchestrator pipeline. Relevance order fuses Chroma's rows
         // with the keyword rows, as the server's hybrid search does. Date order refills
         // every requested category Chroma left empty, then unions keyword matches by date below.
-        fusedWithKeywords = (options.orderBy ?? 'relevance') === 'relevance';
+        fusedWithKeywords = relevanceOrder;
         const candidates = {
           ...candidateOptions,
           limit: candidateOptions.limit ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT,
@@ -629,7 +635,7 @@ export class SearchManager {
         };
         const supplemented = fusedWithKeywords
           ? await this.orchestrator.fuseWithKeywordMatches(candidates, chromaResult, {
-            keywordRecencyWindow,
+            keywordRecencyWindow: recencyWindow,
             // Omitted-limit JSON searches keep exposing Chroma's ranked window.
             keepSemanticWindow: candidateOptions.limit === undefined,
           })
