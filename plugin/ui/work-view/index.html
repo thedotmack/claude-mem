@@ -7,7 +7,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>My Work · claude-mem</title>
     <!-- Decision G8: vite.config.ts puts the pre-paint theme script (src/lib/theme-pre-paint.ts) here, in dev and in the build. -->
-    <script>(function (choices, followsSystem, dark, themeKey, preferencesKey, oldest, version, appearanceKey, presets, fonts, readings, defaultAppearance) {
+    <script>(function (choices, followsSystem, dark, themeKey, preferencesKey, oldest, version) {
   var params = new URLSearchParams(location.search)
   var choice = params.get('theme')
   if (choices.indexOf(choice) < 0) {
@@ -25,28 +25,8 @@
   }
   var resolved = choice === followsSystem ? (matchMedia('(prefers-color-scheme: dark)').matches ? dark : null) : choice
   if (resolved === dark) document.documentElement.classList.add('dark')
-  var root = document.documentElement
-  var look = defaultAppearance
-  try {
-    var stored = JSON.parse(localStorage.getItem(appearanceKey) || 'null')
-    if (stored) look = {
-      preset: presets.indexOf(stored.preset) >= 0 ? stored.preset : defaultAppearance.preset,
-      font: fonts.indexOf(stored.font) >= 0 ? stored.font : defaultAppearance.font,
-      reading: readings.indexOf(stored.reading) >= 0 ? stored.reading : defaultAppearance.reading,
-      background: stored.background,
-      text: stored.text
-    }
-  } catch (error) {
-    console.warn('[my-work] The saved reading appearance could not be read, so the default is used:', error)
-  }
-  root.setAttribute('data-palette', look.preset)
-  root.setAttribute('data-font', look.font)
-  root.setAttribute('data-reading', look.reading)
-  var colour = /^#[0-9a-f]{6}$/i
-  if (colour.test(look.background)) { root.style.setProperty('--background', look.background); root.style.setProperty('--color-bg-primary', look.background) }
-  if (colour.test(look.text)) { root.style.setProperty('--foreground', look.text); root.style.setProperty('--color-text-primary', look.text) }
-})(["system","light","dark"], "system", "dark", "claude-mem-theme", "claude-mem:my-work:preferences", 1, 2, "claude-mem-theme-appearance", ["default","warm-cream","neutral-light","warm-tint","neutral-dark"], ["default","sans","serif","mono"], ["compact","default","comfortable"], {"preset":"default","background":null,"text":null,"font":"default","reading":"default"})</script>
-    <script type="module" crossorigin src="/work-view/assets/index-BcWJPKqb.js"></script>
+})(["system","light","dark"], "system", "dark", "claude-mem-theme", "claude-mem:my-work:preferences", 1, 2)</script>
+    <script type="module" crossorigin src="/work-view/assets/index-DFYEP5sy.js"></script>
     <link rel="modulepreload" crossorigin href="/work-view/assets/parse-sse-frame-DXl4zDFf.js">
     <link rel="modulepreload" crossorigin href="/work-view/assets/served-from-DcbYIrpL.js">
     <link rel="modulepreload" crossorigin href="/work-view/assets/local-source-DPi8e3PT.js">
@@ -55,7 +35,7 @@
     <link rel="modulepreload" crossorigin href="/work-view/assets/chevron-down-CsFfvCXQ.js">
     <link rel="modulepreload" crossorigin href="/work-view/assets/data-goals-M40Vf9Yw.js">
     <link rel="modulepreload" crossorigin href="/work-view/assets/req-B9FNV1ZV.js">
-    <link rel="stylesheet" crossorigin href="/work-view/assets/index-COoiyKy_.css">
+    <link rel="stylesheet" crossorigin href="/work-view/assets/index-BP5p-dbC.css">
   </head>
   <body>
     <div id="root"></div>
