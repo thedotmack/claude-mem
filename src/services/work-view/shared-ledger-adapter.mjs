@@ -6,7 +6,7 @@ import { activitySignature, buildAgentView, readAgentRecords } from './agent-vie
 import { reduceWorkState } from './work-state-reduce.mjs';
 import { buildSharedProjectionUpdates, applySharedProjection, decorateSharedView, isSharedProjectionValue } from './shared-projection.mjs';
 import { createSharedRecordReader, publishSharedRecords } from './shared-record-store.mjs';
-import { sharedRecordKey, sharedValueHash, sharedWorkListSql } from './shared-records.mjs';
+import { SHARED_WORK_MAX_UPDATES, sharedRecordKey, sharedValueHash, sharedWorkListSql } from './shared-records.mjs';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
 import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
@@ -244,9 +244,19 @@ export class SharedLedgerAdapter {
         if (!Object.hasOwn(prior.bases, key) && existing
           && sharedValueHash(change.kind, change.key, change.value, change.deleted) === (existing.valueHash ?? existing.hash)) change.expectedHash = existing.hash;
       }
-      const result = publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project, updates: changes, validateValue: isSharedProjectionValue, reader: this.sharedReader(), readState: shared });
+      // One publish takes at most SHARED_WORK_MAX_UPDATES records, and request-groups.json alone can hold more
+      // (every group and every ignored conversation is a record). Publish it in batches inside this transaction, so a
+      // refusal in any batch still saves nothing. Only the first batch can pass readState: it must be read with nothing
+      // written since, so each later batch reads again; its records' expectedHash still holds the bases read above.
+      const reader = this.sharedReader();
+      let published = 0;
+      for (let offset = 0; offset < changes.length; offset += SHARED_WORK_MAX_UPDATES) {
+        published += publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project,
+          updates: changes.slice(offset, offset + SHARED_WORK_MAX_UPDATES), validateValue: isSharedProjectionValue,
+          reader, ...(offset === 0 ? { readState: shared } : {}) }).changed;
+      }
       this.remember(name, value, updates, this.shared(), true, value === null);
-      if (result.changed) changed = { rules: changes.some(change => change.kind === 'story') };
+      if (published) changed = { rules: changes.some(change => change.kind === 'story') };
     }).immediate(); }
     catch (error) {
       if (!isTransientSqliteBusy(error)) throw error;
@@ -390,8 +400,8 @@ export class SharedLedgerAdapter {
       throw new Error('Shared My Work has a conflicting decision; retained the previous complete state');
     }
     const safe = updates;
-    for (let offset = 0; offset < safe.length; offset += 512) {
-      changed += publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project, updates: safe.slice(offset, offset + 512), validateValue: isSharedProjectionValue, reader: this.sharedReader() }).changed;
+    for (let offset = 0; offset < safe.length; offset += SHARED_WORK_MAX_UPDATES) {
+      changed += publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project, updates: safe.slice(offset, offset + SHARED_WORK_MAX_UPDATES), validateValue: isSharedProjectionValue, reader: this.sharedReader() }).changed;
     }
     if (changed) this.notify({ rules: safe.some(update => update.kind === 'story') });
     if (changed) this.lastSignature = null;

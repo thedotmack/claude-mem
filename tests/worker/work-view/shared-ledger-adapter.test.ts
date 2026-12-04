@@ -484,3 +484,44 @@ test('a replica that owns no activity does not rebuild the agent view on every p
   expect(viewBuilds).toBe(1);
   expect([...state(f).records.values()].find(record => record.kind === 'provenance')?.value).toMatchObject({ session: { content_session_id: 'pulled-session' } });
 });
+
+// One publish takes at most 512 records, and request-groups.json writes one per group and per ignored conversation.
+const ids = (n: number) => Array.from({ length: n }, (_, i) => `c${String(i).padStart(4, '0')}`);
+function bigLedger(groupCount: number, ignoredCount = 0) {
+  const ledger = groups(...ids(groupCount));
+  ledger.ignored = Object.fromEntries(Array.from({ length: ignoredCount }, (_, i) =>
+    [key(`ignored-${i}`), 'Not a human goal']));
+  return ledger;
+}
+
+for (const [groupCount, ignoredCount] of [[512, 0], [513, 0], [600, 337]]) {
+  test(`request-groups.json with ${groupCount} groups and ${ignoredCount} ignored saves every record`, () => {
+    const f = fixture();
+    const ledger = bigLedger(groupCount, ignoredCount);
+    expect(f.adapter.updatesForFile('request-groups.json', ledger).length).toBe(groupCount + ignoredCount);
+    f.adapter.saveFile('request-groups.json', ledger);
+    const records = [...state(f).records.values()];
+    expect(records.filter(record => record.kind === 'group' && !record.deleted).length).toBe(groupCount);
+    expect(records.filter(record => record.kind === 'ignored' && !record.deleted).length).toBe(ignoredCount);
+    expect(Object.keys(readLedger(f.directory).groups.groups).length).toBe(groupCount);
+    // Saving the same file again changes nothing.
+    const before = count(f);
+    f.adapter.saveFile('request-groups.json', readLedger(f.directory).groups);
+    expect(count(f)).toBe(before);
+  });
+}
+
+test('a refusal in a later batch of a large request-groups.json saves nothing', () => {
+  const f = fixture();
+  const ledger = bigLedger(600);
+  const updates = f.adapter.updatesForFile('request-groups.json', ledger);
+  const last = updates.at(-1)!.key;
+  // The last record lands in the second batch; refuse it there.
+  f.store.db.run(`CREATE TEMP TRIGGER refuse_last BEFORE INSERT ON work_state_entries
+    WHEN instr(NEW.fields, '${last}') > 0 BEGIN SELECT RAISE(ABORT, 'refused in a later batch'); END`);
+  const before = count(f);
+  expect(() => f.adapter.saveFile('request-groups.json', ledger)).toThrow('refused in a later batch');
+  expect(count(f)).toBe(before);
+  expect(state(f).records.size).toBe(0);
+  expect(existsSync(join(f.directory, 'request-groups.json'))).toBe(false);
+});
