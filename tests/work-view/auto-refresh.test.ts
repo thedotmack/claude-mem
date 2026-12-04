@@ -2200,6 +2200,32 @@ describe('parallel reviews', () => {
     } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('measures the whole review question, so shows that fit the budget alone are split when the skill text pushes the question over it (#6766)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-review-question-'));
+    // Sized so the two shows together come to about 625 KiB: under the 640 KiB budget on their own, over it once the
+    // ~30 KB request-progress skill and the instructions around them are counted.
+    const long = 'Build the release cards. ' + 'Details about the release. '.repeat(11750);
+    const prompts = ['a', 'b'].map(session => ({ session, text: long }));
+    const database = groupedBacklog(dir, prompts);
+    try {
+      const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: prompts.length, ungrouped: 0, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
+      const reviewQuestions: Array<{ groups: number; bytes: number; showBytes: number }> = [];
+      const ask = async (prompt: string) => {
+        if (prompt.includes('Do only section 5')) return JSON.stringify({ narrative: 'Features under way.' });
+        if (prompt.includes('Do only section 4')) return everyRequestInOther(prompt);
+        const contents = readFileSync(/is in (.+?\.json)/.exec(prompt)![1], 'utf8');
+        const shows = JSON.parse(contents);
+        reviewQuestions.push({ groups: shows.length, bytes: Buffer.byteLength(prompt, 'utf8'), showBytes: Buffer.byteLength(contents, 'utf8') });
+        return JSON.stringify({ reviews: shows.map((show: any) => ({ groupId: show.groupId, state: 'in-progress', percent: 30, summary: 'Under way.' })) });
+      };
+      // Gemini is sent the expanded question (input files inline), so the bytes seen here are the bytes sent.
+      expect(await task.run(ask, 'gemini')).toBe('2 requests reviewed, 2 requests placed, story written.');
+      expect(reviewQuestions.map(question => question.groups)).toEqual([1, 1]);
+      expect(reviewQuestions.reduce((total, question) => total + question.showBytes, 0)).toBeLessThan(OWNER_GOALS_QUESTION_BYTES);
+      for (const question of reviewQuestions) expect(question.bytes).toBeLessThanOrEqual(OWNER_GOALS_QUESTION_BYTES);
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH caps the groups in one review question (#6766)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-review-count-'));
     const prompts = ['a', 'b', 'c', 'd', 'e', 'f'].map(session => ({ session, text: `Build feature ${session}.` }));

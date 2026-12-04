@@ -37,10 +37,6 @@ import { batchFailure, checkedGoalsQuoteBoundary, nextOwnerGoalsBatch, OWNER_GOA
 export const MEMORY_TOOLS = ['search', 'dumb_search', 'timeline', 'get_observations', 'get_tool_uses', 'work_state_read'];
 const PLUGIN_MCP_PREFIX = 'mcp__plugin_claude-mem_mcp-search__';
 const REVIEW_BATCH = 8;
-/** The show payload a review question may carry: the same ~164k-token input window #5969 measured, less
- * 40 KiB for the reviewer instructions, the language rule and the answer. Batches are packed against it, so a
- * small-window model is not sent eight large shows just because eight is the count cap (#6766). */
-const REVIEW_SHOW_BYTES = (640 - 40) * 1024;
 /** save_goals.py's FAILED_AFTER_WRITING_EXIT: it failed after its first write, so the goals step must not ask again. */
 const SAVE_GOALS_FAILED_AFTER_WRITING_EXIT = 3;
 /**
@@ -57,11 +53,12 @@ export function reviewConcurrency(dataDir: string): number {
     ?? parseInt(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_MAX_CONCURRENT_AGENTS, 10);
 }
 
-/** The most groups one review question may carry, from CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH. Batches are also
- * packed by REVIEW_SHOW_BYTES, so this is an upper bound rather than the only size control. */
+/** The most groups one review question may carry, from CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH (#6766). Each question is
+ * also measured against OWNER_GOALS_QUESTION_BYTES, so this caps the count; it is not the only size control. No upper
+ * bound of its own: the measured question is the limit that protects the model's window. */
 export function reviewBatchSize(dataDir: string): number {
   const settings = SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true });
-  return parseBoundedNumber(settings.CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH, { min: 1, max: 64, integer: true }) ?? REVIEW_BATCH;
+  return workViewLimit('CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH', settings.CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH, Number.MAX_SAFE_INTEGER, REVIEW_BATCH);
 }
 
 /** The model each step runs on. Small, fast models match conversations and goals and name requests from their
@@ -113,16 +110,16 @@ export interface RefreshAgentChoice {
 
 const LOCAL_AGENT_IDS: readonly UsableAgentId[] = ['claude-code', 'codex', 'gemini', 'opencode'];
 
-const warnedApiAgentLimits = new Set<string>();
+const warnedWorkViewLimits = new Set<string>();
 
-/** One limit setting, or its default. A set but invalid value warns once per value, naming the default used. */
-function apiAgentLimit(key: 'CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS' | 'CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS', raw: unknown, max: number, defaultValue: number): number {
+/** One positive whole-number limit setting, or its default. A set but invalid value warns once per value, naming the default used. */
+function workViewLimit(key: 'CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS' | 'CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS' | 'CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH', raw: unknown, max: number, defaultValue: number): number {
   const parsed = parseBoundedNumber(raw as string | number | undefined, { min: 1, max, integer: true });
   if (parsed !== null) return parsed;
   const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
-  if (text && !warnedApiAgentLimits.has(`${key}=${text}`)) {
-    warnedApiAgentLimits.add(`${key}=${text}`);
-    logger.warn('WORKER', `Invalid ${key}; the My Work API refresh uses the default`, { value: text, min: 1, max, default: defaultValue });
+  if (text && !warnedWorkViewLimits.has(`${key}=${text}`)) {
+    warnedWorkViewLimits.add(`${key}=${text}`);
+    logger.warn('WORKER', `Invalid ${key}; the My Work refresh uses the default`, { value: text, min: 1, max, default: defaultValue });
   }
   return defaultValue;
 }
@@ -131,8 +128,8 @@ function apiAgentLimit(key: 'CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS' | 'CLAUDE_MEM_
 function resolveApiAgentLimits(settings: SettingsDefaults): ApiAgentLimits {
   return {
     // Longer delays overflow a signed 32-bit runtime timer and can expire immediately.
-    timeoutMs: apiAgentLimit('CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS', settings.CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS, 2_147_483_647, DEFAULT_API_AGENT_LIMITS.timeoutMs),
-    maxOutputTokens: apiAgentLimit('CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS', settings.CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS, Number.MAX_SAFE_INTEGER, DEFAULT_API_AGENT_LIMITS.maxOutputTokens),
+    timeoutMs: workViewLimit('CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS', settings.CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS, 2_147_483_647, DEFAULT_API_AGENT_LIMITS.timeoutMs),
+    maxOutputTokens: workViewLimit('CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS', settings.CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS, Number.MAX_SAFE_INTEGER, DEFAULT_API_AGENT_LIMITS.maxOutputTokens),
   };
 }
 
@@ -852,7 +849,15 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
        * and the refresh goes on. A review that was given and could not be saved (the check refused it, or the write
        * failed) still fails the batch unless its retry is saved: leaving that group out on the retry does not
        * forgive it, so a write that keeps failing is never reported as a group the model left out. */
-      const reviewBatch = async (batchShows: any[], rule: string) => {
+      /** One review question, exactly as asked. Packing measures it with measuredQuestionBytes, which adds the language
+       * line the way the first ask does, so the measured bytes are the bytes sent. */
+      const reviewQuestion = (showPath: string, rule = '', retryNote = '') => [
+        requestProgress, '---', readOnly,
+        `Do only section 2's review for the groups whose \`show\` output is in ${showPath}: decide each one from the evidence as the reviewer task describes (amend the previous review for a group in "amend" mode). Reply with only {"reviews": [<one record-progress input per group>]}. The worker fills reviewBasis from the show output, so you may leave it out.`,
+        rule,
+        retryNote,
+      ].filter(Boolean).join('\n\n');
+      const reviewBatch = async (batchShows: any[], firstShowPath: string, rule: string) => {
         let shows = batchShows;
         let refusals: string[] = [];
         let rejectedReviews: Array<{ groupId?: string }> = [];
@@ -864,12 +869,8 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           const retryGroupIds = new Set(shows.map(show => show.groupId));
           let text: string;
           try {
-            text = await ask([
-              requestProgress, '---', readOnly,
-              `Do only section 2's review for the groups whose \`show\` output is in ${writeInput('show', shows)}: decide each one from the evidence as the reviewer task describes (amend the previous review for a group in "amend" mode). Reply with only {"reviews": [<one record-progress input per group>]}. The worker fills reviewBasis from the show output, so you may leave it out.`,
-              rule,
-              refusals.length ? `Your previous answer was refused for these groups:\n${refusals.join('\n')}\nFix them and answer again for those groups only. Here are the rejected reviews to correct, preserving their evidence:\n${JSON.stringify(rejectedReviews)}` : '',
-            ].filter(Boolean).join('\n\n'), stepModels.review);
+            text = await ask(reviewQuestion(attempt === 0 ? firstShowPath : writeInput('show', shows), rule,
+              refusals.length ? `Your previous answer was refused for these groups:\n${refusals.join('\n')}\nFix them and answer again for those groups only. Here are the rejected reviews to correct, preserving their evidence:\n${JSON.stringify(rejectedReviews)}` : ''), stepModels.review);
           } catch (error) {
             // A review answer the provider cut off arrives as an error carrying the raw text, the same
             // shape askAndSave handles: keep it and fail with its path first, instead of losing the one
@@ -937,26 +938,38 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       // Batches are independent, so a few run at once; every batch finishes (and saves) before a failure is reported.
       // Not all at once: each batch is its own agent process, and a large backlog (Oct 25: ~1,100 due groups,
       // 138 batches) started every one of them in the same millisecond.
-      const batches: any[][] = [];
+      // Each batch is cut when its lane takes it, not up front: groups are added while the question, measured as it will be
+      // asked (skill, instructions, shows inline, language line), fits OWNER_GOALS_QUESTION_BYTES and the count stays within
+      // CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH (#6766). A show is read just before its question, so only the shows of running
+      // batches are held. A group too large for a question of its own is still sent alone, as before.
       const maxBatch = reviewBatchSize(dataDir);
-      for (const group of due) {
-        const show = cli(['show', group.groupId]);
-        if (batches.length && batches.at(-1)!.length < maxBatch
-          && Buffer.byteLength(JSON.stringify([...batches.at(-1)!, show], null, 2), 'utf8') <= REVIEW_SHOW_BYTES) {
-          batches.at(-1)!.push(show);
-        } else {
-          batches.push([show]);
+      let nextDue = 0;
+      /** A show read for a batch it did not fit; it opens the next batch. */
+      let carried: any = null;
+      const nextReviewBatch = () => {
+        const showPath = writeInput('show', '');
+        const batch: any[] = [];
+        while (batch.length < maxBatch && (carried || nextDue < due.length)) {
+          const show = carried ?? cli(['show', due[nextDue++].groupId]);
+          carried = null;
+          if (batch.length && measuredQuestionBytes(showPath, JSON.stringify([...batch, show], null, 2), reviewQuestion(showPath)) > OWNER_GOALS_QUESTION_BYTES) { carried = show; break; }
+          batch.push(show);
         }
-      }
+        // The file the first ask names holds exactly this batch.
+        const bytes = measuredQuestionBytes(showPath, JSON.stringify(batch, null, 2), reviewQuestion(showPath));
+        if (bytes > OWNER_GOALS_QUESTION_BYTES) logger.warn('WORKER', 'A review question for one group exceeds the input budget; it is sent alone', { groupId: batch[0]?.groupId, bytes, budget: OWNER_GOALS_QUESTION_BYTES });
+        return { batch, showPath };
+      };
       const outcomes: PromiseSettledResult<void>[] = [];
-      let next = 0;
       const lane = async () => {
-        while (next < batches.length) {
-          const batch = batches[next++];
-          outcomes.push(...await Promise.allSettled([timed('review', () => reviewBatch(batch, languageRule()), { groups: batch.length })]));
+        while (carried || nextDue < due.length) {
+          outcomes.push(...await Promise.allSettled([(async () => {
+            const { batch, showPath } = nextReviewBatch();
+            await timed('review', () => reviewBatch(batch, showPath, languageRule()), { groups: batch.length });
+          })()]));
         }
       };
-      await Promise.all(Array.from({ length: Math.min(reviewConcurrency(dataDir), batches.length) }, lane));
+      await Promise.all(Array.from({ length: Math.min(reviewConcurrency(dataDir), due.length) }, lane));
       const failed = outcomes.filter(outcome => outcome.status === 'rejected');
       if (failed.length) throw (failed[0] as PromiseRejectedResult).reason;
       const reviewNotes = [...(coercedReviewFields.size ? [`${coercedReviewFields.size} fields trimmed or dropped after retry`] : []),
