@@ -505,7 +505,7 @@ export async function backfillTeamBrain(
   const until = result.value.until;
   const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
   if (!isCount(runId) || !isCount(copied)) return unexpected(result.host, 'backfill');
-  if (runId < 1 || copied < 0) return unexpected(result.host, 'backfill');
+  if (runId < 1) return unexpected(result.host, 'backfill');
   if (typeof truncated !== 'boolean' || typeof since !== 'string' || typeof until !== 'string') {
     return unexpected(result.host, 'backfill');
   }
