@@ -124,9 +124,18 @@ describe('AtomCode hook building', () => {
   // AtomCode's PreToolUse can deny or rewrite a call, so the read-context rule
   // is matched to read_file alone rather than every tool.
   test('matches the file-context rule to read_file only', () => {
-    expect(ours['claude-mem-file-context'].matcher).toBe('^read_file$');
+    expect(ours['claude-mem-file-context'].matcher).toBe('read_file');
     expect(ours['claude-mem-observation'].matcher).toBeUndefined();
     expect(ours['claude-mem-start'].matcher).toBeUndefined();
+  });
+
+  // AtomCode matchers are `|`-separated globs: `.`, `^`, `$`, `[]` and `()` are
+  // taken literally, so a regex-shaped matcher silently never fires.
+  test('writes only glob matchers, never regex syntax', () => {
+    for (const entry of Object.values(ours)) {
+      if (entry.matcher === undefined) continue;
+      expect(entry.matcher).not.toMatch(/[\^$.\[\]()+?{}\\]/);
+    }
   });
 
   test('two SessionStart entries: capture and context injection', () => {
@@ -213,6 +222,20 @@ describe('install', () => {
 
     expect(backups(paths.hooks)).toHaveLength(1);
     expect(backups(paths.mcp)).toHaveLength(1);
+  });
+
+  // AtomCode accepts comments in hooks.json and mcp.json; rewriting would drop them.
+  test('refuses a file with comments, saying why, and leaves it untouched', () => {
+    const paths = scratchPaths();
+    stubInstallPaths();
+    const before = writeJson(paths.mcp, '{\n  // my servers\n  "mcpServers": {}\n}\n');
+    const error = quiet();
+
+    expect(installAtomCode(paths.hooks, paths.mcp)).toBe(1);
+    expect(readFileSync(paths.mcp, 'utf-8')).toBe(before);
+    const message = (error as unknown as { mock: { calls: unknown[][] } }).mock.calls.flat().join('\n');
+    expect(message).toContain(`${paths.mcp} is not plain JSON`);
+    expect(message).toContain('Remove the comments or add the entries by hand');
   });
 
   test('refuses malformed JSON instead of overwriting it', () => {
@@ -315,6 +338,24 @@ describe('status', () => {
     const status = readAtomCodeStatus(paths.hooks, paths.mcp);
     expect(status.status).toBe('incomplete');
     expect(status.detail).toContain('PostToolUse');
+  });
+
+  // Both SessionStart entries share an event; losing either breaks capture or recall.
+  test('a missing SessionStart entry is incomplete even though the event is still there', () => {
+    quiet();
+    const paths = scratchPaths();
+    stubInstallPaths();
+    installAtomCode(paths.hooks, paths.mcp);
+
+    for (const name of ['claude-mem-start', 'claude-mem-context']) {
+      installAtomCode(paths.hooks, paths.mcp);
+      const hooks = readJson(paths.hooks);
+      delete hooks.hooks[name];
+      writeJson(paths.hooks, hooks);
+      const status = readAtomCodeStatus(paths.hooks, paths.mcp);
+      expect(status.status).toBe('incomplete');
+      expect(status.detail).toContain('SessionStart');
+    }
   });
 
   test('a missing MCP server alone is incomplete', () => {

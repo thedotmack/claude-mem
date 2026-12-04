@@ -11,6 +11,15 @@ function stringOrUndefined(value: unknown): string | undefined {
 // names of its own. Capture keys on the Claude Code names, so only tools with a
 // direct counterpart are mapped; the rest (`task`, `skill`, `ls`, `apply_patch`,
 // `mcp__<server>__<tool>`) pass through unchanged.
+//
+// Two payload differences (atomcode crates/atomcode-capabilities/src/cc_hooks.rs):
+// - The per-call id is `call_id`, not `tool_use_id`. It is passed through as
+//   the tool use id so completed-observation dedup has a key.
+// - PostToolUse / PostToolUseFailure carry no `tool_input`, only the result.
+//   Observations from AtomCode therefore lack the tool's arguments. Pairing the
+//   PreToolUse input by call_id would need a new buffer, which AGENTS.md rules out.
+//   AtomCode's own file tools already name their argument `file_path`, so the
+//   PreToolUse input the file-context hook reads needs no rename.
 const ATOMCODE_TOOL_NAMES: Record<string, string> = {
   bash: 'Bash',
   read_file: 'Read',
@@ -21,18 +30,6 @@ const ATOMCODE_TOOL_NAMES: Record<string, string> = {
   web_search: 'WebSearch',
   web_fetch: 'WebFetch',
 };
-
-const FILE_TOOLS = new Set(['Read', 'Write', 'Edit']);
-
-// AtomCode's file tools take `file_path` already; only a payload that names
-// `path` instead needs the rename.
-function withFilePath(toolName: string | undefined, toolInput: unknown): unknown {
-  if (!toolName || !FILE_TOOLS.has(toolName)) return toolInput;
-  if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput)) return toolInput;
-  const record = toolInput as Record<string, unknown>;
-  if (stringOrUndefined(record.file_path) || !stringOrUndefined(record.path)) return toolInput;
-  return { ...record, file_path: record.path };
-}
 
 // AtomCode's hook config is its own `hooks.json` shape, but the payload it
 // sends and the `hookSpecificOutput` envelope it accepts are Claude Code's
@@ -56,7 +53,7 @@ export const atomcodeAdapter: PlatformAdapter = {
       ...r,
       cwd,
       tool_name: toolName,
-      tool_input: withFilePath(toolName, r.tool_input),
+      tool_use_id: stringOrUndefined(r.tool_use_id) ?? stringOrUndefined(r.call_id),
     });
     if (!stringOrUndefined(input.sessionId)) {
       throw new AdapterRejectedInput('missing_session_id');

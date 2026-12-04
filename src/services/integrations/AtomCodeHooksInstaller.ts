@@ -49,14 +49,6 @@ interface AtomCodeMcpConfig {
 }
 
 const MCP_SERVER_NAME = 'claude-mem';
-const OWN_HOOK_SUBCOMMANDS = new Set([
-  'context',
-  'session-init',
-  'file-context',
-  'observation',
-  'summarize',
-  'session-end',
-]);
 
 /** `$ATOMCODE_HOME` or `~/.atomcode`, matching what the CLI itself resolves. */
 export function atomcodeHome(): string {
@@ -90,7 +82,10 @@ export function buildAtomCodeHooks(bunPath: string, workerPath: string): AtomCod
     // Read-only context for file reads. AtomCode's PreToolUse can also deny or
     // rewrite a call, so it is matched to `read_file` alone: the gate's deny
     // text names tools AtomCode may not have, and a deny would strand the model.
-    'claude-mem-file-context': entry('PreToolUse', 'hook atomcode file-context', 15000, '^read_file$'),
+    // AtomCode matchers are `|`-separated globs, not regex: a regex such as
+    // `^read_file$` is taken literally and never matches (atomcode
+    // crates/atomcode-capabilities/src/cc_hooks.rs, matches_all_tools).
+    'claude-mem-file-context': entry('PreToolUse', 'hook atomcode file-context', 15000, 'read_file'),
     'claude-mem-observation': entry('PostToolUse', 'hook atomcode observation', 120000),
     'claude-mem-observation-failure': entry('PostToolUseFailure', 'hook atomcode observation', 120000),
     'claude-mem-summarize': entry('Stop', 'hook atomcode summarize', 120000),
@@ -105,6 +100,11 @@ const OWN_COMMAND = /^"(?:[^"]*[\\/])?bun(?:\.exe)?" "[^"]*[\\/]scripts[\\/]work
 
 export function isClaudeMemAtomCodeHook(entry: AtomCodeHookEntry): boolean {
   return typeof entry?.command === 'string' && OWN_COMMAND.test(entry.command);
+}
+
+/** The subcommand of one of our commands (`start`, `hook atomcode context`, ...). */
+function ownSubcommand(command: string): string {
+  return OWN_COMMAND.exec(command)?.[1] ?? command;
 }
 
 /** The hooks without claude-mem's entries, leaving every other entry untouched. */
@@ -129,9 +129,23 @@ function refuse(filePath: string, key: string, kind = 'object'): never {
   throw new Error(`${key} in ${filePath} is not a JSON ${kind}; refusing to overwrite it`);
 }
 
+// AtomCode accepts `//` and `/* */` comments in both files. Rewriting such a
+// file would drop the user's comments, so a file that is not plain JSON is
+// refused with a message that says why, never rewritten.
+function readPlainJson(filePath: string): unknown {
+  try {
+    return parseJsonWithBom(readFileSync(filePath, 'utf-8'));
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw new Error(
+      `${filePath} is not plain JSON (AtomCode allows comments; claude-mem can't edit a file with comments without losing them). Remove the comments or add the entries by hand.`,
+    );
+  }
+}
+
 function readHooksConfig(hooksPath: string): AtomCodeHooksConfig {
   if (!existsSync(hooksPath)) return {};
-  const config: unknown = parseJsonWithBom(readFileSync(hooksPath, 'utf-8'));
+  const config: unknown = readPlainJson(hooksPath);
   if (!isObject(config)) refuse(hooksPath, 'The root');
   if (config.hooks !== undefined && !isObject(config.hooks)) refuse(hooksPath, '"hooks"');
   return config as AtomCodeHooksConfig;
@@ -139,7 +153,7 @@ function readHooksConfig(hooksPath: string): AtomCodeHooksConfig {
 
 function readMcpConfig(mcpPath: string): AtomCodeMcpConfig {
   if (!existsSync(mcpPath)) return {};
-  const config: unknown = parseJsonWithBom(readFileSync(mcpPath, 'utf-8'));
+  const config: unknown = readPlainJson(mcpPath);
   if (!isObject(config)) refuse(mcpPath, 'The root');
   if (config.mcpServers !== undefined && !isObject(config.mcpServers)) refuse(mcpPath, '"mcpServers"');
   return config as AtomCodeMcpConfig;
@@ -286,19 +300,23 @@ export function readAtomCodeStatus(
     return { status: 'unreadable', detail: (error as Error).message };
   }
 
-  const installedEvents = new Set(
+  // Completeness is judged per hook (event + subcommand), not per event: the two
+  // SessionStart entries (`start` and `context`) share an event, and losing
+  // either one breaks capture or recall.
+  const hookKey = (entry: AtomCodeHookEntry) => `${entry.event} ${ownSubcommand(entry.command)}`;
+  const installed = new Set(
     Object.values(hooksConfig.hooks ?? {})
       .filter(isClaudeMemAtomCodeHook)
-      .map((entry) => entry.event),
+      .map(hookKey),
   );
   const hasServer = mcpConfig.mcpServers !== undefined && Object.hasOwn(mcpConfig.mcpServers, MCP_SERVER_NAME);
 
-  if (!hasServer && installedEvents.size === 0) return { status: 'not-installed' };
+  if (!hasServer && installed.size === 0) return { status: 'not-installed' };
 
   const expected = buildAtomCodeHooks('bun', '/scripts/worker-service.cjs');
   const missing = Object.values(expected)
-    .filter((entry) => !installedEvents.has(entry.event))
-    .map((entry) => entry.event);
+    .filter((entry) => !installed.has(hookKey(entry)))
+    .map((entry) => `${entry.event} (${ownSubcommand(entry.command)})`);
   if (!hasServer) missing.push(`the ${MCP_SERVER_NAME} MCP server`);
   if (missing.length > 0) return { status: 'incomplete', detail: `missing ${missing.join(', ')}` };
   return { status: 'installed', detail: hooksPath };
