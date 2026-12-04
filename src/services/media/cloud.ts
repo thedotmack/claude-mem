@@ -521,8 +521,8 @@ export class MediaCloudSync {
  * the next read retries. Removal arrives as the text tombstone, which deletes
  * the replica row and its media. Integrity failures keep their bounded code.
  */
-function replicaReadError(outcome: { kind: 'retry' | 'final'; code: MediaErrorCode }): MediaError {
-  if (outcome.kind === 'retry' || outcome.code === 'media_not_found' || outcome.code === 'media_not_ready') return new MediaError('media_not_ready');
+function replicaReadError(outcome: { kind: 'retry' | 'pause' | 'final'; code: MediaErrorCode }): MediaError {
+  if (outcome.kind === 'retry' || outcome.kind === 'pause' || outcome.code === 'media_not_found' || outcome.code === 'media_not_ready') return new MediaError('media_not_ready');
   return new MediaError(outcome.code === 'checksum_mismatch' ? 'checksum_mismatch' : 'storage_unavailable');
 }
 
