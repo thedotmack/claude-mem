@@ -46,6 +46,12 @@ import {
   type ValidationIssue,
 } from "./tool-call-guidance.js";
 import { createCore, workStateEnabled, type ClaudeMemCore, type CoreContext } from "./core.js";
+import { REAL_OPENCODE_V2_EVENT_TYPES } from "./contract.js";
+import {
+  appendResultNote,
+  createDroppedArgumentsTracker,
+  type DroppedArgumentsTracker,
+} from "./dropped-arguments.js";
 
 /** The V2 plugin id. Also the handle `opencode.json(c)` uses to disable it. */
 export const CLAUDE_MEM_PLUGIN_ID = "claude-mem";
@@ -58,6 +64,10 @@ export interface V2ToolExecuteAfterEvent {
   status?: string;
   tool?: string;
   sessionID?: string;
+  /** Correlates the call with the raw `session.tool.called` bus event. */
+  id?: string;
+  /** Code Mode nested calls have no bus row and are deliberately not matched. */
+  codemode?: boolean;
   info?: { name?: string; input?: unknown };
   input?: Record<string, unknown>;
   args?: Record<string, unknown>;
@@ -98,6 +108,9 @@ export interface V2BusEvent {
   data?: {
     sessionID?: string;
     text?: string;
+    /** `session.tool.called`: the call id and the raw model input. */
+    id?: string;
+    input?: Record<string, unknown>;
   };
   /**
    * Where the event happened. The stream covers every location the server
@@ -176,7 +189,10 @@ export interface OpenCodePluginContextV2 extends CoreContext {
     } | undefined>;
   };
   event?: {
-    subscribe?: (options?: { signal?: AbortSignal }) => AsyncIterable<V2BusEvent>;
+    subscribe?: (options?: {
+      signal?: AbortSignal;
+      types?: readonly string[];
+    }) => AsyncIterable<V2BusEvent>;
   };
 }
 
@@ -210,6 +226,34 @@ function waitUnlessAborted(milliseconds: number, signal: AbortSignal): Promise<v
     (timer as { unref?: () => void }).unref?.();
     signal.addEventListener("abort", done, { once: true });
   });
+}
+
+/**
+ * Bounded wait for the bus row that carries the raw keys. The host publishes
+ * `session.tool.called` before execution, but the hook and the bus are
+ * independent paths; an absent row means silence, never a fabricated key.
+ */
+async function waitForTrackedCall(
+  tracker: DroppedArgumentsTracker,
+  id: string,
+  timeoutMs = 50,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!tracker.has(id) && Date.now() < deadline) {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, Math.min(1, timeoutMs));
+      // A pending correlation must not keep the host process alive.
+      (timer as { unref?: () => void }).unref?.();
+    });
+  }
+}
+
+/** Literal top-level `properties` only; an opaque schema yields no declared set. */
+function declaredKeys(schema: unknown): Set<string> | undefined {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return undefined;
+  const properties = (schema as { properties?: unknown }).properties;
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return undefined;
+  return new Set(Object.keys(properties));
 }
 
 /**
@@ -264,14 +308,20 @@ async function readObserverSelection(
  * otherwise one dropped connection would stop every later summary.
  */
 async function consumeBus(
-  subscribe: (options: { signal: AbortSignal }) => AsyncIterable<V2BusEvent>,
+  subscribe: (options: {
+    signal: AbortSignal;
+    types?: readonly string[];
+  }) => AsyncIterable<V2BusEvent>,
   onEvent: (event: V2BusEvent) => void,
   signal: AbortSignal,
   resubscribeDelayMs: number,
 ): Promise<void> {
   while (!signal.aborted) {
     try {
-      for await (const event of subscribe({ signal })) {
+      for await (const event of subscribe({
+        signal,
+        types: REAL_OPENCODE_V2_EVENT_TYPES,
+      })) {
         if (signal.aborted) break;
         onEvent(event);
       }
@@ -312,7 +362,10 @@ export function missingRequiredKeys(schema: unknown, input: Record<string, unkno
  * event field keep their identity; no input is repaired or replayed and no
  * argument value is logged.
  */
-export function enrichValidationError(event: V2ToolExecuteAfterEvent): boolean {
+export function enrichValidationError(
+  event: V2ToolExecuteAfterEvent,
+  droppedKeys: string[] = [],
+): boolean {
   if (event.status !== "error") return false;
   const error = event.error;
   if (!error || typeof error !== "object" || typeof error.message !== "string") return false;
@@ -343,6 +396,16 @@ export function enrichValidationError(event: V2ToolExecuteAfterEvent): boolean {
     }
   }
 
+  // A name the host already removed cannot appear in `Arguments provided`;
+  // keep its trace next to the guidance, before the truncation-prone details.
+  // Only a real validation error gets this line: permission/execution errors
+  // must still fall through to the `lines.length === 0` guard.
+  const dropped = new Set(droppedKeys);
+  if (issues.length > 0 && dropped.size > 0) {
+    const ignored = renderKeyList(dropped);
+    if (ignored) lines.push(`ignored: ${ignored}`);
+  }
+
   for (const issue of kept) {
     const hint = hintForPath(schema, issue.path);
     lines.push(`- ${issue.path}: ${issue.message}${hint ? ` (${hint})` : ""}`);
@@ -363,7 +426,9 @@ export function enrichValidationError(event: V2ToolExecuteAfterEvent): boolean {
           const properties = (schema as { properties?: unknown } | null)?.properties;
           if (properties && typeof properties === "object" && !Array.isArray(properties)) {
             const undeclared = Object.keys(provided).filter(
-              (key) => !Object.prototype.hasOwnProperty.call(properties, key),
+              (key) =>
+                !Object.prototype.hasOwnProperty.call(properties, key)
+                && !dropped.has(key),
             );
             const names = renderKeyList(undeclared);
             if (names) lines.push(`undeclared: ${names}`);
@@ -440,6 +505,7 @@ export async function setupV2(
   console.log(`[claude-mem] OpenCode plugin loading (directory: ${ctx.directory})`);
   const core: ClaudeMemCore = createCore(ctx);
   const compactionSaveRequests = new CompactionSaveRequests();
+  const dropped = createDroppedArgumentsTracker();
   const registrations: V2Registration[] = [];
 
   // The sessions this plugin captured a prompt or a tool for, each with the
@@ -539,10 +605,41 @@ export async function setupV2(
         await core.captureTool({ tool, sessionID, args, output, failed: event.status === "error",
           ...(tool !== event.tool ? { nativeToolName: event.tool } : {}),
         });
-        // The observation above holds the host's original error; enrich only
-        // the event the model sees, after capture, with its own schema's guidance.
+        // The observation above holds the host's original result or error.
+        // Only the event the model sees is annotated below, after capture.
+        // Code Mode nested calls stay silent for this feature even if a future
+        // host starts publishing a bus row for them (D6).
+        const trackable = claudeMemCall && !event.codemode;
+        if (trackable && event.id) {
+          await waitForTrackedCall(dropped, event.id);
+        }
+        const repaired = event.input && typeof event.input === "object" && !Array.isArray(event.input)
+          ? event.input
+          : undefined;
+        const droppedKeys = dropped.consume(
+          event.id ?? "",
+          sessionID,
+          trackable && repaired !== undefined,
+          repaired ? Object.keys(repaired) : [],
+          declaredKeys(event.info?.input),
+        );
         if (event.status === "error" && claudeMemCall) {
-          enrichValidationError(event);
+          const enriched = enrichValidationError(event, droppedKeys);
+          if (enriched && droppedKeys.length > 0) {
+            const names = renderKeyList(droppedKeys);
+            if (names) {
+              console.warn(`[claude-mem] dropped tool arguments: ${names} status=${event.status}`);
+            }
+          }
+          return;
+        }
+        if (event.status === "completed" && trackable && droppedKeys.length > 0) {
+          const names = renderKeyList(droppedKeys);
+          if (!names) return;
+          const line = `Ignored unknown argument(s): ${names}`.slice(0, MAX_ENRICHMENT_CHARS);
+          const annotated = appendResultNote(event.result, line);
+          if (annotated !== event.result) event.result = annotated;
+          console.warn(`[claude-mem] dropped tool arguments: ${names} status=${event.status}`);
         }
       }),
     );
@@ -657,8 +754,17 @@ export async function setupV2(
       case "session.deleted":
         replyBySessionId.delete(sessionID);
         compactionSaveRequests.forget(sessionID);
+        dropped.forgetSession(sessionID);
         core.forgetSession(sessionID);
         return;
+      case "session.tool.called": {
+        const id = event.data?.id;
+        if (!id) return;
+        const input = event.data?.input;
+        if (!input || typeof input !== "object" || Array.isArray(input)) return;
+        dropped.trackCalled(id, sessionID, Object.keys(input));
+        return;
+      }
       case "session.text.ended":
         if (replyBySessionId.has(sessionID) && typeof event.data?.text === "string") {
           replyBySessionId.set(sessionID, event.data.text);
