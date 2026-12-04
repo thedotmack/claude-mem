@@ -92,6 +92,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem zcode install|status|uninstall')}   Manage ZCode hooks + MCP
   ${styleText('cyan', 'npx claude-mem mcode install|status|uninstall')}   Manage MiniMax Code hooks + MCP
   ${styleText('cyan', 'npx claude-mem muse-code install|status|uninstall')}   Manage Muse Code hooks + MCP
+  ${styleText('cyan', 'npx claude-mem atomcode install|status|uninstall')}   Manage AtomCode hooks + MCP
   ${styleText('cyan', 'npx claude-mem t3code status|uninstall [--settings <path>]')}   Inspect or disable T3 Code provider plugins
   ${styleText('cyan', 'npx claude-mem pi install|status|uninstall')}   Manage the native Pi extension
   ${styleText('cyan', 'npx claude-mem grok install|status|uninstall')}   Load recalled memory into Grok Build sessions (current folder)
@@ -111,7 +112,7 @@ ${styleText('bold', 'Claude Code Hooks')}:
 ${styleText('bold', 'Agent IDs')} (for --ide):
   claude-code, cursor, grok-bot, opencode, openclaw, omp, hermes, pi, dsh,
   windsurf, codex-cli, t3code (aliases: t3, t3-code), kimi, devin, copilot-cli, copilot-vscode, antigravity, goose,
-  roo-code, warp, zed, zcode, mcode, muse-code
+  roo-code, warp, zed, zcode, mcode, muse-code, atomcode
 `);
 }
 
@@ -189,7 +190,7 @@ const HELP_AWARE_COMMANDS = new Set([
   'start', 'stop', 'restart', 'status', 'doctor', 'mcp', 'hook',
   'adopt', 'cleanup',
   'memory', 'import', 'telemetry', 'project', 'backup', 'restore', 'server', 'worker', 'transcript',
-  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'mcode', 'muse-code', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
+  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
 ]);
 
 async function main(): Promise<void> {
@@ -408,6 +409,10 @@ async function runCommand(): Promise<void> {
     case 'muse-code': {
       const { handleMuseCodeCommand } = await import('../services/integrations/MuseCodeHooksInstaller.js');
       process.exit(await handleMuseCodeCommand(args[1]?.toLowerCase(), args.slice(2)));
+    }
+    case 'atomcode': {
+      const { handleAtomCodeCommand } = await import('../services/integrations/AtomCodeHooksInstaller.js');
+      process.exit(await handleAtomCodeCommand(args[1]?.toLowerCase(), args.slice(2)));
     }
 
     case 'grok': {

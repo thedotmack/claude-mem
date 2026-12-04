@@ -227,6 +227,7 @@ describe('work-state usage telemetry', () => {
     expect(workStatePlatform('claude-code')).toBe('claude');
     expect(workStatePlatform('omp')).toBe('omp');
     expect(workStatePlatform('muse-code')).toBe('muse-code');
+    expect(workStatePlatform('atomcode')).toBe('atomcode');
     expect(workStateTool('mcp__mcp_search__work_state_read')).toBe('read');
     expect(workStateTool('functions.update_plan')).toBe('native_todo');
     expect(workStateTool('Write')).toBeNull();

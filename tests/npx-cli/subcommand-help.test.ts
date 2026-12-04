@@ -103,6 +103,8 @@ describe('npx CLI subcommand --help', () => {
     ['mcode', 'uninstall'],
     ['muse-code'],
     ['muse-code', 'uninstall'],
+    ['atomcode'],
+    ['atomcode', 'uninstall'],
     ['antigravity-cli', 'uninstall'],
     ['pi', 'uninstall'],
     ['project', 'merge', 'a', 'b'],
