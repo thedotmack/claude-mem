@@ -327,8 +327,9 @@ export class SearchRoutes extends BaseRouteHandler {
       }))
     ];
 
-    combined.sort((a, b) => b.epoch - a.epoch);
-    const resultsByDate = groupByDate(combined, item => item.created_at, { order: 'desc' });
+    const order = query.orderBy === 'date_asc' ? 'asc' : 'desc';
+    combined.sort((a, b) => order === 'asc' ? a.epoch - b.epoch : b.epoch - a.epoch);
+    const resultsByDate = groupByDate(combined, item => item.created_at, { order });
 
     const lines: string[] = [];
     lines.push(`Found ${totalResults} result(s) for file "${filePath}"`);
