@@ -59,6 +59,66 @@ function rawWrite(path, value) {
 function removeFile(path) { try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
 
 /**
+ * Split one save's changes into publish batches of at most `size` so that no prefix of whole batches claims a
+ * conversation for two groups. A replica applies a batch once its commit row arrives, and a sync page (500 ops) can end
+ * between two batches of one save, so it can hold the first batches until its next pull. A group change that takes a
+ * conversation therefore goes after the change that gives it up (a deleted or shrunk group), and changes that take from
+ * each other (a swap) form one unit that is not split across batches (strongly connected components, Tarjan). Only a
+ * unit larger than `size` is split.
+ */
+function membershipSafeBatches(changes, shared, size) {
+  if (changes.length <= size) return [changes];
+  const membersOf = record => record && !record.deleted && Array.isArray(record.value?.members) ? record.value.members : [];
+  const giver = new Map();
+  const taken = changes.map(change => {
+    if (change.kind !== 'group') return [];
+    const before = new Set(membersOf(shared.records.get(sharedRecordKey('group', change.key))));
+    const after = new Set(change.deleted ? [] : change.value?.members ?? []);
+    return { before, after };
+  }).map((claims, index) => {
+    if (!claims.before) return [];
+    for (const member of claims.before) if (!claims.after.has(member)) giver.set(member, index);
+    return [...claims.after].filter(member => !claims.before.has(member));
+  });
+  // Each change's prerequisites: the changes that give up a conversation it takes.
+  const edges = taken.map(members => [...new Set(members.filter(member => giver.has(member)).map(member => giver.get(member)))]);
+  // Tarjan emits a component after every component it reaches, so prerequisites come first.
+  const order = changes.map(() => -1), low = [], onStack = [], stack = [], units = [];
+  let counter = 0;
+  const visit = node => { order[node] = low[node] = counter++; stack.push(node); onStack[node] = true; };
+  for (let root = 0; root < changes.length; root++) {
+    if (order[root] !== -1) continue;
+    visit(root);
+    const work = [[root, 0]];
+    while (work.length) {
+      const frame = work.at(-1), node = frame[0];
+      if (frame[1] < edges[node].length) {
+        const target = edges[node][frame[1]++];
+        if (order[target] === -1) { visit(target); work.push([target, 0]); }
+        else if (onStack[target]) low[node] = Math.min(low[node], order[target]);
+        continue;
+      }
+      work.pop();
+      if (work.length) low[work.at(-1)[0]] = Math.min(low[work.at(-1)[0]], low[node]);
+      if (low[node] !== order[node]) continue;
+      const unit = [];
+      let member;
+      do { member = stack.pop(); onStack[member] = false; unit.push(member); } while (member !== node);
+      units.push(unit.sort((a, b) => a - b));
+    }
+  }
+  const batches = [[]];
+  for (const unit of units) {
+    if (batches.at(-1).length + unit.length > size) batches.push([]);
+    for (const index of unit) {
+      if (batches.at(-1).length === size) batches.push([]);
+      batches.at(-1).push(changes[index]);
+    }
+  }
+  return batches.filter(batch => batch.length);
+}
+
+/**
  * Local files are compatibility caches. Their observed/base hashes and pending
  * writes live in SQLite, so a crash between database commit and rename cannot
  * import the older file as a new decision on restart.
@@ -248,12 +308,12 @@ export class SharedLedgerAdapter {
       // (every group and every ignored conversation is a record). Publish it in batches inside this transaction, so a
       // refusal in any batch still saves nothing. Only the first batch can pass readState: it must be read with nothing
       // written since, so each later batch reads again; its records' expectedHash still holds the bases read above.
+      // A replica can apply the first batches before the rest, so they are ordered to never claim a conversation twice.
       const reader = this.sharedReader();
       let published = 0;
-      for (let offset = 0; offset < changes.length; offset += SHARED_WORK_MAX_UPDATES) {
+      for (const [index, batch] of membershipSafeBatches(changes, shared, SHARED_WORK_MAX_UPDATES).entries()) {
         published += publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project,
-          updates: changes.slice(offset, offset + SHARED_WORK_MAX_UPDATES), validateValue: isSharedProjectionValue,
-          reader, ...(offset === 0 ? { readState: shared } : {}) }).changed;
+          updates: batch, validateValue: isSharedProjectionValue, reader, ...(index === 0 ? { readState: shared } : {}) }).changed;
       }
       this.remember(name, value, updates, this.shared(), true, value === null);
       if (published) changed = { rules: changes.some(change => change.kind === 'story') };
