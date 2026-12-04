@@ -10,6 +10,8 @@ let createCollectionImpl: () => Promise<unknown> = async () => ({});
 // update ignores absent IDs, get reports which of the requested IDs exist
 // and the text stored for each.
 const stored = new Map<string, string>();
+// Simulates another writer that inserts an ID between our lookup and our add.
+let insertBeforeNextAdd: { id: string; document: string } | null = null;
 
 mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
   ChromaMcpManager: {
@@ -21,6 +23,10 @@ mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
           case 'chroma_create_collection':
             return createCollectionImpl();
           case 'chroma_add_documents': {
+            if (insertBeforeNextAdd) {
+              stored.set(insertBeforeNextAdd.id, insertBeforeNextAdd.document);
+              insertBeforeNextAdd = null;
+            }
             // Chroma rejects the entire batch if ANY id already exists.
             if (ids.some(id => stored.has(id))) {
               throw new Error(`IDs already exist in collection: ${ids.filter(id => stored.has(id)).join(', ')}`);
@@ -56,6 +62,7 @@ afterAll(() => {
 beforeEach(() => {
   calls.length = 0;
   stored.clear();
+  insertBeforeNextAdd = null;
   createCollectionImpl = async () => ({});
 });
 
@@ -172,6 +179,30 @@ describe('ChromaSync duplicate-ID reconcile', () => {
     const adds = calls.filter(call => call.tool === 'chroma_add_documents');
     expect(adds).toHaveLength(1);
     expect(adds[0].args.ids).toEqual(['obs_2_narrative']);
+  });
+
+  it('reconciles only the missing IDs again when another writer adds one after the lookup', async () => {
+    const sync = newSync();
+    await sync.addDocuments([{ id: 'obs_1_narrative', document: 'v1', metadata: { sqlite_id: 1 } }]);
+    calls.length = 0;
+    insertBeforeNextAdd = { id: 'obs_2_narrative', document: 'from another writer' };
+
+    const written = await sync.addDocuments([
+      { id: 'obs_1_narrative', document: 'v1', metadata: { sqlite_id: 1 } },
+      { id: 'obs_2_narrative', document: 'brand new', metadata: { sqlite_id: 2 } },
+    ]);
+
+    expect(written).toBe(2);
+    expect(calls.map(c => c.tool)).toEqual([
+      'chroma_get_documents',
+      'chroma_update_documents',
+      'chroma_add_documents',
+      'chroma_get_documents',
+      'chroma_update_documents',
+    ]);
+    // The second lookup asks only for the ID that collided, not the whole batch.
+    expect(calls[3].args.ids).toEqual(['obs_2_narrative']);
+    expect(stored.get('obs_2_narrative')).toBe('brand new');
   });
 
   it('splits a mixed batch: updates the existing ID and INSERTS the new one', async () => {
