@@ -160,18 +160,13 @@ work tracked in [issue #4068](https://github.com/thedotmack/claude-mem/issues/40
    npm install chromadb
    ```
 
-3. Check chromadb health:
-   ```bash
-   npm run chroma:health
-   ```
-
-4. Windows-specific: Ensure Python is in PATH:
+3. Windows-specific: Ensure Python is in PATH:
    ```bash
    where python
    # Should show Python installation path
    ```
 
-5. If Chroma continues to fail, hybrid search will gracefully degrade to SQLite FTS5 only
+4. If Chroma continues to fail, hybrid search will gracefully degrade to SQLite FTS5 only
 
 ### Turning off tool-hook capture (PreToolUse / PostToolUse)
 
@@ -551,17 +546,12 @@ claude-mem: memory hooks are not active: <reason>. Fix: run `npx claude-mem inst
    sqlite3 ~/.claude-mem/claude-mem.db "SELECT COUNT(*) FROM session_summaries;"
    ```
 
-2. View recent sessions:
-   ```bash
-   npm run test:context:verbose
-   ```
-
-3. Check database integrity:
+2. Check database integrity:
    ```bash
    sqlite3 ~/.claude-mem/claude-mem.db "PRAGMA integrity_check;"
    ```
 
-4. Manually test context hook:
+3. Manually test context hook:
    ```bash
    npm run test:context
    ```
