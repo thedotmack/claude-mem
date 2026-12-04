@@ -167,10 +167,26 @@ export function resolveRefreshAgents(dataDir: string, setup = false): RefreshAge
 const LANGUAGE_NAME = /^\p{L}[\p{L} ()'-]{0,39}$/u;
 
 /** The language My Work's generated text is written in, from CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE, read at the start of
- * every run. Empty or not a language name gives null, and the run uses the computer's own language (systemTextLanguage). */
+ * every run. Empty or not a language name gives null: the run then uses the language its grouping step finds in the
+ * owner's asks, else the one an earlier run recorded, else the computer's own language (see buildRefreshTask). */
 export function resolveTextLanguage(dataDir: string): string | null {
   const value = String(SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE ?? '').trim();
   return LANGUAGE_NAME.test(value) ? value : null;
+}
+
+/** Where a run records the language its grouping step decided, for later runs that have nothing to group. */
+const DECIDED_LANGUAGE_FILE = 'text-language.json';
+
+/** A language name from a model answer, or null: only a value that passes LANGUAGE_NAME is ever put in a question. */
+export function decidedTextLanguage(value: unknown): string | null {
+  const name = typeof value === 'string' ? value.trim() : '';
+  return LANGUAGE_NAME.test(name) ? name : null;
+}
+
+/** The language an earlier run's grouping step decided, or null when none was recorded (or the file is unreadable). */
+export function readDecidedTextLanguage(ledgerDir: string): string | null {
+  try { return decidedTextLanguage(JSON.parse(readFileSync(join(ledgerDir, DECIDED_LANGUAGE_FILE), 'utf8'))?.language); }
+  catch { return null; }
 }
 
 /** Where the computer says its language is: the locale variables, and on macOS the system's preferred languages. */
@@ -209,8 +225,8 @@ function languageNameOf(locale: string | null | undefined): string | null {
  * The computer's own language, as an English name such as "English" or "Spanish": the first of LC_ALL, LC_MESSAGES
  * and LANG that names one; then, on macOS, the system's first preferred language (a worker started at login often
  * has no LANG, and Bun's Intl does not read it); then the runtime's default locale; else English.
- * This replaced asking the grouping model which language the owner's asks are in: that guess once came back
- * Spanish for an owner who writes in English, was recorded for every later run, and kept goals in Spanish.
+ * The last fallback for the run's language, used only when there is no setting, no grouping answer this run and no
+ * recorded one (a first goals-only run, #6185).
  */
 export function systemTextLanguage(sources: SystemLocaleSources = SYSTEM_LOCALE_SOURCES): string {
   for (const key of ['LC_ALL', 'LC_MESSAGES', 'LANG']) {
@@ -226,6 +242,8 @@ const strictObject = (properties: Record<string, unknown>) => ({ type: 'object',
 const stringArray = { type: 'array', items: { type: 'string' } };
 /** The decisions `apply` takes, as Codex's structured-output schema (strict mode: every field required). */
 export const GROUPING_ANSWER_SCHEMA: AnswerSchema = strictObject({
+  // The human language most of the batch's asks are written in (#5660): the run names it in every later question.
+  language: { type: 'string' },
   groups: { type: 'array', items: strictObject({
     title: { type: 'string' },
     conversations: stringArray,
@@ -287,7 +305,7 @@ export interface RefreshTaskOptions {
    * unless a test injects one. */
   focusAutoPlaceThreshold?: number | null;
   now?: () => number;
-  /** The computer's own language when CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE names none; tests pass a fixed one. */
+  /** The computer's own language, the last fallback for the run's language (systemTextLanguage); tests pass a fixed one. */
   systemLanguage?: () => string;
   spawnImpl?: typeof spawn;
   /** This worker's sync device id ('' when cloud sync never started), so my-focus rows replay in the same order the
@@ -553,16 +571,31 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
     };
     /**
      * The owner's language for this run is named in every step's question: grouping, review, naming, focus, story and goals.
-     * Those run as separate agents that each see only their own input, so left to the skills' rule ("the language most
-     * of the owner's asks are written in") they could each pick a different language (#5660, #6185). It is decided once,
-     * before the first question: CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE when set, otherwise the computer's own language.
-     * The rule keeps kept wording as it was, so naming the language never renames a kept title or rule.
+     * Those run as separate agents that each see only their own input (a review batch in "amend" mode sees only its
+     * later asks; a goals batch sees only its slice of the prompts, and a goals-only run has no grouping at all), so left
+     * to the skills' rule they could each pick a different language (#5660, #6185). The run's language is, in order:
+     * CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE; this run's first valid grouping answer's "language" (the grouping question
+     * already reads the asks, so it costs no extra model call), recorded for runs with nothing to group; the language an
+     * earlier run recorded; the computer's own language. The rule keeps kept wording as it was, so naming the language
+     * never renames a kept title or rule.
      */
-    const textLanguage = resolveTextLanguage(dataDir) ?? (options.systemLanguage ?? systemTextLanguage)();
+    const configuredLanguage = resolveTextLanguage(dataDir);
+    let textLanguage = configuredLanguage ?? readDecidedTextLanguage(ledgerDir) ?? (options.systemLanguage ?? systemTextLanguage)();
+    let languageDecidedThisRun = false;
     const languageRule = () => `The owner's language for this run is ${textLanguage}. Wherever these instructions ask for the owner's language (the human language most of the owner's asks are written in), use ${textLanguage}; quotes stay as typed, and the wording the instructions say to keep stays as it was.`;
+    /** The first valid grouping answer decides the run's language when the setting names none. */
+    const noteGroupingLanguage = (value: unknown) => {
+      const decided = decidedTextLanguage(value);
+      if (configuredLanguage || languageDecidedThisRun || !decided) return;
+      languageDecidedThisRun = true;
+      textLanguage = decided;
+      writeFileSync(join(ledgerDir, DECIDED_LANGUAGE_FILE), JSON.stringify({ language: decided, decidedAt: new Date(now()).toISOString() }, null, 2), { mode: 0o600 });
+    };
     const step = <T>(name: Step, question: string, save: (answer: any, retry: boolean) => T | Promise<T>, answerSchema?: AnswerSchema): Promise<T> => {
-      const rule = languageRule();
-      return timed(name, () => askAndSave(name, `${question}\n\n${rule}`, save, answerSchema));
+      // The grouping question asks the model which language the asks are in. Naming a recorded or fallback language there
+      // made the model echo it back, so one wrong guess re-confirmed itself on every run; only the owner's setting is named.
+      const askedQuestion = name === 'grouping' && !configuredLanguage ? question : `${question}\n\n${languageRule()}`;
+      return timed(name, () => askAndSave(name, askedQuestion, save, answerSchema));
     };
     /** Write a part's input file, then measure its question exactly as step() will ask it: with the run's language line, and
      * with the input files the question names supplied inline. The story and sub focus steps size their parts with it. */
@@ -837,14 +870,15 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           // The batch is inline, with its keys named: on a file path alone Codex's light model sometimes
           // answered {"groups": [], "ignored": []} without reading it (Oct 23, twice in a row).
           `Do only section 1 (grouping) for this one batch of new conversations, the \`grouping-input\` output (also saved in ${writeInput('grouping-input', input)}):\n\n\`\`\`json\n${JSON.stringify(input, null, 2)}\n\`\`\``,
-          `Decide each of these ${input.conversations.length} conversations exactly once, in "groups" or "ignored": ${input.conversations.map((conversation: { conversationKey: string }) => conversation.conversationKey).join(', ')}. Reply with only the decisions JSON that \`apply\` takes ({"groups": [...], "ignored": [...]}), deciding every conversation in the batch and nothing else.`,
+          `Decide each of these ${input.conversations.length} conversations exactly once, in "groups" or "ignored": ${input.conversations.map((conversation: { conversationKey: string }) => conversation.conversationKey).join(', ')}. Reply with only the decisions JSON that \`apply\` takes ({"groups": [...], "ignored": [...]}), deciding every conversation in the batch and nothing else, plus "language": the human language most of the owner's asks are written in, as an English name such as "English", ignoring code, file paths, URLs and product names.`,
         ].join('\n\n'), (answer, retry) => {
-          const decisions = answer ?? {};
+          const { language, ...decisions } = answer ?? {};
           // The first answer is held strictly, so the model can link its join itself. A retry that still names keys outside
           // the batch or joins without links saves the parts its links support, instead of failing the whole run.
           const repaired = new Set<string>();
           const saved = cli(['apply'], validateGroupingAnswer(decisions, input, { coerce: retry, coercedFields: repaired }));
           repairedDecisions += repaired.size;
+          noteGroupingLanguage(language);
           return saved;
         }, GROUPING_ANSWER_SCHEMA);
         grouped += input.conversations.length;
