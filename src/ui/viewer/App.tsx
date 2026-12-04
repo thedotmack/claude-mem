@@ -672,6 +672,7 @@ export function App() {
         isSaving={isSaving}
         saveStatus={saveStatus}
         draft={settingsDraft}
+        onThemeChange={setThemePreference}
       />
     );
   } else if (route.view === 'context-preview') {

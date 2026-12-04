@@ -23,7 +23,7 @@ import { placeLinkPress, usePageHref } from '@/lib/place-link'
 import { isThemeChoice, THEME_CHOICES, type ThemeChoice } from '@/lib/theme'
 import { useAppearance } from '@/lib/use-appearance'
 import {
-  APPEARANCE_WORDS, FONT_CHOICES, FONT_CHOICE_LABELS, READING_CHOICES, READING_CHOICE_LABELS,
+  APPEARANCE_WORDS, FONT_CHOICES, FONT_CHOICE_LABELS, PALETTE_THEMES, READING_CHOICES, READING_CHOICE_LABELS,
   THEME_PRESETS, THEME_PRESET_LABELS, type FontChoice, type ReadingChoice, type ThemePreset,
 } from '../../../theme-appearance'
 import { cn } from '@/lib/utils'
@@ -124,6 +124,12 @@ export function Workspace() {
     if (!isThemeChoice(value)) throw new Error(`Unknown theme choice ${value}`)
     setTheme(value)
   }
+  /** A palette belongs to one theme (PALETTE_THEMES), so choosing it also chooses that theme. */
+  const choosePalette = (preset: ThemePreset) => {
+    updateAppearance({ preset })
+    const paletteTheme = PALETTE_THEMES[preset]
+    if (paletteTheme) setTheme(paletteTheme)
+  }
   const chooseLocale = (value: string) => {
     if (!value) return
     const chosen = LOCALES.find((code) => code === value)
@@ -155,7 +161,7 @@ export function Workspace() {
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.palette)}
                   <select className="min-h-10 rounded-md border border-control-edge bg-card px-2 text-sm font-normal" value={appearance.preset}
-                    onChange={(event) => updateAppearance({ preset: event.target.value as ThemePreset })}>
+                    onChange={(event) => choosePalette(event.target.value as ThemePreset)}>
                     {THEME_PRESETS.map((preset) => <option key={preset} value={preset}>{t(THEME_PRESET_LABELS[preset])}</option>)}
                   </select>
                 </label>
@@ -171,17 +177,6 @@ export function Workspace() {
                     {READING_CHOICES.map((reading) => <option key={reading} value={reading}>{t(READING_CHOICE_LABELS[reading])}</option>)}
                   </select>
                 </label>
-                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.background)}
-                  <input className="min-h-10 w-full rounded-md border border-control-edge bg-card p-1" type="color" value={appearance.background ?? '#f6f5f0'}
-                    onChange={(event) => updateAppearance({ background: event.target.value })} />
-                </label>
-                <label className="grid gap-1 text-sm font-medium">{t(APPEARANCE_WORDS.text)}
-                  <input className="min-h-10 w-full rounded-md border border-control-edge bg-card p-1" type="color" value={appearance.text ?? '#202923'}
-                    onChange={(event) => updateAppearance({ text: event.target.value })} />
-                </label>
-                {(appearance.background !== null || appearance.text !== null) && (
-                  <Button type="button" variant="outline" className="self-end" onClick={() => updateAppearance({ background: null, text: null })}>{t(APPEARANCE_WORDS.reset)}</Button>
-                )}
               </div>
             </div>
           </ChoiceRow>

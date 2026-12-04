@@ -8,6 +8,7 @@ import type { Settings } from '../types';
 import { InlineConfirm } from './InlineConfirm';
 import { AppearanceSettings } from './AppearanceSettings';
 import { APPEARANCE_WORDS as APPEARANCE_WORDS_SETTINGS } from '../../theme-appearance';
+import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon, EyeIcon, EyeOffIcon, LockIcon, WarningIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { DEFAULT_SETTINGS } from '../constants/settings';
@@ -37,6 +38,8 @@ interface SettingsPageProps {
   /** How the last save ended (useSettings is its one writer). */
   saveStatus: SaveStatus;
   draft: SettingsDraft;
+  /** Saves a theme choice (App's useTheme): choosing a reading palette also chooses the theme it belongs to. */
+  onThemeChange: (theme: ResolvedTheme) => void;
 }
 
 type Translate = (english: string) => string;
@@ -309,6 +312,7 @@ export function SettingsPage({
   isSaving,
   saveStatus,
   draft,
+  onThemeChange,
 }: SettingsPageProps) {
   const { t } = useI18n();
   const idPrefix = useId();
@@ -452,7 +456,7 @@ export function SettingsPage({
 
             {panel('display', <>
               <Subsection label={t(APPEARANCE_WORDS_SETTINGS.appearance)}>
-                <AppearanceSettings />
+                <AppearanceSettings onThemeChange={onThemeChange} />
               </Subsection>
               <Subsection label={t('Full Observations')}>
                 <NumberField

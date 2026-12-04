@@ -53,9 +53,7 @@ export const THEME_PRE_PAINT_SCRIPT = `(function (choices, followsSystem, dark, 
     if (stored) look = {
       preset: presets.indexOf(stored.preset) >= 0 ? stored.preset : defaultAppearance.preset,
       font: fonts.indexOf(stored.font) >= 0 ? stored.font : defaultAppearance.font,
-      reading: readings.indexOf(stored.reading) >= 0 ? stored.reading : defaultAppearance.reading,
-      background: stored.background,
-      text: stored.text
+      reading: readings.indexOf(stored.reading) >= 0 ? stored.reading : defaultAppearance.reading
     }
   } catch (error) {
     console.warn('[my-work] The saved reading appearance could not be read, so the default is used:', error)
@@ -63,9 +61,6 @@ export const THEME_PRE_PAINT_SCRIPT = `(function (choices, followsSystem, dark, 
   root.setAttribute('data-palette', look.preset)
   root.setAttribute('data-font', look.font)
   root.setAttribute('data-reading', look.reading)
-  var colour = /^#[0-9a-f]{6}$/i
-  if (colour.test(look.background)) { root.style.setProperty('--background', look.background); root.style.setProperty('--color-bg-primary', look.background) }
-  if (colour.test(look.text)) { root.style.setProperty('--foreground', look.text); root.style.setProperty('--color-text-primary', look.text) }
 })(${[THEME_CHOICES, FOLLOWS_SYSTEM, DARK, THEME_CHOICE_STORAGE_KEY, PREFERENCES_STORAGE_KEY, OLDEST_MIGRATED_PREFERENCES_VERSION, PREFERENCES_VERSION,
   THEME_APPEARANCE_STORAGE_KEY, THEME_PRESETS, FONT_CHOICES, READING_CHOICES, DEFAULT_THEME_APPEARANCE]
   .map(value => JSON.stringify(value)).join(', ')})`

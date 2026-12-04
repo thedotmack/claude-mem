@@ -283,9 +283,10 @@
 
     /* Readable palettes (the theme presets both apps offer): a warm page for long reading, two neutral ones and the
        designer's warm tint. Each sets every token the stylesheet reads, so no green cast survives from the theme under
-       it; an inline --color-bg-primary or --color-text-primary (the person's own colours) wins over all of them. */
+       it. Each belongs to one theme (PALETTE_THEMES in src/ui/theme-appearance.ts) and applies only under it: picking a
+       palette also picks its theme, and switching the theme afterwards shows that theme's own palette, never a mix. */
 
-    [data-palette="warm-cream"] {
+    [data-theme="light"][data-palette="warm-cream"] {
       --color-bg-primary: #f5f2eb;
       --color-bg-secondary: #ece7dc;
       --color-bg-tertiary: #ece7dc;
@@ -339,7 +340,7 @@
       --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
     }
 
-    [data-palette="neutral-light"] {
+    [data-theme="light"][data-palette="neutral-light"] {
       --color-bg-primary: #fafafa;
       --color-bg-secondary: #f0f0f0;
       --color-bg-tertiary: #f0f0f0;
@@ -393,7 +394,7 @@
       --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
     }
 
-    [data-palette="warm-tint"] {
+    [data-theme="light"][data-palette="warm-tint"] {
       --color-bg-primary: #edd1b0;
       --color-bg-secondary: #e4c39c;
       --color-bg-tertiary: #e4c39c;
@@ -447,7 +448,7 @@
       --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
     }
 
-    [data-palette="neutral-dark"] {
+    [data-theme="dark"][data-palette="neutral-dark"] {
       --color-bg-primary: #22252a;
       --color-bg-secondary: #2d3138;
       --color-bg-tertiary: #2d3138;
@@ -506,10 +507,12 @@
     [data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif; }
     [data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
-    /* Reading sizes: the whole page scales a little, and reading text gets the line height that goes with it. */
-    [data-reading="compact"] { --theme-zoom: 0.94; --theme-line-height: 1.45; }
-    [data-reading="default"] { --theme-zoom: 1; --theme-line-height: 1.54; }
-    [data-reading="comfortable"] { --theme-zoom: 1.08; --theme-line-height: 1.65; }
+    /* Reading sizes: Memory's type sizes are the fixed sheet above (tests/viewer/viewer-type-scale.test.ts), so here a
+       size choice made in My Work sets only the line height that goes with it, never a page zoom (the windowed feed and
+       the menus measure the page, and zooming would change what they measure). */
+    [data-reading="compact"] { --theme-line-height: 1.45; }
+    [data-reading="default"] { --theme-line-height: 1.54; }
+    [data-reading="comfortable"] { --theme-line-height: 1.65; }
 
     * {
       margin: 0;
@@ -1404,7 +1407,7 @@
        .textbtn, .icbtn, .listrow, .rowtitle, .rowmeta, .sketch-icon, .sectionline, .panel, .formrow; My Work's bar sizes.
        Every class here starts with mem-. A page's own rules go in its block below.
        ========================================================================== */
-    body { font-family: var(--font-sans); font-size: 16px; line-height: var(--theme-line-height, 1.54); zoom: var(--theme-zoom, 1); -webkit-font-smoothing: antialiased; }
+    body { font-family: var(--font-sans); font-size: 16px; line-height: var(--theme-line-height, 1.54); -webkit-font-smoothing: antialiased; }
     .mem-bar a:focus-visible, .mem-bar button:focus-visible, .mem-bottom-bar a:focus-visible, .mem-page a:focus-visible,
     .mem-page button:focus-visible, .mem-page select:focus-visible, .mem-page input:focus-visible, .mem-page summary:focus-visible {
       outline: 3px solid var(--color-accent-focus); outline-offset: 4px;

@@ -793,11 +793,13 @@
 
 /*
  * Readable palettes (the theme presets Memory and My Work share): each sets the app's colour tokens, so the green cast
- * does not survive under a warm or neutral choice. The person's own colours are inline --background/--foreground, which
- * win over all of these. Faces and reading sizes follow the same shared appearance (src/ui/theme-appearance.ts).
+ * does not survive under a warm or neutral choice. Each belongs to one theme (PALETTE_THEMES in
+ * src/ui/theme-appearance.ts) and applies only under it, so Tailwind's dark: variants and the palette never mix: picking
+ * a palette also picks its theme, and switching the theme afterwards shows that theme's own palette. Faces and reading
+ * sizes follow the same shared appearance.
  */
 
-html[data-palette="warm-cream"] {
+html:not(.dark)[data-palette="warm-cream"] {
     --background: #f5f2eb;
     --foreground: #202020;
     --card: #fffdf8;
@@ -881,7 +883,7 @@ html[data-palette="warm-cream"] {
     --brand-mark: #d86441;
 }
 
-html[data-palette="neutral-light"] {
+html:not(.dark)[data-palette="neutral-light"] {
     --background: #fafafa;
     --foreground: #242424;
     --card: #ffffff;
@@ -965,7 +967,7 @@ html[data-palette="neutral-light"] {
     --brand-mark: #d86441;
 }
 
-html[data-palette="warm-tint"] {
+html:not(.dark)[data-palette="warm-tint"] {
     --background: #edd1b0;
     --foreground: #202020;
     --card: #f8e4cc;
@@ -1049,7 +1051,7 @@ html[data-palette="warm-tint"] {
     --brand-mark: #b9502f;
 }
 
-html[data-palette="neutral-dark"] {
+html.dark[data-palette="neutral-dark"] {
     --background: #22252a;
     --foreground: #e0e0e0;
     --card: #282c32;
@@ -1136,7 +1138,10 @@ html[data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFo
 html[data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif; --font-heading: var(--font-sans); }
 html[data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; --font-heading: var(--font-sans); }
 
-html[data-reading="compact"] { --theme-zoom: 0.94; --theme-line-height: 1.45; }
-html[data-reading="default"] { --theme-zoom: 1; --theme-line-height: 1.54; }
-html[data-reading="comfortable"] { --theme-zoom: 1.08; --theme-line-height: 1.65; }
-html[data-reading] body { zoom: var(--theme-zoom, 1); }
+/* Reading sizes scale the root font size, so every rem-based Tailwind size follows; not zoom, which moves the
+   coordinates Radix's popovers and menus are placed by. */
+html[data-reading="compact"] { --theme-scale: 0.94; --theme-line-height: 1.45; }
+html[data-reading="default"] { --theme-scale: 1; --theme-line-height: 1.54; }
+html[data-reading="comfortable"] { --theme-scale: 1.08; --theme-line-height: 1.65; }
+html[data-reading] { font-size: calc(100% * var(--theme-scale, 1)); }
+html[data-reading] body { line-height: var(--theme-line-height, 1.54); }
