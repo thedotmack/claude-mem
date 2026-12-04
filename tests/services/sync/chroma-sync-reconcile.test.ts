@@ -138,6 +138,42 @@ describe('ChromaSync duplicate-ID reconcile', () => {
     expect(calls.map(c => c.tool)).not.toContain('chroma_delete_documents');
   });
 
+  it('looks up batch IDs before adding, so a rebuild replay never calls chroma_add_documents', async () => {
+    const sync = newSync();
+    const docs = [
+      { id: 'obs_1_narrative', document: 'hello world', metadata: { sqlite_id: 1 } },
+      { id: 'obs_2_narrative', document: 'second row', metadata: { sqlite_id: 2 } },
+    ];
+
+    await sync.addDocuments(docs);
+    calls.length = 0;
+    const written = await sync.addDocuments(docs);
+
+    expect(written).toBe(2);
+    const get = calls.find(call => call.tool === 'chroma_get_documents');
+    expect(get?.args.ids).toEqual(['obs_1_narrative', 'obs_2_narrative']);
+    expect(calls.map(call => call.tool)).not.toContain('chroma_add_documents');
+    const updates = calls.filter(call => call.tool === 'chroma_update_documents');
+    expect(updates).toHaveLength(1);
+    expect(updates[0].args.documents).toBeUndefined();
+  });
+
+  it('only adds the missing IDs of a mixed batch instead of retrying the whole batch', async () => {
+    const sync = newSync();
+    await sync.addDocuments([{ id: 'obs_1_narrative', document: 'v1', metadata: { sqlite_id: 1 } }]);
+    calls.length = 0;
+
+    const written = await sync.addDocuments([
+      { id: 'obs_1_narrative', document: 'v1', metadata: { sqlite_id: 1 } },
+      { id: 'obs_2_narrative', document: 'brand new', metadata: { sqlite_id: 2 } },
+    ]);
+
+    expect(written).toBe(2);
+    const adds = calls.filter(call => call.tool === 'chroma_add_documents');
+    expect(adds).toHaveLength(1);
+    expect(adds[0].args.ids).toEqual(['obs_2_narrative']);
+  });
+
   it('splits a mixed batch: updates the existing ID and INSERTS the new one', async () => {
     const sync = newSync();
     // Pre-seed one document so the next batch has one colliding + one new ID.

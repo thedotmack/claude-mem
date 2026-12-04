@@ -1137,18 +1137,142 @@ export class ChromaSync {
     for (let i = 0; i < safeDocuments.length; i += this.BATCH_SIZE) {
       const batch = safeDocuments.slice(i, i + this.BATCH_SIZE);
 
-      const cleanMetadatas = batch.map(d =>
+      const cleanFor = (docs: ChromaDocument[]) => docs.map(d =>
         Object.fromEntries(
           Object.entries(d.metadata).filter(([_, v]) => v !== null && v !== undefined && v !== '')
         )
       );
+
+      // Reconcile without delete+add. Document IDs are deterministic
+      // (e.g. obs_<sqlite_id>_narrative), so every resync, backfill, retry, or
+      // interruption collides on the same IDs. HNSW deletions are soft-deletes:
+      // a delete+add cycle leaves the old graph nodes in link_lists.bin while
+      // appending new ones, so the on-disk index grows without bound and can
+      // exhaust disk/RAM.
+      //
+      // chroma_add_documents rejects the WHOLE batch when any single ID already
+      // exists, so a mixed batch may contain both colliding IDs and
+      // genuinely-new IDs. chroma_update_documents silently ignores IDs that are
+      // not already present, so a blanket update would overwrite the duplicates
+      // but never insert the new docs — while still advancing the watermark
+      // past them (data loss). So split the batch: update the existing IDs in
+      // place, add only the new ones, and count each part only if it actually
+      // succeeds.
+      //
+      // Updating a document makes Chroma embed it again, which is the whole cost
+      // of a write. A rebuild that restarts after an interruption replays rows
+      // that are already indexed with the same text, so only re-send the text
+      // when it changed and refresh the metadata alone otherwise.
+      const reconcile = async (
+        docs: ChromaDocument[],
+        existing: { ids?: string[]; documents?: (string | null)[] },
+        retryMissingOnConflict = true
+      ): Promise<void> => {
+        const batchIds = new Set(docs.map(d => d.id));
+        const storedText = new Map<string, string | null>();
+        (existing?.ids ?? []).forEach((id, index) => {
+          if (batchIds.has(id)) storedText.set(id, existing?.documents?.[index] ?? null);
+        });
+
+        const toUpdate = docs.filter(d => storedText.has(d.id) && storedText.get(d.id) !== d.document);
+        const unchanged = docs.filter(d => storedText.has(d.id) && storedText.get(d.id) === d.document);
+        const toAdd = docs.filter(d => !storedText.has(d.id));
+
+        if (toUpdate.length > 0) {
+          await chromaMcp.callTool('chroma_update_documents', {
+            collection_name: this.collectionName,
+            ids: toUpdate.map(d => d.id),
+            documents: toUpdate.map(d => d.document),
+            metadatas: cleanFor(toUpdate)
+          });
+          written += toUpdate.length;
+        }
+
+        if (unchanged.length > 0) {
+          await chromaMcp.callTool('chroma_update_documents', {
+            collection_name: this.collectionName,
+            ids: unchanged.map(d => d.id),
+            metadatas: cleanFor(unchanged)
+          });
+          written += unchanged.length;
+        }
+
+        if (toAdd.length > 0) {
+          try {
+            await chromaMcp.callTool('chroma_add_documents', {
+              collection_name: this.collectionName,
+              ids: toAdd.map(d => d.id),
+              documents: toAdd.map(d => d.document),
+              metadatas: cleanFor(toAdd)
+            });
+            written += toAdd.length;
+          } catch (error) {
+            // A concurrent writer can insert an ID between our lookup and the
+            // add. Reconcile only the missing subset so the existing IDs we
+            // already updated are not written or counted twice.
+            const message = error instanceof Error ? error.message : String(error);
+            if (!retryMissingOnConflict || !message.includes('already exist')) throw error;
+            const latest = await chromaMcp.callTool('chroma_get_documents', {
+              collection_name: this.collectionName,
+              ids: toAdd.map(d => d.id),
+              include: ['documents']
+            }) as { ids?: string[]; documents?: (string | null)[] };
+            await reconcile(toAdd, latest, false);
+          }
+        }
+
+        logger.info('CHROMA_SYNC', 'Batch reconciled via in-place update + add', {
+          collection: this.collectionName,
+          batchStart: i,
+          batchSize: docs.length,
+          updated: toUpdate.length,
+          metadataOnly: unchanged.length,
+          added: toAdd.length
+        });
+      };
+
+      // Look up the batch IDs before adding. chroma_add_documents detects
+      // duplicates by loading every ID in the collection, so replaying rows
+      // that a rebuild already wrote would cost a full-collection scan per
+      // batch. A get by IDs is a direct lookup; it also lets unchanged replayed
+      // rows refresh metadata without re-sending their text.
+      let existingBeforeAdd: { ids?: string[]; documents?: (string | null)[] } | null = null;
+      try {
+        existingBeforeAdd = await chromaMcp.callTool('chroma_get_documents', {
+          collection_name: this.collectionName,
+          ids: batch.map(d => d.id),
+          include: ['documents']
+        }) as { ids?: string[]; documents?: (string | null)[] };
+      } catch {
+        // Preserve the add-first path when the lookup itself is unavailable; a
+        // real duplicate conflict still reconciles after the add fails.
+        existingBeforeAdd = null;
+      }
+
+      if (existingBeforeAdd && (existingBeforeAdd.ids?.length ?? 0) > 0) {
+        try {
+          await reconcile(batch, existingBeforeAdd);
+          // A write that lands proves the segment is not stuck.
+          ChromaSync.corruptSegmentBatches.delete(this.collectionName);
+        } catch (error) {
+          if (ChromaSync.isCorruptSegmentError(error)) {
+            await this.handleCorruptSegmentFailure(batch, error);
+          }
+          logger.error('CHROMA_SYNC', 'Batch reconcile (update+add) failed — watermark will not advance for this batch', {
+            collection: this.collectionName,
+            batchStart: i,
+            batchSize: batch.length
+          }, error as Error);
+        }
+        continue;
+      }
 
       try {
         await chromaMcp.callTool('chroma_add_documents', {
           collection_name: this.collectionName,
           ids: batch.map(d => d.id),
           documents: batch.map(d => d.document),
-          metadatas: cleanMetadatas
+          metadatas: cleanFor(batch)
         });
         written += batch.length;
         // A write that lands proves the segment is not stuck.
@@ -1157,81 +1281,12 @@ export class ChromaSync {
         const errMsg = error instanceof Error ? error.message : String(error);
         if (errMsg.includes('already exist')) {
           try {
-            // Reconcile without delete+add. Document IDs are deterministic
-            // (e.g. obs_<sqlite_id>_narrative), so every resync, backfill,
-            // retry, or interruption collides on the same IDs. HNSW deletions
-            // are soft-deletes: a delete+add cycle leaves the old graph nodes
-            // in link_lists.bin while appending new ones, so the on-disk index
-            // grows without bound and can exhaust disk/RAM.
-            //
-            // chroma_add_documents rejects the WHOLE batch when any single ID
-            // already exists, so a mixed batch may contain both colliding IDs
-            // and genuinely-new IDs. chroma_update_documents silently ignores
-            // IDs that are not already present, so a blanket update would
-            // overwrite the duplicates but never insert the new docs — while
-            // still advancing the watermark past them (data loss). So split
-            // the batch: update the existing IDs in place, add only the new
-            // ones, and count each part only if it actually succeeds.
-            //
-            // Updating a document makes Chroma embed it again, which is the
-            // whole cost of a write. A rebuild that restarts after an
-            // interruption replays rows that are already indexed with the same
-            // text, so only re-send the text when it changed and refresh the
-            // metadata alone otherwise.
             const existing = await chromaMcp.callTool('chroma_get_documents', {
               collection_name: this.collectionName,
               ids: batch.map(d => d.id),
               include: ['documents']
             }) as { ids?: string[]; documents?: (string | null)[] };
-            const storedText = new Map<string, string | null>();
-            (existing?.ids ?? []).forEach((id, index) => storedText.set(id, existing?.documents?.[index] ?? null));
-
-            const toUpdate = batch.filter(d => storedText.has(d.id) && storedText.get(d.id) !== d.document);
-            const unchanged = batch.filter(d => storedText.has(d.id) && storedText.get(d.id) === d.document);
-            const toAdd = batch.filter(d => !storedText.has(d.id));
-            const cleanFor = (docs: ChromaDocument[]) => docs.map(d =>
-              Object.fromEntries(
-                Object.entries(d.metadata).filter(([_, v]) => v !== null && v !== undefined && v !== '')
-              )
-            );
-
-            if (toUpdate.length > 0) {
-              await chromaMcp.callTool('chroma_update_documents', {
-                collection_name: this.collectionName,
-                ids: toUpdate.map(d => d.id),
-                documents: toUpdate.map(d => d.document),
-                metadatas: cleanFor(toUpdate)
-              });
-              written += toUpdate.length;
-            }
-
-            if (unchanged.length > 0) {
-              await chromaMcp.callTool('chroma_update_documents', {
-                collection_name: this.collectionName,
-                ids: unchanged.map(d => d.id),
-                metadatas: cleanFor(unchanged)
-              });
-              written += unchanged.length;
-            }
-
-            if (toAdd.length > 0) {
-              await chromaMcp.callTool('chroma_add_documents', {
-                collection_name: this.collectionName,
-                ids: toAdd.map(d => d.id),
-                documents: toAdd.map(d => d.document),
-                metadatas: cleanFor(toAdd)
-              });
-              written += toAdd.length;
-            }
-
-            logger.info('CHROMA_SYNC', 'Batch reconciled via in-place update + add after duplicate conflict', {
-              collection: this.collectionName,
-              batchStart: i,
-              batchSize: batch.length,
-              updated: toUpdate.length,
-              metadataOnly: unchanged.length,
-              added: toAdd.length
-            });
+            await reconcile(batch, existing);
             ChromaSync.corruptSegmentBatches.delete(this.collectionName);
           } catch (reconcileError) {
             if (ChromaSync.isCorruptSegmentError(reconcileError)) {
