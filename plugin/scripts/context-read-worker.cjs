@@ -153,7 +153,7 @@ END;`;function Cs(t,e){return!e&&!Me(t,"tool_uses_fts")&&!Me(t,"tool_uses_search
       ${c?"AND "+c:""}
       ${this.buildOrderClause(n,!1)}
       LIMIT ? OFFSET ?
-    `;return this.db.prepare(l).all(...i.params,...a,o,s)}searchSessionsBySubstring(e,r,n,o,s){let i=t.buildSubstringClause(e,["s.request","s.investigated","s.learned","s.completed","s.next_steps","s.notes"]),a={...r};delete a.type;let c=[],l=this.buildFilterClause(a,c,"s"),u=n==="date_asc"?"ORDER BY s.created_at_epoch ASC, s.id ASC":"ORDER BY s.created_at_epoch DESC, s.id DESC",p=`
+    `;return this.db.prepare(l).all(...i.params,...a,o,s)}searchSessionsBySubstring(e,r,n,o,s){let i=t.buildSubstringClause(e,["s.request","s.investigated","s.learned","s.completed","s.next_steps","s.notes"]),a={...r};delete a.type,delete a.concepts;let c=[],l=this.buildFilterClause(a,c,"s"),u=n==="date_asc"?"ORDER BY s.created_at_epoch ASC, s.id ASC":"ORDER BY s.created_at_epoch DESC, s.id DESC",p=`
       SELECT s.*, s.discovery_tokens
       FROM session_summaries s
       WHERE ${i.clause}
@@ -174,13 +174,13 @@ END;`;function Cs(t,e){return!e&&!Me(t,"tool_uses_fts")&&!Me(t,"tool_uses_search
         ${c?"AND "+c:""}
         ${l}
         LIMIT ? OFFSET ?
-      `;n.unshift(t.buildFTSMatchQuery(e));let p;try{p=this.db.prepare(u).all(...n,o,s)}catch(_){throw d.warn("DB","FTS5 observation search failed",{},_ instanceof Error?_:void 0),_}if(p.length>0||s>0&&this.db.prepare(u).all(...n,1,0).length>0)return p;let f=this.searchObservationsBySubstring(e,a,i,o,s);return f.length>0||s>0&&this.searchObservationsBySubstring(e,a,i,1,0).length>0?f:this.searchFtsAnyTerm(u,e,n,o,s,"observations_fts")??f}return this.searchObservationsBySubstring(e,a,i,o,s)}searchSessions(e,r={}){let n=[],{limit:o=50,offset:s=0,orderBy:i="relevance",...a}=r;if(!e){let c={...a};delete c.type;let l=this.buildFilterClause(c,n,"s");if(!l)return[];let p=`
+      `;n.unshift(t.buildFTSMatchQuery(e));let p;try{p=this.db.prepare(u).all(...n,o,s)}catch(_){throw d.warn("DB","FTS5 observation search failed",{},_ instanceof Error?_:void 0),_}if(p.length>0||s>0&&this.db.prepare(u).all(...n,1,0).length>0)return p;let f=this.searchObservationsBySubstring(e,a,i,o,s);return f.length>0||s>0&&this.searchObservationsBySubstring(e,a,i,1,0).length>0?f:this.searchFtsAnyTerm(u,e,n,o,s,"observations_fts")??f}return this.searchObservationsBySubstring(e,a,i,o,s)}searchSessions(e,r={}){let n=[],{limit:o=50,offset:s=0,orderBy:i="relevance",...a}=r;if(!e){let c={...a};delete c.type,delete c.concepts;let l=this.buildFilterClause(c,n,"s");if(!l)return[];let p=`
         SELECT s.*, s.discovery_tokens
         FROM session_summaries s
         WHERE ${l}
         ${i==="date_asc"?"ORDER BY s.created_at_epoch ASC, s.id ASC":"ORDER BY s.created_at_epoch DESC, s.id DESC"}
         LIMIT ? OFFSET ?
-      `;return n.push(o,s),this.db.prepare(p).all(...n)}if(t.UNSEGMENTED_SCRIPT.test(e))return this.searchSessionsBySubstring(e,a,i,o,s);if(this._fts5Available||this.canReadFtsIndex("session_summaries_fts")){let c={...a};delete c.type;let l=this.buildFilterClause(c,n,"s"),u=i==="date_asc"?"ORDER BY s.created_at_epoch ASC, s.id ASC":i==="date_desc"?"ORDER BY s.created_at_epoch DESC, s.id DESC":"ORDER BY session_summaries_fts.rank ASC",p=`
+      `;return n.push(o,s),this.db.prepare(p).all(...n)}if(t.UNSEGMENTED_SCRIPT.test(e))return this.searchSessionsBySubstring(e,a,i,o,s);if(this._fts5Available||this.canReadFtsIndex("session_summaries_fts")){let c={...a};delete c.type,delete c.concepts;let l=this.buildFilterClause(c,n,"s"),u=i==="date_asc"?"ORDER BY s.created_at_epoch ASC, s.id ASC":i==="date_desc"?"ORDER BY s.created_at_epoch DESC, s.id DESC":"ORDER BY session_summaries_fts.rank ASC",p=`
         SELECT s.*, s.discovery_tokens
         FROM session_summaries s
         JOIN session_summaries_fts ON session_summaries_fts.rowid = s.id
