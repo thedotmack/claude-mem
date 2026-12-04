@@ -1,7 +1,6 @@
 // The readable palettes and type choices both apps save, beside the theme (src/ui/theme-choice.ts): a curated warm
-// palette for long reading, a font and a reading size. No runtime imports and no React, so the pre-paint scripts, both
-// apps' useAppearance hooks and the viewer bundle can all take the one definition.
-import type { ResolvedTheme } from './theme-choice'
+// palette for long reading, a font and a reading size. No imports and no React, so the pre-paint scripts, both apps'
+// useAppearance hooks and the viewer bundle can all take the one definition.
 
 /** The curated palettes, in the order both apps offer them. "Default" keeps the palette each theme already has. */
 export const THEME_PRESETS = ['default', 'warm-cream', 'neutral-light', 'warm-tint', 'neutral-dark'] as const
@@ -20,7 +19,7 @@ export const THEME_PRESET_LABELS: Record<ThemePreset, string> = {
  * choosing a palette also chooses its theme, so a light palette never paints under dark components or the reverse.
  * "Default" belongs to neither: it keeps whichever theme is chosen.
  */
-export const PALETTE_THEMES: Record<ThemePreset, ResolvedTheme | null> = {
+export const PALETTE_THEMES: Record<ThemePreset, 'light' | 'dark' | null> = {
   default: null,
   'warm-cream': 'light',
   'neutral-light': 'light',
