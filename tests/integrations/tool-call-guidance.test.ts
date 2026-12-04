@@ -5,6 +5,7 @@ import {
   MAX_ENRICHMENT_CHARS,
   guidanceForPaths,
   hintForPath,
+  normalizeSchema,
   parseValidationIssues,
   renderKeyList,
   toolKeyNames,
@@ -128,6 +129,84 @@ describe("literal schema guidance", () => {
 
     expect(hintForPath(schema, "extra")).toContain("values: string");
     expect(JSON.stringify(guidanceForPaths(schema, ["note", "count", "cards", "tags", "extra", "opaqueExample"]))).not.toContain("do-not-log");
+  });
+});
+
+describe("Effect Schema adapter", () => {
+  const effectInput = Object.assign(() => {}, {
+    ast: {
+      _tag: "Objects",
+      propertySignatures: [
+        { name: "command", type: { _tag: "String", annotations: { description: "Shell command string to execute" } } },
+        { name: "workdir", type: { _tag: "String", annotations: { description: "Working directory to execute the command in." } } },
+        {
+          name: "fields",
+          type: {
+            _tag: "Objects",
+            propertySignatures: [{ name: "task", type: { _tag: "String" } }],
+            indexSignatures: [],
+          },
+        },
+        {
+          name: "cards",
+          type: {
+            _tag: "Arrays",
+            elements: [],
+            rest: [{
+              _tag: "Objects",
+              propertySignatures: [{ name: "key", type: { _tag: "String" } }],
+              indexSignatures: [],
+            }],
+          },
+        },
+        { name: "timeout", type: { _tag: "Number", annotations: null } },
+        { name: "background", type: { _tag: "Boolean", annotations: null } },
+      ],
+      indexSignatures: [],
+    },
+  });
+  const recordInput = Object.assign(() => {}, {
+    ast: {
+      _tag: "Objects",
+      propertySignatures: [],
+      indexSignatures: [{ parameter: { _tag: "String" }, type: { _tag: "String" } }],
+    },
+  });
+  const unknownTag = Object.assign(() => {}, {
+    ast: {
+      _tag: "Objects",
+      propertySignatures: [{ name: "when", type: { _tag: "DateTime" } }],
+      indexSignatures: [],
+    },
+  });
+
+  it("reads the host's Effect Schema AST as literal shape, without argument values", () => {
+    expect(guidanceForPaths(effectInput, ["command", "timeout", "workdir"])).toEqual([
+      { key: "command", type: "string", description: "Shell command string to execute" },
+      { key: "timeout", type: "number" },
+      { key: "workdir", type: "string", description: "Working directory to execute the command in." },
+    ]);
+    expect(hintForPath(effectInput, "command")).toBe("string — Shell command string to execute");
+  });
+
+  it("projects nested objects and arrays through the bounded descent", () => {
+    expect(guidanceForPaths(effectInput, ["fields", "fields.task", "cards", "cards[0].key"])).toEqual([
+      { key: "fields", type: "object" },
+      { key: "fields.task", type: "string" },
+      { key: "cards", type: "array" },
+      { key: "cards[0].key", type: "string" },
+    ]);
+    expect(hintForPath(effectInput, "fields")).toBe("object");
+    expect(hintForPath(effectInput, "fields.task")).toBe("string");
+    expect(hintForPath(effectInput, "cards")).toBe("array — items: object");
+  });
+
+  it("marks an Effect record as open and invents no type for unknown tags", () => {
+    const normalized = normalizeSchema(recordInput) as Record<string, unknown>;
+    expect(normalized.type).toBe("object");
+    expect(normalized.additionalProperties).toBeDefined();
+    expect(normalized.additionalProperties).not.toBe(false);
+    expect(guidanceForPaths(unknownTag, ["when"])).toEqual([{ key: "when" }]);
   });
 });
 
