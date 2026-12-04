@@ -16,8 +16,16 @@ import { claudeStandInStillServes } from '../../shared/claude-fallback-readiness
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { drainLiveObserverWork, type LiveObserverDrainResult } from './live-observer-drain.js';
+import {
+  OBSERVER_INPUT_LOSS_KINDS,
+  totalLiveObserverLoss,
+  type ObserverInputLossKind,
+} from '../../shared/observer-work-policy.js';
+import { recordObserverInputLosses } from '../../shared/observer-loss.js';
 
 export const SESSION_END_WRAPUP_GRACE_MS = 5_000;
+const INPUT_LOSS_FLUSH_DELAY_MS = 1_000;
 
 export interface TransportResumeClock {
   setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
@@ -54,7 +62,10 @@ export class SessionManager {
   private sessions: Map<number, ActiveSession> = new Map();
   private onPendingMutate?: () => void;
   private telegramWrapupFormatter: TelegramWrapupFormatter | null = null;
-  private readonly buffer = new SessionMessageBuffer(() => this.onPendingMutate?.());
+  private readonly buffer = new SessionMessageBuffer(() => {
+    this.reportInputLoss();
+    this.onPendingMutate?.();
+  });
   private generatorStarter: ((sessionDbId: number, source: string) => void | Promise<void>) | null = null;
   private transportResumes = new Map<number, TransportResumeState>();
   private transportResumeReady: ReadyTransportResume[] = [];
@@ -65,6 +76,24 @@ export class SessionManager {
   private readonly summarizeRescues = new Set<number>();
   /** Telegram wrap-ups started by deliverSessionWrapupInBackground and not yet settled. */
   private sessionWrapupsInFlight = 0;
+  /** Live-input loss deltas observed but not yet persisted. */
+  private pendingInputLoss: Record<ObserverInputLossKind, number> = {
+    expired: 0,
+    evicted_parked: 0,
+    full_buffer: 0,
+    discarded: 0,
+  };
+  /** Cumulative counters already turned into deltas, so nothing is reported twice. */
+  private reportedInputLoss: Record<ObserverInputLossKind, number> = {
+    expired: 0,
+    evicted_parked: 0,
+    full_buffer: 0,
+    discarded: 0,
+  };
+  /** The buffer's last loss point, carried to the ledger with the next flush. */
+  private lastObservedLoss: { kind: ObserverInputLossKind; at: number } | null = null;
+  private inputLossFlushTimer: NodeJS.Timeout | null = null;
+  private recordLoss: typeof recordObserverInputLosses | null = null;
 
   constructor(
     dbManager: DatabaseManager,
@@ -75,6 +104,69 @@ export class SessionManager {
 
   setOnPendingMutate(cb: () => void): void {
     this.onPendingMutate = cb;
+  }
+
+  /**
+   * The single seam that persists live-input losses. Production wires the real
+   * ledger in worker-service.ts; tests that never call this stay hermetic and
+   * never touch the data directory.
+   */
+  setLossLedgerRecorder(recorder: typeof recordObserverInputLosses): void {
+    this.recordLoss = recorder;
+  }
+
+  /**
+   * Turn the buffer's cumulative loss counters into pending deltas. Flushes at
+   * most once per second, and only when a recorder is wired.
+   */
+  reportInputLoss(): void {
+    const snapshot = this.buffer.getInputLossSnapshot();
+    let changed = false;
+    for (const kind of OBSERVER_INPUT_LOSS_KINDS) {
+      const total = snapshot.counts[kind];
+      const delta = total - this.reportedInputLoss[kind];
+      if (delta > 0) {
+        this.pendingInputLoss[kind] += delta;
+        this.reportedInputLoss[kind] = total;
+        changed = true;
+      } else if (delta < 0) {
+        // Counters are cumulative and never reset inside one buffer. A smaller
+        // read means a new buffer, so rebase without inventing a loss.
+        this.reportedInputLoss[kind] = total;
+      }
+    }
+    if (!changed) return;
+    if (snapshot.last) this.lastObservedLoss = { ...snapshot.last };
+    if (!this.recordLoss || this.inputLossFlushTimer) return;
+    this.inputLossFlushTimer = setTimeout(this.flushInputLossTimer, Math.min(INPUT_LOSS_FLUSH_DELAY_MS, 60_000));
+    this.inputLossFlushTimer.unref?.();
+  }
+
+  private readonly flushInputLossTimer = (): void => {
+    this.inputLossFlushTimer = null;
+    this.flushInputLossLedger();
+  };
+
+  /**
+   * Persist every pending delta in one write. A failed write keeps the deltas
+   * and the last loss point so the next report or shutdown retries them.
+   */
+  flushInputLossLedger(): void {
+    if (this.inputLossFlushTimer) {
+      clearTimeout(this.inputLossFlushTimer);
+      this.inputLossFlushTimer = null;
+    }
+    if (!this.recordLoss) return;
+    if (OBSERVER_INPUT_LOSS_KINDS.every(kind => this.pendingInputLoss[kind] <= 0)) return;
+    const persisted = this.recordLoss({ ...this.pendingInputLoss }, this.lastObservedLoss);
+    if (persisted) {
+      this.pendingInputLoss = { expired: 0, evicted_parked: 0, full_buffer: 0, discarded: 0 };
+      this.lastObservedLoss = null;
+      return;
+    }
+    logger.warn('SESSION', 'Could not persist live observer input losses; keeping them for retry', {
+      pending: { ...this.pendingInputLoss },
+    });
   }
 
   setGeneratorStarter(starter: (sessionDbId: number, source: string) => void | Promise<void>): void {
@@ -811,7 +903,7 @@ export class SessionManager {
     this.buffer.dispose(sessionDbId);
   }
 
-  async shutdownAll(): Promise<void> {
+  async shutdownAll(options: { drainTimeoutMs?: number } = {}): Promise<void> {
     const sessionIds = Array.from(this.sessions.keys());
     const pendingCountAtShutdownStart = sessionIds.reduce((total, id) => total + this.buffer.getPendingCount(id), 0);
     if (pendingCountAtShutdownStart > 0) {
@@ -819,7 +911,74 @@ export class SessionManager {
         pendingCountAtShutdownStart,
       });
     }
-    await Promise.all(sessionIds.map(id => this.deleteSession(id)));
+    const drainTimeoutMs = options.drainTimeoutMs ?? 0;
+    if (pendingCountAtShutdownStart > 0 && drainTimeoutMs > 0) {
+      const before = this.buffer.getInputLossSnapshot();
+      let result: LiveObserverDrainResult | null = null;
+      try {
+        result = await drainLiveObserverWork({
+          getPendingDepth: () => this.buffer.getTotalDepth(),
+          timeoutMs: drainTimeoutMs,
+        });
+      } catch (error) {
+        logger.warn('SESSION', 'Live observer drain failed before shutdown; continuing', {},
+          error instanceof Error ? error : new Error(String(error)));
+      }
+      const after = this.buffer.getInputLossSnapshot();
+      const lostDuringDrain = totalLiveObserverLoss(after) - totalLiveObserverLoss(before);
+      if (result !== null && result.drained) {
+        if (lostDuringDrain === 0) {
+          logger.info('SESSION', 'Live observer drain completed before shutdown; pending work confirmed', {
+            waitedMs: result.waitedMs,
+          });
+        } else {
+          logger.warn('SESSION', 'Live observer drain emptied the queue with input losses; see observer-loss.json', {
+            waitedMs: result.waitedMs,
+            lostDuringDrain,
+          });
+        }
+      } else if (result !== null) {
+        const discardedNow = this.abortAndDiscardUnclaimedLive(sessionIds);
+        logger.warn('SESSION', 'Live observer drain timed out before shutdown; remaining unclaimed inputs will be discarded', {
+          pendingCount: result.pendingCount,
+          claimedRemaining: Math.max(0, result.pendingCount - discardedNow),
+          waitedMs: result.waitedMs,
+          discarded: discardedNow,
+        });
+      } else {
+        this.abortAndDiscardUnclaimedLive(sessionIds);
+      }
+      if (lostDuringDrain > 0 || result === null || !result.drained) {
+        this.reportInputLoss();
+        this.flushInputLossLedger();
+      }
+    }
+    try {
+      await Promise.all(sessionIds.map(id => this.deleteSession(id)));
+    } finally {
+      // Persist losses from dispose() on stop/signal/idle too, and retry any
+      // delta a failed write left pending.
+      this.flushInputLossLedger();
+    }
+  }
+
+  /**
+   * Abort every generator and drop only live inputs no generator claimed.
+   * Claimed in-flight work keeps its evidence for a bounded exit, and parked
+   * batches stay for deleteSession's end-of-session log.
+   */
+  private abortAndDiscardUnclaimedLive(sessionIds: number[]): number {
+    const beforeDiscard = this.buffer.getInputLossSnapshot();
+    for (const id of sessionIds) {
+      const session = this.sessions.get(id);
+      if (session) {
+        session.abortReason = 'shutdown';
+        session.abortController.abort();
+      }
+      this.buffer.discardUnclaimedLiveKeepingDedup(id);
+    }
+    const afterDiscard = this.buffer.getInputLossSnapshot();
+    return afterDiscard.counts.discarded - beforeDiscard.counts.discarded;
   }
 
   getActiveSessionCount(): number {
@@ -933,6 +1092,16 @@ export class SessionManager {
    */
   getEvictedParkedObserverInputCount(): number {
     return this.buffer.getEvictedParkedInputCount();
+  }
+
+  /** Live inputs rejected because the buffer was full over this worker's lifetime. */
+  getSkippedFullBufferObserverInputCount(): number {
+    return this.buffer.getSkippedFullBufferInputCount();
+  }
+
+  /** Live inputs explicitly discarded over this worker's lifetime. */
+  getDiscardedObserverInputCount(): number {
+    return this.buffer.getDiscardedInputCount();
   }
 
   async isAnySessionProcessing(): Promise<boolean> {
