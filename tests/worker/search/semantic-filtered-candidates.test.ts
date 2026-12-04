@@ -111,6 +111,12 @@ async function runFixture(env: Record<string, string> = {}) {
     const args = { query: 'retrievalneedle', project: 'filtered', type: env.SEARCH_TYPE || (sparseCategory ? 'all' : 'observations'),
       orderBy: 'relevance', limit: env.LIMIT || (sparseCategory ? '20' : '2'), offset: env.OFFSET || '0', ...filter };
     if (env.SEARCH_TYPE === 'default') delete args.type;
+    // A typed search (the HTTP route) ranks Chroma matches of any age (#6758).
+    // Where only their age excludes the filler rows, it passes the 90-day bound
+    // explicitly, so it walks the same filtered candidate windows as the
+    // orchestrator and the strategy do with the default window.
+    const httpArgs = sparseCategory || field === 'recency'
+      ? { ...args, dateStart: new Date(now - 90 * 86400000).toISOString() } : args;
     const app = express(); new SearchRoutes(manager).setupRoutes(app);
     server = app.listen(0, '127.0.0.1');
     if (!server.listening) await new Promise<void>(resolve => server.once('listening', resolve));
@@ -119,7 +125,7 @@ async function runFixture(env: Record<string, string> = {}) {
       calls.length = 0; windows.length = 0;
       for (const ids of Object.values(hydratedByCategory)) ids.length = 0;
       const result = pipeline === 'http'
-        ? await (await fetch('http://127.0.0.1:' + server.address().port + '/api/search?' + new URLSearchParams({ ...args, format: 'json' }))).json()
+        ? await (await fetch('http://127.0.0.1:' + server.address().port + '/api/search?' + new URLSearchParams({ ...httpArgs, format: 'json' }))).json()
         : pipeline === 'orchestrator' ? await manager.getOrchestrator().search(args)
         : await new ChromaSearchStrategy(chroma, store).search({ ...args,
           searchType: args.type?.includes(',') ? args.type.split(',') : args.type,
@@ -230,9 +236,18 @@ describe('unified semantic candidates after row filtering', () => {
     for (const duplicate of ['0', '1']) {
       const result = await runFixture({ BUDGET_SCENARIO: '1', DUPLICATE_KEYWORD: duplicate });
       for (const row of result.results) {
-        // The semantic match ties with or beats the keyword leg's first match,
-        // the expired row: a typed search reads keyword matches of any age (#6539).
-        expect(row.ids).toEqual([result.first, result.expired]);
+        // A typed search reads keyword matches of any age (#6539). The HTTP
+        // route also reads Chroma matches of any age (#6758): the expired row
+        // matches both legs and ranks first, and the second place goes to the
+        // semantic match or the keyword leg's next row, which fuse to equal
+        // scores. The orchestrator keeps the window: the semantic match ties
+        // with or beats the keyword leg's first match, the expired row.
+        if (row.pipeline === 'http') {
+          expect(row.ids[0]).toBe(result.expired);
+          expect([result.first, result.second]).toContain(row.ids[1]);
+        } else {
+          expect(row.ids).toEqual([result.first, result.expired]);
+        }
         expect(new Set(row.ids).size).toBe(row.ids.length);
         expect(row.calls.length).toBeLessThanOrEqual(10);
         expect(row.calls.reduce((total: number, call: { n_results: number }) => total + call.n_results, 0)).toBeLessThanOrEqual(13100);

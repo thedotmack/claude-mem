@@ -514,14 +514,19 @@ describe('refresh task', () => {
     }, 'gemini');
   };
 
-  it('a review missing reviewBasis is refused once and saved when the retry supplies it', async () => {
+  it('a review missing reviewBasis is saved with the show value on its first answer', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-basis-'));
     try {
-      const review = (show: any) => ({ groupId: show.groupId, state: 'in-progress', percent: 40, summary: 'Cards are being built.' });
-      const summary = await runRefreshWithReviewAnswers(dir, (show, attempt) => attempt === 0 ? review(show) : { ...review(show), reviewBasis: show.reviewBasis });
+      let shown: any;
+      let attempts = 0;
+      const review = (show: any) => { shown = show; attempts++; return { groupId: show.groupId, state: 'in-progress', percent: 40, summary: 'Cards are being built.' }; };
+      const summary = await runRefreshWithReviewAnswers(dir, show => review(show));
+      expect(attempts).toBe(1);
       expect(summary).toBe('1 new conversations grouped, 1 requests reviewed, 1 requests placed, story written.');
       const [saved] = Object.values(readLedger(dir).progress) as any[];
       expect(saved.percent).toBe(40);
+      expect(saved.reviewedThrough).toBe(shown.reviewBasis.checkedThrough);
+      expect(saved.reviewedConversations).toEqual([...shown.reviewBasis.conversations].sort());
       expect(saved.coercedFields).toBeUndefined();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
@@ -591,17 +596,23 @@ describe('refresh task', () => {
     } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('a retry still missing reviewBasis fails the run naming the group and saves no review', async () => {
+  it('a review carrying a wrong reviewBasis is saved with the show value, without a retry', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-basis-'));
     try {
-      let groupId = '';
+      let shown: any;
+      let attempts = 0;
       const run = runRefreshWithReviewAnswers(dir, show => {
-        groupId = show.groupId;
-        return { groupId: show.groupId, state: 'in-progress', percent: 40, summary: 'x'.repeat(292) };
+        shown = show;
+        attempts++;
+        return { groupId: show.groupId, state: 'in-progress', percent: 40, summary: 'Cards are being built.', reviewBasis: { checkedThrough: 'not-a-date', conversations: [] } };
       });
-      const failure: Error = await run.then(() => { throw new Error('the run should have failed'); }, error => error);
-      expect(failure.message).toContain(`${groupId}: reviewBasis must be copied verbatim`);
-      expect(readLedger(dir).progress).toEqual({});
+      const summary = await run;
+      expect(attempts).toBe(1);
+      expect(summary).toBe('1 new conversations grouped, 1 requests reviewed, 1 requests placed, story written.');
+      const [saved] = Object.values(readLedger(dir).progress) as any[];
+      expect(saved.reviewedThrough).toBe(shown.reviewBasis.checkedThrough);
+      expect(saved.reviewedConversations).toEqual([...shown.reviewBasis.conversations].sort());
+      expect(saved.coercedFields).toBeUndefined();
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -2181,6 +2192,92 @@ describe('systemTextLanguage', () => {
 });
 
 describe('parallel reviews', () => {
+  /** A fixture with one due group for each supplied conversation, all decided and ready for review. */
+  function groupedBacklog(dir: string, prompts: Array<{ session: string; text: string }>) {
+    const database = fixtureDatabase();
+    for (const [index, prompt] of prompts.entries()) {
+      const existing = database.prepare('SELECT id FROM sdk_sessions WHERE content_session_id = ?').get(prompt.session) as { id: number } | null;
+      if (existing) {
+        database.prepare('UPDATE sdk_sessions SET user_prompt = ? WHERE id = ?').run(prompt.text, existing.id);
+        database.prepare('UPDATE user_prompts SET prompt_text = ? WHERE session_db_id = ?').run(prompt.text, existing.id);
+      } else {
+        database.prepare('INSERT INTO sdk_sessions VALUES (?, ?, ?, ?, ?, ?, ?)').run(index + 2, 'claude', prompt.session, `m${index + 2}`, 'repo/tree', prompt.text, NOW - 2 * DAY);
+        database.prepare('INSERT INTO user_prompts (session_db_id, prompt_number, prompt_text, created_at_epoch) VALUES (?, ?, ?, ?)').run(index + 2, 1, prompt.text, NOW - 2 * DAY);
+      }
+    }
+    const decisions = join(dir, 'decisions.json');
+    writeFileSync(decisions, JSON.stringify({ groups: prompts.map(prompt => ({ title: `Feature ${prompt.session}`, conversations: [key(prompt.session)] })) }));
+    runCli(['apply', decisions], { dir, database, now: NOW, print: () => {} });
+    return database;
+  }
+
+  it('packs a review question by its show output so large groups cannot overflow a small context window (#6766)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-review-bytes-'));
+    const long = 'Build the release cards. ' + 'Details about the release. '.repeat(8500);
+    const prompts = ['a', 'b', 'c'].map(session => ({ session, text: long }));
+    const database = groupedBacklog(dir, prompts);
+    try {
+      const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: prompts.length, ungrouped: 0, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
+      const batchSizes: number[] = [];
+      const ask = async (prompt: string) => {
+        if (prompt.includes('Do only section 5')) return JSON.stringify({ narrative: 'Features under way.' });
+        if (prompt.includes('Do only section 4')) return everyRequestInOther(prompt);
+        const shows = JSON.parse(readFileSync(/is in (.+?\.json)/.exec(prompt)![1], 'utf8'));
+        batchSizes.push(shows.length);
+        return JSON.stringify({ reviews: shows.map((show: any) => ({ groupId: show.groupId, state: 'in-progress', percent: 30, summary: 'Under way.', reviewBasis: show.reviewBasis })) });
+      };
+      expect(await task.run(ask, 'claude-code')).toBe('3 requests reviewed, 3 requests placed, story written.');
+      // Two large shows fit the show budget under a 160k-token question; the third needs its own question.
+      expect(batchSizes).toEqual([2, 1]);
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('measures the whole review question, so shows that fit the budget alone are split when the skill text pushes the question over it (#6766)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-review-question-'));
+    // Sized so the two shows together come to about 625 KiB: under the 640 KiB budget on their own, over it once the
+    // ~30 KB request-progress skill and the instructions around them are counted.
+    const long = 'Build the release cards. ' + 'Details about the release. '.repeat(11750);
+    const prompts = ['a', 'b'].map(session => ({ session, text: long }));
+    const database = groupedBacklog(dir, prompts);
+    try {
+      const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: prompts.length, ungrouped: 0, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
+      const reviewQuestions: Array<{ groups: number; bytes: number; showBytes: number }> = [];
+      const ask = async (prompt: string) => {
+        if (prompt.includes('Do only section 5')) return JSON.stringify({ narrative: 'Features under way.' });
+        if (prompt.includes('Do only section 4')) return everyRequestInOther(prompt);
+        const contents = readFileSync(/is in (.+?\.json)/.exec(prompt)![1], 'utf8');
+        const shows = JSON.parse(contents);
+        reviewQuestions.push({ groups: shows.length, bytes: Buffer.byteLength(prompt, 'utf8'), showBytes: Buffer.byteLength(contents, 'utf8') });
+        return JSON.stringify({ reviews: shows.map((show: any) => ({ groupId: show.groupId, state: 'in-progress', percent: 30, summary: 'Under way.' })) });
+      };
+      // Gemini is sent the expanded question (input files inline), so the bytes seen here are the bytes sent.
+      expect(await task.run(ask, 'gemini')).toBe('2 requests reviewed, 2 requests placed, story written.');
+      expect(reviewQuestions.map(question => question.groups)).toEqual([1, 1]);
+      expect(reviewQuestions.reduce((total, question) => total + question.showBytes, 0)).toBeLessThan(OWNER_GOALS_QUESTION_BYTES);
+      for (const question of reviewQuestions) expect(question.bytes).toBeLessThanOrEqual(OWNER_GOALS_QUESTION_BYTES);
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH caps the groups in one review question (#6766)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-review-count-'));
+    const prompts = ['a', 'b', 'c', 'd', 'e', 'f'].map(session => ({ session, text: `Build feature ${session}.` }));
+    const database = groupedBacklog(dir, prompts);
+    try {
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH: '2' }));
+      const task = buildRefreshTask({ localDeviceId: () => '', needs: { due: prompts.length, ungrouped: 0, goalsStale: false, unplaced: 0, needed: true }, reason: 'scheduled', dataDir: dir, ledgerDir: dir, pluginRoot: PLUGIN_ROOT, openDatabase: handle(database), now: () => NOW, saveFocus: focusWriter(database).save });
+      const batchSizes: number[] = [];
+      const ask = async (prompt: string) => {
+        if (prompt.includes('Do only section 5')) return JSON.stringify({ narrative: 'Features under way.' });
+        if (prompt.includes('Do only section 4')) return everyRequestInOther(prompt);
+        const shows = JSON.parse(readFileSync(/is in (.+?\.json)/.exec(prompt)![1], 'utf8'));
+        batchSizes.push(shows.length);
+        return JSON.stringify({ reviews: shows.map((show: any) => ({ groupId: show.groupId, state: 'in-progress', percent: 30, summary: 'Under way.', reviewBasis: show.reviewBasis })) });
+      };
+      expect(await task.run(ask, 'claude-code')).toBe('6 requests reviewed, 6 requests placed, story written.');
+      expect(batchSizes).toEqual([2, 2, 2]);
+    } finally { database.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('review batches run at the same time, and every batch is saved', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-parallel-'));
     try {

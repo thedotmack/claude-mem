@@ -1026,10 +1026,19 @@ describe('SearchManager recency window wiring (#4770)', () => {
 
   const keptIds = (rows: Array<{ id: number }>) => rows.map(row => row.id);
 
-  it('keeps the shipped 90-day window when the constructor gets no window (unified search)', async () => {
+  // A typed relevance search ranks Chroma matches of any age (#6758); the
+  // window applies to the per-prompt injection search (`recencyWindow`).
+  it('keeps the shipped 90-day window when the constructor gets no window (injection search)', async () => {
+    const { manager } = makeManager();
+    const results = await manager.search({ query: 'memory', type: 'observations', limit: 10, format: 'json' },
+      undefined, { recencyWindow: true });
+    expect(keptIds(results.observations)).toEqual([101]);
+  });
+
+  it('keeps every match for a typed relevance search (unified search)', async () => {
     const { manager } = makeManager();
     const results = await manager.search({ query: 'memory', type: 'observations', limit: 10, format: 'json' });
-    expect(keptIds(results.observations)).toEqual([101]);
+    expect(keptIds(results.observations)).toEqual([101, 102]);
   });
 
   it('keeps every match when the window is disabled with 0 (unified search)', async () => {
@@ -1038,9 +1047,10 @@ describe('SearchManager recency window wiring (#4770)', () => {
     expect(keptIds(results.observations)).toEqual([101, 102]);
   });
 
-  it('honors a custom window of 30 days (unified search)', async () => {
+  it('honors a custom window of 30 days (injection search)', async () => {
     const { manager } = makeManager(30 * DAY_MS);
-    const results = await manager.search({ query: 'memory', type: 'observations', limit: 10, format: 'json' });
+    const results = await manager.search({ query: 'memory', type: 'observations', limit: 10, format: 'json' },
+      undefined, { recencyWindow: true });
     expect(keptIds(results.observations)).toEqual([101]);
   });
 

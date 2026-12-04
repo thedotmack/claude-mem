@@ -327,8 +327,9 @@ export class SearchRoutes extends BaseRouteHandler {
       }))
     ];
 
-    combined.sort((a, b) => b.epoch - a.epoch);
-    const resultsByDate = groupByDate(combined, item => item.created_at, { order: 'desc' });
+    const order = query.orderBy === 'date_asc' ? 'asc' : 'desc';
+    combined.sort((a, b) => order === 'asc' ? a.epoch - b.epoch : b.epoch - a.epoch);
+    const resultsByDate = groupByDate(combined, item => item.created_at, { order });
 
     const lines: string[] = [];
     lines.push(`Found ${totalResults} result(s) for file "${filePath}"`);
@@ -700,8 +701,8 @@ export class SearchRoutes extends BaseRouteHandler {
 
     let result: { observations?: ObservationSearchResult[] } | undefined;
     try {
-      // Nobody asked for these rows, so an old keyword match stays out of the
-      // prompt: the keyword leg keeps the semantic recency window (#6539).
+      // Nobody asked for these rows, so an old match stays out of the prompt:
+      // both legs keep the recency window (#6539).
       result = await this.searchManager.search({
         query,
         type: 'observations',
@@ -712,7 +713,7 @@ export class SearchRoutes extends BaseRouteHandler {
         limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
-      }, undefined, { keywordRecencyWindow: true });
+      }, undefined, { recencyWindow: true });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       logger.error('HTTP', 'Semantic context query failed', { query, project, platformSource }, normalizedError);

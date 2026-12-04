@@ -107,7 +107,7 @@ describe('worker relevance search fuses Chroma with keyword matches', () => {
     setup(2);
     const result = await distanceLimitedManager(0.1).search({ ...args,
       query: 'underwater basket weaving certification exam',
-    }, undefined, { keywordRecencyWindow: true });
+    }, undefined, { recencyWindow: true });
 
     expect(result.observations).toEqual([]);
     expect(result.sessions).toEqual([]);
@@ -181,7 +181,7 @@ describe('worker relevance search fuses Chroma with keyword matches', () => {
 
   it('keeps the recency window on the keyword leg for per-prompt injection', async () => {
     setup(200);
-    const result = await manager().search(args, undefined, { keywordRecencyWindow: true });
+    const result = await manager().search(args, undefined, { recencyWindow: true });
 
     expect(result.observations.map((row: { id: number }) => row.id)).not.toContain(targetId);
     expect(result.observations).toHaveLength(10);
