@@ -570,7 +570,8 @@ describe('shouldAbortForQuota — per-account profile scoping', () => {
 // dir by tests/preload.ts.
 describe('shouldAbortForQuota — configurable thresholds', () => {
   const cliAuth = 'Claude Code OAuth token (read from system keychain at spawn)';
-  const THRESHOLD_KEYS = [
+  const QUOTA_KEYS = [
+    'CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE',
     'CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR',
     'CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY',
     'CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS',
@@ -580,7 +581,7 @@ describe('shouldAbortForQuota — configurable thresholds', () => {
   let savedEnv: Record<string, string | undefined>;
   beforeEach(() => {
     savedEnv = {};
-    for (const key of THRESHOLD_KEYS) {
+    for (const key of QUOTA_KEYS) {
       savedEnv[key] = process.env[key];
       delete process.env[key];
     }
@@ -670,6 +671,37 @@ describe('shouldAbortForQuota — configurable thresholds', () => {
     });
   });
 
+  it('requires both the opt-in and a current indication that Claude can bill extra usage', () => {
+    const store = freshStore();
+    const event: RateLimitInfo = { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'allowed' };
+    store.set(event);
+    const check = (currentEvent?: RateLimitInfo) =>
+      shouldAbortForQuota(cliAuth, store, FIXED_NOW, undefined, { currentEvent });
+
+    expect(check(event).abort).toBe(true);
+    process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'true';
+    expect(check(event).abort).toBe(false);
+    expect(check({ overageStatus: 'allowed_warning' }).abort).toBe(false);
+    expect(check({ isUsingOverage: true }).abort).toBe(false);
+    expect(check({ rateLimitType: 'overage', status: 'allowed' }).abort).toBe(false);
+    expect(check().abort).toBe(true);
+    expect(check({ overageStatus: 'rejected', isUsingOverage: true }).abort).toBe(true);
+    expect(check({ rateLimitType: 'overage', status: 'rejected', isUsingOverage: true }).abort).toBe(true);
+  });
+
+  it('keeps the active paid usage threshold and refusal when included windows are exhausted', () => {
+    process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'true';
+    const store = storeAt('seven_day', 1, 'rejected');
+    const currentEvent: RateLimitInfo = { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'allowed' };
+    store.set(currentEvent);
+    const check = () => shouldAbortForQuota(cliAuth, store, FIXED_NOW, undefined, { currentEvent });
+
+    store.set({ rateLimitType: 'overage', status: 'allowed_warning', utilization: 0.96, isUsingOverage: true });
+    expect(check()).toMatchObject({ window: 'overage', pause: { kind: 'quota_guard' } });
+    store.set({ rateLimitType: 'overage', status: 'rejected' });
+    expect(check()).toMatchObject({ window: 'overage', pause: { kind: 'quota_exhausted' } });
+  });
+
   describe('saved in settings.json', () => {
     // The data dir is shared by the whole run, so leave the file as it was.
     let savedSettings: string | null = null;
@@ -691,6 +723,19 @@ describe('shouldAbortForQuota — configurable thresholds', () => {
       expect(shouldAbortForQuota(cliAuth, storeAt('seven_day', 0.99), FIXED_NOW).abort).toBe(true);
       expect(shouldAbortForQuota(cliAuth, storeAt('five_hour', 0.49), FIXED_NOW).abort).toBe(false);
       expect(shouldAbortForQuota(cliAuth, storeAt('five_hour', 0.5), FIXED_NOW).abort).toBe(true);
+    });
+
+    it('accepts a JSON opt-in and lets the worker environment turn it off', () => {
+      writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: true }));
+      const currentEvent: RateLimitInfo = {
+        rateLimitType: 'five_hour', utilization: 0.90, resetsAt: FIXED_NOW + 60_000, overageStatus: 'allowed',
+      };
+      const store = freshStore();
+      store.set(currentEvent);
+      const check = () => shouldAbortForQuota(cliAuth, store, FIXED_NOW, undefined, { currentEvent });
+      expect(check().abort).toBe(false);
+      process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'false';
+      expect(check()).toMatchObject({ window: 'five_hour', pause: { kind: 'quota_guard' } });
     });
   });
 });
