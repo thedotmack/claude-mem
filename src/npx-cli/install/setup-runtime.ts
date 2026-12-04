@@ -170,17 +170,65 @@ export function detectRuntimeLibc(platform: NodeJS.Platform = process.platform):
 /** Fetches vendor release assets; tests replace it so they never use the network. */
 export type RuntimeReleaseAssetDownload = (url: string, timeoutMs: number) => Promise<Buffer>;
 
+/**
+ * Runs `<staged binary> --version` before it is installed; tests replace it,
+ * since their fixture binaries are not real executables.
+ */
+export type RuntimeExecutableProbe = (executablePath: string) => boolean | Promise<boolean>;
+
+export interface RuntimeInstallProbes {
+  probeExecutable?: RuntimeExecutableProbe;
+  /** Whether this x64 process runs under Rosetta 2 on Apple silicon. */
+  isRosettaTranslated?: () => boolean;
+}
+
+/** Same probe and one-second retry ensureBun applies to an installed binary. */
+async function stagedExecutableRuns(executablePath: string): Promise<boolean> {
+  const runs = (): boolean => {
+    try {
+      return spawnVersionProbe(executablePath, ['--version']).status === 0;
+    } catch {
+      return false;
+    }
+  };
+  if (runs()) return true;
+  await new Promise((r) => setTimeout(r, 1000));
+  return runs();
+}
+
+/** Bun's install.sh check: an x64 shell on Apple silicon still gets the native build. */
+export function isRosettaTranslated(): boolean {
+  try {
+    const { stdout } = spawnSync('sysctl', ['-n', 'sysctl.proc_translated'], {
+      encoding: 'utf8',
+      shell: false,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      // The same budget as the ldd probe: sysctl answers from the kernel.
+      timeout: 1_000,
+    });
+    return (stdout ?? '').trim() === '1';
+  } catch {
+    // Without sysctl, keep the architecture the process reports.
+    return false;
+  }
+}
+
+/** `baseline` selects Bun's build for x64 CPUs without AVX2. */
 export function runtimeReleaseAsset(
   tool: RuntimeTool,
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
   libc: RuntimeLibc = detectRuntimeLibc(platform),
+  baseline = false,
 ): string {
   if (!['linux', 'darwin', 'win32'].includes(platform) || !['x64', 'arm64'].includes(arch)) {
     throw new Error(`No ${tool} release asset is known for ${platform}-${arch}`);
   }
+  if (baseline && (tool !== 'bun' || arch !== 'x64')) {
+    throw new Error(`No baseline ${tool} release asset exists for ${platform}-${arch}`);
+  }
   if (tool === 'bun') {
-    const suffix = platform === 'linux' && libc === 'musl' ? '-musl' : '';
+    const suffix = (platform === 'linux' && libc === 'musl' ? '-musl' : '') + (baseline ? '-baseline' : '');
     return `bun-${platform === 'win32' ? 'windows' : platform}-${arch === 'arm64' ? 'aarch64' : 'x64'}${suffix}.zip`;
   }
   const target = platform === 'win32' ? 'pc-windows-msvc' : platform === 'darwin' ? 'apple-darwin' : `unknown-linux-${libc === 'musl' ? 'musl' : 'gnu'}`;
@@ -292,7 +340,10 @@ function runtimeExecutables(archive: Buffer, assetName: string, binaries: string
   return extracted;
 }
 
-/** Verify before opening the archive; stage complete binaries beside their destination. */
+/**
+ * Verify before opening the archive; stage complete binaries beside their
+ * destination and install them only after the staged primary runs.
+ */
 export async function installRuntimeRelease(
   tool: RuntimeTool,
   executablePath: string,
@@ -300,8 +351,18 @@ export async function installRuntimeRelease(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
   libc: RuntimeLibc = detectRuntimeLibc(platform),
+  probes: RuntimeInstallProbes = {},
 ): Promise<void> {
-  const assetName = runtimeReleaseAsset(tool, platform, arch, libc);
+  const probeExecutable = probes.probeExecutable ?? stagedExecutableRuns;
+  const translated = platform === 'darwin' && arch === 'x64' && (probes.isRosettaTranslated ?? isRosettaTranslated)();
+  const assetArch = translated ? 'arm64' : arch;
+  const assetName = runtimeReleaseAsset(tool, platform, assetArch, libc);
+  // Bun's installers pick the baseline build on x64 CPUs without AVX2 (old
+  // CPUs, many VMs). Rather than read CPU flags, try the baseline when the
+  // regular build doesn't run here.
+  const assetNames = tool === 'bun' && assetArch === 'x64'
+    ? [assetName, runtimeReleaseAsset(tool, platform, assetArch, libc, true)]
+    : [assetName];
   const baseUrl = `https://github.com/${tool === 'bun' ? 'oven-sh/bun' : 'astral-sh/uv'}/releases/latest/download`;
   const deadline = INSTALL_TIMEOUT_MS === 0 ? undefined : Date.now() + INSTALL_TIMEOUT_MS;
   const download = (name: string): Promise<Buffer> => {
@@ -309,35 +370,47 @@ export async function installRuntimeRelease(
     if (deadline !== undefined && remainingMs <= 0) throw new Error(`${tool} release download timed out`);
     return downloadReleaseAsset(`${baseUrl}/${name}`, remainingMs);
   };
-  const checksums = await download(tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`);
-  const expected = parseRuntimeChecksum(checksums.toString('utf8'), assetName);
-  // Downloads stay in memory, so a failed request or verification leaves no partial file.
-  const archive = await download(assetName);
-  const actual = createHash('sha256').update(archive).digest('hex');
-  if (actual !== expected) {
-    throw new Error(`${assetName} has SHA-256 ${actual}, not the vendor's ${expected}; it was not opened`);
-  }
+  const checksums = (await download(tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`)).toString('utf8');
   const suffix = platform === 'win32' ? '.exe' : '';
   const binaries = tool === 'bun' ? [`bun${suffix}`] : [`uv${suffix}`, `uvx${suffix}`];
-  const extracted = runtimeExecutables(archive, assetName, binaries);
-  const binDir = dirname(executablePath);
-  mkdirSync(binDir, { recursive: true });
-  const stagingDir = mkdtempSync(join(binDir, '.runtime-'));
-  try {
-    for (const [binary, bytes] of extracted) {
-      const staged = join(stagingDir, binary);
-      writeFileSync(staged, bytes);
-      if (platform !== 'win32') chmodSync(staged, 0o755);
+  const notRunnable: string[] = [];
+  for (const name of assetNames) {
+    const expected = parseRuntimeChecksum(checksums, name);
+    // Downloads stay in memory, so a failed request or verification leaves no partial file.
+    const archive = await download(name);
+    const actual = createHash('sha256').update(archive).digest('hex');
+    if (actual !== expected) {
+      throw new Error(`${name} has SHA-256 ${actual}, not the vendor's ${expected}; it was not opened`);
     }
-    // Install the primary executable last, after its optional companion.
-    for (const binary of [...binaries].reverse()) {
-      if (extracted.has(binary)) {
-        renameSync(join(stagingDir, binary), binary === binaries[0] ? executablePath : join(binDir, binary));
+    const extracted = runtimeExecutables(archive, name, binaries);
+    const binDir = dirname(executablePath);
+    mkdirSync(binDir, { recursive: true });
+    const stagingDir = mkdtempSync(join(binDir, '.runtime-'));
+    try {
+      for (const [binary, bytes] of extracted) {
+        const staged = join(stagingDir, binary);
+        writeFileSync(staged, bytes);
+        if (platform !== 'win32') chmodSync(staged, 0o755);
       }
+      // A build this CPU can't run must never replace a working binary.
+      if (!(await probeExecutable(join(stagingDir, binaries[0])))) {
+        notRunnable.push(name);
+        continue;
+      }
+      // Install the primary executable last, after its optional companion.
+      for (const binary of [...binaries].reverse()) {
+        if (extracted.has(binary)) {
+          renameSync(join(stagingDir, binary), binary === binaries[0] ? executablePath : join(binDir, binary));
+        }
+      }
+      return;
+    } finally {
+      rmSync(stagingDir, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(stagingDir, { recursive: true, force: true });
   }
+  throw new Error(
+    `${notRunnable.join(' and ')} verified but \`${binaries[0]} --version\` did not run on this machine; nothing was installed`,
+  );
 }
 
 /** Install verified Bun binaries, then confirm the binary is resolvable. */

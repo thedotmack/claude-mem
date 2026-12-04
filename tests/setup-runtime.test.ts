@@ -237,6 +237,8 @@ describe('runtime libc detection', () => {
 describe('verified runtime release installation', () => {
   let root: string;
   const executable = Buffer.from('#!/bin/sh\nexit 77\n');
+  // Fixture binaries are not real executables; the probe tests below exercise a failing probe.
+  const runs = { probeExecutable: () => true, isRosettaTranslated: () => false };
   const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
   const platforms = [
     ['linux', 'x64', 'glibc', 'bun-linux-x64.zip', 'uv-x86_64-unknown-linux-gnu.tar.gz'],
@@ -292,7 +294,7 @@ describe('verified runtime release installation', () => {
       const destination = join(root, tool, binary);
       const { download, downloads } = serving(asset);
 
-      await installRuntimeRelease(tool, destination, download, platform, arch, libc);
+      await installRuntimeRelease(tool, destination, download, platform, arch, libc, runs);
 
       expect(readFileSync(destination)).toEqual(executable);
       if (tool === 'uv') expect(readFileSync(join(dirname(destination), `uvx${platform === 'win32' ? '.exe' : ''}`))).toEqual(executable);
@@ -315,7 +317,7 @@ describe('verified runtime release installation', () => {
       for (const [tool, asset] of [['bun', bunAsset], ['uv', uvAsset]] as const) {
         const destination = join(root, tool, tool);
         const { download, downloads } = serving(asset);
-        await installRuntimeRelease(tool, destination, download, 'linux', 'x64');
+        await installRuntimeRelease(tool, destination, download, 'linux', 'x64', undefined, runs);
         expect(readFileSync(destination)).toEqual(executable);
         expect(downloads).toHaveLength(2);
       }
@@ -332,7 +334,7 @@ describe('verified runtime release installation', () => {
     ] as const;
     for (const [tool, destination] of destinations) {
       const asset = runtimeReleaseAsset(tool, process.platform, process.arch, 'glibc');
-      await installRuntimeRelease(tool, destination, serving(asset).download, process.platform, process.arch, 'glibc');
+      await installRuntimeRelease(tool, destination, serving(asset).download, process.platform, process.arch, 'glibc', runs);
       expect(readFileSync(destination)).toEqual(executable);
     }
   });
@@ -340,7 +342,7 @@ describe('verified runtime release installation', () => {
   it.each(['bun', 'uv'] as const)('%s rejects unsupported platforms and architectures before downloading', async tool => {
     for (const [platform, arch] of [['freebsd', 'x64'], ['linux', 'ia32'], ['linux', 'riscv64']] as const) {
       const { download, downloads } = serving(runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc'));
-      await expect(installRuntimeRelease(tool, join(root, tool), download, platform, arch, 'glibc'))
+      await expect(installRuntimeRelease(tool, join(root, tool), download, platform, arch, 'glibc', runs))
         .rejects.toThrow(`No ${tool} release asset is known for ${platform}-${arch}`);
       expect(downloads).toEqual([]);
       expect(readdirSync(root)).toEqual([]);
@@ -361,7 +363,7 @@ describe('verified runtime release installation', () => {
   it.each(['bun', 'uv'] as const)('%s rejects tampered bytes before trying to open them', async tool => {
     const asset = runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc');
     const { download } = serving(asset, Buffer.from('not even an archive'), `${sha256(archiveFor(asset))}  ${asset}\n`);
-    await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc'))
+    await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc', runs))
       .rejects.toThrow('it was not opened');
     expect(readdirSync(root)).toEqual([]);
   });
@@ -371,7 +373,7 @@ describe('verified runtime release installation', () => {
     const archive = archiveFor(asset);
     for (const checksums of [`${'0'.repeat(64)}  ${asset}\n`, `not-a-digest  ${asset}\n`, `${sha256(archive)}  ${asset}.extra\n`, '']) {
       const { download } = serving(asset, archive, checksums);
-      await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc')).rejects.toThrow();
+      await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow();
       expect(readdirSync(root)).toEqual([]);
     }
   });
@@ -385,7 +387,7 @@ describe('verified runtime release installation', () => {
         }
         throw new Error('GET release asset answered HTTP 503');
       };
-      await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc')).rejects.toThrow('HTTP 503');
+      await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow('HTTP 503');
       expect(readdirSync(root)).toEqual([]);
     }
   });
@@ -393,7 +395,7 @@ describe('verified runtime release installation', () => {
   it.each(['bun', 'uv'] as const)('%s leaves no binaries after verified but unextractable bytes', async tool => {
     const asset = runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc');
     const { download } = serving(asset, Buffer.from('invalid archive with a matching digest'));
-    await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc')).rejects.toThrow();
+    await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow();
     expect(readdirSync(root)).toEqual([]);
   });
 
@@ -401,7 +403,7 @@ describe('verified runtime release installation', () => {
     const asset = runtimeReleaseAsset('uv', 'linux', 'x64', 'glibc');
     const tar = tarOf({ 'uv-x86_64-unknown-linux-gnu/uv': executable });
     const { download } = serving(asset, gzipSync(tar.subarray(0, 1025)));
-    await expect(installRuntimeRelease('uv', join(root, 'uv'), download, 'linux', 'x64', 'glibc')).rejects.toThrow('Truncated tar entry');
+    await expect(installRuntimeRelease('uv', join(root, 'uv'), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow('Truncated tar entry');
     expect(readdirSync(root)).toEqual([]);
   });
 
@@ -410,7 +412,7 @@ describe('verified runtime release installation', () => {
       const asset = runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc');
       const files = { [`other/${tool}`]: executable };
       const { download } = serving(asset, tool === 'bun' ? zipOf(files) : gzipSync(tarOf(files)));
-      await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc')).rejects.toThrow(`No ${tool} executable`);
+      await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow(`No ${tool} executable`);
       expect(readdirSync(root)).toEqual([]);
     }
   });
@@ -418,13 +420,13 @@ describe('verified runtime release installation', () => {
   it('rejects duplicate executable entries before writing either one', async () => {
     const asset = runtimeReleaseAsset('bun', 'linux', 'x64', 'glibc');
     const { download } = serving(asset, zipOf({ bun: executable, 'bun-linux-x64/bun': executable }));
-    await expect(installRuntimeRelease('bun', join(root, 'bun'), download, 'linux', 'x64', 'glibc')).rejects.toThrow('Duplicate bun');
+    await expect(installRuntimeRelease('bun', join(root, 'bun'), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow('Duplicate bun');
     expect(readdirSync(root)).toEqual([]);
   });
 
   it('accepts stored ZIP entries as well as deflated ones', async () => {
     const asset = runtimeReleaseAsset('bun', 'linux', 'x64', 'glibc');
-    await installRuntimeRelease('bun', join(root, 'bun'), serving(asset, zipOf({ 'bun-linux-x64/bun': executable })).download, 'linux', 'x64', 'glibc');
+    await installRuntimeRelease('bun', join(root, 'bun'), serving(asset, zipOf({ 'bun-linux-x64/bun': executable })).download, 'linux', 'x64', 'glibc', runs);
     expect(readFileSync(join(root, 'bun'))).toEqual(executable);
   });
 
@@ -433,7 +435,7 @@ describe('verified runtime release installation', () => {
     const archive = archiveFor(asset);
     const central = archive.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
     archive.writeUInt32LE(archive.length, central + 20);
-    await expect(installRuntimeRelease('bun', join(root, 'bun'), serving(asset, archive).download, 'linux', 'x64', 'glibc'))
+    await expect(installRuntimeRelease('bun', join(root, 'bun'), serving(asset, archive).download, 'linux', 'x64', 'glibc', runs))
       .rejects.toThrow('Truncated ZIP data');
     expect(readdirSync(root)).toEqual([]);
   });
@@ -443,14 +445,14 @@ describe('verified runtime release installation', () => {
     const destination = join(root, 'bun');
     writeFileSync(destination, 'existing binary');
     const { download } = serving(asset, archiveFor(asset), `${'0'.repeat(64)}  ${asset}\n`);
-    await expect(installRuntimeRelease('bun', destination, download, 'linux', 'x64', 'glibc')).rejects.toThrow('it was not opened');
+    await expect(installRuntimeRelease('bun', destination, download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow('it was not opened');
     expect(readFileSync(destination, 'utf8')).toBe('existing binary');
     expect(readdirSync(root)).toEqual(['bun']);
   });
 
   it('installs uv without uvx when the archive omits the companion', async () => {
     const asset = runtimeReleaseAsset('uv', 'linux', 'x64', 'glibc');
-    await installRuntimeRelease('uv', join(root, 'uv'), serving(asset, archiveFor(asset, false)).download, 'linux', 'x64', 'glibc');
+    await installRuntimeRelease('uv', join(root, 'uv'), serving(asset, archiveFor(asset, false)).download, 'linux', 'x64', 'glibc', runs);
     expect(readdirSync(root)).toEqual(['uv']);
   });
 
@@ -458,9 +460,150 @@ describe('verified runtime release installation', () => {
     const asset = runtimeReleaseAsset('bun', 'linux', 'x64', 'glibc');
     const destination = join(root, 'bun');
     mkdirSync(destination);
-    await expect(installRuntimeRelease('bun', destination, serving(asset).download, 'linux', 'x64', 'glibc')).rejects.toThrow();
+    await expect(installRuntimeRelease('bun', destination, serving(asset).download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow();
     expect(readdirSync(root)).toEqual(['bun']);
     expect(readdirSync(destination)).toEqual([]);
+  });
+
+  describe('only installs a build that runs here', () => {
+    const bunX64 = 'bun-linux-x64.zip';
+    const bunBaseline = 'bun-linux-x64-baseline.zip';
+    const base = 'https://github.com/oven-sh/bun/releases/latest/download/';
+
+    function servingBun(assets: Record<string, Buffer>, checksums?: string) {
+      const downloads: string[] = [];
+      const shasums = checksums ?? Object.entries(assets).map(([name, archive]) => `${sha256(archive)}  ${name}`).join('\n') + '\n';
+      const download: RuntimeReleaseAssetDownload = async url => {
+        downloads.push(url.slice(base.length));
+        if (url === `${base}SHASUMS256.txt`) return Buffer.from(shasums);
+        const name = url.slice(base.length);
+        if (assets[name]) return assets[name];
+        throw new Error(`Unexpected download: ${url}`);
+      };
+      return { download, downloads };
+    }
+
+    it('falls back to the baseline build, verified against its own entry, when the x64 build does not run', async () => {
+      const baselineBinary = Buffer.from('baseline bun');
+      const baselineArchive = zipOf({ 'bun-linux-x64-baseline/bun': baselineBinary });
+      const { download, downloads } = servingBun({ [bunX64]: archiveFor(bunX64), [bunBaseline]: baselineArchive });
+      const probed: string[] = [];
+      const destination = join(root, 'bin', 'bun');
+
+      await installRuntimeRelease('bun', destination, download, 'linux', 'x64', 'glibc', {
+        isRosettaTranslated: () => false,
+        probeExecutable: path => {
+          probed.push(readFileSync(path, 'utf8'));
+          expect(dirname(path)).not.toBe(dirname(destination));
+          expect(existsSync(destination)).toBe(false);
+          return readFileSync(path).equals(baselineBinary);
+        },
+      });
+
+      expect(readFileSync(destination)).toEqual(baselineBinary);
+      expect(probed).toEqual([executable.toString('utf8'), 'baseline bun']);
+      expect(downloads).toEqual(['SHASUMS256.txt', bunX64, bunBaseline]);
+      expect(readdirSync(dirname(destination))).toEqual(['bun']);
+    });
+
+    it('picks the musl baseline on musl Linux', async () => {
+      const musl = 'bun-linux-x64-musl.zip';
+      const muslBaseline = 'bun-linux-x64-musl-baseline.zip';
+      const { download, downloads } = servingBun({ [musl]: archiveFor(musl), [muslBaseline]: archiveFor(muslBaseline) });
+      let calls = 0;
+      await installRuntimeRelease('bun', join(root, 'bun'), download, 'linux', 'x64', 'musl', {
+        isRosettaTranslated: () => false,
+        probeExecutable: () => ++calls === 2,
+      });
+      expect(downloads).toEqual(['SHASUMS256.txt', musl, muslBaseline]);
+      expect(runtimeReleaseAsset('bun', 'win32', 'x64', 'glibc', true)).toBe('bun-windows-x64-baseline.zip');
+      expect(runtimeReleaseAsset('bun', 'darwin', 'x64', 'glibc', true)).toBe('bun-darwin-x64-baseline.zip');
+      expect(() => runtimeReleaseAsset('bun', 'linux', 'arm64', 'glibc', true)).toThrow('No baseline bun');
+      expect(() => runtimeReleaseAsset('uv', 'linux', 'x64', 'glibc', true)).toThrow('No baseline uv');
+    });
+
+    it('aborts and keeps the existing binary when the baseline build does not run either', async () => {
+      const destination = join(root, 'bun');
+      writeFileSync(destination, 'existing binary');
+      const { download } = servingBun({ [bunX64]: archiveFor(bunX64), [bunBaseline]: archiveFor(bunBaseline) });
+      await expect(installRuntimeRelease('bun', destination, download, 'linux', 'x64', 'glibc', {
+        isRosettaTranslated: () => false,
+        probeExecutable: () => false,
+      })).rejects.toThrow(`${bunX64} and ${bunBaseline} verified but \`bun --version\` did not run on this machine; nothing was installed`);
+      expect(readFileSync(destination, 'utf8')).toBe('existing binary');
+      expect(readdirSync(root)).toEqual(['bun']);
+    });
+
+    it('never falls back when the regular build fails verification', async () => {
+      const { download, downloads } = servingBun(
+        { [bunX64]: archiveFor(bunX64), [bunBaseline]: archiveFor(bunBaseline) },
+        `${'0'.repeat(64)}  ${bunX64}\n${sha256(archiveFor(bunBaseline))}  ${bunBaseline}\n`,
+      );
+      await expect(installRuntimeRelease('bun', join(root, 'bun'), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow('it was not opened');
+      expect(downloads).toEqual(['SHASUMS256.txt', bunX64]);
+      expect(readdirSync(root)).toEqual([]);
+    });
+
+    it('rejects a baseline build that fails its own checksum entry', async () => {
+      const baselineArchive = archiveFor(bunBaseline);
+      const { download } = servingBun(
+        { [bunX64]: archiveFor(bunX64), [bunBaseline]: baselineArchive },
+        `${sha256(archiveFor(bunX64))}  ${bunX64}\n${'0'.repeat(64)}  ${bunBaseline}\n`,
+      );
+      await expect(installRuntimeRelease('bun', join(root, 'bun'), download, 'linux', 'x64', 'glibc', {
+        isRosettaTranslated: () => false,
+        probeExecutable: () => false,
+      })).rejects.toThrow(`${bunBaseline} has SHA-256`);
+      expect(readdirSync(root)).toEqual([]);
+    });
+
+    it.each([
+      ['bun', 'bun-linux-aarch64.zip'],
+      ['uv', 'uv-aarch64-unknown-linux-gnu.tar.gz'],
+      ['uv', 'uv-x86_64-unknown-linux-gnu.tar.gz'],
+    ] as const)('%s aborts without a fallback when %s does not run', async (tool, asset) => {
+      const arch = asset.includes('aarch64') ? 'arm64' : 'x64';
+      const destination = join(root, tool);
+      writeFileSync(destination, 'existing binary');
+      const { download, downloads } = serving(asset);
+      await expect(installRuntimeRelease(tool, destination, download, 'linux', arch, 'glibc', {
+        isRosettaTranslated: () => false,
+        probeExecutable: () => false,
+      })).rejects.toThrow(`${asset} verified but \`${tool} --version\` did not run on this machine`);
+      expect(downloads).toHaveLength(2);
+      expect(readFileSync(destination, 'utf8')).toBe('existing binary');
+      expect(readdirSync(root)).toEqual([tool]);
+    });
+
+    it.each([
+      ['bun', 'bun-darwin-aarch64.zip'],
+      ['uv', 'uv-aarch64-apple-darwin.tar.gz'],
+    ] as const)('installs the native %s build for an x64 process under Rosetta', async (tool, asset) => {
+      const { download, downloads } = serving(asset);
+      await installRuntimeRelease(tool, join(root, tool), download, 'darwin', 'x64', 'glibc', {
+        isRosettaTranslated: () => true,
+        probeExecutable: () => true,
+      });
+      expect(downloads[downloads.length - 1]).toEndWith(`/${asset}`);
+      expect(readFileSync(join(root, tool))).toEqual(executable);
+    });
+
+    it('only asks about Rosetta for an x64 process on macOS', async () => {
+      let asked = 0;
+      const isRosettaTranslated = () => { asked++; return true; };
+      for (const [platform, arch, asset] of [
+        ['linux', 'x64', 'bun-linux-x64.zip'],
+        ['win32', 'x64', 'bun-windows-x64.zip'],
+        ['darwin', 'arm64', 'bun-darwin-aarch64.zip'],
+      ] as const) {
+        const { download } = serving(asset);
+        await installRuntimeRelease('bun', join(root, platform, 'bun'), download, platform, arch, 'glibc', { isRosettaTranslated, probeExecutable: () => true });
+      }
+      expect(asked).toBe(0);
+      const { download, downloads } = serving('bun-darwin-x64.zip');
+      await installRuntimeRelease('bun', join(root, 'native', 'bun'), download, 'darwin', 'x64', 'glibc', { isRosettaTranslated: () => false, probeExecutable: () => true });
+      expect(downloads[1]).toEndWith('/bun-darwin-x64.zip');
+    });
   });
 
   it.each(['bun', 'uv'] as const)('%s preserves verification ABORT diagnostics and manual remediation with timers disabled', tool => {
