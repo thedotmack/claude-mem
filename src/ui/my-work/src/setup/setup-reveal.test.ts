@@ -16,37 +16,34 @@ const goalItem = (id: string, rank: number) => ({ id, task: `Focus area: ${id}`,
 
 describe('the Reveal from the live snapshot', () => {
   it('nothing landed yet: every set is still extracting', () => {
-    assert.deepEqual(revealFromSnapshot(base()), { goalCount: null, workCount: null, ruleCount: null, focusAreas: null, requests: [], requestReadErrorCount: 0 })
+    assert.deepEqual(revealFromSnapshot(base()), { goals: null, work: null, rules: null, focusAreas: null, requests: [], requestReadErrorCount: 0 })
   })
-  // The Reveal reads these three sets only to tell an empty scan from one still extracting (design pass Phase 12), so it
-  // gets how many landed, every one counted.
-  it('goals land first, counted', () => {
+  it('goals land first, in rank order, with the typed minute', () => {
     const goals = { listId: 'l', listName: 'owner-goals', history: false, project: 'p', updatedAt: '', periodStart: null, periodEnd: null, summary: null, generatedAt: '2026-10-22T00:00:00Z', windowDays: 30, sourcePromptCount: 9, mapPath: null, areas: [goalItem('second', 2), goalItem('first', 1)], asks: [] }
     const reveal = revealFromSnapshot(base({ goals }))
-    assert.equal(reveal.goalCount, 2)
-    assert.equal(reveal.workCount, null)
+    assert.deepEqual(reveal.goals, [{ id: 'first', rank: 1, title: 'first', timesAsked: 3, latestAt: '10-21 17:42' }, { id: 'second', rank: 2, title: 'second', timesAsked: 3, latestAt: '10-21 17:42' }])
+    assert.equal(reveal.work, null)
   })
-  it('work lands from the request groups, counted', () => {
+  it('work lands from the request groups, as the worker orders them; a review without evidence has no bar', () => {
     const work = [
       { groupId: 'g_new', title: 'New thing', platform: 'codex', lastActiveAt: '2026-10-21T17:42:00.000Z', progressPercent: 40 },
       { groupId: 'g_old', title: 'Old thing', platform: 'claude', lastActiveAt: '2026-10-19T11:05:00.000Z', progressPercent: null },
     ]
     const reveal = revealFromSnapshot(base({ setup: { extraction: extraction('running'), work } }))
-    assert.equal(reveal.workCount, 2)
-    assert.equal(reveal.ruleCount, null)
+    assert.deepEqual(reveal.work?.map((item) => [item.id, item.title, item.agent, item.progressPercent, item.lastActiveAt]),
+      [['g_new', 'New thing', 'codex', 40, promptStamp('2026-10-21T17:42:00.000Z')], ['g_old', 'Old thing', 'claude', undefined, promptStamp('2026-10-19T11:05:00.000Z')]])
+    assert.equal(reveal.rules, null)
   })
-  it('rules land with the story; dismissed rules and unquoted ones do not count', () => {
+  it('rules land with the story, quoted; dismissed rules and unquoted ones stay out', () => {
     const rule = (ruleId: string, status: string, quotes: { at: string | null; quote: string; kind: string }[]) => ({ ruleId, scopeId: 'everywhere', scopeTier: 'everywhere' as const, scopeName: 'Everywhere', when: '', then: `Rule ${ruleId}`, setBy: 'learned' as const, status: status as 'on', kind: 'directive', source: 'request-progress', timesSeen: 1, latestAt: null, quotes, replacedBy: null, replacedAt: null, savedAt: null })
     const quote = [{ at: '2026-10-20T10:00:00.000Z', quote: 'never open a draft PR', kind: 'directive' }]
     const reveal = revealFromSnapshot(base({ story: { groups: 1, story: { narrative: 'x', writtenAt: null } }, rules: [rule('kept', 'suggested', quote), rule('gone', 'dismissed', quote), rule('bare', 'on', [])] }))
-    assert.equal(reveal.ruleCount, 1)
-    // The story alone lands the rules, with none to count yet.
-    assert.equal(revealFromSnapshot(base({ story: { groups: 1, story: { narrative: 'x', writtenAt: null } } })).ruleCount, 0)
+    assert.deepEqual(reveal.rules, [{ id: 'kept', text: 'Rule kept', quote: 'never open a draft PR', quotedAt: promptStamp('2026-10-20T10:00:00.000Z') }])
   })
   it('a finished run leaves the sets it found nothing for empty, not loading', () => {
-    assert.deepEqual(revealFromSnapshot(base({ setup: { extraction: extraction('ok') } })), { goalCount: 0, workCount: 0, ruleCount: 0, focusAreas: [], requests: [], requestReadErrorCount: 0 })
-    assert.deepEqual(revealFromSnapshot(base({ setup: { extraction: extraction('failed') } })), { goalCount: 0, workCount: 0, ruleCount: 0, focusAreas: [], requests: [], requestReadErrorCount: 0 })
-    assert.deepEqual(revealFromSnapshot(base({ setup: { extraction: extraction('waiting-for-agent') } })), { goalCount: null, workCount: null, ruleCount: null, focusAreas: null, requests: [], requestReadErrorCount: 0 })
+    assert.deepEqual(revealFromSnapshot(base({ setup: { extraction: extraction('ok') } })), { goals: [], work: [], rules: [], focusAreas: [], requests: [], requestReadErrorCount: 0 })
+    assert.deepEqual(revealFromSnapshot(base({ setup: { extraction: extraction('failed') } })), { goals: [], work: [], rules: [], focusAreas: [], requests: [], requestReadErrorCount: 0 })
+    assert.deepEqual(revealFromSnapshot(base({ setup: { extraction: extraction('waiting-for-agent') } })), { goals: null, work: null, rules: null, focusAreas: null, requests: [], requestReadErrorCount: 0 })
   })
   it('a saved focus area lands before work or rules, preserving its id, owner order, words and scope', () => {
     const area = (focusAreaId: string, ownerRank: number): WorkViewFocusArea => ({
@@ -64,8 +61,8 @@ describe('the Reveal from the live snapshot', () => {
     assert.equal(reveal.focusAreas?.[0].about, 'The viewer and its onboarding payoff.')
     assert.deepEqual(reveal.focusAreas?.[0].quotes, [{ quote: 'ship it', at: '10-21 17:42' }])
     assert.equal(reveal.focusAreas?.[0].timesAsked, 3)
-    assert.equal(reveal.workCount, null)
-    assert.equal(reveal.ruleCount, null)
+    assert.equal(reveal.work, null)
+    assert.equal(reveal.rules, null)
   })
   it('request membership uses recorded placement and merge targets; similar words never create a placement', () => {
     const fixture = JSON.parse(readFileSync(new URL('../../test-fixtures/work-view-snapshot.trimmed.json', import.meta.url), 'utf8')) as SnapshotWithSetup
@@ -101,16 +98,6 @@ describe('the Reveal from the live snapshot', () => {
     ] })
     assert.equal(reveal.requestReadErrorCount, 1)
     assert.deepEqual(reveal.requests?.map((request) => request.id), ['readable'])
-  })
-})
-
-describe('promptStamp', () => {
-  // The stamp the Reveal's "Latest" prompts print (formatPromptDay reads it); the work rows that printed it went.
-  it('writes the local month, day and minute, and nothing for a missing or unreadable time', () => {
-    const at = new Date(2026, 9, 21, 7, 5)
-    assert.equal(promptStamp(at.toISOString()), '10-21 07:05')
-    assert.equal(promptStamp(at.getTime()), '10-21 07:05')
-    for (const missing of [null, undefined, '', 'not a time']) assert.equal(promptStamp(missing), '')
   })
 })
 

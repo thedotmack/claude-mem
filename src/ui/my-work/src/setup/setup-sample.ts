@@ -2,8 +2,7 @@
 // nothing else imports this file. Invented work for a made-up person; no real prompts or history.
 // `&sample=new` shows a new install (no claude-mem history: no efficiency percent, no import step).
 // `&scan=<percent>` holds the scan at that percent, for screenshots.
-// `&scan=consent|failed|unstarted` stops the scan at the upload question, at a failure partway, or at a failure before it
-// read anything (each retry or answer then goes on).
+// `&scan=consent|failed` stops the scan at the upload question or at a failure (each retry or answer then goes on).
 // `&fail=install|checkout|import|installer|choice|stop` makes that hand-off fail once, so its error can be seen; the retry
 // works. `choice` is the worker refusing the storage choice and `stop` is Stop import getting no answer (hand-off alerts);
 // `import` is cmem.ai refusing the run's last batch; the others are reports from the installer.
@@ -12,7 +11,6 @@
 // first batch until the person stops it, for screenshots of Finish Setup's "An import is already running.".
 import { SetupRequestError, type HistoryImportProgress, type MemoryResult, type SetupChoice, type SetupData, type SetupSource } from './setup-data'
 import type { InstallerStage } from './setup-flow'
-import type { SampleFailure, SampleScanStop } from './setup-sample-stops'
 import { SAMPLE_REQUESTS } from '../data'
 import { SAMPLE_FOCUS_AREAS } from '../data-goals'
 import { HISTORY_IMPORT_BATCH, historyImportRunning } from '../../../../shared/setup-funnel.ts'
@@ -39,18 +37,21 @@ const AGENTS = [
   { id: 'gemini-cli', label: 'Gemini CLI', prompts: 23, detectAt: 0.46 },
 ]
 
-/** The sample's goals: their titles are the workspace's suggestion chips, and the Reveal counts them. */
-const GOAL_TITLES = [
-  'Ship the new onboarding flow before the beta invites go out',
-  'Make the invoice export match what accounting already uses',
-  'Keep the mobile app fast on older phones',
+const GOALS: SetupData['reveal']['goals'] = [
+  { id: 'g1', rank: 1, title: 'Ship the new onboarding flow before the beta invites go out', timesAsked: 9, latestAt: '10-21 17:42' },
+  { id: 'g2', rank: 2, title: 'Make the invoice export match what accounting already uses', timesAsked: 5, latestAt: '10-19 11:05' },
+  { id: 'g3', rank: 3, title: 'Keep the mobile app fast on older phones', timesAsked: 3, latestAt: '10-14 09:30' },
 ]
-/**
- * How many request groups and rules the sample's extraction saves after its goals (invented, like everything here). The
- * Reveal shows neither since design pass Phase 12; it reads only that each set landed and is not empty.
- */
-const SAMPLE_WORK_COUNT = 3
-const SAMPLE_RULE_COUNT = 3
+const WORK: SetupData['reveal']['work'] = [
+  { id: 'w1', title: 'Rebuild the signup screens with the new copy', agent: 'claude', lastActiveAt: '10-21 17:42' },
+  { id: 'w2', title: 'Add CSV and QuickBooks formats to invoice export', agent: 'codex', lastActiveAt: '10-19 11:05' },
+  { id: 'w3', title: 'Find why the feed stutters on scroll', agent: 'gemini', lastActiveAt: '10-14 09:30' },
+]
+const RULES: SetupData['reveal']['rules'] = [
+  { id: 'r1', text: 'Run the tests before saying something is done.', quote: 'always run the tests before you tell me it works', quotedAt: '10-20 15:12' },
+  { id: 'r2', text: 'Keep pull requests small and focused on one change.', quote: 'one change per PR, please', quotedAt: '10-17 10:48' },
+  { id: 'r3', text: 'Never add a new dependency without asking.', quote: 'never pull in a new package without checking with me', quotedAt: '10-12 16:03' },
+]
 
 const RECORDS: MemoryResult[] = [
   { id: 'm1', title: 'Signup screens ready for review', body: 'The three signup screens use the new copy. The email step now validates on blur, and the beta invite link opens straight into step two.', project: 'Onboarding', agent: 'Claude Code', session: 'Signup rebuild', date: '2026-10-21' },
@@ -58,6 +59,10 @@ const RECORDS: MemoryResult[] = [
   { id: 'm3', title: 'Feed stutter traced to image decoding', body: 'Large thumbnails were decoded on the main thread. Moving decoding off the main thread brought scrolling back to 60 fps on the test phone.', project: 'Mobile app', agent: 'Gemini CLI', session: 'Feed performance', date: '2026-10-14' },
 ]
 
+/** Where `&scan=` stops the sample scan instead of finishing it. */
+export type SampleScanStop = 'consent' | 'failed'
+/** Which hand-off `&fail=` makes fail once. */
+export type SampleFailure = 'install' | 'checkout' | 'import' | 'installer' | 'choice' | 'stop'
 /** Invented failure words for the sample, shaped like the worker's own. */
 const SAMPLE_FAILURE_WORDS: Record<SampleFailure | 'scan', string> = {
   scan: 'Hosted setup failed (HTTP 503): The anonymous daily budget has been reached.',
@@ -110,7 +115,7 @@ function sampleData(newInstall: boolean, waitingForAgent: boolean, fail: SampleF
       },
     },
     scan: { agents: [], percent: 0, phase: 'reading', done: false, error: null, improveProduct: true, uploadedAgents: null },
-    reveal: { goalCount: null, workCount: null, ruleCount: null, focusAreas: null, requests: [] },
+    reveal: { goals: null, work: null, rules: null, focusAreas: null, requests: [] },
     extraction: waitingForAgent ? { state: 'waiting-for-agent', step: null } : null,
     recentPrompts: RECENT_PROMPTS,
     checkout: null,
@@ -119,7 +124,7 @@ function sampleData(newInstall: boolean, waitingForAgent: boolean, fail: SampleF
     detectedTools: ['claude-code', 'codex', 'chatgpt'],
     history: newInstall ? null : { projects: 3, sessions: 24, observations: 128 },
     historyImport: null,
-    suggestions: GOAL_TITLES,
+    suggestions: GOALS!.map((goal) => goal.title),
   }
 }
 
@@ -129,7 +134,7 @@ function sampleData(newInstall: boolean, waitingForAgent: boolean, fail: SampleF
  */
 const SAMPLE_FAIL_AT_PERCENT = 40
 
-/** Plays the scan, then lands the goals with the focus areas, the work with the requests, then the rules, as the worker does. */
+/** Plays the scan, then lands Goals, Work and Rules one after another, as the live screen will. */
 export function createSampleSetupSource(newInstall: boolean, holdScanAtPercent: number | null, waitingForAgent = false,
   { scanStop, fail, installer = false, importRunning = false }: { scanStop?: SampleScanStop; fail?: SampleFailure; installer?: boolean; importRunning?: boolean } = {}): SetupSource {
   let data = sampleData(newInstall, waitingForAgent, fail, installer)
@@ -158,9 +163,9 @@ export function createSampleSetupSource(newInstall: boolean, holdScanAtPercent: 
   let stopAt = scanStop
   const land = () => {
     if (waitingForAgent) return
-    setTimeout(() => publish({ reveal: { ...data.reveal, goalCount: GOAL_TITLES.length, focusAreas: [...SAMPLE_FOCUS_AREAS] } }), REVEAL_GAP_MS)
-    setTimeout(() => publish({ reveal: { ...data.reveal, workCount: SAMPLE_WORK_COUNT, requests: [...SAMPLE_REQUESTS] } }), REVEAL_GAP_MS * 2)
-    setTimeout(() => publish({ reveal: { ...data.reveal, ruleCount: SAMPLE_RULE_COUNT } }), REVEAL_GAP_MS * 3)
+    setTimeout(() => publish({ reveal: { ...data.reveal, goals: GOALS, focusAreas: [...SAMPLE_FOCUS_AREAS] } }), REVEAL_GAP_MS)
+    setTimeout(() => publish({ reveal: { ...data.reveal, work: WORK, requests: [...SAMPLE_REQUESTS] } }), REVEAL_GAP_MS * 2)
+    setTimeout(() => publish({ reveal: { ...data.reveal, rules: RULES } }), REVEAL_GAP_MS * 3)
   }
   let playing = false
   const play = () => {
@@ -172,13 +177,11 @@ export function createSampleSetupSource(newInstall: boolean, holdScanAtPercent: 
         id: agent.id, label: agent.label, detected: true, canRunSetup: true, cannotRunReason: null, uploadBytes: 0,
         prompts: Math.round(agent.prompts * Math.min(1, (share - agent.detectAt) / (0.9 - agent.detectAt))),
       }))
-      // `unstarted`: the first tick fails, before any tool was read, as a scan that could not start reports (0%).
-      if ((stopAt === 'failed' && share * 100 >= SAMPLE_FAIL_AT_PERCENT) || stopAt === 'unstarted') {
+      if (stopAt === 'failed' && share * 100 >= SAMPLE_FAIL_AT_PERCENT) {
         clearInterval(timer)
         playing = false
-        const unstarted = stopAt === 'unstarted'
         stopAt = undefined
-        publish({ scan: { ...data.scan, agents: unstarted ? [] : agents, percent: unstarted ? 0 : Math.floor(share * 100), phase: 'failed', done: true, error: SAMPLE_FAILURE_WORDS.scan } })
+        publish({ scan: { ...data.scan, agents, percent: Math.floor(share * 100), phase: 'failed', done: true, error: SAMPLE_FAILURE_WORDS.scan } })
         return
       }
       const done = share === 1
