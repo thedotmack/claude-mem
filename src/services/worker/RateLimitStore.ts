@@ -447,6 +447,16 @@ export interface QuotaGuardOptions {
    * not known; the rejection then stops the observer as before.
    */
   requestServed?: boolean;
+  /** Only the current SDK event can confirm that this request may spend extra usage. */
+  currentEvent?: RateLimitInfo;
+}
+
+function permitsExtraUsage(event: RateLimitInfo | undefined): boolean {
+  if (!event || event.overageStatus === 'rejected') return false;
+  const paidWindowStatus = event.rateLimitType === 'overage' ? event.status : undefined;
+  if (paidWindowStatus === 'rejected') return false;
+  const status = event.overageStatus ?? paidWindowStatus;
+  return status === 'allowed' || status === 'allowed_warning' || event.isUsingOverage === true;
 }
 
 /**
@@ -454,7 +464,8 @@ export interface QuotaGuardOptions {
  * (#5182): the overage-included bucket once spent, and extra usage when it is
  * disabled or spent. A rejection on them is a refusal only when the request
  * went unanswered. The main windows (five_hour, the weekly windows) are not
- * here: a rejection there is the provider refusing the account.
+ * here: their rejections are binding unless the observer opts into available
+ * extra usage.
  */
 const SERVED_REQUEST_ADVISORY_WINDOWS: ReadonlySet<RateLimitWindow> = new Set<RateLimitWindow>([
   'seven_day_overage_included',
@@ -525,12 +536,18 @@ export function shouldAbortForQuota(
     return resetsAtMs !== undefined && resetsAtMs <= now ? undefined : entry;
   };
 
-  for (const window of GUARDED_WINDOWS) {
+  // When Claude can bill extra usage, the included windows may all be full
+  // on a payable request. The paid window still has its own limit and reserve.
+  const windows: readonly RateLimitWindow[] =
+    settings.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE === 'true' && permitsExtraUsage(options.currentEvent)
+      ? ['overage']
+      : GUARDED_WINDOWS;
+  for (const window of windows) {
     const entry = liveEntry(window);
     const rejection = entry && providerRejection(window, entry, options);
     if (rejection) return rejection;
   }
-  for (const window of GUARDED_WINDOWS) {
+  for (const window of windows) {
     const entry = liveEntry(window);
     const guard = entry && localGuard(window, entry, utilizationThreshold(window, settings), now);
     if (guard) return guard;
