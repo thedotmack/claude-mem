@@ -6,7 +6,7 @@ import { activitySignature, buildAgentView, readAgentRecords } from './agent-vie
 import { reduceWorkState } from './work-state-reduce.mjs';
 import { buildSharedProjectionUpdates, applySharedProjection, decorateSharedView, isSharedProjectionValue } from './shared-projection.mjs';
 import { createSharedRecordReader, publishSharedRecords } from './shared-record-store.mjs';
-import { sharedRecordKey, sharedValueHash, sharedWorkListSql } from './shared-records.mjs';
+import { SHARED_WORK_MAX_UPDATES, sharedRecordKey, sharedValueHash, sharedWorkListSql } from './shared-records.mjs';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
 import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
@@ -57,6 +57,66 @@ function rawWrite(path, value) {
 }
 
 function removeFile(path) { try { unlinkSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; } }
+
+/**
+ * Split one save's changes into publish batches of at most `size` so that no prefix of whole batches claims a
+ * conversation for two groups. A replica applies a batch once its commit row arrives, and a sync page (500 ops) can end
+ * between two batches of one save, so it can hold the first batches until its next pull. A group change that takes a
+ * conversation therefore goes after the change that gives it up (a deleted or shrunk group), and changes that take from
+ * each other (a swap) form one unit that is not split across batches (strongly connected components, Tarjan). Only a
+ * unit larger than `size` is split.
+ */
+function membershipSafeBatches(changes, shared, size) {
+  if (changes.length <= size) return [changes];
+  const membersOf = record => record && !record.deleted && Array.isArray(record.value?.members) ? record.value.members : [];
+  const giver = new Map();
+  const taken = changes.map(change => {
+    if (change.kind !== 'group') return [];
+    const before = new Set(membersOf(shared.records.get(sharedRecordKey('group', change.key))));
+    const after = new Set(change.deleted ? [] : change.value?.members ?? []);
+    return { before, after };
+  }).map((claims, index) => {
+    if (!claims.before) return [];
+    for (const member of claims.before) if (!claims.after.has(member)) giver.set(member, index);
+    return [...claims.after].filter(member => !claims.before.has(member));
+  });
+  // Each change's prerequisites: the changes that give up a conversation it takes.
+  const edges = taken.map(members => [...new Set(members.filter(member => giver.has(member)).map(member => giver.get(member)))]);
+  // Tarjan emits a component after every component it reaches, so prerequisites come first.
+  const order = changes.map(() => -1), low = [], onStack = [], stack = [], units = [];
+  let counter = 0;
+  const visit = node => { order[node] = low[node] = counter++; stack.push(node); onStack[node] = true; };
+  for (let root = 0; root < changes.length; root++) {
+    if (order[root] !== -1) continue;
+    visit(root);
+    const work = [[root, 0]];
+    while (work.length) {
+      const frame = work.at(-1), node = frame[0];
+      if (frame[1] < edges[node].length) {
+        const target = edges[node][frame[1]++];
+        if (order[target] === -1) { visit(target); work.push([target, 0]); }
+        else if (onStack[target]) low[node] = Math.min(low[node], order[target]);
+        continue;
+      }
+      work.pop();
+      if (work.length) low[work.at(-1)[0]] = Math.min(low[work.at(-1)[0]], low[node]);
+      if (low[node] !== order[node]) continue;
+      const unit = [];
+      let member;
+      do { member = stack.pop(); onStack[member] = false; unit.push(member); } while (member !== node);
+      units.push(unit.sort((a, b) => a - b));
+    }
+  }
+  const batches = [[]];
+  for (const unit of units) {
+    if (batches.at(-1).length + unit.length > size) batches.push([]);
+    for (const index of unit) {
+      if (batches.at(-1).length === size) batches.push([]);
+      batches.at(-1).push(changes[index]);
+    }
+  }
+  return batches.filter(batch => batch.length);
+}
 
 /**
  * Local files are compatibility caches. Their observed/base hashes and pending
@@ -244,9 +304,19 @@ export class SharedLedgerAdapter {
         if (!Object.hasOwn(prior.bases, key) && existing
           && sharedValueHash(change.kind, change.key, change.value, change.deleted) === (existing.valueHash ?? existing.hash)) change.expectedHash = existing.hash;
       }
-      const result = publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project, updates: changes, validateValue: isSharedProjectionValue, reader: this.sharedReader(), readState: shared });
+      // One publish takes at most SHARED_WORK_MAX_UPDATES records, and request-groups.json alone can hold more
+      // (every group and every ignored conversation is a record). Publish it in batches inside this transaction, so a
+      // refusal in any batch still saves nothing. Only the first batch can pass readState: it must be read with nothing
+      // written since, so each later batch reads again; its records' expectedHash still holds the bases read above.
+      // A replica can apply the first batches before the rest, so they are ordered to never claim a conversation twice.
+      const reader = this.sharedReader();
+      let published = 0;
+      for (const [index, batch] of membershipSafeBatches(changes, shared, SHARED_WORK_MAX_UPDATES).entries()) {
+        published += publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project,
+          updates: batch, validateValue: isSharedProjectionValue, reader, ...(index === 0 ? { readState: shared } : {}) }).changed;
+      }
       this.remember(name, value, updates, this.shared(), true, value === null);
-      if (result.changed) changed = { rules: changes.some(change => change.kind === 'story') };
+      if (published) changed = { rules: changes.some(change => change.kind === 'story') };
     }).immediate(); }
     catch (error) {
       if (!isTransientSqliteBusy(error)) throw error;
@@ -390,8 +460,8 @@ export class SharedLedgerAdapter {
       throw new Error('Shared My Work has a conflicting decision; retained the previous complete state');
     }
     const safe = updates;
-    for (let offset = 0; offset < safe.length; offset += 512) {
-      changed += publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project, updates: safe.slice(offset, offset + 512), validateValue: isSharedProjectionValue, reader: this.sharedReader() }).changed;
+    for (let offset = 0; offset < safe.length; offset += SHARED_WORK_MAX_UPDATES) {
+      changed += publishSharedRecords(this.db, { deviceId: this.deviceId, project: this.project, updates: safe.slice(offset, offset + SHARED_WORK_MAX_UPDATES), validateValue: isSharedProjectionValue, reader: this.sharedReader() }).changed;
     }
     if (changed) this.notify({ rules: safe.some(update => update.kind === 'story') });
     if (changed) this.lastSignature = null;
