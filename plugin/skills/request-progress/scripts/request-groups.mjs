@@ -1377,6 +1377,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_ONLINE_SIGNUP_AT: "",
         CLAUDE_MEM_ONLINE_SIGNUP_SENT: "",
         // 'true' once the waitlist accepted it, 'false' to retry next install
+        CLAUDE_MEM_CLAUDE_AUTO_MEMORY_DISABLED: "",
+        // 'true' when install wrote CLAUDE_CODE_DISABLE_AUTO_MEMORY itself; uninstall removes only then
         CLAUDE_MEM_PRO_PLAN: "",
         // 'trial' | 'pro' | 'none' — plan reported by the poll on ready
         CLAUDE_MEM_PRO_FALLBACK_AT: "",
