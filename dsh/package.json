@@ -1,6 +1,6 @@
 {
   "name": "@claude-mem/dsh",
-  "version": "17.2.3",
+  "version": "17.2.4",
   "private": true,
   "description": "First-party DeepSeek Harness memory integration, based on Bleed00/dsh-claude-mem",
   "type": "module",
