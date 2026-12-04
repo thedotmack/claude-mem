@@ -281,6 +281,239 @@
       }
     }
 
+    /* Readable palettes (the theme presets both apps offer): a warm page for long reading, two neutral ones and the
+       designer's warm tint. Each sets every token the stylesheet reads, so no green cast survives from the theme under
+       it. Each belongs to one theme (PALETTE_THEMES in src/ui/theme-appearance.ts) and applies only under it: picking a
+       palette also picks its theme, and switching the theme afterwards shows that theme's own palette, never a mix. */
+
+    [data-theme="light"][data-palette="warm-cream"] {
+      --color-bg-primary: #f5f2eb;
+      --color-bg-secondary: #ece7dc;
+      --color-bg-tertiary: #ece7dc;
+      --color-bg-header: #fffdf8;
+      --color-bg-card: #fffdf8;
+      --color-bg-card-hover: #ece7dc;
+      --color-bg-input: #fffdf8;
+      --color-bg-button: #4a3828;
+      --color-bg-button-hover: #3d2e21;
+      --color-bg-control-hover: #ece7dc;
+      --color-bg-scrollbar-track: #f5f2eb;
+      --color-bg-scrollbar-thumb: #cfc7b8;
+      --color-bg-scrollbar-thumb-hover: #8a8174;
+      --color-border-primary: #d6cec0;
+      --color-border-secondary: #e3dccf;
+      --color-border-control: #8a8174;
+      --color-border-hover: #6b6256;
+      --color-border-focus: #8a4b2f;
+      --color-border-observation: #c9b6a0;
+      --color-text-primary: #202020;
+      --color-text-secondary: #5c554b;
+      --color-text-tertiary: #6d655a;
+      --color-text-header: #202020;
+      --color-text-title: #202020;
+      --color-text-button: #fbf8f1;
+      --color-accent-primary: #8a4b2f;
+      --color-accent-focus: #8a4b2f;
+      --color-accent-success: #3f6b44;
+      --color-accent-error: #a33733;
+      --color-tone-green: #3f6b44;
+      --color-tone-green-bg: #e2ebdf;
+      --color-tone-blue: #3d6477;
+      --color-tone-blue-bg: #e0e9ed;
+      --color-tone-purple: #76516b;
+      --color-tone-purple-bg: #eee4e9;
+      --color-tone-amber: #7b511a;
+      --color-tone-amber-bg: #f5e8d2;
+      --color-tone-brand: #a6472b;
+      --color-tone-brand-bg: #f5e4d9;
+      --color-brand-mark: #d86441;
+      --color-skeleton-base: #e3dccf;
+      --shadow-focus: 0 0 0 2px rgba(138, 75, 47, 0.3);
+      --shadow-panel: 0 2px 4px rgba(61, 46, 33, 0.04);
+      --color-log-debug: #5c554b;
+      --color-log-info: #3d6477;
+      --color-log-warn: #7b511a;
+      --color-log-error: #a33733;
+      --color-log-success: #3f6b44;
+      --color-log-component: #76516b;
+      --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    [data-theme="light"][data-palette="neutral-light"] {
+      --color-bg-primary: #fafafa;
+      --color-bg-secondary: #f0f0f0;
+      --color-bg-tertiary: #f0f0f0;
+      --color-bg-header: #ffffff;
+      --color-bg-card: #ffffff;
+      --color-bg-card-hover: #f0f0f0;
+      --color-bg-input: #ffffff;
+      --color-bg-button: #242424;
+      --color-bg-button-hover: #333333;
+      --color-bg-control-hover: #f0f0f0;
+      --color-bg-scrollbar-track: #fafafa;
+      --color-bg-scrollbar-thumb: #d4d4d4;
+      --color-bg-scrollbar-thumb-hover: #7a7a7a;
+      --color-border-primary: #d4d4d4;
+      --color-border-secondary: #e5e5e5;
+      --color-border-control: #7a7a7a;
+      --color-border-hover: #525252;
+      --color-border-focus: #1f5d8a;
+      --color-border-observation: #c4c4c4;
+      --color-text-primary: #242424;
+      --color-text-secondary: #525252;
+      --color-text-tertiary: #616161;
+      --color-text-header: #242424;
+      --color-text-title: #242424;
+      --color-text-button: #fafafa;
+      --color-accent-primary: #1f5d8a;
+      --color-accent-focus: #1f5d8a;
+      --color-accent-success: #2f6b3a;
+      --color-accent-error: #a33733;
+      --color-tone-green: #2f6b3a;
+      --color-tone-green-bg: #e3eee5;
+      --color-tone-blue: #285d72;
+      --color-tone-blue-bg: #e1ebf0;
+      --color-tone-purple: #654a73;
+      --color-tone-purple-bg: #eee6f0;
+      --color-tone-amber: #784b09;
+      --color-tone-amber-bg: #f7ecd6;
+      --color-tone-brand: #a94b2d;
+      --color-tone-brand-bg: #f7e8e1;
+      --color-brand-mark: #d86441;
+      --color-skeleton-base: #e5e5e5;
+      --shadow-focus: 0 0 0 2px rgba(31, 93, 138, 0.3);
+      --shadow-panel: 0 2px 4px rgba(31, 41, 31, 0.035);
+      --color-log-debug: #525252;
+      --color-log-info: #285d72;
+      --color-log-warn: #784b09;
+      --color-log-error: #a33733;
+      --color-log-success: #2f6b3a;
+      --color-log-component: #654a73;
+      --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    [data-theme="light"][data-palette="warm-tint"] {
+      --color-bg-primary: #edd1b0;
+      --color-bg-secondary: #e4c39c;
+      --color-bg-tertiary: #e4c39c;
+      --color-bg-header: #f8e4cc;
+      --color-bg-card: #f8e4cc;
+      --color-bg-card-hover: #e4c39c;
+      --color-bg-input: #f8e4cc;
+      --color-bg-button: #4a2f1c;
+      --color-bg-button-hover: #3b2516;
+      --color-bg-control-hover: #e4c39c;
+      --color-bg-scrollbar-track: #edd1b0;
+      --color-bg-scrollbar-thumb: #c3a47f;
+      --color-bg-scrollbar-thumb-hover: #8a6b46;
+      --color-border-primary: #c9a77d;
+      --color-border-secondary: #d8bb95;
+      --color-border-control: #8a6b46;
+      --color-border-hover: #6f5330;
+      --color-border-focus: #6f4324;
+      --color-border-observation: #c9a77d;
+      --color-text-primary: #202020;
+      --color-text-secondary: #4a3a2b;
+      --color-text-tertiary: #5b4938;
+      --color-text-header: #202020;
+      --color-text-title: #202020;
+      --color-text-button: #fff8ee;
+      --color-accent-primary: #6f3b16;
+      --color-accent-focus: #6f4324;
+      --color-accent-success: #2f5b34;
+      --color-accent-error: #8f2f2b;
+      --color-tone-green: #2f5b34;
+      --color-tone-green-bg: #e2e7d4;
+      --color-tone-blue: #355a6b;
+      --color-tone-blue-bg: #dfe6e5;
+      --color-tone-purple: #6b455f;
+      --color-tone-purple-bg: #eadde0;
+      --color-tone-amber: #714511;
+      --color-tone-amber-bg: #f1dfbf;
+      --color-tone-brand: #8f3c21;
+      --color-tone-brand-bg: #f0d9c8;
+      --color-brand-mark: #b9502f;
+      --color-skeleton-base: #d8bb95;
+      --shadow-focus: 0 0 0 2px rgba(111, 67, 36, 0.3);
+      --shadow-panel: 0 2px 4px rgba(74, 47, 28, 0.05);
+      --color-log-debug: #4a3a2b;
+      --color-log-info: #355a6b;
+      --color-log-warn: #714511;
+      --color-log-error: #8f2f2b;
+      --color-log-success: #2f5b34;
+      --color-log-component: #6b455f;
+      --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    [data-theme="dark"][data-palette="neutral-dark"] {
+      --color-bg-primary: #22252a;
+      --color-bg-secondary: #2d3138;
+      --color-bg-tertiary: #2d3138;
+      --color-bg-header: #282c32;
+      --color-bg-card: #282c32;
+      --color-bg-card-hover: #2d3138;
+      --color-bg-input: #282c32;
+      --color-bg-button: #e0e0e0;
+      --color-bg-button-hover: #d0d0d0;
+      --color-bg-control-hover: #2d3138;
+      --color-bg-scrollbar-track: #22252a;
+      --color-bg-scrollbar-thumb: #444a52;
+      --color-bg-scrollbar-thumb-hover: #818a94;
+      --color-border-primary: #444a52;
+      --color-border-secondary: #343a41;
+      --color-border-control: #818a94;
+      --color-border-hover: #b8c0c9;
+      --color-border-focus: #a9c7e8;
+      --color-border-observation: #46535f;
+      --color-text-primary: #e0e0e0;
+      --color-text-secondary: #b8c0c9;
+      --color-text-tertiary: #aab3bc;
+      --color-text-header: #e0e0e0;
+      --color-text-title: #e0e0e0;
+      --color-text-button: #22252a;
+      --color-accent-primary: #9cc7f0;
+      --color-accent-focus: #a9c7e8;
+      --color-accent-success: #98d6a6;
+      --color-accent-error: #f39a96;
+      --color-tone-green: #98d6a6;
+      --color-tone-green-bg: #2b3a31;
+      --color-tone-blue: #a9cbe3;
+      --color-tone-blue-bg: #293740;
+      --color-tone-purple: #d3bfe0;
+      --color-tone-purple-bg: #36303d;
+      --color-tone-amber: #e5cf9f;
+      --color-tone-amber-bg: #373328;
+      --color-tone-brand: #eaa88d;
+      --color-tone-brand-bg: #372d28;
+      --color-brand-mark: #d86441;
+      --color-skeleton-base: #343a41;
+      --shadow-focus: 0 0 0 2px rgba(169, 199, 232, 0.25);
+      --shadow-panel: 0 0 #0000;
+      --color-log-debug: #b8c0c9;
+      --color-log-info: #a9cbe3;
+      --color-log-warn: #e5cf9f;
+      --color-log-error: #f39a96;
+      --color-log-success: #98d6a6;
+      --color-log-component: #d3bfe0;
+      --font-sans: 'Geist Variable', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-terminal: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    /* Font choices replace only the words' face; Geist Mono keeps ids, times and logs. */
+    [data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    [data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif; }
+    [data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+    /* Reading sizes: Memory's type sizes are the fixed sheet above (tests/viewer/viewer-type-scale.test.ts), so here a
+       size choice made in My Work sets only the line height that goes with it, never a page zoom (the windowed feed and
+       the menus measure the page, and zooming would change what they measure). */
+    [data-reading="compact"] { --theme-line-height: 1.45; }
+    [data-reading="default"] { --theme-line-height: 1.54; }
+    [data-reading="comfortable"] { --theme-line-height: 1.65; }
+
     * {
       margin: 0;
       padding: 0;
@@ -1174,7 +1407,7 @@
        .textbtn, .icbtn, .listrow, .rowtitle, .rowmeta, .sketch-icon, .sectionline, .panel, .formrow; My Work's bar sizes.
        Every class here starts with mem-. A page's own rules go in its block below.
        ========================================================================== */
-    body { font-family: var(--font-sans); font-size: 16px; line-height: 1.54; -webkit-font-smoothing: antialiased; }
+    body { font-family: var(--font-sans); font-size: 16px; line-height: var(--theme-line-height, 1.54); -webkit-font-smoothing: antialiased; }
     .mem-bar a:focus-visible, .mem-bar button:focus-visible, .mem-bottom-bar a:focus-visible, .mem-page a:focus-visible,
     .mem-page button:focus-visible, .mem-page select:focus-visible, .mem-page input:focus-visible, .mem-page summary:focus-visible {
       outline: 3px solid var(--color-accent-focus); outline-offset: 4px;

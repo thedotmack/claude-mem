@@ -790,3 +790,358 @@
 :root[data-work-session-checking] body > :not([data-work-session-status]) {
   display: none !important;
 }
+
+/*
+ * Readable palettes (the theme presets Memory and My Work share): each sets the app's colour tokens, so the green cast
+ * does not survive under a warm or neutral choice. Each belongs to one theme (PALETTE_THEMES in
+ * src/ui/theme-appearance.ts) and applies only under it, so Tailwind's dark: variants and the palette never mix: picking
+ * a palette also picks its theme, and switching the theme afterwards shows that theme's own palette. Faces and reading
+ * sizes follow the same shared appearance.
+ */
+
+html:not(.dark)[data-palette="warm-cream"] {
+    --background: #f5f2eb;
+    --foreground: #202020;
+    --card: #fffdf8;
+    --card-foreground: #202020;
+    --popover: #fffdf8;
+    --popover-foreground: #202020;
+    --primary: #4a3828;
+    --primary-bright: #4a3828;
+    --primary-deep: #3d2e21;
+    --primary-foreground: #fbf8f1;
+    --secondary: #ece7dc;
+    --secondary-foreground: #202020;
+    --muted: #ece7dc;
+    --muted-foreground: #5c554b;
+    --accent: #ece7dc;
+    --accent-foreground: #8a4b2f;
+    --accent-border: #d6cec0;
+    --destructive: #a33733;
+    --border: #e3dccf;
+    --input: #fffdf8;
+    --control-edge: #8a8174;
+    --ring: #8a4b2f;
+    --chart-1: #1b664e;
+    --chart-2: #285d72;
+    --chart-3: #654a73;
+    --chart-4: #784b09;
+    --chart-5: #b44627;
+    --radius: 0.625rem;
+    --sidebar: #fffdf8;
+    --sidebar-foreground: #202020;
+    --sidebar-primary: #4a3828;
+    --sidebar-primary-foreground: #fbf8f1;
+    --sidebar-accent: #ece7dc;
+    --sidebar-accent-foreground: #8a4b2f;
+    --sidebar-border: #d6cec0;
+    --sidebar-ring: #8a4b2f;
+    --place-active: #e2ebdf;
+    --place-active-foreground: #3f6b44;
+    --surface: #ece7dc;
+    --surface-warm: #fffdf8;
+    --surface-cool: #ece7dc;
+    --working: #e2ebdf;
+    --working-foreground: #8a4b2f;
+    --working-border: #d6cec0;
+    --review: #eee4e9;
+    --review-foreground: #76516b;
+    --review-border: #d8c9de;
+    --attention: #f5e8d2;
+    --attention-foreground: #7b511a;
+    --attention-border: #e6d2a8;
+    --idle: #ece7dc;
+    --idle-foreground: #5c554b;
+    --idle-border: #d6cec0;
+    --shipped: #e0e9ed;
+    --shipped-foreground: #3d6477;
+    --shipped-border: #b9d0db;
+    --goal: #e5eee3;
+    --goal-foreground: #385d46;
+    --goal-border: #b7cbb9;
+    --goal-heading: #173e2c;
+    --agent-claude: #f5e4d9;
+    --agent-claude-foreground: #a6472b;
+    --agent-claude-border: #ecc9b8;
+    --agent-codex: #eeeee7;
+    --agent-codex-foreground: #5c554b;
+    --agent-codex-border: #cfd2c8;
+    --agent-gemini: #deeaf0;
+    --agent-gemini-foreground: #285d72;
+    --agent-gemini-border: #b9d0db;
+    --terminal: #f2f2ec;
+    --terminal-foreground: #536057;
+    --terminal-border: #dfe2d8;
+    --panel-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --popover-shadow: 0 2px 6px rgb(30 41 31 / 0.06), 0 18px 44px -16px rgb(30 41 31 / 0.22);
+    --control-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
+    --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.7);
+    --overlay-dim: rgb(17 22 18 / 0.4);
+    --brand-mark: #d86441;
+}
+
+html:not(.dark)[data-palette="neutral-light"] {
+    --background: #fafafa;
+    --foreground: #242424;
+    --card: #ffffff;
+    --card-foreground: #242424;
+    --popover: #ffffff;
+    --popover-foreground: #242424;
+    --primary: #242424;
+    --primary-bright: #242424;
+    --primary-deep: #333333;
+    --primary-foreground: #fafafa;
+    --secondary: #f0f0f0;
+    --secondary-foreground: #242424;
+    --muted: #f0f0f0;
+    --muted-foreground: #525252;
+    --accent: #f0f0f0;
+    --accent-foreground: #1f5d8a;
+    --accent-border: #d4d4d4;
+    --destructive: #a33733;
+    --border: #e5e5e5;
+    --input: #ffffff;
+    --control-edge: #7a7a7a;
+    --ring: #1f5d8a;
+    --chart-1: #1b664e;
+    --chart-2: #285d72;
+    --chart-3: #654a73;
+    --chart-4: #784b09;
+    --chart-5: #b44627;
+    --radius: 0.625rem;
+    --sidebar: #ffffff;
+    --sidebar-foreground: #242424;
+    --sidebar-primary: #242424;
+    --sidebar-primary-foreground: #fafafa;
+    --sidebar-accent: #f0f0f0;
+    --sidebar-accent-foreground: #1f5d8a;
+    --sidebar-border: #d4d4d4;
+    --sidebar-ring: #1f5d8a;
+    --place-active: #e3eee5;
+    --place-active-foreground: #2f6b3a;
+    --surface: #f0f0f0;
+    --surface-warm: #ffffff;
+    --surface-cool: #f0f0f0;
+    --working: #e3eee5;
+    --working-foreground: #1f5d8a;
+    --working-border: #d4d4d4;
+    --review: #eee6f0;
+    --review-foreground: #654a73;
+    --review-border: #d8c9de;
+    --attention: #f7ecd6;
+    --attention-foreground: #784b09;
+    --attention-border: #e6d2a8;
+    --idle: #f0f0f0;
+    --idle-foreground: #525252;
+    --idle-border: #d4d4d4;
+    --shipped: #e1ebf0;
+    --shipped-foreground: #285d72;
+    --shipped-border: #b9d0db;
+    --goal: #e5eee3;
+    --goal-foreground: #385d46;
+    --goal-border: #b7cbb9;
+    --goal-heading: #173e2c;
+    --agent-claude: #f7e8e1;
+    --agent-claude-foreground: #a94b2d;
+    --agent-claude-border: #ecc9b8;
+    --agent-codex: #eeeee7;
+    --agent-codex-foreground: #525252;
+    --agent-codex-border: #cfd2c8;
+    --agent-gemini: #deeaf0;
+    --agent-gemini-foreground: #285d72;
+    --agent-gemini-border: #b9d0db;
+    --terminal: #f2f2ec;
+    --terminal-foreground: #536057;
+    --terminal-border: #dfe2d8;
+    --panel-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --popover-shadow: 0 2px 6px rgb(30 41 31 / 0.06), 0 18px 44px -16px rgb(30 41 31 / 0.22);
+    --control-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
+    --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.7);
+    --overlay-dim: rgb(17 22 18 / 0.4);
+    --brand-mark: #d86441;
+}
+
+html:not(.dark)[data-palette="warm-tint"] {
+    --background: #edd1b0;
+    --foreground: #202020;
+    --card: #f8e4cc;
+    --card-foreground: #202020;
+    --popover: #f8e4cc;
+    --popover-foreground: #202020;
+    --primary: #4a2f1c;
+    --primary-bright: #4a2f1c;
+    --primary-deep: #3b2516;
+    --primary-foreground: #fff8ee;
+    --secondary: #e4c39c;
+    --secondary-foreground: #202020;
+    --muted: #e4c39c;
+    --muted-foreground: #4a3a2b;
+    --accent: #e4c39c;
+    --accent-foreground: #6f3b16;
+    --accent-border: #c9a77d;
+    --destructive: #8f2f2b;
+    --border: #d8bb95;
+    --input: #f8e4cc;
+    --control-edge: #8a6b46;
+    --ring: #6f4324;
+    --chart-1: #1b664e;
+    --chart-2: #285d72;
+    --chart-3: #654a73;
+    --chart-4: #784b09;
+    --chart-5: #b44627;
+    --radius: 0.625rem;
+    --sidebar: #f8e4cc;
+    --sidebar-foreground: #202020;
+    --sidebar-primary: #4a2f1c;
+    --sidebar-primary-foreground: #fff8ee;
+    --sidebar-accent: #e4c39c;
+    --sidebar-accent-foreground: #6f3b16;
+    --sidebar-border: #c9a77d;
+    --sidebar-ring: #6f4324;
+    --place-active: #e2e7d4;
+    --place-active-foreground: #2f5b34;
+    --surface: #e4c39c;
+    --surface-warm: #f8e4cc;
+    --surface-cool: #e4c39c;
+    --working: #e2e7d4;
+    --working-foreground: #6f3b16;
+    --working-border: #c9a77d;
+    --review: #eadde0;
+    --review-foreground: #6b455f;
+    --review-border: #d8c9de;
+    --attention: #f1dfbf;
+    --attention-foreground: #714511;
+    --attention-border: #e6d2a8;
+    --idle: #e4c39c;
+    --idle-foreground: #4a3a2b;
+    --idle-border: #c9a77d;
+    --shipped: #dfe6e5;
+    --shipped-foreground: #355a6b;
+    --shipped-border: #b9d0db;
+    --goal: #e5eee3;
+    --goal-foreground: #385d46;
+    --goal-border: #b7cbb9;
+    --goal-heading: #173e2c;
+    --agent-claude: #f0d9c8;
+    --agent-claude-foreground: #8f3c21;
+    --agent-claude-border: #ecc9b8;
+    --agent-codex: #eeeee7;
+    --agent-codex-foreground: #4a3a2b;
+    --agent-codex-border: #cfd2c8;
+    --agent-gemini: #deeaf0;
+    --agent-gemini-foreground: #285d72;
+    --agent-gemini-border: #b9d0db;
+    --terminal: #f2f2ec;
+    --terminal-foreground: #536057;
+    --terminal-border: #dfe2d8;
+    --panel-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --popover-shadow: 0 2px 6px rgb(30 41 31 / 0.06), 0 18px 44px -16px rgb(30 41 31 / 0.22);
+    --control-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --primary-shadow: 0 2px 4px rgb(30 41 31 / 0.035);
+    --tile-shadow: 0 1px 1.5px rgb(30 41 31 / 0.08);
+    --image-viewer-shadow: 0 4px 12px rgb(30 41 31 / 0.12), 0 32px 80px -24px rgb(17 22 18 / 0.55);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.7);
+    --overlay-dim: rgb(17 22 18 / 0.4);
+    --brand-mark: #b9502f;
+}
+
+html.dark[data-palette="neutral-dark"] {
+    --background: #22252a;
+    --foreground: #e0e0e0;
+    --card: #282c32;
+    --card-foreground: #e0e0e0;
+    --popover: #282c32;
+    --popover-foreground: #e0e0e0;
+    --primary: #e0e0e0;
+    --primary-bright: #e0e0e0;
+    --primary-deep: #d0d0d0;
+    --primary-foreground: #22252a;
+    --secondary: #2d3138;
+    --secondary-foreground: #e0e0e0;
+    --muted: #2d3138;
+    --muted-foreground: #b8c0c9;
+    --accent: #2d3138;
+    --accent-foreground: #9cc7f0;
+    --accent-border: #444a52;
+    --destructive: #f39a96;
+    --border: #343a41;
+    --input: #282c32;
+    --control-edge: #818a94;
+    --ring: #a9c7e8;
+    --chart-1: #a1d6b5;
+    --chart-2: #afd3dd;
+    --chart-3: #d9bedf;
+    --chart-4: #efd096;
+    --chart-5: #f1a183;
+    --sidebar: #282c32;
+    --sidebar-foreground: #e0e0e0;
+    --sidebar-primary: #e0e0e0;
+    --sidebar-primary-foreground: #22252a;
+    --sidebar-accent: #2d3138;
+    --sidebar-accent-foreground: #9cc7f0;
+    --sidebar-border: #444a52;
+    --sidebar-ring: #a9c7e8;
+    --place-active: #2b3a31;
+    --place-active-foreground: #98d6a6;
+    --surface: #2d3138;
+    --surface-warm: #282c32;
+    --surface-cool: #2d3138;
+    --working: #2b3a31;
+    --working-foreground: #9cc7f0;
+    --working-border: #444a52;
+    --review: #36303d;
+    --review-foreground: #d3bfe0;
+    --review-border: #5a4a61;
+    --attention: #373328;
+    --attention-foreground: #e5cf9f;
+    --attention-border: #5c4b31;
+    --idle: #2d3138;
+    --idle-foreground: #b8c0c9;
+    --idle-border: #444a52;
+    --shipped: #293740;
+    --shipped-foreground: #a9cbe3;
+    --shipped-border: #41575f;
+    --goal: #263c30;
+    --goal-foreground: #c1d6c4;
+    --goal-border: #415e49;
+    --goal-heading: #f1f5e9;
+    --agent-claude: #372d28;
+    --agent-claude-foreground: #eaa88d;
+    --agent-claude-border: #5c4234;
+    --agent-codex: #262d26;
+    --agent-codex-foreground: #b8c0c9;
+    --agent-codex-border: #434b42;
+    --agent-gemini: #29383e;
+    --agent-gemini-foreground: #afd3dd;
+    --agent-gemini-border: #41575f;
+    --terminal: #1b1f1c;
+    --terminal-foreground: #b4bcb1;
+    --terminal-border: #343d35;
+    --panel-shadow: 0 0 #0000;
+    --popover-shadow: 0 18px 44px -14px rgb(0 0 0 / 0.75);
+    --control-shadow: 0 0 #0000;
+    --primary-shadow: 0 0 #0000;
+    --tile-shadow: 0 0 #0000;
+    --image-viewer-shadow: 0 4px 12px rgb(0 0 0 / 0.5), 0 32px 80px -24px rgb(0 0 0 / 0.9);
+    --image-viewer-backdrop: rgb(17 22 18 / 0.75);
+    --overlay-dim: rgb(17 22 18 / 0.6);
+    --brand-mark: #d86441;
+}
+
+html[data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; --font-heading: var(--font-sans); }
+html[data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif; --font-heading: var(--font-sans); }
+html[data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; --font-heading: var(--font-sans); }
+
+/* Reading sizes scale the root font size, so every rem-based Tailwind size follows; not zoom, which moves the
+   coordinates Radix's popovers and menus are placed by. */
+html[data-reading="compact"] { --theme-scale: 0.94; --theme-line-height: 1.45; }
+html[data-reading="default"] { --theme-scale: 1; --theme-line-height: 1.54; }
+html[data-reading="comfortable"] { --theme-scale: 1.08; --theme-line-height: 1.65; }
+html[data-reading] { font-size: calc(100% * var(--theme-scale, 1)); }
+html[data-reading] body { line-height: var(--theme-line-height, 1.54); }

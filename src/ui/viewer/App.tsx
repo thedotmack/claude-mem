@@ -20,6 +20,7 @@ import { useSettingsDraft } from './hooks/useSettingsDraft';
 import { PageRejectedError, usePagination } from './hooks/usePagination';
 import { useSessionCatalog } from './hooks/useSessionCatalog';
 import { useTheme } from './hooks/useTheme';
+import { useAppearance } from './hooks/useAppearance';
 import { useFeedDeletes } from './hooks/useFeedItemDelete';
 import { Observation, Summary, UserPrompt, FeedItemType, type FeedItem } from './types';
 import { buildFeedItems, mergeAndDeduplicateByProject } from './utils/data';
@@ -149,6 +150,8 @@ export function App() {
   // Declared before the hashchange listener below: its own (capturing) listener asks before the settings pages are left.
   const settingsDraft = useSettingsDraft({ settings, isSaving, saveStatus }, route);
   const { preference, setThemePreference } = useTheme();
+  // The reading palette, face and size (src/ui/theme-appearance.ts): applied here so every page and the error card share it.
+  useAppearance();
   const pagination = usePagination(feedScope.project, feedScope.session);
   // Held here, above the views, so a delete's refusal is still on its card after the reader leaves and comes back.
   const feedDeletes = useFeedDeletes(removeDeletedItem);
@@ -669,6 +672,7 @@ export function App() {
         isSaving={isSaving}
         saveStatus={saveStatus}
         draft={settingsDraft}
+        onThemeChange={setThemePreference}
       />
     );
   } else if (route.view === 'context-preview') {
