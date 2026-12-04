@@ -69,9 +69,6 @@ another recycle attempt.
 # Build everything
 npm run build
 
-# Build only hooks
-npm run build:hooks
-
 # The build script is defined in scripts/build-hooks.js
 ```
 
@@ -722,12 +719,6 @@ Do not hand-edit `docs/CHANGELOG.md`; it is generated from GitHub releases.
 ```bash
 # Check TypeScript types
 npx tsc --noEmit
-
-# Lint code (if configured)
-npm run lint
-
-# Format code (if configured)
-npm run format
 
 # Clean build artifacts
 rm -rf plugin/scripts/*.js plugin/scripts/*.cjs

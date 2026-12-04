@@ -1,7 +1,7 @@
 
 import path from 'path';
 import { homedir, tmpdir } from 'os';
-import { existsSync, writeFileSync, readFileSync, unlinkSync, mkdirSync, statSync, utimesSync, copyFileSync, realpathSync } from 'fs';
+import { existsSync, writeFileSync, readFileSync, unlinkSync, mkdirSync, statSync, utimesSync, mkdtempSync, renameSync, rmSync, realpathSync } from 'fs';
 import { execFileSync, spawnSync } from 'child_process';
 import { spawnHidden } from '../../shared/spawn.js';
 import { withoutNpmSettingsFromAutoUpdateNpxFlags } from '../../shared/auto-update-install-run.js';
@@ -279,7 +279,7 @@ function classifyCwdForRemap(cwd: string): CwdClassification {
   return { kind: 'worktree', project: buildWorktreeProjectKey(parent, leaf) };
 }
 
-export function runOneTimeCwdRemap(dataDirectory?: string): void {
+export async function runOneTimeCwdRemap(dataDirectory?: string): Promise<void> {
   const effectiveDataDir = dataDirectory ?? DATA_DIR;
   const markerPath = path.join(effectiveDataDir, CWD_REMAP_MARKER_FILENAME);
   const dbPath = path.join(effectiveDataDir, 'claude-mem.db');
@@ -299,7 +299,7 @@ export function runOneTimeCwdRemap(dataDirectory?: string): void {
   logger.warn('SYSTEM', 'Running one-time cwd-based project remap', { dbPath });
 
   try {
-    executeCwdRemap(dbPath, effectiveDataDir, markerPath);
+    await executeCwdRemap(dbPath, effectiveDataDir, markerPath);
   } catch (err: unknown) {
     if (err instanceof Error) {
       logger.error('SYSTEM', 'cwd-remap failed, marker not written (will retry on next startup)', {}, err);
@@ -309,7 +309,7 @@ export function runOneTimeCwdRemap(dataDirectory?: string): void {
   }
 }
 
-function executeCwdRemap(dbPath: string, effectiveDataDir: string, markerPath: string): void {
+async function executeCwdRemap(dbPath: string, effectiveDataDir: string, markerPath: string): Promise<void> {
   const { Database } = require('bun:sqlite') as typeof import('bun:sqlite');
 
   const probe = new Database(dbPath, { readonly: true });
@@ -325,8 +325,19 @@ function executeCwdRemap(dbPath: string, effectiveDataDir: string, markerPath: s
     return;
   }
 
-  const backup = `${dbPath}.bak-cwd-remap-${Date.now()}`;
-  copyFileSync(dbPath, backup);
+  // A live writer can have committed rows only in the WAL. Publish the
+  // standalone snapshot after SQLite has copied and verified those rows.
+  const backup = `${dbPath}.bak-cwd-remap-${Date.now()}-${process.pid}`;
+  const staging = mkdtempSync(path.join(effectiveDataDir, '.cwd-remap-'));
+  try {
+    // Keep the Bun-only snapshot child out of Node clients of ProcessManager.
+    const { runSqliteFileJob } = await import('../backup/sqlite-file-job.js');
+    const snapshot = path.join(staging, 'snapshot.db');
+    await runSqliteFileJob({ kind: 'snapshot', source: dbPath, target: snapshot });
+    renameSync(snapshot, backup);
+  } finally {
+    rmSync(staging, { recursive: true, force: true });
+  }
   logger.info('SYSTEM', 'DB backed up before cwd-remap', { backup });
 
   const { applySqliteConnectionPragmas } = require('../sqlite/connection.js') as typeof import('../sqlite/connection.js');

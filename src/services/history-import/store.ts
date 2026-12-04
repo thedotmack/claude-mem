@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto';
 import type { ParsedObservation } from '../../sdk/parser.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import type { SessionStore } from '../sqlite/SessionStore.js';
 import { hasStorableTitle } from '../sqlite/observations/store.js';
+import type { HistoricalChat } from './chat-shape.js';
+import { historyContentId } from './content-id.js';
 import type { ReplayReceipt, ReplayUnit } from './replay.js';
 
 type DatedSource = Pick<ReplayUnit, 'key' | 'source' | 'conversationId' | 'messageId' | 'project' | 'projectId' | 'projectOrigin' | 'at' | 'sourceDigest'>;
@@ -12,6 +13,32 @@ type ReceiptRow = { source_digest: string; observation_ids: string };
 export class HistoryReplayStore {
   // The history_replay_receipts table is SessionStore migration v76.
   constructor(private readonly store: SessionStore) {}
+
+  /** Resolve once per export group. Competing imports must agree on its first local destination. */
+  exportProject(chat: HistoricalChat, verifyUnboundReceipts: () => void): string {
+    if (!chat.projectId || (chat.source !== 'claude' && chat.source !== 'chatgpt')) return chat.project;
+    const key = [chat.source, chat.id, chat.projectId] as const;
+    const read = () => this.store.db.query<{ project: string }, [string, string, string]>(
+      'SELECT project FROM history_replay_projects WHERE provider = ? AND conversation_id = ? AND project_id = ?'
+    ).get(...key)?.project;
+    const existing = read();
+    if (existing !== undefined) return existing;
+    // An old receipt can outlive all its observations. Before claiming a name for
+    // that group, verify it against any overlapping receipts. Use a read snapshot
+    // for the preflight so hashing a long export never holds the SQLite writer lock.
+    const verified = this.store.db.transaction(() => {
+      const bound = read();
+      if (bound === undefined && this.store.db.query('SELECT 1 FROM history_replay_receipts LIMIT 1').get()) {
+        verifyUnboundReceipts();
+      }
+      return bound;
+    })();
+    if (verified !== undefined) return verified;
+    return this.store.db.transaction(() => {
+      this.store.db.query('INSERT OR IGNORE INTO history_replay_projects VALUES (?, ?, ?, ?)').run(...key, chat.project);
+      return read()!;
+    }).immediate();
+  }
 
   lookup(key: string, sourceDigest?: string): ReplayReceipt | undefined {
     const row = this.store.db.query<ReceiptRow, [string]>(
@@ -40,9 +67,7 @@ export class HistoryReplayStore {
       }
 
       const platform = normalizePlatformSource(unit.source);
-      const contentId = 'history-' + createHash('sha256').update(JSON.stringify([
-        unit.source, unit.conversationId, unit.projectId ?? null, unit.project,
-      ])).digest('hex');
+      const contentId = historyContentId(unit.source, unit.conversationId, unit.projectId ?? null, unit.project);
       const deletedAt = this.store.getSessionDeletedAtEpochMs(platform, contentId);
       let ids: number[] = [];
       if (observations.length && (deletedAt === null || unit.at > deletedAt)) {

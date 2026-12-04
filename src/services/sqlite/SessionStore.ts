@@ -3,6 +3,7 @@ import { Database, type SQLQueryBindings, type Statement } from 'bun:sqlite';
 import { createHash, randomUUID } from 'crypto';
 import { DATA_DIR, DB_PATH, ensurePrivateDir, OBSERVER_SESSIONS_PROJECT, USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
+import { historyContentId, isHistoryMemorySessionOf } from '../history-import/content-id.js';
 import type { ProjectKeySource } from '../../utils/project-name.js';
 import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
 import { projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
@@ -376,6 +377,7 @@ export class SessionStore {
     this.ensureObservationFileIndex();
     this.ensureHistoryReplayReceiptsTable();
     this.ensurePrivatePromptTurnsTable();
+    this.ensureHistoryReplayProjects();
     ensureMediaSchema(this.db);
   }
 
@@ -391,6 +393,49 @@ export class SessionStore {
       source_key TEXT PRIMARY KEY, source_digest TEXT NOT NULL, observation_ids TEXT NOT NULL
     )`);
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(76, new Date().toISOString());
+  }
+
+  /** v78: pin the local destination of an exported project across catalog renames. */
+  private ensureHistoryReplayProjects(): void {
+    if (this.db.query('SELECT 1 FROM schema_versions WHERE version = 78').get()) return;
+    this.db.transaction(() => {
+      this.db.run(`CREATE TABLE IF NOT EXISTS history_replay_projects (
+        provider TEXT NOT NULL, conversation_id TEXT NOT NULL, project_id TEXT NOT NULL, project TEXT NOT NULL,
+        PRIMARY KEY (provider, conversation_id, project_id)
+      ) WITHOUT ROWID`);
+      // Recover the original destination from observations still owned by a v76 receipt.
+      // A row's project can be renamed after import, so a name counts only when it
+      // reproduces the row's session identity. Skips, deletions or a remap can leave no
+      // proof of the former name; such a group stays unbound and is verified on import.
+      const rows = this.db.query<{
+        provider: string; conversation_id: string; project_id: string; project: string; memory_session_id: string | null;
+      }, []>(`SELECT o.metadata ->> '$.importSource.provider' AS provider,
+               o.metadata ->> '$.importSource.conversationId' AS conversation_id,
+               o.metadata ->> '$.importSource.projectId' AS project_id,
+               o.project, o.memory_session_id
+        FROM history_replay_receipts r
+        JOIN json_each(r.observation_ids) ids
+        JOIN observations o ON o.id = ids.value
+        WHERE CASE WHEN json_valid(o.metadata) THEN o.metadata ->> '$.sourceFingerprint' END = 'history:' || r.source_key
+          AND o.metadata ->> '$.importSource.provider' IN ('claude', 'chatgpt')
+          AND o.metadata ->> '$.importSource.projectId' IS NOT NULL`).all();
+      const groups = new Map<string, { key: [string, string, string]; names: Set<string | null> }>();
+      for (const row of rows) {
+        const key: [string, string, string] = [row.provider, row.conversation_id, row.project_id];
+        const id = JSON.stringify(key);
+        const group = groups.get(id) ?? { key, names: new Set() };
+        groups.set(id, group);
+        const proven = row.memory_session_id !== null && isHistoryMemorySessionOf(
+          historyContentId(row.provider, row.conversation_id, row.project_id, row.project), row.memory_session_id);
+        group.names.add(proven ? row.project : null);
+      }
+      const bind = this.db.prepare('INSERT OR IGNORE INTO history_replay_projects VALUES (?, ?, ?, ?)');
+      for (const { key, names } of groups.values()) {
+        const [name] = names;
+        if (names.size === 1 && name !== null) bind.run(...key, name);
+      }
+      this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(78, new Date().toISOString());
+    }).immediate();
   }
 
   /**

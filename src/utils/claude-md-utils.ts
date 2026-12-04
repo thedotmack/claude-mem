@@ -236,6 +236,27 @@ function isProjectRoot(folderPath: string): boolean {
   return existsSync(gitPath);
 }
 
+/**
+ * A folder list setting. settings.json is hand-edited JSON, so the list may be
+ * saved as a JSON list (`["/path"]`) as well as the JSON text of one (an env
+ * override is always text). Anything else counts as an empty list.
+ */
+function parseFolderListSetting(
+  settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>,
+  key: 'CLAUDE_MEM_FOLDER_MD_EXCLUDE' | 'CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST',
+): string[] {
+  const raw: unknown = settings[key];
+  try {
+    const parsed: unknown = Array.isArray(raw) ? raw : JSON.parse(typeof raw === 'string' && raw ? raw : '[]');
+    if (Array.isArray(parsed)) {
+      return parsed.filter((p): p is string => typeof p === 'string');
+    }
+  } catch {
+    logger.warn('FOLDER_INDEX', `Failed to parse ${key} setting`);
+  }
+  return [];
+}
+
 function isExcludedFolder(folderPath: string, excludePaths: string[]): boolean {
   const normalizedFolder = path.resolve(folderPath);
   for (const excludePath of excludePaths) {
@@ -310,29 +331,13 @@ export async function updateFolderClaudeMdFiles(
   if (limit === 0) return;
   const targetFilename = getTargetFilename(settings);
 
-  let folderMdExcludePaths: string[] = [];
-  try {
-    const parsed = JSON.parse(settings.CLAUDE_MEM_FOLDER_MD_EXCLUDE || '[]');
-    if (Array.isArray(parsed)) {
-      folderMdExcludePaths = parsed.filter((p): p is string => typeof p === 'string');
-    }
-  } catch {
-    logger.warn('FOLDER_INDEX', 'Failed to parse CLAUDE_MEM_FOLDER_MD_EXCLUDE setting');
-  }
+  const folderMdExcludePaths = parseFolderListSetting(settings, 'CLAUDE_MEM_FOLDER_MD_EXCLUDE');
 
   // #2400 — deny-list of glob patterns where an empty/skeleton CLAUDE.md must
   // NOT be injected. Unlike CLAUDE_MEM_FOLDER_MD_EXCLUDE (which excludes the
   // folder entirely), this only suppresses injection when the generated content
   // is empty/skeleton; folders with real activity still get a CLAUDE.md.
-  let skeletonDenylistPatterns: string[] = [];
-  try {
-    const parsed = JSON.parse(settings.CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST || '[]');
-    if (Array.isArray(parsed)) {
-      skeletonDenylistPatterns = parsed.filter((p): p is string => typeof p === 'string');
-    }
-  } catch {
-    logger.warn('FOLDER_INDEX', 'Failed to parse CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST setting');
-  }
+  const skeletonDenylistPatterns = parseFolderListSetting(settings, 'CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST');
 
   const foldersWithActiveClaudeMd = new Set<string>();
 

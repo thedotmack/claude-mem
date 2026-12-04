@@ -212,29 +212,39 @@ async function selectBunRuntime(): Promise<BunRuntimeSelection | null> {
 }
 
 function collectStdin(): Promise<Buffer | null> {
-  return new Promise((resolve) => {
-    if (process.stdin.isTTY) {
-      resolve(null);
-      return;
-    }
+  const input = process.stdin;
+  if (input.isTTY) return Promise.resolve(null);
 
+  return new Promise((resolve) => {
     const chunks: Buffer[] = [];
-    const collectionTimeout = setTimeout(() => {
-      process.stdin.removeAllListeners();
-      process.stdin.pause();
-      resolve(chunks.length > 0 ? Buffer.concat(chunks) : null);
-    }, STDIN_COLLECTION_TIMEOUT_MS);
     const finish = (stdinData: Buffer | null) => {
       clearTimeout(collectionTimeout);
+      input.removeListener('data', onData);
+      input.removeListener('end', onEnd);
+      input.removeListener('error', onError);
+      input.pause();
       resolve(stdinData);
     };
-    process.stdin.on('data', (chunk: Buffer) => chunks.push(chunk));
-    process.stdin.on('end', () => {
-      finish(chunks.length > 0 ? Buffer.concat(chunks) : null);
-    });
-    process.stdin.on('error', () => {
-      finish(null);
-    });
+    const onData = (chunk: Buffer) => {
+      chunks.push(chunk);
+      // The host can keep the pipe open after writing its one hook object.
+      // Match bun-runner's JSON framing while forwarding the original bytes.
+      if (!chunk.toString('utf8').trimEnd().endsWith('}')) return;
+      const payload = Buffer.concat(chunks);
+      let value: unknown;
+      try {
+        value = JSON.parse(payload.toString('utf8').trim());
+      } catch {
+        return; // The object can span multiple chunks.
+      }
+      if (value && typeof value === 'object' && !Array.isArray(value)) finish(payload);
+    };
+    const onEnd = () => finish(chunks.length > 0 ? Buffer.concat(chunks) : null);
+    const onError = () => finish(null);
+    const collectionTimeout = setTimeout(onEnd, STDIN_COLLECTION_TIMEOUT_MS);
+    input.on('data', onData);
+    input.on('end', onEnd);
+    input.on('error', onError);
   });
 }
 

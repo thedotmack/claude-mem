@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, stat
 import { open, stat as statAsync } from 'fs/promises';
 import { basename, join, resolve as resolvePath, sep as pathSep } from 'path';
 import { logger } from '../../utils/logger.js';
+import { stripUtf8Bom } from '../../shared/atomic-json.js';
 import { expandHomePath } from './config.js';
 import { loadWatchState, saveWatchState, type TranscriptWatchState } from './state.js';
 import type { TranscriptWatchConfig, TranscriptSchema, WatchTarget } from './types.js';
@@ -157,14 +158,14 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
       const newline = bytes.indexOf(0x0a);
       parts.push(newline < 0 ? bytes : bytes.subarray(0, newline));
       // Decode only after the line is complete: a frame can also split UTF-8.
-      if (newline >= 0) return Buffer.concat(parts).toString('utf8');
+      if (newline >= 0) return stripUtf8Bom(Buffer.concat(parts).toString('utf8'));
       offset = frame.end;
     }
     return null;
   }
   const text = (await readByteRange(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
   const newline = text.indexOf('\n');
-  return newline < 0 ? null : text.slice(0, newline);
+  return newline < 0 ? null : stripUtf8Bom(text.slice(0, newline));
 }
 
 /**

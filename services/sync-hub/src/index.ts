@@ -211,6 +211,21 @@ export function buildForwardRequest(request: Request, origin: string): Request {
 	return new Request(rewriteForwardUrl(request, origin), request);
 }
 
+/**
+ * Forward-mode fetches mirror the Bun sync API: a redirect from the forward
+ * origin is returned to the caller, never followed, so a 3xx cannot move an
+ * authenticated request to a host the operator did not configure.
+ */
+export const FORWARD_FETCH_INIT: RequestInit = { redirect: "manual" };
+
+export function fetchForward(
+	request: Request,
+	origin: string,
+	fetchImpl: typeof fetch = fetch,
+): Promise<Response> {
+	return fetchImpl(buildForwardRequest(request, origin), FORWARD_FETCH_INIT);
+}
+
 /** Unguarded DO failures used to become uncaught exceptions (quota / rows-read). */
 function retryableStoreUnavailable(label: string, error: unknown): Response {
 	console.error(`sync-hub ${label} failed:`, error);
@@ -1310,7 +1325,7 @@ export default {
 			return errorResponse(500, `sync_hub_misconfigured: ${message}`);
 		}
 		if (forwardOrigin !== null) {
-			return fetch(buildForwardRequest(request, forwardOrigin));
+			return fetchForward(request, forwardOrigin);
 		}
 
 		const url = new URL(request.url);

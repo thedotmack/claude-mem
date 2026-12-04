@@ -1,6 +1,6 @@
 {
   "name": "claude-mem-plugin",
-  "version": "17.2.0",
+  "version": "17.2.2",
   "private": true,
   "description": "Runtime dependencies for claude-mem bundled hooks",
   "type": "module",

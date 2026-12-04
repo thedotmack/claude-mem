@@ -745,6 +745,7 @@ export class SessionSearch {
     ]);
     const filterOptions = { ...filters };
     delete filterOptions.type;
+    delete filterOptions.concepts;
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filterOptions, filterParams, 's');
     const orderClause = orderBy === 'date_asc'
@@ -841,6 +842,7 @@ export class SessionSearch {
     if (!query) {
       const filterOptions = { ...filters };
       delete filterOptions.type;
+      delete filterOptions.concepts;
       const filterClause = this.buildFilterClause(filterOptions, params, 's');
       if (!filterClause) {
         // No query text and no filters: nothing to match, so return an empty
@@ -871,6 +873,7 @@ export class SessionSearch {
     if (this._fts5Available || this.canReadFtsIndex('session_summaries_fts')) {
       const filterOptions = { ...filters };
       delete filterOptions.type;
+      delete filterOptions.concepts;
       const filterClause = this.buildFilterClause(filterOptions, params, 's');
 
       const orderClause = orderBy === 'date_asc'
