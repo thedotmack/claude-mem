@@ -259,7 +259,7 @@ describe('hosted setup scan control', () => {
     expect(refusedConsent).toContain('role="alert"');
     expect(refusedConsent).toContain('Couldn’t send your choice.');
     expect(refusedConsent).toContain('your prompts may already have been uploaded');
-    expect(refusedConsent).toContain('<pre class="font-terminal">Could not send your choice</pre>');
+    expect(refusedConsent).toContain('<pre>Could not send your choice</pre>');
     expect(app.renderScan(scan({ phase: 'awaiting-consent', agents: [{ id: 'codex', label: 'Codex', detected: true, prompts: 3, canRunSetup: null, cannotRunReason: null }] }))).toContain('Codex (3 messages)');
     // The upload details are folded: kept in the markup, closed until opened.
     const visibleConsent = consent.replace(/<div data-state="closed"[^>]*data-slot="collapsible-content"[^>]*>[\s\S]*?<\/div>/g, '');
@@ -334,7 +334,7 @@ describe('hosted setup scan control', () => {
   it('shows the skipped-step message only when the person actually skipped', () => {
     const app = fixture();
     const agents = [{ id: 'codex', label: 'Codex', detected: true, prompts: 3, canRunSetup: null, cannotRunReason: null }];
-    const empty = { goalCount: 0, workCount: 0, ruleCount: 0 };
+    const empty = { goals: [], work: [], rules: [] };
     const local = app.renderReveal(agents, empty, { state: 'ok', step: null }, []);
     expect(local).toContain('Your agents can build memory as you work.');
     expect(local).not.toContain('Your recent work');
@@ -342,13 +342,13 @@ describe('hosted setup scan control', () => {
     const uploadedEmpty = app.renderReveal(agents, empty, { state: 'ok', step: null }, ['codex']);
     expect(uploadedEmpty).not.toContain('Your agents can build memory as you work.');
     expect(uploadedEmpty).not.toContain('Nothing was uploaded');
-    expect(app.renderReveal(agents, { goalCount: null, workCount: null, ruleCount: null }, { state: 'running', step: 'goals' }, ['codex'])).toContain('Your recent work');
+    expect(app.renderReveal(agents, { goals: null, work: null, rules: null }, { state: 'running', step: 'goals' }, ['codex'])).toContain('Your recent work');
   });
 
   it('shows installed agents and the trial on a completed empty scan, and preserves saved or unreadable work', () => {
     const app = fixture();
     const ready = { scanComplete: true, installedAgentCount: 6, onStartTrial: () => {} };
-    const empty = { goalCount: 0, workCount: 0, ruleCount: 0, focusAreas: [], requests: [] };
+    const empty = { goals: [], work: [], rules: [], focusAreas: [], requests: [] };
     const render = (reveal: RevealSets = empty, state = 'ok', options = ready) =>
       app.renderReveal([], reveal, { state, step: null }, [], null, false, options);
     expect(render()).toContain('6 agents are set up');
@@ -358,8 +358,7 @@ describe('hosted setup scan control', () => {
     expect(render()).toContain('Continue for $12/month if you choose.');
     expect(render()).not.toContain('No focus areas found');
     expect(render()).not.toContain('What else came through');
-    // Once areas land, the headline is the takeaway: how many the scan found (design pass Phase 12, Claude D21).
-    expect(render({ ...empty, focusAreas: app.SAMPLE_FOCUS_AREAS })).toMatch(/>We found \d+ focus areas in your work\.</);
+    expect(render({ ...empty, focusAreas: app.SAMPLE_FOCUS_AREAS })).toContain('Your recent work');
     expect(render({ ...empty, requestReadErrorCount: 1 })).toContain('Some requests could not be read');
     expect(render(empty, 'failed')).toContain('Couldn’t finish connecting your work');
     expect(render(empty, 'running')).toContain('Your recent work');
@@ -369,10 +368,10 @@ describe('hosted setup scan control', () => {
     const app = fixture();
     const agents = [{ id: 'codex', label: 'Codex', detected: true, prompts: 3, canRunSetup: null, cannotRunReason: null }];
     const running = { state: 'running', step: 'work' };
-    const linked = app.renderReveal(agents, { goalCount: 0, workCount: null, ruleCount: null, focusAreas: app.SAMPLE_FOCUS_AREAS, requests: app.SAMPLE_REQUESTS, requestReadErrorCount: 1 }, running, ['codex']);
+    const linked = app.renderReveal(agents, { goals: [], work: null, rules: null, focusAreas: app.SAMPLE_FOCUS_AREAS, requests: app.SAMPLE_REQUESTS, requestReadErrorCount: 1 }, running, ['codex']);
     expect(linked).toMatch(/>[1-9]\d* requests?</);
     expect(linked).toContain('Some work could not be read');
-    const unlinked = app.renderReveal(agents, { goalCount: 0, workCount: null, ruleCount: null, focusAreas: app.SAMPLE_FOCUS_AREAS, requests: [], requestReadErrorCount: 0 }, running, ['codex']);
+    const unlinked = app.renderReveal(agents, { goals: [], work: null, rules: null, focusAreas: app.SAMPLE_FOCUS_AREAS, requests: [], requestReadErrorCount: 0 }, running, ['codex']);
     expect(unlinked).toContain('Connecting work…');
     expect(unlinked).not.toContain('Some work could not be read');
   });
@@ -382,7 +381,7 @@ describe('hosted setup scan control', () => {
     const agents = [{ id: 'codex', label: 'Codex', detected: true, prompts: 3 }];
     const notice = 'Automatic organization is temporarily unavailable. You can continue setting up Claude-Mem.';
     for (const uploaded of [[], ['codex']]) {
-      const html = app.renderReveal(agents, { goalCount: 0, workCount: 0, ruleCount: 0 }, { state: 'ok', step: null }, uploaded, notice);
+      const html = app.renderReveal(agents, { goals: [], work: [], rules: [] }, { state: 'ok', step: null }, uploaded, notice);
       expect(html).toContain(notice);
       expect(html).toContain('Start with your next session');
       expect(html).not.toContain('already knows your work');
@@ -395,14 +394,11 @@ describe('hosted setup scan control', () => {
     const app = fixture();
     const agents = [{ id: 'codex', label: 'Codex', detected: true, prompts: 3 }];
     const notice = 'Automatic organization is temporarily unavailable. You can continue setting up Claude-Mem.';
-    // A rule an earlier run saved: the Reveal counts it as a result (it lives in the app, My Rules, since setup's "What
-    // else came through" went in design pass Phase 12), and does not credit it to this upload's messages.
-    const saved = { goalCount: null, workCount: null, ruleCount: 1 };
+    const saved = { goals: null, work: null, rules: [{ id: 'saved', text: 'Test the change.', quote: 'an earlier quote', quotedAt: '2026-10-01T00:00:00.000Z' }] };
     const html = app.renderReveal(agents, saved, { state: 'ok', step: null }, ['codex'], notice);
     expect(html).toContain(notice);
+    expect(html).toContain('an earlier quote');
     expect(html).not.toContain('From 3 messages');
-    expect(html).not.toContain('3 messages from Codex');
-    expect(html).not.toContain('Start with your next session');
   });
 
   it('credits the results only to the tools that were uploaded', () => {
@@ -411,7 +407,7 @@ describe('hosted setup scan control', () => {
       { id: 'codex', label: 'Codex', detected: true, prompts: 3, canRunSetup: null, cannotRunReason: null },
       { id: 'claude-code', label: 'Claude Code', detected: true, prompts: 7, canRunSetup: null, cannotRunReason: null },
     ];
-    const html = app.renderReveal(agents, { goalCount: null, workCount: null, ruleCount: null }, { state: 'running', step: 'goals' }, ['codex']);
+    const html = app.renderReveal(agents, { goals: null, work: null, rules: null }, { state: 'running', step: 'goals' }, ['codex']);
     expect(html).toContain('3 messages from Codex');
     expect(html).not.toContain('Claude Code');
   });
@@ -421,10 +417,10 @@ describe('hosted setup scan control', () => {
     const html = app.renderScan(scan({ phase: 'failed', percent: 40, error: 'Hosted extraction exceeded the upload limit.' }), { kind: 'unreachable', detail: 'Failed to fetch' });
     expect(html.match(/role="alert"/g)).toHaveLength(2);
     expect(html).toContain('The scan stopped.');
-    expect(html).toContain('<pre class="font-terminal">Hosted extraction exceeded the upload limit.</pre>');
+    expect(html).toContain('<pre>Hosted extraction exceeded the upload limit.</pre>');
     expect(html).toContain('Couldn’t save this choice.');
     expect(html).toContain('Can’t reach claude-mem on this computer.');
-    expect(html).toContain('<pre class="font-terminal">Failed to fetch</pre>');
+    expect(html).toContain('<pre>Failed to fetch</pre>');
   });
 
   it('shows the server message from a failed anonymous upload on the scan screen', async () => {
@@ -440,7 +436,7 @@ describe('hosted setup scan control', () => {
     Stream.latest.send('setup-scan', scan({ phase: 'failed', error: message }));
     const stopped = app.renderScan(latest.scan);
     expect(stopped).toContain('role="alert"');
-    expect(stopped).toContain(`<pre class="font-terminal">${message}</pre>`);
+    expect(stopped).toContain(`<pre>${message}</pre>`);
     stop();
   });
 
@@ -456,7 +452,7 @@ describe('hosted setup scan control', () => {
     expect(retrying).toContain('Starting again…');
     const refused = app.renderScan(failed, null, false, { kind: 'refused', detail: 'The setup service is unavailable.' });
     expect(refused).toContain('Couldn’t start the scan again.');
-    expect(refused).toContain('<pre class="font-terminal">The setup service is unavailable.</pre>');
+    expect(refused).toContain('<pre>The setup service is unavailable.</pre>');
   });
 
   it('does not repeat a failed extraction until requested, then applies retry progress and results', async () => {
@@ -537,7 +533,7 @@ describe('hosted setup scan control', () => {
     });
     Stream.latest.send('setup-scan', scan({ phase: 'done', done: true, percent: 100, improveProduct: false }));
     expect(latest.scan.done).toBe(true);
-    expect(latest.reveal.workCount).toBe(1);
+    expect(latest.reveal.work[0].title).toBe('Ship the upload');
     expect(latest.scan.phase).toBe('done');
     stop();
   });
@@ -899,7 +895,7 @@ describe('setup failures in plain words', () => {
   it('says the scan was skipped only when the person skipped it and nothing came back', () => {
     const app = fixture();
     const agents = [{ id: 'codex', label: 'Codex', detected: true, prompts: 3, canRunSetup: null, cannotRunReason: null }];
-    const nothing = { goalCount: null, workCount: null, ruleCount: null, focusAreas: null, requests: [] };
+    const nothing = { goals: null, work: null, rules: null, focusAreas: null, requests: [] };
     const skipped = app.renderReveal(agents, nothing, null, null, null, true);
     expect(skipped).toContain('Your agents can build memory as you work.');
     expect(skipped).toContain('Start with your next session');

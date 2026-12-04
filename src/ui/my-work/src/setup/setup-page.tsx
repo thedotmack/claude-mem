@@ -2,12 +2,11 @@
 // the local worker, or the review fixtures with `?source=sample` (loaded by a dynamic import, so they are never in
 // reach without the flag). The step machine is setup-flow.ts.
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ChevronDownIcon, LanguagesIcon } from 'lucide-react'
-import { BrandName } from '@/components/brand'
+import { CmemMark } from '@/components/brand'
 import { LOCALES, LOCALE_NAMES, useI18n, type Locale } from '@/lib/i18n'
 import { EMPTY_SETUP_DATA, connectionFailureAbove, localSetupSource, setupToolsForInstall, toSetupFailure, uploadTooLarge, type SetupChoice, type SetupData, type SetupFailure, type SetupSource } from './setup-data'
 import { backWaitsFor, choiceLocked, guardStep, hydrateSetupChoice, initialFlowState, nextAfterChoice, previousStep, scanMovesOn, type RoutedSetupStep, type SetupFlowState, type SetupStep } from './setup-flow'
-import { SAMPLE_FAILURES, SAMPLE_SCAN_STOPS } from './setup-sample-stops'
+import type { SampleFailure, SampleScanStop } from './setup-sample'
 import { CheckoutScreen } from './screens/checkout-screen'
 import { ChoiceScreen } from './screens/choice-screen'
 import { FinishSetupScreen } from './screens/finish-setup-screen'
@@ -32,11 +31,11 @@ function useSetupSource(): SetupSource | null {
   useEffect(() => {
     if (!SAMPLE_REQUESTED) return
     let current = true
-    // `&scan=<percent>` holds the scan there; `&scan=consent|failed|unstarted` stops it at the upload question or a failure.
+    // `&scan=<percent>` holds the scan there; `&scan=consent|failed` stops it at the upload question or a failure.
     // `&fail=`, `&installer=on` and `&import=running`: setup-sample.ts's header says what each plays.
     const scan = PARAMS.get('scan')
-    const scanStop = SAMPLE_SCAN_STOPS.find((stop) => stop === scan)
-    const fail = SAMPLE_FAILURES.find((kind) => kind === PARAMS.get('fail'))
+    const scanStop = (['consent', 'failed'] as const).find((stop): stop is SampleScanStop => stop === scan)
+    const fail = (['install', 'checkout', 'import', 'installer', 'choice', 'stop'] as const).find((kind): kind is SampleFailure => kind === PARAMS.get('fail'))
     const installer = PARAMS.get('installer') === 'on'
     const importRunning = PARAMS.get('import') === 'running'
     import('./setup-sample').then(({ createSampleSetupSource }) => { if (current) setSource(createSampleSetupSource(PARAMS.get('sample') === 'new', scan !== null && !scanStop ? Number(scan) : null, PARAMS.get('agent') === 'none', { scanStop, fail, installer, importRunning })) })
@@ -47,12 +46,9 @@ function useSetupSource(): SetupSource | null {
 
 /**
  * A failed hand-off as the page shows it: the screen it belongs to (it shows there only), what failed (English,
- * translated when drawn), why, and how it is sent again, only when the person presses for it: `retry` is the alert's
- * "Try again", or 'screen' when the screen's own button sends it again. The storage choice is retried by the screen
- * (design pass Phase 12, Codex D16): its button says "Retry saving choice" while the alert is up, so one control
- * retries and no second Continue shows beside it.
+ * translated when drawn), why, and the press that sends it again, which runs only when the person presses "Try again".
  */
-interface HandOffFailure { step: SetupStep; title: string; failure: SetupFailure; retry?: (() => Promise<void>) | 'screen' }
+interface HandOffFailure { step: SetupStep; title: string; failure: SetupFailure; retry?: () => Promise<void> }
 
 export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const { t, locale, setLocale } = useI18n()
@@ -234,7 +230,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   const [handOffError, setHandOffError] = useState<HandOffFailure | null>(null)
   const [handOffRetrying, setHandOffRetrying] = useState(false)
   // `code` null: a hand-off the funnel's closed error list has no code for (Stop import), so its failure sends no event.
-  const handOff = async (send: () => Promise<void>, code: SetupErrorCode | null, title: string, retry?: HandOffFailure['retry']): Promise<boolean> => {
+  const handOff = async (send: () => Promise<void>, code: SetupErrorCode | null, title: string, retry?: () => Promise<void>): Promise<boolean> => {
     const failed = code ? telemetry.failure(code) : () => {}
     const sentFrom = step
     try { await send() } catch (error) { failed(); setHandOffError({ step: sentFrom, title, failure: toSetupFailure(error), retry }); return false }
@@ -243,23 +239,10 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   }
   // "Try again" sends the same hand-off once more, only when pressed (no automatic retry).
   const retryHandOff = async () => {
-    const retry = handOffError?.retry
-    if (typeof retry !== 'function' || handOffRetrying) return
+    if (!handOffError?.retry || handOffRetrying) return
     setHandOffRetrying(true)
-    try { await retry() } finally { setHandOffRetrying(false) }
+    try { await handOffError.retry() } finally { setHandOffRetrying(false) }
   }
-  // The failed hand-off of this screen, if any. A refused storage choice is drawn by its screen, right above the button
-  // that sends it again (see HandOffFailure), so the outcome and its one retry stay together; any other shows at the top.
-  const handOffAlert = handOffError?.step === step && (
-    <SetupError title={t(handOffError.title)} failure={handOffError.failure}
-      action={typeof handOffError.retry === 'function' && <SetupButton look="outline" busy={handOffRetrying} onClick={() => void retryHandOff()}>{t('Try again')}</SetupButton>} />
-  )
-  // The Reveal offers its trial (its one way to send the choice) only while nothing is chosen and no plan is kept.
-  const revealOffersTrial = !flow.alreadyPro && !data.choice
-  // A screen draws the refusal only while it still has the button that sends the choice again. When a choice or a kept
-  // plan arrives from the worker after the Reveal's trial was refused, the trial row goes, and the alert shows at the top.
-  const screenRetries = step === 'choice' || (step === 'reveal' && revealOffersTrial)
-  const choiceRefusal = handOffError?.step === step && handOffError.retry === 'screen' && screenRetries ? handOffAlert : null
 
   // Each new step starts at the top, with focus on its title (PROTO renderRoute). Leaving a screen also dismisses its
   // failed hand-off: the alert belongs to the screen it was sent from and never follows Back or Continue elsewhere.
@@ -286,7 +269,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     const open = next === 'checkout'
     telemetry.action('choose_memory', { branch, branch_confirmed: false }, offer)
     try {
-      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(open ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', 'screen')
+      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(open ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
       if (!success) return
       const committed = { branch, branch_confirmed: true }
       setBranchConfirmed(true)
@@ -373,10 +356,10 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       onContinue={() => update({ scanReview: false }, 'reveal')} />,
     reveal: () => <RevealScreen agents={data.scan.agents} reveal={data.reveal} extraction={data.extraction} uploadedAgents={data.scan.uploadedAgents} recentPrompts={data.recentPrompts} hostedNotice={data.scan.hostedNotice}
       scanComplete={scanComplete} installedAgentCount={data.install?.status === 'ready' ? data.install.selection?.agents.length : undefined}
-      skipped={flow.scanSkipped && !scanComplete} back={savingChoice ? null : back} busy={savingChoice} refusal={choiceRefusal}
-      onStartTrial={revealOffersTrial ? () => void submitChoice('go', DEFAULT_CLOUD_SYNC_OFFER) : undefined}
+      skipped={flow.scanSkipped && !scanComplete} back={savingChoice ? null : back} busy={savingChoice}
+      onStartTrial={!flow.alreadyPro && !data.choice ? () => void submitChoice('go', DEFAULT_CLOUD_SYNC_OFFER) : undefined}
       onContinue={() => update({ revealContinued: true }, 'choice')} />,
-    choice: () => <ChoiceScreen branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} saving={savingChoice} refusal={choiceRefusal} back={back} onChoose={(branch, offer) => void submitChoice(branch, offer)} />,
+    choice: () => <ChoiceScreen branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} saving={savingChoice} back={back} onChoose={(branch, offer) => void submitChoice(branch, offer)} />,
     // A paid checkout reached by Back goes on to Finish Setup without asking for checkout again.
     checkout: () => <CheckoutScreen checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} asked={checkoutAsked} installerStopped={installerFailed} back={back}
       onOpen={() => void openCheckout()} onContinue={() => setRequested('finish-setup')} />,
@@ -398,24 +381,26 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
   return (
     <div className="cmem-setup" data-step={step}>
       <a className="skip" href="#setup-main">{t('Skip to content')}</a>
-      {/* My Work's bar as setup draws it (design pass Phase 12, Codex's `.setuptop`): the brain mark and the product's
-          name, in the bar's own type, and the language choice. Setup has no places to go to yet. */}
       <header className="setup-header">
-        <div className="setup-header-inner">
-          <span className="setup-brand"><BrandName /></span>
-          <span className="setup-lang">
-            <LanguagesIcon aria-hidden="true" />
-            <select aria-label={t('Language')} value={locale} onChange={(e) => setLocale(e.target.value as Locale)} className="setup-lang-select">
-              {LOCALES.map((code) => <option key={code} value={code}>{LOCALE_NAMES[code]}</option>)}
-            </select>
-            <ChevronDownIcon aria-hidden="true" />
-          </span>
+        <span className="brand" role="img" aria-label="CMEM"><CmemMark /></span>
+        <SetupStepBar step={step} flow={flowNow} />
+        <div className="setup-header-actions">
+          <select
+            aria-label={t('Language')}
+            value={locale}
+            onChange={(e) => setLocale(e.target.value as Locale)}
+            className="setup-lang-select"
+          >
+            {LOCALES.map((code) => <option key={code} value={code}>{LOCALE_NAMES[code]}</option>)}
+          </select>
         </div>
       </header>
-      <main id="setup-main" ref={main} tabIndex={-1} className={`setup-main step-${step}${step === 'workspace' ? ' is-centered' : ''}`}>
-        <SetupStepBar step={step} flow={flowNow} />
+      <main id="setup-main" ref={main} tabIndex={-1} className={`setup-main step-${step}${['scan', 'reveal', 'choice', 'workspace'].includes(step) ? ' is-centered' : ''}`}>
         {/* Only on the screen the hand-off was sent from; "Try again" sends it again only when pressed. */}
-        {!choiceRefusal && handOffAlert}
+        {handOffError?.step === step && (
+          <SetupError title={t(handOffError.title)} failure={handOffError.failure}
+            action={handOffError.retry && <SetupButton look="outline" busy={handOffRetrying} onClick={() => void retryHandOff()}>{t('Try again')}</SetupButton>} />
+        )}
         {connectionFailure && <SetupError title={t('Couldn’t connect to the setup program.')} failure={connectionFailure} />}
         {installerFailed && (
           <SetupError title={t('Setup stopped.')} check={t('The setup program on this computer stopped before it finished. Retry setup to start it again.')}
