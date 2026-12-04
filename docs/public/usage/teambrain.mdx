@@ -59,6 +59,19 @@ npx claude-mem teambrain status
 npx claude-mem teambrain share
 ```
 
+To copy observations you already share from before you joined into the team
+feed, choose how many days back to go (1 to 90):
+
+```bash
+npx claude-mem teambrain backfill --days 30
+```
+
+Only projects you share with the team are copied. A large backfill can take up
+to two minutes. If the command stops waiting before the server answers, or says
+it stopped at the row cap, run the same command again: copies are never
+duplicated, and it reports what was left. Backfills for one team run at most
+once every 30 seconds.
+
 If the team connection is interrupted, the panel labels the last received
 board. If membership or access is refused, it clears that shared board. Your
 personal local workspace remains available either way.

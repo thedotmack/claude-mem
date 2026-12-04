@@ -229,6 +229,13 @@ describe('TeamBrain client requests', () => {
       ok: false, kind: 'refused', reason: 'turn on sharing for this team before backfilling recent work', status: 409,
     });
   });
+
+  it('relays a rate-limited backfill plainly', async () => {
+    mock.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+      ok: false, kind: 'http_error', reason: 'a backfill for this team ran in the last 30 seconds; try again shortly', status: 429,
+    });
+  });
 });
 
 describe('formatTeamBrief and the start URL', () => {

@@ -224,6 +224,9 @@ function httpFailure(host: string, status: number, body: unknown): TeamBrainFail
   if (status === 409 && code === 'not_sharing') {
     return failure('refused', 'turn on sharing for this team before backfilling recent work', status);
   }
+  if (status === 429 && code === 'rate_limited') {
+    return failure('http_error', 'a backfill for this team ran in the last 30 seconds; try again shortly', status);
+  }
   if (status === 401 || status === 403) {
     return failure('refused', `${host} refused this install's sync credentials (HTTP ${status}${detail ? `: ${detail}` : ''})`, status);
   }

@@ -3,13 +3,16 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  backfillFailureMessage,
   buildTeamBrainJoinSettings,
   differentSyncAccountRefusal,
   membershipForChoice,
   parseShareFlags,
   parseTeamBrainInvite,
   resolveTeamBrainUrl,
+  TEAMBRAIN_BACKFILL_TIMEOUT_MS,
 } from '../../src/npx-cli/commands/teambrain.js';
+import { backfillTeamBrain } from '../../src/shared/teambrain.js';
 import { joinFailedMessage } from '../../src/npx-cli/commands/install.js';
 import {
   MOCK_HUB_URL,
@@ -526,6 +529,39 @@ describe('npx claude-mem teambrain status, share, backfill, leave, start', () =>
     const refused = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
     expect(refused.exitCode).toBe(1);
     expect(refused.output).toContain('turn on sharing for this team before backfilling recent work');
+  }, 30_000);
+
+  it('backfill waits past the 15 s limit of other TeamBrain calls, up to the server\'s 120 s', async () => {
+    expect(TEAMBRAIN_BACKFILL_TIMEOUT_MS).toBe(120_000);
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = {
+      delayMs: 15_500,
+      body: { ok: true, run_id: 8, copied: 500, truncated: false, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
+    };
+    const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '30'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('Copied 500 observations from the last 30 days');
+  }, 45_000);
+
+  it('backfill timeout says the copy may still finish and that re-running is safe', async () => {
+    server.state.backfill = { delayMs: 1_000 };
+    const connection = { teambrainUrl: server.origin, syncToken: MOCK_SEAT_SETUP_TOKEN, syncUserId: MOCK_SEAT_USER_ID, teamId: MOCK_TEAM.id };
+    const result = await backfillTeamBrain(connection, { teamId: MOCK_TEAM.id, days: 30 }, 150);
+    if (result.ok) throw new Error('expected a timeout');
+    expect(result.kind).toBe('timeout');
+    const message = backfillFailureMessage('Acme', result);
+    expect(message).toContain('did not answer within');
+    expect(message).toContain('may still be finishing on the server');
+    expect(message).toContain('Running the same command again is safe');
+    expect(backfillFailureMessage('Acme', { ok: false, kind: 'http_error', reason: 'boom', status: 500 })).toBe('Could not backfill Acme: boom');
+  });
+
+  it('backfill relays a rate-limited answer plainly', async () => {
+    server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: true, projects: ['proj-a'], seats_used: 2, seat_limit: 5 }];
+    server.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };
+    const { exitCode, output } = await runCli(['teambrain', 'backfill', '--days', '7'], joinedSettings());
+    expect(exitCode).toBe(1);
+    expect(output).toContain('a backfill for this team ran in the last 30 seconds; try again shortly');
   }, 30_000);
 
   it('leave posts the team and switches TeamBrain off when no team is left', async () => {

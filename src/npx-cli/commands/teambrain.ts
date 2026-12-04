@@ -39,6 +39,7 @@ import {
   teamBrainUrlProblem,
   updateTeamBrainMembership,
   type TeamBrainConnection,
+  type TeamBrainFailure,
   type TeamBrainMembership,
   type TeamBrainResult,
   type TeamBrainTeamRef,
@@ -67,6 +68,8 @@ const CLI_VERSION = typeof __DEFAULT_PACKAGE_VERSION__ !== 'undefined' ? __DEFAU
 const isInteractive = process.stdin.isTTY === true;
 
 const TEAMBRAIN_REQUEST_TIMEOUT_MS = 15_000;
+/** A backfill copies up to 10 pages of 500 rows; the server route allows 120 s. */
+export const TEAMBRAIN_BACKFILL_TIMEOUT_MS = 120_000;
 const MAX_LISTED_PROJECTS = 40;
 const SHARE_ALL_OPTION = '__teambrain_all_projects__';
 
@@ -95,7 +98,8 @@ const USAGE = [
   '  start               Create a team on cmem.ai (opens the browser)',
   '  status              Show your teams and what this install shares (the default)',
   '  share               Choose again which projects you share (--share <a,b>, --share-all, --team <id>)',
-  '  backfill --days <1-90>  Copy recent shared observations into the team feed (--team <id>)',
+  '  backfill --days <1-90>',
+  '                      Copy recent shared observations into the team feed (--team <id>)',
   '  leave [team-id]     Leave a team; TeamBrain removes what you shared with it',
 ].join('\n');
 
@@ -635,6 +639,17 @@ async function runShare(argv: string[]): Promise<number> {
   return await applyShareChoice(connection, chosen.team, choice) ? 0 : 1;
 }
 
+/**
+ * A backfill that times out may still commit on the server, and copies are
+ * idempotent, so say so instead of implying nothing happened.
+ */
+export function backfillFailureMessage(teamName: string, failure: TeamBrainFailure): string {
+  const line = `Could not backfill ${teamName}: ${failure.reason}`;
+  if (failure.kind !== 'timeout') return line;
+  return `${line}. The copy may still be finishing on the server. `
+    + 'Running the same command again is safe (nothing is copied twice) and shows what is left.';
+}
+
 async function runBackfill(argv: string[]): Promise<number> {
   const parsed = parseFlags(() => parseArgs({
     args: argv,
@@ -662,9 +677,9 @@ async function runBackfill(argv: string[]): Promise<number> {
     log.error(`${team.name} is not sharing projects with the team yet. Choose what to share first: npx claude-mem teambrain share`);
     return 1;
   }
-  const result = await backfillTeamBrain(connection, { teamId: team.id, days }, TEAMBRAIN_REQUEST_TIMEOUT_MS);
+  const result = await backfillTeamBrain(connection, { teamId: team.id, days }, TEAMBRAIN_BACKFILL_TIMEOUT_MS);
   if (!result.ok) {
-    log.error(`Could not backfill ${team.name}: ${result.reason}`);
+    log.error(backfillFailureMessage(team.name, result));
     return 1;
   }
   const copied = result.value.copied;
