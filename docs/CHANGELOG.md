@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.2.3] - 2026-12-04
+
+## Critical fix
+
+- **My Work keeps updating once your request grouping passes 512 records** (#6753, thanks @ajsai47). `request-groups.json` becomes one shared record per group and per ignored conversation, and all of them were saved in one call that refuses more than 512 updates. Once a grouping grew past that, every review failed with `Shared My Work: too many updates`, nothing was saved, and My Work, focus areas and request titles stopped updating for good, because the grouping only grows. Records are now saved in batches of 512 inside the same transaction, so a refusal in any batch still rolls back everything. The 512 limit, conflict handling and per-record checks are unchanged.
+
+## Fixes
+
+- **`project merge`, `cleanup` and `adopt` reject unknown flags** (#6751, thanks @kevincommits). A typo such as `--dryrun` used to run the real action. Each command now exits 1 with `Unknown argument: <flag>` and its usage line before touching data.
+- **Server runtime honors `CLAUDE_MEM_SKIP_BASH_PATTERNS`** (#6750, thanks @kevincommits). With `CLAUDE_MEM_RUNTIME=server`, a command the pattern should keep out of memory still reached the server. The hook's server branch now applies the same matcher as worker ingest, including per-segment mode.
+- **Dedup keeps observations about opposite conditions apart** (#6747, thanks @Afloat16). With `CLAUDE_MEM_DEDUP_ENABLED=true`, titles such as `retries > 0` and `retries < 0` were merged into one row. Standalone comparison operators are now part of the title's identity.
+- **Setup leaves observer child sessions out of your token usage** (#6764, thanks @Afloat16). Transcripts from observer children under `observer-sessions/<id>` were counted as your usage and as evidence of your history window.
+- **Hybrid search tie-break handles legacy timestamps** (#6748, thanks @Afloat16). When two results tied on relevance, an older row stored in milliseconds could beat a newer legacy row stored in seconds.
+- **`searchSessions` no longer crashes on a `concepts` filter** (#6717, thanks @rtmalikian; reported in #6716). Direct callers hit `no such column: s.concepts`.
+- **History import finds a wrapped ZIP export when the archive has a root `.DS_Store`** (#6704, thanks @ZedingZhang; reported in #6703).
+
+## Docs
+
+- Folder-context docs drop the `--project` flag the regenerate script ignores (#6760), and three pages drop npm scripts that `package.json` does not define (#6756) (thanks @kevinWangSheng).
+
 ## [17.2.2] - 2026-12-04
 
 ## Fixes
