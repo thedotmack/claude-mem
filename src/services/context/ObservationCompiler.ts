@@ -285,7 +285,7 @@ export function querySummariesMulti(
 }
 
 /** Claude Code cuts a longer encoded project directory name to this length and appends a hash. */
-const CLAUDE_PROJECT_DIR_NAME_MAX_LENGTH = 200;
+export const CLAUDE_PROJECT_DIR_NAME_MAX_LENGTH = 200;
 
 /** Claude Code's 32-bit string hash over UTF-16 code units, in base 36: the suffix of a cut name. */
 function claudeProjectDirNameHash(cwd: string): string {
