@@ -37,6 +37,10 @@ import { batchFailure, checkedGoalsQuoteBoundary, nextOwnerGoalsBatch, OWNER_GOA
 export const MEMORY_TOOLS = ['search', 'dumb_search', 'timeline', 'get_observations', 'get_tool_uses', 'work_state_read'];
 const PLUGIN_MCP_PREFIX = 'mcp__plugin_claude-mem_mcp-search__';
 const REVIEW_BATCH = 8;
+/** The show payload a review question may carry: the same ~164k-token input window #5969 measured, less
+ * 40 KiB for the reviewer instructions, the language rule and the answer. Batches are packed against it, so a
+ * small-window model is not sent eight large shows just because eight is the count cap (#6766). */
+const REVIEW_SHOW_BYTES = (640 - 40) * 1024;
 /** save_goals.py's FAILED_AFTER_WRITING_EXIT: it failed after its first write, so the goals step must not ask again. */
 const SAVE_GOALS_FAILED_AFTER_WRITING_EXIT = 3;
 /**
@@ -51,6 +55,13 @@ export function reviewConcurrency(dataDir: string): number {
   return positive(SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true }).CLAUDE_MEM_MAX_CONCURRENT_AGENTS)
     ?? positive(SettingsDefaultsManager.get('CLAUDE_MEM_MAX_CONCURRENT_AGENTS'))
     ?? parseInt(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_MAX_CONCURRENT_AGENTS, 10);
+}
+
+/** The most groups one review question may carry, from CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH. Batches are also
+ * packed by REVIEW_SHOW_BYTES, so this is an upper bound rather than the only size control. */
+export function reviewBatchSize(dataDir: string): number {
+  const settings = SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true });
+  return parseBoundedNumber(settings.CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH, { min: 1, max: 64, integer: true }) ?? REVIEW_BATCH;
 }
 
 /** The model each step runs on. Small, fast models match conversations and goals and name requests from their
@@ -841,8 +852,8 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
        * and the refresh goes on. A review that was given and could not be saved (the check refused it, or the write
        * failed) still fails the batch unless its retry is saved: leaving that group out on the retry does not
        * forgive it, so a write that keeps failing is never reported as a group the model left out. */
-      const reviewBatch = async (groups: Array<{ groupId: string }>, rule: string) => {
-        let shows = groups.map(group => cli(['show', group.groupId]));
+      const reviewBatch = async (batchShows: any[], rule: string) => {
+        let shows = batchShows;
         let refusals: string[] = [];
         let rejectedReviews: Array<{ groupId?: string }> = [];
         /** Why a review that was given could not be saved, by group, from either ask. */
@@ -855,9 +866,9 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           try {
             text = await ask([
               requestProgress, '---', readOnly,
-              `Do only section 2's review for the groups whose \`show\` output is in ${writeInput('show', shows)}: decide each one from the evidence as the reviewer task describes (amend the previous review for a group in "amend" mode). Reply with only {"reviews": [<one record-progress input per group, with reviewBasis copied verbatim from its show output>]}.`,
+              `Do only section 2's review for the groups whose \`show\` output is in ${writeInput('show', shows)}: decide each one from the evidence as the reviewer task describes (amend the previous review for a group in "amend" mode). Reply with only {"reviews": [<one record-progress input per group>]}. The worker fills reviewBasis from the show output, so you may leave it out.`,
               rule,
-              refusals.length ? `Your previous answer was refused for these groups:\n${refusals.join('\n')}\nFix them and answer again for those groups only. Here are the rejected reviews to correct, preserving their evidence and reviewBasis:\n${JSON.stringify(rejectedReviews)}` : '',
+              refusals.length ? `Your previous answer was refused for these groups:\n${refusals.join('\n')}\nFix them and answer again for those groups only. Here are the rejected reviews to correct, preserving their evidence:\n${JSON.stringify(rejectedReviews)}` : '',
             ].filter(Boolean).join('\n\n'), stepModels.review);
           } catch (error) {
             // A review answer the provider cut off arrives as an error carrying the raw text, the same
@@ -874,7 +885,12 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           refusals = [];
           rejectedReviews = [];
           const recorded = new Set<string>();
-          for (const review of reviews) {
+          const withShownBasis = (review: { groupId?: string }) => {
+            const show = batchShows.find(candidate => candidate.groupId === review?.groupId);
+            return show ? { ...review, reviewBasis: show.reviewBasis } : review;
+          };
+          for (const answer of reviews) {
+            const review = withShownBasis(answer);
             if (attempt > 0) firstRefused.delete(String(review.groupId));
             try {
               // Keep the first pass strict so the model can correct an oversized answer itself. If that same group
@@ -921,8 +937,17 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       // Batches are independent, so a few run at once; every batch finishes (and saves) before a failure is reported.
       // Not all at once: each batch is its own agent process, and a large backlog (Oct 25: ~1,100 due groups,
       // 138 batches) started every one of them in the same millisecond.
-      const batches: Array<Array<{ groupId: string }>> = [];
-      for (let index = 0; index < due.length; index += REVIEW_BATCH) batches.push(due.slice(index, index + REVIEW_BATCH));
+      const batches: any[][] = [];
+      const maxBatch = reviewBatchSize(dataDir);
+      for (const group of due) {
+        const show = cli(['show', group.groupId]);
+        if (batches.length && batches.at(-1)!.length < maxBatch
+          && Buffer.byteLength(JSON.stringify([...batches.at(-1)!, show], null, 2), 'utf8') <= REVIEW_SHOW_BYTES) {
+          batches.at(-1)!.push(show);
+        } else {
+          batches.push([show]);
+        }
+      }
       const outcomes: PromiseSettledResult<void>[] = [];
       let next = 0;
       const lane = async () => {
