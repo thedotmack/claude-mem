@@ -1,7 +1,9 @@
-import { existsSync, readFileSync, writeFileSync } from 'fs';
-import { execFile, execSync } from 'child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { execFile, spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import { createRequire } from 'module';
-import { join } from 'path';
+import { dirname, join } from 'path';
+import { gunzipSync, inflateRawSync } from 'zlib';
 import { classifyError, ErrorSeverity } from './error-taxonomy.js';
 import { installerError, type InstallSummary } from './error-reporter.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
@@ -143,21 +145,277 @@ function describeExecError(error: unknown, includeStdoutWithStderr = false): str
   return String(error);
 }
 
-/** Run the platform-specific Bun installer, then confirm the binary is resolvable. */
-function runBunInstaller(): void {
-  if (IS_WINDOWS) {
-    execSync('powershell -c "irm https://bun.sh/install.ps1 | iex"', {
-      stdio: 'pipe',
-      timeout: INSTALL_TIMEOUT_MS,
-      shell: process.env.ComSpec ?? 'cmd.exe',
-    });
-  } else {
-    execSync('curl -fsSL https://bun.sh/install | bash', {
-      stdio: 'pipe',
-      timeout: INSTALL_TIMEOUT_MS,
-      shell: '/bin/bash',
-    });
+type RuntimeTool = 'bun' | 'uv';
+type RuntimeLibc = 'glibc' | 'musl';
+
+/** Probe only when selecting an install asset; unavailable ldd keeps the glibc default. */
+export function detectRuntimeLibc(platform: NodeJS.Platform = process.platform): RuntimeLibc {
+  if (platform === 'linux') {
+    try {
+      const { stdout, stderr } = spawnSync('ldd', ['--version'], {
+        encoding: 'utf8',
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: 1_000,
+      });
+      // musl can report its version on stderr with a nonzero exit status.
+      if (/musl/i.test(`${stdout ?? ''}\n${stderr ?? ''}`)) return 'musl';
+    } catch {
+      // A missing or unreadable ldd must never prevent installation.
+    }
   }
+  return 'glibc';
+}
+
+/** Fetches vendor release assets; tests replace it so they never use the network. */
+export type RuntimeReleaseAssetDownload = (url: string, timeoutMs: number) => Promise<Buffer>;
+
+/**
+ * Runs `<staged binary> --version` before it is installed; tests replace it,
+ * since their fixture binaries are not real executables.
+ */
+export type RuntimeExecutableProbe = (executablePath: string) => boolean | Promise<boolean>;
+
+export interface RuntimeInstallProbes {
+  probeExecutable?: RuntimeExecutableProbe;
+  /** Whether this x64 process runs under Rosetta 2 on Apple silicon. */
+  isRosettaTranslated?: () => boolean;
+}
+
+/** Same probe and one-second retry ensureBun applies to an installed binary. */
+async function stagedExecutableRuns(executablePath: string): Promise<boolean> {
+  const runs = (): boolean => {
+    try {
+      return spawnVersionProbe(executablePath, ['--version']).status === 0;
+    } catch {
+      return false;
+    }
+  };
+  if (runs()) return true;
+  await new Promise((r) => setTimeout(r, 1000));
+  return runs();
+}
+
+/** Bun's install.sh check: an x64 shell on Apple silicon still gets the native build. */
+export function isRosettaTranslated(): boolean {
+  try {
+    const { stdout } = spawnSync('sysctl', ['-n', 'sysctl.proc_translated'], {
+      encoding: 'utf8',
+      shell: false,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      // The same budget as the ldd probe: sysctl answers from the kernel.
+      timeout: 1_000,
+    });
+    return (stdout ?? '').trim() === '1';
+  } catch {
+    // Without sysctl, keep the architecture the process reports.
+    return false;
+  }
+}
+
+/** `baseline` selects Bun's build for x64 CPUs without AVX2. */
+export function runtimeReleaseAsset(
+  tool: RuntimeTool,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  libc: RuntimeLibc = detectRuntimeLibc(platform),
+  baseline = false,
+): string {
+  if (!['linux', 'darwin', 'win32'].includes(platform) || !['x64', 'arm64'].includes(arch)) {
+    throw new Error(`No ${tool} release asset is known for ${platform}-${arch}`);
+  }
+  if (baseline && (tool !== 'bun' || arch !== 'x64')) {
+    throw new Error(`No baseline ${tool} release asset exists for ${platform}-${arch}`);
+  }
+  if (tool === 'bun') {
+    const suffix = (platform === 'linux' && libc === 'musl' ? '-musl' : '') + (baseline ? '-baseline' : '');
+    return `bun-${platform === 'win32' ? 'windows' : platform}-${arch === 'arm64' ? 'aarch64' : 'x64'}${suffix}.zip`;
+  }
+  const target = platform === 'win32' ? 'pc-windows-msvc' : platform === 'darwin' ? 'apple-darwin' : `unknown-linux-${libc === 'musl' ? 'musl' : 'gnu'}`;
+  return `uv-${arch === 'arm64' ? 'aarch64' : 'x86_64'}-${target}.${platform === 'win32' ? 'zip' : 'tar.gz'}`;
+}
+
+/** Both vendors publish sha256sum lines. Only the exact asset name can authorize it. */
+export function parseRuntimeChecksum(checksums: string, assetName: string): string {
+  const matches = checksums.split(/\r?\n/).flatMap(line => {
+    const match = /^([0-9a-f]{64})[ \t]+\*?([^\r\n]+)$/i.exec(line);
+    return match && match[2] === assetName ? [match[1].toLowerCase()] : [];
+  });
+  if (matches.length !== 1) throw new Error(`Expected one SHA-256 entry for ${assetName}, found ${matches.length}`);
+  return matches[0];
+}
+
+async function downloadRuntimeAsset(url: string, timeoutMs: number): Promise<Buffer> {
+  const signal = timeoutMs === 0 ? undefined : AbortSignal.timeout(timeoutMs);
+  const response = await fetch(url, { signal, redirect: 'follow' });
+  if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
+  return Buffer.from(await response.arrayBuffer());
+}
+
+/** Read selected regular files only; archive paths are never used as disk paths. */
+function runtimeExecutables(archive: Buffer, assetName: string, binaries: string[]): Map<string, Buffer> {
+  const extracted = new Map<string, Buffer>();
+  const stem = assetName.replace(/\.(zip|tar\.gz)$/, '');
+  const select = (name: string): string | undefined => binaries.find(binary => name === binary || name === `${stem}/${binary}`);
+  const add = (binary: string, bytes: Buffer): void => {
+    if (extracted.has(binary)) throw new Error(`Duplicate ${binary} in ${assetName}`);
+    if (!bytes.length) throw new Error(`Empty ${binary} in ${assetName}`);
+    extracted.set(binary, bytes);
+  };
+  if (assetName.endsWith('.zip')) {
+    // Follow tree-sitter-cli-conda's central-directory reader, also accepting
+    // deflated entries. No external extraction tool or runtime package is needed.
+    let eocd = -1;
+    for (let offset = archive.length - 22; offset >= Math.max(0, archive.length - 22 - 0xffff); offset--) {
+      if (archive.readUInt32LE(offset) === 0x06054b50 && offset + 22 + archive.readUInt16LE(offset + 20) === archive.length) {
+        eocd = offset;
+        break;
+      }
+    }
+    if (eocd < 0) throw new Error(`No ZIP central directory in ${assetName}`);
+    const entries = archive.readUInt16LE(eocd + 10);
+    const centralStart = archive.readUInt32LE(eocd + 16);
+    const centralEnd = centralStart + archive.readUInt32LE(eocd + 12);
+    if (archive.readUInt32LE(eocd + 4) !== 0 || archive.readUInt16LE(eocd + 8) !== entries || centralEnd > eocd) {
+      throw new Error(`Unsupported ZIP central directory in ${assetName}`);
+    }
+    let offset = centralStart;
+    for (let entry = 0; entry < entries; entry++) {
+      if (offset + 46 > centralEnd || archive.readUInt32LE(offset) !== 0x02014b50) {
+        throw new Error(`Corrupt ZIP central directory in ${assetName}`);
+      }
+      const method = archive.readUInt16LE(offset + 10);
+      const compressedSize = archive.readUInt32LE(offset + 20);
+      const size = archive.readUInt32LE(offset + 24);
+      const nameLength = archive.readUInt16LE(offset + 28);
+      const next = offset + 46 + nameLength + archive.readUInt16LE(offset + 30) + archive.readUInt16LE(offset + 32);
+      if (next > centralEnd) throw new Error(`Truncated ZIP entry in ${assetName}`);
+      const name = archive.toString('utf8', offset + 46, offset + 46 + nameLength);
+      const binary = select(name);
+      if (binary) {
+        const fileType = (archive.readUInt32LE(offset + 38) >>> 16) & 0o170000;
+        if (fileType !== 0 && fileType !== 0o100000) throw new Error(`${name} is not a regular file`);
+        if ((archive.readUInt16LE(offset + 8) & 1) || ![0, 8].includes(method)) {
+          throw new Error(`Unsupported ZIP compression for ${name}`);
+        }
+        const local = archive.readUInt32LE(offset + 42);
+        if (local + 30 > centralStart || archive.readUInt32LE(local) !== 0x04034b50) {
+          throw new Error(`Corrupt ZIP local header for ${name}`);
+        }
+        const start = local + 30 + archive.readUInt16LE(local + 26) + archive.readUInt16LE(local + 28);
+        if (start + compressedSize > centralStart) throw new Error(`Truncated ZIP data for ${name}`);
+        const compressed = archive.subarray(start, start + compressedSize);
+        const bytes = method === 0 ? compressed : inflateRawSync(compressed);
+        if (bytes.length !== size) throw new Error(`Incorrect ZIP entry size for ${name}`);
+        add(binary, bytes);
+      }
+      offset = next;
+    }
+  } else {
+    // Like tree-sitter-cli-conda's tar reader, but for uv's gzip archive.
+    const tar = gunzipSync(archive);
+    const field = (header: Buffer, start: number, length: number): string =>
+      header.subarray(start, start + length).toString('utf8').split('\0')[0];
+    for (let offset = 0; offset < tar.length;) {
+      if (offset + 512 > tar.length) throw new Error(`Truncated tar header in ${assetName}`);
+      const header = tar.subarray(offset, offset + 512);
+      if (header.every(byte => byte === 0)) break;
+      const prefix = field(header, 345, 155);
+      const name = (prefix ? `${prefix}/` : '') + field(header, 0, 100);
+      const sizeField = field(header, 124, 12).trim();
+      if (!/^[0-7]+$/.test(sizeField)) throw new Error(`Invalid tar entry size in ${assetName}`);
+      const size = parseInt(sizeField, 8);
+      const start = offset + 512;
+      const end = start + Math.ceil(size / 512) * 512;
+      if (!Number.isSafeInteger(end) || end > tar.length) throw new Error(`Truncated tar entry in ${assetName}`);
+      const binary = select(name.replace(/^\.\//, ''));
+      if (binary) {
+        if (header[156] !== 0 && header[156] !== 0x30) throw new Error(`${name} is not a regular file`);
+        add(binary, tar.subarray(start, start + size));
+      }
+      offset = end;
+    }
+  }
+  if (!extracted.has(binaries[0])) throw new Error(`No ${binaries[0]} executable in ${assetName}`);
+  return extracted;
+}
+
+/**
+ * Verify before opening the archive; stage complete binaries beside their
+ * destination and install them only after the staged primary runs.
+ */
+export async function installRuntimeRelease(
+  tool: RuntimeTool,
+  executablePath: string,
+  downloadReleaseAsset: RuntimeReleaseAssetDownload = downloadRuntimeAsset,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  libc: RuntimeLibc = detectRuntimeLibc(platform),
+  probes: RuntimeInstallProbes = {},
+): Promise<void> {
+  const probeExecutable = probes.probeExecutable ?? stagedExecutableRuns;
+  const translated = platform === 'darwin' && arch === 'x64' && (probes.isRosettaTranslated ?? isRosettaTranslated)();
+  const assetArch = translated ? 'arm64' : arch;
+  const assetName = runtimeReleaseAsset(tool, platform, assetArch, libc);
+  // Bun's installers pick the baseline build on x64 CPUs without AVX2 (old
+  // CPUs, many VMs). Rather than read CPU flags, try the baseline when the
+  // regular build doesn't run here.
+  const assetNames = tool === 'bun' && assetArch === 'x64'
+    ? [assetName, runtimeReleaseAsset(tool, platform, assetArch, libc, true)]
+    : [assetName];
+  const baseUrl = `https://github.com/${tool === 'bun' ? 'oven-sh/bun' : 'astral-sh/uv'}/releases/latest/download`;
+  const deadline = INSTALL_TIMEOUT_MS === 0 ? undefined : Date.now() + INSTALL_TIMEOUT_MS;
+  const download = (name: string): Promise<Buffer> => {
+    const remainingMs = deadline === undefined ? 0 : deadline - Date.now();
+    if (deadline !== undefined && remainingMs <= 0) throw new Error(`${tool} release download timed out`);
+    return downloadReleaseAsset(`${baseUrl}/${name}`, remainingMs);
+  };
+  const checksums = (await download(tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`)).toString('utf8');
+  const suffix = platform === 'win32' ? '.exe' : '';
+  const binaries = tool === 'bun' ? [`bun${suffix}`] : [`uv${suffix}`, `uvx${suffix}`];
+  const notRunnable: string[] = [];
+  for (const name of assetNames) {
+    const expected = parseRuntimeChecksum(checksums, name);
+    // Downloads stay in memory, so a failed request or verification leaves no partial file.
+    const archive = await download(name);
+    const actual = createHash('sha256').update(archive).digest('hex');
+    if (actual !== expected) {
+      throw new Error(`${name} has SHA-256 ${actual}, not the vendor's ${expected}; it was not opened`);
+    }
+    const extracted = runtimeExecutables(archive, name, binaries);
+    const binDir = dirname(executablePath);
+    mkdirSync(binDir, { recursive: true });
+    const stagingDir = mkdtempSync(join(binDir, '.runtime-'));
+    try {
+      for (const [binary, bytes] of extracted) {
+        const staged = join(stagingDir, binary);
+        writeFileSync(staged, bytes);
+        if (platform !== 'win32') chmodSync(staged, 0o755);
+      }
+      // A build this CPU can't run must never replace a working binary.
+      if (!(await probeExecutable(join(stagingDir, binaries[0])))) {
+        notRunnable.push(name);
+        continue;
+      }
+      // Install the primary executable last, after its optional companion.
+      for (const binary of [...binaries].reverse()) {
+        if (extracted.has(binary)) {
+          renameSync(join(stagingDir, binary), binary === binaries[0] ? executablePath : join(binDir, binary));
+        }
+      }
+      return;
+    } finally {
+      rmSync(stagingDir, { recursive: true, force: true });
+    }
+  }
+  throw new Error(
+    `${notRunnable.join(' and ')} verified but \`${binaries[0]} --version\` did not run on this machine; nothing was installed`,
+  );
+}
+
+/** Install verified Bun binaries, then confirm the binary is resolvable. */
+async function runBunInstaller(): Promise<void> {
+  await installRuntimeRelease('bun', bunCommonPaths()[0]);
 
   if (!isBunInstalled()) {
     throw new Error(
@@ -166,9 +424,9 @@ function runBunInstaller(): void {
   }
 }
 
-function installBun(): void {
+async function installBun(): Promise<void> {
   try {
-    runBunInstaller();
+    await runBunInstaller();
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
     const manualInstructions = IS_WINDOWS
@@ -181,21 +439,9 @@ function installBun(): void {
   }
 }
 
-/** Run the platform-specific uv installer, then confirm the binary is resolvable. */
-function runUvInstaller(): void {
-  if (IS_WINDOWS) {
-    execSync('powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"', {
-      stdio: 'pipe',
-      timeout: INSTALL_TIMEOUT_MS,
-      shell: process.env.ComSpec ?? 'cmd.exe',
-    });
-  } else {
-    execSync('curl -LsSf https://astral.sh/uv/install.sh | sh', {
-      stdio: 'pipe',
-      timeout: INSTALL_TIMEOUT_MS,
-      shell: '/bin/bash',
-    });
-  }
+/** Install verified uv binaries, then confirm the binary is resolvable. */
+async function runUvInstaller(): Promise<void> {
+  await installRuntimeRelease('uv', uvCommonPaths()[0]);
 
   if (!isUvInstalled()) {
     throw new Error(
@@ -204,9 +450,9 @@ function runUvInstaller(): void {
   }
 }
 
-function installUv(): void {
+async function installUv(): Promise<void> {
   try {
-    runUvInstaller();
+    await runUvInstaller();
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
     const manualInstructions = IS_WINDOWS
@@ -309,7 +555,7 @@ export async function ensureBun(summary?: InstallSummary): Promise<{ bunPath: st
     // the central decision point so it becomes a loud ABORT (bun is mandatory
     // for hooks — there is no opt-out).
     try {
-      installBun();
+      await installBun();
     } catch (error: unknown) {
       const err = error instanceof Error ? error : new Error(String(error));
       // installerError(ABORT) reports the cause loudly and always throws.
@@ -370,7 +616,7 @@ export async function ensureUv(
   const sum = summaryOrEphemeral(summary);
   if (!isUvInstalled()) {
     try {
-      installUv();
+      await installUv();
     } catch (error: unknown) {
       const err = error instanceof Error ? error : new Error(String(error));
       if (options.allowVectorSearchOptOut && userHasOptedOutOfVectorSearch()) {
