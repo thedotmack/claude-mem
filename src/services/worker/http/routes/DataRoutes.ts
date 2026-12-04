@@ -23,6 +23,7 @@ import { getFirstObservationCreatedAt } from '../../../sqlite/observations/recen
 import { getParkedSlotWaiterCount } from '../../../../supervisor/process-registry.js';
 import { getUptimeSeconds } from '../../../../shared/uptime.js';
 import { readObserverHealth } from '../../../../shared/observer-health.js';
+import { readObserverLoss, toObserverLossStatus } from '../../../../shared/observer-loss.js';
 import { assertCanonicalDecimal, type ContentKind } from '../../../sync/CanonicalContent.js';
 import type { CloudSync } from '../../../sync/CloudSync.js';
 import { emitContextInvalidation } from '../../../../shared/context-invalidation.js';
@@ -823,6 +824,9 @@ export class DataRoutes extends BaseRouteHandler {
     // /api/health keep reporting green (one installation went 26 h with no
     // saves behind an "ok" health check).
     const lastSuccessfulStoreAt = readObserverHealth()?.lastSuccessAt ?? null;
+    // Cumulative live-input losses survive restarts in a dedicated ledger; the
+    // existing per-worker counters keep their "this worker's lifetime" meaning.
+    const loss = toObserverLossStatus(readObserverLoss());
     // #5405 — additive: sessions the response-stall pacer abandoned, with the
     // messages they hold, so a stuck-looking queue can be told apart from a
     // busy one. Reporting only — nothing here resumes or discards them.
@@ -834,6 +838,10 @@ export class DataRoutes extends BaseRouteHandler {
     // Additive: parked inputs (never resent) evicted to keep the buffer's hard
     // caps while new live input arrives.
     const evictedParkedObserverInputs = this.sessionManager.getEvictedParkedObserverInputCount();
+    // Additive: live inputs rejected because the buffer was full, and every
+    // explicit discard, over this worker's lifetime.
+    const skippedFullBufferObserverInputs = this.sessionManager.getSkippedFullBufferObserverInputCount();
+    const discardedObserverInputs = this.sessionManager.getDiscardedObserverInputCount();
     res.json({
       isProcessing,
       queueDepth,
@@ -842,6 +850,9 @@ export class DataRoutes extends BaseRouteHandler {
       abandonedStallSessions,
       expiredObserverInputs,
       evictedParkedObserverInputs,
+      skippedFullBufferObserverInputs,
+      discardedObserverInputs,
+      ...loss,
     });
   });
 
