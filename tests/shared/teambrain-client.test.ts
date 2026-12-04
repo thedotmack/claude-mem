@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  backfillTeamBrain,
   fetchTeamBrainStatus,
   fetchTeamBrief,
   formatTeamBrief,
@@ -47,6 +48,7 @@ beforeEach(() => {
   mock.state.search = {};
   mock.state.membership = {};
   mock.state.leave = {};
+  mock.state.backfill = {};
 });
 
 describe('teamBrainConnection', () => {
@@ -207,6 +209,32 @@ describe('TeamBrain client requests', () => {
 
     mock.state.leave = { body: { ok: false } };
     expect(await leaveTeamBrainTeam(connection, 'team_1', 2_000)).toMatchObject({ ok: false, kind: 'bad_response' });
+  });
+
+  it('posts a bounded backfill and parses the audit result', async () => {
+    mock.state.backfill = { body: { ok: true, run_id: 42, copied: 3, truncated: true, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+      ok: true,
+      value: { runId: 42, copied: 3, truncated: true, since: '2026-11-01T00:00:00.000Z', until: '2026-12-01T00:00:00.000Z' },
+    });
+    expect(mock.requestsTo('/api/teambrain/cli/backfill')[0].body).toEqual({ team_id: 'team_1', days: 30 });
+  });
+
+  it('rejects a backfill answer missing its fields and relays not_sharing plainly', async () => {
+    mock.state.backfill = { body: { ok: true, copied: 3 } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toMatchObject({ ok: false, kind: 'bad_response' });
+
+    mock.state.backfill = { status: 409, body: { error: 'Turn on sharing for this team before backfilling recent work.', code: 'not_sharing' } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+      ok: false, kind: 'refused', reason: 'turn on sharing for this team before backfilling recent work', status: 409,
+    });
+  });
+
+  it('relays a rate-limited backfill plainly', async () => {
+    mock.state.backfill = { status: 429, body: { error: 'Too many backfills.', code: 'rate_limited' } };
+    expect(await backfillTeamBrain(connection, { teamId: 'team_1', days: 30 }, 2_000)).toEqual({
+      ok: false, kind: 'http_error', reason: 'a backfill for this team ran in the last 30 seconds; try again shortly', status: 429,
+    });
   });
 });
 
