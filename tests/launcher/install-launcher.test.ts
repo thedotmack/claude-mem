@@ -1220,6 +1220,28 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     return fakeBunDirectory;
   }
 
+  /** A `bun` on PATH that answers --version and installs one dependency into the cwd, as `bun install` does. */
+  function writeFakeBunThatInstallsDependency(scratchHome: string, dependencyName: string): string {
+    const fakeBunDirectory = path.join(scratchHome, 'fake-bun-install-bin');
+    mkdirSync(fakeBunDirectory, { recursive: true });
+    writeFileSync(
+      path.join(fakeBunDirectory, 'bun'),
+      [
+        '#!/bin/sh',
+        'if [ "$1" = "--version" ]; then echo 1.3.9; exit 0; fi',
+        'if [ "$1" = "install" ]; then',
+        `  mkdir -p "$PWD/node_modules/${dependencyName}"`,
+        `  printf '{"name":"${dependencyName}","version":"1.3.0"}' > "$PWD/node_modules/${dependencyName}/package.json"`,
+        '  exit 0',
+        'fi',
+        'exit 1',
+        '',
+      ].join('\n'),
+    );
+    chmodSync(path.join(fakeBunDirectory, 'bun'), 0o755);
+    return fakeBunDirectory;
+  }
+
   it('prints one systemMessage when CLAUDE_PLUGIN_ROOT is missing', () => {
     const scriptRun = runEnsureLauncherScript(makeScratchHome(), {});
     expect(scriptRun.status).toBe(0);
@@ -1287,6 +1309,25 @@ describe.skipIf(!isPosixHost)('plugin/scripts/ensure-launcher.cjs under plain no
     });
     expect(scriptRun.status).toBe(0);
     expectOneSystemMessage(scriptRun.stdout, 'plugin dependencies are missing (zod)');
+  });
+
+  it('self-heals plugin dependencies a marketplace update left uninstalled', () => {
+    // Claude Code's marketplace updater writes the new version folder without
+    // node_modules and never runs Setup, so the SessionStart self-heal must run
+    // the plugin's own dependency installer instead of only reporting the gap.
+    const scratchHome = makeScratchHome();
+    const binDirectory = path.join(scratchHome, '.local', 'bin');
+    writeFakeLauncher(path.join(binDirectory, 'claude-mem'), String(LAUNCHER_PROTOCOL));
+    const fixtureRoot = ensureLauncherPluginRoot({ dependencies: { 'left-pad': '1.3.0' } });
+    copyFileSync(path.join(pluginRoot, 'scripts', 'version-check.js'), path.join(fixtureRoot, 'scripts', 'version-check.js'));
+    const fakeBunDirectory = writeFakeBunThatInstallsDependency(scratchHome, 'left-pad');
+    const scriptRun = runEnsureLauncherScript(scratchHome, {
+      CLAUDE_PLUGIN_ROOT: fixtureRoot,
+      PATH: `${binDirectory}:${fakeBunDirectory}:/usr/bin:/bin`,
+    });
+    expect(scriptRun.status).toBe(0);
+    expect(scriptRun.stdout).toBe('');
+    expect(existsSync(path.join(fixtureRoot, 'node_modules', 'left-pad', 'package.json'))).toBe(true);
   });
 
   it('prints one systemMessage naming the shadowing claude-mem when another one comes first on PATH', () => {

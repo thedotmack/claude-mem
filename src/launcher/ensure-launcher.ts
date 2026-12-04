@@ -17,6 +17,9 @@
  * - When the memory hooks cannot work (no plugin root, Bun missing, compile
  *   error, a foreign binary at the launcher path, the launcher not on PATH,
  *   shadowed by another `claude-mem`, or plugin dependencies missing), prints exactly ONE JSON object
+ *   after first running the plugin's Setup dependency installer when its
+ *   declared dependencies are absent (a marketplace update skips Setup), so a
+ *   fresh version folder heals itself instead of warning every session.
  *   `{"systemMessage": "..."}` to stdout. Output that starts with `{` and ends
  *   with `}` is parsed as JSON output, and `systemMessage` is a "Warning
  *   message shown to the user" (same page, "JSON output"). It reaches the user
@@ -57,6 +60,7 @@
  *   and atomic-json.ts), never the worker.
  */
 import { applyConfiguredSkillSelection, skillSelectionFailureMessage } from '../shared/skill-selection.js';
+import { spawnSync } from 'child_process';
 import { existsSync, readFileSync, realpathSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
 import {
@@ -88,6 +92,9 @@ const claudeCodeHookProcessPath = process.env.PATH ?? '';
 const REINSTALL_FIX = 'Fix: run `npx claude-mem install`, then restart Claude Code.';
 const RESTART_FIX = 'Fix: restart Claude Code from a new terminal so it picks up the updated PATH.';
 const MISSING_DEPENDENCIES_LOG_LIMIT = 5;
+// The Setup installer's own `bun install` timeout is 120 s; leave it room to
+// finish and report rather than killing it at its own deadline.
+const DEPENDENCY_SELF_HEAL_TIMEOUT_MS = 130_000;
 
 interface EnsureLauncherFailure {
   reason: string;
@@ -214,8 +221,35 @@ function findMissingPluginDependencies(pluginRoot: string): string[] {
     !existsSync(join(pluginRoot, 'node_modules', ...dependencyName.split('/'), 'package.json')));
 }
 
+/**
+ * Run the plugin's own Setup dependency installer, the same version-check.js
+ * hook `claude --init` runs. Claude Code's marketplace update writes a fresh
+ * version folder without node_modules and never fires Setup, so the first
+ * SessionStart after the update heals it here. Its stdout is discarded: that
+ * script may print a Codex-shaped JSON hint, and this hook's stdout must stay
+ * one systemMessage or empty. Its stderr carries the install diagnostics to
+ * the hook debug log. A missing script leaves the banner below as the fix.
+ */
+function selfHealPluginDependencies(pluginRoot: string): void {
+  const versionCheckPath = join(pluginRoot, 'scripts', 'version-check.js');
+  if (!existsSync(versionCheckPath)) return;
+  const result = spawnSync(process.execPath, [versionCheckPath], {
+    cwd: pluginRoot,
+    env: process.env,
+    encoding: 'utf-8',
+    timeout: DEPENDENCY_SELF_HEAL_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.error) writeStderrLine(`could not self-heal the plugin dependencies: ${result.error.message}`);
+}
+
 function missingDependenciesFailure(pluginRoot: string): EnsureLauncherFailure | null {
-  const missingDependencies = findMissingPluginDependencies(pluginRoot);
+  let missingDependencies = findMissingPluginDependencies(pluginRoot);
+  if (missingDependencies.length === 0) return null;
+  selfHealPluginDependencies(pluginRoot);
+  missingDependencies = findMissingPluginDependencies(pluginRoot);
   if (missingDependencies.length === 0) return null;
   const listedDependencies = missingDependencies.slice(0, MISSING_DEPENDENCIES_LOG_LIMIT).join(', ');
   const remainingCount = missingDependencies.length - MISSING_DEPENDENCIES_LOG_LIMIT;
