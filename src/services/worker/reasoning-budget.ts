@@ -21,8 +21,15 @@ export const REASONING_DISABLED: { enabled: false } = { enabled: false };
 
 export type CompatReasoningBody = { reasoning: typeof REASONING_DISABLED } | { reasoning_effort: OpenAICompatReasoningEffort };
 
+/** MiniMax M4 always thinks on the first-party Chat Completions endpoints. */
+export function isDirectMiniMaxM4(url: string, model: string): boolean {
+  if (model !== 'MiniMax-M4') return false;
+  return /^https:\/\/api\.(?:minimax\.(?:io|cn)|minimaxi\.com)(?::443)?\/v1\/chat\/completions\/?$/i.test(url);
+}
+
 /** An explicit effort selects the top-level wire field, including on custom endpoints. */
-export function openAICompatReasoningBody(mode: OpenAICompatReasoningOff | undefined, effort?: OpenAICompatReasoningEffort): CompatReasoningBody {
+export function openAICompatReasoningBody(mode: OpenAICompatReasoningOff | undefined, effort?: OpenAICompatReasoningEffort, alwaysThinking = false): CompatReasoningBody {
+  if (alwaysThinking && (!effort || effort === 'none')) return { reasoning_effort: 'low' };
   if (effort) return { reasoning_effort: effort };
   return mode === 'effort-none' ? { reasoning_effort: 'none' } : { reasoning: REASONING_DISABLED };
 }

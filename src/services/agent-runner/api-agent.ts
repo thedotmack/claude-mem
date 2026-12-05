@@ -29,7 +29,7 @@ import { logger } from '../../utils/logger.js';
 import { resolveOpenAICompatConfig } from '../worker/OpenAICompatProvider.js';
 import { resolveOpenRouterConfig } from '../worker/OpenRouterProvider.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
-import { endpointRejectsReasoningField, isReasoningDisabledRejection, isUnknownReasoningParameter, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, resolveOpenAICompatReasoningEffort } from '../worker/reasoning-budget.js';
+import { endpointRejectsReasoningField, isReasoningDisabledRejection, isUnknownReasoningParameter, isDirectMiniMaxM4, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, resolveOpenAICompatReasoningEffort } from '../worker/reasoning-budget.js';
 import type { OpenAICompatReasoningOff } from '../../shared/openai-compat-presets.js';
 
 /** The provider an API step runs on. */
@@ -194,7 +194,7 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
   const model = options.model?.trim() || target.model;
   const formats: Array<AnswerFormat | 'none'> = options.answerSchema ? ['json_schema', 'json_object'] : ['none'];
   let format = formats[0];
-  const reasoning = openAICompatReasoningBody(target.reasoningOff, target.reasoningEffort);
+  const reasoning = openAICompatReasoningBody(target.reasoningOff, target.reasoningEffort, isDirectMiniMaxM4(target.url, model));
   let includeReasoning = !endpointRejectsReasoningField(target.url, reasoning);
   // A legacy extra-body value must not overwrite the typed setting or restore it on a compatibility resend.
   const extraBody = { ...target.extraBody };
