@@ -5,10 +5,10 @@ import {
   MAX_ENRICHMENT_CHARS,
   guidanceForPaths,
   hintForPath,
-  parseValidationIssues,
   renderKeyList,
   toolKeyNames,
 } from "../../src/integrations/opencode-plugin/tool-call-guidance";
+import { parseValidationIssues } from "../../src/integrations/tool-call-issues";
 
 describe("toolKeyNames", () => {
   it("sorts, deduplicates and caps key names at three without returning values", () => {
@@ -128,46 +128,6 @@ describe("literal schema guidance", () => {
 
     expect(hintForPath(schema, "extra")).toContain("values: string");
     expect(JSON.stringify(guidanceForPaths(schema, ["note", "count", "cards", "tags", "extra", "opaqueExample"]))).not.toContain("do-not-log");
-  });
-});
-
-describe("parseValidationIssues", () => {
-  const hostMessage = [
-    'Invalid arguments for tool "claude_mem_get_observations":',
-    "- ids: Expected array, received string",
-    "- fields: Missing key",
-    '- cards[0].key: Invalid option: expected one of "title"|"id"',
-    '- status: Invalid option: expected one of "todo"|"done"',
-    "- list: Missing key",
-    "- ...and 2 more issues",
-    "",
-    "Arguments provided:",
-    JSON.stringify({ fields: { secret: "do-not-log" } }, null, 2),
-    "",
-    "Update the arguments and call the tool again.",
-  ].join("\n");
-
-  it("reads the pinned host format up to five issues plus the count trailer", () => {
-    const issues = parseValidationIssues(hostMessage);
-    expect(issues).toEqual([
-      { path: "ids", message: "Expected array, received string" },
-      { path: "fields", message: "Missing key" },
-      { path: "cards[0].key", message: 'Invalid option: expected one of "title"|"id"' },
-      { path: "status", message: 'Invalid option: expected one of "todo"|"done"' },
-      { path: "list", message: "Missing key" },
-      { path: "", message: "...and 2 more issues" },
-    ]);
-    expect(JSON.stringify(issues)).not.toContain("do-not-log");
-  });
-
-  it("keeps the host singular form and caps issues without a trailer", () => {
-    expect(parseValidationIssues('Invalid arguments for tool "x":\n- ...and 1 more issue\n')).toEqual([
-      { path: "", message: "...and 1 more issue" },
-    ]);
-    const many = ["Invalid arguments for tool \"x\":", ...Array.from({ length: 7 }, (_, i) => `- key${i}: bad`), ""].join("\n");
-    expect(parseValidationIssues(many)).toHaveLength(5);
-    expect(parseValidationIssues("permission denied")).toEqual([]);
-    expect(parseValidationIssues(undefined)).toEqual([]);
   });
 });
 

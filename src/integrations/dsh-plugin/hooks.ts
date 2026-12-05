@@ -12,6 +12,8 @@ import { createUserMessage } from './vendor/sdk.mjs'
 import type { ToolExecution, ToolExecutionResult, PostToolDecision } from './sdk-contract.js'
 import { basename } from 'node:path'
 import { createHarnessWorkerClient } from '../harness-worker.js'
+import { stripMemoryTags } from '../../utils/tag-stripping.js'
+import { boundValidationIssues, MAX_TOOL_ERROR_CHARS, parseValidationIssues } from '../tool-call-issues.js'
 import type { WorkerClient } from './worker.js'
 
 export interface HooksConfig {
@@ -66,12 +68,14 @@ async function seedSessionContext(worker: WorkerClient, agent: Agent, config: Ho
 }
 
 async function observeToolResult(worker: WorkerClient, exec: ToolExecution, result: Readonly<ToolExecutionResult>, config: HooksConfig): Promise<void> {
-  if (result.isError) return
   if (!config.toolFilter.names.includes(exec.name)) return
   const agent = exec.agent
   if (agent === undefined) return
-  const text = resultContentText(result.content)
+  const text = stripMemoryTags(resultContentText(result.content))
   if (text.length === 0) return
+  const isError = result.isError === true
+  const storedText = isError ? text.slice(0, MAX_TOOL_ERROR_CHARS) : text
+  const issues = isError ? boundValidationIssues(parseValidationIssues(storedText)) : []
   const cwd = agent.session.header.cwd
   // Let the worker resolve the checkout's project and apply exclusions, even
   // when an explicit project override is present. Keep path whitespace intact.
@@ -79,11 +83,16 @@ async function observeToolResult(worker: WorkerClient, exec: ToolExecution, resu
   try {
     // /api/memory/save reads the source from metadata (its body schema is strict).
     const source = platform(config)
+    const metadata: Record<string, unknown> = {
+      ...source,
+      ...(isError ? { is_error: true } : {}),
+      ...(issues.length > 0 ? { validationIssues: issues } : {}),
+    }
     await worker.save({
-      text: `[${exec.name}] ${text}`,
+      text: `[${exec.name}] ${storedText}`,
       ...(project !== undefined ? { project } : {}),
       ...(cwd?.trim() ? { cwd } : {}),
-      ...(source.platformSource !== undefined ? { metadata: source } : {}),
+      ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
     })
   } catch {
     // Ingestion is fire-and-forget alongside the real tool's success.
