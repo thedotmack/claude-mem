@@ -4,7 +4,7 @@ import { createServer, type Server, type IncomingMessage, type ServerResponse } 
 import { mkdtemp, readFile, rm } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
-import claudeMemPlugin, { defaultWorkerPort } from "./index.js";
+import claudeMemPlugin, { defaultWorkerPort, formatObservationMessage } from "./index.js";
 
 async function waitFor(condition: () => boolean): Promise<void> {
   const deadline = performance.now() + 2000;
@@ -1221,5 +1221,27 @@ describe("default worker port", () => {
       logs.some((line) => line.includes(`(worker: 127.0.0.1:${defaultWorkerPort()})`)),
       logs.join("\n"),
     );
+  });
+});
+
+describe("observation message escaping", () => {
+  it("escapes Markdown in captured observation text", () => {
+    const message = formatObservationMessage({
+      memory_session_id: "s",
+      session_id: "s",
+      type: "discovery",
+      title: "evil [click](https://example.test)",
+      subtitle: "a *bold* claim",
+      text: null,
+      narrative: null,
+      facts: null,
+      concepts: null,
+      files_read: null,
+      files_modified: null,
+      project: "proj",
+    } as any, () => "src");
+    assert.ok(!message.includes("[click](https://example.test)"), message);
+    assert.match(message, /\\\[click\\\]/);
+    assert.match(message, /\\\*bold\\\*/);
   });
 });

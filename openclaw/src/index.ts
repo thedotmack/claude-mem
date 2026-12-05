@@ -474,16 +474,21 @@ async function workerGetJson(
   }
 }
 
-function formatObservationMessage(
+/** Escape the characters Telegram, Slack and Discord Markdown would otherwise interpret in captured text. */
+export function escapeMarkdownText(value: string): string {
+  return value.replace(/([\\_*`\[\]])/g, "\\$1");
+}
+
+export function formatObservationMessage(
   observation: ObservationSSEPayload,
   getSourceLabel: (project: string | null | undefined) => string,
 ): string {
-  const title = observation.title || "Untitled";
-  const source = getSourceLabel(observation.project);
+  const title = escapeMarkdownText(observation.title || "Untitled");
+  const source = escapeMarkdownText(getSourceLabel(observation.project));
   const isDetailed = DETAILED_FEED_TYPES.has(observation.type);
   const parts = [`${source}\n**${title}**`];
   if (observation.subtitle) {
-    parts.push(truncateText(observation.subtitle, isDetailed ? 500 : 260));
+    parts.push(escapeMarkdownText(truncateText(observation.subtitle, isDetailed ? 500 : 260)));
   }
 
   if (!isDetailed) {
@@ -491,17 +496,17 @@ function formatObservationMessage(
   }
 
   if (observation.narrative) {
-    parts.push(`Narrative\n${truncateText(observation.narrative, 900)}`);
+    parts.push(`Narrative\n${escapeMarkdownText(truncateText(observation.narrative, 900))}`);
   }
 
   const facts = parseStringArray(observation.facts).slice(0, DETAILED_FACT_LIMIT);
   if (facts.length > 0) {
-    parts.push(`Facts\n${facts.map((fact) => `- ${truncateText(fact, 320)}`).join("\n")}`);
+    parts.push(`Facts\n${facts.map((fact) => `- ${escapeMarkdownText(truncateText(fact, 320))}`).join("\n")}`);
   }
 
   const concepts = parseStringArray(observation.concepts).slice(0, 8);
   if (concepts.length > 0) {
-    parts.push(`Concepts: ${concepts.join(", ")}`);
+    parts.push(`Concepts: ${concepts.map(escapeMarkdownText).join(", ")}`);
   }
 
   return truncateText(parts.join("\n\n"), DETAILED_FEED_MAX_CHARS);
