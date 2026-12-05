@@ -18,11 +18,6 @@ export interface GuidanceEntry {
   example?: string | number | boolean;
 }
 
-export interface ValidationIssue {
-  path: string;
-  message: string;
-}
-
 type SchemaNode = Record<string, unknown>;
 
 function isNode(value: unknown): value is SchemaNode {
@@ -158,36 +153,4 @@ export function toolKeyNames(values: Iterable<unknown>): string[] {
 /** The only formatter for lists of key names; idempotent and value-free. */
 export function renderKeyList(keys: Iterable<string>): string {
   return toolKeyNames(keys).join(", ");
-}
-
-/**
- * Reads the host's pinned detail lines (`packages/core/src/tool/runtime.ts`),
- * stopping before the `Arguments provided` block so argument values can never
- * enter the result. Keeps at most five issues plus the host's count trailer,
- * whose empty path marks it as a counter rather than a key.
- */
-export function parseValidationIssues(message: unknown): ValidationIssue[] {
-  if (typeof message !== "string" || !message) return [];
-  const issues: ValidationIssue[] = [];
-  let trailer: ValidationIssue | undefined;
-  let inDetails = false;
-  for (const line of message.split(/\r?\n/)) {
-    if (/^Invalid arguments for tool\b/.test(line)) {
-      inDetails = true;
-      continue;
-    }
-    if (/^(Arguments provided:|Update the arguments and call the tool again\.)\s*$/.test(line)) break;
-    if (!inDetails) continue;
-    const trailerLine = /^- (\.\.\.and \d+ more issues?)$/.exec(line);
-    if (trailerLine) {
-      trailer = { path: "", message: trailerLine[1] };
-      continue;
-    }
-    const detail = /^- ([^\s:]+): (.+)$/.exec(line);
-    if (!detail) continue;
-    const [, path, rawMessage] = detail;
-    const text = rawMessage.trim();
-    if (issues.length < 5) issues.push({ path, message: text });
-  }
-  return trailer ? [...issues, trailer] : issues;
 }
