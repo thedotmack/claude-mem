@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatWindowBatcher, type BatcherAction } from '../../src/integrations/imessage-observer/batcher';
-import { GroupChatObserver, projectNameFor, slugify } from '../../src/integrations/imessage-observer/observer';
+import { GroupChatObserver, projectNameFor, readState, slugify } from '../../src/integrations/imessage-observer/observer';
 import type { WindowUsage } from '../../src/integrations/imessage-observer/worker-sink';
 import { ReplaySource } from '../../src/integrations/imessage-observer/replay-source';
 import { cleanMessageText, formatTranscript, normalizeNames, personLabel } from '../../src/integrations/imessage-observer/transcript';
@@ -592,5 +592,20 @@ describe('imessage setup', () => {
     expect(pickSetupMode({ ...none, envProject: true })).toBe('project');
     expect(pickSetupMode({ ...none, envLine: true })).toBe('line');
     expect(pickSetupMode(none)).toBeNull();
+  });
+});
+
+describe('observer state', () => {
+  it('quarantines a corrupt state file instead of dropping the chat map silently', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      writeFileSync(statePath, '{not json');
+      const warnings: string[] = [];
+      const state = readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } });
+      expect(state).toEqual({ chats: {} });
+      expect(readdirSync(dir).filter(name => name.startsWith('state.json.corrupt-'))).toHaveLength(1);
+      expect(warnings).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
