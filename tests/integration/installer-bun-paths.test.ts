@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { getBunAbsolutePath } from '../../src/services/integrations/install-paths.js';
@@ -39,6 +39,27 @@ describe.skipIf(process.platform === 'win32')('installer Bun discovery', () => {
 
   test('resolves the configured runtime after the module was imported', () => {
     expect(getBunAbsolutePath()).toBe(bunPath);
+  });
+
+  test('bakes the real runtime behind a PATH-only bun (mise/asdf shim)', () => {
+    const systemBun = ['/usr/local/bin/bun', '/opt/homebrew/bin/bun', '/home/linuxbrew/.linuxbrew/bin/bun', '/usr/bin/bun', '/snap/bin/bun']
+      .some(path => existsSync(path));
+    if (systemBun) return; // a well-known location would win before PATH is consulted
+    const shimDir = join(scratch, 'shims');
+    mkdirSync(shimDir);
+    // A wrapper script stands in for a version-manager shim: runnable from PATH, but not the runtime itself.
+    writeFileSync(join(shimDir, 'bun'), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+    delete process.env.BUN_INSTALL;
+    const originalHome = process.env.HOME;
+    const originalPath = process.env.PATH;
+    process.env.HOME = join(scratch, 'home');
+    process.env.PATH = `${shimDir}:/usr/bin:/bin`;
+    try {
+      expect(getBunAbsolutePath()).toBe(realpathSync(process.execPath));
+    } finally {
+      process.env.HOME = originalHome;
+      process.env.PATH = originalPath;
+    }
   });
 
   test('installs a hook that runs the configured Bun without a host PATH', () => {
