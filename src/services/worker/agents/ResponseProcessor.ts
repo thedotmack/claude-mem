@@ -454,7 +454,10 @@ function releaseQuotaBreaker(session: ActiveSession): void {
   if (session.currentProvider === 'codex') {
     syncObserverHealthQuotaCooldown();
   } else if (session.currentProvider && !session.claudeAuthOverride) {
-    clearQuotaCooldown(session.currentProvider);
+    clearQuotaCooldown(session.currentProvider, {
+      ...(session.observerModel ? { sessionModel: session.observerModel } : {}),
+      ...(session.observerProvider ? { sessionProvider: session.observerProvider } : {}),
+    });
   }
 }
 

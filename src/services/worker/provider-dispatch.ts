@@ -41,7 +41,8 @@ import { hasAnthropicApiKey } from '../../shared/EnvManager.js';
 import { resolveOpenAICompatPreset } from '../../shared/openai-compat-presets.js';
 import { isGeminiAvailable, isGeminiSelected } from './GeminiProvider.js';
 import { isOpenRouterAvailable, isOpenRouterSelected, resolveOpenRouterConfig } from './OpenRouterProvider.js';
-import { isOpenAICompatAvailable, isOpenAICompatSelected } from './OpenAICompatProvider.js';
+import { isOpenAICompatAvailable, isOpenAICompatSelected, resolveScopeOpenAICompatConfig } from './OpenAICompatProvider.js';
+import { buildFailoverScopeFingerprint } from './openai-compat-failover.js';
 import { hasCodexChatGptLogin } from './CodexAppServerClient.js';
 import { CODEX_CLI_SETUP_RECHECK_COOLDOWN_MS, getDependencyStatus, isDependencyStatusInCooldown } from '../../shared/dependency-health.js';
 import { isCodexSelected } from './CodexProvider.js';
@@ -50,13 +51,17 @@ import { canClaudeServeAsFallback, claudeQuotaStandIn } from '../../shared/claud
 import {
   cooldownAppliesToCurrentAccount,
   getQuotaCooldown,
+  hashCooldownScope,
   isQuotaCooldownActive,
   isQuotaCooldownHolding,
+  normalizeEndpointForScope,
   recordQuotaExhausted,
   releaseQuotaProbe,
+  setProviderScopeResolver,
   setQuotaFallbackResolver,
   setUnservableProviderRouter,
   tryAdmitCmemGatewayProbe,
+  type ProviderScopeContext,
   type QuotaCooldownState,
   type QuotaFallbackResolver,
   type QuotaProvider,
@@ -175,13 +180,26 @@ function isFallbackAvailable(provider: QuotaFallbackProvider, sessionModel?: str
  * credential (an auth cooldown) is not one. Another provider cannot fix the
  * key, and its successes would clear the warning that says it is broken.
  */
-function quotaBreakerOf(provider: SelectableProvider): QuotaCooldownState | null {
-  const state = getQuotaCooldown(provider);
-  return state && state.cause !== 'auth' && cooldownAppliesToCurrentAccount(state) ? state : null;
+function scopeContextFrom(
+  sessionModel?: string,
+  sessionProvider?: string,
+  hostCwd?: string,
+): ProviderScopeContext | undefined {
+  if (!sessionModel && !sessionProvider && !hostCwd) return undefined;
+  return {
+    ...(sessionModel ? { sessionModel } : {}),
+    ...(sessionProvider ? { sessionProvider } : {}),
+    ...(hostCwd ? { hostCwd } : {}),
+  };
 }
 
-function isHeldForQuota(provider: SelectableProvider, nowMs: number): boolean {
-  return quotaBreakerOf(provider) !== null && isQuotaCooldownHolding(provider, nowMs);
+function quotaBreakerOf(provider: SelectableProvider, scopeContext?: ProviderScopeContext): QuotaCooldownState | null {
+  const state = getQuotaCooldown(provider, scopeContext);
+  return state && state.cause !== 'auth' && cooldownAppliesToCurrentAccount(state, scopeContext) ? state : null;
+}
+
+function isHeldForQuota(provider: SelectableProvider, nowMs: number, scopeContext?: ProviderScopeContext): boolean {
+  return quotaBreakerOf(provider, scopeContext) !== null && isQuotaCooldownHolding(provider, nowMs, scopeContext);
 }
 
 /**
@@ -202,10 +220,11 @@ export function routeAroundUnservableProvider(
   message: string,
   window: 'unavailable' | 'rate_limit',
   profile?: string,
+  scopeContext?: ProviderScopeContext,
 ): QuotaFallbackProvider | null {
-  const fallback = quotaFallbackTarget(provider);
+  const fallback = quotaFallbackTarget(provider, Date.now(), scopeContext?.sessionModel, scopeContext);
   if (fallback === null) return null;
-  recordQuotaExhausted(provider, message, window, undefined, profile);
+  recordQuotaExhausted(provider, message, window, undefined, profile, undefined, undefined, scopeContext);
   return fallback;
 }
 
@@ -222,11 +241,12 @@ export function quotaFallbackTarget(
   primary: QuotaProvider,
   nowMs: number = Date.now(),
   sessionModel?: string,
+  scopeContext?: ProviderScopeContext,
 ): QuotaFallbackProvider | null {
   const fallback = readQuotaFallbackProvider();
   if (fallback === null || fallback === primary) return null;
   if (!isFallbackAvailable(fallback, sessionModel)) return null;
-  if (isQuotaCooldownHolding(fallback, nowMs)) return null;
+  if (isQuotaCooldownHolding(fallback, nowMs, scopeContext)) return null;
   return fallback;
 }
 
@@ -245,10 +265,15 @@ interface RoutedProvider {
  * it on that credential: same models, same prompts. The provider fallback is
  * next in line, once both credentials are held.
  */
-function applyQuotaFallback(primary: SelectableProvider, nowMs: number = Date.now(), sessionModel?: string): RoutedProvider {
-  if (!isHeldForQuota(primary, nowMs)) return { provider: primary, fallbackFrom: null };
+function applyQuotaFallback(
+  primary: SelectableProvider,
+  nowMs: number = Date.now(),
+  sessionModel?: string,
+  scopeContext?: ProviderScopeContext,
+): RoutedProvider {
+  if (!isHeldForQuota(primary, nowMs, scopeContext)) return { provider: primary, fallbackFrom: null };
   if (primary === 'claude' && claudeQuotaStandIn() !== null) return { provider: primary, fallbackFrom: null };
-  const fallback = quotaFallbackTarget(primary, nowMs, sessionModel);
+  const fallback = quotaFallbackTarget(primary, nowMs, sessionModel, scopeContext);
   return fallback === null
     ? { provider: primary, fallbackFrom: null }
     : { provider: fallback, fallbackFrom: primary };
@@ -264,12 +289,17 @@ type QuotaFallbackState = 'primary' | 'fallback' | 'credential' | 'probing' | 'b
  */
 const quotaFallbackStates = new Map<SelectableProvider, QuotaFallbackState>();
 
-function noteQuotaFallbackTransition(primary: SelectableProvider, routed: RoutedProvider, nowMs: number): void {
+function noteQuotaFallbackTransition(
+  primary: SelectableProvider,
+  routed: RoutedProvider,
+  nowMs: number,
+  scopeContext?: ProviderScopeContext,
+): void {
   let next: QuotaFallbackState;
   const standIn = primary === 'claude' ? claudeQuotaStandIn() : null;
   if (routed.fallbackFrom != null) next = 'fallback';
-  else if (isHeldForQuota(primary, nowMs)) next = standIn ? 'credential' : 'blocked';
-  else if (quotaBreakerOf(primary) !== null) next = 'probing';
+  else if (isHeldForQuota(primary, nowMs, scopeContext)) next = standIn ? 'credential' : 'blocked';
+  else if (quotaBreakerOf(primary, scopeContext) !== null) next = 'probing';
   else next = 'primary';
   if (next === (quotaFallbackStates.get(primary) ?? 'primary')) return;
   quotaFallbackStates.set(primary, next);
@@ -287,7 +317,7 @@ function noteQuotaFallbackTransition(primary: SelectableProvider, routed: Routed
       logger.warn(
         'SESSION',
         `Primary (${quotaProviderDisplayName(primary, settings)}) cannot serve right now; memory runs on ${used} until it recovers. To stop this, set CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER=off`,
-        { primary, fallback: routed.provider, window: quotaBreakerOf(primary)?.window ?? 'quota' },
+        { primary, fallback: routed.provider, window: quotaBreakerOf(primary, scopeContext)?.window ?? 'quota' },
       );
       return;
     }
@@ -305,7 +335,7 @@ function noteQuotaFallbackTransition(primary: SelectableProvider, routed: Routed
       // the work. Name the real cause — the fallback may be held too, or it may
       // simply be unable to serve (no credentials, or equal to the primary).
       const fallback = readQuotaFallbackProvider();
-      if (fallback !== null && fallback !== primary && isQuotaCooldownHolding(fallback, nowMs)) {
+      if (fallback !== null && fallback !== primary && isQuotaCooldownHolding(fallback, nowMs, scopeContext)) {
         logger.warn('SESSION', 'Primary and fallback both in quota cooldown; capture waits until one clears', { primary, fallback });
       } else {
         logger.warn('SESSION', 'Primary in quota cooldown and the quota fallback cannot serve; capture waits until it clears', { primary, fallback });
@@ -322,9 +352,13 @@ function noteQuotaFallbackTransition(primary: SelectableProvider, routed: Routed
  * A plain (non-gateway-fallback) selection for a caller about to send. The
  * transition log is kept unless the fallback is turned off.
  */
-function selectWithQuotaFallback(primary: SelectableProvider, sessionModel?: string): ProviderSelection {
+function selectWithQuotaFallback(
+  primary: SelectableProvider,
+  sessionModel?: string,
+  scopeContext?: ProviderScopeContext,
+): ProviderSelection {
   const nowMs = Date.now();
-  let routed = applyQuotaFallback(primary, nowMs, sessionModel);
+  let routed = applyQuotaFallback(primary, nowMs, sessionModel, scopeContext);
   let gatewayProbeClaimId: number | null = null;
   // A refusing gateway past its window is re-probed by exactly one caller,
   // through the claim the gateway branch uses; the rest stay with the held
@@ -335,7 +369,7 @@ function selectWithQuotaFallback(primary: SelectableProvider, sessionModel?: str
     else routed = { provider: primary, fallbackFrom: null };
   }
   if (readQuotaFallbackProvider() !== null) {
-    noteQuotaFallbackTransition(primary, routed, nowMs);
+    noteQuotaFallbackTransition(primary, routed, nowMs, scopeContext);
   }
   return routed.fallbackFrom === null
     ? { provider: routed.provider, gatewayProbeClaimId }
@@ -352,26 +386,37 @@ export function resetQuotaFallbackStateForTesting(): void {
  * is safe to call from anywhere — but a caller about to actually SEND must use
  * `selectProviderForGenerator` instead, or it becomes part of the herd.
  */
-export function getSelectedProvider(platformSource?: string, sessionModel?: string): SelectableProvider {
-  return routedProviderFor(primaryFor(platformSource, sessionModel), platformSource, sessionModel);
+export function getSelectedProvider(
+  platformSource?: string,
+  sessionModel?: string,
+  sessionProvider?: string,
+  hostCwd?: string,
+): SelectableProvider {
+  const scopeContext = scopeContextFrom(sessionModel, sessionProvider, hostCwd);
+  return routedProviderFor(primaryFor(platformSource, sessionModel), platformSource, sessionModel, scopeContext);
 }
 
 /** The read-only counterpart of `selectForPrimary`: where `primary`'s work goes right now. */
-function routedProviderFor(primary: SelectableProvider, platformSource?: string, sessionModel?: string): SelectableProvider {
+function routedProviderFor(
+  primary: SelectableProvider,
+  platformSource?: string,
+  sessionModel?: string,
+  scopeContext?: ProviderScopeContext,
+): SelectableProvider {
   if (primary === 'openrouter') {
     const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
     if (isCmemGatewayUrl(resolveOpenRouterConfig().apiUrl) && !cmemCapProbeAllowed()) {
-      return regularProviderAfterCmemCap(platformSource, sessionModel) ?? primary;
+      return regularProviderAfterCmemCap(platformSource, sessionModel, scopeContext) ?? primary;
     }
     if (
       settings.CLAUDE_MEM_PRO_FALLBACK_AT
       && isCmemGatewayUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL)
       && gatewayProbeWithheld(settings.CLAUDE_MEM_PRO_FALLBACK_AT)
     ) {
-      return cmemCapExhaustedAt() === null ? 'claude' : regularProviderAfterCmemCap(platformSource, sessionModel) ?? primary;
+      return cmemCapExhaustedAt() === null ? 'claude' : regularProviderAfterCmemCap(platformSource, sessionModel, scopeContext) ?? primary;
     }
   }
-  return applyQuotaFallback(primary, Date.now(), sessionModel).provider;
+  return applyQuotaFallback(primary, Date.now(), sessionModel, scopeContext).provider;
 }
 
 /**
@@ -460,6 +505,7 @@ const quotaNoticeResolution: QuotaFallbackResolver = (held, nowMs, activeHolds) 
     .map(hold => ({
       provider: hold.provider,
       ...(hold.profile ? { profile: hold.profile } : {}),
+      ...(hold.scope ? { scope: hold.scope } : {}),
       displayName: displayName(hold.provider, hold.auth ?? mainAuth),
       retryName: retryName(hold.provider, hold.auth ?? mainAuth),
       role: hold.provider === main && !(main === 'claude' && hold.auth && hold.auth !== mainAuth) ? 'main' : 'backup',
@@ -494,8 +540,32 @@ const quotaNoticeResolution: QuotaFallbackResolver = (held, nowMs, activeHolds) 
 // cooldown in observer-health.json. See setQuotaFallbackResolver for why the
 // answer is injected from here rather than imported there.
 setQuotaFallbackResolver(quotaNoticeResolution);
-setUnservableProviderRouter((provider, message, window, profile) =>
-  provider === 'cmem-gateway' ? null : routeAroundUnservableProvider(provider, message, window, profile));
+setProviderScopeResolver((provider, ctx) => {
+  if (provider === 'openai-compatible') {
+    const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
+    const cfg = resolveScopeOpenAICompatConfig(paths.settings(), ctx);
+    const ep = normalizeEndpointForScope(cfg.apiUrl);
+    const model = (cfg.model ?? '').trim().toLowerCase();
+    const failoverFp = buildFailoverScopeFingerprint(settings, cfg.model);
+    const rawScope = failoverFp ? `${ep}|${model}|${failoverFp}` : `${ep}|${model}`;
+    return {
+      scope: hashCooldownScope(rawScope),
+      endpointScope: hashCooldownScope(ep),
+    };
+  }
+  if (provider === 'openrouter') {
+    const cfg = resolveOpenRouterConfig();
+    const ep = normalizeEndpointForScope(cfg.apiUrl);
+    const model = (cfg.model ?? '').trim().toLowerCase();
+    return {
+      scope: hashCooldownScope(`${ep}|${model}`),
+      endpointScope: hashCooldownScope(ep),
+    };
+  }
+  return undefined;
+});
+setUnservableProviderRouter((provider, message, window, profile, scopeContext) =>
+  provider === 'cmem-gateway' ? null : routeAroundUnservableProvider(provider, message, window, profile, scopeContext));
 setSessionProviderResolver(configuredProviderForSource);
 
 /**
@@ -519,8 +589,14 @@ setSessionProviderResolver(configuredProviderForSource);
  * because while the fallback stands memory runs on the Anthropic plan, which
  * is not a pause.
  */
-export function selectProviderForGenerator(platformSource?: string, sessionModel?: string): ProviderSelection {
-  return selectForPrimary(primaryFor(platformSource, sessionModel), platformSource, sessionModel);
+export function selectProviderForGenerator(
+  platformSource?: string,
+  sessionModel?: string,
+  sessionProvider?: string,
+  hostCwd?: string,
+): ProviderSelection {
+  const scopeContext = scopeContextFrom(sessionModel, sessionProvider, hostCwd);
+  return selectForPrimary(primaryFor(platformSource, sessionModel), platformSource, sessionModel, scopeContext);
 }
 
 /**
@@ -554,10 +630,14 @@ function isProviderConfigured(provider: SelectableProvider, sessionModel?: strin
  * off) win. With no explicit backup a mapped gateway can return to the global
  * provider, and a Codex session can continue on its signed-in ChatGPT plan.
  */
-export function regularProviderAfterCmemCap(platformSource?: string, sessionModel?: string): SelectableProvider | null {
+export function regularProviderAfterCmemCap(
+  platformSource?: string,
+  sessionModel?: string,
+  scopeContext?: ProviderScopeContext,
+): SelectableProvider | null {
   const primary = primaryFor(platformSource, sessionModel);
   const available = (candidate: SelectableProvider) => candidate !== 'openrouter'
-    && isFallbackAvailable(candidate, sessionModel) && !isQuotaCooldownHolding(candidate);
+    && isFallbackAvailable(candidate, sessionModel) && !isQuotaCooldownHolding(candidate, Date.now(), scopeContext);
   if (primary !== 'openrouter') return available(primary) ? primary : null;
 
   if (usesDefaultClaudeBackup()) {
@@ -565,27 +645,36 @@ export function regularProviderAfterCmemCap(platformSource?: string, sessionMode
     if (available(global)) return global;
     if (platformSource && normalizePlatformSource(platformSource) === 'codex' && available('codex')) return 'codex';
   }
-  return quotaFallbackTarget('openrouter', Date.now(), sessionModel);
+  return quotaFallbackTarget('openrouter', Date.now(), sessionModel, scopeContext);
 }
 
-function selectCapFallback(platformSource?: string, sessionModel?: string): ProviderSelection {
-  const regular = regularProviderAfterCmemCap(platformSource, sessionModel);
+function selectCapFallback(
+  platformSource?: string,
+  sessionModel?: string,
+  scopeContext?: ProviderScopeContext,
+): ProviderSelection {
+  const regular = regularProviderAfterCmemCap(platformSource, sessionModel, scopeContext);
   return regular ? { provider: regular, gatewayProbeClaimId: null, fallbackFrom: 'openrouter' }
     : { provider: 'openrouter', gatewayProbeClaimId: null, capBlocked: true };
 }
 
 /** Dispatch for an already-chosen primary: the cmem-gateway branch, then the quota fallback. */
-function selectForPrimary(primary: SelectableProvider, platformSource?: string, sessionModel?: string): ProviderSelection {
-  if (primary !== 'openrouter') return selectWithQuotaFallback(primary, sessionModel);
+function selectForPrimary(
+  primary: SelectableProvider,
+  platformSource?: string,
+  sessionModel?: string,
+  scopeContext?: ProviderScopeContext,
+): ProviderSelection {
+  if (primary !== 'openrouter') return selectWithQuotaFallback(primary, sessionModel, scopeContext);
   const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
   // A spent cmem allowance is one probe a day. Selecting the gateway again
   // on the immediate fallback resume is what re-sent pro_inference_cap_exhausted.
   if (isCmemGatewayUrl(resolveOpenRouterConfig().apiUrl) && !cmemCapProbeAllowed()) {
-    return selectCapFallback(platformSource, sessionModel);
+    return selectCapFallback(platformSource, sessionModel, scopeContext);
   }
   if (settings.CLAUDE_MEM_PRO_FALLBACK_AT && isCmemGatewayUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL)) {
     if (gatewayProbeWithheld(settings.CLAUDE_MEM_PRO_FALLBACK_AT)) {
-      if (cmemCapExhaustedAt() !== null) return selectCapFallback(platformSource, sessionModel);
+      if (cmemCapExhaustedAt() !== null) return selectCapFallback(platformSource, sessionModel, scopeContext);
       return { provider: 'claude', gatewayProbeClaimId: null };
     }
     // Window elapsed: exactly one caller re-probes the gateway, the rest stay
@@ -593,12 +682,12 @@ function selectForPrimary(primary: SelectableProvider, platformSource?: string, 
     // the marker, a success clears it, and every exit releases the claim.
     const admission = tryAdmitCmemGatewayProbe();
     if (!admission.admitted) {
-      if (cmemCapExhaustedAt() !== null) return selectCapFallback(platformSource, sessionModel);
+      if (cmemCapExhaustedAt() !== null) return selectCapFallback(platformSource, sessionModel, scopeContext);
       return { provider: 'claude', gatewayProbeClaimId: null };
     }
     return { provider: 'openrouter', gatewayProbeClaimId: admission.claimId };
   }
-  return selectWithQuotaFallback('openrouter', sessionModel);
+  return selectWithQuotaFallback('openrouter', sessionModel, scopeContext);
 }
 
 /** The last malformed value logged, so a bad setting warns once, not on every generator start. */
