@@ -93,7 +93,6 @@ export class ServerV1Routes implements RouteHandler {
         name: 'claude-mem-server',
         version: BUILT_IN_VERSION,
         ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
-        authMode: this.options.authMode ?? process.env.CLAUDE_MEM_AUTH_MODE ?? 'api-key',
       });
     });
 
