@@ -37,7 +37,7 @@
  */
 
 import { randomBytes, randomUUID } from 'crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
 import { query, type CanUseTool, type Options, type SdkPluginConfig } from '@anthropic-ai/claude-agent-sdk';
@@ -300,6 +300,17 @@ export function codexModelForLogin(step: StepModel | undefined, env: NodeJS.Proc
   return { model: namesake.slug, ...(keepsEffort ? { reasoningEffort: step.reasoningEffort } : {}) };
 }
 
+/** Codex writes its final message to the `-o` file; cap the read the same way the CLI stream is capped. */
+export const MAX_ANSWER_FILE_BYTES = 16 * 1024 * 1024;
+
+export function readAnswerFileBounded(path: string, maxBytes = MAX_ANSWER_FILE_BYTES): string {
+  const { size } = statSync(path);
+  if (size > maxBytes) {
+    throw new Error(`Codex answer file is ${size} bytes, above the ${maxBytes}-byte cap`);
+  }
+  return readFileSync(path, 'utf8');
+}
+
 function codexAsk(agent: TaskAgent, task: AgentTask, dependencies: AgentRunnerDependencies): AskAgent {
   return async (prompt, models, answerSchema) => {
     const env = await dependencies.buildEnv(agent.id);
@@ -332,7 +343,7 @@ function codexAsk(agent: TaskAgent, task: AgentTask, dependencies: AgentRunnerDe
         }
         throw failure('codex exec', result);
       }
-      return readFileSync(answerPath, 'utf8');
+      return readAnswerFileBounded(answerPath);
     } finally {
       rmSync(answerPath, { force: true });
       if (schemaPath) rmSync(schemaPath, { force: true });
