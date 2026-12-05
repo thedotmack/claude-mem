@@ -975,5 +975,31 @@ describe('provider-dispatch', () => {
       expect(quotaFallbackTarget('gemini')).toBe('claude');
       expect(quotaFallbackTarget('claude')).toBeNull();
     });
+
+    it('does not route an iceman session around openai-compatible when only the beam session scope is in quota cooldown', () => {
+      const saved = {
+        CLAUDE_MEM_PROVIDER: process.env.CLAUDE_MEM_PROVIDER,
+        CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL,
+        CLAUDE_MEM_OPENAI_COMPAT_API_KEY: process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY,
+        CLAUDE_MEM_OPENAI_COMPAT_MODEL: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL,
+        CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION,
+        CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER,
+      };
+      try {
+        process.env.CLAUDE_MEM_PROVIDER = 'openai-compatible';
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://go.example/v1';
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-test-1234';
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'beam';
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'true';
+        process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER = 'claude';
+        recordQuotaExhausted('openai-compatible', 'beam 429', 'rate_limit', Date.now(), undefined, undefined, undefined, { sessionModel: 'beam' });
+        expect(selectProviderForGenerator('opencode', 'iceman').provider).toBe('openai-compatible');
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    });
   });
 });

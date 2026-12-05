@@ -826,6 +826,10 @@ export class SessionManager {
     return this.sessions.size;
   }
 
+  getActiveSessions(): ActiveSession[] {
+    return Array.from(this.sessions.values());
+  }
+
   /**
    * True when any in-memory session saw message/generator activity at or
    * after the cutoff — the idle-exit monitor's session signal.
