@@ -515,6 +515,23 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
       };
     }
 
+    case 'kiro': {
+      return {
+        title: 'Kiro: installing hooks + MCP',
+        task: async (message) => {
+          message('Loading Kiro installer…');
+          const { installKiroHooks } = await import('../../services/integrations/KiroHooksInstaller.js');
+          message('Installing Kiro hooks + MCP…');
+          const { result, output } = await bufferConsole(async () => installKiroHooks());
+          if (result !== 0) {
+            recordFailure('Kiro: hooks + MCP installation failed', output);
+            return `Kiro: hooks + MCP installation failed ${styleText('red', 'FAIL')}`;
+          }
+          return `Kiro: hooks + MCP installed ${styleText('green', 'OK')}`;
+        },
+      };
+    }
+
     case 'mcode': {
       return {
         title: 'MiniMax Code: installing hooks + MCP',

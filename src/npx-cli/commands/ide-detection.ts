@@ -115,6 +115,12 @@ export function detectInstalledIDEs(): IDEInfo[] {
       hint: 'hooks + MCP integration',
     },
     {
+      id: 'kiro',
+      label: 'Kiro',
+      detected: existsSync(join(home, '.kiro')),
+      hint: 'hooks + MCP integration',
+    },
+    {
       id: 'mcode',
       label: 'MiniMax Code',
       detected: existsSync(mcodeDataDir()) || isCommandInPath('mcode'),
