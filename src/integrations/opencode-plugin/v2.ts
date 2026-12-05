@@ -40,10 +40,9 @@ import {
   guidanceForPaths,
   hintForPath,
   MAX_ENRICHMENT_CHARS,
-  parseValidationIssues,
   renderKeyList,
-  type ValidationIssue,
 } from "./tool-call-guidance.js";
+import { parseValidationIssues, type ValidationIssue } from "../tool-call-issues.js";
 import { createCore, type ClaudeMemCore, type CoreContext } from "./core.js";
 
 /** The V2 plugin id. Also the handle `opencode.json(c)` uses to disable it. */

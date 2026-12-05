@@ -11,6 +11,7 @@
  */
 
 import { join } from "node:path";
+import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
@@ -114,16 +115,6 @@ function includeAllSources(): boolean {
 // attributes OpenCode sessions to its default platform source ("claude"), so
 // viewer badges and source-scoped session lookups are wrong (#3678).
 const PLATFORM_SOURCE = "opencode";
-
-// Built-in OpenCode names differ from the shared file-evidence vocabulary.
-// The worker's shell filter reads commands from `Bash`, so a lowercase `bash`
-// left CLAUDE_MEM_SKIP_BASH_PATTERNS with nothing to match (#5666).
-const CAPTURE_TOOL_NAMES = new Map([
-  ["read", "Read"],
-  ["write", "Write"],
-  ["edit", "Edit"],
-  ["bash", "Bash"],
-]);
 
 // Local API token mode (#5141): the worker refuses a request without the token. Read once, like the
 // worker URL, and only for the worker this plugin talks to: another host is not ours to hand the
@@ -480,7 +471,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       }
       await workerPost("/api/sessions/observations", {
         contentSessionId,
-        tool_name: CAPTURE_TOOL_NAMES.get(tool) ?? tool,
+        tool_name: canonicalCaptureToolName(tool),
         ...(nativeToolName ? { native_tool_name: nativeToolName } : {}),
         // Reading output.args instead shipped an empty tool_input for every
         // observation, and the compressor dismissed them all — the "loads but
