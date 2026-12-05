@@ -6,9 +6,14 @@ import { z } from 'zod';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { logger } from '../../../../utils/logger.js';
-import { inspectSessionObserverCoverage, summarizeObserverGaps } from '../../../sqlite/observer-coverage.js';
+import {
+  buildRecoveryManifest,
+  inspectSessionObserverCoverage,
+  summarizeObserverGaps,
+} from '../../../sqlite/observer-coverage.js';
 import type { DatabaseManager } from '../../DatabaseManager.js';
 import type { SessionManager } from '../../SessionManager.js';
+import type { ObserverRecoveryRunner } from '../../observer-recovery.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { requireRecoveryLocal } from './SyncRecoveryRoutes.js';
 
@@ -22,17 +27,35 @@ const gapsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(500).optional(),
 }).strict();
 
+const recoveryPreviewSchema = z.object({
+  session: z.string().min(1).max(200),
+  platform: z.string().min(1).max(64).default('claude-code'),
+  fromPrompt: z.number().int().min(0).optional(),
+  toPrompt: z.number().int().min(0).optional(),
+  maxPaidSends: z.number().int().min(1).max(50).optional(),
+}).strict();
+
+const recoveryStartSchema = recoveryPreviewSchema.extend({
+  previewToken: z.string().regex(/^[0-9a-f]{64}$/),
+}).strict();
+
+const recoveryRunIdSchema = z.string().min(1).max(128);
+
 export class ObserverCoverageRoutes extends BaseRouteHandler {
   constructor(
     private readonly dbManager: DatabaseManager,
     private readonly sessionManager?: SessionManager,
-    protected readonly recoveryRunner?: unknown,
+    protected readonly recoveryRunner?: ObserverRecoveryRunner,
   ) {
     super();
   }
 
   setupRoutes(app: express.Application): void {
+    // Register static routes BEFORE parameterized /:id route.
     app.get('/api/observer/gaps', requireRecoveryLocal, this.wrapHandler(this.handleGetGaps.bind(this)));
+    app.post('/api/observer/recovery/preview', requireRecoveryLocal, this.wrapHandler(this.handleRecoveryPreview.bind(this)));
+    app.post('/api/observer/recovery/start', requireRecoveryLocal, this.wrapHandler(this.handleRecoveryStart.bind(this)));
+    app.get('/api/observer/recovery/:id', requireRecoveryLocal, this.wrapHandler(this.handleGetRecoveryRun.bind(this)));
   }
 
   protected collectInFlightToolUseIds(): Set<string> {
@@ -86,5 +109,81 @@ export class ObserverCoverageRoutes extends BaseRouteHandler {
       logger.error('HTTP', 'Failed to compute observer coverage gaps', {}, err as Error);
       res.status(500).json({ code: 'observer_gaps_failed' });
     }
+  }
+
+  private handleRecoveryPreview(req: Request, res: Response): void {
+    const parsed = recoveryPreviewSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ code: 'invalid_request' });
+      return;
+    }
+
+    try {
+      const store = this.dbManager.getSessionStore();
+      const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+      const body = parsed.data;
+      const manifest = buildRecoveryManifest(store.db, settings, {
+        platformSource: body.platform,
+        contentSessionId: body.session,
+        ...(body.fromPrompt !== undefined ? { fromPrompt: body.fromPrompt } : {}),
+        ...(body.toPrompt !== undefined ? { toPrompt: body.toPrompt } : {}),
+        ...(body.maxPaidSends !== undefined ? { maxPaidSends: body.maxPaidSends } : {}),
+      });
+      res.status(200).json(manifest);
+    } catch (err) {
+      logger.error('HTTP', 'Failed to build observer recovery preview', {}, err as Error);
+      res.status(500).json({ code: 'observer_recovery_preview_failed' });
+    }
+  }
+
+  private async handleRecoveryStart(req: Request, res: Response): Promise<void> {
+    if (!this.recoveryRunner) {
+      res.status(503).json({ code: 'recovery_unavailable' });
+      return;
+    }
+    const parsed = recoveryStartSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ code: 'invalid_request' });
+      return;
+    }
+
+    try {
+      const body = parsed.data;
+      const result = await this.recoveryRunner.start({
+        platformSource: body.platform,
+        contentSessionId: body.session,
+        ...(body.fromPrompt !== undefined ? { fromPrompt: body.fromPrompt } : {}),
+        ...(body.toPrompt !== undefined ? { toPrompt: body.toPrompt } : {}),
+        ...(body.maxPaidSends !== undefined ? { maxPaidSends: body.maxPaidSends } : {}),
+        previewToken: body.previewToken,
+      });
+      if (!result.ok) {
+        const status = result.code === 'no_servable_provider' ? 503 : 409;
+        res.status(status).json({ code: result.code });
+        return;
+      }
+      res.status(202).json(result.run);
+    } catch (err) {
+      logger.error('HTTP', 'Failed to start observer recovery run', {}, err as Error);
+      res.status(500).json({ code: 'observer_recovery_start_failed' });
+    }
+  }
+
+  private handleGetRecoveryRun(req: Request, res: Response): void {
+    const parsedId = recoveryRunIdSchema.safeParse(req.params?.id);
+    if (!parsedId.success) {
+      res.status(400).json({ code: 'invalid_request' });
+      return;
+    }
+    if (!this.recoveryRunner) {
+      res.status(404).json({ code: 'recovery_run_not_found' });
+      return;
+    }
+    const run = this.recoveryRunner.getRun(parsedId.data);
+    if (!run) {
+      res.status(404).json({ code: 'recovery_run_not_found' });
+      return;
+    }
+    res.status(200).json(run);
   }
 }

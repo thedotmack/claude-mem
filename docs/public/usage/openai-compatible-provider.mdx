@@ -883,3 +883,15 @@ When `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` or `CLAUDE_MEM_OPENAI_COMPAT_
 Use `npx claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]` or loopback `GET /api/observer/gaps` to inspect captured `tool_uses` rows that have no committed observation.
 
 Gap reports return metadata only (`id`, `toolUseId`, `promptNumber`, `toolName`, `createdAtEpoch`) and never emit `tool_input`, `tool_response`, `prompt_text`, or rows from `private_prompt_turns`. The CLI opens SQLite in `{ readonly: true }` mode without mutating the database. Because the offline CLI runs outside the worker process, it cannot see live in-memory `inFlightToolUseIds` (requests in flight longer than 5 minutes are classified as `pending` only by the live HTTP route). Classification relies on `tool_uses.created_at_epoch` (ingest time) and stored `tool_name` (`nativeToolName` is not persisted separately).
+
+## Explicit coverage recovery (`observer recover`)
+
+When an outage leaves unobserved gaps on an idle session, operators can trigger an explicit, budget-bounded recovery pass:
+
+```bash
+npx claude-mem observer recover --session <content-session-id> [--platform <src>] [--from <prompt>] [--to <prompt>] [--max-paid-sends <1-50>] [--yes] [--json]
+```
+
+Without `--yes`, the command calls `POST /api/observer/recovery/preview` and prints a metadata-only manifest (counts, prompt range, estimated paid sends, and SHA-256 `previewToken`) without sending any inference request. With `--yes`, it posts the `previewToken` to `POST /api/observer/recovery/start` and polls `GET /api/observer/recovery/:id` until completion.
+
+Recovery runs strictly in RAM with zero new SQLite tables, zero durable recovery jobs, and zero automatic triggers. Each run enforces an idle-session guard (`409 session_busy`), stale-manifest rejection (`409 stale_preview` if source rows are edited or committed between preview and start), bounded reconstruction context (`<= 4096` bytes of prior summary/observations plus per-field caps), atomic deduplication (`committed_observation_tool_uses` and legacy `observation_id`), and an outer `maxPaidSends` cap (default `10`, hard cap `50`). Restarting the worker drops in-memory run state cleanly (`404`).
