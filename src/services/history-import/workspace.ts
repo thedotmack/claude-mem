@@ -23,11 +23,11 @@ const MAX_TRANSCRIPT_BYTES = 256 * 1024 * 1024;
 export function workspaceScope(path: string, excluded: string) {
   if (!isAbsolute(path) || !statSync(path).isDirectory())
     throw new Error('Open the project directory to import its chats.');
-  const cwd = realpathSync(path);
-  const root = realpathSync(localWorkspaceRoot(cwd) ?? cwd);
+  const cwd = realpathSync.native(path);
+  const root = realpathSync.native(localWorkspaceRoot(cwd) ?? cwd);
   if (
     root === parse(root).root ||
-    root === realpathSync(homedir()) ||
+    root === realpathSync.native(homedir()) ||
     isProjectExcluded(cwd, excluded) ||
     isProjectExcluded(root, excluded)
   ) {
@@ -40,7 +40,7 @@ export function workspaceScope(path: string, excluded: string) {
     if (previous !== undefined) return previous;
     let allowed = false;
     try {
-      const dir = realpathSync(candidate);
+      const dir = realpathSync.native(candidate);
       const diff = relative(root, dir);
       if (
         statSync(dir).isDirectory() &&

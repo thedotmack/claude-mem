@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, parse } from 'node:path';
 import { readWorkspaceChats, workspaceScope } from '../../../src/services/history-import/workspace.js';
@@ -65,3 +66,49 @@ test('a live Claude Code session whose last line was cut off still yields its co
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+function flipDriveCase(filePath: string): string {
+  if (!/^[A-Za-z]:/.test(filePath)) return filePath;
+  const drive = filePath[0];
+  return (drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase()) + filePath.slice(1);
+}
+
+test('workspace discovery canonicalizes path casing on case-insensitive filesystems', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dated-import-case-'));
+  try {
+    const plain = join(base, 'PlainApp');
+    const plainSub = join(plain, 'Src');
+    const plainAlt = join(base, 'plainapp');
+    const plainSubAlt = join(plainAlt, 'src');
+    mkdirSync(plainSub, { recursive: true });
+    if (!existsSync(plainAlt)) return; // Case-sensitive filesystem (e.g. Linux ext4).
+
+    // Non-git workspace: mismatched folder/drive casing must accept without hanging.
+    const plainScope = workspaceScope(plain, '');
+    expect(plainScope.accepts(plainAlt)).toBe(true);
+    expect(plainScope.accepts(plainSubAlt)).toBe(true);
+    if (process.platform === 'win32') {
+      expect(plainScope.accepts(flipDriveCase(plain))).toBe(true);
+      expect(plainScope.accepts(flipDriveCase(plainSub))).toBe(true);
+    }
+
+    // Git repository: opening with alternate casing (e.g. lowercase drive letter on Windows)
+    // must still accept the repo root and its subdirectories instead of treating its own .git as nested.
+    const repo = join(base, 'GitRepo');
+    const repoSub = join(repo, 'src');
+    mkdirSync(repoSub, { recursive: true });
+    execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
+    const repoInput = process.platform === 'win32' ? flipDriveCase(repo) : join(base, 'gitrepo');
+    const repoSubInput = join(repoInput, 'src');
+    const repoScope = workspaceScope(repoInput, '');
+    expect(repoScope.accepts(repoInput)).toBe(true);
+    expect(repoScope.accepts(repoSubInput)).toBe(true);
+
+    // Home directory guard must still reject alternate drive-letter casing on Windows.
+    if (process.platform === 'win32') {
+      expect(() => workspaceScope(flipDriveCase(homedir()), '')).toThrow();
+    }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 5_000);
