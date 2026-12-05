@@ -348,6 +348,8 @@ use the preset that matches where your account lives. Both default to
 `MiniMax-M3`. Any model id MiniMax serves is passed verbatim, including legacy
 ids such as `MiniMax-M2.7`.
 
+Set `CLAUDE_MEM_OPENAI_COMPAT_MODEL` to `MiniMax-M4` to use M4 on either official endpoint. M4 always thinks. The observer uses its lowest effort (`low`) when reasoning is off or the configured effort is `none`. Set an explicit effort of `low`, `medium`, `high`, `xhigh`, or `max` to choose the depth. With reasoning on and no explicit effort, MiniMax uses its default (`max`).
+
 To use M3.1 Flash instead, set its model id explicitly. The observer sends
 `reasoning: { enabled: false }` by default, so Flash does not run its adaptive
 thinking at `max` effort on every observation. Set

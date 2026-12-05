@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, rename, appendFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { createHumanCopyInput, humanCopyFingerprint, validateHumanCopy, HUMAN_COPY_INSTRUCTIONS } from './human-copy.mjs';
-import { endpointRejectsReasoningField, isUnknownReasoningParameter, rememberEndpointRejectsReasoningField } from '../worker/reasoning-budget.js';
+import { endpointRejectsReasoningField, isUnknownReasoningParameter, isDirectMiniMaxM4, openAICompatReasoningBody, rememberEndpointRejectsReasoningField } from '../worker/reasoning-budget.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
 
 function fitText(value, limit) {
@@ -66,14 +66,15 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
   return async input => {
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const withReasoning = sendReasoningOff && !endpointRejectsReasoningField(url);
+    const reasoning = openAICompatReasoningBody(undefined, undefined, isDirectMiniMaxM4(url, model));
+    const withReasoning = sendReasoningOff && !endpointRejectsReasoningField(url, reasoning);
     let response = await send(withReasoning);
     // Strict schemas (vLLM) 400 on the unknown `reasoning` field: remember the URL and resend once without it,
     // as the observer does (OpenAICompatProvider). Any other refusal stands.
     if (withReasoning && (response.status === 400 || response.status === 422)) {
       const text = await response.clone().text().catch(() => '');
       if (isUnknownReasoningParameter(text)) {
-        rememberEndpointRejectsReasoningField(url);
+        rememberEndpointRejectsReasoningField(url, reasoning);
         response = await send(false);
       }
     }
@@ -97,7 +98,7 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
         body: JSON.stringify({
           ...(fallbackModels.length ? { models: [model, ...fallbackModels] } : { model }),
           stream: false, temperature: 0.15, max_tokens: 5000,
-          ...(includeReasoning ? { reasoning: { enabled: false } } : {}),
+          ...(includeReasoning ? reasoning : {}),
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: `${HUMAN_COPY_INSTRUCTIONS}\n${SUMMARY_STYLE}` },
