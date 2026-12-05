@@ -13,17 +13,34 @@
 import { Database } from 'bun:sqlite';
 import { existsSync } from 'fs';
 import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
+import { formatHostForUrl } from '../shared/worker-url.js';
 import { paths } from '../shared/paths.js';
 import { logger } from '../utils/logger.js';
 import {
+  DEFAULT_RECOVERY_MAX_PAID_SENDS,
+  HARD_CAP_RECOVERY_MAX_PAID_SENDS,
   inspectSessionObserverCoverage,
   summarizeObserverGaps,
+  type RecoveryManifest,
 } from '../services/sqlite/observer-coverage.js';
+import {
+  isRecoveryRunActive,
+  isRecoveryRunSuccessful,
+  RECOVERY_RUN_STATUS_LABELS,
+  type RecoveryRunSnapshot,
+} from '../services/worker/observer-recovery.js';
+
+/** Balances CLI poll responsiveness against loopback traffic; clamped to [1, RECOVERY_POLL_TIMEOUT_MS] when overridden. */
+export const RECOVERY_POLL_INTERVAL_MS = 500;
+/** Bounds CLI wait time for a recovery run so a stalled worker never hangs the terminal; exits with code 1 on timeout. */
+export const RECOVERY_POLL_TIMEOUT_MS = 120_000;
 
 export interface ObserverCommandDeps {
   dbPath?: string;
   settingsPath?: string;
   workerBaseUrl?: string;
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
 }
 
 interface ParsedGapsArgs {
@@ -63,13 +80,178 @@ function parseGapsArgs(args: string[]): ParsedGapsArgs {
   return out;
 }
 
+interface ParsedRecoverArgs {
+  session?: string;
+  platform: string;
+  fromPrompt?: number;
+  toPrompt?: number;
+  maxPaidSends?: number;
+  yes: boolean;
+  json: boolean;
+}
+
+function parseRecoverArgs(args: string[]): ParsedRecoverArgs {
+  const out: ParsedRecoverArgs = { platform: 'claude-code', yes: false, json: false };
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === '--yes') {
+      out.yes = true;
+    } else if (arg === '--json') {
+      out.json = true;
+    } else if (arg === '--session' && i + 1 < args.length) {
+      out.session = args[i + 1];
+      i = Math.min(i + 1, args.length);
+    } else if ((arg === '--platform' || arg === '--source') && i + 1 < args.length) {
+      out.platform = args[i + 1];
+      i = Math.min(i + 1, args.length);
+    } else if (arg === '--from' && i + 1 < args.length) {
+      const n = Number(args[i + 1]);
+      if (Number.isFinite(n) && n >= 0) out.fromPrompt = Math.floor(n);
+      i = Math.min(i + 1, args.length);
+    } else if (arg === '--to' && i + 1 < args.length) {
+      const n = Number(args[i + 1]);
+      if (Number.isFinite(n) && n >= 0) out.toPrompt = Math.floor(n);
+      i = Math.min(i + 1, args.length);
+    } else if (arg === '--max-paid-sends' && i + 1 < args.length) {
+      const n = Math.min(HARD_CAP_RECOVERY_MAX_PAID_SENDS, Number(args[i + 1]));
+      if (Number.isFinite(n)) {
+        out.maxPaidSends = Math.max(1, Math.floor(n));
+      }
+      i = Math.min(i + 1, args.length);
+    }
+  }
+  return out;
+}
+
+async function runRecoverSubcommand(args: string[], deps: ObserverCommandDeps): Promise<number> {
+  const parsed = parseRecoverArgs(args);
+  if (!parsed.session) {
+    process.stderr.write('Missing required flag --session <id>.\nUsage: claude-mem observer recover --session <id> [--platform <src>] [--from <prompt>] [--to <prompt>] [--max-paid-sends <N>] [--yes] [--json]\n');
+    return 1;
+  }
+
+  const settingsPath = deps.settingsPath ?? paths.settings();
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+  const workerBaseUrl = (deps.workerBaseUrl ?? `http://${formatHostForUrl(settings.CLAUDE_MEM_WORKER_HOST)}:${settings.CLAUDE_MEM_WORKER_PORT}`).replace(/\/+$/, '');
+  const pollIntervalMs = Math.max(1, Math.min(deps.pollIntervalMs ?? RECOVERY_POLL_INTERVAL_MS, RECOVERY_POLL_TIMEOUT_MS));
+  const pollTimeoutMs = Math.max(1, Math.min(deps.pollTimeoutMs ?? RECOVERY_POLL_TIMEOUT_MS, 600_000));
+
+  const requestBody: Record<string, unknown> = {
+    session: parsed.session,
+    platform: parsed.platform,
+    ...(parsed.fromPrompt !== undefined ? { fromPrompt: parsed.fromPrompt } : {}),
+    ...(parsed.toPrompt !== undefined ? { toPrompt: parsed.toPrompt } : {}),
+    ...(parsed.maxPaidSends !== undefined ? { maxPaidSends: parsed.maxPaidSends } : { maxPaidSends: DEFAULT_RECOVERY_MAX_PAID_SENDS }),
+  };
+
+  let preview: RecoveryManifest;
+  try {
+    const res = await fetch(`${workerBaseUrl}/api/observer/recovery/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(requestBody),
+    });
+    if (!res.ok) {
+      process.stderr.write(`Observer recovery preview failed (HTTP ${res.status}).\n`);
+      return 1;
+    }
+    preview = (await res.json()) as RecoveryManifest;
+  } catch (err) {
+    logger.warn('SYSTEM', 'Observer recovery preview could not reach worker', { workerBaseUrl }, err as Error);
+    process.stderr.write('Worker is unreachable; start the worker before running observer recover.\n');
+    return 1;
+  }
+
+  if (!parsed.yes) {
+    if (parsed.json) {
+      process.stdout.write(`${JSON.stringify(preview)}\n`);
+    } else {
+      process.stdout.write(
+        `Recovery preview for ${parsed.session}: ${preview.candidateCount} candidate(s), maxPaidSends=${preview.maxPaidSends}, estimatedPaidSends=${preview.estimatedPaidSends.min}-${preview.estimatedPaidSends.max}. Re-run with --yes to start.\n`,
+      );
+    }
+    return 0;
+  }
+
+  if (!parsed.json) {
+    process.stdout.write(
+      `Starting observer recovery for ${parsed.session}: ${preview.candidateCount} candidate(s), maxPaidSends=${preview.maxPaidSends}.\n`,
+    );
+  }
+
+  let run: RecoveryRunSnapshot;
+  try {
+    const res = await fetch(`${workerBaseUrl}/api/observer/recovery/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...requestBody, previewToken: preview.previewToken }),
+    });
+    if (!res.ok) {
+      let code: string | undefined;
+      try {
+        const errBody = (await res.json()) as { code?: unknown };
+        if (typeof errBody?.code === 'string') code = errBody.code;
+      } catch {
+        // Best-effort error body parsing; fall back to HTTP status alone.
+      }
+      if (code === 'unknown_session' || res.status === 404) {
+        process.stderr.write(`Observer recovery start rejected: unknown session '${parsed.session}' (HTTP ${res.status}).\n`);
+      } else if (code) {
+        process.stderr.write(`Observer recovery start rejected: ${code} (HTTP ${res.status}).\n`);
+      } else {
+        process.stderr.write(`Observer recovery start rejected (HTTP ${res.status}).\n`);
+      }
+      return 1;
+    }
+    run = (await res.json()) as RecoveryRunSnapshot;
+  } catch (err) {
+    logger.warn('SYSTEM', 'Observer recovery start could not reach worker', { workerBaseUrl }, err as Error);
+    process.stderr.write('Worker is unreachable during recovery start.\n');
+    return 1;
+  }
+
+  const deadline = Date.now() + pollTimeoutMs;
+  while (isRecoveryRunActive(run.status)) {
+    if (Date.now() >= deadline) {
+      process.stderr.write(`Observer recovery run ${run.runId} timed out after ${pollTimeoutMs}ms.\n`);
+      return 1;
+    }
+    await new Promise<void>((resolve) => { setTimeout(resolve, Math.min(pollIntervalMs, pollTimeoutMs)); });
+    try {
+      const res = await fetch(`${workerBaseUrl}/api/observer/recovery/${encodeURIComponent(run.runId)}`);
+      if (!res.ok) {
+        process.stderr.write(`Observer recovery status poll failed (HTTP ${res.status}).\n`);
+        return 1;
+      }
+      run = (await res.json()) as RecoveryRunSnapshot;
+    } catch (err) {
+      logger.warn('SYSTEM', 'Observer recovery status poll failed', { runId: run.runId }, err as Error);
+      process.stderr.write('Worker became unreachable while polling recovery status.\n');
+      return 1;
+    }
+  }
+
+  if (parsed.json) {
+    process.stdout.write(`${JSON.stringify(run)}\n`);
+  } else {
+    const label = RECOVERY_RUN_STATUS_LABELS[run.status];
+    process.stdout.write(
+      `Recovery run ${run.runId} finished: status=${run.status} (${label}), observed=${run.observed}, paidSends=${run.paidSends}, remainingGap=${run.remainingGap}.\n`,
+    );
+  }
+  return isRecoveryRunSuccessful(run.status) ? 0 : 1;
+}
+
 export async function runObserverCommand(
   subcommand: string | undefined,
   args: string[],
   deps: ObserverCommandDeps = {},
 ): Promise<number> {
+  if (subcommand === 'recover') {
+    return runRecoverSubcommand(args, deps);
+  }
   if (subcommand !== 'gaps') {
-    process.stderr.write(`Unknown observer subcommand: ${subcommand ?? '(none)'}\nUsage: claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]\n`);
+    process.stderr.write(`Unknown observer subcommand: ${subcommand ?? '(none)'}\nUsage: claude-mem observer <gaps|recover> ...\n`);
     return 1;
   }
 

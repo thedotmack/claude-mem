@@ -18,13 +18,15 @@
  *   classified as `pending` by the live HTTP route (`ObserverCoverageRoutes`).
  */
 
+import { createHash } from 'crypto';
 import type { Database } from 'bun:sqlite';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
+import { observationFieldMaxChars } from '../worker/context-window.js';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
 import { isExplicitMemoryWrite, isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../shared/observer-work-policy.js';
-import { normalizePlatformSource } from '../../shared/platform-source.js';
+import { normalizePlatformSource, DEFAULT_PLATFORM_SOURCE } from '../../shared/platform-source.js';
 import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
 import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-observation.js';
 import { logger } from '../../utils/logger.js';
@@ -305,7 +307,9 @@ export function inspectSessionObserverCoverage(
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
              t.created_at_epoch, s.id AS sdk_session_db_id
       FROM tool_uses t
-      LEFT JOIN sdk_sessions s ON s.content_session_id = t.content_session_id
+      LEFT JOIN sdk_sessions s
+        ON s.content_session_id = t.content_session_id
+        AND COALESCE(NULLIF(s.platform_source, ''), ?) = ?
       WHERE ${clauses.join(' AND ')}
       ORDER BY t.created_at_epoch ASC, t.id ASC
     `
@@ -319,7 +323,9 @@ export function inspectSessionObserverCoverage(
       ORDER BY t.created_at_epoch ASC, t.id ASC
     `;
 
-  const rows = db.prepare(sql).all(...params) as RawToolUseRow[];
+  const rows = (hasSdkSessions
+    ? db.prepare(sql).all(DEFAULT_PLATFORM_SOURCE, normalizedSource, ...params)
+    : db.prepare(sql).all(...params)) as RawToolUseRow[];
   const sessionDbIds = new Set<number>();
   let project = '';
   for (const row of rows) {
@@ -451,5 +457,351 @@ export function summarizeObserverGaps(
     totalGapCount,
     sessions,
     truncated,
+  };
+}
+
+export const RECOVERY_PRIOR_CONTEXT_MAX_BYTES = 4096; // Bounds reconstruction prompt size; excess truncates at a UTF-8 boundary.
+/** Bounds bind parameters per IN query below SQLite's legacy 999-variable limit; larger candidate sets are queried in stable chunks. */
+export const RECOVERY_SQL_VARIABLE_CHUNK = 500;
+/** Caps default spend per manual recovery invocation to 10 observer requests; callers may override up to HARD_CAP_RECOVERY_MAX_PAID_SENDS. */
+export const DEFAULT_RECOVERY_MAX_PAID_SENDS = 10;
+/** Hard per-run ceiling preventing runaway spend from mistyped flags; values above 50 are clamped to 50 (or rejected by the HTTP schema). */
+export const HARD_CAP_RECOVERY_MAX_PAID_SENDS = 50;
+
+export interface RecoveryManifest {
+  version: 1;
+  platformSource: string;
+  contentSessionId: string;
+  project: string;
+  promptRange: { min: number | null; max: number | null };
+  counts: Record<CoverageClassification | 'boundary_missing', number>;
+  candidateCount: number;
+  candidateIds: number[];
+  toolNames: string[];
+  estimatedPaidSends: { min: number; max: number };
+  boundary: {
+    firstPromptNumber: number | null;
+    priorSummaryId: number | null;
+    priorObservationIds: number[];
+  };
+  maxPaidSends: number;
+  previewToken: string;
+}
+
+export interface RecoveryTurnBatch {
+  promptNumber: number;
+  promptText: string;
+  toolUses: Array<{
+    id: number;
+    toolUseId: string;
+    toolName: string;
+    toolInput: string | null;
+    toolResponse: string | null;
+    cwd: string | null;
+    createdAtEpoch: number;
+  }>;
+}
+
+function clampMaxPaidSends(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) return DEFAULT_RECOVERY_MAX_PAID_SENDS;
+  return Math.min(HARD_CAP_RECOVERY_MAX_PAID_SENDS, Math.max(1, Math.floor(raw)));
+}
+
+function isSessionDeleted(db: Database, contentSessionId: string): boolean {
+  if (!tableExists(db, 'deleted_content_sessions')) return false;
+  const row = db
+    .prepare('SELECT 1 AS found FROM deleted_content_sessions WHERE content_session_id = ? LIMIT 1')
+    .get(contentSessionId) as { found?: number } | null;
+  return row?.found === 1;
+}
+
+function loadNonBlankUserPrompts(db: Database, contentSessionId: string): Map<number, string> {
+  const map = new Map<number, string>();
+  if (!tableExists(db, 'user_prompts')) return map;
+  const rows = db
+    .prepare('SELECT prompt_number, prompt_text FROM user_prompts WHERE content_session_id = ? ORDER BY prompt_number ASC')
+    .all(contentSessionId) as Array<{ prompt_number: number; prompt_text: string | null }>;
+  for (const row of rows) {
+    const text = row.prompt_text?.trim();
+    if (text) map.set(row.prompt_number, text);
+  }
+  return map;
+}
+
+function loadPriorBoundaryIds(
+  db: Database,
+  contentSessionId: string,
+  firstPromptNumber: number | null,
+  platformSource: string,
+): { priorSummaryId: number | null; priorObservationIds: number[] } {
+  if (firstPromptNumber === null || !tableExists(db, 'sdk_sessions')) {
+    return { priorSummaryId: null, priorObservationIds: [] };
+  }
+  const sess = db
+    .prepare(`
+      SELECT memory_session_id
+      FROM sdk_sessions
+      WHERE COALESCE(NULLIF(platform_source, ''), ?) = ?
+        AND content_session_id = ?
+      LIMIT 1
+    `)
+    .get(DEFAULT_PLATFORM_SOURCE, normalizePlatformSource(platformSource), contentSessionId) as { memory_session_id: string | null } | null;
+  const memId = sess?.memory_session_id;
+  if (!memId) return { priorSummaryId: null, priorObservationIds: [] };
+
+  let priorSummaryId: number | null = null;
+  if (tableExists(db, 'session_summaries')) {
+    const sumRow = db
+      .prepare('SELECT id FROM session_summaries WHERE memory_session_id = ? AND prompt_number < ? ORDER BY prompt_number DESC, id DESC LIMIT 1')
+      .get(memId, firstPromptNumber) as { id?: number } | null;
+    priorSummaryId = sumRow?.id ?? null;
+  }
+
+  const priorObservationIds: number[] = [];
+  if (tableExists(db, 'observations')) {
+    // Three prior observations bound reconstruction context without turning
+    // the recovery prompt into a replay of the whole session.
+    const obsRows = db
+      .prepare('SELECT id FROM observations WHERE memory_session_id = ? AND prompt_number < ? ORDER BY prompt_number DESC, id DESC LIMIT 3')
+      .all(memId, firstPromptNumber) as Array<{ id: number }>;
+    for (const r of obsRows) priorObservationIds.push(r.id);
+    priorObservationIds.reverse();
+  }
+
+  return { priorSummaryId, priorObservationIds };
+}
+
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let end = Math.min(text.length, maxBytes);
+  while (end > 0 && Buffer.byteLength(text.slice(0, end), 'utf8') > maxBytes) {
+    end = Math.max(0, end - 16);
+  }
+  return text.slice(0, end);
+}
+
+function boundField(raw: string | null, maxChars: number): string | null {
+  if (raw === null) return null;
+  return raw.length > maxChars ? raw.slice(0, maxChars) : raw;
+}
+
+export function buildRecoveryManifest(
+  db: Database,
+  settings: SettingsDefaults,
+  query: {
+    platformSource: string;
+    contentSessionId: string;
+    fromPrompt?: number;
+    toPrompt?: number;
+    maxPaidSends?: number;
+    nowMs?: number;
+  },
+): RecoveryManifest {
+  const maxPaidSends = clampMaxPaidSends(query.maxPaidSends);
+  const normalizedSource = normalizePlatformSource(query.platformSource);
+  const report = inspectSessionObserverCoverage(db, settings, {
+    platformSource: query.platformSource,
+    contentSessionId: query.contentSessionId,
+    ...(query.fromPrompt !== undefined ? { fromPrompt: query.fromPrompt } : {}),
+    ...(query.toPrompt !== undefined ? { toPrompt: query.toPrompt } : {}),
+    ...(query.nowMs !== undefined ? { nowMs: query.nowMs } : {}),
+  });
+
+  const counts: Record<CoverageClassification | 'boundary_missing', number> = {
+    ...report.counts,
+    boundary_missing: 0,
+  };
+
+  if (isSessionDeleted(db, query.contentSessionId) || report.unsupportedReason) {
+    const previewToken = createHash('sha256')
+      .update(JSON.stringify({ v: 1, platformSource: normalizedSource, contentSessionId: query.contentSessionId, candidates: [], maxPaidSends }))
+      .digest('hex');
+    return {
+      version: 1,
+      platformSource: normalizedSource,
+      contentSessionId: query.contentSessionId,
+      project: report.project,
+      promptRange: { min: null, max: null },
+      counts,
+      candidateCount: 0,
+      candidateIds: [],
+      toolNames: [],
+      estimatedPaidSends: { min: 0, max: 0 },
+      boundary: { firstPromptNumber: null, priorSummaryId: null, priorObservationIds: [] },
+      maxPaidSends,
+      previewToken,
+    };
+  }
+
+  const nonBlankPrompts = loadNonBlankUserPrompts(db, query.contentSessionId);
+  const candidates: ObserverGapEntry[] = [];
+  const seenCandidateIds = new Set<number>();
+  for (const gap of report.gaps) {
+    // The shared inspect query joins sdk_sessions by content id; a duplicate
+    // platform row must not inflate the manifest or make a completed run
+    // report a remaining gap it already processed.
+    if (seenCandidateIds.has(gap.id)) continue;
+    seenCandidateIds.add(gap.id);
+    if (gap.promptNumber === null || !nonBlankPrompts.has(gap.promptNumber)) {
+      counts.unobserved_gap = Math.max(0, counts.unobserved_gap - 1);
+      counts.boundary_missing = Math.min(counts.boundary_missing + 1, Number.MAX_SAFE_INTEGER);
+      continue;
+    }
+    candidates.push(gap);
+  }
+
+  const candidateIds = candidates.map((c) => c.id);
+  const toolNames = Array.from(new Set(candidates.map((c) => c.toolName)));
+  const promptNumbers = candidates
+    .map((c) => c.promptNumber)
+    .filter((n): n is number => n !== null);
+  const minPrompt = promptNumbers.length > 0 ? Math.min(...promptNumbers) : null;
+  const maxPrompt = promptNumbers.length > 0 ? Math.max(...promptNumbers) : null;
+  const distinctTurns = new Set(promptNumbers).size;
+  const boundary = {
+    firstPromptNumber: minPrompt,
+    ...loadPriorBoundaryIds(db, query.contentSessionId, minPrompt, normalizedSource),
+  };
+
+  const payloadDigests: Array<{ id: number; toolUseId: string; digest: string }> = [];
+  if (candidateIds.length > 0 && tableExists(db, 'tool_uses')) {
+    const payloadRows: Array<{
+      id: number;
+      tool_use_id: string | null;
+      tool_name: string;
+      tool_input: string | null;
+      tool_response: string | null;
+    }> = [];
+    for (let offset = 0; offset < candidateIds.length; offset += RECOVERY_SQL_VARIABLE_CHUNK) {
+      const chunk = candidateIds.slice(offset, offset + RECOVERY_SQL_VARIABLE_CHUNK);
+      const placeholders = chunk.map(() => '?').join(', ');
+      payloadRows.push(...db
+        .prepare(`SELECT id, tool_use_id, tool_name, tool_input, tool_response FROM tool_uses WHERE id IN (${placeholders}) ORDER BY id ASC`)
+        .all(...chunk) as typeof payloadRows);
+    }
+    payloadRows.sort((a, b) => a.id - b.id);
+    for (const row of payloadRows) {
+      const digest = createHash('sha256')
+        .update(`${row.tool_name}\0${row.tool_input ?? ''}\0${row.tool_response ?? ''}`)
+        .digest('hex');
+      payloadDigests.push({ id: row.id, toolUseId: row.tool_use_id ?? '', digest });
+    }
+  }
+
+  const committedIds = Array.from(loadCommittedSet(db, normalizedSource, query.contentSessionId)).sort();
+  const previewToken = createHash('sha256')
+    .update(JSON.stringify({
+      version: 1,
+      platformSource: normalizedSource,
+      contentSessionId: query.contentSessionId,
+      payloadDigests,
+      committedIds,
+      boundary,
+      maxPaidSends,
+    }))
+    .digest('hex');
+
+  return {
+    version: 1,
+    platformSource: normalizedSource,
+    contentSessionId: query.contentSessionId,
+    project: report.project,
+    promptRange: { min: minPrompt, max: maxPrompt },
+    counts,
+    candidateCount: candidates.length,
+    candidateIds,
+    toolNames,
+    estimatedPaidSends: {
+      min: Math.min(distinctTurns, maxPaidSends),
+      max: Math.min(maxPaidSends, Math.max(distinctTurns, candidates.length)),
+    },
+    boundary,
+    maxPaidSends,
+    previewToken,
+  };
+}
+
+export function loadRecoveryReconstructionContext(
+  db: Database,
+  manifest: RecoveryManifest,
+): { priorContextText: string; turns: RecoveryTurnBatch[] } {
+  const priorParts: string[] = [];
+  if (manifest.boundary.priorSummaryId !== null && tableExists(db, 'session_summaries')) {
+    const sum = db
+      .prepare('SELECT request, completed, learned FROM session_summaries WHERE id = ? LIMIT 1')
+      .get(manifest.boundary.priorSummaryId) as { request?: string | null; completed?: string | null; learned?: string | null } | null;
+    if (sum) {
+      const line = [sum.request, sum.completed, sum.learned].filter(Boolean).join(' | ');
+      if (line) priorParts.push(`Summary: ${line}`);
+    }
+  }
+  if (manifest.boundary.priorObservationIds.length > 0 && tableExists(db, 'observations')) {
+    const placeholders = manifest.boundary.priorObservationIds.map(() => '?').join(', ');
+    const obsRows = db
+      .prepare(`SELECT title, narrative FROM observations WHERE id IN (${placeholders}) ORDER BY id ASC`)
+      .all(...manifest.boundary.priorObservationIds) as Array<{ title?: string | null; narrative?: string | null }>;
+    for (const obs of obsRows) {
+      const line = [obs.title, obs.narrative].filter(Boolean).join(': ');
+      if (line) priorParts.push(`Observation: ${line}`);
+    }
+  }
+  const priorContextText = truncateUtf8Bytes(priorParts.join('\n'), RECOVERY_PRIOR_CONTEXT_MAX_BYTES);
+
+  if (manifest.candidateIds.length === 0 || !tableExists(db, 'tool_uses')) {
+    return { priorContextText, turns: [] };
+  }
+
+  const maxChars = observationFieldMaxChars(undefined);
+  const nonBlankPrompts = loadNonBlankUserPrompts(db, manifest.contentSessionId);
+  const rows: Array<{
+    id: number;
+    tool_use_id: string | null;
+    tool_name: string;
+    tool_input: string | null;
+    tool_response: string | null;
+    prompt_number: number | null;
+    created_at_epoch: number;
+  }> = [];
+  for (let offset = 0; offset < manifest.candidateIds.length; offset += RECOVERY_SQL_VARIABLE_CHUNK) {
+    const chunk = manifest.candidateIds.slice(offset, offset + RECOVERY_SQL_VARIABLE_CHUNK);
+    const placeholders = chunk.map(() => '?').join(', ');
+    rows.push(...db
+      .prepare(`
+        SELECT id, tool_use_id, tool_name, tool_input, tool_response, prompt_number, created_at_epoch
+        FROM tool_uses
+        WHERE id IN (${placeholders})
+        ORDER BY prompt_number ASC, created_at_epoch ASC, id ASC
+      `)
+      .all(...chunk) as typeof rows);
+  }
+  rows.sort((a, b) =>
+    (a.prompt_number ?? 0) - (b.prompt_number ?? 0)
+    || a.created_at_epoch - b.created_at_epoch
+    || a.id - b.id);
+
+  const byTurn = new Map<number, RecoveryTurnBatch>();
+  for (const row of rows) {
+    if (row.prompt_number === null) continue;
+    const promptText = nonBlankPrompts.get(row.prompt_number);
+    if (!promptText) continue;
+    let batch = byTurn.get(row.prompt_number);
+    if (!batch) {
+      batch = { promptNumber: row.prompt_number, promptText, toolUses: [] };
+      byTurn.set(row.prompt_number, batch);
+    }
+    batch.toolUses.push({
+      id: row.id,
+      toolUseId: row.tool_use_id?.trim() ?? '',
+      toolName: row.tool_name,
+      toolInput: boundField(row.tool_input, maxChars),
+      toolResponse: boundField(row.tool_response, maxChars),
+      cwd: null,
+      createdAtEpoch: row.created_at_epoch,
+    });
+  }
+
+  return {
+    priorContextText,
+    turns: Array.from(byTurn.values()).sort((a, b) => a.promptNumber - b.promptNumber),
   };
 }

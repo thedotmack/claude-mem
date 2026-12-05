@@ -33,7 +33,7 @@ import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.j
 import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
-import type { ActiveSession, PendingMessage } from '../../worker-types.js';
+import type { ActiveSession, PendingMessage, PendingMessageWithId } from '../../worker-types.js';
 import type { DatabaseManager } from '../DatabaseManager.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { WorkerRef, StorageResult } from './types.js';
@@ -392,12 +392,31 @@ export function snapshotResponseContext(session: ActiveSession, media?: Response
  */
 interface TurnMediaEventKeys { attributed: string[]; unattributed: string[] }
 
-function turnMediaEventKeys(context: ResponseContext, sessionManager: SessionManager, sessionDbId: number): TurnMediaEventKeys {
-  const claimed = typeof sessionManager.getClaimedMessages === 'function'
-    ? [...new Set(sessionManager.getClaimedMessages(sessionDbId)
-      .map(message => message.mediaEventKey)
-      .filter((key): key is string => typeof key === 'string' && key.length > 0))]
-    : [];
+function claimedMessagesFor(session: ActiveSession, sessionManager: SessionManager): PendingMessageWithId[] {
+  if (session.transientMessageSource) return session.transientMessageSource.getClaimedMessages();
+  return typeof sessionManager.getClaimedMessages === 'function' ? sessionManager.getClaimedMessages(session.sessionDbId) : [];
+}
+
+async function confirmClaimedFor(session: ActiveSession, sessionManager: SessionManager): Promise<void> {
+  if (session.transientMessageSource) {
+    session.transientMessageSource.confirmClaimedMessages();
+    return;
+  }
+  await sessionManager.confirmClaimedMessages(session.sessionDbId);
+}
+
+async function resetProcessingFor(session: ActiveSession, sessionManager: SessionManager): Promise<void> {
+  if (session.transientMessageSource) {
+    session.transientMessageSource.resetProcessingToPending();
+    return;
+  }
+  await sessionManager.resetProcessingToPending(session.sessionDbId);
+}
+
+function turnMediaEventKeys(context: ResponseContext, session: ActiveSession, sessionManager: SessionManager): TurnMediaEventKeys {
+  const claimed = [...new Set(claimedMessagesFor(session, sessionManager)
+    .map(message => message.mediaEventKey)
+    .filter((key): key is string => typeof key === 'string' && key.length > 0))];
   if (!context.media) return { attributed: claimed, unattributed: [] };
   const attributed = context.media.events.map(event => event.eventKey);
   return { attributed, unattributed: claimed.filter(key => !attributed.includes(key)) };
@@ -471,7 +490,7 @@ async function confirmWithoutStorage(
 ): Promise<void> {
   session.lastSummaryStored = false;
   try {
-    recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, sessionManager, session.sessionDbId), session.sessionDbId, context.promptNumber);
+    recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, session, sessionManager), session.sessionDbId, context.promptNumber);
   } catch (error) {
     // A DB failure cannot turn an answered batch into another paid request.
     // Keep original media evidence; report the missing result/link separately.
@@ -480,7 +499,7 @@ async function confirmWithoutStorage(
     });
   }
   const toolUseIds = Array.from(new Set(
-    sessionManager.getClaimedMessages(session.sessionDbId)
+    claimedMessagesFor(session, sessionManager)
       .map(message => message.toolUseId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0)
   ));
@@ -503,7 +522,7 @@ async function confirmWithoutStorage(
   }
   session.pendingAgentId = null;
   session.pendingAgentType = null;
-  await sessionManager.confirmClaimedMessages(session.sessionDbId);
+  await confirmClaimedFor(session, sessionManager);
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
 }
@@ -776,7 +795,7 @@ export async function processAgentResponse(
         preview: previewOutput(text),
       });
 
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = 'quota:observer_text';
       try {
         session.abortController.abort();
@@ -798,7 +817,7 @@ export async function processAgentResponse(
         preview: previewOutput(text),
       });
 
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON;
       try {
         session.abortController.abort();
@@ -810,7 +829,7 @@ export async function processAgentResponse(
     }
 
     if (isAnthropicVerificationHoldObserverOutput(text)) {
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = 'auth:observer_verification_hold';
       try {
         session.abortController.abort();
@@ -833,7 +852,7 @@ export async function processAgentResponse(
       // observer, but /login cannot fix it (#4677): keep it apart so the
       // runner books the API-key / admin remedy instead.
       const orgDisabledSubscription = isOrgDisabledSubscriptionObserverOutput(text);
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = orgDisabledSubscription ? 'auth:observer_org_policy' : 'auth:observer_text';
       try {
         session.abortController.abort();
@@ -861,7 +880,7 @@ export async function processAgentResponse(
     // it here would turn a transient network fault into permanent data loss
     // (#3752).
     if (isTransportFailureObserverOutput(text)) {
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = 'transport:observer_text';
       try {
         session.abortController.abort();
@@ -911,7 +930,7 @@ export async function processAgentResponse(
         preview,
         ...replyDiagnostics,
       });
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = `output_retry:${outputClass}`;
       try {
         session.abortController.abort();
@@ -929,7 +948,7 @@ export async function processAgentResponse(
       // take the work, hold the provider briefly and hand the batch there in a
       // fresh generation instead of dropping it. Once there, the batch gets
       // the same one retry; the fallback is never routed around itself.
-      const fallback = session.currentProvider
+      const fallback = session.currentProvider && !session.isTransientRecovery
         ? routeAroundUnservableProviderIfLoaded(
           session.currentProvider,
           `The observer answered a queued batch twice without observation XML (${outputClass})`,
@@ -944,7 +963,7 @@ export async function processAgentResponse(
           preview,
           ...replyDiagnostics,
         });
-        await sessionManager.resetProcessingToPending(session.sessionDbId);
+        await resetProcessingFor(session, sessionManager);
         session.abortReason = `output_retry:${outputClass}`;
         try {
           session.abortController.abort();
@@ -961,7 +980,7 @@ export async function processAgentResponse(
         ...replyDiagnostics,
       });
       recordObserverFailure(providerName, `The observer answered a queued batch twice without observation XML (${outputClass}); the batch was dropped`);
-      recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, sessionManager, session.sessionDbId), session.sessionDbId, context.promptNumber);
+      recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, session, sessionManager), session.sessionDbId, context.promptNumber);
     } else {
       logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response to a prompt with no queued batch`, {
         sessionId: session.sessionDbId,
@@ -971,7 +990,7 @@ export async function processAgentResponse(
         consecutiveContextOverflows: session.consecutiveContextOverflows,
       });
     }
-    await sessionManager.confirmClaimedMessages(session.sessionDbId);
+    await confirmClaimedFor(session, sessionManager);
     session.earliestPendingTimestamp = null;
     return null;
   }
@@ -1044,12 +1063,12 @@ export async function processAgentResponse(
     // Reset any claimed-but-undelivered messages back to pending so they don't
     // count as "in progress" and trigger a respawn loop while we wait for the
     // memory session id to appear. The next generator pass will re-claim them.
-    await sessionManager.resetProcessingToPending(session.sessionDbId);
+    await resetProcessingFor(session, sessionManager);
     return null;
   }
 
   const { observations, summary } = parsed;
-  const claimedMessages = sessionManager.getClaimedMessages(session.sessionDbId);
+  const claimedMessages = claimedMessagesFor(session, sessionManager);
   const claimedToolUseIds = Array.from(new Set(
     claimedMessages
       .map(message => message.toolUseId)
@@ -1091,7 +1110,7 @@ export async function processAgentResponse(
   // was sent, and only when that accepted request carried the pixels. A
   // text-only turn or fallback gets capture-only links instead, and a turn
   // that stores nothing hands its images on within its prompt.
-  const mediaEventKeys = turnMediaEventKeys(context, sessionManager, session.sessionDbId);
+  const mediaEventKeys = turnMediaEventKeys(context, session, sessionManager);
   const attachmentLinkage = context.media?.imagesDelivered
     ? linkAttachmentRefs(sanitizedObservations, context.media.images.map(image => ({ label: image.requestLabel, event: image.eventOrdinal })))
     : null;
@@ -1199,7 +1218,7 @@ export async function processAgentResponse(
   // Storage is the irreversible step: confirm the batch at once, before the
   // telemetry and integration side effects below, so an exception in any of
   // them cannot replay an already-stored batch as duplicate observations.
-  await sessionManager.confirmClaimedMessages(session.sessionDbId);
+  await confirmClaimedFor(session, sessionManager);
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
 
@@ -1393,7 +1412,9 @@ export async function processAgentResponse(
   );
 
   if (result.summaryId) {
-    sessionManager.deliverRequestedSessionWrapup?.(session.sessionDbId);
+    if (!session.isTransientRecovery) {
+      sessionManager.deliverRequestedSessionWrapup?.(session.sessionDbId);
+    }
   }
   return result;
 }

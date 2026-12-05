@@ -45,10 +45,17 @@ export class PaidSendBudget {
 
 /**
  * The budget of the batch this session has claimed right now, created when the
- * head changes. Undefined when nothing is claimed (an init turn), which is not
- * a batch and carries no budget.
+ * head changes. A transient recovery run supplies one fixed run-scoped budget
+ * that also covers init, condensation, and summary turns; otherwise this is
+ * undefined when nothing is claimed, because an init turn carries no batch.
  */
 export function paidSendBudgetForClaimedBatch(session: ActiveSession): PaidSendBudget | undefined {
+  if (session.fixedPaidSendBudget) {
+    for (const messageId of session.claimedMessageIds) {
+      session.fixedPaidSendBudget.batchMessageIds.add(messageId);
+    }
+    return session.fixedPaidSendBudget;
+  }
   const batchHeadMessageId = session.claimedMessageIds[0];
   if (batchHeadMessageId === undefined) return undefined;
   if (session.paidSendBudget?.batchHeadMessageId !== batchHeadMessageId) {

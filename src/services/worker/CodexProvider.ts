@@ -323,7 +323,9 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     return extendObservationPrompt(first, {
       count: boundedInteger(settings.CLAUDE_MEM_CODEX_OBSERVATION_BATCH_SIZE, 8, 32),
       firstPrompt: boundObservationPrompt(prompt, maxChars, observationMetadata(first)),
-      claim: accepts => this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+      claim: accepts => session.transientMessageSource
+        ? session.transientMessageSource.claimNextObservation(accepts)
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
       render: queuedObservationPrompt,
       // Do not add an oversized field that would need its own compression pass.
       needsOwnPass: candidate => [candidate.tool_input, candidate.tool_response].some(field =>
