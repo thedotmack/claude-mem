@@ -5,6 +5,7 @@ import {
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager';
 import { SETTING_KEYS, SETTINGS_SCHEMA } from '../../../src/shared/settings-schema';
 import { settingsHash } from '../../../src/ui/viewer/utils/memory-route';
+import type { ChromaStatus } from '../../../src/shared/chroma-status';
 
 /** Where every settings fixture opens: the settings page on its first category, as the bar's "…" > Settings does. */
 export const SETTINGS_START_HASH = settingsHash('next-session');
@@ -33,8 +34,8 @@ export function compileSettingsFixture(script = "fetch('/ready');"): string {
     localStorage.setItem(starCountStorageKey('thedotmack', 'claude-mem'), JSON.stringify({ count: 1, readAt: Date.now() }));
     function Page({ route, state, draft }) {
       if (route.view === 'settings') {
-        return <SettingsPage section={route.section} settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError ?? state.metadataLoadError}
-          metadata={state.isMetadataLoaded ? state.metadata : null} isMetadataRefreshing={state.isMetadataRefreshing} onRetryLoad={state.reload} onSave={state.saveSettings} isSaving={state.isSaving} saveStatus={state.saveStatus} draft={draft} onThemeChange={() => {}} />;
+        return <SettingsPage section={route.section} settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError}
+          metadata={state.metadata} metadataLoadError={state.metadataLoadError} isMetadataRefreshing={state.isMetadataRefreshing} onRetryLoad={state.reload} onSave={state.saveSettings} isSaving={state.isSaving} saveStatus={state.saveStatus} draft={draft} onThemeChange={() => {}} />;
       }
       if (route.view === 'context-preview') {
         return <ContextPreviewPage settings={state.settings} draft={draft} onShowInTimeline={project => window.timelineProjects.push(project)} />;
@@ -105,7 +106,7 @@ export function serveSettingsFixture(options: {
         && typeof options.settings !== 'function' && Boolean(Object.getOwnPropertyDescriptor(options.settings, key)?.value)),
       remainingSecretKeys: [],
     });
-    if (path === '/api/chroma/status') return Response.json({ status: 'disabled' });
+    if (path === '/api/chroma/status') return Response.json({ status: 'disabled' satisfies ChromaStatus });
     return new Response(html, { headers: { 'Content-Type': 'text/html' } });
   } });
   return { server, ready };
@@ -124,7 +125,7 @@ export async function connectLoadedSettings(chrome: OwnedChrome, url: string, ti
   const page = await connectToPage(chrome, url + SETTINGS_START_HASH);
   try {
     const deadline = Date.now() + timeoutMs;
-    // The settings fieldset stays disabled until GET /api/settings succeeds (the category links never are).
+    // The settings fieldset stays disabled until both settings and metadata have loaded.
     while (!await page.evaluate('!!document.querySelector("fieldset.settings-column:not(:disabled)")')) {
       if (Date.now() > deadline) throw new Error('Settings did not load');
       await Bun.sleep(10);

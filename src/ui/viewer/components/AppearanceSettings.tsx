@@ -46,9 +46,8 @@ export function AppearanceSettings({ onThemeChange }: { onThemeChange: (theme: R
         </select>
       </div>
       <button type="button" className="mem-textbtn" onClick={() => {
-        const { preset, font } = DEFAULT_THEME_APPEARANCE;
-        update({ preset, font });
-        const theme = PALETTE_THEMES[preset];
+        update(DEFAULT_THEME_APPEARANCE);
+        const theme = PALETTE_THEMES[DEFAULT_THEME_APPEARANCE.preset];
         if (theme) onThemeChange(theme);
         setLocale('en');
       }}>{t('Reset appearance and language')}</button>

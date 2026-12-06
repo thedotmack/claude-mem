@@ -203,7 +203,7 @@ export function useSettings() {
 
   return {
     settings, isLoaded, loadError, reload,
-    metadata, isMetadataRefreshing, isMetadataLoaded: metadata !== null && metadataLoadError === null, metadataLoadError,
+    metadata, isMetadataRefreshing, metadataLoadError,
     saveSettings: (newSettings: Settings) => saveSettings(newSettings, {
       fetchImpl: fetch.bind(globalThis) as typeof fetch,
       setSettings,

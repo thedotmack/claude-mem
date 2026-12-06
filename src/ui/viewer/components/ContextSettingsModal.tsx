@@ -1,7 +1,7 @@
 import React, { useState, useId, useLayoutEffect, useRef } from 'react';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
-import { isSettingKey, SETTINGS_SCHEMA, SETTING_KEYS, PRESET_IDS, type PresetId, type SettingIssue, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
+import { isSettingKey, isValidNumericSetting, PROVIDER_LABELS, SETTINGS_SCHEMA, SETTING_KEYS, PRESET_IDS, type PresetId, type SettingIssue, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
 import type { SaveOutcome, SaveStatus } from '../hooks/useSettings';
 import { replaceAddress, type SettingsDraft } from '../hooks/useSettingsDraft';
 import type { Settings } from '../types';
@@ -13,7 +13,7 @@ import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { formatCount, formatShortTime } from '../utils/formatters';
-import { SETTINGS_SECTIONS, findSettingKeys, numericSettingIssue, presetDiff, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
+import { SETTINGS_SECTIONS, findSettingKeys, isHostedObserverReasoningSetting, numericSettingIssue, presetDiff, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
 import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 import { isLoopbackHttpOrigin } from '../../../shared/viewer-url';
@@ -24,6 +24,7 @@ interface SettingsPageProps {
   /** The saved settings. The fields edit the draft (`draft.values`), held in App by useSettingsDraft. */
   settings: Settings;
   metadata: SettingsMetadata | null;
+  metadataLoadError: string | null;
   isMetadataRefreshing: boolean;
   isLoaded: boolean;
   /** Why the initial GET failed, as the network or the worker said it ("HTTP 500"), or null. */
@@ -165,7 +166,7 @@ export function LeaveQuestion({ draft }: { draft: SettingsDraft }) {
  * `keepImages` is null before then, when the form holds defaults that must not be presented as this install's.
  */
 export function categoryHint(section: SettingsSection, keepImages: boolean | null, t: Translate): string | null {
-  return section === 'privacy' && keepImages !== null ? (keepImages ? t('On') : t('Off')) : null;
+  return section === 'privacy' && keepImages !== null ? (keepImages ? t('Images kept') : t('Images not kept')) : null;
 }
 
 /** A category's name as the phone's select shows it, with its hint. */
@@ -175,14 +176,6 @@ export function categoryLabel(section: SettingsSection, keepImages: boolean | nu
   return hint ? `${title} · ${hint}` : title;
 }
 
-/**
- * Memory settings as a page (#/settings/<category>; design pass Phase 11, Codex D19, Claude D20), not a dialog over
- * the timeline. One category at a time, chosen in a column on a desktop and in a select on a phone (the template's
- * 767px breakpoint draws one or the other); a choice replaces the address, so Back leaves the settings rather than
- * stepping through the categories. The saved context preview is its own page, one link from every category, under the
- * column on a desktop and beside the select on a phone. The draft, its save state and the leave question live in App
- * (useSettingsDraft), so the trip to the preview keeps them; the breadcrumb and Cancel ask it before leaving.
- */
 function modelSettingKey(provider: string): SettingKey {
   switch (provider) {
     case 'codex': return 'CLAUDE_MEM_CODEX_MODEL';
@@ -200,8 +193,25 @@ function savedSettingLabel(key: SettingKey, settings: Settings, defaultValue: st
   return option ? t(settingOptionLabel(key, option, settings)) : value || t('Default');
 }
 
+function hiddenSettingReason(key: SettingKey, settings: Settings, t: Translate): string {
+  if (isHostedObserverReasoningSetting(key, settings)) return t('Unavailable with the hosted claude-mem observer.');
+  const providers = SETTINGS_SCHEMA[key].visibleFor;
+  return providers?.length
+    ? interpolate(t('Available for {providers}.'), { providers: providers.map(provider => t(PROVIDER_LABELS[provider])).join(', ') })
+    : t('Available when the corresponding fallback is active.');
+}
+
+/**
+ * Memory settings as a page (#/settings/<category>; design pass Phase 11, Codex D19, Claude D20), not a dialog over
+ * the timeline. One category at a time, chosen in a column on a desktop and in a select on a phone (the template's
+ * 767px breakpoint draws one or the other); a choice replaces the address, so Back leaves the settings rather than
+ * stepping through the categories. The saved context preview is its own page, one link from every category, under the
+ * column on a desktop and beside the select on a phone. The draft, its save state and the leave question live in App
+ * (useSettingsDraft), so the trip to the preview keeps them; the breadcrumb and Cancel ask it before leaving.
+ */
 export function SettingsPage({
-  section: activeSection, settings, metadata, isMetadataRefreshing, isLoaded: settingsLoaded, loadError,
+  section: activeSection, settings, metadata, metadataLoadError, isMetadataRefreshing, isLoaded: settingsLoaded,
+  loadError: settingsLoadError,
   onRetryLoad, onSave, isSaving, saveStatus, draft, onThemeChange,
 }: SettingsPageProps) {
   const { t, locale } = useI18n();
@@ -239,9 +249,10 @@ export function SettingsPage({
     setPreview(null);
   };
   const isLoaded = settingsLoaded && metadata !== null;
+  const loadError = settingsLoadError ?? (metadata === null ? metadataLoadError : null);
   const isDirty = changedKeys.length > 0;
   const canEdit = isLoopbackHttpOrigin(window.location);
-  const showRestart = canEdit && isLoaded && !isMetadataRefreshing && !!metadata?.restartPendingKeys.length;
+  const showRestart = canEdit && isLoaded && !isMetadataRefreshing && !metadataLoadError && !!metadata?.restartPendingKeys.length;
   const restartDisabled = isDirty || isSaving;
   const showFailure = !isSaving && saveStatus !== draft.setAsideFailure;
   const reportedIssues = showFailure ? saveStatus.issues ?? [] : [];
@@ -302,10 +313,11 @@ export function SettingsPage({
   const renderField = (key: SettingKey) => {
     if (!metadata || !fieldVisible(key)) return null;
     const definition = SETTINGS_SCHEMA[key];
+    const isDraftEdit = changedKeys.includes(key);
     const useDefault = definition.kind === 'boolean'
       || ((definition.kind === 'count' || definition.kind === 'number') && !definition.allowEmpty);
-    const value = useDefault ? formState[key] || metadata.defaults[key] || '' : formState[key] ?? '';
-    const isDraftEdit = changedKeys.includes(key);
+    const current = definition.kind === 'boolean' ? formState[key] || undefined : formState[key];
+    const value = current ?? (useDefault ? metadata.defaults[key] ?? '' : '');
     return <SettingsField key={key} settingKey={key} value={value} metadata={metadata} values={formState}
       issue={isDraftEdit ? issueByKey.get(key) : undefined}
       isDraftEdit={isDraftEdit} onChange={next => updateSetting(key, next)}
@@ -407,12 +419,13 @@ export function SettingsPage({
                   <dt>{t('Observations')}</dt><dd>{formatCount(Number(settings.CLAUDE_MEM_CONTEXT_OBSERVATIONS ?? 0))}</dd>
                   <dt>{t('Sessions')}</dt><dd>{formatCount(Number(settings.CLAUDE_MEM_CONTEXT_SESSION_COUNT ?? 0))}</dd>
                 </dl>}
-                <SettingsSearchStatus compact />
+                <SettingsSearchStatus />
                 {metadata && <section className="settings-presets" aria-label={t('Presets')}>
                   <h3>{t('Presets')}</h3>
                   <ul>{PRESET_IDS.map(id => <li key={id}>
                     <div><strong>{t(PRESET_WORDS[id].title)}</strong><p>{t(PRESET_WORDS[id].help)}</p></div>
                     <button type="button" className="mem-btn" data-settings-preset={id}
+                      aria-label={interpolate(t('Preview the {name} preset'), { name: t(PRESET_WORDS[id].title) })}
                       onClick={event => previewPreset(id, event.currentTarget)}>{t('Preview preset')}</button>
                   </li>)}</ul>
                   {preview && <div className="settings-preset-preview" aria-label={t(PRESET_WORDS[preview.id].title)}>
@@ -420,7 +433,7 @@ export function SettingsPage({
                     {preview.changes.length ? <>
                       <ul className="settings-preset-diff">{preview.changes.map(({ key, before, after }) => (
                         <li key={key}><span>{t(SETTINGS_SCHEMA[key].label)}</span>{' '}
-                          {before && Number.isFinite(Number(before)) ? formatCount(Number(before)) : t('Default')} → {formatCount(Number(after))}</li>
+                          {before ? (isValidNumericSetting(key, before) ? formatCount(Number(before)) : before) : t('Default')} → {formatCount(Number(after))}</li>
                       ))}</ul>
                       <InlineConfirm question={t('Apply these changes to the draft? Save to send them to the worker.')}
                         confirmLabel={t('Apply to draft')} busyLabel={t('Apply to draft')} busy={isMetadataRefreshing}
@@ -432,14 +445,12 @@ export function SettingsPage({
                   </div>}
                 </section>}
               </>}
-              {section === 'search' && section === activeSection && <SettingsSearchStatus compact={false} />}
+              {section === 'search' && section === activeSection && <SettingsSearchStatus />}
               {match && section === activeSection && SETTINGS_SCHEMA[match].group === section && !fieldVisible(match) && (
                 <div id={`${match}-condition`} tabIndex={-1} className="form-field">
                   <p>{t(SETTINGS_SCHEMA[match].label)}</p>
                   <p className="field-help">{t(SETTINGS_SCHEMA[match].help)}</p>
-                  <p className="field-help">{SETTINGS_SCHEMA[match].visibleFor?.length
-                    ? interpolate(t('Available for {providers}.'), { providers: SETTINGS_SCHEMA[match].visibleFor?.join(', ') ?? '' })
-                    : t('Available when the corresponding fallback is active.')}</p>
+                  <p className="field-help">{hiddenSettingReason(match, formState, t)}</p>
                 </div>
               )}
               {SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].group === section).map(renderField)}
@@ -478,6 +489,12 @@ export function SettingsPage({
                 <p className={`settings-changes settings-changes--${footerState}`}>{footerWords}</p>
               )}
               <div className="save-status" role="status" aria-live="polite">
+                {isLoaded && metadataLoadError && (
+                  <span className="error">
+                    {t('Could not refresh settings details. Showing the last loaded details.')}
+                    <button type="button" className="mem-btn" onClick={onRetryLoad}>{t('Retry')}</button>
+                  </span>
+                )}
                 {footerState === 'loading' && <span>{footerWords}</span>}
                 {footerState === 'load-failed' && (
                   // G17: the plain words, the raw cause folded under Details in monospace, then Retry. A refused read

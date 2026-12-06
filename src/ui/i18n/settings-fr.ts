@@ -326,7 +326,6 @@ export const settingsFr: Record<string, string> = {
   "Discard edit": "Annuler cette modification",
   "Reset appearance and language": "Réinitialiser l’apparence et la langue",
   "Embedding model": "Modèle de plongement",
-  "Index progress unavailable": "Progression de l’indexation indisponible",
   "Credential configured": "Clé configurée",
   "Credential unconfigured": "Clé non configurée",
   "Undo credential edit": "Annuler la modification de la clé",
@@ -346,4 +345,10 @@ export const settingsFr: Record<string, string> = {
   "Apply to draft": "Appliquer au brouillon",
   "Already matches this preset.": "Les valeurs correspondent déjà à ce préréglage.",
   "Restart worker": "Redémarrer le service",
+  "Open the viewer on the worker machine to change worker settings.": "Ouvrez la visionneuse sur la machine du worker pour modifier ses paramètres.",
+  "Images kept": "Images conservées",
+  "Images not kept": "Images non conservées",
+  "Unavailable with the hosted claude-mem observer.": "Indisponible avec l’observateur claude-mem hébergé.",
+  "Preview the {name} preset": "Aperçu du préréglage {name}",
+  "Could not refresh settings details. Showing the last loaded details.": "Impossible d’actualiser les détails des paramètres. Les derniers détails chargés sont affichés.",
 };

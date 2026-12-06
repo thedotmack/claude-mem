@@ -39,7 +39,7 @@ export const MIN_CONTEXT_WINDOW_TOKENS = 8_192;
 /** Fewer cannot hold an observation or a summary; more is a typo. */
 export const OBSERVER_MAX_OUTPUT_TOKENS_BOUNDS = { min: 256, max: 1_000_000 } as const;
 
-const providers: Record<SelectableProvider, string> = {
+export const PROVIDER_LABELS: Record<SelectableProvider, string> = {
   claude: 'Claude',
   gemini: 'Gemini (uses API key)',
   openrouter: 'OpenRouter / claude-mem observer',
@@ -111,7 +111,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_OBSERVER_ENABLED: field('record-and-summarize', 'Memory capture',
     'Generate new observations and session summaries with the selected AI provider. Turn this off to stop those capture calls; existing memories, search, and SessionStart context remain available.', boolean),
   CLAUDE_MEM_PROVIDER: field('record-and-summarize', 'AI Provider',
-    'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint', { kind: 'select', options: SELECTABLE_PROVIDERS.map(value => ({ value, label: providers[value] })) }),
+    'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint', { kind: 'select', options: SELECTABLE_PROVIDERS.map(value => ({ value, label: PROVIDER_LABELS[value] })) }),
   CLAUDE_MEM_PROVIDER_BY_SOURCE: field('record-and-summarize', "Provider by source",
     "Map session sources to providers in JSON. Leave blank to use the selected provider for every source.", text),
   CLAUDE_MEM_MODEL: field('record-and-summarize', 'Claude Model',
@@ -159,7 +159,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS: field('record-and-summarize', "Observer output cap",
     "Maximum tokens per HTTP model reply ({min}-{max}).", { kind: 'count', ...OBSERVER_MAX_OUTPUT_TOKENS_BOUNDS }, { visibleFor: ['gemini', 'openrouter', 'openai-compatible'], presets: { standard: 'default', 'lower-cost': '3072', thorough: '8192' } }),
   CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: field('record-and-summarize', 'Quota Fallback',
-    'While the selected provider cannot serve (allowance spent, rate limited or over capacity past its retries, unavailable, or repeatedly returning unusable replies), send observation work here until it recovers. Claude (your Anthropic plan) is the default and is used only when a Claude login or key exists. Off: work waits for the provider.', { kind: 'select', options: QUOTA_FALLBACK_OPTIONS.map(value => ({ value, label: value === 'off' ? 'Off (wait for the provider)' : providers[value] })) }),
+    'While the selected provider cannot serve (allowance spent, rate limited or over capacity past its retries, unavailable, or repeatedly returning unusable replies), send observation work here until it recovers. Claude (your Anthropic plan) is the default and is used only when a Claude login or key exists. Off: work waits for the provider.', { kind: 'select', options: QUOTA_FALLBACK_OPTIONS.map(value => ({ value, label: value === 'off' ? 'Off (wait for the provider)' : PROVIDER_LABELS[value] })) }),
   CLAUDE_MEM_QUOTA_FALLBACK_MODEL: field('record-and-summarize', 'Fallback Claude Model',
     'Claude model for fallback runs only. Blank uses the Claude Model setting and tier routing.', text),
   CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: field('record-and-summarize', 'Claude Credential Fallback',

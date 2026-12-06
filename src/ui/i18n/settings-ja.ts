@@ -324,7 +324,6 @@ export const settingsJa: Record<string, string> = {
   "Discard edit": "この変更を破棄",
   "Reset appearance and language": "外観と言語を初期状態に戻す",
   "Embedding model": "埋め込みモデル",
-  "Index progress unavailable": "インデックスの進捗を取得できません",
   "Credential configured": "キーを設定済み",
   "Credential unconfigured": "キーは未設定",
   "Undo credential edit": "キーの変更を取り消す",
@@ -344,4 +343,10 @@ export const settingsJa: Record<string, string> = {
   "Apply to draft": "下書きに反映",
   "Already matches this preset.": "すでにこのプリセットの値になっています。",
   "Restart worker": "ワーカーを再起動",
+  "Open the viewer on the worker machine to change worker settings.": "ワーカーの設定を変更するには、ワーカーが動作しているマシンでビューアーを開いてください。",
+  "Images kept": "画像を保存",
+  "Images not kept": "画像を保存しない",
+  "Unavailable with the hosted claude-mem observer.": "ホスト型の claude-mem 記録係では利用できません。",
+  "Preview the {name} preset": "「{name}」プリセットの変更を確認",
+  "Could not refresh settings details. Showing the last loaded details.": "設定の詳細を更新できませんでした。前回読み込んだ詳細を表示しています。",
 };

@@ -221,6 +221,12 @@ describe('settings schema and message placeholders', () => {
     keys.add('Set {key} in {settingsFile} or {envKey} in {envFile}.');
     keys.add('Run {command} to restore a snapshot.');
     keys.add('Loading settings…');
+    keys.add('Preview the {name} preset');
+    keys.add('Unavailable with the hosted claude-mem observer.');
+    keys.add('Open the viewer on the worker machine to change worker settings.');
+    keys.add('Could not refresh settings details. Showing the last loaded details.');
+    keys.add('Images kept');
+    keys.add('Images not kept');
     const placeholders = (word: string) => [...word.matchAll(/\{\w+\}/g)].map(match => match[0]).sort();
     for (const [viewer, settings] of [
       [viewerZh, settingsZh], [viewerKo, settingsKo], [viewerFr, settingsFr],

@@ -29,10 +29,14 @@ export function settingVisible(key: SettingKey, draft: Settings): boolean {
   const fallback = draft.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER?.trim() || 'claude';
   const { visibleFor } = SETTINGS_SCHEMA[key];
   if (key === 'CLAUDE_MEM_QUOTA_FALLBACK_MODEL') return fallback === 'claude';
-  if (key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' && isClaudeMemObserverBaseUrl(draft.CLAUDE_MEM_OPENROUTER_BASE_URL)) return false;
+  if (isHostedObserverReasoningSetting(key, draft)) return false;
   if (!visibleFor) return true;
   const selected = [primary, fallback, ...providersMappedBySource(draft.CLAUDE_MEM_PROVIDER_BY_SOURCE)];
   return visibleFor.some(provider => selected.includes(provider));
+}
+
+export function isHostedObserverReasoningSetting(key: SettingKey, settings: Settings): boolean {
+  return key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' && isClaudeMemObserverBaseUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL);
 }
 
 /**
@@ -65,7 +69,8 @@ export function changedSettingKeys(form: Settings, saved: Settings): SettingKey[
   return SETTING_KEYS.filter(key => {
     const field = SETTINGS_SCHEMA[key];
     if (field.fileOnly) return false;
-    return field.secret ? form[key] !== saved[key] : (form[key] ?? '') !== (saved[key] ?? '');
+    const requiredNumber = (field.kind === 'count' || field.kind === 'number') && !field.allowEmpty;
+    return field.secret || requiredNumber ? form[key] !== saved[key] : (form[key] ?? '') !== (saved[key] ?? '');
   }).sort();
 }
 
@@ -87,7 +92,7 @@ export function presetDiff(id: PresetId, draft: Settings, metadata: SettingsMeta
     const after = value === 'default' ? metadata.defaults[key] : value;
     const before = draft[key] || metadata.defaults[key] || '';
     if (after === undefined || before === after) return [];
-    if (before && (field.kind === 'count' || field.kind === 'number') && Number(before) === Number(after)) return [];
+    if (before && isValidNumericSetting(key, before) && Number(before) === Number(after)) return [];
     return [{ key, before, after }];
   });
 }

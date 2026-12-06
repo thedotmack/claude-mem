@@ -326,7 +326,6 @@ export const settingsKo: Record<string, string> = {
   "Discard edit": "변경 취소",
   "Reset appearance and language": "모양 및 언어 초기화",
   "Embedding model": "임베딩 모델",
-  "Index progress unavailable": "인덱싱 진행률을 확인할 수 없음",
   "Credential configured": "자격 증명 설정됨",
   "Credential unconfigured": "자격 증명 미설정",
   "Undo credential edit": "자격 증명 변경 취소",
@@ -346,4 +345,10 @@ export const settingsKo: Record<string, string> = {
   "Apply to draft": "초안에 적용",
   "Already matches this preset.": "이미 이 프리셋과 일치합니다.",
   "Restart worker": "워커 재시작",
+  "Open the viewer on the worker machine to change worker settings.": "워커 설정을 변경하려면 워커가 실행되는 컴퓨터에서 뷰어를 여세요.",
+  "Images kept": "이미지 보관",
+  "Images not kept": "이미지 보관 안 함",
+  "Unavailable with the hosted claude-mem observer.": "호스팅된 claude-mem 관찰기에서는 사용할 수 없습니다.",
+  "Preview the {name} preset": "{name} 프리셋 미리 보기",
+  "Could not refresh settings details. Showing the last loaded details.": "설정 세부 정보를 새로 고치지 못했습니다. 마지막으로 불러온 정보를 표시합니다.",
 };

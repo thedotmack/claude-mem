@@ -1,6 +1,8 @@
 import { expect, it, mock } from 'bun:test';
-import { chromeExecutablePath, connectToPage, failOnCiWithoutChrome, type OwnedChrome } from '../../helpers/chrome-devtools';
+import { chromeExecutablePath, connectToPage, failOnCiWithoutChrome, type DevToolsPage, type OwnedChrome } from '../../helpers/chrome-devtools';
 import { connectLoadedSettings, launchSettingsFixture, serveSettingsFixture, SETTINGS_START_HASH, withSettingsFixture } from './settings-fixture';
+import { CHROMA_STATUSES, type ChromaStatus } from '../../../src/shared/chroma-status';
+import { DEFAULT_THEME_APPEARANCE, THEME_APPEARANCE_STORAGE_KEY } from '../../../src/ui/theme-appearance';
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the settings form.');
 
@@ -18,6 +20,14 @@ const metadata = {
   clearableSecretKeys: [], remainingSecretKeys: [key],
 };
 
+async function waitFor(page: DevToolsPage, expression: string) {
+  const deadline = Date.now() + 5000;
+  while (!await page.evaluate(expression)) {
+    if (Date.now() > deadline) throw new Error(`Timed out: ${expression}`);
+    await Bun.sleep(15);
+  }
+}
+
 (chromeExecutablePath ? it : it.skip)('shows worker settings read-only at a non-loopback viewer address', async () => {
   const post = mock(() => Response.json({ success: true }));
   const fixture = serveSettingsFixture({
@@ -26,13 +36,10 @@ const metadata = {
       ? Response.json({ ...metadata, restartPendingKeys: [locked] }) : undefined,
   });
   const remoteUrl = fixture.server.url.href.replace('127.0.0.1', 'viewer.example.test');
-  await withSettingsFixture(fixture, 'claude-mem-settings-remote-', async ({ evaluate }) => {
+  await withSettingsFixture(fixture, 'claude-mem-settings-remote-', async page => {
+    const { evaluate } = page;
     const field = `document.getElementById('${count}')`;
-    const deadline = Date.now() + 5000;
-    while (!await evaluate(`${field}?.value === '37'`)) {
-      if (Date.now() > deadline) throw new Error('Read-only settings did not load');
-      await Bun.sleep(15);
-    }
+    await waitFor(page, `${field}?.value === '37' && !!document.querySelector(".settings-category-hint")`);
     expect(await evaluate(`${field}.matches(':disabled')`)).toBe(true);
     expect(await evaluate('document.querySelector(".save-btn").disabled')).toBe(true);
     expect(await evaluate('!!document.querySelector(".settings-restart")')).toBe(false);
@@ -45,6 +52,128 @@ const metadata = {
     ]),
     connect: chrome => connectToPage(chrome, remoteUrl + SETTINGS_START_HASH),
   });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('shows capture and file-read gating enabled unless settings explicitly turn them off', async () => {
+  const capture = 'CLAUDE_MEM_OBSERVER_ENABLED';
+  const fileRead = 'CLAUDE_MEM_FILE_READ_GATE_ENABLED';
+  const posts: unknown[] = [];
+  const fixture = serveSettingsFixture({
+    settings: { [capture]: 'False', [fileRead]: 0 },
+    post: async request => { posts.push(await request.json()); return Response.json({ success: true }); },
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-switches-', async page => {
+    for (const id of [fileRead, capture]) {
+      if (id === capture) await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/record-and-summarize"]\').click()');
+      const field = `document.getElementById('${id}')`;
+      await waitFor(page, `${field} && !${field}.closest('section').hidden`);
+      expect(await page.evaluate(`${field}.getAttribute('aria-checked')`)).toBe('true');
+      await page.evaluate(`${field}.click()`);
+      expect(await page.evaluate(`${field}.getAttribute('aria-checked')`)).toBe('false');
+    }
+    await page.evaluate('document.querySelector(".save-btn").click()');
+    await waitFor(page, '!!document.querySelector(".save-status .success")');
+    expect(posts).toEqual([{ [fileRead]: 'false', [capture]: 'false' }]);
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('explains hidden search matches and focuses named read-only credentials', async () => {
+  const compatKey = 'CLAUDE_MEM_OPENAI_COMPAT_API_KEY';
+  const reasoning = 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT';
+  const gemini = 'CLAUDE_MEM_GEMINI_MODEL';
+  const fixture = serveSettingsFixture({
+    settings: {
+      CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'openai-compatible',
+      [endpoint]: 'https://cmem.ai/v1', [key]: 'fixture-hosted', [compatKey]: 'fixture-compat',
+    },
+    post: () => Response.json({ success: true }),
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-field-search-', async page => {
+    const search = async (id: string, focusId: string) => {
+      await page.evaluate(`{
+        const input = document.querySelector('input[type="search"]');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '${id}');
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }`);
+      await page.evaluate(`document.querySelector('[data-setting-result="${id}"]').click()`);
+      await waitFor(page, `document.activeElement.id === '${focusId}'`);
+    };
+    await search(reasoning, `${reasoning}-condition`);
+    expect(await page.evaluate('document.activeElement.textContent')).toContain('Unavailable with the hosted claude-mem observer.');
+    await search(gemini, `${gemini}-condition`);
+    expect(await page.evaluate('document.activeElement.textContent')).toContain('Available for Gemini (uses API key).');
+    for (const [id, label] of [[key, 'OpenRouter API Key'], [compatKey, 'Compatible endpoint API key']]) {
+      await search(id, id);
+      expect(await page.evaluate(`[document.activeElement.readOnly, document.activeElement.value, document.activeElement.labels?.[0]?.textContent]`))
+        .toEqual([true, 'Credential configured', label]);
+    }
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('keeps settings and locks visible after a metadata refresh fails', async () => {
+  let metadataReads = 0;
+  const fixture = serveSettingsFixture({
+    settings: { [count]: '7' },
+    route: request => {
+      if (new URL(request.url).pathname !== '/api/settings/metadata') return;
+      if (++metadataReads === 2) return new Response(null, { status: 503 });
+      return Response.json(metadataReads === 1 ? metadata : { ...metadata, envOverriddenKeys: [] });
+    },
+    post: () => Response.json({ success: true }),
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-metadata-refresh-', async page => {
+    const { evaluate } = page;
+    const status = 'document.querySelector(".save-status")';
+    const notice = `${status}.textContent.includes('Could not refresh settings details')`;
+    await evaluate('document.getElementById("CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY").click()');
+    await evaluate('document.querySelector(".save-btn").click()');
+    await waitFor(page, notice);
+    expect(await evaluate(`document.getElementById('${count}').value`)).toBe('7');
+    expect(await evaluate('!document.querySelector(".save-btn").disabled')).toBe(true);
+    await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/search"]\').click()');
+    expect(await evaluate(`document.getElementById('${locked}').disabled`)).toBe(true);
+    await evaluate(`${status}.querySelector('button').click()`);
+    await waitFor(page, `!document.getElementById('${locked}').disabled`);
+    expect(await evaluate(notice)).toBe(false);
+    expect(metadataReads).toBe(3);
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('uses each Chroma probe result as the search status', async () => {
+  const words: Record<ChromaStatus, string> = {
+    healthy: 'Chroma is reachable.',
+    unhealthy: 'Could not verify the Chroma connection.',
+    disabled: 'Meaning search is disabled.',
+  };
+  let status: ChromaStatus;
+  const fixture = serveSettingsFixture({
+    settings: {}, post: () => Response.json({ success: true }),
+    route: request => new URL(request.url).pathname === '/api/chroma/status' ? Response.json({ status }) : undefined,
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-chroma-', async page => {
+    for (const result of CHROMA_STATUSES) {
+      status = result;
+      await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/search"]\').click()');
+      await waitFor(page, `document.querySelector('.settings-search-status')?.textContent === ${JSON.stringify(words[result])}`);
+      await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/next-session"]\').click()');
+      await waitFor(page, '!document.querySelector(".settings-search-status")');
+    }
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('resets the shared reading size with appearance and language', async () => {
+  const storageKey = JSON.stringify(THEME_APPEARANCE_STORAGE_KEY);
+  const fixture = serveSettingsFixture({
+    settings: {}, post: () => Response.json({ success: true }),
+    script: `localStorage.setItem(${storageKey}, JSON.stringify({ preset: 'warm-cream', font: 'serif', reading: 'comfortable' }));
+      fetch('/ready');`,
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-appearance-', async page => {
+    await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/appearance"]\').click()');
+    await waitFor(page, 'document.documentElement.dataset.reading === "comfortable"');
+    await page.evaluate('document.querySelector(".appearance-settings button").click()');
+    expect(await page.evaluate(`JSON.parse(localStorage.getItem(${storageKey}))`)).toEqual(DEFAULT_THEME_APPEARANCE);
+  }, { connect: connectLoadedSettings });
 }, 60_000);
 
 it.each(['launch', 'connect'] as const)('releases the settings fixture after a %s failure', async stage => {
@@ -103,7 +232,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
       if (url.pathname === '/api/chroma/status') {
         probes.push(url.search);
         await chromaHeld;
-        return Response.json({ status: 'healthy', connected: true });
+        return Response.json({ status: 'healthy' satisfies ChromaStatus, connected: true });
       }
     },
   });
@@ -125,7 +254,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
           field.dispatchEvent(new Event('input', { bubbles: true })); }
       `);
-      await settle();
+      await until('!!document.querySelector(".settings-category-hint")');
       expect(await evaluate('document.querySelector(".save-btn").disabled')).toBe(true);
       await input('input[type="search"]', count);
       const result = `document.querySelector('[data-setting-result="${count}"]')`;
@@ -171,6 +300,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
       releaseChroma();
       await until(`${status}?.textContent.includes('Chroma に接続')`);
       expect(await evaluate('document.querySelector(".settings-search-status").textContent')).not.toContain('all-MiniLM-L6-v2');
+      expect(await evaluate('document.querySelector(".settings-search-status").children.length')).toBe(1);
       expect(await evaluate(`${field(locked)}.disabled`)).toBe(true);
       expect(await evaluate(`!!${reset(locked)}`)).toBe(false);
       expect(probes.length).toBeGreaterThan(0);
@@ -237,14 +367,14 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     expect(await evaluate(`${input}.value`)).toBe('');
     expect(await evaluate(`${input}.hasAttribute('aria-invalid')`)).toBe(false);
     await evaluate(`${save}.click()`);
-    await settle();
+    await waitFor(page, '!!document.querySelector(".save-status .success")');
     expect(posts).toEqual([{ [contextWindow]: '' }]);
 
     const custom = `document.querySelector('[data-setting-key="${model}"] input')`;
     await evaluate(`${custom}.focus()`);
     await send('Input.insertText', { text: 'fixture/custom-model' });
     await evaluate(`${save}.click()`);
-    await settle();
+    await waitFor(page, `${custom}.getAttribute('aria-invalid') === 'true'`);
     expect(await evaluate(`${custom}.id`)).toBe(`${model}-custom`);
     expect(await evaluate(`${custom}.getAttribute('aria-invalid')`)).toBe('true');
     expect(await evaluate(`${custom}.getAttribute('aria-describedby').split(' ')`)).toContain(`${model}-error`);
@@ -413,7 +543,8 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     settings: { [model]: 'sonnet' },
     post: async request => { posts.push(await request.json()); return Response.json({ success: true }); },
   });
-  await withSettingsFixture(fixture, 'claude-mem-settings-custom-model-', async ({ evaluate, send, settle }) => {
+  await withSettingsFixture(fixture, 'claude-mem-settings-custom-model-', async page => {
+    const { evaluate, send, settle } = page;
     await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/record-and-summarize"]\').click()');
     await settle();
     await evaluate(`document.getElementById('${model}-custom').focus()`);
@@ -422,7 +553,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     await settle();
     expect(await evaluate(`document.getElementById('${model}-custom').value`)).toBe('haiku-custom');
     await evaluate('document.querySelector(".save-btn").click()');
-    await settle();
+    await waitFor(page, '!!document.querySelector(".save-status .success")');
     expect(posts).toEqual([{ [model]: 'haiku-custom' }]);
   }, { connect: connectLoadedSettings });
 }, 60_000);
@@ -469,7 +600,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
   const sessions = 'CLAUDE_MEM_CONTEXT_SESSION_COUNT';
   const output = 'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS';
   const fixture = serveSettingsFixture({
-    settings: { [count]: '50', [sessions]: '10', [output]: '4096', CLAUDE_MEM_PROVIDER: 'gemini' },
+    settings: { [count]: '50', [sessions]: '10', [output]: '3.072e3', CLAUDE_MEM_PROVIDER: 'gemini' },
     route: request => new URL(request.url).pathname === '/api/settings/metadata' ? Response.json({
       ...metadata, defaults: { ...metadata.defaults, [sessions]: '10', [output]: '4096' }, envOverriddenKeys: [count],
     }) : undefined,
@@ -477,15 +608,16 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
   });
   await withSettingsFixture(fixture, 'claude-mem-settings-preset-', async page => {
     const { evaluate, settle } = page;
-    await settle();
     await evaluate('document.getElementById("CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY").click()');
     await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/start"]\').click()');
-    await settle();
+    await waitFor(page, '!!document.querySelector("[data-settings-preset]:not(:disabled)")');
+    expect(await evaluate(`Array.from(document.querySelectorAll('[data-settings-preset]'), button => button.getAttribute('aria-label'))`))
+      .toEqual(['Preview the Standard preset', 'Preview the Lower cost preset', 'Preview the Thorough preset']);
     const preview = () => evaluate('document.querySelector(\'[data-settings-preset="lower-cost"]\').click()');
     await preview();
     await settle();
     const rows = await evaluate('Array.from(document.querySelectorAll(".settings-preset-diff li"), li => li.textContent)');
-    expect(rows).toEqual(['Sessions 10 → 5', 'Observer output cap 4,096 → 3,072']);
+    expect(rows).toEqual(['Sessions 10 → 5', 'Observer output cap 3.072e3 → 3,072']);
     expect(await evaluate('document.querySelector(".settings-changes").textContent')).toBe('1 unsaved change');
     await evaluate('document.querySelector(".inline-confirm-cancel").click()');
     await settle();
@@ -497,9 +629,9 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     expect(posts).toEqual([]);
     expect(await evaluate('document.querySelector(".settings-changes").textContent')).toBe('3 unsaved changes');
     await evaluate('document.querySelector(".save-btn").click()');
-    await settle();
+    await waitFor(page, '!!document.querySelector(".save-status .success")');
     expect(posts).toEqual([{ [sessions]: '5', [output]: '3072', CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: 'false' }]);
-  });
+  }, { connect: connectLoadedSettings });
 }, 60_000);
 
 (chromeExecutablePath ? it : it.skip)('offers restart only after a saved effective startup change', async () => {

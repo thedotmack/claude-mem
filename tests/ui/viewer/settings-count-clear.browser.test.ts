@@ -21,7 +21,7 @@ const COUNT_FIELDS = [
   { label: 'Full observations count', key: 'CLAUDE_MEM_CONTEXT_FULL_COUNT', stored: '3', section: 'Next session' },
 ] as const;
 
-(chromeExecutablePath ? it : it.skip)('saves the shipped default when a count field is cleared', async () => {
+(chromeExecutablePath ? it : it.skip)('keeps cleared counts blank until explicitly reset to the shipped defaults', async () => {
   const shipped = COUNT_FIELDS.map(({ key }) => SettingsDefaultsManager.getAllDefaults()[key]);
   const bundle = compileSettingsFixture();
   const html = settingsFixtureHtml();
@@ -83,6 +83,16 @@ const COUNT_FIELDS = [
     }
     const displayed = await shown();
     await evaluate('document.querySelector(".save-btn").click()');
+    expect(displayed).toEqual(['', '', '']);
+    expect(await evaluate('document.querySelector(".save-btn").getAttribute("aria-disabled")')).toBe('true');
+    expect(posted).toBeUndefined();
+    expect(COUNT_FIELDS.map(({ key }) => JSON.parse(readFileSync(settingsPath, 'utf8'))[key]))
+      .toEqual(COUNT_FIELDS.map(({ stored }) => stored));
+    for (const { label } of COUNT_FIELDS) {
+      await evaluate(`${input(label)}.closest('.form-field').querySelector('.settings-field-reset').click()`);
+    }
+    expect(await shown()).toEqual(shipped);
+    await evaluate('document.querySelector(".save-btn").click()');
     const saveDeadline = Date.now() + 10000;
     while (!await evaluate('!!document.querySelector(".save-status .success")')) {
       if (Date.now() > saveDeadline) throw new Error('Save did not succeed: ' + await evaluate('document.querySelector(".save-status").textContent'));
@@ -90,10 +100,9 @@ const COUNT_FIELDS = [
     }
     const persisted = JSON.parse(readFileSync(settingsPath, 'utf8'));
     expect({
-      displayed,
       posted: COUNT_FIELDS.map(({ key }) => posted?.[key]),
       persisted: COUNT_FIELDS.map(({ key }) => persisted[key]),
-    }).toEqual({ displayed: shipped, posted: shipped, persisted: shipped });
+    }).toEqual({ posted: shipped, persisted: shipped });
   } finally {
     page?.close(); await chrome?.close();
     await new Promise<void>(resolve => server.close(() => resolve()));

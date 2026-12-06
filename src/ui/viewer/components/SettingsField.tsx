@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { interpolate, useI18n } from '../../i18n';
 import { isSettingKey, SETTINGS_SCHEMA, type SettingIssue, type SettingIssueCode, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
+import { isObserverCaptureEnabled } from '../../../shared/observer-capture';
 import type { Settings } from '../types';
 import { openAICompatPresetOption } from '../constants/openai-compat-presets';
 import { formatCount } from '../utils/formatters';
@@ -102,7 +103,9 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
   let control: React.ReactNode;
   switch (field.kind) {
     case 'boolean': {
-      const checked = (value || defaultValue) === 'true';
+      const checked = settingKey === 'CLAUDE_MEM_OBSERVER_ENABLED' ? isObserverCaptureEnabled({ CLAUDE_MEM_OBSERVER_ENABLED: value })
+        : settingKey === 'CLAUDE_MEM_FILE_READ_GATE_ENABLED' ? value !== 'false'
+        : (value || defaultValue) === 'true';
       control = <button {...props} type="button" role="switch" aria-checked={checked} aria-labelledby={`${settingKey}-label`}
         disabled={locked} className={`toggle-switch${checked ? ' on' : ''}`} onClick={() => onChange(checked ? 'false' : 'true')}>
         <span className="toggle-track" aria-hidden="true"><span className="toggle-knob" /></span>
@@ -116,7 +119,7 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
       control = <input {...props} type="text" className="settings-number-input" inputMode={field.kind === 'count' ? 'numeric' : 'decimal'}
         disabled={locked} value={value}
         placeholder={field.allowEmpty ? (defaultValue || t('Default')) : undefined}
-        onChange={event => onChange(event.target.value === '' && !field.allowEmpty ? defaultValue : event.target.value)} />;
+        onChange={event => onChange(event.target.value)} />;
       break;
     case 'select': {
       const selected = value || (field.options.some(option => option.value === '') ? '' : defaultValue);
@@ -135,11 +138,16 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
       </>;
       break;
     }
-    case 'secret':
+    case 'secret': {
+      const status = t(configured ? 'Credential configured' : 'Credential unconfigured');
+      if (fileOnly || hostedKey) {
+        control = <div className="field-readonly"><LockIcon size={16} /><input {...props} readOnly value={status} /></div>;
+        break;
+      }
       control = <>
-        <p className="field-help" {...(fileOnly || hostedKey ? props : {})} tabIndex={fileOnly || hostedKey ? -1 : undefined}>{t(configured ? 'Credential configured' : 'Credential unconfigured')}</p>
-        {!fileOnly && !hostedKey && <input {...props} type="password" autoComplete="new-password" spellCheck={false} disabled={locked} value={value}
-          placeholder={t('Enter a replacement key')} onChange={event => event.target.value ? onChange(event.target.value) : onReset()} />}
+        <p className="field-help">{status}</p>
+        <input {...props} type="password" autoComplete="new-password" spellCheck={false} disabled={locked} value={value}
+          placeholder={t('Enter a replacement key')} onChange={event => event.target.value ? onChange(event.target.value) : onReset()} />
         {!locked && clearable && !confirmClear && <button ref={clearButton} type="button" className="mem-textbtn" onClick={() => {
           rememberFocus.current = true;
           setConfirmClear(true);
@@ -151,6 +159,7 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
         {!locked && remaining && <p className="field-help">{t('Keys from the environment or a key pool remain configured.')}</p>}
       </>;
       break;
+    }
     case 'readonly': {
       let text = value;
       let placeholder: string | undefined;

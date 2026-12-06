@@ -324,7 +324,6 @@ export const settingsPtBr: Record<string, string> = {
   "Discard edit": "Descartar alteração",
   "Reset appearance and language": "Redefinir aparência e idioma",
   "Embedding model": "Modelo de embeddings",
-  "Index progress unavailable": "Progresso da indexação indisponível",
   "Credential configured": "Credencial configurada",
   "Credential unconfigured": "Credencial não configurada",
   "Undo credential edit": "Desfazer alteração da credencial",
@@ -344,4 +343,10 @@ export const settingsPtBr: Record<string, string> = {
   "Apply to draft": "Aplicar ao rascunho",
   "Already matches this preset.": "Os valores já correspondem a esta predefinição.",
   "Restart worker": "Reiniciar o processo",
+  "Open the viewer on the worker machine to change worker settings.": "Abra o visualizador na máquina em que o worker está em execução para alterar as configurações.",
+  "Images kept": "Imagens mantidas",
+  "Images not kept": "Imagens não mantidas",
+  "Unavailable with the hosted claude-mem observer.": "Indisponível com o observador hospedado do claude-mem.",
+  "Preview the {name} preset": "Prévia da predefinição {name}",
+  "Could not refresh settings details. Showing the last loaded details.": "Não foi possível atualizar os detalhes das configurações. Os últimos detalhes carregados estão sendo exibidos.",
 };

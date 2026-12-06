@@ -272,12 +272,12 @@ const english = (words: string) => words;
     }
     await setWidth(page, 1440);
     const historyBefore = await evaluate('history.length');
-    await evaluate(showSection('Next session'));
-    await until(page, `location.hash === ${JSON.stringify(settingsHash('next-session'))}`, 'Choosing Display');
+    await evaluate(showSection('Search'));
+    await until(page, `location.hash === ${JSON.stringify(settingsHash('search'))}`, 'Choosing Search');
     const fromColumn = { ...(await shown()), history: await evaluate('history.length') };
     // Deep in a long category, another one opens at its heading, not part-way down.
     await evaluate(showSection('Record and summarize'));
-    await until(page, `location.hash === ${JSON.stringify(settingsHash('record-and-summarize'))}`, 'Choosing AI provider');
+    await until(page, `location.hash === ${JSON.stringify(settingsHash('record-and-summarize'))}`, 'Choosing Record and summarize');
     await evaluate(`(() => { const box = document.querySelector('.mem-scroll'); box.scrollTop = box.scrollHeight; })()`); await page.settle();
     const deepInProvider = await scrolled();
     await evaluate(showSection('Advanced'));
@@ -324,7 +324,7 @@ const english = (words: string) => words;
 
     const desktop = { column: true, select: false, preview: true, previewHref: contextPreviewHash() };
     expect(widths).toEqual({ 1440: desktop, 1024: desktop, 768: desktop });
-    expect(fromColumn).toEqual({ hash: settingsHash('next-session'), panel: ['What the next session receives'], select: 'next-session', current: 'Next session', history: historyBefore });
+    expect(fromColumn).toEqual({ hash: settingsHash('search'), panel: ['Search'], select: 'search', current: 'Search', history: historyBefore });
     expect(deepInProvider.top).toBeGreaterThan(0);
     expect(advancedOpened).toEqual({ top: 0, headingInView: true });
     expect(phone).toEqual({ column: false, select: true, preview: true, previewHref: contextPreviewHash() });
@@ -571,7 +571,7 @@ const previewOf = (project: string, rows: number) => [
   }
 }, 80000);
 
-(chromeExecutablePath ? it : it.skip)('a cleared field shows, counts and saves the same value: the default for a number, empty for a text', async () => {
+(chromeExecutablePath ? it : it.skip)('keeps cleared numbers blank for retyping and blocks Save until they are valid', async () => {
   const posts: Record<string, unknown>[] = [];
   const { server, ready } = serveSettingsFixture({
     settings: {
@@ -595,13 +595,24 @@ const previewOf = (project: string, rows: number) => [
       cleared[label] = await evaluate(`({ value: ${input(label)}.value, placeholder: ${input(label)}.placeholder })`);
     }
     const changes = await evaluate(`document.querySelector('.settings-changes').textContent`);
-    await evaluate('document.querySelector(".save-btn").click()');
+    const save = 'document.querySelector(".save-btn")';
+    await evaluate(`${save}.click()`);
+    expect(await evaluate(`${save}.getAttribute('aria-disabled')`)).toBe('true');
+    expect(posts).toEqual([]);
+    await evaluate(showSection('Backups'));
+    const interval = input('Interval (hours)');
+    const retain = input('Snapshots to keep');
+    expect(await evaluate(`[${interval}.getAttribute('aria-invalid'), ${retain}.getAttribute('aria-invalid')]`)).toEqual(['true', 'true']);
+    await evaluate(`${field('Interval (hours)')}.querySelector('.settings-field-reset').click()`);
+    await evaluate(`${retain}.focus()`);
+    await page.send('Input.insertText', { text: '12' });
+    expect(await evaluate(`${retain}.value`)).toBe('12');
+    await evaluate(`${save}.click()`);
     await until(page, `!!document.querySelector('.save-status .success')`, 'The save');
 
     expect(cleared).toEqual({
-      // A number field puts its default back (the worker's own default for these two)...
-      'Interval (hours)': { value: DEFAULT_SETTINGS.CLAUDE_MEM_BACKUP_INTERVAL_HOURS, placeholder: '' },
-      'Snapshots to keep': { value: DEFAULT_SETTINGS.CLAUDE_MEM_BACKUP_RETAIN_COUNT, placeholder: '' },
+      'Interval (hours)': { value: '', placeholder: '' },
+      'Snapshots to keep': { value: '', placeholder: '' },
       // A text field stays empty, with the default the worker will use as its placeholder.
       'OpenRouter Model': { value: '', placeholder: `e.g., ${DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_MODEL}` },
       'App Name (Optional)': { value: '', placeholder: DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_APP_NAME },
@@ -611,7 +622,7 @@ const previewOf = (project: string, rows: number) => [
     expect(changes).toBe('4 unsaved changes');
     expect(posts).toEqual([{
       CLAUDE_MEM_BACKUP_INTERVAL_HOURS: DEFAULT_SETTINGS.CLAUDE_MEM_BACKUP_INTERVAL_HOURS,
-      CLAUDE_MEM_BACKUP_RETAIN_COUNT: DEFAULT_SETTINGS.CLAUDE_MEM_BACKUP_RETAIN_COUNT,
+      CLAUDE_MEM_BACKUP_RETAIN_COUNT: '12',
       CLAUDE_MEM_OPENROUTER_MODEL: '',
       CLAUDE_MEM_OPENROUTER_APP_NAME: '',
     }]);

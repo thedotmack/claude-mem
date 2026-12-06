@@ -326,7 +326,6 @@ export const settingsZh: Record<string, string> = {
   "Discard edit": "放弃此编辑",
   "Reset appearance and language": "重置外观和语言",
   "Embedding model": "嵌入模型",
-  "Index progress unavailable": "无法显示索引进度",
   "Credential configured": "已设置凭证",
   "Credential unconfigured": "未设置凭证",
   "Undo credential edit": "撤销凭证更改",
@@ -346,4 +345,10 @@ export const settingsZh: Record<string, string> = {
   "Apply to draft": "应用到草稿",
   "Already matches this preset.": "当前值已与此预设一致。",
   "Restart worker": "重启工作进程",
+  "Open the viewer on the worker machine to change worker settings.": "请在运行工作进程的机器上打开查看器以更改其设置。",
+  "Images kept": "保留图像",
+  "Images not kept": "不保留图像",
+  "Unavailable with the hosted claude-mem observer.": "使用托管的 claude-mem 观察器时不可用。",
+  "Preview the {name} preset": "预览「{name}」预设",
+  "Could not refresh settings details. Showing the last loaded details.": "无法刷新设置详情。当前显示上次加载的详情。",
 };

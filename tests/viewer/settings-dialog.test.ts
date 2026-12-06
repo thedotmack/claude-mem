@@ -38,6 +38,13 @@ describe('provider fields', () => {
   });
 });
 
+it('treats clearing a required number with no stored value as an edit', () => {
+  const key = 'CLAUDE_MEM_CONTEXT_OBSERVATIONS';
+  expect(changedSettingKeys({ [key]: '' }, {})).toEqual([key]);
+  expect(numericSettingIssue('', key)?.code).toBe('range');
+  expect(changedSettingKeys({ [key]: '' }, { [key]: '' })).toEqual([]);
+});
+
 /** One observation row as the worker writes it (HumanFormatter.renderHumanTableRow). */
 const row = (id: number, title: string) => `  ${ESC}[2m#${id}${ESC}[0m  ${ESC}[2m5:21 PM${ESC}[0m  🔵  ${title} `;
 /** The note as the worker writes it (ContextBuilder.ts truncateTerminalPreview), from the one definition both share. */
