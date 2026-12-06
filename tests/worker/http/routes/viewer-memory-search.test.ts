@@ -103,6 +103,52 @@ function timelineRows(project?: string) {
   };
 }
 
+for (const [capture, elapsed, olderNativeId, newerNativeId, visibleCount] of [
+  ['legacy retry at ten seconds', 10_000, undefined, undefined, 1],
+  ['legacy retry at the same timestamp', 0, undefined, undefined, 1],
+  ['older capture with a native ID', 1, 'native-older', undefined, 2],
+  ['newer capture with a native ID', 1, undefined, 'native-newer', 2],
+  ['legacy captures more than ten seconds apart', 10_001, undefined, undefined, 2],
+] as const) {
+  for (const keywordOnly of [true, false]) {
+    it(`pages ${capture} like the timeline in ${keywordOnly ? 'keyword-only' : 'hybrid'} viewer search`, async () => {
+      const contentId = 'prompt-retry-session';
+      const project = 'prompt-retry-project';
+      const prompt = 'retryneedle';
+      const session = store.createSDKSession(contentId, project, prompt);
+      const older = store.saveUserPrompt(contentId, 1, prompt, session, olderNativeId, undefined, oldest);
+      const newer = store.saveUserPrompt(contentId, 2, prompt, session, newerNativeId, undefined, oldest + elapsed);
+      const ids = [newer, older];
+      const expected = ids.slice(0, visibleCount);
+      expect(timelineRows(project).prompts.map(row => row.id)).toEqual(expected);
+
+      let semanticQueries = 0;
+      const search = manager({ async queryChroma() {
+        semanticQueries++;
+        return {
+          ids, distances: [0.1, 0.2],
+          metadatas: ids.map(sqlite_id => ({ doc_type: 'user_prompt', sqlite_id })),
+        };
+      } });
+      const args = {
+        query: prompt, project, format: 'json', type: 'prompts',
+        ...(keywordOnly && { viewer_keyword_only: 'true' }),
+      };
+      // A one-row viewer page asks for two rows to detect a next page.
+      const lookahead = await search.search({ ...args, limit: 2 }, undefined, { viewer: true });
+      expect(lookahead.prompts.map((row: { id: number }) => row.id)).toEqual(expected);
+      expect(lookahead.totalResults).toBe(visibleCount);
+      const next = await search.search({ ...args, offset: 1, limit: 2 }, undefined, { viewer: true });
+      expect(next.prompts.map((row: { id: number }) => row.id)).toEqual(expected.slice(1));
+      expect(next.totalResults).toBe(visibleCount - 1);
+      expect(semanticQueries).toBe(keywordOnly ? 0 : 2);
+
+      expect(new SessionSearch(store.db).searchUserPrompts(prompt, { project }).map(row => row.id)).toEqual(ids);
+      expect(store.getUserPromptsByIds(ids).map(row => row.id)).toEqual(ids);
+    });
+  }
+}
+
 function seedRowsWithoutOwners() {
   // Old databases can contain rows written with foreign keys disabled.
   store.db.run('PRAGMA foreign_keys = OFF');

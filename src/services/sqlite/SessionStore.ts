@@ -8,6 +8,7 @@ import type { ProjectKeySource } from '../../utils/project-name.js';
 import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
 import { projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
+import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import {
   TableColumnInfo,
   IndexInfo,
@@ -5151,6 +5152,7 @@ export class SessionStore {
     const limitClause = limit && !preserveIdOrder ? 'LIMIT ?' : '';
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
+    if (options.viewerSearch) additionalConditions.push(VISIBLE_USER_PROMPT_SQL);
 
     const scope = searchProjectScopeSql('s', options, { includeMerged: false });
     if (scope) {

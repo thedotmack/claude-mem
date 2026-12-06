@@ -31,6 +31,7 @@ import {
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { pageMatchingRows } from './stream-rows.js';
+import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 
 /**
  * The sync triggers each external-content index depends on. SQLite drops a
@@ -1314,8 +1315,9 @@ export class SessionSearch {
     const source = 'user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id';
     const projection = `up.*, s.project, s.memory_session_id,
       COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') AS platform_source`;
+    if (!query && baseConditions.length === 0) return [];
+    if (viewerSearch) baseConditions.push(VISIBLE_USER_PROMPT_SQL);
     if (!query) {
-      if (baseConditions.length === 0) return [];
       return this.db.prepare(`SELECT ${projection} FROM ${source}
         WHERE ${baseConditions.join(' AND ')} ${orderClause} LIMIT ? OFFSET ?`)
         .all(...params, limit, offset) as UserPromptSearchResult[];

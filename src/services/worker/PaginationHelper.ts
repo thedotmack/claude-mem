@@ -4,8 +4,8 @@ import type { Database, SQLQueryBindings } from 'bun:sqlite';
 import type { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
 import { OBSERVER_SESSIONS_PROJECT } from '../../shared/paths.js';
-import { USER_PROMPT_DEDUPE_WINDOW_MS } from '../../shared/user-prompts.js';
 import { withObservationMedia } from '../media/feed.js';
+import { VISIBLE_USER_PROMPT_SQL } from '../sqlite/user-prompt-visibility.js';
 import type { PaginatedResult, Observation, Summary, UserPrompt } from '../worker-types.js';
 
 const OBSERVATION_FEED_SELECT = `
@@ -249,25 +249,7 @@ export class PaginationHelper {
       params.push(contentSessionId);
     }
 
-    conditions.push(`
-      NOT EXISTS (
-        SELECT 1
-        FROM user_prompts duplicate
-        WHERE up.native_prompt_id IS NULL
-          AND duplicate.native_prompt_id IS NULL
-          AND duplicate.session_db_id = up.session_db_id
-          AND duplicate.prompt_text = up.prompt_text
-          AND (
-            duplicate.created_at_epoch > up.created_at_epoch
-            OR (
-              duplicate.created_at_epoch = up.created_at_epoch
-              AND duplicate.id > up.id
-            )
-          )
-          AND duplicate.created_at_epoch BETWEEN up.created_at_epoch AND up.created_at_epoch + ?
-      )
-    `);
-    params.push(USER_PROMPT_DEDUPE_WINDOW_MS);
+    conditions.push(VISIBLE_USER_PROMPT_SQL);
 
     if (conditions.length > 0) {
       query += ` WHERE ${conditions.join(' AND ')}`;
