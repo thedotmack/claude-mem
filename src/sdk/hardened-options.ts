@@ -101,7 +101,7 @@ export const OBSERVER_DISALLOWED_TOOLS = [
 
 /**
  * The Observer thinking policy for one generation. `disabled` is the shipped
- * default; `'omit'` (the sentinel) drops the field from the request entirely;
+ * default; `'omit'` (the sentinel) leaves thinking to the CLI's model default;
  * `{ type: 'adaptive' }` and an `{ type: 'enabled', budgetTokens }` object pass
  * through verbatim.
  * Behavior-only in every case — none of these touch the lockdown boundary.
@@ -171,7 +171,7 @@ export interface HardenedSdkOptionsInput {
 
   /**
    * Observer thinking policy (#4732). Only honored for `source: 'Observer'` —
-   * KnowledgeAgent never sends a thinking field, whatever this says. Defaults
+   * KnowledgeAgent leaves thinking to the CLI, whatever this says. Defaults
    * to `disabled` when the caller passes nothing, preserving the shipped
    * behavior for Anthropic-native endpoints; an always-thinking gateway
    * upstream rejects `disabled` with HTTP 400/1210, so operators can set
@@ -225,6 +225,18 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     };
   };
 
+  const thinking = input.source === 'Observer' && input.thinking !== 'omit'
+    ? input.thinking ?? { type: 'disabled' as const }
+    : undefined;
+  const haikuModel = input.model === 'haiku'
+    ? input.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || input.env.ANTHROPIC_SMALL_FAST_MODEL || 'haiku'
+    : input.model;
+  // Claude Code 2.1.337 sends adaptive thinking for Haiku 5.5 even with
+  // --thinking=disabled. The Messages API accepts disabled for Haiku 5.5.
+  // Set the body through per-session CLI settings so inherited env stays filtered.
+  const pinHaikuThinking = thinking?.type === 'disabled'
+    && (haikuModel === 'haiku' || haikuModel === 'claude-haiku-5-5');
+
   return {
     model: input.model,
     cwd: input.cwd ?? ensureObserverSessionsDir(),
@@ -234,12 +246,9 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     ...(input.abortController ? { abortController: input.abortController } : {}),
     ...(input.resume ? { resume: input.resume } : {}),
     ...(input.spawnClaudeCodeProcess ? { spawnClaudeCodeProcess: input.spawnClaudeCodeProcess } : {}),
-    // Observer thinking is behavior-only and does not participate in the lockdown boundary.
-    // Default stays `disabled` (shipped behavior); an always-thinking gateway
-    // upstream rejects it with 400/1210 (#4732), so the caller can pass 'omit'
-    // or an enabled budget instead — never honored for KnowledgeAgent.
-    ...(input.source === 'Observer' && input.thinking !== 'omit'
-      ? { thinking: input.thinking ?? { type: 'disabled' as const } }
+    ...(thinking ? { thinking } : {}),
+    ...(pinHaikuThinking
+      ? { settings: JSON.stringify({ env: { CLAUDE_CODE_EXTRA_BODY: JSON.stringify({ thinking }) } }) }
       : {}),
 
     // === Tool lockdown (defense-in-depth) ===

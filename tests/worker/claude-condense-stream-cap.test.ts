@@ -193,6 +193,26 @@ describe('condense streaming budget resolvers (#6503)', () => {
 });
 
 describe('Claude condense streaming hard cap (#6503)', () => {
+  it.each(['disabled', 'omit'])('builds one-turn options for condense and Telegram with thinking %s', async thinking => {
+    settings.CLAUDE_MEM_OBSERVER_THINKING = thinking;
+    for (const run of [compress, wrapup]) {
+      await run();
+      expect(lastQueryOptions).toMatchObject({
+        maxTurns: 1,
+        env: { PATH: '/mock/bin', DISABLE_PROMPT_CACHING: '1' },
+      });
+      if (thinking === 'disabled') {
+        expect(lastQueryOptions?.thinking).toEqual({ type: 'disabled' });
+        expect(lastQueryOptions?.settings).toBe(JSON.stringify({
+          env: { CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}' },
+        }));
+      } else {
+        expect(lastQueryOptions).not.toHaveProperty('thinking');
+        expect(lastQueryOptions?.settings).toBeUndefined();
+      }
+    }
+  });
+
   it('sets includePartialMessages on the condense call and omits it on the Telegram wrap-up', async () => {
     streamFactory = async function* () {
       yield { type: 'assistant', message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'reply' }], stop_reason: null } };
