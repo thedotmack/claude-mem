@@ -7,6 +7,25 @@ import { dot, embedAll } from './embedding.js';
 import { fieldTexts } from './fragments.js';
 
 export const BASELINE_VECTOR_CANDIDATES = 100;
+// The project-filtered row-ID query on origin/main over-fetched raw fragments.
+const CHROMA_OVERFETCH_FACTOR = 20;
+const CHROMA_OVERFETCH_CAP = 2_000;
+
+interface RankedRow {
+  id: number;
+  created_at_epoch: number;
+}
+
+export function selectBaselineCandidates(fragments: readonly RankedRow[], limit: number): RankedRow[] {
+  const fragmentLimit = Math.max(limit, Math.min(limit * CHROMA_OVERFETCH_FACTOR, CHROMA_OVERFETCH_CAP));
+  const rows = new Map<number, RankedRow>();
+  for (const row of fragments.slice(0, fragmentLimit)) {
+    if (rows.has(row.id)) continue;
+    rows.set(row.id, row);
+    if (rows.size === limit) break;
+  }
+  return [...rows.values()];
+}
 
 export async function prepareBaselineLegs(context: EvalContext) {
   const { docs, queries, idByKey, cacheDir } = context;
@@ -31,14 +50,7 @@ export async function prepareBaselineLegs(context: EvalContext) {
         .sort((left, right) => right.score - left.score);
       return {
         count: fragments.length,
-        candidates(limit: number) {
-          // The old query capped raw fragments, then kept the best hit for each row.
-          const rows = new Map<number, RankedRow>();
-          for (const row of fragments.slice(0, limit)) {
-            if (!rows.has(row.id)) rows.set(row.id, row);
-          }
-          return [...rows.values()];
-        },
+        candidates: (limit: number) => selectBaselineCandidates(fragments, limit),
       };
     },
   };
@@ -48,11 +60,6 @@ export const baseline: EvalArm = async context => {
   const legs = await prepareBaselineLegs(context);
   return query => fuseLegs(legs.vector(query).candidates(BASELINE_VECTOR_CANDIDATES), legs.keyword(query));
 };
-
-interface RankedRow {
-  id: number;
-  created_at_epoch: number;
-}
 
 export function keywordLeg({ search }: EvalContext) {
   return (query: EvalQuery) => search.searchObservations(query.text, {

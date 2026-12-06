@@ -17,7 +17,7 @@ CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/search-fusion-eval.ts --datase
 - [LOCOMO](https://github.com/snap-research/locomo) uses one project per conversation, one observation per turn, and questions from categories 1–4. The runner can read `locomo10.json` from a folder argument or download it to `.cache/`. Its [download URL](https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json) points to the upstream JSON.
 - `--dataset prs --arm baseline <folder>` uses the merged-PR identifier benchmark described below. `prs` and `locomo` support `en-en` only.
 
-The baseline uses the real `SessionSearch.searchObservations` keyword ranking (FTS5 unicode61 AND, with the current CJK substring fallback). `LocalEmbedder` with all-MiniLM-L6-v2 scores the narrative, raw text, and individual facts as separate fragments. An observation with none of those fields uses its title and subtitle. Normalized dot-product scores give the same ordering as L2 distance. The runner keeps one hit per observation from the top 100 fragments, then fuses those hits with the top 100 keyword results using the product's `fuseByReciprocalRank` with `RRF_K = 60` and no recency window.
+The baseline uses the real `SessionSearch.searchObservations` keyword ranking (FTS5 unicode61 AND, with the current CJK substring fallback). `LocalEmbedder` with all-MiniLM-L6-v2 scores the narrative, raw text, and individual facts as separate fragments. An observation with none of those fields uses its title and subtitle. Normalized dot-product scores give the same ordering as L2 distance. Like the old project-filtered Chroma query, the runner reads up to 2,000 matching fragments and keeps the first hit for each observation until it has 100 distinct rows. It fuses those rows with the top 100 keyword results using the product's `fuseByReciprocalRank` with `RRF_K = 60` and no recency window.
 
 The first run downloads model weights into `scripts/eval/.cache/models/` and computes the embeddings. The runner reuses vectors from `.cache/` keyed by model, role, and input texts. It prints a Markdown table and writes the aggregates and per-query scores to `scripts/eval/results/<dataset>-<pair>-<arm>.json`. Both directories are git-ignored.
 
@@ -39,6 +39,8 @@ The reference arms share the baseline's SQLite keyword leg, candidate counts, an
 Both stored-vector precisions use the same `LocalEmbedder` float32 output. The int8 arm rounds each document vector using its own symmetric `max(abs(v)) / 127` scale. It multiplies the dot product with the fp32 query by that scale. E5 uses `query: ` and `passage: `. Granite uses unprefixed text. Weights default to fp32. Use `--dtype q8` to load quantized weights, and `--arm vector-only --model <model> --unit document|field --precision fp32|int8` to score the vector ranking on its own.
 
 ## Baseline results (2026-12-06)
+
+The baseline and comparison scores reproduced after restoring Chroma's project-filtered candidate window. Each observation in the Memsearch and LOCOMO fixtures supplies one fragment, so deduplication leaves these ranks unchanged.
 
 | Dataset | Pair | Arm | Documents | Queries | nDCG@10 | Recall@10 | MRR@10 |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |

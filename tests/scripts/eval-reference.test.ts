@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { BASELINE_VECTOR_CANDIDATES, selectBaselineCandidates } from '../../scripts/eval/lib/baseline.js';
 import { fieldTexts } from '../../scripts/eval/lib/fragments.js';
 import { chunkDocument, quantize, scoreInt8 } from '../../scripts/eval/lib/reference.js';
 
@@ -13,6 +14,14 @@ test('field fragments follow Chroma narrative, text, facts, and title fallback',
   expect(fieldTexts({ ...headings, narrative: 'story', text: 'original', facts: ['one', 'two'] }))
     .toEqual(['story', 'original', 'one', 'two']);
   expect(fieldTexts({ ...headings, narrative: null })).toEqual(['Title\nSubtitle']);
+});
+
+test('the project-filtered Chroma baseline fills its row window after deduplicating fragments', () => {
+  const rows = Array.from({ length: 101 }, (_, i) => ({ id: i + 1, created_at_epoch: i }));
+  const repeated = Array.from({ length: 2_000 }, () => rows[0]);
+  const underfilled = [...repeated.slice(0, 100), ...rows];
+  expect(selectBaselineCandidates(underfilled, BASELINE_VECTOR_CANDIDATES)).toEqual(rows.slice(0, 100));
+  expect(selectBaselineCandidates([...repeated, ...rows], BASELINE_VECTOR_CANDIDATES)).toEqual([rows[0]]);
 });
 
 test('int8 scoring multiplies by each document scale and keeps the query in fp32', () => {
