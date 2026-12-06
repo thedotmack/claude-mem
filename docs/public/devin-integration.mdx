@@ -35,6 +35,22 @@ Start a new Devin session afterwards and run `/hooks` to confirm the claude-mem 
 
 ## Devin cloud sessions and Devin Bots
 
+### Quick setup (organization-wide)
+
+```bash
+npx claude-mem@latest devin connect
+```
+
+Enter your organization-scoped Devin API key (Settings → Service users) and, if this organization has not connected Claude-Mem before, a shared Claude-Mem key from [cmem.ai/pro/key](https://cmem.ai/pro/key). Confirm the organization once. The installer uploads the official plugin, preserves your existing environment settings, creates the encrypted organization secret, and starts a Devin snapshot build. Existing Cloud Sync secrets are reused, never overwritten. The command shows the actual build status and asks you to start a new session to verify memory.
+
+<Warning>
+Use a dedicated shared Claude-Mem account for organization-wide memory. Every session and Bot in the Devin organization may access that shared account's memories. Do not connect a personal memory account unless that is explicitly intended. A Cloud Sync entitlement alone does not prove access to hosted observer inference; the shared account must also have usable observer credentials (or an existing `CLAUDE_MEM_PRO_MEMORY_KEY` organization secret). Organization administrator permissions for plugins, secrets and snapshots are required. The Devin plugin upload API is currently beta.
+</Warning>
+
+Use `npx claude-mem devin connect --dry-run` to preview the changes without writing anything. The command recognizes and upgrades the exact manual setup below, but refuses to overwrite unknown custom Claude-Mem setup scripts. Other blueprint fields are preserved. In non-interactive environments supply `DEVIN_API_KEY` and, if necessary, `CLAUDE_MEM_CLOUD_SYNC_TOKEN` using a secret manager, then run with `--yes`. The key is never a command-line argument. If the key is not organization-scoped, also pass `--org <org-id>`.
+
+The following manual instructions remain available for organizations that cannot use the beta upload API.
+
 Cloud sessions run on a fresh VM each time, and a Devin Bot runs its conversation and every child session it starts as cloud sessions. Three organization-wide pieces give all of them claude-mem, with no Claude Code or Devin CLI on the VM:
 
 | Piece | What it does |
