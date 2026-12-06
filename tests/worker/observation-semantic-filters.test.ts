@@ -19,12 +19,14 @@ async function runFixture(options: Record<string, string> = {}): Promise<any> {
     const sid = store.createSDKSession('host', 'obs-filters', 'ask');
     store.ensureMemorySessionIdRegistered(sid, 'memory');
     const ids: number[] = [];
+    const targetIds = new Set<number>();
     const partial = options.PARTIAL_SCENARIO === '1';
     const make = (title: string, type: string, concepts: string[], files_read: string[], epoch: number) => {
       const id = store.storeObservation('memory', 'obs-filters', { type, title, subtitle: null,
         narrative: partial && options.PARTIAL_DUPLICATE !== '1' && title === 'WANTED_SEMANTIC' ? 'meaning without literal query' : 'nativefilterneedle',
         facts: [], concepts, files_read, files_modified: [] }, 1, 0, epoch).id;
       ids.push(id);
+      if (concepts.includes('target-concept')) targetIds.add(id);
     };
     if (partial) make('WANTED_SEMANTIC', 'bugfix', ['target-concept'], ['src/target.ts'], Date.now());
     for (let i = 0; i < Number(options.UNRELATED_COUNT || 1); i++) make('UNRELATED_CURRENT_' + i, 'discovery', ['other-concept'], ['src/other.ts'], Date.now());
@@ -34,7 +36,7 @@ async function runFixture(options: Record<string, string> = {}): Promise<any> {
     ];
     if (options.REVERSE_WANTED_INSERTS === '1') wanted.reverse();
     for (const row of wanted) make(...row);
-    const calls: number[] = [];
+    const vectorScopes: Array<ReadonlySet<number> | undefined> = [];
     const hydratedIds: number[] = [];
     store.getObservationsByIds = (ids, options) => {
       hydratedIds.push(...ids);
@@ -43,7 +45,7 @@ async function runFixture(options: Record<string, string> = {}): Promise<any> {
     const vectors = fixedVectorSearch(rankedHits('observation', ids));
     const rank = vectors.searchByMeaning;
     vectors.searchByMeaning = (query, scope, k) => {
-      calls.push(k);
+      vectorScopes.push(scope.allowedIds?.get('observation'));
       return rank(query, scope, k);
     };
     const handlersFor = (source: typeof vectors | null) => {
@@ -60,7 +62,7 @@ async function runFixture(options: Record<string, string> = {}): Promise<any> {
       const body = await search(handlersFor(vectors), {
         query: 'nativefilterneedle', project: 'obs-filters', limit: partial ? '2' : '1', concepts: 'target-concept'
       });
-      return { text: body.content[0].text, calls, hydratedIds };
+      return { text: body.content[0].text, vectorScopes, targetIds, hydratedIds };
     }
     const results = [];
     for (const source of [null, vectors]) {
@@ -72,7 +74,7 @@ async function runFixture(options: Record<string, string> = {}): Promise<any> {
         results.push({ semantic: !!source, filter, text: body.content[0].text });
       }
     }
-    return { results, calls };
+    return { results, vectorScopes };
   } finally {
     store.getObservationsByIds = originalHydrate;
     mode.activeMode = previousMode;
@@ -108,7 +110,7 @@ describe('observation endpoint semantic row filters', () => {
     expect(result.text).toContain('WANTED_CURRENT');
     expect(result.text).toContain('Found 2 observation(s)');
     expect(result.text).not.toContain('UNRELATED_CURRENT');
-    expect(result.calls).toEqual([100]);
+    expect(result.vectorScopes).toEqual([result.targetIds]);
     expect(result.hydratedIds.length).toBeLessThanOrEqual(2);
     expect(result.text.match(/WANTED_SEMANTIC/g)).toHaveLength(1);
   });
@@ -116,7 +118,7 @@ describe('observation endpoint semantic row filters', () => {
     const result = await runFixture({ BUDGET_SCENARIO: '1', UNRELATED_COUNT: '2700' });
     expect(result.text).toContain('WANTED_CURRENT');
     expect(result.text).not.toContain('UNRELATED_CURRENT');
-    expect(result.calls).toEqual([100]);
+    expect(result.vectorScopes).toEqual([result.targetIds]);
     expect(result.hydratedIds.length).toBeLessThanOrEqual(2);
     expect(new Set(result.hydratedIds).size).toBe(result.hydratedIds.length);
   });
@@ -128,7 +130,8 @@ describe('observation endpoint semantic row filters', () => {
     for (const unrelated of ['100', '550']) {
       const result = await runFixture({ UNRELATED_COUNT: unrelated });
       expectFilteredResults(result.results);
-      expect(result.calls).toEqual([100, 100, 100, 100, 100]);
+      expect(result.vectorScopes.map((ids: ReadonlySet<number> | undefined) => ids?.size))
+        .toEqual([2, 1, 1, 1, 0]);
     }
   });
 });
