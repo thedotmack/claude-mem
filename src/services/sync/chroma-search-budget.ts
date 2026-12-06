@@ -1,4 +1,7 @@
 import { ChromaUnavailableError } from '../worker/search/errors.js';
+import { CHROMA_SEARCH_BUDGET_MS } from '../../ui/memory-search-contract.js';
+
+export { CHROMA_SEARCH_BUDGET_MS };
 
 /**
  * How long one search waits on Chroma in total before it falls back to
@@ -11,10 +14,7 @@ import { ChromaUnavailableError } from '../worker/search/errors.js';
  * several reads (the strategy widens its window, a filtered query can retry,
  * SearchManager walks up to five windows), so they share this one deadline.
  * 20 s leaves the rest of the caller's 30 s for the fallback.
- */
-export const CHROMA_SEARCH_BUDGET_MS = 20_000;
-
-/**
+ *
  * Wait for `read` until the search's deadline, then stop waiting.
  *
  * The read itself is not cancelled: chroma-mcp keeps the SDK's longer request

@@ -1,4 +1,6 @@
 import { expect, it } from 'bun:test';
+import { CHROMA_SEARCH_BUDGET_MS } from '../../../src/services/sync/chroma-search-budget';
+import { MEANING_SEARCH_STATES, MEANING_SEARCH_STATE_WORDS } from '../../../src/ui/meaning-search-state';
 import {
   chromeExecutablePath, compileBrowserFixture, connectToPage, failOnCiWithoutChrome, htmlResponse, launchChrome,
   readViewerTemplateHtml, scriptResponse, UNTHROTTLED_TIMER_FLAGS, type DevToolsPage,
@@ -10,6 +12,12 @@ const field = 'document.querySelector(".mem-feed input[type=search]")';
 const results = 'document.querySelector(".mem-search-results")';
 const titles = `Array.from(${results}?.querySelectorAll('.mem-row-title') ?? [], title => title.textContent)`;
 const rowButton = (index: number) => `${results}.querySelectorAll('.mem-record-row')[${index}]`;
+const startDate = 'document.querySelector(".mem-search-dates input")';
+const setStartDate = (value: string) => `(() => {
+  const date = ${startDate};
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(date, ${JSON.stringify(value)});
+  date.dispatchEvent(new Event('input', { bubbles: true }));
+})()`;
 const project = 'pr4-project';
 const now = Date.UTC(2024, 0, 1, 12);
 const observation = (id: number, title: string) => ({
@@ -30,8 +38,8 @@ function bundle() {
   `);
 }
 
-async function until(page: DevToolsPage, expression: string, what: string) {
-  const deadline = Date.now() + 6000;
+async function until(page: DevToolsPage, expression: string, what: string, timeout = 6000) {
+  const deadline = Date.now() + timeout;
   while (!await page.evaluate(expression)) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}`);
     await Bun.sleep(25);
@@ -48,6 +56,7 @@ async function press(page: DevToolsPage, key: string) {
 async function withViewer(supported: boolean, width: number,
   check: (page: DevToolsPage, requests: URLSearchParams[]) => Promise<void>) {
   const requests: URLSearchParams[] = [];
+  const deleted = new Set<string>();
   let errorAttempts = 0;
   const script = bundle();
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, async fetch(request) {
@@ -61,6 +70,10 @@ async function withViewer(supported: boolean, width: number,
     if (pathname === '/api/observations') return Response.json({ items: [observation(1, 'Loaded timeline row')], hasMore: false });
     if (pathname === '/api/summaries' || pathname === '/api/prompts') return Response.json({ items: [], hasMore: false });
     if (pathname === '/api/projects') return Response.json({ projects: [project], sources: [], projectsBySource: {} });
+    if (request.method === 'DELETE' && /^\/api\/(observation|summary)\/\d+$/.test(pathname)) {
+      deleted.add(pathname);
+      return Response.json({ success: true });
+    }
     if (pathname === '/api/search') {
       requests.push(searchParams);
       const query = searchParams.get('query');
@@ -68,18 +81,33 @@ async function withViewer(supported: boolean, width: number,
         await Bun.sleep(800);
         return Response.json({ ...empty, observations: [observation(2, 'Stale response')] });
       }
+      if (query === 'slow') {
+        await Bun.sleep(CHROMA_SEARCH_BUDGET_MS + 100);
+        return Response.json({ ...empty, observations: [observation(2, 'Keyword fallback')], meaningSearch: MEANING_SEARCH_STATES[0] });
+      }
+      if (query === 'intermittent') {
+        const offset = Number(searchParams.get('offset'));
+        if (searchParams.has('viewer_keyword_only')) {
+          return Response.json({ ...empty, observations: [observation(99, 'Stable keyword results')], meaningSearch: MEANING_SEARCH_STATES[0] });
+        }
+        if (offset) return Response.json({ ...empty, meaningSearch: MEANING_SEARCH_STATES[0] });
+        return Response.json({ ...empty, observations: Array.from({ length: 21 }, (_, index) => observation(index + 10, `Hybrid ${index + 1}`)) });
+      }
       if (query === 'retry' && errorAttempts++ === 0) return new Response(null, { status: 503 });
+      if (query === '' && searchParams.has('dateStart')) {
+        return Response.json({ ...empty, observations: [observation(2, 'Within date range')] });
+      }
       if (query !== 'needle') return Response.json(empty);
       const offset = Number(searchParams.get('offset'));
-      if (offset) return Response.json({ ...empty, observations: [observation(99, 'Needle last page')] });
+      const limit = Number(searchParams.get('limit'));
       if (searchParams.has('type')) return Response.json({ ...empty, sessions: [{
         id: 10, project, request: 'Filtered needle summary', created_at_epoch: now, matchedBy: 'keyword',
       }] });
       return Response.json({
-        observations: Array.from({ length: Number(searchParams.get('limit')) }, (_, i) => observation(i + 10, `Old record ${i + 1}`)),
-        sessions: [{ id: 10, project, request: 'Old needle summary', created_at_epoch: now, matchedBy: 'keyword' }],
-        prompts: [{ id: 10, project, prompt_text: 'Needle prompt', created_at_epoch: now, matchedBy: 'meaning' }],
-        meaningSearch: { state: 'loading', indexed: 3, total: 7 },
+        observations: [...Array.from({ length: 21 }, (_, i) => observation(i + 10, `Old record ${i + 1}`)), observation(99, 'Needle last page')]
+          .filter(row => !deleted.has(`/api/observation/${row.id}`)).slice(offset, offset + limit),
+        sessions: offset || deleted.has('/api/summary/10') ? [] : [{ id: 10, project, request: 'Old needle summary', created_at_epoch: now, matchedBy: 'keyword' }],
+        prompts: offset ? [] : [{ id: 10, project, prompt_text: 'Needle prompt', created_at_epoch: now, matchedBy: 'meaning' }],
       });
     }
     return Response.json({});
@@ -102,6 +130,81 @@ async function withViewer(supported: boolean, width: number,
 }
 
 const browserIt = chromeExecutablePath ? it : it.skip;
+
+browserIt('waits for the semantic deadline and displays the keyword fallback', async () => {
+  await withViewer(true, 1440, async page => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'slow' });
+    await until(page, `${titles}.includes("Keyword fallback")`, 'the keyword fallback', CHROMA_SEARCH_BUDGET_MS + 6000);
+    expect(await page.evaluate(`${results}.querySelector('[role=status]')?.textContent`)).toBe(MEANING_SEARCH_STATE_WORDS[MEANING_SEARCH_STATES[0]]);
+  });
+}, 45_000);
+
+browserIt('restarts at the first keyword page if semantic search fails while loading more', async () => {
+  await withViewer(true, 1440, async (page, requests) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'intermittent' });
+    await until(page, `${titles}.includes("Hybrid 1")`, 'the hybrid results');
+    await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more').click()`);
+    await until(page, `${titles}.includes("Stable keyword results")`, 'the first keyword page');
+    expect(await page.evaluate(titles)).toEqual(['Stable keyword results']);
+    expect(requests.map(request => [request.get('offset'), request.get('viewer_keyword_only')])).toEqual([
+      ['0', null], ['20', null], ['0', 'true'],
+    ]);
+  });
+}, 45_000);
+
+browserIt('filters by date with an empty query and keeps out-of-range dates editable', async () => {
+  await withViewer(true, 1440, async (page, requests) => {
+    const calendar = 'document.querySelector(".mem-search-dates summary")';
+    await until(page, `!!${calendar}`, 'the date filter');
+    await page.evaluate(`${calendar}.click(); ${setStartDate('2024-01-01')}`);
+    await until(page, `${titles}.includes("Within date range")`, 'a date-only result');
+    expect(requests.at(-1)?.get('query')).toBe('');
+    expect(requests.at(-1)?.get('dateStart')).toBeTruthy();
+
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'needle' });
+    await until(page, `${titles}.includes("Needle prompt")`, 'the queried result');
+    await press(page, 'Escape');
+    await until(page, `${titles}.includes("Within date range")`, 'the retained date filter');
+    await page.send('Input.insertText', { text: 'needle' });
+    await page.evaluate(`${calendar}.click(); ${setStartDate('10000-01-01')}`);
+    await until(page, `${startDate}.getAttribute('aria-invalid') === 'true' && ${titles}.includes("Needle prompt")`, 'an editable invalid date');
+    expect(requests.at(-1)?.has('dateStart')).toBe(false);
+    await page.evaluate(setStartDate('2024-01-02'));
+    await until(page, `!${startDate}.hasAttribute('aria-invalid') && ${titles}.includes("Needle prompt")`, 'the corrected date');
+    expect(requests.at(-1)?.has('dateStart')).toBe(true);
+  });
+}, 45_000);
+
+browserIt('deletes old observations and summaries through record actions and refreshes the result offsets', async () => {
+  await withViewer(true, 1440, async (page, requests) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'needle' });
+    await until(page, `${titles}.includes("Old needle summary")`, 'the old results');
+    for (const [kind, title] of [['observation', 'Old record 1'], ['summary', 'Old needle summary']]) {
+      const card = `Array.from(${results}.querySelectorAll('.mem-record--${kind}')).find(row => row.querySelector('.mem-row-title').textContent === ${JSON.stringify(title)})`;
+      await page.evaluate(`${card}.querySelector('.mem-record-row').click()`);
+      await until(page, `!!${card}.querySelector('.mem-record-menu')`, `the opened ${kind}`);
+      await page.evaluate(`${card}.querySelector('.mem-record-menu').click()`);
+      await until(page, `!!${card}.querySelector('[role=menuitem]')`, `the ${kind} actions`);
+      await page.evaluate(`Array.from(${card}.querySelectorAll('[role=menuitem]')).find(item => item.textContent.startsWith('Delete')).click()`);
+      await until(page, `!!${card}.querySelector('.inline-confirm-danger')`, `the ${kind} confirmation`);
+      const count = requests.length;
+      expect(await page.evaluate(`${titles}.includes(${JSON.stringify(title)})`)).toBe(true);
+      await page.evaluate(`${card}.querySelector('.inline-confirm-danger').click()`);
+      await until(page, `!${titles}.includes(${JSON.stringify(title)}) && !${results}.querySelector('[aria-busy=true]')`, `the deleted ${kind} and refreshed results`);
+      expect(requests.slice(count).map(request => request.get('offset'))).toEqual(['0']);
+    }
+    await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more').click()`);
+    await until(page, `${titles}.includes("Needle last page")`, 'the remaining observation');
+    expect(await page.evaluate(titles)).toHaveLength(22);
+  });
+}, 45_000);
 
 browserIt('searches older memory with a stable mobile toolbar, highlights, keyboard navigation and offsets', async () => {
   await withViewer(true, 390, async (page, requests) => {
@@ -128,7 +231,6 @@ browserIt('searches older memory with a stable mobile toolbar, highlights, keybo
     expect(await page.evaluate(titles)).toEqual(expect.arrayContaining(['Old record 1', 'Old needle summary', 'Needle prompt']));
     expect(await page.evaluate(`${results}.querySelector('.mem-record--observation mark').textContent`)).toBe('Needle');
     expect(await page.evaluate(`!!${results}.querySelector('.mem-record--observation .mem-search-excerpt b')`)).toBe(false);
-    expect(await page.evaluate(`${results}.textContent`)).toContain('3 of 7 records indexed');
     expect(await page.evaluate(`${results}.textContent`)).toContain('Meaning match');
     await page.evaluate(`${field}.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }))`);
     expect(await page.evaluate(`${field}.value`)).toBe('needle');

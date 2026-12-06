@@ -182,8 +182,8 @@ export class SearchOrchestrator {
   async fuseWithKeywordMatches(
     options: StrategySearchOptions,
     chromaResult: StrategySearchResult,
-    { keywordRecencyWindow = false, keepSemanticWindow = false }:
-      { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean } = {}
+    { keywordRecencyWindow = false, keepSemanticWindow = false, fixedKeywordWindow = false }:
+      { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean; fixedKeywordWindow?: boolean } = {}
   ): Promise<StrategySearchResult> {
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
     const dateRange = keywordRecencyWindow && !options.dateRange
@@ -197,10 +197,18 @@ export class SearchOrchestrator {
     const semantic = chromaResult.results;
     const fuse = <T extends { id: number; created_at_epoch: number }>(
       category: SearchCategory, semanticRows: T[], keywordRows: T[]
-    ): T[] => isCategoryRequested(options.searchType, category)
-      ? fuseByReciprocalRank([semanticRows, keywordRows])
-        .slice(0, keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit)
-      : semanticRows;
+    ): T[] => {
+      if (!isCategoryRequested(options.searchType, category)) return semanticRows;
+      const end = keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit;
+      if (!fixedKeywordWindow) return fuseByReciprocalRank([semanticRows, keywordRows]).slice(0, end);
+
+      // Freeze the ranks that vote in the fusion. Additional keyword rows can
+      // extend the result without promoting any previous result across a page boundary.
+      const window = SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES;
+      const ranked = fuseByReciprocalRank([semanticRows, keywordRows.slice(0, window)]);
+      const seen = new Set(ranked.map(row => row.id));
+      return [...ranked, ...keywordRows.slice(window).filter(row => !seen.has(row.id))].slice(0, end);
+    };
     const results: SearchResults = {
       observations: fuse('observations', semantic.observations, keyword.results.observations),
       sessions: fuse('sessions', semantic.sessions, keyword.results.sessions),

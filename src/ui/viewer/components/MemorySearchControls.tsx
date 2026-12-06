@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, type RefObject } from 'react';
 import { useI18n } from '../../i18n';
-import type { MemorySearchDates } from '../utils/memory-search';
+import { LAST_MEMORY_SEARCH_DATE, memorySearchDateBound, type MemorySearchDates } from '../utils/memory-search';
 import { CalendarIcon, SearchIcon, XIcon } from './icons';
 
 export function useMemorySearchKeys(enabled: boolean, query: string, inputRef: RefObject<HTMLInputElement | null>, clear: () => void) {
@@ -72,6 +72,8 @@ export function MemorySearchInput({ supported, inputRef, query, onChange, onClea
 export function MemorySearchDateFilter({ dates, onChange }: { dates: MemorySearchDates; onChange: (dates: MemorySearchDates) => void }) {
   const { t } = useI18n();
   const panel = useRef<HTMLDetailsElement>(null);
+  const start = memorySearchDateBound(dates.start, false) ? dates.start : '';
+  const end = memorySearchDateBound(dates.end, true) ? dates.end : '';
   return (
     <details ref={panel} className="mem-search-dates" onBlur={event => {
       if (event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
@@ -81,14 +83,24 @@ export function MemorySearchDateFilter({ dates, onChange }: { dates: MemorySearc
       panel.current.open = false;
       panel.current.querySelector('summary')?.focus();
     }}>
-      <summary className={`mem-btn${dates.start || dates.end ? ' mem-types-trigger--chosen' : ''}`} aria-label={t('Date range')}>
+      <summary className={`mem-btn${start || end ? ' mem-types-trigger--chosen' : ''}`} aria-label={t('Date range')}>
         <CalendarIcon size={18} /><span>{t('Date range')}</span>
       </summary>
       <div className="mem-search-date-fields">
-        <label>{t('Start date')}<input type="date" value={dates.start} max={dates.end || undefined}
-          onChange={event => onChange({ start: event.target.value, end: dates.end && event.target.value > dates.end ? '' : dates.end })} /></label>
-        <label>{t('End date')}<input type="date" value={dates.end} min={dates.start || undefined}
-          onChange={event => onChange({ start: event.target.value && event.target.value < dates.start ? '' : dates.start, end: event.target.value })} /></label>
+        <label>{t('Start date')}<input type="date" value={dates.start} max={end || LAST_MEMORY_SEARCH_DATE}
+          aria-invalid={!!dates.start && !start || undefined} onChange={event => {
+            const value = event.currentTarget.value;
+            const valid = memorySearchDateBound(value, false);
+            if (value && !valid) event.currentTarget.reportValidity();
+            onChange({ start: value, end: valid && end && value > end ? '' : dates.end });
+          }} /></label>
+        <label>{t('End date')}<input type="date" value={dates.end} min={start || undefined} max={LAST_MEMORY_SEARCH_DATE}
+          aria-invalid={!!dates.end && !end || undefined} onChange={event => {
+            const value = event.currentTarget.value;
+            const valid = memorySearchDateBound(value, true);
+            if (value && !valid) event.currentTarget.reportValidity();
+            onChange({ start: valid && start && value < start ? '' : dates.start, end: value });
+          }} /></label>
         <button type="button" className="mem-btn" onClick={() => onChange({ start: '', end: '' })}>{t('Clear dates')}</button>
       </div>
     </details>

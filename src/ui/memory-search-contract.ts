@@ -5,3 +5,6 @@ export const KNOWN_OBSERVATION_TYPES = new Set([
 
 export const MEMORY_SEARCH_MATCHES = ['keyword', 'meaning'] as const;
 export type MemorySearchMatch = typeof MEMORY_SEARCH_MATCHES[number];
+
+/** Total time for a search's semantic reads before the worker falls back to keywords. */
+export const CHROMA_SEARCH_BUDGET_MS = 20_000;

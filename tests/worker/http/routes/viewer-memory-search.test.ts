@@ -9,11 +9,18 @@ import { SearchRoutes } from '../../../../src/services/worker/http/routes/Search
 import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { FormattingService } from '../../../../src/services/worker/FormattingService.js';
 import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
+import type { ChromaSync } from '../../../../src/services/sync/ChromaSync.js';
+import { MEANING_SEARCH_STATES } from '../../../../src/ui/meaning-search-state';
 
 const oldest = Date.UTC(2024, 0, 1);
 let store: SessionStore;
 let server: Server;
 let url: string;
+
+function manager(chroma: Pick<ChromaSync, 'queryChroma'> | null = null) {
+  return new SearchManager(new SessionSearch(store.db), store, chroma as ChromaSync | null,
+    new FormattingService(), new TimelineService());
+}
 
 function seed(project: string, observations: [string, string, number][]) {
   const session = store.createSDKSession(`content-${project}`, project, 'needle');
@@ -35,8 +42,7 @@ beforeEach(async () => {
   seed('alpha', [['discovery', 'Known', oldest + 86400000], ['custom', 'Custom newest', oldest + 1000], ['bespoke', 'Custom oldest', oldest]]);
   seed('beta', [['custom', 'Wrong project', oldest]]);
   const app = express();
-  const search = new SessionSearch(store.db);
-  new SearchRoutes(new SearchManager(search, store, null, new FormattingService(), new TimelineService())).setupRoutes(app);
+  new SearchRoutes(manager()).setupRoutes(app);
   server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -76,6 +82,14 @@ it('applies Other, project and date filters before paginating observations', asy
   expect(eitherType.observations.map((row: { title: string }) => row.title).sort()).toEqual(['Custom newest', 'Custom oldest', 'Known']);
 });
 
+it('filters saved rows by date without a search term', async () => {
+  const result = await (await fetch(`${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01`)).json();
+  expect(result.observations.map((row: { title: string }) => row.title)).toEqual(['Custom newest', 'Custom oldest']);
+  expect(result.observations[0].matchedBy).toBeUndefined();
+  expect(result.sessions).toHaveLength(1);
+  expect(result.prompts).toEqual([]);
+});
+
 it('keeps repeated observation types when Other is selected', async () => {
   store.db.query("UPDATE observations SET type = 'bugfix' WHERE title = 'Known'").run();
   store.db.query("UPDATE observations SET type = 'feature' WHERE title = 'Custom newest'").run();
@@ -111,4 +125,46 @@ it('returns only validated image references on viewer observations', async () =>
   const result = await (await fetch(`${url}?query=needle&viewer=true&format=json&project=alpha`)).json();
   expect(result.observations.find((row: { title: string }) => row.title === 'Known').media).toEqual(media);
   expect(result.observations.find((row: { title: string }) => row.title === 'Custom newest').media).toBeUndefined();
+});
+
+it('keeps one relevance order across pages when date filters force semantic widening', async () => {
+  seed('ranked', Array.from({ length: 210 }, (_, index) => [
+    'discovery', `Record ${index}`, index < 78 ? oldest - 1 : oldest + index,
+  ]));
+  const ids = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE project = 'ranked' ORDER BY id").all();
+  const content = store.db.query('UPDATE observations SET narrative = ? WHERE id = ?');
+  for (const [index, { id }] of ids.entries()) {
+    content.run(index < 100 ? 'needle with extra background' : 'needle', id);
+  }
+  const search = manager({ async queryChroma(_query, limit) {
+    const prefix = ids.slice(0, Math.min(limit, 121));
+    return { ids: prefix.map(row => row.id), distances: prefix.map(() => 0.1),
+      metadatas: prefix.map(({ id }) => ({ sqlite_id: id, doc_type: 'observation' })) };
+  } });
+  const args = { query: 'needle', format: 'json', type: 'observations', project: 'ranked', dateStart: oldest };
+  const options = { viewer: true };
+  const all = await search.search({ ...args, limit: ids.length }, undefined, options);
+  const pages: number[] = [];
+  for (let offset = 0; ; offset += 20) {
+    const { observations } = await search.search({ ...args, limit: 21, offset }, undefined, options);
+    pages.push(...observations.slice(0, 20).map((row: { id: number }) => row.id));
+    if (observations.length <= 20) break;
+  }
+  expect(pages).toHaveLength(132);
+  expect(pages).toEqual(all.observations.map((row: { id: number }) => row.id));
+});
+
+it('reports meaning search unavailable when the worker serves the keyword fallback', async () => {
+  let semanticCalls = 0;
+  const search = manager({ async queryChroma() { semanticCalls++; throw new Error('semantic search timed out'); } });
+  const args = { query: 'needle', project: 'alpha', format: 'json' };
+  const result = await search.search(args, undefined, { viewer: true });
+  expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[0]);
+  expect(result.observations).toHaveLength(3);
+  expect(result.observations.every((row: { matchedBy: string }) => row.matchedBy === 'keyword')).toBe(true);
+  const continued = await search.search({ ...args, viewer_keyword_only: 'true', offset: 1 }, undefined, { viewer: true });
+  expect(continued.observations).toEqual(result.observations.slice(1));
+  expect(continued.meaningSearch).toBe(result.meaningSearch);
+  expect(semanticCalls).toBe(1);
+  expect((await search.search(args)).meaningSearch).toBeUndefined();
 });

@@ -115,7 +115,7 @@ export function App() {
   const [connectionWaitExpired, setConnectionWaitExpired] = useState(false);
   const [route, setRoute] = useState<ViewRoute>(() => parseViewRoute(window.location.hash));
   const searchQuery = timelineQuery.trim();
-  const searchUrl = supportsMemorySearch && route.view === 'timeline' && searchQuery
+  const searchUrl = supportsMemorySearch && route.view === 'timeline'
     ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates) : null;
   const memorySearch = useMemorySearch(searchUrl);
   useMemorySearchKeys(supportsMemorySearch && route.view === 'timeline', timelineQuery, timelineSearchRef, clearSearch);
@@ -351,7 +351,7 @@ export function App() {
   );
 
   const timelineCounts = useMemo(() => countByCategory(feedItems), [feedItems]);
-  const timelineFiltered = timelineKinds.size > 0 || timelineQuery.trim() !== '';
+  const timelineFiltered = !!searchUrl || timelineKinds.size > 0 || searchQuery !== '';
   const loadedQuery = supportsMemorySearch ? '' : timelineQuery;
   const loadedFiltered = timelineKinds.size > 0 || loadedQuery.trim() !== '';
   const plan = settings.CLAUDE_MEM_PRO_PLAN?.trim() || 'none';
@@ -471,9 +471,12 @@ export function App() {
 
     const liveRows = { observation: observations, summary: summaries, prompt: prompts };
     const deletedRow = liveRows[itemType].find(row => row.id === id)
-      ?? loadedRowsRef.current[itemType].find(row => row.id === id);
+      ?? loadedRowsRef.current[itemType].find(row => row.id === id)
+      ?? memorySearch.page?.rows.find(row => row.itemType === itemType && row.id === id);
     const deletedSession = deletedRow ? sessionRefOf(deletedRow) : null;
     if (deletedSession) catalog.noteItemRemoved(deletedSession);
+
+    memorySearch.afterDelete(row => row.itemType !== itemType || row.id !== id);
 
     removeLiveItem(itemType, id);
     if (itemType === 'observation') {
@@ -499,6 +502,10 @@ export function App() {
 
     catalog.remove(session);
     removeLiveSession(session);
+    memorySearch.afterDelete(row => {
+      const rowSession = sessionRefOf(row);
+      return !rowSession || !sameSession(rowSession, session);
+    });
     const loaded = loadedRowsRef.current;
     const lostObservations = removeSessionRows(loaded.observation, session).removedCount;
     const lostSummaries = removeSessionRows(loaded.summary, session).removedCount;
@@ -705,7 +712,7 @@ export function App() {
         header={timelineHeader}
         supportsSearch={supportsMemorySearch}
         searchResults={memorySearch.page && <MemorySearchResults key={memorySearch.page.url} page={memorySearch.page} query={searchQuery}
-          onLoadMore={memorySearch.loadMore} />}
+          onLoadMore={memorySearch.loadMore} deletes={feedDeletes} />}
         items={feedItems}
         matches={timelineMatches}
         onLoadMore={handleLoadMore}

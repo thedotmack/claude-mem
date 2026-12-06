@@ -48,7 +48,9 @@ export class SQLiteSearchStrategy {
       hasProject: !!project
     });
 
-    const obsOptions = searchObservations ? { ...baseOptions, type: obsType, concepts, files, includeObservationFiles } : null;
+    const obsOptions = searchObservations ? {
+      ...baseOptions, type: obsType, concepts, files, ...(includeObservationFiles && { includeObservationFiles }),
+    } : null;
 
     try {
       return this.executeSqliteSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);

@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { interpolate, useI18n } from '../../i18n';
+import { useI18n } from '../../i18n';
 import { MEANING_SEARCH_STATE_WORDS } from '../../meaning-search-state';
+import type { useFeedDeletes } from '../hooks/useFeedItemDelete';
 import type { useMemorySearch } from '../hooks/useMemorySearch';
 import { feedItemKey } from '../utils/feed-display';
-import { formatCount } from '../utils/formatters';
 import { highlightMatches, MEMORY_SEARCH_MATCH_WORDS, searchExcerpt } from '../utils/memory-search';
 import { RecordRow, recordTitle } from './RecordRow';
 
@@ -20,7 +20,9 @@ function Highlight({ text, query }: { text: string; query: string }) {
   return <>{highlightMatches(text, query).map((part, index) => part.match ? <mark key={index}>{part.text}</mark> : part.text)}</>;
 }
 
-export function MemorySearchResults({ page, query, onLoadMore }: { page: SearchPage; query: string; onLoadMore: () => void }) {
+export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
+  page: SearchPage; query: string; onLoadMore: () => void; deletes: ReturnType<typeof useFeedDeletes>;
+}) {
   const { t } = useI18n();
   const [openKey, setOpenKey] = useState<string | null>(null);
   const { rows, meaningSearch, phase, nextOffset } = page;
@@ -32,10 +34,7 @@ export function MemorySearchResults({ page, query, onLoadMore }: { page: SearchP
     <section className="mem-search-results" aria-label={t('Search results')}>
       {meaningSearch && (
         <p className="mem-meta mem-meaning-search" role="status">
-          {t(MEANING_SEARCH_STATE_WORDS[meaningSearch.state])}
-          {meaningSearch.total > 0 && <> · {interpolate(t('{indexed} of {total} records indexed'), {
-            indexed: formatCount(meaningSearch.indexed), total: formatCount(meaningSearch.total),
-          })}</>}
+          {t(MEANING_SEARCH_STATE_WORDS[meaningSearch])}
         </p>
       )}
       <div aria-busy={loading || undefined}>
@@ -45,6 +44,7 @@ export function MemorySearchResults({ page, query, onLoadMore }: { page: SearchP
           const excerpt = searchExcerpt(item, query);
           return (
             <RecordRow key={key} item={item} open={openKey === key} onToggle={() => setOpenKey(current => current === key ? null : key)}
+              deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)}
               search={{
                 title: <Highlight text={title} query={query} />,
                 excerpt: excerpt && excerpt !== title ? <Highlight text={excerpt} query={query} /> : undefined,

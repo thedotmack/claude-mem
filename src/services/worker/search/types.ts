@@ -121,6 +121,8 @@ export interface ExtendedSearchOptions extends SearchOptions {
    * costs no further Chroma reads.
    */
   keepCandidateWindow?: boolean;
+  /** Ask for the same bounded semantic candidates on every viewer page. */
+  fixedCandidateWindow?: boolean;
 }
 
 export type SearchStrategyHint = 'chroma' | 'sqlite' | 'hybrid' | 'auto';

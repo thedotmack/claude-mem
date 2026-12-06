@@ -23,6 +23,8 @@ import { resolveDateBound } from '../../../../shared/date-bounds.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from '../project-where-filter.js';
 import { scopeRowIdsFor } from '../scope-row-ids.js';
 
+const MAX_ADAPTIVE_CANDIDATES = 1600;
+
 export class ChromaSearchStrategy {
   constructor(
     private chromaSync: ChromaSync,
@@ -59,7 +61,8 @@ export class ChromaSearchStrategy {
       dateRange,
       orderBy = 'date_desc',
       ignoreDefaultRecencyWindow = false,
-      keepCandidateWindow = false
+      keepCandidateWindow = false,
+      fixedCandidateWindow = false,
     } = options;
 
     if (!query) {
@@ -81,7 +84,7 @@ export class ChromaSearchStrategy {
       searchObservations, searchSessions, searchPrompts,
       obsType, concepts, files, orderBy, limit, offset, project,
       projects: readKeys.length > 0 ? readKeys : undefined,
-      platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow
+      platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow, fixedCandidateWindow,
     });
   }
 
@@ -104,6 +107,7 @@ export class ChromaSearchStrategy {
       dateRange?: DateRange;
       ignoreDefaultRecencyWindow: boolean;
       keepCandidateWindow: boolean;
+      fixedCandidateWindow: boolean;
     }
   ): Promise<StrategySearchResult> {
     const offset = Number(options.offset);
@@ -112,8 +116,11 @@ export class ChromaSearchStrategy {
     // Reuse native observation search's finite 100..1600 windows (#4510):
     // at most ten transport calls / 13100 requested raw fragments. Explicit
     // larger budgets (e.g. corpus builds) retain their existing single window.
-    const maxCandidates = Math.max(1600, requiredResults);
-    let candidateLimit: number = requiredResults > 1600 ? requiredResults : SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
+    const maxCandidates = Math.max(MAX_ADAPTIVE_CANDIDATES, requiredResults);
+    // Ranked viewer pages all read the same bounded prefix. A single read gets
+    // that prefix without repeating the smaller windows of an adaptive search.
+    let candidateLimit: number = options.fixedCandidateWindow ? MAX_ADAPTIVE_CANDIDATES
+      : requiredResults > MAX_ADAPTIVE_CANDIDATES ? requiredResults : SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
     const observationCache = new Map<number, ObservationSearchResult | undefined>();
     const sessionCache = new Map<number, SessionSummarySearchResult | undefined>();
     const promptCache = new Map<number, UserPromptSearchResult | undefined>();
@@ -153,7 +160,7 @@ export class ChromaSearchStrategy {
       const enoughResults = (!options.searchObservations || results.observations.length >= requiredResults)
         && (!options.searchSessions || results.sessions.length >= requiredResults)
         && (!options.searchPrompts || results.prompts.length >= requiredResults);
-      if (enoughResults || progress.exhausted
+      if (options.fixedCandidateWindow || enoughResults || progress.exhausted
         || (progress.exhausted === undefined && chromaResults.ids.length < candidateLimit)) break;
       if (candidateLimit >= maxCandidates) {
         budgetReached = true;
@@ -162,7 +169,7 @@ export class ChromaSearchStrategy {
       candidateLimit = Math.min(candidateLimit * 2, maxCandidates);
     }
 
-    const end = options.keepCandidateWindow ? undefined : offset + limit;
+    const end = options.keepCandidateWindow || options.fixedCandidateWindow ? undefined : offset + limit;
     return {
       results: {
         observations: results.observations.slice(offset, end),

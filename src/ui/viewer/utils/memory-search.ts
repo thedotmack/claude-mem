@@ -1,5 +1,5 @@
 import { MEMORY_SEARCH_MATCHES, type MemorySearchMatch } from '../../memory-search-contract';
-import { isMeaningSearchState, type MeaningSearchProgress } from '../../meaning-search-state';
+import { isMeaningSearchState } from '../../meaning-search-state';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
 import type { Category } from './category';
 import { parseStoredStringList } from './stored-string-list';
@@ -27,11 +27,19 @@ interface SearchResponse {
 const PAGE_SIZE = 20;
 
 // Date inputs describe the reader's calendar day. Pass full timestamps so the worker uses the same boundaries.
-function dateBound(value: string, end: boolean): string {
-  return new Date(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}`).toISOString();
+export const LAST_MEMORY_SEARCH_DATE = '9999-12-31';
+
+export function memorySearchDateBound(value: string, end: boolean): string | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value) || value.startsWith('0000')) return;
+  const date = new Date(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}`);
+  if (!Number.isFinite(date.getTime()) || date.getDate() !== Number(value.slice(-2))) return;
+  return date.toISOString();
 }
 
-export function memorySearchUrl(query: string, project: string, kinds: ReadonlySet<Category>, dates: MemorySearchDates): string {
+export function memorySearchUrl(query: string, project: string, kinds: ReadonlySet<Category>, dates: MemorySearchDates): string | null {
+  const start = memorySearchDateBound(dates.start, false);
+  const end = memorySearchDateBound(dates.end, true);
+  if (!query && !start && !end) return null;
   const params = new URLSearchParams({ query, format: 'json', viewer: 'true', limit: String(PAGE_SIZE + 1) });
   if (project) params.set('project', project);
   if (kinds.size) {
@@ -45,16 +53,9 @@ export function memorySearchUrl(query: string, project: string, kinds: ReadonlyS
     if (observationTypes.length) params.set('obs_type', observationTypes.sort().join(','));
     if (kinds.has('other')) params.set('obs_other', 'true');
   }
-  if (dates.start) params.set('dateStart', dateBound(dates.start, false));
-  if (dates.end) params.set('dateEnd', dateBound(dates.end, true));
+  if (start) params.set('dateStart', start);
+  if (end) params.set('dateEnd', end);
   return `/api/search?${params}`;
-}
-
-function parseMeaningSearch(value: unknown): MeaningSearchProgress | undefined {
-  if (!value || typeof value !== 'object' || !('state' in value) || !isMeaningSearchState(value.state)) return;
-  if (!('indexed' in value) || typeof value.indexed !== 'number' || !Number.isSafeInteger(value.indexed) || value.indexed < 0) return;
-  if (!('total' in value) || typeof value.total !== 'number' || !Number.isSafeInteger(value.total) || value.total < 0) return;
-  return { state: value.state, indexed: value.indexed, total: value.total };
 }
 
 export async function fetchMemorySearchPage(url: string, offset: number, signal: AbortSignal) {
@@ -74,7 +75,7 @@ export async function fetchMemorySearchPage(url: string, offset: number, signal:
   return {
     rows,
     nextOffset: [observations, sessions, prompts].some(kind => kind.length > PAGE_SIZE) ? offset + PAGE_SIZE : null,
-    meaningSearch: parseMeaningSearch(meaningSearch),
+    meaningSearch: isMeaningSearchState(meaningSearch) ? meaningSearch : undefined,
   };
 }
 

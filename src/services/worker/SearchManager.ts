@@ -17,6 +17,7 @@ import { getProjectContext } from '../../utils/project-name.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
+import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
 import { formatDate, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
@@ -568,10 +569,13 @@ export class SearchManager {
     const searchObservations = isCategoryRequested(category, 'observations');
     const searchSessions = isCategoryRequested(category, 'sessions');
     const searchPrompts = isCategoryRequested(category, 'prompts');
+    const keywordOnly = viewer && args.viewer_keyword_only === 'true';
     const recordId = viewer && typeof query === 'string' ? /^#(\d+)$/u.exec(query.trim()) : null;
     // A copied card ID is an exact lookup within the selected kinds and scope.
-    options.recordId = recordId ? Number(recordId[1]) : undefined;
-    options.includeObservationFiles = viewer;
+    delete options.recordId;
+    delete options.includeObservationFiles;
+    if (recordId) options.recordId = Number(recordId[1]);
+    if (viewer) options.includeObservationFiles = true;
 
     if (!query || recordId) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
@@ -587,7 +591,7 @@ export class SearchManager {
       }
     }
     // PATH 2: CHROMA SEMANTIC SEARCH (query text + Chroma available)
-    else if (this.chromaSync) {
+    else if (this.chromaSync && !keywordOnly) {
       let chromaResult: StrategySearchResult | undefined;
       logger.debug('SEARCH', 'Using ChromaDB semantic search', { typeFilter: category || 'all' });
 
@@ -616,6 +620,7 @@ export class SearchManager {
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
           keepCandidateWindow: relevanceOrder,
+          fixedCandidateWindow: viewer,
           ...(relevanceOrder && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
         });
       } catch (chromaError) {
@@ -652,6 +657,7 @@ export class SearchManager {
             keywordRecencyWindow: recencyWindow,
             // Omitted-limit JSON searches keep exposing Chroma's ranked window.
             keepSemanticWindow: candidateOptions.limit === undefined,
+            fixedKeywordWindow: viewer,
           })
           : await this.orchestrator.supplementEmptyCategories(candidates, chromaResult);
         ({ observations, sessions, prompts } = supplemented.results);
@@ -677,7 +683,7 @@ export class SearchManager {
       }
     }
     // Read the same keyword categories when Chroma is absent or its query failed.
-    if (query && !recordId && (!this.chromaSync || chromaFailed)) {
+    if (query && !recordId && (!this.chromaSync || chromaFailed || keywordOnly)) {
       if (!this.chromaSync) {
         logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
       }
@@ -721,7 +727,7 @@ export class SearchManager {
         // PATH 1: filter-only SQLite (no query text; Chroma never consulted)
         searchStrategy = 'filter_only';
         fallbackReason = 'none';
-      } else if (this.chromaSync) {
+      } else if (this.chromaSync && !keywordOnly) {
         // PATH 2: Chroma semantic search. FTS5 answers alone on a Chroma error
         // or when Chroma left every requested category empty. In relevance order
         // 'hybrid' means both legs ranked rows; in date order it means SQLite
@@ -742,7 +748,7 @@ export class SearchManager {
       } else {
         // PATH 3: FTS5 keyword search (Chroma not initialized)
         searchStrategy = 'fts';
-        fallbackReason = 'chroma_not_initialized';
+        fallbackReason = keywordOnly ? 'none' : 'chroma_not_initialized';
       }
       telemetryOut.result_count = totalResults;
       telemetryOut.search_strategy = searchStrategy;
@@ -752,9 +758,11 @@ export class SearchManager {
 
     if (format === 'json' || format === 'export') {
       return {
-        observations: viewer ? viewerMatches(observations, semanticMatches?.observations).map(row => withObservationMedia(row, false)) : observations,
-        sessions: viewer ? viewerMatches(sessions, semanticMatches?.sessions) : sessions,
-        prompts: viewer ? viewerMatches(prompts, semanticMatches?.prompts) : prompts,
+        observations: viewer ? (query ? viewerMatches(observations, semanticMatches?.observations) : observations)
+          .map(row => withObservationMedia(row, false)) : observations,
+        sessions: viewer && query ? viewerMatches(sessions, semanticMatches?.sessions) : sessions,
+        prompts: viewer && query ? viewerMatches(prompts, semanticMatches?.prompts) : prompts,
+        ...(viewer && (chromaFailed || keywordOnly) && { meaningSearch: 'unavailable' satisfies MeaningSearchState }),
         totalResults,
         query: query || ''
       };
