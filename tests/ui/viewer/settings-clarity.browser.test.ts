@@ -141,6 +141,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
       expect(await evaluate(`${status}?.textContent ?? ''`)).toBe('');
       releaseChroma();
       await until(`${status}?.textContent.includes('Chroma に接続')`);
+      expect(await evaluate('document.querySelector(".settings-search-status").textContent')).not.toContain('all-MiniLM-L6-v2');
       expect(await evaluate(`${field(locked)}.disabled`)).toBe(true);
       expect(await evaluate(`!!${reset(locked)}`)).toBe(false);
       expect(probes.length).toBeGreaterThan(0);

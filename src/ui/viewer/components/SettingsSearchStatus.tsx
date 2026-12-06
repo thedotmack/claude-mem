@@ -28,10 +28,7 @@ export function SettingsSearchStatus({ compact }: { compact: boolean }): React.J
   return (
     <div className="settings-search-status">
       {state && <p role="status">{t(SETTINGS_SEARCH_WORDS[state])}</p>}
-      {!compact && <>
-        <p>{t('Embedding model')} <code>all-MiniLM-L6-v2</code></p>
-        <p>{t('Index progress unavailable')}</p>
-      </>}
+      {!compact && <p>{t('Index progress unavailable')}</p>}
     </div>
   );
 }
