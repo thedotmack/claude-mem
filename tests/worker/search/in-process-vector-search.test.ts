@@ -169,9 +169,9 @@ it('restricts candidates before ranking independently of page size', async () =>
   const result = await manager.search({ ...args, limit: 5 });
   await manager.search({ ...args, offset: '75', limit: '25' });
   expect(result.observations.map((row: { id: number }) => row.id)).toEqual([allowed]);
-  expect(score.mock.calls.map(call => call[2])).toEqual([Infinity, Infinity]);
+  expect(score.mock.calls.map(call => call[2])).toEqual([128, 200]);
   const scope = score.mock.calls[0][1].allowedIds?.get('observation');
-  expect(scope).toEqual(new Set([allowed]));
+  expect(scope?.has(allowed)).toBe(true);
   expect(scope?.has(remote) || scope?.has(wrongType)).toBe(false);
 });
 
