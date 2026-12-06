@@ -1,6 +1,20 @@
 import { expect, it } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import ts from 'typescript-compiler-api';
+
+it('keeps observer usage formatting free of nested ternaries', () => {
+  const path = resolve(import.meta.dir, '../../src/ui/viewer/components/ObserverUsagePanel.tsx');
+  const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest);
+  const nested: string[] = [];
+  const visit = (node: ts.Node, insideTernary: boolean): void => {
+    const ternary = ts.isConditionalExpression(node);
+    if (ternary && insideTernary) nested.push(node.getText(source));
+    ts.forEachChild(node, child => visit(child, insideTernary || ternary));
+  };
+  visit(source, false);
+  expect(nested).toEqual([]);
+});
 
 it('ships the usage route and both panels in the installed bundles', () => {
   const bundled = (file: string) => readFileSync(resolve(import.meta.dir, '../../plugin', file), 'utf8');

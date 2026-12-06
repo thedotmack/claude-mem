@@ -23,11 +23,14 @@ function Cost({ amount, partial, words, dollars }: {
   words: ObserverUsageMessages;
   dollars: Intl.NumberFormat;
 }): React.JSX.Element {
-  const value = amount === null
-    ? words.Unknown
-    : amount > 0 && amount < 0.01
-      ? interpolate(words['Less than {amount}'], { amount: dollars.format(0.01) })
-      : dollars.format(amount);
+  let value: string;
+  if (amount === null) {
+    value = words.Unknown;
+  } else if (amount > 0 && amount < 0.01) {
+    value = interpolate(words['Less than {amount}'], { amount: dollars.format(0.01) });
+  } else {
+    value = dollars.format(amount);
+  }
   return (
     <div className="observer-usage-cost">
       <dt>{words['Estimated cost']}</dt>
