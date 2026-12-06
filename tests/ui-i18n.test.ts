@@ -203,3 +203,35 @@ describe('UI language catalogs', () => {
     });
   }
 });
+
+describe('settings schema and message placeholders', () => {
+  it('translates whole settings messages and every schema word in each locale', async () => {
+    const { SETTINGS_SCHEMA } = await import('../src/shared/settings-schema');
+    const { SECTION_WORDS } = await import('../src/ui/viewer/components/ContextSettingsModal');
+    const { SETTING_ISSUE_WORDS } = await import('../src/ui/viewer/components/SettingsField');
+    const { SETTINGS_SEARCH_WORDS } = await import('../src/ui/viewer/components/SettingsSearchStatus');
+    const keys = new Set(Object.values(SETTINGS_SCHEMA).flatMap(field => [
+      field.label, field.help, ...(field.kind === 'select' ? field.options.map(option => option.label) : []),
+    ]));
+    const guidance = 'Set {key} in {settingsFile} or the worker environment.';
+    keys.add(guidance);
+    for (const { title, help } of Object.values(SECTION_WORDS)) { keys.add(title); keys.add(help); }
+    for (const word of [...Object.values(SETTING_ISSUE_WORDS), ...Object.values(SETTINGS_SEARCH_WORDS)]) keys.add(word);
+    keys.add('Set {key} in {settingsFile} or {envKey} in {envFile}.');
+    keys.add('Run {command} to restore a snapshot.');
+    keys.add('Loading settings…');
+    const placeholders = (word: string) => [...word.matchAll(/\{\w+\}/g)].map(match => match[0]).sort();
+    for (const [viewer, settings] of [
+      [viewerZh, settingsZh], [viewerKo, settingsKo], [viewerFr, settingsFr],
+      [viewerPtBr, settingsPtBr], [viewerRu, settingsRu], [viewerJa, settingsJa],
+    ]) {
+      const catalog: Record<string, string> = { ...viewer, ...settings };
+      assert.deepEqual([...keys].filter(key => !catalog[key]), []);
+      for (const key of keys) assert.deepEqual(placeholders(catalog[key]), placeholders(key), key);
+      assert.notEqual(catalog['What the next session receives'], catalog['Loading settings…']);
+    }
+    assert.ok(settingsJa[guidance].indexOf('{settingsFile}') < settingsJa[guidance].indexOf('{key}'));
+    assert.equal(Object.hasOwn(myworkTr, guidance), false);
+    assert.equal(Object.hasOwn(myworkTr, 'What the next session receives'), false);
+  });
+});

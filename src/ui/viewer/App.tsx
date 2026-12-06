@@ -143,7 +143,7 @@ export function App() {
     onDataChanged: queueDataRefresh,
   });
   const {
-    settings, saveSettings, isSaving, saveStatus,
+    settings, saveSettings, isSaving, saveStatus, metadata, isMetadataLoaded, metadataLoadError,
     isLoaded: settingsLoaded, loadError: settingsLoadError, reload: reloadSettings,
   } = useSettings();
   // The settings draft and its save state, above the settings and preview pages so the trip between them keeps both.
@@ -666,7 +666,8 @@ export function App() {
         section={route.section}
         settings={settings}
         isLoaded={settingsLoaded}
-        loadError={settingsLoadError}
+        loadError={settingsLoadError ?? metadataLoadError}
+        metadata={isMetadataLoaded ? metadata : null}
         onRetryLoad={reloadSettings}
         onSave={saveSettings}
         isSaving={isSaving}
@@ -678,6 +679,7 @@ export function App() {
   } else if (route.view === 'context-preview') {
     content = (
       <ContextPreviewPage
+        settings={settings}
         draft={settingsDraft}
         onShowInTimeline={project => {
           // A shortened preview's left-out observations, all of them: the timeline filtered to that project, with no

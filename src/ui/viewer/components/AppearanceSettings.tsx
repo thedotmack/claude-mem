@@ -1,8 +1,8 @@
 import React, { useId } from 'react';
-import { useI18n } from '../../i18n';
+import { LOCALES, LOCALE_NAMES, useI18n } from '../../i18n';
 import type { ResolvedTheme } from '../../theme-choice';
 import {
-  APPEARANCE_WORDS, FONT_CHOICES, FONT_CHOICE_LABELS, PALETTE_THEMES, THEME_PRESETS, THEME_PRESET_LABELS,
+  APPEARANCE_WORDS, DEFAULT_THEME_APPEARANCE, FONT_CHOICES, FONT_CHOICE_LABELS, PALETTE_THEMES, THEME_PRESETS, THEME_PRESET_LABELS,
   type FontChoice, type ThemePreset,
 } from '../../theme-appearance';
 import { useAppearance } from '../hooks/useAppearance';
@@ -14,7 +14,7 @@ import { useAppearance } from '../hooks/useAppearance';
  * this only changes the shared saved value. A palette also picks its own theme (PALETTE_THEMES).
  */
 export function AppearanceSettings({ onThemeChange }: { onThemeChange: (theme: ResolvedTheme) => void }) {
-  const { t } = useI18n();
+  const { t, locale, setLocale } = useI18n();
   const id = useId();
   const { appearance, update } = useAppearance();
   const choosePalette = (preset: ThemePreset) => {
@@ -38,6 +38,20 @@ export function AppearanceSettings({ onThemeChange }: { onThemeChange: (theme: R
           {FONT_CHOICES.map(font => <option key={font} value={font}>{t(FONT_CHOICE_LABELS[font])}</option>)}
         </select>
       </div>
+      <div className="mem-formrow">
+        <label htmlFor={`${id}-language`}>{t('Language')}</label>
+        <select id={`${id}-language`} className="mem-select" value={locale}
+          onChange={event => setLocale(LOCALES.find(choice => choice === event.target.value) ?? 'en')}>
+          {LOCALES.map(choice => <option key={choice} value={choice}>{LOCALE_NAMES[choice]}</option>)}
+        </select>
+      </div>
+      <button type="button" className="mem-textbtn" onClick={() => {
+        const { preset, font } = DEFAULT_THEME_APPEARANCE;
+        update({ preset, font });
+        const theme = PALETTE_THEMES[preset];
+        if (theme) onThemeChange(theme);
+        setLocale('en');
+      }}>{t('Reset appearance and language')}</button>
     </div>
   );
 }

@@ -16,9 +16,9 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
 // The stored counts differ from the defaults, so a clear the form ignored
 // cannot pass for a clear that fell back to the default.
 const COUNT_FIELDS = [
-  { label: 'Observations', key: 'CLAUDE_MEM_CONTEXT_OBSERVATIONS', stored: '75', section: 'Loading' },
-  { label: 'Sessions', key: 'CLAUDE_MEM_CONTEXT_SESSION_COUNT', stored: '20', section: 'Loading' },
-  { label: 'Count', key: 'CLAUDE_MEM_CONTEXT_FULL_COUNT', stored: '3', section: 'Display' },
+  { label: 'Observations', key: 'CLAUDE_MEM_CONTEXT_OBSERVATIONS', stored: '75', section: 'What the next session receives' },
+  { label: 'Sessions', key: 'CLAUDE_MEM_CONTEXT_SESSION_COUNT', stored: '20', section: 'What the next session receives' },
+  { label: 'Full observations count', key: 'CLAUDE_MEM_CONTEXT_FULL_COUNT', stored: '3', section: 'What the next session receives' },
 ] as const;
 
 (chromeExecutablePath ? it : it.skip)('saves the shipped default when a count field is cleared', async () => {

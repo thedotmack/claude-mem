@@ -2,7 +2,8 @@ import { expect, it } from 'bun:test';
 import {
   chromeExecutablePath, connectToPage, failOnCiWithoutChrome, type DevToolsPage, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
-import { DEFAULT_SETTINGS } from '../../../src/ui/viewer/constants/settings';
+import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager';
+const DEFAULT_SETTINGS = SettingsDefaultsManager.getAllDefaults();
 import { SECTION_WORDS, categoryLabel } from '../../../src/ui/viewer/components/ContextSettingsModal';
 import { SETTINGS_SECTIONS } from '../../../src/ui/viewer/utils/settings-form';
 import { contextPreviewHash, settingsHash, timelineHash } from '../../../src/ui/viewer/utils/memory-route';
@@ -197,7 +198,7 @@ const english = (words: string) => words;
 
     expect(layout).toEqual({
       title: 'Memory settings', crumb: 'Memory', crumbHref: timelineHash(),
-      categories: SETTINGS_SECTIONS.map(section => settingsHash(section)), current: 'Loading', shownPanels: ['Loading'], dialogs: 0,
+      categories: SETTINGS_SECTIONS.map(section => settingsHash(section)), current: 'What the next session receives', shownPanels: ['What the next session receives'], dialogs: 0,
     });
     expect(clean).toEqual({ changes: 'No changes to save.', saveDimmed: 'true', saveDisabled: false });
     expect(unloadWhenClean).toBe(false);
@@ -269,12 +270,12 @@ const english = (words: string) => words;
     }
     await setWidth(page, 1440);
     const historyBefore = await evaluate('history.length');
-    await evaluate(showSection('Display'));
-    await until(page, `location.hash === ${JSON.stringify(settingsHash('display'))}`, 'Choosing Display');
+    await evaluate(showSection('What the next session receives'));
+    await until(page, `location.hash === ${JSON.stringify(settingsHash('next-session'))}`, 'Choosing Display');
     const fromColumn = { ...(await shown()), history: await evaluate('history.length') };
     // Deep in a long category, another one opens at its heading, not part-way down.
-    await evaluate(showSection('AI provider'));
-    await until(page, `location.hash === ${JSON.stringify(settingsHash('provider'))}`, 'Choosing AI provider');
+    await evaluate(showSection('Record and summarize'));
+    await until(page, `location.hash === ${JSON.stringify(settingsHash('record-and-summarize'))}`, 'Choosing AI provider');
     await evaluate(`(() => { const box = document.querySelector('.mem-scroll'); box.scrollTop = box.scrollHeight; })()`); await page.settle();
     const deepInProvider = await scrolled();
     await evaluate(showSection('Advanced'));
@@ -311,7 +312,7 @@ const english = (words: string) => words;
     const byAddress = await shown();
     const entriesBeforeUnknown = await evaluate('history.length');
     await evaluate(`location.hash = '#/settings/no-such-category'`);
-    await until(page, `document.querySelector('.settings-category-select select')?.value === 'loading'`, 'Opening an unknown category');
+    await until(page, `document.querySelector('.settings-category-select select')?.value === 'start'`, 'Opening an unknown category');
     await page.settle();
     const unknown = { ...(await shown()), history: await evaluate('history.length') };
     // From the first category itself (the category shown does not change), the address is still put right.
@@ -321,14 +322,14 @@ const english = (words: string) => words;
 
     const desktop = { column: true, select: false, preview: true, previewHref: contextPreviewHash() };
     expect(widths).toEqual({ 1440: desktop, 1024: desktop, 768: desktop });
-    expect(fromColumn).toEqual({ hash: settingsHash('display'), panel: ['Display'], select: 'display', current: 'Display', history: historyBefore });
+    expect(fromColumn).toEqual({ hash: settingsHash('next-session'), panel: ['What the next session receives'], select: 'next-session', current: 'What the next session receives', history: historyBefore });
     expect(deepInProvider.top).toBeGreaterThan(0);
     expect(advancedOpened).toEqual({ top: 0, headingInView: true });
     expect(phone).toEqual({ column: false, select: true, preview: true, previewHref: contextPreviewHash() });
     expect(label).toBe('Settings category');
     // Every category by its own words, Images with whether images are kept (the saved settings keep them by default).
     expect(options).toEqual(SETTINGS_SECTIONS.map(section => categoryLabel(section, true, english)));
-    expect(options).not.toEqual(SETTINGS_SECTIONS.map(section => SECTION_WORDS[section].title(english)));
+    expect(options).not.toEqual(SETTINGS_SECTIONS.map(section => SECTION_WORDS[section].title));
     expect(fromSelect).toEqual({ hash: settingsHash('backups'), panel: ['Backups'], select: 'backups', current: 'Backups', history: historyBefore });
     expect(runsPast).toEqual([]);
     expect(previewSideways).toEqual({ page: false, box: false });
@@ -337,7 +338,7 @@ const english = (words: string) => words;
     expect(unwrappedText).toEqual({ scrolls: true, focusable: true });
     expect(byAddress).toMatchObject({ hash: '#/settings/advanced', panel: ['Advanced'] });
     // An unknown category opens the first, and the address is put right in place (no new history entry).
-    const corrected = { hash: settingsHash(SETTINGS_SECTIONS[0]), panel: [SECTION_WORDS[SETTINGS_SECTIONS[0]].title(english)], select: SETTINGS_SECTIONS[0] };
+    const corrected = { hash: settingsHash(SETTINGS_SECTIONS[0]), panel: [SECTION_WORDS[SETTINGS_SECTIONS[0]].title], select: SETTINGS_SECTIONS[0] };
     expect(unknown).toMatchObject({ ...corrected, history: entriesBeforeUnknown + 1 });
     expect(unknownAgain).toMatchObject({ ...corrected, history: entriesBeforeUnknown + 2 });
   } finally {
@@ -359,10 +360,10 @@ const english = (words: string) => words;
     chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-settings-trip-');
     page = await connectLoadedSettings(chrome, server.url.href);
     const { evaluate, settle } = page;
-    const count = `${field('Count')}.querySelector('input')`;
+    const count = `${field('Full observations count')}.querySelector('input')`;
     const footerLine = () => evaluate(`document.querySelector('.settings-changes')?.textContent ?? document.querySelector('.save-status').textContent`);
-    await evaluate(showSection('Display'));
-    await until(page, `location.hash === ${JSON.stringify(settingsHash('display'))}`, 'Choosing Display');
+    await evaluate(showSection('What the next session receives'));
+    await until(page, `location.hash === ${JSON.stringify(settingsHash('next-session'))}`, 'Choosing Display');
     await evaluate(setValue(count, '5')); await settle();
     const before = await footerLine();
 
@@ -374,7 +375,7 @@ const english = (words: string) => words;
     // A full page load from the preview still asks: the draft is unsaved.
     const unloadOnPreview = await evaluate(BEFOREUNLOAD_STOPS);
     await evaluate(`document.querySelector('.mem-crumbs a').click()`);
-    await until(page, `location.hash === ${JSON.stringify(settingsHash('display'))} && !!document.querySelector('.settings-page')`, 'Going back to Display');
+    await until(page, `location.hash === ${JSON.stringify(settingsHash('next-session'))} && !!document.querySelector('.settings-page')`, 'Going back to Display');
     const back = { value: await evaluate(`${count}.value`), line: await footerLine(), question: await evaluate(`!!document.querySelector('.inline-confirm')`) };
 
     await evaluate('document.querySelector(".save-btn").click()');
@@ -398,7 +399,7 @@ const english = (words: string) => words;
     const leftForTimeline = await evaluate(`({ projects: window.timelineProjects, hash: location.hash })`);
 
     expect(before).toBe('1 unsaved change');
-    expect(onPreview).toEqual({ hash: contextPreviewHash(), question: false, title: 'Saved context preview', crumb: 'Memory settings', crumbHref: settingsHash('display') });
+    expect(onPreview).toEqual({ hash: contextPreviewHash(), question: false, title: 'Saved context preview', crumb: 'Memory settings', crumbHref: settingsHash('next-session') });
     expect(unloadOnPreview).toBe(true);
     expect(back).toEqual({ value: '5', line: '1 unsaved change', question: false });
     expect(saved).toMatch(/^Saved at /);
@@ -411,7 +412,7 @@ const english = (words: string) => words;
   }
 }, 80000); // This file's bound for every test: Chrome's 30 s start, then the page's 10 s waits (until), each under it.
 
-(chromeExecutablePath ? it : it.skip)('shows a secret only while asked, locks read-only fields, and sizes the preview from what it returned', async () => {
+(chromeExecutablePath ? it : it.skip)('reports a configured secret without showing its value, locks read-only fields, and sizes the preview from what it returned', async () => {
   const { server, ready } = serveSettingsFixture({
     settings: { CLAUDE_MEM_PROVIDER: 'gemini', CLAUDE_MEM_GEMINI_API_KEY: 'owned-secret', CLAUDE_CODE_PATH: '/opt/owned/claude' },
     post: () => Response.json({ success: true }),
@@ -423,22 +424,18 @@ const english = (words: string) => words;
   try {
     chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-settings-fields-');
     page = await connectLoadedSettings(chrome, server.url.href);
-    const { evaluate, settle } = page;
+    const { evaluate } = page;
 
-    await evaluate(showSection('AI provider'));
+    await evaluate(showSection('Record and summarize'));
     await until(page, `!!${field('Gemini API Key')}`, 'Choosing AI provider');
     const key = `${field('Gemini API Key')}.querySelector('input')`;
-    const toggle = `${field('Gemini API Key')}.querySelector('.field-secret-toggle')`;
-    const secret = async () => evaluate(`({ type: ${key}.type, pressed: ${toggle}.getAttribute('aria-pressed'), name: ${toggle}.getAttribute('aria-label') })`);
-    const hidden = await secret();
-    await evaluate(`${toggle}.click()`); await settle();
-    const shown = await secret();
-    await evaluate(`${toggle}.click()`); await settle();
-    const hiddenAgain = await secret();
+    const credential = await evaluate(`({ type: ${key}.type, value: ${key}.value,
+      configured: ${field('Gemini API Key')}.textContent.includes('Credential configured'),
+      leaked: document.body.textContent.includes('owned-secret') })`);
 
     await evaluate(showSection('Advanced'));
     await until(page, `location.hash === ${JSON.stringify(settingsHash('advanced'))}`, 'Choosing Advanced');
-    const cliPath = `${field('Claude Code CLI path')}.querySelector('input')`;
+    const cliPath = `${field('Claude executable')}.querySelector('input')`;
     await evaluate(`${cliPath}.focus()`);
     const readOnly = await evaluate(`({
       readOnly: ${cliPath}.readOnly, value: ${cliPath}.value, lock: !!${cliPath}.parentElement.querySelector('svg'),
@@ -465,10 +462,8 @@ const english = (words: string) => words;
     await until(page, `!!document.querySelector('#left-settings')`, 'Showing all in the timeline');
     const afterShowAll = await evaluate(`({ projects: window.timelineProjects, hash: location.hash })`);
 
-    expect(hidden).toEqual({ type: 'password', pressed: 'false', name: 'Show Gemini API Key' });
-    expect(shown).toEqual({ type: 'text', pressed: 'true', name: 'Show Gemini API Key' });
-    expect(hiddenAgain).toEqual(hidden);
-    expect(readOnly).toEqual({ readOnly: true, value: '/opt/owned/claude', lock: true, focused: true, labelled: 'Claude Code CLI path' });
+    expect(credential).toEqual({ type: 'password', value: '', configured: true, leaked: false });
+    expect(readOnly).toEqual({ readOnly: true, value: '/opt/owned/claude', lock: true, focused: true, labelled: 'Claude executable' });
     // Exact counts of what the preview returned: its three rows and the text as shown (no ANSI codes, no note).
     expect(preview.size).toBe(`3 observations shown · ${[...preview.shownText].length} characters`);
     expect(preview).toMatchObject({
@@ -587,7 +582,7 @@ const previewOf = (project: string, rows: number) => [
     const input = (label: string) => `${field(label)}.querySelector('input')`;
     const cleared: Record<string, unknown> = {};
     for (const [section, label] of [['Backups', 'Interval (hours)'], ['Backups', 'Snapshots to keep'],
-      ['AI provider', 'OpenRouter Model'], ['AI provider', 'App Name (Optional)']] as const) {
+      ['Record and summarize', 'OpenRouter Model'], ['Record and summarize', 'App Name (Optional)']] as const) {
       await evaluate(showSection(section)); await settle();
       await evaluate(setValue(input(label), '')); await settle();
       cleared[label] = await evaluate(`({ value: ${input(label)}.value, placeholder: ${input(label)}.placeholder })`);
@@ -711,8 +706,8 @@ const previewOf = (project: string, rows: number) => [
     const desktop = await look();
     // The longest category on a phone: the footer still sits at the foot of the window.
     await setWidth(page, 390);
-    await evaluate(choose(`document.querySelector('.settings-category-select select')`, 'provider'));
-    await until(page, `location.hash === ${JSON.stringify(settingsHash('provider'))}`, 'Choosing AI provider');
+    await evaluate(choose(`document.querySelector('.settings-category-select select')`, 'record-and-summarize'));
+    await until(page, `location.hash === ${JSON.stringify(settingsHash('record-and-summarize'))}`, 'Choosing AI provider');
     await settle();
     const longPhone = { ...(await look()), pageTaller: await evaluate(`(() => { const box = document.querySelector('.mem-scroll'); return box.scrollHeight > box.clientHeight; })()`) };
     await evaluate(`document.querySelector('.save-btn').click()`); await settle();
@@ -728,7 +723,7 @@ const previewOf = (project: string, rows: number) => [
     const refused = {
       status: 'Could not load settings.DetailsHTTP 403Retry', alert: 'Could not load settings.', changes: null,
       fieldsDisabled: true, saveDisabled: true, footerInView: true, preview: contextPreviewHash(),
-      hints: [], options: SETTINGS_SECTIONS.map(section => SECTION_WORDS[section].title(english)),
+      hints: [], options: SETTINGS_SECTIONS.map(section => SECTION_WORDS[section].title),
     };
     expect(desktop).toEqual(refused);
     expect(longPhone).toEqual({ ...refused, pageTaller: true });

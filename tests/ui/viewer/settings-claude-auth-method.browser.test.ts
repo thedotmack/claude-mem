@@ -6,7 +6,7 @@ import { connectLoadedSettings, launchSettingsFixture, serveSettingsFixture, sho
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-save regression tests.');
 
-(chromeExecutablePath ? it : it.skip)('shows, changes and saves CLAUDE_MEM_CLAUDE_AUTH_METHOD from both Claude branches (#4598)', async () => {
+(chromeExecutablePath ? it : it.skip)('shows, changes and saves CLAUDE_MEM_CLAUDE_AUTH_METHOD once for both Claude selections (#4598)', async () => {
     let posted: any;
     const { server, ready } = serveSettingsFixture({
       settings: { CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key' },
@@ -23,20 +23,18 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
       const { evaluate, settle } = page;
       const deadline = Date.now() + 10000;
       // The provider's select is in "AI provider"; the fallback's, the one changed below, in "Fallbacks".
-      await evaluate(showSection('AI provider'));
+      await evaluate(showSection('Record and summarize'));
       await settle();
       const authSelects = '[...document.querySelectorAll(".form-field")].filter(x=>x.textContent.startsWith("Claude Auth Method")).map(x=>x.querySelector("select"))';
       // The provider dropdowns' Claude options (other selects also carry a "claude" value, e.g. source filters).
       const claudeLabels = '[...document.querySelectorAll(\'option[value="claude"]\')].map(o=>o.textContent).filter(t=>t.startsWith("Claude ("))';
-      while ((await evaluate(`${authSelects}.length`)) !== 2) {
+      while ((await evaluate(`${authSelects}.length`)) !== 1) {
         if (Date.now() > deadline) throw new Error('Auth method selects did not render');
         await Bun.sleep(10);
       }
       const loaded = { values: await evaluate(`${authSelects}.map(s=>s.value)`), labels: await evaluate(claudeLabels) };
       // Change the FALLBACK select: both selects and both labels follow the one setting.
-      await evaluate(showSection('Fallbacks'));
-      await settle();
-      await evaluate(`(() => { const s = ${authSelects}[1]; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'gateway'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await evaluate(`(() => { const s = ${authSelects}[0]; Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(s, 'gateway'); s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await settle();
       const changed = { values: await evaluate(`${authSelects}.map(s=>s.value)`), labels: await evaluate(claudeLabels) };
       await evaluate('document.querySelector(".save-btn").click()');
@@ -45,8 +43,8 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
         await Bun.sleep(10);
       }
       expect({ loaded, changed, saved: posted.CLAUDE_MEM_CLAUDE_AUTH_METHOD }).toEqual({
-        loaded: { values: ['api-key', 'api-key'], labels: ['Claude (uses an API key)', 'Claude (uses an API key)'] },
-        changed: { values: ['gateway', 'gateway'], labels: ['Claude (via a gateway)', 'Claude (via a gateway)'] },
+        loaded: { values: ['api-key'], labels: ['Claude (uses an API key)', 'Claude (uses an API key)'] },
+        changed: { values: ['gateway'], labels: ['Claude (via a gateway)', 'Claude (via a gateway)'] },
         saved: 'gateway',
       });
     } finally {

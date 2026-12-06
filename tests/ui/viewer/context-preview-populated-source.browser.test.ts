@@ -11,9 +11,8 @@ for (const source of ['codex', 'opencode']) {
         import React from 'react';
         import { createRoot } from 'react-dom/client';
         import { useContextPreview } from './src/ui/viewer/hooks/useContextPreview';
-        import { DEFAULT_SETTINGS } from './src/ui/viewer/constants/settings';
         let current;
-        function Probe() { current = useContextPreview(DEFAULT_SETTINGS); return null; }
+        function Probe() { current = useContextPreview({ CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES: 'false' }); return null; }
         createRoot(document.getElementById('root')).render(<Probe />);
         (async () => {
           try {

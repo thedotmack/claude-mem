@@ -2,10 +2,12 @@ import {
   compileBrowserFixture, connectToPage, launchChrome, readViewerTemplateStyles,
   scriptResponse, withTimeout, type OwnedChrome,
 } from '../../helpers/chrome-devtools';
+import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager';
+import { SETTING_KEYS, SETTINGS_SCHEMA } from '../../../src/shared/settings-schema';
 import { settingsHash } from '../../../src/ui/viewer/utils/memory-route';
 
 /** Where every settings fixture opens: the settings page on its first category, as the bar's "…" > Settings does. */
-export const SETTINGS_START_HASH = settingsHash('loading');
+export const SETTINGS_START_HASH = settingsHash('next-session');
 
 /**
  * The settings and preview pages wired as App wires them: useSettings, the draft held above both pages
@@ -31,11 +33,11 @@ export function compileSettingsFixture(script = "fetch('/ready');"): string {
     localStorage.setItem(starCountStorageKey('thedotmack', 'claude-mem'), JSON.stringify({ count: 1, readAt: Date.now() }));
     function Page({ route, state, draft }) {
       if (route.view === 'settings') {
-        return <SettingsPage section={route.section} settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError}
-          onRetryLoad={state.reload} onSave={state.saveSettings} isSaving={state.isSaving} saveStatus={state.saveStatus} draft={draft} onThemeChange={() => {}} />;
+        return <SettingsPage section={route.section} settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError ?? state.metadataLoadError}
+          metadata={state.isMetadataLoaded ? state.metadata : null} onRetryLoad={state.reload} onSave={state.saveSettings} isSaving={state.isSaving} saveStatus={state.saveStatus} draft={draft} onThemeChange={() => {}} />;
       }
       if (route.view === 'context-preview') {
-        return <ContextPreviewPage draft={draft} onShowInTimeline={project => window.timelineProjects.push(project)} />;
+        return <ContextPreviewPage settings={state.settings} draft={draft} onShowInTimeline={project => window.timelineProjects.push(project)} />;
       }
       return <p id="left-settings">{route.view}</p>;
     }
@@ -76,6 +78,7 @@ export function serveSettingsFixture(options: {
   /** GET /api/projects; empty by default, so the preview has no project. */
   projects?: { projects: string[]; sources: string[]; projectsBySource: Record<string, string[]> };
 }) {
+  const defaults = SettingsDefaultsManager.getAllDefaults();
   const bundle = compileSettingsFixture(options.script);
   const html = settingsFixtureHtml();
   let markReady!: () => void;
@@ -86,9 +89,21 @@ export function serveSettingsFixture(options: {
     if (path === '/ready') { markReady(); return new Response('ready'); }
     if (path === '/api/settings' && request.method === 'POST') return options.post(request);
     if (path === '/api/settings') return typeof options.settings === 'function'
-      ? options.settings() : Response.json(options.settings);
+      ? options.settings() : Response.json({ ...defaults, ...options.settings });
     if (path === '/api/projects') return Response.json(options.projects ?? { projects: [], sources: [], projectsBySource: {} });
-    return await options.route?.(request) ?? new Response(html, { headers: { 'Content-Type': 'text/html' } });
+    const response = await options.route?.(request);
+    if (response) return response;
+    if (path === '/api/settings/metadata') return Response.json({
+      defaults: Object.fromEntries(SETTING_KEYS.filter(key => !SETTINGS_SCHEMA[key].secret).map(key => [key, defaults[key]])),
+      envOverriddenKeys: [],
+      fileOnlyKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].fileOnly),
+      restartRequiredKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].restart),
+      restartPendingKeys: [],
+      configuredSecretKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret && typeof options.settings !== 'function'
+        && Boolean(Object.getOwnPropertyDescriptor(options.settings, key)?.value)),
+    });
+    if (path === '/api/chroma/status') return Response.json({ status: 'disabled' });
+    return new Response(html, { headers: { 'Content-Type': 'text/html' } });
   } });
   return { server, ready };
 }
