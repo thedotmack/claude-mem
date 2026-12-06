@@ -13,15 +13,21 @@ type HostProcess = Pick<Bun.Subprocess, 'pid' | 'send' | 'kill' | 'exited'>;
 type ReceiveReply = (reply: EmbeddingHostReply, host: HostProcess) => void;
 type Vectors = Extract<EmbeddingHostReply, { type: 'result' }>['vectors'];
 
+const HOST_REQUEST_TIMEOUT_MS = 180_000;
+// Leave room for the indexer's batch even while query callers are saturated.
+const REQUEST_LIMITS = { embedQuery: 8, embedDocuments: 1 } satisfies Record<EmbeddingHostInput['type'], number>;
+
 interface PendingEmbedding {
+  timer: ReturnType<typeof setTimeout>;
   resolve(vectors: Vectors): void;
   reject(error: Error): void;
 }
 
 export class EmbeddingService {
-  private currentState: MeaningSearchState = 'loading';
+  private currentState: MeaningSearchState = 'standby';
   private readonly listeners = new Set<(state: MeaningSearchState) => void>();
   private readonly pending = new Map<number, PendingEmbedding>();
+  private readonly activeRequests = { embedQuery: 0, embedDocuments: 0 };
   private nextId = 0;
   private host: HostProcess | null = null;
   private starting: Promise<HostProcess> | null = null;
@@ -35,6 +41,7 @@ export class EmbeddingService {
   constructor(private readonly options: {
     model: EmbeddingModelName;
     idleMs?: number;
+    requestTimeoutMs?: number;
     spawnHost?: (receive: ReceiveReply) => HostProcess;
   }) {}
 
@@ -71,23 +78,34 @@ export class EmbeddingService {
   }
 
   private async request(input: EmbeddingHostInput): Promise<Vectors> {
+    if (this.disposed) throw new Error('Embedding service was disposed');
+    if (this.failure) throw this.failure;
+    if (this.activeRequests[input.type] >= REQUEST_LIMITS[input.type]) throw new Error('Search model is busy');
+    this.activeRequests[input.type]++;
     clearTimeout(this.idleTimer);
-    const host = await this.getHost();
-    if (this.host !== host) throw this.failure ?? new Error('Embedding service was disposed');
-    const request: EmbeddingHostRequest = { ...input, id: ++this.nextId };
-    return new Promise((resolve, reject) => {
-      this.pending.set(request.id, { resolve, reject });
-      try {
-        host.send(request);
-      } catch (error) {
-        this.fail(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
+    try {
+      const host = await this.getHost();
+      if (this.host !== host) throw this.failure ?? new Error('Embedding service was disposed');
+      const request: EmbeddingHostRequest = { ...input, id: ++this.nextId };
+      return await new Promise((resolve, reject) => {
+        // This covers host processing, including a cold model load. It outlives
+        // an individual search's shorter wait for a result.
+        const timer = setTimeout(() => this.fail(new Error('Embedding host exceeded its processing deadline')),
+          this.options.requestTimeoutMs ?? HOST_REQUEST_TIMEOUT_MS);
+        timer.unref();
+        this.pending.set(request.id, { timer, resolve, reject });
+        try {
+          host.send(request);
+        } catch (error) {
+          this.fail(error instanceof Error ? error : new Error(String(error)));
+        }
+      });
+    } finally {
+      this.activeRequests[input.type]--;
+    }
   }
 
   private async getHost(): Promise<HostProcess> {
-    if (this.disposed) throw new Error('Embedding service was disposed');
-    if (this.failure) throw this.failure;
     if (this.host) return this.host;
     this.starting ??= this.startHost().catch(error => {
       this.fail(error instanceof Error ? error : new Error(String(error)));
@@ -103,6 +121,7 @@ export class EmbeddingService {
     const receive: ReceiveReply = (reply, host) => this.receiveReply(reply, host);
     let host: HostProcess;
     if (this.options.spawnHost) {
+      this.setState('loading');
       supervisor.assertCanSpawn('embedding host');
       host = this.options.spawnHost(receive);
     } else {
@@ -112,9 +131,10 @@ export class EmbeddingService {
         if (!runtime.ok) throw new Error(runtime.reason);
         this.runtimeDir = runtime.dir;
       }
-      this.hostEntry ??= await this.resolveHostEntry(this.runtimeDir);
       if (this.disposed) throw new Error('Embedding service was disposed');
       this.setState('loading');
+      this.hostEntry ??= await this.resolveHostEntry(this.runtimeDir);
+      if (this.disposed) throw new Error('Embedding service was disposed');
       supervisor.assertCanSpawn('embedding host');
       host = Bun.spawn([
         process.execPath, this.hostEntry, this.options.model, this.runtimeDir, join(resolveDataDir(), 'models'),
@@ -149,6 +169,7 @@ export class EmbeddingService {
       this.fail(new Error(reply.message));
       return;
     }
+    clearTimeout(pending.timer);
     this.pending.delete(reply.id);
     if (this.pending.size === 0) this.scheduleIdle();
     this.setState('ready');
@@ -174,19 +195,19 @@ export class EmbeddingService {
     this.idleTimer = setTimeout(() => {
       if (this.pending.size > 0) return;
       const retired = this.retireHost();
-      this.setState('loading');
+      this.setState('standby');
       void retired.catch(error => this.fail(error));
     }, this.options.idleMs ?? 300_000);
     this.idleTimer.unref();
   }
 
-  private retireHost(): Promise<void> {
+  private retireHost(signal?: 'SIGKILL'): Promise<void> {
     clearTimeout(this.idleTimer);
     const host = this.host;
     this.host = null;
     if (host) {
       this.retiring = (async () => {
-        host.kill();
+        host.kill(signal);
         await host.exited;
       })();
     }
@@ -194,7 +215,10 @@ export class EmbeddingService {
   }
 
   private rejectPending(error: Error): void {
-    for (const pending of this.pending.values()) pending.reject(error);
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
     this.pending.clear();
   }
 
@@ -202,7 +226,7 @@ export class EmbeddingService {
     if (this.failure || this.disposed) return;
     this.failure = error;
     this.rejectPending(error);
-    void this.retireHost().catch(() => {
+    void this.retireHost('SIGKILL').catch(() => {
       // The supervisor still tracks a child if termination failed.
     });
     this.setState('unavailable');
@@ -211,7 +235,7 @@ export class EmbeddingService {
   async dispose(): Promise<void> {
     this.disposed = true;
     this.rejectPending(new Error('Embedding service was disposed'));
-    if (this.currentState === 'ready') this.setState('loading');
+    if (this.currentState === 'ready') this.setState('standby');
     await this.retireHost();
   }
 }

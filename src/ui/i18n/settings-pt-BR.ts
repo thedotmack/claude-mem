@@ -1,4 +1,6 @@
-export const settingsPtBr: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = {
   'never': 'nunca',
   'Loading backup status...': 'Carregando o status do backup...',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Os backups estão desativados. Ative as cópias automáticas, salve e reinicie o worker.',
@@ -34,6 +36,7 @@ export const settingsPtBr: Record<string, string> = {
   '{indexed} of {total} records indexed': '{indexed} de {total} registros indexados',
   'Search status could not be loaded': 'Não foi possível carregar o status da busca',
   'Search by meaning is off': 'A busca por significado está desativada',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'A busca por significado inicia sob demanda',
   'Installing the search model runtime': 'Instalando o ambiente de execução do modelo de busca',
   'Search by meaning is getting ready': 'Preparando a busca por significado',
   'Search by meaning is ready': 'A busca por significado está pronta',

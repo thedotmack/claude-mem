@@ -1,12 +1,12 @@
 import { afterEach, expect, it } from 'bun:test';
 import { EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
 import { getSupervisor } from '../../../src/supervisor/index.js';
-import type { MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
+import { meaningSearchNotice, type MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
 
 const FAKE_HOST = `
   process.on('message', ({ id, text, texts }) => {
     if (text === 'crash') process.exit(17);
-    if (text === 'hang') return;
+    if (text === 'hang' || texts?.[0] === 'hang') return;
     const vectors = texts ? texts.map(() => [Float32Array.of(1)]) : [Float32Array.of(Number(text))];
     if (text === '1') setTimeout(() => process.send({ type: 'result', id, vectors }), 25);
     else process.send({ type: 'result', id, vectors });
@@ -23,10 +23,10 @@ afterEach(async () => {
   }
 });
 
-function setup(idleMs?: number): EmbeddingService {
+function setup(options: { idleMs?: number; requestTimeoutMs?: number } = {}): EmbeddingService {
   return service = new EmbeddingService({
     model: 'multilingual-e5-small',
-    idleMs,
+    ...options,
     spawnHost: ipc => {
       const child = Bun.spawn([process.execPath, '-e', FAKE_HOST], { ipc, stdio: ['ignore', 'ignore', 'inherit'] });
       hosts.push(child);
@@ -46,9 +46,10 @@ it('resolves concurrent requests by ID across IPC', async () => {
 });
 
 it('exits when idle, unregisters its PID, and starts a new host on demand', async () => {
-  const embeddings = setup(50);
+  const embeddings = setup({ idleMs: 50 });
   const states: MeaningSearchState[] = [];
   const unsubscribe = embeddings.onStateChange(state => states.push(state));
+  expect(embeddings.state()).toBe('standby');
   await embeddings.embedQuery('1');
   expect(embeddings.state()).toBe('ready');
   const [first] = hosts;
@@ -56,13 +57,43 @@ it('exits when idle, unregisters its PID, and starts a new host on demand', asyn
   expect(registry.getAll()).toContainEqual(expect.objectContaining({ pid: first.pid, type: 'embedding-host' }));
   await first.exited;
   expect(registry.getAll().some(record => record.pid === first.pid)).toBe(false);
-  expect(embeddings.state()).toBe('loading');
+  expect(embeddings.state()).toBe('standby');
+  expect(meaningSearchNotice({ state: embeddings.state(), indexed: 1, total: 1 })).toContain('starts on demand');
 
   expect(await embeddings.embedQuery('2')).toEqual(Float32Array.of(2));
   expect(hosts).toHaveLength(2);
   expect(hosts[1].pid).not.toBe(first.pid);
-  expect(states).toEqual(['ready', 'loading', 'ready']);
+  expect(states).toEqual(['loading', 'ready', 'standby', 'loading', 'ready']);
   unsubscribe();
+});
+
+it('bounds concurrent queries and still admits the indexing batch', async () => {
+  const embeddings = setup();
+  await embeddings.embedQuery('2');
+  const queued = Promise.allSettled(Array.from({ length: 8 }, () => embeddings.embedQuery('hang')));
+  await expect(embeddings.embedQuery('3')).rejects.toThrow('Search model is busy');
+  expect(await embeddings.embedDocuments(['document'])).toEqual([[Float32Array.of(1)]]);
+  await embeddings.dispose();
+  expect(await queued).toHaveLength(8);
+});
+
+it('reaps a live host that misses its processing deadline and rejects all requests once', async () => {
+  const embeddings = setup({ requestTimeoutMs: 200 });
+  await embeddings.embedQuery('2');
+  const states: MeaningSearchState[] = [];
+  embeddings.onStateChange(state => states.push(state));
+  const [host] = hosts;
+  const settled = await Promise.race([
+    Promise.allSettled([embeddings.embedQuery('hang'), embeddings.embedDocuments(['hang'])]),
+    Bun.sleep(1_000).then(() => 'Embedding requests are still pending'),
+  ]);
+  const failure = new Error('Embedding host exceeded its processing deadline');
+  expect(settled).toEqual(Array(2).fill({ status: 'rejected', reason: failure }));
+  await host.exited;
+  expect(getSupervisor().getRegistry().getAll().some(record => record.pid === host.pid)).toBe(false);
+  await expect(embeddings.embedQuery('2')).rejects.toThrow(failure.message);
+  expect(states).toEqual(['unavailable']);
+  expect(hosts).toHaveLength(1);
 });
 
 it('rejects all pending calls on a crash and reports unavailable once', async () => {
@@ -73,7 +104,7 @@ it('rejects all pending calls on a crash and reports unavailable once', async ()
   expect(results).toEqual(Array(2).fill({ status: 'rejected', reason: new Error('Embedding host exited with code 17') }));
   expect(embeddings.unavailableReason()).toBe('Embedding host exited with code 17');
   await expect(embeddings.embedQuery('2')).rejects.toThrow('Embedding host exited with code 17');
-  expect(states).toEqual(['unavailable']);
+  expect(states).toEqual(['loading', 'unavailable']);
   expect(hosts).toHaveLength(1);
 });
 

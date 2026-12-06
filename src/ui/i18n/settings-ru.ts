@@ -1,4 +1,6 @@
-export const settingsRu: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
   'never': 'никогда',
   'Loading backup status...': 'Загрузка статуса резервной копии…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Резервное копирование не запущено. Включите автоматические снапшоты, сохраните и перезапустите воркер.',
@@ -34,6 +36,7 @@ export const settingsRu: Record<string, string> = {
   '{indexed} of {total} records indexed': 'Проиндексировано записей: {indexed} из {total}',
   'Search status could not be loaded': 'Не удалось загрузить состояние поиска',
   'Search by meaning is off': 'Поиск по смыслу выключен',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'Поиск по смыслу запускается по запросу',
   'Installing the search model runtime': 'Устанавливается среда выполнения модели поиска',
   'Search by meaning is getting ready': 'Поиск по смыслу готовится к работе',
   'Search by meaning is ready': 'Поиск по смыслу готов к работе',

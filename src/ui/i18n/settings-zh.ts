@@ -1,4 +1,6 @@
-export const settingsZh: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsZh: Record<string, string> & MeaningSearchTranslations = {
   'never': '从未',
   'Loading backup status...': '正在加载备份状态…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': '备份尚未运行。请开启自动快照、保存设置，然后重启后台服务。',
@@ -34,6 +36,7 @@ export const settingsZh: Record<string, string> = {
   '{indexed} of {total} records indexed': '已为 {total} 条记录中的 {indexed} 条建立索引',
   'Search status could not be loaded': '无法加载搜索状态',
   'Search by meaning is off': '按含义搜索已关闭',
+  [MEANING_SEARCH_STATE_WORDS.standby]: '按含义搜索将在需要时启动',
   'Installing the search model runtime': '正在安装搜索模型的运行环境',
   'Search by meaning is getting ready': '按含义搜索正在准备中',
   'Search by meaning is ready': '按含义搜索已就绪',

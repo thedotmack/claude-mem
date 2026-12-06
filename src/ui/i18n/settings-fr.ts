@@ -1,4 +1,6 @@
-export const settingsFr: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
   'never': 'Jamais',
   'Loading backup status...': 'Chargement de l’état des sauvegardes…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Les sauvegardes ne sont pas actives. Activez les instantanés automatiques, enregistrez les paramètres, puis redémarrez le processus en arrière-plan.',
@@ -34,6 +36,7 @@ export const settingsFr: Record<string, string> = {
   '{indexed} of {total} records indexed': '{indexed} entrées indexées sur {total}',
   'Search status could not be loaded': 'Impossible de charger l’état de la recherche',
   'Search by meaning is off': 'La recherche par le sens est désactivée',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'La recherche par le sens démarre à la demande',
   'Installing the search model runtime': 'Installation de l’environnement d’exécution du modèle de recherche',
   'Search by meaning is getting ready': 'Préparation de la recherche par le sens',
   'Search by meaning is ready': 'La recherche par le sens est prête',
