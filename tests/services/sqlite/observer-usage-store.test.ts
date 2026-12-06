@@ -135,13 +135,30 @@ it('prices each Haiku 5.5 request from its full prompt size before summing the w
   }
 });
 
-it('leaves Haiku 5.5 usage unpriced when a total cannot establish the request tier', async () => {
-  const { estimateObserverCallUsd, estimateLegacyDiscoveryUsd } = await import('../../../src/services/worker/observer-model-prices.js');
+it('leaves aggregated Haiku 5.5 calls unpriced when the request tier is ambiguous', async () => {
+  const { estimateObserverCallUsd } = await import('../../../src/services/worker/observer-model-prices.js');
   expect(estimateObserverCallUsd({
     ...row, model: 'claude-haiku-5-5', callCount: 2,
     tokens: { inputTokens: 150_000, cacheCreationTokens: 0, cacheReadTokens: 0, outputTokens: 1_000 },
   })).toBeNull();
-  expect(estimateLegacyDiscoveryUsd('claude-haiku-5-5', 150_000, now)).toBeNull();
+});
+
+it('estimates legacy Haiku 5.5 history at base rates in both windows', async () => {
+  const { readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const store = new SessionStore(':memory:');
+  try {
+    store.db.run('UPDATE schema_versions SET applied_at = ? WHERE version = 79', [new Date(now).toISOString()]);
+    store.db.run(`INSERT INTO observer_usage_legacy_daily (day_utc, model, discovery_tokens)
+      VALUES ('2026-12-05', 'claude-haiku-5-5', 150000)`);
+
+    const { windows } = readObserverUsageSummary(store.db, now);
+    for (const window of [windows[7], windows[30]]) {
+      expect(window).toMatchObject({ calls: 0, legacy: { discoveryTokens: 150_000, unpricedTokens: 0 } });
+      expect(window.legacy.estimatedUsd).toBeCloseTo(0.033, 10);
+    }
+  } finally {
+    store.close();
+  }
 });
 
 it('uses the listed cache read rate for Fable 5.2 and leaves unknown IDs unpriced', async () => {

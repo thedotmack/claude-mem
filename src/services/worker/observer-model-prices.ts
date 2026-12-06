@@ -101,7 +101,7 @@ export function estimateObserverCallUsd(
 
 export function estimateLegacyDiscoveryUsd(model: string, discoveryTokens: number, dayMs: number): number | null {
   const price = exactPrice('claude', model, dayMs) ?? exactPrice('gemini', model, dayMs);
-  // Daily discovery totals omit cache reads and cannot establish request tiers.
-  if (!price || price.longPrompt) return null;
+  if (!price) return null;
+  // Legacy daily totals lack request sizes, so approximate using base rates.
   return discoveryTokens * (price.input * 0.7 + price.output * 0.3) / 1_000_000;
 }
