@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadLocomo, loadPrs } from './datasets/legacy.js';
 import { LANGUAGE_PAIRS, loadMemsearch } from './datasets/memsearch.js';
-import type { EvalContext, EvalQuery, RankQuery } from './lib/arm.js';
+import type { EvalContext, EvalDataset, EvalQuery, RankQuery } from './lib/arm.js';
 import { baseline, fuseLegs, keywordLeg } from './lib/baseline.js';
 import { downloadIfMissing, writeAtomically } from './lib/files.js';
 import { runRecencyComparison } from './lib/recency.js';
@@ -110,17 +110,27 @@ async function main() {
 
   // The SQLite modules resolve the product data directory when imported.
   const { openEvalContext } = await import('./lib/arm.js');
-  const dataDir = folder ? resolve(folder) : dataset === 'locomo' ? join(CACHE_DIR, LOCOMO_REVISION) : CACHE_DIR;
+  const dataDir = folder ? resolve(folder) : CACHE_DIR;
+  let data: EvalDataset;
   let locomoSource: { sha256: string; revision?: string } | undefined;
-  if (dataset === 'locomo') {
-    const file = join(dataDir, 'locomo10.json');
-    if (!folder) await downloadIfMissing(file, LOCOMO_URL, LOCOMO_SHA256);
-    const sha256 = createHash('sha256').update(await Bun.file(file).bytes()).digest('hex');
-    locomoSource = { sha256, ...(!folder && { revision: LOCOMO_REVISION }) };
-    console.error('LOCOMO input:', JSON.stringify(locomoSource));
+  switch (dataset) {
+    case 'memsearch':
+      data = await loadMemsearch(CACHE_DIR, pair);
+      break;
+    case 'locomo': {
+      const locomoDir = folder ? dataDir : join(CACHE_DIR, LOCOMO_REVISION);
+      const file = join(locomoDir, 'locomo10.json');
+      if (!folder) await downloadIfMissing(file, LOCOMO_URL, LOCOMO_SHA256);
+      const sha256 = createHash('sha256').update(await Bun.file(file).bytes()).digest('hex');
+      locomoSource = { sha256, ...(!folder && { revision: LOCOMO_REVISION }) };
+      console.error('LOCOMO input:', JSON.stringify(locomoSource));
+      data = loadLocomo(locomoDir);
+      break;
+    }
+    case 'prs':
+      data = loadPrs(dataDir);
+      break;
   }
-  const data = dataset === 'memsearch' ? await loadMemsearch(CACHE_DIR, pair)
-    : dataset === 'locomo' ? loadLocomo(dataDir) : loadPrs(dataDir);
 
   console.error(`${dataset} ${pair}: ${data.docs.length} documents, ${data.queries.length} queries`);
   const dbDir = arm === 'product' ? await mkdtemp(join(workerDataDir, 'search-eval-')) : undefined;
