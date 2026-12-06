@@ -127,10 +127,8 @@ export async function ensureMemorySubstringIndex(db: Database, table: IndexedTab
   const nextRow = db.query<RowSize, [bigint]>(`${selectRow} > ? ORDER BY id LIMIT 1`).safeIntegers(true);
   let prepared = false;
   const buildBatch = db.transaction(() => {
-    const firstId = db.query<{ next_id: bigint | null }, []>(
-      `SELECT next_id FROM ${cursor}`,
-    ).safeIntegers(true).get()!.next_id;
-    if (firstId === null) return false;
+    const firstId = readIndexCursor(db, schema)?.next_id;
+    if (firstId == null) return false;
     let row = firstRow.get(firstId);
     let batchBytes = 0n;
     for (let count = 0; row && count < BATCH_SIZE; count++) {

@@ -39,6 +39,13 @@ function seed(project: string, observations: [string, string, number][]) {
   store.saveUserPrompt(`content-${project}`, 1, 'needle prompt', session);
 }
 
+function seedBoundaryObservations(count: number) {
+  store.db.run(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < ?)
+    INSERT INTO observations(memory_session_id, project, type, title, created_at, created_at_epoch)
+    SELECT 'memory-alpha', 'alpha', 'discovery', 'Capped result ' || n, '2024-01-01', ? FROM numbers`,
+  [count, oldest]);
+}
+
 beforeEach(async () => {
   ModeManager.getInstance().loadMode('code');
   store = new SessionStore(':memory:');
@@ -232,15 +239,20 @@ it('bounds viewer search to the listing window plus one lookahead row', async ()
   expect((await fetch(`${base}&viewer=true&offset=${MAX_LISTING_OFFSET}&limit=21`)).status).toBe(400);
   expect((await fetch(`${base}&limit=${MAX_LISTING_OFFSET + 2}`)).status).toBe(200);
 
-  store.db.run(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n <= ?)
-    INSERT INTO observations(memory_session_id, project, type, title, created_at, created_at_epoch)
-    SELECT 'memory-alpha', 'alpha', 'discovery', 'Capped result ' || n, '2024-01-01', ? FROM numbers`,
-  [MAX_LISTING_OFFSET, oldest]);
+  seedBoundaryObservations(MAX_LISTING_OFFSET + 1);
   const page = await fetchMemorySearchPage(`${url}?viewer=true&format=json&type=observations&dateStart=${oldest}`,
     MAX_LISTING_OFFSET - 1, 1, new AbortController().signal);
   expect(page.rows).toHaveLength(1);
   expect(page.offsetCapReached).toBe(true);
   expect(page.nextOffset).toBeNull();
+});
+
+it('uses a 20-row default for filter-only viewer search at offset 9981', async () => {
+  seedBoundaryObservations(10_031);
+  const response = await fetch(`${url}?viewer=true&format=json&type=observations&project=alpha&offset=9981`);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result.observations).toHaveLength(20);
 });
 
 it('reports that meaning search is unavailable when Chroma is absent', async () => {

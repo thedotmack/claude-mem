@@ -39,6 +39,37 @@ it('stops each batch at the byte budget and indexes an oversized row on its own'
   }
 });
 
+it('stops an in-progress backfill when the cursor body version changes', async () => {
+  const store = new SessionStore(':memory:');
+  const controller = new AbortController();
+  let built: Promise<void> | undefined;
+  try {
+    const session = store.createSDKSession('stale-content', 'test-project', 'prompt');
+    store.ensureMemorySessionIdRegistered(session, 'stale-memory');
+    store.db.exec(`WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id + 1 FROM ids WHERE id < 130)
+      INSERT INTO observations(id, memory_session_id, project, type, title, created_at, created_at_epoch)
+      SELECT id, 'stale-memory', 'test-project', 'discovery', 'stalebody', '2024-01-01', 1704067200000 FROM ids`);
+    built = ensureMemorySubstringIndex(store.db, 'observations', controller.signal);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const cursor = store.db.query<{ next_id: number | null }, []>('SELECT next_id FROM observation_substring_cursor');
+    const indexed = store.db.query<{ rowid: number }, []>(`SELECT rowid FROM ${OBSERVATION_SUBSTRING_INDEX}
+      WHERE ${OBSERVATION_SUBSTRING_INDEX} MATCH 'sta' ORDER BY rowid`);
+    const firstBatch = indexed.all();
+    const next = cursor.get();
+    expect(firstBatch).toHaveLength(64);
+    expect(next).toEqual({ next_id: 65 });
+
+    store.db.run("UPDATE observation_substring_cursor SET body_version = 'replacement'");
+    await built;
+    expect(cursor.get()).toEqual(next);
+    expect(indexed.all()).toEqual(firstBatch);
+  } finally {
+    controller.abort();
+    await built;
+    store.close();
+  }
+});
+
 for (const cursorVersion of ['missing', 'stale']) {
   it(`rebuilds a completed index with a ${cursorVersion} body version`, async () => {
     const store = new SessionStore(':memory:');

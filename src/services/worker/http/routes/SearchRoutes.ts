@@ -263,8 +263,11 @@ export class SearchRoutes extends BaseRouteHandler {
     res.locals.searchTelemetry = searchTelemetry;
     const args = this.searchArgsFromRequest(req);
     const viewer = args.format === 'json' && args.viewer === 'true';
-    if (viewer && Number(args.offset ?? 0) + Number(args.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT) > MAX_LISTING_OFFSET + 1) {
-      throw new AppError(`Search exceeds the ${MAX_LISTING_OFFSET}-result window per kind. Narrow the search with filters.`, 400, 'INVALID_PAGINATION');
+    if (viewer) {
+      args.limit ??= SEARCH_CONSTANTS.DEFAULT_LIMIT;
+      if (Number(args.offset ?? 0) + Number(args.limit) > MAX_LISTING_OFFSET + 1) {
+        throw new AppError(`Search exceeds the ${MAX_LISTING_OFFSET}-result window per kind. Narrow the search with filters.`, 400, 'INVALID_PAGINATION');
+      }
     }
     if (viewer && args.obs_other === 'true') {
       // Other covers custom types, including types whose records have never been loaded by the viewer.
