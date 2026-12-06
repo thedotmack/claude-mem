@@ -210,7 +210,7 @@ ${u.stack??""}
     PRIMARY KEY (day_utc, model)
   ) WITHOUT ROWID`);let t=xo(e,30);n.query(`
     WITH old_observations AS (
-      SELECT memory_session_id, generated_by_model AS model, discovery_tokens,
+      SELECT memory_session_id, prompt_number, generated_by_model AS model, discovery_tokens,
         CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
       FROM observations
       WHERE origin_device_id IS NULL AND (
@@ -219,7 +219,7 @@ ${u.stack??""}
       )
     ),
     old_summaries AS (
-      SELECT memory_session_id, discovery_tokens,
+      SELECT memory_session_id, prompt_number, discovery_tokens,
         CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
       FROM session_summaries
       WHERE origin_device_id IS NULL AND discovery_tokens > 0 AND (
@@ -227,15 +227,27 @@ ${u.stack??""}
         OR (created_at_epoch >= $start / 1000.0 AND created_at_epoch < $cutover / 1000.0 AND created_at_epoch < $millis)
       )
     ),
-    evidence AS (
+    observation_turns AS (
       SELECT memory_session_id, stamp,
+        CASE WHEN MIN(prompt_number) = MAX(prompt_number) THEN MIN(prompt_number) END AS prompt_number,
         SUM(DISTINCT CASE WHEN discovery_tokens > 0 THEN discovery_tokens END) AS tokens,
         CASE WHEN COUNT(DISTINCT COALESCE(model, '')) = 1 THEN COALESCE(MIN(model), '') ELSE '' END AS model
       FROM old_observations
       GROUP BY memory_session_id, stamp
+    ),
+    evidence AS (
+      SELECT memory_session_id, stamp, tokens, model FROM observation_turns
       UNION ALL
-      SELECT memory_session_id, stamp, MAX(discovery_tokens), NULL
-      FROM old_summaries
+      SELECT summary.memory_session_id, summary.stamp, MAX(summary.discovery_tokens), NULL
+      FROM old_summaries summary
+      -- Updating a summary moves its timestamp but keeps the highest token count
+      -- for that prompt. Earlier observations can already account for that count.
+      WHERE NOT EXISTS (
+        SELECT 1 FROM observation_turns turn
+        WHERE turn.memory_session_id = summary.memory_session_id
+          AND turn.prompt_number = summary.prompt_number AND summary.prompt_number <> 0
+          AND turn.stamp < summary.stamp AND turn.tokens >= summary.discovery_tokens
+      )
       GROUP BY memory_session_id, stamp
     ),
     turns AS (
