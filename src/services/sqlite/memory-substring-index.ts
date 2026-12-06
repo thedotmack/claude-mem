@@ -13,6 +13,8 @@ const BATCH_SIZE = 64;
 const BATCH_BYTES = 1024n * 1024n;
 const INDEX_BUSY_TIMEOUT_MS = 50;
 const BUSY_YIELD_MS = 250;
+// The whitespace and line terminators removed by JavaScript String.trim().
+const TRIM_CHARACTERS = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)';
 
 function indexWrite<T>(db: Database, write: () => T): T {
   // These optional writes run on the worker's event loop. Limit waits for
@@ -27,9 +29,16 @@ function indexWrite<T>(db: Database, write: () => T): T {
 }
 
 function decodedStringList(field: string): string {
-  return `CASE WHEN json_valid(${field}) THEN CASE WHEN json_type(${field}) = 'array' THEN
-    (SELECT group_concat(value, ' ') FROM json_each(${field}) WHERE type = 'text')
-    ELSE ${field} END ELSE ${field} END`;
+  // Mirror parseStoredStringList. json_each unwraps a string scalar as a single
+  // entry, and CASE keeps malformed legacy text out of the JSON functions.
+  // SQLite can accept a JSON prefix followed by a literal NUL and more text.
+  return `CASE WHEN json_valid(${field}) AND instr(${field}, char(0)) = 0 THEN
+    CASE WHEN json_type(${field}) IN ('array', 'text') THEN coalesce((
+      SELECT group_concat(value, ' ') FROM json_each(${field})
+      WHERE type = 'text' AND trim(value, ${TRIM_CHARACTERS}) <> ''
+    ), '') ELSE '' END
+    WHEN trim(${field}, ${TRIM_CHARACTERS}) <> '' THEN ${field}
+    ELSE '' END`;
 }
 
 function observationSubstringColumns(alias: string, viewerSearch: boolean): string[] {

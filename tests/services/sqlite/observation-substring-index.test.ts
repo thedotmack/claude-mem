@@ -10,6 +10,44 @@ import { ensureMemorySubstringIndex } from '../../../src/services/sqlite/memory-
 const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 
 for (const indexed of [false, true]) {
+  it(`matches only the visible strings in stored file lists with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('file-list-content', 'test-project', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'file-list-memory');
+      const { id } = store.storeObservation('file-list-memory', 'test-project', {
+        type: 'discovery', title: 'Saved paths', subtitle: null, narrative: null,
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1);
+      // The whole path uses the JS recheck because it contains an i.
+      // Its suffix exercises the SQL-only LIMIT path.
+      const filePath = String.raw`C:\Users\alice\src\app.ts`;
+      const updateFiles = store.db.query('UPDATE observations SET files_read = ?, files_modified = ? WHERE id = ?');
+      updateFiles.run(JSON.stringify(filePath), '["keptentry","\\u00a0",123456,false,null,{"hidden":"nestedvalue"}]', id);
+      const search = new SessionSearch(store.db);
+      if (indexed) await search.initializeMemorySubstringIndexes();
+
+      const lookup = (query: string) => search.searchObservations(query, { viewerSearch: true, limit: 1 }).map(row => row.id);
+      expect(lookup(filePath)).toEqual([id]);
+      expect(lookup(String.raw`src\app.ts`)).toEqual([id]);
+      expect(lookup('keptentry')).toEqual([id]);
+      for (const term of ['123456', 'false', 'null', 'nestedvalue']) {
+        expect(lookup(term)).toEqual([]);
+      }
+
+      updateFiles.run('null', '123456', id);
+      expect(lookup('null')).toEqual([]);
+      expect(lookup('123456')).toEqual([]);
+      updateFiles.run('{"hidden":"objectvalue"}', 'true', id);
+      expect(lookup('objectvalue')).toEqual([]);
+      expect(lookup('true')).toEqual([]);
+      updateFiles.run('null\0legacytail', null, id);
+      expect(lookup('legacytail')).toEqual([id]);
+    } finally {
+      store.close();
+    }
+  });
+
   it(`matches decoded facts and concepts with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
     const store = new SessionStore(':memory:');
     try {
@@ -26,7 +64,7 @@ for (const indexed of [false, true]) {
         facts: [], concepts: [], files_read: [], files_modified: [],
       }, 1);
       store.db.run('UPDATE observations SET facts = ?, concepts = ? WHERE id = ?', [
-        String.raw`[legacy\path`, String.raw`{"label":"legacy\"tag"}`, legacyId,
+        String.raw`[legacy\path`, String.raw`{"label":"legacy\"tag"`, legacyId,
       ]);
       const search = new SessionSearch(store.db);
       if (indexed) await search.initializeMemorySubstringIndexes();
