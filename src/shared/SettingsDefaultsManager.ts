@@ -11,7 +11,7 @@ import { settingsTarget, withoutStaleRootCopies } from './settings-document.js';
 import { expandHome } from './expand-home.js';
 import { getDefaultServerPort, getDefaultWorkerPort } from './install-port.js';
 
-// A fresh settings.json is seeded with EVERY default (see loadFromFile), and
+// A fresh settings.json seeds the Telegram default (see loadFromFile), and
 // persisted values then win over DEFAULTS. So any install created after the
 // Telegram notifier shipped (#2084) has that era's trigger list frozen on
 // disk, and adding a type to the default list can never reach it — the new
@@ -954,12 +954,23 @@ export class SettingsDefaultsManager {
     options: { readOnly?: boolean; warn?: (...args: unknown[]) => void } = {},
   ): SettingsDefaults {
     const warn = options.warn ?? console.warn;
+    const legacySearchOptOut = process.env.CLAUDE_MEM_CHROMA_ENABLED === 'false';
+    const finalize = (settings: SettingsDefaults, hasSavedSearchSetting = false) =>
+      this.finalizeSettings(
+        applyEnvOverrides && legacySearchOptOut && !hasSavedSearchSetting
+          ? { ...settings, CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }
+          : settings,
+        applyEnvOverrides,
+      );
     try {
       const defaults = this.defaultsForSettingsPath(settingsPath);
       if (!existsSync(settingsPath)) {
         if (!options.readOnly) {
           try {
-            writeJsonFileAtomic(settingsPath, defaults, { mode: 0o600 });
+            // Leave the key absent so an environment-only choice keeps working on later loads.
+            const seeded: Partial<SettingsDefaults> = { ...defaults };
+            if (legacySearchOptOut) delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+            writeJsonFileAtomic(settingsPath, seeded, { mode: 0o600 });
             // A fresh file already holds the raised deadlines: nothing to move.
             for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
             markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
@@ -971,7 +982,7 @@ export class SettingsDefaultsManager {
             warn('[SETTINGS] Failed to create settings file, using in-memory defaults:', settingsPath, error instanceof Error ? error.message : String(error));
           }
         }
-        return this.finalizeSettings(defaults, applyEnvOverrides);
+        return finalize(defaults);
       }
 
       const settingsData = readFileSync(settingsPath, 'utf-8');
@@ -1173,11 +1184,11 @@ export class SettingsDefaultsManager {
           result[key] = coercePersistedSettingValue(flatSettings[key]) as string;
         }
       }
-      return this.finalizeSettings(result, applyEnvOverrides);
+      return finalize(result, flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== undefined);
     } catch (error: unknown) {
       warn('[SETTINGS] Failed to load settings, using defaults:', settingsPath, error instanceof Error ? error.message : String(error));
       const defaults = this.defaultsForSettingsPath(settingsPath);
-      return this.finalizeSettings(defaults, applyEnvOverrides);
+      return finalize(defaults);
     }
   }
 }

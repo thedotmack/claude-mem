@@ -52,7 +52,7 @@ describe('SettingsDefaultsManager', () => {
     // env for their duration and restore after — robust to whichever
     // CLAUDE_MEM_* vars the host happens to export.
     savedDefaultKeyEnv = {};
-    for (const key of Object.keys(SettingsDefaultsManager.getAllDefaults())) {
+    for (const key of [...Object.keys(SettingsDefaultsManager.getAllDefaults()), 'CLAUDE_MEM_CHROMA_ENABLED']) {
       savedDefaultKeyEnv[key] = process.env[key];
       delete process.env[key];
     }
@@ -128,6 +128,31 @@ describe('SettingsDefaultsManager', () => {
         writeFileSync(settingsPath, JSON.stringify(settings));
         expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
         expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual(settings);
+      });
+
+      it('honors the legacy environment opt-out without persisting it', () => {
+        const settings = JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'true' });
+        writeFileSync(settingsPath, settings);
+        process.env.CLAUDE_MEM_CHROMA_ENABLED = 'false';
+
+        const load = (applyEnv = true) => SettingsDefaultsManager.loadFromFile(settingsPath, applyEnv).CLAUDE_MEM_SEARCH_BY_MEANING;
+        expect(load()).toBe('false');
+        expect(load()).toBe('false'); // The migration marker does not stop the env fallback.
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(settings);
+        expect(load(false)).toBe('true');
+
+        process.env.CLAUDE_MEM_SEARCH_BY_MEANING = 'true';
+        expect(load()).toBe('true');
+        delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+        writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'true' }));
+        expect(load()).toBe('true');
+
+        rmSync(settingsPath);
+        expect(load()).toBe('false');
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).not.toHaveProperty('CLAUDE_MEM_SEARCH_BY_MEANING');
+        expect(load()).toBe('false');
+        delete process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        expect(load()).toBe('true');
       });
 
       it('honors a keyword-only choice on read-only loads without writing a marker', () => {

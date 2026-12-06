@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -19,6 +19,9 @@ function fixture() {
     write(path.join(folder, 'scripts/mcp-server.cjs'), folder === source ? 'dumb_search save_memory' : 'old mcp');
     for (const file of ['hooks/hooks.json','hooks/codex-hooks.json','skills/mem-search/SKILL.md']) write(path.join(folder, file), folder === source ? 'new instructions' : 'old instructions');
   }
+  for (const name of ['worker-dependencies.cjs', 'embedding-host.cjs']) {
+    write(path.join(source, 'scripts', name), `new ${name}`);
+  }
   write(path.join(root, 'source/src/shared/memory-instructions.ts'), 'export const MEMORY_PLUGIN_INSTRUCTIONS = `use plugin notes`;');
   write(path.join(claude, 'CLAUDE.md'), 'existing Claude instructions\n');
   write(path.join(codex, 'AGENTS.md'), 'existing Codex instructions\n');
@@ -32,6 +35,36 @@ function fixture() {
 }
 
 describe('reversible local activation', () => {
+  it('boots the worker from an older cache and removes the new bundles on rollback', () => {
+    const f = fixture();
+    const [marketplace, cache] = f.targets;
+    const siblings = ['worker-dependencies.cjs', 'embedding-host.cjs'];
+    const shipped = path.resolve(import.meta.dir, '../../plugin/scripts');
+    for (const name of ['worker-service.cjs', ...siblings]) {
+      copyFileSync(path.join(shipped, name), path.join(f.source, 'scripts', name));
+    }
+    const existingHost = path.join(marketplace, 'scripts/embedding-host.cjs');
+    writeFileSync(existingHost, 'previous embedding host');
+    for (const name of siblings) expect(existsSync(path.join(cache, 'scripts', name))).toBe(false);
+
+    const apply = f.run('--apply');
+    expect(apply.status, apply.stderr).toBe(0);
+    const worker = Bun.spawnSync([process.execPath, path.join(cache, 'scripts/worker-service.cjs'), '--version'], {
+      cwd: cache,
+      env: { ...process.env, HOME: f.root, USERPROFILE: f.root, CLAUDE_MEM_DATA_DIR: f.data },
+    });
+    expect(worker.exitCode, worker.stderr.toString()).toBe(0);
+    expect(worker.stdout.toString().trim()).toMatch(/^\d+\.\d+\.\d+$/);
+    for (const name of siblings) {
+      expect(readFileSync(path.join(cache, 'scripts', name)).equals(readFileSync(path.join(shipped, name)))).toBe(true);
+    }
+
+    const backupRoot = path.join(f.workspace, '.agent-jobs/progressive-mem-search');
+    expect(f.run('--restore', path.join(backupRoot, readdirSync(backupRoot)[0])).status).toBe(0);
+    for (const name of siblings) expect(existsSync(path.join(cache, 'scripts', name))).toBe(false);
+    expect(readFileSync(existingHost, 'utf8')).toBe('previous embedding host');
+  });
+
   it('keeps flat settings active when an unrelated env object exists', () => {
     const f=fixture();
     const target=path.join(f.data,'settings.json');
