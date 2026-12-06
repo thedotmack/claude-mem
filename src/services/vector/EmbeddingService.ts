@@ -6,7 +6,7 @@ import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
 import type { EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
-import type { EmbeddingModelName } from './models.js';
+import { LOAD_RETRY_MS, type EmbeddingModelName } from './models.js';
 import { ensureVectorRuntime, isStandaloneVectorRuntime } from './runtime.js';
 
 type HostProcess = Pick<Bun.Subprocess, 'pid' | 'send' | 'kill' | 'exited'>;
@@ -16,6 +16,10 @@ type Vectors = Extract<EmbeddingHostReply, { type: 'result' }>['vectors'];
 const HOST_REQUEST_TIMEOUT_MS = 180_000;
 // Leave room for the indexer's batch even while query callers are saturated.
 const REQUEST_LIMITS = { embedQuery: 8, embedDocuments: 1 } satisfies Record<EmbeddingHostInput['type'], number>;
+
+export class EmbeddingHostError extends Error {
+  override name = 'EmbeddingHostError';
+}
 
 interface PendingEmbedding {
   timer: ReturnType<typeof setTimeout>;
@@ -35,7 +39,7 @@ export class EmbeddingService {
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private runtimeDir: string | undefined;
   private hostEntry: string | undefined;
-  private failure: Error | undefined;
+  private failure: { error: EmbeddingHostError; at: number } | undefined;
   private disposed = false;
 
   constructor(private readonly options: {
@@ -46,11 +50,20 @@ export class EmbeddingService {
   }) {}
 
   state(): MeaningSearchState {
+    this.expireFailure();
     return this.currentState;
   }
 
   unavailableReason(): string | undefined {
-    return this.failure?.message;
+    this.expireFailure();
+    return this.failure?.error.message;
+  }
+
+  private expireFailure(): void {
+    if (!this.disposed && this.failure && Date.now() - this.failure.at >= LOAD_RETRY_MS) {
+      this.failure = undefined;
+      this.setState('standby');
+    }
   }
 
   onStateChange(listener: (state: MeaningSearchState) => void): () => void {
@@ -79,13 +92,14 @@ export class EmbeddingService {
 
   private async request(input: EmbeddingHostInput): Promise<Vectors> {
     if (this.disposed) throw new Error('Embedding service was disposed');
-    if (this.failure) throw this.failure;
+    this.expireFailure();
+    if (this.failure) throw this.failure.error;
     if (this.activeRequests[input.type] >= REQUEST_LIMITS[input.type]) throw new Error('Search model is busy');
     this.activeRequests[input.type]++;
     clearTimeout(this.idleTimer);
     try {
       const host = await this.getHost();
-      if (this.host !== host) throw this.failure ?? new Error('Embedding service was disposed');
+      if (this.host !== host) throw this.failure?.error ?? new Error('Embedding service was disposed');
       const request: EmbeddingHostRequest = { ...input, id: ++this.nextId };
       return await new Promise((resolve, reject) => {
         // This covers host processing, including a cold model load. It outlives
@@ -108,8 +122,7 @@ export class EmbeddingService {
   private async getHost(): Promise<HostProcess> {
     if (this.host) return this.host;
     this.starting ??= this.startHost().catch(error => {
-      this.fail(error instanceof Error ? error : new Error(String(error)));
-      throw error;
+      throw this.fail(error);
     }).finally(() => { this.starting = null; });
     return this.starting;
   }
@@ -222,14 +235,16 @@ export class EmbeddingService {
     this.pending.clear();
   }
 
-  private fail(error: Error): void {
-    if (this.failure || this.disposed) return;
-    this.failure = error;
+  private fail(cause: unknown): EmbeddingHostError {
+    const error = new EmbeddingHostError(cause instanceof Error ? cause.message : String(cause), { cause });
+    if (this.failure || this.disposed) return this.failure?.error ?? error;
+    this.failure = { error, at: Date.now() };
     this.rejectPending(error);
     void this.retireHost('SIGKILL').catch(() => {
       // The supervisor still tracks a child if termination failed.
     });
     this.setState('unavailable');
+    return error;
   }
 
   async dispose(): Promise<void> {

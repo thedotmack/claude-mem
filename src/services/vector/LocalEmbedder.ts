@@ -1,5 +1,6 @@
 import type { Embedder } from './types.js';
-import { DEFAULT_EMBEDDING_MODEL, type EmbeddingModel } from './models.js';
+import { DEFAULT_EMBEDDING_MODEL, LOAD_RETRY_MS, type EmbeddingModel } from './models.js';
+export { LOAD_RETRY_MS } from './models.js';
 
 /**
  * Documents per forward pass.
@@ -26,9 +27,6 @@ const EMBED_CHUNK_SIZE = 4;
 const MAX_TEXT_CHARS = 32 * 1024;
 
 type Transformers = Pick<typeof import('@huggingface/transformers'), 'AutoModel' | 'AutoTokenizer'>;
-
-/** How long a failed model load fails every call before the next attempt. */
-export const LOAD_RETRY_MS = 5 * 60_000;
 
 /**
  * all-MiniLM-L6-v2, or another model from models.ts, via transformers.js,

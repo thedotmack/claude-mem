@@ -121,3 +121,5 @@ export function resolveEmbeddingModel(name: string): EmbeddingModel {
   }
   return model;
 }
+/** A failed model load can be attempted again on demand after this interval. */
+export const LOAD_RETRY_MS = 5 * 60_000;

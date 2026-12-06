@@ -3,6 +3,7 @@ import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { loadVectorMatrix } from '../../../src/services/sqlite/search-vectors.js';
 import { createMeaningSearchIndex, VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
+import { EmbeddingHostError } from '../../../src/services/vector/EmbeddingService.js';
 
 const model = 'multilingual-e5-small';
 const nextModel = 'granite-embedding-97m-multilingual-r2';
@@ -78,6 +79,29 @@ it('indexes an observation when its save commits and re-embeds a changed narrati
   await waitFor(() => indexer!.progress().indexed === 1);
   expect(embeddings.seen).toEqual(['Title\nBody', 'Title\nupdated']);
   expect(loadVectorMatrix(store.db, model).values).toEqual(Int8Array.of(0, 127));
+});
+
+it('resumes indexing on demand when the embedding host failure expires', async () => {
+  seedObservation('Title', 'Body');
+  let attempts = 0;
+  let unavailable = false;
+  indexer = new VectorIndexer(store.db, {
+    unavailableReason: () => unavailable ? 'Host disconnected' : undefined,
+    async embedDocuments(texts) {
+      attempts++;
+      if (attempts === 1) {
+        unavailable = true;
+        throw new EmbeddingHostError('Host disconnected');
+      }
+      return fakeEmbeddings().embedDocuments(texts);
+    },
+  }, model, { debounceMs: 1 });
+  indexer.start();
+  await waitFor(() => unavailable && !indexer!.progress().running);
+  expect(attempts).toBe(1);
+  unavailable = false;
+  await waitFor(() => indexer!.progress().indexed === 1);
+  expect(attempts).toBe(2);
 });
 
 it('indexes a newly committed workspace import after startup backfill has finished', async () => {

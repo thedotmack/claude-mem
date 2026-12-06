@@ -1,5 +1,6 @@
-import { afterEach, expect, it } from 'bun:test';
-import { EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
+import { afterEach, expect, it, spyOn } from 'bun:test';
+import { EmbeddingHostError, EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
+import { LOAD_RETRY_MS } from '../../../src/services/vector/models.js';
 import { getSupervisor } from '../../../src/supervisor/index.js';
 import { meaningSearchNotice, type MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
 
@@ -87,11 +88,11 @@ it('reaps a live host that misses its processing deadline and rejects all reques
     Promise.allSettled([embeddings.embedQuery('hang'), embeddings.embedDocuments(['hang'])]),
     Bun.sleep(1_000).then(() => 'Embedding requests are still pending'),
   ]);
-  const failure = new Error('Embedding host exceeded its processing deadline');
-  expect(settled).toEqual(Array(2).fill({ status: 'rejected', reason: failure }));
+  const message = 'Embedding host exceeded its processing deadline';
+  expect(settled).toEqual(Array(2).fill({ status: 'rejected', reason: expect.objectContaining({ name: 'EmbeddingHostError', message }) }));
   await host.exited;
   expect(getSupervisor().getRegistry().getAll().some(record => record.pid === host.pid)).toBe(false);
-  await expect(embeddings.embedQuery('2')).rejects.toThrow(failure.message);
+  await expect(embeddings.embedQuery('2')).rejects.toThrow(message);
   expect(states).toEqual(['unavailable']);
   expect(hosts).toHaveLength(1);
 });
@@ -101,11 +102,31 @@ it('rejects all pending calls on a crash and reports unavailable once', async ()
   const states: MeaningSearchState[] = [];
   embeddings.onStateChange(state => states.push(state));
   const results = await Promise.allSettled([embeddings.embedQuery('hang'), embeddings.embedQuery('crash')]);
-  expect(results).toEqual(Array(2).fill({ status: 'rejected', reason: new Error('Embedding host exited with code 17') }));
+  expect(results).toEqual(Array(2).fill({ status: 'rejected', reason: expect.any(EmbeddingHostError) }));
   expect(embeddings.unavailableReason()).toBe('Embedding host exited with code 17');
   await expect(embeddings.embedQuery('2')).rejects.toThrow('Embedding host exited with code 17');
   expect(states).toEqual(['loading', 'unavailable']);
   expect(hosts).toHaveLength(1);
+});
+
+it('starts a replacement host only on demand after LOAD_RETRY_MS', async () => {
+  const embeddings = setup();
+  let now = Date.now();
+  const clock = spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    await expect(embeddings.embedQuery('crash')).rejects.toThrow(EmbeddingHostError);
+    now += LOAD_RETRY_MS - 1;
+    await expect(embeddings.embedQuery('2')).rejects.toThrow(EmbeddingHostError);
+    expect(embeddings.state()).toBe('unavailable');
+    now++;
+    expect(embeddings.state()).toBe('standby');
+    expect(embeddings.unavailableReason()).toBeUndefined();
+    expect(hosts).toHaveLength(1);
+    expect(await embeddings.embedQuery('2')).toEqual(Float32Array.of(2));
+    expect(hosts).toHaveLength(2);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it('kills and reaps the host when the embedding service is disposed', async () => {

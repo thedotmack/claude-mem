@@ -9,7 +9,7 @@ import {
   type SearchDocument,
 } from '../sqlite/search-vectors.js';
 import { logger } from '../../utils/logger.js';
-import { EmbeddingService } from './EmbeddingService.js';
+import { EmbeddingHostError, EmbeddingService } from './EmbeddingService.js';
 import type { DocKind } from './doc-kind.js';
 import { WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
 
@@ -24,7 +24,7 @@ export class VectorIndexer {
 
   constructor(
     private readonly db: Database,
-    private readonly embeddings: Pick<EmbeddingService, 'embedDocuments'>,
+    private readonly embeddings: Pick<EmbeddingService, 'embedDocuments'> & Partial<Pick<EmbeddingService, 'unavailableReason'>>,
     private readonly model: EmbeddingModelName,
     options: { batchSize?: number; debounceMs?: number } = {},
   ) {
@@ -69,13 +69,15 @@ export class VectorIndexer {
   }
 
   private schedule(delay: number): void {
-    if (this.stopped || this.failure || this.active || this.timer) return;
+    if (this.stopped || this.failure || this.active || this.timer || this.embeddings.unavailableReason?.()) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.active = this.backfill().catch((error: unknown) => {
         if (this.stopped) return;
-        this.failure = error instanceof Error ? error.message : String(error);
-        logger.warn('SEARCH', 'Local search indexing stopped', {}, new Error(this.failure));
+        const failure = error instanceof Error ? error : new Error(String(error));
+        // EmbeddingService owns the host failure and its on-demand expiry.
+        if (!(failure instanceof EmbeddingHostError)) this.failure = failure.message;
+        logger.warn('SEARCH', 'Local search indexing stopped', {}, failure);
       }).finally(() => { this.active = undefined; });
     }, delay);
     this.timer.unref();
