@@ -1,5 +1,5 @@
 export const settingsJa: Record<string, string> = {
-  'never': '実行履歴なし',
+  'never': 'まだありません',
   'Loading backup status...': 'バックアップの状態を読み込み中…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'バックアップが動作していません。自動スナップショットを有効にして保存し、ワーカーを再起動してください。',
   'Settings': '設定',
@@ -209,7 +209,7 @@ export const settingsJa: Record<string, string> = {
   'Add thumbnails of saved PNG, JPEG and WebP deliverables to your review cards, including older files. Shared My Work syncs these thumbnails to your account. Turning this off stops adding previews.': '保存した PNG、JPEG、WebP の成果物のサムネイルを確認カードに追加します。過去のファイルも対象です。My Work の共有を有効にしている場合、サムネイルはアカウントに同期されます。オフにすると新しいプレビューの追加を停止します。',
   'Keep images': '画像を保存',
   'Keep the screenshots and images your agent reads or makes, so they show on your requests in My Work. Images stay on this computer until their event is deleted. With Cloud Sync on, they are also uploaded privately to your cmem.ai account. This switch never sends images to an AI model. Turning it off stops keeping new images; images already kept stay.': 'エージェントが読み取ったり作成したりしたスクリーンショットや画像を保存し、My Work の依頼に表示します。画像は対応するイベントを削除するまでこの端末に残ります。Cloud Sync がオンの場合は、お使いの cmem.ai アカウントにも非公開でアップロードします。この設定で AI モデルに画像が送信されることはありません。オフにすると新規保存を停止し、保存済みの画像はそのまま残ります。',
-  'Memory capture': '記憶の収集',
+  'Memory capture': '記録の作成',
   'Generate new observations and session summaries with the selected AI provider. Turn this off to stop those capture calls; existing memories, search, and SessionStart context remain available.': '選択した AI の提供元で新しい記録と要約を生成します。オフにすると生成リクエストを停止します。保存済みの記憶や検索機能は引き続き使え、SessionStart で引き継ぐ内容も渡されます。',
   'Configured outside the viewer. Supplies the base URL and default model unless explicitly overridden.': 'ビューアーの外で設定します。明示的に上書きしない限り、この設定のベース URL と既定モデルが使われます。',
   'Configured in settings.json or the worker environment. Empty uses the preset\'s endpoint.': 'settings.json またはワーカーの環境変数で設定します。空欄の場合はプリセットのエンドポイントを使います。',
