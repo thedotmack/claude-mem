@@ -546,7 +546,9 @@ function legacyChromaListenerTargets(table: WindowsProcessRow[], owners: number[
     const seen = new Set([root.pid]);
     while (!deadOwners.has(root.ppid)) {
       const parent = rows.get(root.ppid);
-      if (!parent?.startToken || !/^uvx?(?:\.exe)?$/i.test(parent.name) || seen.has(parent.pid)) break;
+      // CIM creation tokens sort chronologically. A newer process reused the PPID.
+      if (!parent?.startToken || parent.startToken > root.startToken! ||
+          !/^uvx?(?:\.exe)?$/i.test(parent.name) || seen.has(parent.pid)) break;
       root = parent;
       seen.add(root.pid);
     }

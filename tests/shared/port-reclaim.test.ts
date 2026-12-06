@@ -95,6 +95,20 @@ describe('Windows legacy Chroma port ownership', () => {
     });
     expect(result).toEqual({ reclaimed: true, killedPids: [uvx.pid] });
   });
+
+  it('leaves a reused uvx parent PID alone when it started after the Chroma sidecar', async () => {
+    const killed: number[] = [];
+    const reused = { pid: sidecar.ppid, ppid: deadOwner, name: 'uvx.exe', cmdline: 'uvx.exe unrelated-mcp',
+      startToken: '20260930120000.000000' };
+    const result = await reclaimUnresponsiveWorkerPort(37777, {
+      isWin32: () => true,
+      readOwnedWorker: () => null,
+      listOwners: async () => killed.length ? [] : [deadOwner],
+      readTable: async () => [sidecar, reused],
+      killTree: async pid => { killed.push(pid); },
+    });
+    expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
+  });
 });
 
 interface WedgedOverrides {
