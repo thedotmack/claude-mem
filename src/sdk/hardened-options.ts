@@ -195,6 +195,26 @@ export interface HardenedSdkOptionsInput {
   spawnClaudeCodeProcess?: Options['spawnClaudeCodeProcess'];
 }
 
+function normalizeModelForThinking(model: string): string {
+  return model.trim().replace(/(?:\[1m\])+$/i, '').trim().toLowerCase();
+}
+
+function shouldPinHaikuThinking(model: string, env: NodeJS.ProcessEnv): boolean {
+  // Gateways can map Claude model names to upstreams that reject disabled thinking.
+  if (env.ANTHROPIC_BASE_URL && !/^https:\/\/api\.anthropic\.com\/?$/i.test(env.ANTHROPIC_BASE_URL)) {
+    return false;
+  }
+  const cloudFlags = [env.CLAUDE_CODE_USE_BEDROCK, env.CLAUDE_CODE_USE_VERTEX, env.CLAUDE_CODE_USE_FOUNDRY];
+  if (cloudFlags.some(value => value && !/^(?:0|false)$/i.test(value.trim()))) return false;
+
+  const requested = normalizeModelForThinking(model);
+  // --model haiku uses the main model override. SMALL_FAST_MODEL is for helpers.
+  const haiku = requested === 'haiku'
+    ? normalizeModelForThinking(env.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? 'haiku')
+    : requested;
+  return haiku === 'haiku' || haiku === 'claude-haiku-5-5';
+}
+
 /**
  * Build the fully hardened `Options` object for an Observer/KnowledgeAgent
  * `query()` call. Both call sites MUST go through this helper so the lockdown
@@ -228,14 +248,10 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
   const thinking = input.source === 'Observer' && input.thinking !== 'omit'
     ? input.thinking ?? { type: 'disabled' as const }
     : undefined;
-  const haikuModel = input.model === 'haiku'
-    ? input.env.ANTHROPIC_DEFAULT_HAIKU_MODEL || input.env.ANTHROPIC_SMALL_FAST_MODEL || 'haiku'
-    : input.model;
   // Claude Code 2.1.337 sends adaptive thinking for Haiku 5.5 even with
   // --thinking=disabled. The Messages API accepts disabled for Haiku 5.5.
   // Set the body through per-session CLI settings so inherited env stays filtered.
-  const pinHaikuThinking = thinking?.type === 'disabled'
-    && (haikuModel === 'haiku' || haikuModel === 'claude-haiku-5-5');
+  const pinHaikuThinking = thinking?.type === 'disabled' && shouldPinHaikuThinking(input.model, input.env);
 
   return {
     model: input.model,

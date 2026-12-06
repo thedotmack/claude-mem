@@ -51,6 +51,7 @@ const createStandaloneSdkSpawnFactoryMock = mock((_registrySessionId: number) =>
 });
 
 let lastQueryOptions: Record<string, unknown> | undefined;
+let isolatedEnv: NodeJS.ProcessEnv;
 let streamFactory: (options: Record<string, unknown>) => AsyncGenerator<unknown> = async function* () {
   yield { type: 'assistant', message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'ok' }], stop_reason: null } };
   yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', stop_reason: 'end_turn' };
@@ -71,7 +72,7 @@ mock.module('../../src/shared/find-claude-executable.js', () => ({
 }));
 mock.module('../../src/shared/EnvManager.js', () => ({
   ...actualEnv,
-  buildIsolatedEnvWithFreshOAuth: async () => ({ PATH: '/mock/bin' }),
+  buildIsolatedEnvWithFreshOAuth: async () => isolatedEnv,
 }));
 mock.module('../../src/supervisor/process-registry.js', () => ({
   ...actualRegistry,
@@ -128,6 +129,7 @@ beforeEach(() => {
   eventsOrder = [];
   childKilledWith = [];
   childKilled = false;
+  isolatedEnv = { PATH: '/mock/bin' };
   settings = { ...SettingsDefaultsManager.getAllDefaults() };
   spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => settings);
 });
@@ -193,6 +195,14 @@ describe('condense streaming budget resolvers (#6503)', () => {
 });
 
 describe('Claude condense streaming hard cap (#6503)', () => {
+  it('formats a Telegram wrap-up on a gateway without forcing thinking into its request', async () => {
+    isolatedEnv.ANTHROPIC_BASE_URL = 'https://gateway.example.test';
+    settings.CLAUDE_MEM_OBSERVER_THINKING = 'disabled';
+    await wrapup();
+    expect(lastQueryOptions?.thinking).toEqual({ type: 'disabled' });
+    expect(lastQueryOptions?.settings).toBeUndefined();
+  });
+
   it.each(['disabled', 'omit'])('builds one-turn options for condense and Telegram with thinking %s', async thinking => {
     settings.CLAUDE_MEM_OBSERVER_THINKING = thinking;
     for (const run of [compress, wrapup]) {

@@ -25,7 +25,7 @@ describe('buildHardenedSdkOptions thinking policy', () => {
     expect(opts.settings).toBeUndefined();
   });
 
-  it.each(['haiku', 'claude-haiku-5-5'])('disables thinking on the wire for %s', model => {
+  it.each(['haiku', 'haiku[1m]', 'claude-haiku-5-5', 'claude-haiku-5-5[1M]'])('disables thinking on the wire for %s', model => {
     const opts = build('Observer', model);
     expect(opts.model).toBe(model);
     expect(opts.settings).toBe(JSON.stringify({
@@ -35,12 +35,39 @@ describe('buildHardenedSdkOptions thinking policy', () => {
     expect(build('KnowledgeAgent', model).settings).toBeUndefined();
   });
 
+  it('ignores the helper model override when resolving the main Haiku alias', () => {
+    const env = { ANTHROPIC_SMALL_FAST_MODEL: 'claude-haiku-4-5' };
+    expect(build('Observer', 'haiku', env).settings).toBeDefined();
+  });
+
+  it('recognizes a Haiku 5.5 override with a context suffix', () => {
+    const env = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-5-5[1m]' };
+    expect(build('Observer', 'haiku', env).settings).toBeDefined();
+  });
+
   it('lets the SDK handle thinking for a Haiku alias pinned to a custom model', () => {
     const env = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'custom-haiku' };
-    const opts = build('Observer', 'haiku', env);
+    const opts = build('Observer', 'haiku[1m]', env);
     expect(opts.thinking).toEqual({ type: 'disabled' });
     expect(opts.settings).toBeUndefined();
     expect(opts.env).toEqual(env);
+  });
+
+  it.each([
+    { ANTHROPIC_BASE_URL: 'https://gateway.example.test' },
+    { ANTHROPIC_BASE_URL: 'https://api.anthropic.com.gateway.example.test' },
+    { CLAUDE_CODE_USE_BEDROCK: '1' },
+    { CLAUDE_CODE_USE_VERTEX: '1' },
+    { CLAUDE_CODE_USE_FOUNDRY: '1' },
+  ])('leaves the CLI in charge of the wire format on a third-party endpoint (%j)', env => {
+    const opts = build('Observer', 'claude-haiku-5-5', env);
+    expect(opts.thinking).toEqual({ type: 'disabled' });
+    expect(opts.settings).toBeUndefined();
+  });
+
+  it('pins Haiku thinking for the explicit native endpoint', () => {
+    const env = { ANTHROPIC_BASE_URL: 'https://api.anthropic.com/' };
+    expect(build('Observer', 'haiku', env).settings).toBeDefined();
   });
 
   it('defaults cwd to OBSERVER_SESSIONS_DIR, creates it, and honors an explicit cwd', () => {
