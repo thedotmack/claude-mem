@@ -7,6 +7,7 @@ import { historyContentId, isHistoryMemorySessionOf } from '../history-import/co
 import type { ProjectKeySource } from '../../utils/project-name.js';
 import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
 import { projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
+import { searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
 import {
   TableColumnInfo,
   IndexInfo,
@@ -3669,13 +3670,12 @@ export class SessionStore {
 
   getObservationsByIds(
     ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[] } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[] } = {}
   ): ObservationSearchResult[] {
     if (ids.length === 0) return [];
 
     const { orderBy = 'date_desc', platformSource, type, concepts, files } = options;
     const limit = positiveIntegerRowLimit(options.limit);
-    const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
     const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
     const orderClause = preserveIdOrder ? '' : `ORDER BY o.created_at_epoch ${direction}, o.id ${direction}`;
@@ -3686,8 +3686,8 @@ export class SessionStore {
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
 
-    if (projects.length > 0) {
-      const scope = projectScopeSql('o', projects, { includeMerged: true });
+    const scope = searchProjectScopeSql('o', options, { includeMerged: true });
+    if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
     }
@@ -5086,13 +5086,12 @@ export class SessionStore {
 
   getSessionSummariesByIds(
     ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string } = {}
   ): SessionSummarySearchResult[] {
     if (ids.length === 0) return [];
 
     const { orderBy = 'date_desc', platformSource } = options;
     const limit = positiveIntegerRowLimit(options.limit);
-    const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
     const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
     const orderClause = preserveIdOrder ? '' : `ORDER BY ss.created_at_epoch ${direction}, ss.id ${direction}`;
@@ -5100,8 +5099,8 @@ export class SessionStore {
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
 
-    if (projects.length > 0) {
-      const scope = projectScopeSql('ss', projects, { includeMerged: true });
+    const scope = searchProjectScopeSql('ss', options, { includeMerged: true });
+    if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
     }
@@ -5135,13 +5134,12 @@ export class SessionStore {
 
   getUserPromptsByIds(
     ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string } = {}
   ): UserPromptRecord[] {
     if (ids.length === 0) return [];
 
     const { orderBy = 'date_desc', platformSource } = options;
     const limit = positiveIntegerRowLimit(options.limit);
-    const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
     const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
     const orderClause = preserveIdOrder ? '' : `ORDER BY up.created_at_epoch ${direction}, up.id ${direction}`;
@@ -5149,8 +5147,8 @@ export class SessionStore {
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
 
-    if (projects.length > 0) {
-      const scope = projectScopeSql('s', projects, { includeMerged: false });
+    const scope = searchProjectScopeSql('s', options, { includeMerged: false });
+    if (scope) {
       additionalConditions.push(scope.sql);
       params.push(...scope.params);
     }
@@ -5196,10 +5194,9 @@ export class SessionStore {
    */
   getSearchScopeRowIds(
     categories: { observations: boolean; sessions: boolean; prompts: boolean },
-    options: { project?: string; projects?: string[]; platformSource?: string },
+    options: SearchProjectScope & { platformSource?: string },
     maxIds: number
   ): number[] | null {
-    const projects = scopedProjects(options);
     const platformSource = options.platformSource ? normalizePlatformSource(options.platformSource) : undefined;
     const sources = [
       categories.observations && { alias: 'o', includeMerged: true,
@@ -5214,8 +5211,8 @@ export class SessionStore {
     for (const source of sources) {
       const conditions: string[] = [];
       const params: Array<string | number> = [];
-      if (projects.length > 0) {
-        const scope = projectScopeSql(source.alias, projects, { includeMerged: source.includeMerged });
+      const scope = searchProjectScopeSql(source.alias, options, { includeMerged: source.includeMerged });
+      if (scope) {
         conditions.push(scope.sql);
         params.push(...scope.params);
       }

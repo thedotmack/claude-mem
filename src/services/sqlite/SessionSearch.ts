@@ -29,6 +29,7 @@ import {
   SchemaNewerThanBinaryError,
 } from './connection.js';
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
+import { searchProjectScopeSql } from './search-project-scope.js';
 import { pageMatchingRows } from './stream-rows.js';
 
 /**
@@ -355,15 +356,8 @@ export class SessionSearch {
       params.push(filters.recordId);
     }
 
-    const projects = scopedProjects(filters);
-    if (projects.length > 0) {
-      // #3641 — match the OR disjunction used by every other read path
-      // (SessionStore, PaginationHelper, ObservationCompiler). Without it the
-      // FTS/filter path ignores merged_into_project, so adopted worktree
-      // observations stay invisible to search even after adoption.
-      // #3531 — compared case-insensitively, like every other read path.
-      // Gate P2-5 — every key the checkout reads, not just its current one.
-      const scope = projectScopeSql(tableAlias, projects, { includeMerged: true });
+    const scope = searchProjectScopeSql(tableAlias, filters, { includeMerged: true });
+    if (scope) {
       conditions.push(scope.sql);
       params.push(...scope.params);
     }
@@ -1267,9 +1261,8 @@ export class SessionSearch {
       baseConditions.push('up.id = ?');
       params.push(filters.recordId);
     }
-    const projects = scopedProjects(filters);
-    if (projects.length > 0) {
-      const scope = projectScopeSql('s', projects, { includeMerged: false });
+    const scope = searchProjectScopeSql('s', options, { includeMerged: false });
+    if (scope) {
       baseConditions.push(scope.sql);
       params.push(...scope.params);
     }

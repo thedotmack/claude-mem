@@ -32,7 +32,7 @@ import { assertSearchHasQueryOrFilter } from './search/SearchOrchestrator.js';
 import { acceptsSemanticDistance, isCategoryRequested } from './search/types.js';
 import { ResultFormatter } from './search/ResultFormatter.js';
 import { ChromaUnavailableError } from './search/errors.js';
-import { buildProjectWhereFilter, projectReadKeysFor } from './search/project-where-filter.js';
+import { buildProjectWhereFilter, projectReadKeysFor, requestedSearchProjects } from './search/project-where-filter.js';
 import { scopeRowIdsFor } from './search/scope-row-ids.js';
 import { hydrateViewerSearchRows } from './PaginationHelper.js';
 
@@ -532,12 +532,12 @@ export class SearchManager {
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
-    // Gate P2-5: every key the requested projects are stored under, so a
-    // checkout's search reaches what it wrote before a re-key. The SQLite paths
-    // receive the same list (scopedProjects prefers `projects` over `project`).
-    const projectReadKeys = projectReadKeysFor(this.sessionStore, options.project, options.projects);
-    if (projectReadKeys.length > 0) {
-      options.projects = projectReadKeys;
+    // Match the timeline's direct project scope in the viewer. Checkout
+    // searches read historical keys too, so they can reach pre-re-key rows.
+    const projects = viewer ? requestedSearchProjects(options.project, options.projects)
+      : projectReadKeysFor(this.sessionStore, options.project, options.projects);
+    if (projects.length > 0) {
+      options.projects = projects;
     } else {
       delete options.projects;
     }

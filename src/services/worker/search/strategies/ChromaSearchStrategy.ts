@@ -21,7 +21,7 @@ import { logger } from '../../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
 import { epochMs } from '../../../../ui/epoch-ms.js';
-import { buildProjectWhereFilter, projectReadKeysFor } from '../project-where-filter.js';
+import { buildProjectWhereFilter, projectReadKeysFor, requestedSearchProjects } from '../project-where-filter.js';
 import { scopeRowIdsFor } from '../scope-row-ids.js';
 
 const MAX_ADAPTIVE_CANDIDATES = 1600;
@@ -75,17 +75,18 @@ export class ChromaSearchStrategy {
     const searchSessions = isCategoryRequested(searchType, 'sessions');
     const searchPrompts = isCategoryRequested(searchType, 'prompts');
 
-    // The keys SearchManager scopes a search by, so this path agrees with it:
-    // the requested projects, their stored spellings, and one merge hop.
+    // Chroma's metadata filter uses stored spellings. SQLite applies the
+    // viewer's direct project scope to the current rows before paging.
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
     const whereFilter = this.buildWhereFilter(searchType, readKeys, platformSource);
+    const candidateProjects = viewerSearch ? requestedSearchProjects(project, projects) : readKeys;
 
     logger.debug('SEARCH', 'ChromaSearchStrategy: Querying Chroma', { query, searchType });
 
     return await this.executeChromaSearch(query, whereFilter, {
       searchObservations, searchSessions, searchPrompts,
       obsType, concepts, files, orderBy, limit, offset, project,
-      projects: readKeys.length > 0 ? readKeys : undefined,
+      projects: candidateProjects.length > 0 ? candidateProjects : undefined,
       platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow, fixedCandidateWindow, viewerSearch,
     });
   }
@@ -136,6 +137,7 @@ export class ChromaSearchStrategy {
       project: options.project,
       projects: options.projects,
       platformSource: options.platformSource,
+      ...(options.viewerSearch && { viewerSearch: true }),
     };
     const fallbackRowIds = scopeRowIdsFor(this.sessionStore, {
       observations: options.searchObservations,

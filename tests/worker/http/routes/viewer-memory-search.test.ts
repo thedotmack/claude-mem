@@ -15,6 +15,7 @@ import type { ChromaSync } from '../../../../src/services/sync/ChromaSync.js';
 import { MEANING_SEARCH_STATES } from '../../../../src/ui/meaning-search-state';
 import { asMs } from '../../../../src/services/telemetry/common.js';
 import { MAX_LISTING_OFFSET } from '../../../../src/shared/listing-offset-cap.js';
+import { OBSERVER_SESSIONS_PROJECT } from '../../../../src/shared/paths.js';
 import { fetchMemorySearchPage } from '../../../../src/ui/viewer/utils/memory-search';
 import { sessionRefOf } from '../../../../src/ui/viewer/utils/sessions';
 
@@ -80,6 +81,110 @@ it('returns viewer JSON for each saved kind and preserves default text and plain
   expect(plain.observations[0].matchedBy).toBeUndefined();
   const legacy = await (await fetch(`${url}?query=needle&project=alpha`)).json();
   expect(legacy.content).toEqual([{ type: 'text', text: expect.stringContaining('needle') }]);
+});
+
+const savedKinds = ['observations', 'sessions', 'prompts'] as const;
+
+function seedLegacyObserverRows() {
+  seed(OBSERVER_SESSIONS_PROJECT, [['discovery', 'Observer only', oldest + 2000]]);
+  store.db.run("UPDATE observations SET narrative = 'needle 東京'");
+  for (const [project, epoch] of [['alpha', oldest + 3000], [OBSERVER_SESSIONS_PROJECT, oldest + 2000], ['beta', oldest]] as const) {
+    store.db.run("UPDATE session_summaries SET request = 'needle 東京', created_at_epoch = ? WHERE project = ?", [epoch, project]);
+    store.db.run("UPDATE user_prompts SET prompt_text = 'needle 東京', created_at_epoch = ? WHERE content_session_id = ?", [epoch, `content-${project}`]);
+  }
+}
+
+function timelineRows(project?: string) {
+  const timeline = new PaginationHelper({ getSessionStore: () => store } as ConstructorParameters<typeof PaginationHelper>[0]);
+  return {
+    observations: timeline.getObservations(0, 10, project).items,
+    sessions: timeline.getSummaries(0, 10, project).items,
+    prompts: timeline.getPrompts(0, 10, project).items,
+  };
+}
+
+function managerWithObserverCandidates() {
+  const visible = timelineRows();
+  const hidden = timelineRows(OBSERVER_SESSIONS_PROJECT);
+  const docTypes = { observations: 'observation', sessions: 'session_summary', prompts: 'user_prompt' };
+  const metadatas = savedKinds.flatMap(kind => [...hidden[kind], ...visible[kind]].map(row => ({
+    doc_type: docTypes[kind], sqlite_id: row.id, project: row.project,
+  })));
+  return manager({ async queryChroma() {
+    return { ids: metadatas.map(row => row.sqlite_id), metadatas, distances: metadatas.map(() => 0.1) };
+  } });
+}
+
+for (const [path, filters] of [
+  ['filter-only', `dateStart=${oldest}`],
+  ['substring', 'query=東京'],
+  ['FTS union', 'query=needle'],
+]) {
+  it(`excludes legacy observer rows before paging ${path} viewer results`, async () => {
+    seedLegacyObserverRows();
+    await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+    const expected = timelineRows();
+    expect(expected.observations).toHaveLength(4);
+    expect(expected.sessions).toHaveLength(2);
+    expect(expected.prompts).toHaveLength(2);
+    const base = `${url}?viewer=true&viewer_keyword_only=true&format=json&orderBy=date_desc&limit=2&${filters}`;
+    for (const offset of [0, 2, 4]) {
+      const response = await fetch(`${base}&offset=${offset}`);
+      expect(response.status).toBe(200);
+      const result = await response.json();
+      let pageTotal = 0;
+      for (const kind of savedKinds) {
+        const page = expected[kind].slice(offset, offset + 2);
+        expect(result[kind].map((row: { id: number }) => row.id)).toEqual(page.map(row => row.id));
+        pageTotal += page.length;
+      }
+      expect(result.totalResults).toBe(pageTotal);
+    }
+  });
+}
+
+it('excludes legacy observer rows before paging hybrid candidates in every kind', async () => {
+  seedLegacyObserverRows();
+  const expected = timelineRows();
+  const search = managerWithObserverCandidates();
+  const args = { query: 'related-but-no-keyword-match', format: 'json', limit: 2 };
+  for (const offset of [0, 2, 4]) {
+    const result = await search.search({ ...args, offset }, undefined, { viewer: true });
+    let pageTotal = 0;
+    for (const kind of savedKinds) {
+      const page = expected[kind].slice(offset, offset + 2);
+      expect(result[kind]).toEqual(page.map(row => ({ ...row, matchedBy: 'meaning' })));
+      pageTotal += page.length;
+    }
+    expect(result.totalResults).toBe(pageTotal);
+  }
+  const plain = await search.search({ ...args, limit: 10 });
+  for (const kind of savedKinds) {
+    expect(plain[kind]).toEqual(expect.arrayContaining([expect.objectContaining({ project: OBSERVER_SESSIONS_PROJECT })]));
+  }
+});
+
+it('matches the timeline project selection for explicitly selected and merged observer rows', async () => {
+  seedLegacyObserverRows();
+  for (const table of ['observations', 'session_summaries']) {
+    store.db.run(`UPDATE ${table} SET merged_into_project = 'alpha' WHERE project = ?`, [OBSERVER_SESSIONS_PROJECT]);
+  }
+  const search = managerWithObserverCandidates();
+  for (const project of [OBSERVER_SESSIONS_PROJECT.toUpperCase(), 'ALPHA']) {
+    const expected = timelineRows(project);
+    expect(expected.observations.some(row => row.project === OBSERVER_SESSIONS_PROJECT)).toBe(true);
+    expect(expected.sessions.some(row => row.project === OBSERVER_SESSIONS_PROJECT)).toBe(true);
+    const response = await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&orderBy=date_desc&query=needle&project=${project}`);
+    expect(response.status).toBe(200);
+    const result = await response.json();
+    const semantic = await search.search({
+      query: 'related-but-no-keyword-match', format: 'json', orderBy: 'date_desc', dateStart: oldest, project,
+    }, undefined, { viewer: true });
+    for (const kind of savedKinds) {
+      expect(result[kind]).toEqual(expected[kind].map(row => ({ ...row, matchedBy: 'keyword' })));
+      expect(semantic[kind]).toEqual(expected[kind].map(row => ({ ...row, matchedBy: 'meaning' })));
+    }
+  }
 });
 
 it('returns the timeline row and Codex session reference for keyword and semantic hits of every kind', async () => {
