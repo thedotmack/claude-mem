@@ -458,6 +458,11 @@ async function runCommand(): Promise<void> {
     }
 
     case 'cleanup': {
+      if (args.includes('--chroma')) {
+        const { runChromaCleanupCommand } = await import('./commands/chroma-cleanup.js');
+        await runChromaCleanupCommand(args.slice(1));
+        break;
+      }
       const { runCleanupCommand } = await import('./commands/runtime.js');
       runCleanupCommand(args.slice(1));
       break;

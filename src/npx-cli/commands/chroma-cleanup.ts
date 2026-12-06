@@ -1,6 +1,9 @@
-import { lstat, readdir, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, open, readdir, rename, rm } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
+import { parseArgs } from 'node:util';
+import { resolveDataDir } from '../../shared/data-dir.js';
 import { readableBytes } from '../utils/format-bytes.js';
 
 async function indexBytes(directory: string): Promise<number> {
@@ -60,6 +63,44 @@ export async function runChromaCleanup(
   if (!current.isDirectory() || current.dev !== index.stat.dev || current.ino !== index.stat.ino) {
     throw new Error('The legacy index directory changed during confirmation.');
   }
-  await rm(index.directory, { recursive: true, force: false });
+  // Claim the same exclusive file the old worker uses. Keep it inside the
+  // directory until the atomic move detaches the index from the writer's path.
+  const quarantine = await mkdtemp(join(dataDir, '.chroma-cleanup-'));
+  const lockPath = join(index.directory, '.claude-mem-chroma-writer.lock');
+  let claimed = false;
+  let detached = false;
+  try {
+    const lock = await open(lockPath, 'wx').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'EEXIST') throw new Error('The legacy Chroma writer lock is present. Stop the old worker before removing its index.');
+      throw error;
+    });
+    claimed = true;
+    try {
+      // The legacy worker treats a lock with a dead owner as reclaimable.
+      await lock.writeFile(JSON.stringify({
+        pid: process.pid, ownerId: randomUUID(), dataDir: index.directory, acquiredAt: new Date().toISOString(),
+      }));
+      const lockedDirectory = await lstat(index.directory);
+      if (lockedDirectory.dev !== current.dev || lockedDirectory.ino !== current.ino) {
+        throw new Error('The legacy index directory changed during cleanup.');
+      }
+    } finally {
+      // Windows cannot rename the directory while our file handle is open.
+      await lock.close();
+    }
+    await rename(index.directory, join(quarantine, 'chroma'));
+    detached = true;
+  } finally {
+    if (claimed && !detached) await rm(lockPath, { force: true });
+    await rm(quarantine, { recursive: true, force: true });
+  }
   console.log('Legacy Chroma index removed.');
+}
+
+export async function runChromaCleanupCommand(args: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args,
+    options: { chroma: { type: 'boolean' }, yes: { type: 'boolean' }, 'dry-run': { type: 'boolean' } },
+  });
+  await runChromaCleanup(resolveDataDir(), { yes: values.yes ?? false, dryRun: values['dry-run'] ?? false });
 }

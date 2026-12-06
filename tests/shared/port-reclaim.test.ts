@@ -53,7 +53,7 @@ describe('Windows legacy Chroma port ownership', () => {
   it('releases a dead owner’s inherited listener using legacy process identity', async () => {
     const killed: number[] = [];
     const remoteSidecar = {
-      ...sidecar, pid: 51006, ppid: deadOwner,
+      ...sidecar, pid: 51006, ppid: 51007,
       cmdline: 'python.exe -m chroma_mcp --client-type http --host localhost',
     };
     const result = await reclaimUnresponsiveWorkerPort(37777, {
@@ -74,6 +74,26 @@ describe('Windows legacy Chroma port ownership', () => {
     });
     expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
     expect(killed).toEqual([sidecar.pid]);
+  });
+
+  it('releases the dead owner’s remote Chroma chain including a uvx wrapper with no Chroma arguments', async () => {
+    const killed: number[] = [];
+    const uvx = { pid: 51010, ppid: deadOwner, name: 'uvx.exe', cmdline: 'uvx.exe', startToken: '20260930100000.000000' };
+    const result = await reclaimUnresponsiveWorkerPort(37777, {
+      isWin32: () => true,
+      readOwnedWorker: () => null,
+      listOwners: async () => killed.length ? [] : [deadOwner],
+      readTable: async () => [
+        uvx,
+        { ...sidecar, ppid: uvx.pid, cmdline: 'python.exe -m chroma_mcp --client-type http --host localhost' },
+        { ...uvx, pid: 51011, cmdline: 'uvx.exe unrelated-mcp' },
+      ],
+      killTree: async (pid, options) => {
+        expect(options.expectedStartToken).toBe(uvx.startToken);
+        killed.push(pid);
+      },
+    });
+    expect(result).toEqual({ reclaimed: true, killedPids: [uvx.pid] });
   });
 });
 

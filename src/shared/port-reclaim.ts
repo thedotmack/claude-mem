@@ -518,13 +518,42 @@ async function readProcessIdentity(
   return { startToken, cmdline };
 }
 
+const LEGACY_CHROMA_PROCESS = /^(?:uvx?|python[\d.]*|chroma[-_]mcp)(?:\.exe)?$/i;
+
 function isLegacyChromaSidecar(row: WindowsProcessRow): boolean {
-  if (!row.startToken || !row.cmdline || !/^(?:uvx?|python[\d.]*|chroma[-_]mcp)(?:\.exe)?$/i.test(row.name)
-    || !/\bchroma[-_]mcp\b/i.test(row.cmdline)) return false;
+  return Boolean(row.startToken && row.cmdline && LEGACY_CHROMA_PROCESS.test(row.name)
+    && /\bchroma[-_]mcp\b/i.test(row.cmdline));
+}
+
+function namesLocalChromaStore(row: WindowsProcessRow): boolean {
   // The former local sidecar put its store path last in the command line.
-  const dataDir = /(?:^|\s)--data-dir\s+(?:"([^"]+)"|(\S+))\s*$/i.exec(row.cmdline);
+  const dataDir = /(?:^|\s)--data-dir\s+(?:"([^"]+)"|(\S+))\s*$/i.exec(row.cmdline ?? '');
   const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   return dataDir !== null && normalize(dataDir[1] ?? dataDir[2]) === normalize(join(DATA_DIR, 'chroma'));
+}
+
+function legacyChromaListenerTargets(table: WindowsProcessRow[], owners: number[]): WindowsProcessRow[] {
+  const rows = new Map(table.map(row => [row.pid, row]));
+  const deadOwners = new Set(owners);
+  const targets = new Map<number, WindowsProcessRow>();
+  for (const row of table) {
+    if (!isLegacyChromaSidecar(row)) continue;
+    const local = namesLocalChromaStore(row);
+    if (!local && !/(?:^|\s)--client-type\s+http(?:\s|$)/i.test(row.cmdline ?? '')) continue;
+    // A surviving uv/uvx chain identifies its dead socket owner and the
+    // highest process to terminate. A remote sidecar needs this chain.
+    let root = row;
+    const seen = new Set([root.pid]);
+    while (!deadOwners.has(root.ppid)) {
+      const parent = rows.get(root.ppid);
+      if (!parent?.startToken || !/^uvx?(?:\.exe)?$/i.test(parent.name) || seen.has(parent.pid)) break;
+      root = parent;
+      seen.add(root.pid);
+    }
+    if (deadOwners.has(root.ppid)) targets.set(root.pid, root);
+    else if (local) targets.set(row.pid, row);
+  }
+  return [...targets.values()];
 }
 
 /** Reclaim a proven worker listener within the launcher's remaining budget. */
@@ -582,10 +611,10 @@ export async function reclaimUnresponsiveWorkerPort(
   if (owners.length === 0 || owners.some(isPidAlive)) return noOwnedWorker;
 
   // Windows can still report the dead PID while a legacy child holds the
-  // inherited socket. Require its start token and this install's store path.
+  // inherited socket. Match the local store or a surviving remote Chroma chain.
   const table = await readProcessTable(readCapMs());
-  const targets = table?.filter(isLegacyChromaSidecar);
-  if (!targets?.length || owners.some(isPidAlive)) return noOwnedWorker;
+  const targets = table ? legacyChromaListenerTargets(table, owners) : [];
+  if (!targets.length || owners.some(isPidAlive)) return noOwnedWorker;
 
   const killedPids: number[] = [];
   for (const target of targets) {

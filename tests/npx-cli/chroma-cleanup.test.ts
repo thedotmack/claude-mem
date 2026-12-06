@@ -60,6 +60,30 @@ it('preserves the index when previewing even with --yes', async () => {
   expect(existsSync(indexDir)).toBe(true);
 });
 
+it('refuses deletion when a legacy writer claims the index during confirmation', async () => {
+  const lock = join(indexDir, '.claude-mem-chroma-writer.lock');
+  await expect(runChromaCleanup(dataDir, { yes: false, dryRun: false }, async () => {
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, ownerId: 'legacy-worker', dataDir: indexDir,
+      acquiredAt: new Date().toISOString() }));
+    return true;
+  })).rejects.toThrow('legacy Chroma writer lock is present');
+  expect(existsSync(lock)).toBe(true);
+  expect(existsSync(join(indexDir, 'index', 'sample.bin'))).toBe(true);
+});
+
+it('runs cleanup from the npx entry point without an installed worker', () => {
+  const cli = join(import.meta.dir, '../../src/npx-cli/index.ts');
+  const result = Bun.spawnSync([process.execPath, cli, 'cleanup', '--chroma', '--yes'], {
+    cwd: dataDir,
+    env: { ...process.env, HOME: dataDir, USERPROFILE: dataDir, CLAUDE_CONFIG_DIR: join(dataDir, 'claude'),
+      CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEMETRY: '0' },
+    stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout.toString()).toContain('Legacy Chroma index removed.');
+  expect(existsSync(indexDir)).toBe(false);
+});
+
 it('refuses a symlink in place of the old index directory', async () => {
   if (process.platform === 'win32') return;
   const target = join(dataDir, 'keep-dir');
