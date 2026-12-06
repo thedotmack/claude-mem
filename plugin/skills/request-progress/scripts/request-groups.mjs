@@ -1545,6 +1545,10 @@ var init_SettingsDefaultsManager = __esm({
       }
       static applyEnvOverrides(settings2) {
         const result = { ...settings2 };
+        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        if (legacyMeaning === "true" || legacyMeaning === "false") {
+          result.CLAUDE_MEM_SEARCH_BY_MEANING = legacyMeaning;
+        }
         for (const key of Object.keys(this.DEFAULTS)) {
           if (process.env[key] !== void 0) {
             result[key] = process.env[key];
@@ -1554,18 +1558,14 @@ var init_SettingsDefaultsManager = __esm({
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
-        const legacySearchOptOut = process.env.CLAUDE_MEM_CHROMA_ENABLED === "false";
-        const finalize2 = (settings2, hasSavedSearchSetting = false) => this.finalizeSettings(
-          applyEnvOverrides && legacySearchOptOut && !hasSavedSearchSetting ? { ...settings2, CLAUDE_MEM_SEARCH_BY_MEANING: "false" } : settings2,
-          applyEnvOverrides
-        );
+        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides);
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
           if (!existsSync7(settingsPath)) {
             if (!options.readOnly) {
               try {
                 const seeded = { ...defaults };
-                if (legacySearchOptOut) delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+                delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
                 writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
                 for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
                 markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
@@ -1740,7 +1740,7 @@ var init_SettingsDefaultsManager = __esm({
               result[key] = coercePersistedSettingValue(flatSettings[key]);
             }
           }
-          return finalize2(result, flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== void 0);
+          return finalize2(result);
         } catch (error62) {
           warn("[SETTINGS] Failed to load settings, using defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
           const defaults = this.defaultsForSettingsPath(settingsPath);
