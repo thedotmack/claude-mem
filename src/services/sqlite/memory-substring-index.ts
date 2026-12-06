@@ -175,7 +175,7 @@ export interface MemorySubstringMatch {
   clause: string;
   params: string[];
   requiresLiteralMatch?: boolean;
-  recheck?: { columns: string[]; terms: string[] };
+  recheck?: { columns: string[]; terms: string[]; termMode: 'all' | 'any' };
 }
 
 const MASKED_LIKE_CHARACTER = /[ik]|(?=[^\x00-\x7f])\p{Cased}/u;
@@ -197,7 +197,13 @@ export function memorySubstringMatch(query: string, columns: string[], viewerSea
   const folded = foldSubstring(query);
   const terms = substringTerms(folded);
   if (terms.length === 0) terms.push(folded);
+  return {
+    ...viewerSubstringMatch(columns, terms, 'all'),
+    requiresLiteralMatch: /[%_\\]/u.test(query),
+  };
+}
 
+function viewerSubstringMatch(columns: string[], terms: string[], termMode: 'all' | 'any'): MemorySubstringMatch {
   const needsRecheck = terms.some(term => MASKED_LIKE_CHARACTER.test(term) || SUBSTRING_BREAK.test(term));
   const params: string[] = [];
   const groups = terms.flatMap(term => {
@@ -244,10 +250,9 @@ export function memorySubstringMatch(query: string, columns: string[], viewerSea
     }).join(' OR ')})`];
   });
   return {
-    clause: groups.length ? groups.join(' AND ') : '1',
+    clause: groups.length ? groups.join(termMode === 'any' ? ' OR ' : ' AND ') : '1',
     params,
-    requiresLiteralMatch: /[%_\\]/u.test(query),
-    recheck: needsRecheck ? { columns, terms } : undefined,
+    recheck: needsRecheck ? { columns, terms, termMode } : undefined,
   };
 }
 
@@ -275,12 +280,13 @@ export function pageMemorySubstringMatches<T>(
     let hasMatches = false;
     let candidates: MatchCandidate[];
     if (match.recheck) {
-      const { columns, terms } = match.recheck;
+      const { columns, terms, termMode } = match.recheck;
       const fields = db.query<unknown, [bigint]>(`SELECT ${columns.map(column => `CAST(${column} AS TEXT)`).join(', ')} ${byId}`);
       candidates = pageMatchingRows<MatchCandidate>(db.prepare(idsSql).safeIntegers(true), params, candidate => {
         if (!candidate.already_matched) {
           const folded = (fields.values(candidate.id)[0] as (string | null)[]).map(field => foldSubstring(field ?? ''));
-          if (!terms.every(term => folded.some(field => field.includes(term)))) return false;
+          const hasTerm = (term: string) => folded.some(field => field.includes(term));
+          if (!(termMode === 'any' ? terms.some(hasTerm) : terms.every(hasTerm))) return false;
         }
         hasMatches = true;
         return true;
@@ -318,7 +324,23 @@ export function pageMemorySubstringMatches<T>(
 export function indexedMemorySubstringClause(db: Database, table: IndexedTable, alias: string, query: string, viewerSearch = false): MemorySubstringMatch {
   const schema = INDEXES[table];
   const match = memorySubstringMatch(query, schema.columns(alias, viewerSearch), viewerSearch);
-  const candidates = viewerSearch && substringIndexMatch(match.recheck?.terms ?? substringTerms(foldSubstring(query)));
+  const candidates = viewerSearch ? substringIndexMatch(match.recheck?.terms ?? substringTerms(foldSubstring(query))) : undefined;
+  return useSubstringIndex(db, schema, alias, match, candidates);
+}
+
+export function indexedObservationDetailAnyTermClause(db: Database, alias: string, tokens: string[]): MemorySubstringMatch {
+  const columns = DETAIL_LIST_COLUMNS.map(column => decodedStringList(`${alias}.${column}`));
+  const terms = [...new Set(tokens.map(foldSubstring))];
+  const match = viewerSubstringMatch(columns, terms, 'any');
+  const perTerm = terms.map(term => substringIndexMatch([term]));
+  // An OR term without a usable trigram could match outside the index candidates.
+  const candidates = perTerm.every(Boolean) ? perTerm.map(term => `(${term})`).join(' OR ') : undefined;
+  return useSubstringIndex(db, INDEXES.observations, alias, { ...match, clause: `(${match.clause})` }, candidates);
+}
+
+function useSubstringIndex(
+  db: Database, schema: IndexSchema, alias: string, match: MemorySubstringMatch, candidates: string | undefined,
+): MemorySubstringMatch {
   if (!candidates || !indexIsComplete(db, schema)) return match;
   const { index } = schema;
   const indexed = `${alias}.id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`;

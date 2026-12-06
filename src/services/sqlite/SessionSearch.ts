@@ -1,7 +1,7 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
 import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, viewerRecordIdText } from './search-query.js';
 import {
-  ensureMemorySubstringIndex, indexedMemorySubstringClause, memorySubstringMatch,
+  ensureMemorySubstringIndex, indexedMemorySubstringClause, indexedObservationDetailAnyTermClause, memorySubstringMatch,
   pageMemorySubstringMatches, type MemorySubstringMatch,
 } from './memory-substring-index.js';
 import { Database, type Statement } from 'bun:sqlite';
@@ -475,7 +475,7 @@ export class SessionSearch {
   private static readonly UNSEGMENTED_SCRIPT = UNSEGMENTED_SCRIPT;
   static readonly MAX_SUBSTRING_TERMS = MAX_SUBSTRING_TERMS;
 
-  /** Fewest query terms before an AND query with no match is widened to any term (see buildFTSAnyTermQuery). */
+  /** Fewest query terms before an AND query with no match is widened to any term. */
   private static readonly MIN_ANY_TERM_TOKENS = 3;
 
   /**
@@ -489,12 +489,12 @@ export class SessionSearch {
   private static readonly buildFTSMatchQuery = buildFTSMatchQuery;
 
   /**
-   * The same quoted tokens as buildFTSMatchQuery, joined with OR, for a query whose terms never all appear in one
+   * Select tokens for the OR fallback of a query whose terms never all appear in one
    * row. A natural-language question ("when did we change the retry limit") almost never has every word in one
    * observation, so the AND query matches nothing; OR lets FTS5's bm25 rank the rows that share the most, and the
    * rarest, terms first. Queries of one or two terms stay keyword queries, matched with AND as #4130 intends
    * ("authentication bug" must not widen to every row that mentions "bug"); widening starts at three terms, where
-   * a query reads as a question. Null when the query is not widened.
+   * a query reads as a question.
    *
    * The OR is bounded by prompt size (#4804): FTS5 scores every row holding any term before the filters apply, so
    * an OR of every word of a long prompt ran for minutes on a large store. Document frequencies come from an
@@ -512,10 +512,10 @@ export class SessionSearch {
    * Without the vocabulary (no FTS5 vocab module, or a connection that cannot create temp tables) the tokens are
    * deduplicated and capped at 40.
    */
-  private buildFTSAnyTermQuery(query: string, ftsTable: AnyTermFtsTable): string | null {
+  private pickAnyTermTokens(query: string, ftsTable: AnyTermFtsTable): string[] {
     const tokens = (query.match(/\S+/g) ?? []).filter(token => /[\p{L}\p{N}]/u.test(token));
     if (tokens.length < SessionSearch.MIN_ANY_TERM_TOKENS) {
-      return null;
+      return [];
     }
 
     const docFrequency = this.termDocFrequency(ftsTable);
@@ -534,10 +534,16 @@ export class SessionSearch {
         : SessionSearch.pickRareWords(words, docFrequency);
     }
 
-    if (picked.length === 0) {
-      return null;
-    }
-    return picked
+    return picked;
+  }
+
+  private buildFTSAnyTermQuery(query: string, ftsTable: AnyTermFtsTable): string | null {
+    const tokens = this.pickAnyTermTokens(query, ftsTable);
+    return tokens.length ? SessionSearch.anyTermFtsQuery(tokens) : null;
+  }
+
+  private static anyTermFtsQuery(tokens: string[]): string {
+    return tokens
       .map(token => `"${token.replace(/"/g, '""')}"`)
       .join(' OR ');
   }
@@ -844,10 +850,21 @@ export class SessionSearch {
 
       if (viewerSearch) {
         const match = indexedMemorySubstringClause(this.db, 'observations', 'o', query, true);
-        return this.searchFtsWithSubstrings<ObservationSearchResult>(
+        const rows = this.searchFtsWithSubstrings<ObservationSearchResult>(
           'observations_fts', 'observations o', 'o', match,
           filterClause, params, orderBy === 'relevance' ? undefined : orderClause, limit, offset,
-        ) ?? this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts', viewerSearch) ?? [];
+        );
+        if (rows !== null) return rows;
+
+        const tokens = this.pickAnyTermTokens(query, 'observations_fts');
+        if (tokens.length === 0) return [];
+        const anyTermMatch = indexedObservationDetailAnyTermClause(this.db, 'o', tokens);
+        const anyTermQuery = SessionSearch.viewerObservationFtsQuery(SessionSearch.anyTermFtsQuery(tokens));
+        return this.searchFtsWithSubstrings<ObservationSearchResult>(
+          'observations_fts', 'observations o', 'o', anyTermMatch, filterClause, [anyTermQuery, ...params.slice(1)],
+          orderBy === 'relevance' ? 'ORDER BY hit.rank IS NULL, hit.rank, o.id DESC' : orderClause,
+          limit, offset,
+        ) ?? [];
       }
 
       let rows: ObservationSearchResult[];
@@ -973,7 +990,7 @@ export class SessionSearch {
     match: MemorySubstringMatch,
     filterClause: string,
     [matchQuery, ...filterParams]: any[],
-    dateOrder: string | undefined,
+    orderClause: string | undefined,
     limit: number,
     offset: number,
   ): T[] | null {
@@ -991,7 +1008,7 @@ export class SessionSearch {
       FROM (SELECT rowid, min(rank) AS rank FROM candidates GROUP BY rowid ${requireSubstringCandidate}) hit
       CROSS JOIN ${source} ON ${alias}.id = hit.rowid
       ${filterClause ? 'WHERE ' + filterClause : ''}
-      ${dateOrder ?? `ORDER BY hit.rank IS NULL, hit.rank, ${asMs(`${alias}.created_at_epoch`)} DESC, ${alias}.id DESC`}
+      ${orderClause ?? `ORDER BY hit.rank IS NULL, hit.rank, ${asMs(`${alias}.created_at_epoch`)} DESC, ${alias}.id DESC`}
     `;
     const bindings = [matchQuery, ...match.params, ...filterParams, ...filterParams];
     const filter = filterClause ? `AND ${filterClause}` : '';
@@ -1028,15 +1045,11 @@ export class SessionSearch {
     limit: number,
     offset: number,
     ftsTable: AnyTermFtsTable,
-    viewerSearch = false,
   ): T[] | null {
-    const anyTermQuery = this.buildFTSAnyTermQuery(query, ftsTable);
-    if (!anyTermQuery) {
+    const matchQuery = this.buildFTSAnyTermQuery(query, ftsTable);
+    if (!matchQuery) {
       return null;
     }
-    const matchQuery = viewerSearch && ftsTable === 'observations_fts'
-      ? SessionSearch.viewerObservationFtsQuery(anyTermQuery)
-      : anyTermQuery;
     const anyTermParams = [matchQuery, ...params.slice(1)];
     const rows = this.db.prepare(sql).all(...anyTermParams, limit, offset) as T[];
     if (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...anyTermParams, 1, 0).length > 0)) {

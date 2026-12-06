@@ -79,10 +79,62 @@ for (const indexed of [false, true]) {
     }
   });
 
+  it(`widens viewer queries to decoded facts and concepts with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('fallback-content', 'test-project', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'fallback-memory');
+      const observation = {
+        type: 'discovery', title: 'Saved details', subtitle: null, narrative: null,
+        facts: ['WidgetRegistry owns registrations'], concepts: ['regulatory'],
+        files_read: [], files_modified: [],
+      };
+      const { id } = store.storeObservation('fallback-memory', 'test-project', observation, 1);
+      const search = new SessionSearch(store.db);
+      if (indexed) await search.initializeMemorySubstringIndexes();
+
+      const lookup = (query: string) => search.searchObservations(query, { viewerSearch: true }).map(row => row.id);
+      expect(lookup('WidgetRegistry')).toEqual([id]);
+      expect(search.searchObservations('find the WidgetRegistry').map(row => row.id)).toEqual([id]);
+      expect(lookup('find the WidgetRegistry')).toEqual([id]);
+      expect(lookup('locate module regulatory')).toEqual([id]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it(`ranks and pages the union of fallback matches with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('fallback-page-content', 'test-project', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'fallback-page-memory');
+      const add = (title: string) => store.storeObservation('fallback-page-memory', 'test-project', {
+        type: 'discovery', title, subtitle: null, narrative: null,
+        facts: ['WidgetRegistry owns registrations'], concepts: [], files_read: [], files_modified: [],
+      }, 1).id;
+      const ranked = add('WidgetRegistry');
+      const decoded = add('Saved details');
+      const search = new SessionSearch(store.db);
+      if (indexed) await search.initializeMemorySubstringIndexes();
+
+      const page = (offset: number, orderBy?: 'date_asc' | 'date_desc') => search.searchObservations(
+        'find the WidgetRegistry', { viewerSearch: true, limit: 1, offset, orderBy },
+      ).map(row => row.id);
+      expect(page(0)).toEqual([ranked]);
+      expect(page(1)).toEqual([decoded]);
+      expect(page(2)).toEqual([]);
+      expect(page(0, 'date_desc')).toEqual([decoded]);
+      expect(page(1, 'date_desc')).toEqual([ranked]);
+    } finally {
+      store.close();
+    }
+  });
+
   it.each([
     { facts: 'null', concepts: '[]', query: 'null' },
     { facts: JSON.stringify(['Line\nneedle']), concepts: '[]', query: 'nneedle' },
     { facts: '[]', concepts: 'null', query: 'explain null markers' },
+    { facts: JSON.stringify(['Line\nneedle']), concepts: '[]', query: 'explain nneedle markers' },
   ])(`ignores serialized list tokens in viewer queries ($query) with the substring index ${indexed ? 'ready' : 'absent'}`, async ({ facts, concepts, query }) => {
     const store = new SessionStore(':memory:');
     try {
