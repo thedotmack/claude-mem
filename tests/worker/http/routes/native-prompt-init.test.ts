@@ -146,8 +146,12 @@ describe('native prompt init HTTP contract', () => {
     }
   });
 
-  it('broadcasts and vector-syncs each turn\'s own prompt when two native turns are saved in the same millisecond', async () => {
-    const store = new SessionStore(':memory:', { syncOpsEnabled: false });
+  it('broadcasts and schedules indexing for each turn\'s own prompt when two native turns are saved in the same millisecond', async () => {
+    const savedPromptIds: number[] = [];
+    const store = new SessionStore(':memory:', {
+      syncOpsEnabled: false,
+      onSearchDocumentSaved: (kind, id) => { if (kind === 'prompt') savedPromptIds.push(id); },
+    });
     const active = new Map<number, any>();
     const manager = {
       getSession: (id: number) => active.get(id),
@@ -159,10 +163,8 @@ describe('native prompt init HTTP contract', () => {
       getMessageBuffer: () => ({ getPendingCount: () => 0 }),
     };
     const broadcast: { id: number; prompt_text: string }[] = [];
-    const synced: { id: number; text: string }[] = [];
     const routes = new SessionRoutes(manager as any, {
       getSessionStore: () => store, getCloudSync: () => undefined,
-      getChromaSync: () => ({ syncUserPrompt: async (id: number, _memorySessionId: unknown, _project: unknown, text: string) => { synced.push({ id, text }); } }),
     } as any, {} as any, {} as any, {} as any, {
       broadcastNewPrompt(prompt: { id: number; prompt_text: string }) { broadcast.push({ id: prompt.id, prompt_text: prompt.prompt_text }); },
       broadcastSessionStarted() {},
@@ -185,7 +187,7 @@ describe('native prompt init HTTP contract', () => {
       expect(rows[0]!.created_at_epoch).toBe(rows[1]!.created_at_epoch);
       const own = rows.map(row => ({ id: row.id, prompt_text: row.prompt_text }));
       expect(broadcast).toEqual(own);
-      expect(synced).toEqual(own.map(row => ({ id: row.id, text: row.prompt_text })));
+      expect(savedPromptIds).toEqual(rows.map(row => row.id));
     } finally {
       setSystemTime();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

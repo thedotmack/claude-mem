@@ -314,7 +314,6 @@ export interface SettingsDefaults {
   CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: string;
   CLAUDE_MEM_DATA_DIR: string;
   CLAUDE_MEM_LOG_LEVEL: string;
-  CLAUDE_MEM_PYTHON_VERSION: string;
   CLAUDE_CODE_PATH: string;
   /** #2753 — override the effective CLAUDE_CONFIG_DIR for the keychain lookup + SDK subprocess env only. Empty = fall through to process.env.CLAUDE_CONFIG_DIR / default. Never touches the worker's own MARKETPLACE_ROOT/paths. */
   CLAUDE_MEM_CLAUDE_CONFIG_DIR: string;
@@ -653,7 +652,6 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: '0.95',
     CLAUDE_MEM_DATA_DIR: join(homedir(), '.claude-mem'),
     CLAUDE_MEM_LOG_LEVEL: 'INFO',
-    CLAUDE_MEM_PYTHON_VERSION: '3.13',
     CLAUDE_CODE_PATH: '', // Empty means auto-detect via 'which claude'
     CLAUDE_MEM_CLAUDE_CONFIG_DIR: '', // #2753 — override CLAUDE_CONFIG_DIR for the keychain lookup + SDK subprocess only; empty = fall through to process.env.CLAUDE_CONFIG_DIR/default
     CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: '', // #4689 — transcript-only CLAUDE_CONFIG_DIR for the SDK subprocess (out of ~/.claude/projects); credentials stay on the default profile; only honored when CLAUDE_MEM_CLAUDE_CONFIG_DIR is empty
@@ -731,7 +729,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: '',
     // Embedding model the server's search by meaning uses: a key of
     // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-    // their vector widths. 'all-MiniLM-L6-v2' is Chroma's default
+    // their vector widths. 'all-MiniLM-L6-v2' is the English default
     // (English-tuned). Any other value is rejected. Changing it re-embeds
     // every observation, and search by meaning covers only rows already
     // re-embedded until that finishes.

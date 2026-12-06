@@ -1,25 +1,9 @@
-// Gate P2-4: the CLI's `project merge` runs inside the running worker, which
-// holds the Chroma writer lock (a merge run in a second process could update
-// SQLite but never Chroma). Only when no worker answers does the CLI process run
-// the merge itself; it is then the only writer.
-//
-// The worker request is passed in directly: many test files mock the shared
-// worker-utils module for the whole test process.
-import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import * as realChromaMcpManager from '../../../src/services/sync/ChromaMcpManager.js';
 
-const realChromaMcpManagerSnapshot = { ...realChromaMcpManager };
 
-mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ChromaMcpManager: {
-    getInstance: () => ({
-      callTool: async () => ({})
-    })
-  }
-}));
 
 import { runProjectMergeCommand } from '../../../src/services/infrastructure/ProjectMerge.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
@@ -34,7 +18,6 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  mock.module('../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpManagerSnapshot);
 });
 
 const answering = (status: number, body: unknown, received: unknown[] = []): WorkerRequest =>
@@ -79,12 +62,12 @@ describe('project merge from the CLI (gate P2-4)', () => {
   it('runs the merge inside the running worker', async () => {
     const received: unknown[] = [];
     const requestWorker = answering(200,
-      { from: 'frontend', into: 'work', mergedObservations: 3, mergedSummaries: 1, chromaUpdates: 4, chromaFailed: 0, dryRun: false }, received);
+      { from: 'frontend', into: 'work', mergedObservations: 3, mergedSummaries: 1, dryRun: false }, received);
 
     const result = await runProjectMergeCommand({ from: 'frontend', into: 'work' }, requestWorker);
 
     expect(received).toEqual([{ from: 'frontend', into: 'work', dryRun: false }]);
-    expect(result).toMatchObject({ ranIn: 'worker', mergedObservations: 3, chromaUpdates: 4 });
+    expect(result).toMatchObject({ ranIn: 'worker', mergedObservations: 3 });
   });
 
   it('runs the merge in this process when no worker answers', async () => {
@@ -92,7 +75,7 @@ describe('project merge from the CLI (gate P2-4)', () => {
 
     const result = await runProjectMergeCommand({ from: 'frontend', into: 'work', dataDirectory }, noWorker);
 
-    expect(result).toMatchObject({ ranIn: 'cli', mergedObservations: 1, chromaUpdates: 1 });
+    expect(result).toMatchObject({ ranIn: 'cli', mergedObservations: 1 });
   });
 
   it('runs the merge in this process when the worker predates the merge route', async () => {

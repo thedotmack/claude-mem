@@ -37,6 +37,7 @@ interface Query { project: string; text: string; relevant: string[]; group: stri
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PAGE = SEARCH_CONSTANTS.DEFAULT_LIMIT;
+const BASELINE_VECTOR_CANDIDATES = 100;
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
 // LOCOMO session dates read like "1:56 pm on 8 May, 2023".
@@ -194,11 +195,11 @@ async function main() {
     const now = nowOf.get(query.project)!;
     const byRelevance = [...best.entries()].sort((a, b) => b[1] - a[1])
       .map(([id]) => ({ id, created_at_epoch: epochOf.get(id)! }));
-    const vector = byRelevance.slice(0, SEARCH_CONSTANTS.CHROMA_BATCH_SIZE);
+    const vector = byRelevance.slice(0, BASELINE_VECTOR_CANDIDATES);
     // ChromaSearchStrategy: drop rows older than the window, and widen the
     // candidate window until a page survives, at most 1600 rows.
     const windowStart = now - SEARCH_CONSTANTS.RECENCY_WINDOW_MS;
-    let candidates: number = SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
+    let candidates = BASELINE_VECTOR_CANDIDATES;
     let windowed = byRelevance.slice(0, candidates).filter(row => row.created_at_epoch >= windowStart);
     while (windowed.length < PAGE && candidates < byRelevance.length && candidates < 1600) {
       candidates = Math.min(candidates * 2, 1600);

@@ -265,7 +265,7 @@ The installer handles dependencies, plugin setup, AI provider configuration, wor
 - **[Hooks Reference](https://docs.claude-mem.ai/architecture/hooks)** - Every hook entry explained
 - **[Worker Service](https://docs.claude-mem.ai/architecture/worker-service)** - HTTP API & Bun management
 - **[Database](https://docs.claude-mem.ai/architecture/database)** - SQLite schema & FTS5 search
-- **[Search Architecture](https://docs.claude-mem.ai/architecture/search-architecture)** - Hybrid search with Chroma vector database
+- **[Search Architecture](https://docs.claude-mem.ai/architecture/search-architecture)** - Hybrid search with local embeddings
 
 ### Configuration & Development
 
@@ -293,7 +293,7 @@ For contributors, the main parts and where they live:
 - **Hooks** (`src/cli/hook-command.ts`, one adapter per agent in `src/cli/adapters/`): each agent event runs one shell-free command, such as `claude-mem hook claude-code <event>`. For Claude Code that's Setup (`claude --init` / `--maintenance`), SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop, SubagentStop and SessionEnd.
 - **The worker** (`src/services/worker-service.ts`, routes in `src/services/worker/http/routes/`): a local HTTP service managed by Bun. It takes tool activity from the hooks, runs the observer, and serves the viewer and search.
 - **The observer** (prompts in `src/sdk/`, one provider per model source in `src/services/worker/`, such as `ClaudeProvider.ts` and `OpenRouterProvider.ts`): turns tool activity into observations and summaries.
-- **Storage** (`src/services/sqlite/`): SQLite at `~/.claude-mem/claude-mem.db` holds sessions, observations and summaries. Chroma adds semantic search on top of SQLite's keyword search (`src/services/worker/search/`).
+- **Storage** (`src/services/sqlite/`): SQLite at `~/.claude-mem/claude-mem.db` holds sessions, observations and summaries. SQLite holds both the semantic and keyword indexes (`src/services/worker/search/`).
 - **Context** (`src/services/context/`): builds the block a new session starts with.
 - **Search** (`src/servers/mcp-server.ts`, `plugin/skills/mem-search/`): the MCP tools and the mem-search skill that drives them.
 - **The viewer** (`src/ui/viewer/` at `/viewer`, `src/ui/my-work/` at `/`): memory, sessions and settings, plus My Work.
@@ -347,7 +347,6 @@ The worker also offers tools for code navigation (`smart_search`, `smart_outline
 - **Node.js**: 20.19 or later in the 20.x line, or 22.12 or later
 - **A supported agent**: Claude Code (latest, with plugin support) or any agent in [Other agents](#other-agents)
 - **Bun**: JavaScript runtime and process manager (auto-installed if missing)
-- **uv**: Python package manager for vector search (auto-installed if missing)
 - **SQLite 3**: For persistent storage (bundled)
 
 ---
@@ -425,7 +424,7 @@ See the **[Development Guide](https://docs.claude-mem.ai/development)** for buil
 
 ## Troubleshooting
 
-Start with `npx claude-mem doctor`. It checks Bun, uv, the hook launcher and the worker, and tells you what to fix.
+Start with `npx claude-mem doctor`. It checks Bun, the hook launcher and the worker, and tells you what to fix.
 
 See the **[Troubleshooting Guide](https://docs.claude-mem.ai/troubleshooting)** for common issues and solutions.
 

@@ -6,7 +6,6 @@ import { validateBody } from '../middleware/validateBody.js';
 import { requireLocalhost } from '../middleware.js';
 import { isForeignLoopbackBrowserWrite } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
-import { logChromaWriteFailure } from '../../search/errors.js';
 import { stripMemoryTags, isCodexInternalPrompt, isGrokBotInternalPrompt, isInternalProtocolPayload } from '../../../../utils/tag-stripping.js';
 import { SessionManager } from '../../SessionManager.js';
 import { DatabaseManager } from '../../DatabaseManager.js';
@@ -1193,33 +1192,6 @@ export class SessionRoutes extends BaseRouteHandler {
           prompt_number: savedUserPrompt.prompt_number,
           prompt_text: savedUserPrompt.prompt_text,
           created_at_epoch: savedUserPrompt.created_at_epoch
-        });
-
-        const chromaStart = Date.now();
-        const promptText = savedUserPrompt.prompt_text;
-        this.dbManager.getChromaSync()?.syncUserPrompt(
-          savedUserPrompt.id,
-          savedUserPrompt.memory_session_id,
-          savedUserPrompt.project,
-          promptText,
-          savedUserPrompt.prompt_number,
-          savedUserPrompt.created_at_epoch,
-          savedUserPrompt.platform_source
-        ).then(() => {
-          const chromaDuration = Date.now() - chromaStart;
-          const truncatedPrompt = promptText.length > 60
-            ? promptText.substring(0, 60) + '...'
-            : promptText;
-          logger.debug('CHROMA', 'User prompt synced', {
-            promptId: savedUserPrompt.id,
-            duration: `${chromaDuration}ms`,
-            prompt: truncatedPrompt
-          });
-        }).catch((error) => {
-          logChromaWriteFailure('CHROMA', 'User prompt sync failed, continuing without vector search', {
-            promptId: savedUserPrompt.id,
-            prompt: promptText.length > 60 ? promptText.substring(0, 60) + '...' : promptText
-          }, error);
         });
       }
 

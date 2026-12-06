@@ -184,7 +184,7 @@ export class SessionSearch {
     }
 
     if (!this.isFts5Available()) {
-      logger.warn('DB', 'FTS5 not available on this platform — skipping FTS table creation (search uses ChromaDB)');
+      logger.warn('DB', 'FTS5 not available on this platform — skipping FTS table creation (keyword search uses LIKE)');
       return;
     }
 
@@ -229,7 +229,7 @@ export class SessionSearch {
         throw error;
       }
       this._fts5Available = false;
-      logger.warn('DB', 'FTS5 table creation failed — search will use ChromaDB and LIKE queries', {}, error instanceof Error ? error : undefined);
+      logger.warn('DB', 'FTS5 table creation failed — keyword search will use LIKE queries', {}, error instanceof Error ? error : undefined);
     }
   }
 

@@ -46,7 +46,7 @@ const COLLECTED_FIELDS = [
   'provider_source  how the installer chose the provider (flag / default / persisted / prompt / browser)',
   'phase            installer OAuth pairing phase (login / enrollment)',
   'install_method   npm / bun / pnpm / yarn (launcher of the CLI)',
-  'bun_version / uv_version / claude_code_version',
+  'bun_version / claude_code_version',
   '                 toolchain versions detected during install',
   'mode             active claude-mem mode id',
   'model            model id used for compression',

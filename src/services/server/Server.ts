@@ -3,6 +3,7 @@ import express, { Request, Response, Application } from 'express';
 import http from 'http';
 import * as fs from 'fs';
 import path from 'path';
+import type { MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import { ALLOWED_OPERATIONS, ALLOWED_TOPICS } from './allowed-constants.js';
 import { logger } from '../../utils/logger.js';
 import {
@@ -24,7 +25,6 @@ import { getUptimeSeconds } from '../../shared/uptime.js';
 import { dependencyStatusLabels, snapshotDependencyHealth, type DependencyHealthSnapshot, type DependencyStatus } from '../../shared/dependency-health.js';
 import { globalRateLimitStore } from '../worker/RateLimitStore.js';
 import type { ObservationQueueHealth, ObservationQueueHealthLaneSnapshot } from '../../server/queue/queue-health-types.js';
-import type { ChromaCrashState } from '../sync/ChromaMcpManager.js';
 import { clearWindowsListenSocketInherit } from '../../shared/windows-listen-socket.js';
 import { TERMINAL_INIT_PHASES, type InitPhaseSource, type InitPhaseState } from './init-phase.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
@@ -134,7 +134,7 @@ export interface ServerOptions {
   runtime?: string;
   getAiStatus: () => AiStatus;
   getDependencyHealth?: () => DependencyHealthSnapshot;
-  getChromaCrashState?: () => ChromaCrashState | undefined;
+  getMeaningSearchStatus?: () => MeaningSearchStatus | undefined;
   preBodyParserRoutes?: RouteHandler[];
   getQueueHealth?: () => ObservationQueueHealth | null | Promise<ObservationQueueHealth | null>;
   // #2572 — when true, install a minimal set of hardening response headers
@@ -667,7 +667,7 @@ export class Server {
       const hours = Math.floor(uptimeSeconds / 3600);
       const minutes = Math.floor((uptimeSeconds % 3600) / 60);
       const formattedUptime = hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
-      const chromaCrashState = this.options.getChromaCrashState?.();
+      const meaningSearch = this.options.getMeaningSearchStatus?.();
       const queueHealth = this.options.getQueueHealth
         ? await this.options.getQueueHealth()
         : null;
@@ -690,9 +690,7 @@ export class Server {
           // here without publishing it to every peer on the network.
           ...(this.options.workerPath ? { workerPath: this.options.workerPath } : {}),
           ...(queueHealth ? { queue: queueHealth } : {}),
-          ...(chromaCrashState
-            ? { chroma: chromaCrashState }
-            : {}),
+          ...(meaningSearch ? { meaningSearch } : {}),
         },
       });
     });

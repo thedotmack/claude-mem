@@ -17,7 +17,7 @@ const READINESS_MS = getPlatformTimeout(30 * SECOND_MS);
 
 describe('auto-update deadlines', () => {
   it('scales with CLAUDE_MEM_INSTALL_TIMEOUT_MS, and stays finite when the installer\'s timers are turned off', () => {
-    expect(autoUpdateInstallerDeadlineMs(60 * SECOND_MS) - autoUpdateInstallerDeadlineMs(30 * SECOND_MS)).toBe(6 * 30 * SECOND_MS);
+    expect(autoUpdateInstallerDeadlineMs(60 * SECOND_MS) - autoUpdateInstallerDeadlineMs(30 * SECOND_MS)).toBe(5 * 30 * SECOND_MS);
     expect(autoUpdateInstallerDeadlineMs(0)).toBe(autoUpdateInstallerDeadlineMs(DEFAULT_INSTALL_TIMEOUT_MS));
   });
 

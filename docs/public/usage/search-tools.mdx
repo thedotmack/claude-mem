@@ -263,7 +263,7 @@ Step 3: get_observations(ids=[<critical_observations>])
 
 ## How the query is matched
 
-When the vector index (Chroma) is running, `search` first matches your query **by meaning**, so describe what you are looking for in plain words: `query="why the worker failed to start after the upgrade"`. Keyword matching fills any record category the semantic pass left empty, and answers on its own when the vector index is off or unavailable.
+When search by meaning is available, `search` combines semantic and keyword matches. Describe what you are looking for in plain words, for example `query="why the worker failed to start after the upgrade"`. Keyword matching works on its own when search by meaning is off or unavailable.
 
 Keyword matching of observations and session summaries reads the query as plain words. It has no operators:
 
@@ -464,7 +464,7 @@ If searches seem slow:
 
 ## Technical Details
 
-**Architecture:** MCP tools are a thin wrapper over the local Worker HTTP API. The MCP server translates tool calls into HTTP requests to the worker service, which handles all business logic, database queries, and Chroma vector search.
+**Architecture:** MCP tools are a thin wrapper over the local Worker HTTP API. The MCP server translates tool calls into HTTP requests to the worker service, which handles all business logic, database queries, and local vector search.
 
 **MCP Server:** Located at `~/.claude/plugins/marketplaces/thedotmack/plugin/scripts/mcp-server.cjs`
 
@@ -472,7 +472,7 @@ If searches seem slow:
 
 **Database:** SQLite FTS5 full-text search on `~/.claude-mem/claude-mem.db`
 
-**Vector Search:** Chroma embeddings for semantic search (underlying implementation)
+**Vector Search:** Local embeddings stored in SQLite (underlying implementation)
 
 ## Next Steps
 

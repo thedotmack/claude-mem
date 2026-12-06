@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { applyPendingRestore, swapDatabaseFromSnapshot } from '../../src/services/backup/restore-swap.js';
 import { readLastRestoreResult, stagePendingRestore } from '../../src/services/backup/snapshot-files.js';
 import { LATEST_SCHEMA_VERSION } from '../../src/services/sqlite/connection.js';
-import { ChromaSyncState } from '../../src/services/sync/ChromaSyncState.js';
 import { paths } from '../../src/shared/paths.js';
 
 function createDatabase(file: string, value: string, schemaVersion: number) {
@@ -74,8 +73,6 @@ describe('restore schema compatibility before live changes', () => {
     const resultFile = join(dir, 'last-restore.json');
     const pendingSpy = spyOn(paths, 'pendingRestore').mockReturnValue(pendingFile);
     const resultSpy = spyOn(paths, 'lastRestore').mockReturnValue(resultFile);
-    let semanticRebuilds = 0;
-    const rebuildSpy = spyOn(ChromaSyncState, 'markAllForRebuild').mockImplementation(() => { semanticRebuilds++; });
     try {
       stagePendingRestore(snapshotName);
       const result = await applyPendingRestore(dbPath, backupsDir);
@@ -84,14 +81,12 @@ describe('restore schema compatibility before live changes', () => {
       expect(result?.preRestoreCopy).toBeNull();
       expect(readLastRestoreResult()).toEqual(result);
       expect(existsSync(pendingFile)).toBe(false);
-      expect(semanticRebuilds).toBe(0);
       const db = new Database(dbPath);
       try {
         expect(db.query('SELECT value FROM memories').get()).toEqual({ value: 'healthy current database' });
         expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: LATEST_SCHEMA_VERSION });
       } finally { db.close(); }
     } finally {
-      rebuildSpy.mockRestore(); resultSpy.mockRestore(); pendingSpy.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   });

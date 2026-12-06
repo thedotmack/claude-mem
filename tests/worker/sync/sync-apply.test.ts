@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { SyncApply, type SyncOp, type ChromaSyncLike } from '../../../src/services/sync/SyncApply.js';
+import { SyncApply, type SyncOp } from '../../../src/services/sync/SyncApply.js';
 import { CloudSync } from '../../../src/services/sync/CloudSync.js';
 import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
 import type { CanonicalHubChange, CanonicalWireOp } from '../../../src/services/sync/CanonicalContent.js';
@@ -108,10 +108,9 @@ function op(
 describe('SyncApply', () => {
   let db: Database;
 
-  function makeApply(options: { deviceId?: string; chromaSync?: ChromaSyncLike | null } = {}): SyncApply {
+  function makeApply(options: { deviceId?: string } = {}): SyncApply {
     return new SyncApply(db, {
       deviceId: options.deviceId ?? SELF,
-      chromaSync: options.chromaSync,
       now: () => FIXED_NOW,
     });
   }
@@ -872,7 +871,7 @@ describe('SyncApply', () => {
     const session = db.prepare(`SELECT * FROM sdk_sessions WHERE content_session_id = 'sess-remote-1'`).get() as any;
     expect(session.project).toBe('proj-remote');
     expect(session.memory_session_id).toBeNull();
-    // Linked, so the Chroma backfill finds the prompt's project through its session.
+    // Linked, so the search index finds the prompt's project through its session.
     let prompt = db.prepare(`SELECT session_db_id FROM user_prompts WHERE origin_local_id = '31'`).get() as any;
     expect(prompt.session_db_id).toBe(session.id);
 
@@ -1172,7 +1171,7 @@ describe('SyncApply', () => {
   // ---------------------------------------------------------------------------
 
   it('applied rows land in FTS via the existing triggers (when FTS5 is available)', () => {
-    if (!isFts5Available()) return; // graceful-absence platforms skip (search uses Chroma)
+    if (!isFts5Available()) return;
 
     // observations/summaries FTS + triggers live in SessionSearch — create
     // them BEFORE applying, exactly like a running worker does.
@@ -1194,60 +1193,6 @@ describe('SyncApply', () => {
     expect(search.searchUserPrompts('remote', {})).toHaveLength(1);
   });
 
-  // ---------------------------------------------------------------------------
-  // Chroma (fire-and-forget, after commit)
-  // ---------------------------------------------------------------------------
-
-  it('forwards applied rows to Chroma after commit, fire-and-forget', async () => {
-    const calls: Array<{ kind: string; id: number; mem: string; project: string }> = [];
-    const chroma: ChromaSyncLike = {
-      async syncObservation(id, mem, project) { calls.push({ kind: 'obs', id, mem, project }); },
-      async syncSummary(id, mem, project) { calls.push({ kind: 'sum', id, mem, project }); },
-      async syncUserPrompt(id, mem, project) { calls.push({ kind: 'prompt', id, mem, project }); },
-    };
-
-    const apply = makeApply({ chromaSync: chroma });
-    apply.applyOps(remoteBatch());
-    await sleep(10);
-
-    expect(calls.map(c => c.kind).sort()).toEqual(['obs', 'prompt', 'sum']);
-    for (const call of calls) {
-      expect(call.mem).toBe('mem-remote-1');
-      expect(call.project).toBe('proj-remote');
-    }
-    const revised = apply.applyOps(remoteBatch().map((row, index) => ({ ...row, seq: String(index + 4), rev: '2' })));
-    expect(revised.applied).toBe(3);
-    await sleep(10);
-    expect(calls).toHaveLength(6);
-    calls.length = 0;
-    const stale = apply.applyOps(remoteBatch().map((row, index) => ({ ...row, seq: String(index + 7) })));
-    expect(stale.skippedStale).toBe(3);
-    await sleep(10);
-    expect(calls).toEqual([]);
-  });
-
-  it('a failing Chroma forward never fails or unwinds durable application', async () => {
-    const chroma: ChromaSyncLike = {
-      syncObservation: () => Promise.reject(new Error('chroma down')),
-      syncSummary: () => Promise.reject(new Error('chroma down')),
-      syncUserPrompt: () => Promise.reject(new Error('chroma down')),
-    };
-
-    const apply = makeApply({ chromaSync: chroma });
-    const result = apply.applyOps(remoteBatch());
-    await sleep(10);
-
-    expect(result.applied).toBe(3);
-    expect(count('observations')).toBe(1);
-    expect(count('user_prompts')).toBe(1);
-    expect(apply.getCursor()).toBe('3');
-  });
-
-  // ---------------------------------------------------------------------------
-  // Epoch rebuild requeue: a MISMATCH means the hub's log was lost/rebuilt —
-  // this device's corpus is not in the new log, so native rows must re-enter
-  // the push queue. Pull-side self-healing alone would leave every counter
-  // healthy while other devices converge on empty history.
   // ---------------------------------------------------------------------------
   describe('epoch rebuild requeue', () => {
     function seedNativeAndReplica(apply: SyncApply): void {
@@ -1371,22 +1316,6 @@ describe('SyncApply', () => {
       expect(rows[0].raw_body).toContain(MARKER);
     });
 
-    it('forwards redacted text to Chroma', async () => {
-      useRedaction(true);
-      const seen: string[] = [];
-      const chroma = {
-        async syncObservation(_id: number, _mem: string, _project: string, obs: any) { seen.push(obs.narrative ?? ''); },
-        async syncSummary(_id: number, _mem: string, _project: string, sum: any) { seen.push(sum.request ?? ''); },
-        async syncUserPrompt(_id: number, _mem: string, _project: string, text: string) { seen.push(text); },
-      } as unknown as ChromaSyncLike;
-      makeApply({ chromaSync: chroma }).applyOps([
-        op(1, 'observation', '11', obsBody({ narrative: `n ${AWS_KEY}` })),
-        op(2, 'summary', '21', sumBody({ request: `r ${AWS_KEY}` })),
-        op(3, 'prompt', '31', promptBody({ prompt_text: `p ${AWS_KEY}`, content_session_id: 'sess-chroma' })),
-      ]);
-      await sleep(10);
-      expect(seen).toEqual([`n ${MARKER}`, `r ${MARKER}`, `p ${MARKER}`]);
-    });
 
     it('redacts a higher-revision update', () => {
       useRedaction(true);

@@ -66,7 +66,7 @@ type ChainResult = {
   summaries: string[];
   files: string[];
   text: string;
-  merges: Array<{ mergedObservations: number; mergedSummaries: number; chromaUpdates: number }>;
+  merges: Array<{ mergedObservations: number; mergedSummaries: number }>;
   storedProjects: Array<{ project: string; merged_into_project: string | null }>;
 };
 
@@ -124,8 +124,8 @@ describe('recall after repeated whole-project merges', () => {
   });
 
   it('does not flatten stored project identities or replay the merges', () => {
-    expect(result.merges.map(merge => [merge.mergedObservations, merge.mergedSummaries, merge.chromaUpdates]))
-      .toEqual([[1, 1, 0], [1, 1, 0], [1, 1, 0]]);
+    expect(result.merges.map(merge => [merge.mergedObservations, merge.mergedSummaries]))
+      .toEqual([[1, 1], [1, 1], [1, 1]]);
     expect(result.storedProjects.slice(0, 4)).toEqual([
       { project: 'repo/feature', merged_into_project: 'repo' },
       { project: 'repo', merged_into_project: 'work' },

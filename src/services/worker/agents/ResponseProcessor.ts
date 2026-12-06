@@ -39,7 +39,6 @@ import type { SessionManager } from '../SessionManager.js';
 import type { WorkerRef, StorageResult } from './types.js';
 import { broadcastObservation, broadcastSummary } from './ObservationBroadcaster.js';
 import { telemetryBuffer } from '../../telemetry/buffer.js';
-import { logChromaWriteFailure } from '../search/errors.js';
 import { linkAttachmentRefs, type ResponseMediaContext } from '../../media/inference.js';
 import { observationMediaFromMetadata } from '../../media/feed.js';
 import { captureOnlyLinkWrites, hasWaitingCaptureOnlyEvents, skippedTurnCaptureOnlyLinkWrites, withWaitingCaptureOnlyLinkWrites, writeMediaEventResults, writeObservationMediaLinks, type MediaLinkageWriteResult, type ObservationLinkWrite } from '../../media/linkage.js';
@@ -1081,7 +1080,7 @@ export async function processAgentResponse(
   });
 
   // Storage skips an observation without a title, and everything after it pairs
-  // parsed observations with stored ids by position (Chroma sync, SSE, alerts,
+  // parsed observations with stored ids by position (SSE, alerts,
   // the brainbeat webhook). Drop them here so one list feeds both sides: a
   // skipped row in the middle would shift every later id onto the wrong one.
   // Attachment refs are resolved against the labels frozen when the request
@@ -1378,14 +1377,12 @@ export async function processAgentResponse(
   );
 
   await syncAndBroadcastSummary(
-    summary,
     summaryForStore,
     result,
     session,
     context,
     dbManager,
     worker,
-    agentName,
     registeredMemorySessionId
   );
 
@@ -1504,13 +1501,7 @@ async function syncAndBroadcastObservations(
     return;
   }
 
-  // Dedupe observation IDs before sync/broadcast: storeObservations may collapse
-  // multiple parsed observations onto the same row via content_hash, producing
-  // duplicate IDs. Syncing them 1:1 triggers repeated Chroma "IDs already exist"
-  // reconciles. See issue #2240.
-  // Skip Tier-0 dedup merges (#3038): a merge reuses an existing row, so syncing
-  // the new parsed content under that id would overwrite the canonical row's
-  // Chroma vector and broadcast text the row does not hold.
+  // Broadcast each stored row once. Tier-0 merges reuse a row with different text.
   const handledObservationIds = new Set<number>();
 
   for (let observationIndex = 0; observationIndex < result.observationIds.length; observationIndex++) {
@@ -1526,32 +1517,6 @@ async function syncAndBroadcastObservations(
       });
       continue;
     }
-    const chromaStart = Date.now();
-
-    dbManager.getChromaSync()?.syncObservation(
-      obsId,
-      memorySessionId,
-      context.project,
-      obs,
-      context.promptNumber,
-      result.createdAtEpoch,
-      session.platformSource
-    ).then(() => {
-      const chromaDuration = Date.now() - chromaStart;
-      logger.debug('CHROMA', 'Observation synced', {
-        obsId,
-        duration: `${chromaDuration}ms`,
-        type: obs.type,
-        title: obs.title || '(untitled)'
-      });
-    }).catch((error) => {
-      logChromaWriteFailure('CHROMA', `${agentName} chroma sync failed, continuing without vector search`, {
-        obsId,
-        type: obs.type,
-        title: obs.title || '(untitled)'
-      }, error);
-    });
-
     dbManager.getCloudSync()?.notify();
 
     // Media refs come from the committed row, so SSE carries exactly what the
@@ -1612,14 +1577,12 @@ async function syncAndBroadcastObservations(
 }
 
 async function syncAndBroadcastSummary(
-  summary: ParsedSummary | null,
   summaryForStore: { request: string; investigated: string; learned: string; completed: string; next_steps: string; notes: string | null } | null,
   result: StorageResult,
   session: ActiveSession,
   context: ResponseContext,
   dbManager: DatabaseManager,
   worker: WorkerRef | undefined,
-  agentName: string,
   memorySessionId: string
 ): Promise<void> {
   if (!summaryForStore || !result.summaryId) {
@@ -1628,31 +1591,6 @@ async function syncAndBroadcastSummary(
   if (!memorySessionId) {
     return;
   }
-
-  const chromaStart = Date.now();
-
-  dbManager.getChromaSync()?.syncSummary(
-    result.summaryId,
-    memorySessionId,
-    context.project,
-    summaryForStore,
-    context.promptNumber,
-    result.createdAtEpoch,
-    session.platformSource,
-    result.summaryUpdated === true
-  ).then(() => {
-    const chromaDuration = Date.now() - chromaStart;
-    logger.debug('CHROMA', 'Summary synced', {
-      summaryId: result.summaryId,
-      duration: `${chromaDuration}ms`,
-      request: summaryForStore.request || '(no request)'
-    });
-  }).catch((error) => {
-    logChromaWriteFailure('CHROMA', `${agentName} chroma sync failed, continuing without vector search`, {
-      summaryId: result.summaryId,
-      request: summaryForStore.request || '(no request)'
-    }, error);
-  });
 
   dbManager.getCloudSync()?.notify();
 

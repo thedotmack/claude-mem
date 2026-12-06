@@ -261,7 +261,7 @@ Run this one-liner to install everything automatically:
 curl -fsSL https://install.cmem.ai/openclaw.sh | bash
 ```
 
-The installer handles dependency checks (Bun, uv), plugin installation, memory slot configuration, AI provider setup, worker startup, and optional observation feed configuration.
+The installer handles the Bun dependency check, plugin installation, memory slot configuration, AI provider setup, worker startup, and optional observation feed configuration.
 
 Newer OpenClaw asks before installing a plugin from outside ClawHub, and cancels the install when no terminal can answer, as with `curl | bash`. The installer builds claude-mem from this repository and confirms that install with `--force` and `--accept-capabilities` on OpenClaw versions that offer those flags. It then allows the plugin's conversation hooks (see [Manual Configuration](#manual-configuration)). On older OpenClaw, which has neither the flags nor the gate, it skips both.
 

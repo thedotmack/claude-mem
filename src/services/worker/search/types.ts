@@ -7,7 +7,6 @@ export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSea
 export const SEARCH_CONSTANTS = {
   RECENCY_WINDOW_MS: 90 * 24 * 60 * 60 * 1000,
   DEFAULT_LIMIT: 20,
-  CHROMA_BATCH_SIZE: 100,
   // Keyword (FTS5) rows a relevance search fuses with the vector leg, at least: the
   // server's HYBRID_LEG_CANDIDATES. A deeper page reads to its end.
   KEYWORD_LEG_CANDIDATES: 100
@@ -53,7 +52,6 @@ export function acceptsSemanticDistance(distance: unknown, maxDistance: number):
     || (typeof distance === 'number' && Number.isFinite(distance) && distance <= maxDistance);
 }
 
-export type ChromaDocType = 'observation' | 'session_summary' | 'user_prompt';
 
 export const SEARCH_CATEGORIES = ['observations', 'sessions', 'prompts'] as const;
 
@@ -77,33 +75,6 @@ export function isCategoryRequested(
   category: SearchCategory
 ): boolean {
   return !searchType || searchType === 'all' || (Array.isArray(searchType) ? searchType.includes(category) : searchType === category);
-}
-
-/** Scope the candidate budget to the selected document categories. */
-export function buildCategoryWhereFilter(searchType: SearchSelection | undefined): Record<string, unknown> | undefined {
-  if (!searchType || searchType === 'all') return undefined;
-  const docTypes: Record<SearchCategory, ChromaDocType> = {
-    observations: 'observation', sessions: 'session_summary', prompts: 'user_prompt'
-  };
-  const selected = Array.isArray(searchType) ? [...new Set(searchType)] : [searchType];
-  return { doc_type: selected.length === 1 ? docTypes[selected[0]] : { $in: selected.map(category => docTypes[category]) } };
-}
-
-export interface ChromaMetadata {
-  sqlite_id: number;
-  doc_type: ChromaDocType;
-  memory_session_id: string;
-  project: string;
-  platform_source?: string;
-  created_at_epoch: number;
-  type?: string;
-  title?: string;
-  subtitle?: string;
-  concepts?: string;
-  files_read?: string;
-  files_modified?: string;
-  field_type?: string;
-  prompt_number?: number;
 }
 
 export type SearchResult = ObservationSearchResult | SessionSummarySearchResult | UserPromptSearchResult;

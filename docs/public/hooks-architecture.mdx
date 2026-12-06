@@ -137,7 +137,7 @@ See [claude-mem: command not found in hooks](/troubleshooting#claude-mem-command
 
 **Purpose:** Make sure the loaded plugin can start its worker: install the runtime dependencies the plugin marketplace left out, and record the `.install-version` marker.
 
-**Note:** `npx claude-mem install` and `npx claude-mem repair` install Bun, uv and the plugin dependencies up front. The plugin marketplace (including `claude plugin update`) only extracts files.
+**Note:** `npx claude-mem install` and `npx claude-mem repair` install Bun and the plugin dependencies up front. The plugin marketplace (including `claude plugin update`) only extracts files.
 
 **When:** Only when Claude Code is started with `claude --init`, `claude --init-only` or `claude -p --maintenance`. Claude Code does **not** fire Setup on plugin install, plugin update or a normal session start, so for marketplace installs it is a manual repair path, not an automatic one.
 
@@ -171,7 +171,7 @@ See [claude-mem: command not found in hooks](/troubleshooting#claude-mem-command
 - ✅ Names the missing modules when an install cannot be completed
 - ✅ Always exit 0 — never blocks a session
 
-**Source:** `plugin/scripts/version-check.js`. `npx claude-mem install` / `npx claude-mem repair` do the same work ahead of time — they install Bun + uv globally, run `bun install` in the plugin cache, and write the `.install-version` marker — behind a visible clack spinner.
+**Source:** `plugin/scripts/version-check.js`. `npx claude-mem install` / `npx claude-mem repair` do the same work ahead of time — they install Bun if needed, run `bun install` in the plugin cache, and write the `.install-version` marker — behind a visible clack spinner.
 
 ---
 
@@ -783,7 +783,7 @@ claude --debug
 **When the Setup hook is fast, and when it is not:**
 - With a complete dependency tree it only checks that the declared modules resolve, and rewrites the `.install-version` marker if it is missing or from another version — no install.
 - Only an incomplete tree — a plugin-marketplace install or `claude plugin update` whose dependencies were never installed — runs `bun install` (up to 120s, inside the Setup hook's 300s timeout). Setup only fires for `claude --init` / `--maintenance`, so this never lands on a normal session or the per-prompt path.
-- `npx claude-mem install` / `npx claude-mem repair` do the heavy lifting (Bun + uv, `bun install` inside the plugin cache) up front with a visible clack spinner, so installs made that way never pay it at session start.
+- `npx claude-mem install` / `npx claude-mem repair` do the heavy lifting (Bun, `bun install` inside the plugin cache) up front with a visible clack spinner, so installs made that way never pay it at session start.
 
 ### Database Performance
 

@@ -18,8 +18,6 @@ interface CleanupCounts {
 interface MarkerPayload {
   appliedAt: string;
   backupPath: string | null;
-  chromaWiped: boolean;
-  chromaWipeError?: string;
   counts: CleanupCounts;
   skipped?: string;
 }
@@ -49,7 +47,7 @@ export function runOneTimeV12_4_3Cleanup(
       return emptyCounts();
     }
     mkdirSync(effectiveDataDir, { recursive: true });
-    writeMarker(markerPath, { appliedAt: new Date().toISOString(), backupPath: null, chromaWiped: false, counts: emptyCounts(), skipped: 'no-db' });
+    writeMarker(markerPath, { appliedAt: new Date().toISOString(), backupPath: null, counts: emptyCounts(), skipped: 'no-db' });
     logger.debug('SYSTEM', 'No DB present, v12.4.3 cleanup marker written without work', { dbPath });
     return;
   }
@@ -209,27 +207,14 @@ function executeCleanup(dbPath: string, effectiveDataDir: string, markerPath: st
     db.close();
   }
 
-  let chromaWiped = false;
-  let chromaWipeError: string | undefined;
-  try {
-    chromaWiped = wipeChromaArtifacts(effectiveDataDir);
-  } catch (err: unknown) {
-    const error = err instanceof Error ? err : new Error(String(err));
-    chromaWipeError = error.message;
-    logger.error('SYSTEM', 'v12.4.3: Chroma wipe failed; marker still written so cleanup does not re-run', {}, error);
-  }
-
   writeMarker(markerPath, {
     appliedAt: new Date().toISOString(),
     backupPath,
-    chromaWiped,
-    chromaWipeError,
     counts,
   });
 
   logger.info('SYSTEM', 'v12.4.3 cleanup complete', {
     backupPath,
-    chromaWiped,
     ...counts,
   });
   logger.info('SYSTEM', `To restore: cp '${backupPath}' '${dbPath}'`);
@@ -299,24 +284,6 @@ function deleteStuckPendingAndCommit(db: Database, counts: CleanupCounts): void 
   counts.stuckPendingMessages = stuckCount;
   db.run('COMMIT');
   logger.info('SYSTEM', 'v12.4.3: stuck pending_messages purge committed', { rows: counts.stuckPendingMessages });
-}
-
-function wipeChromaArtifacts(effectiveDataDir: string): boolean {
-  const chromaDir = path.join(effectiveDataDir, 'chroma');
-  const stateFile = path.join(effectiveDataDir, 'chroma-sync-state.json');
-  let wiped = false;
-
-  if (existsSync(chromaDir)) {
-    rmSync(chromaDir, { recursive: true, force: true });
-    logger.info('SYSTEM', 'v12.4.3: chroma directory removed (will rebuild via backfill)', { chromaDir });
-    wiped = true;
-  }
-  if (existsSync(stateFile)) {
-    rmSync(stateFile, { force: true });
-    logger.info('SYSTEM', 'v12.4.3: chroma-sync-state.json removed', { stateFile });
-    wiped = true;
-  }
-  return wiped;
 }
 
 function writeMarker(markerPath: string, payload: MarkerPayload): void {

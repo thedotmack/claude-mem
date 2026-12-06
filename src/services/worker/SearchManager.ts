@@ -323,7 +323,7 @@ export class SearchManager {
   }
 
   /**
-   * Exact selection for a date-ordered search on the Chroma path (#4135). Chroma picks its
+   * Exact selection for a date-ordered search on the semantic path (#4135). The vector strategy picks its
    * top-N candidates by relevance, so re-sorting only those by date misses the newest (or
    * oldest) matches outside them. Each requested category is unioned with its FTS5 keyword
    * matches, which SQL selects by date, then deduped by id, sorted by date and cut to `limit`.
@@ -371,7 +371,7 @@ export class SearchManager {
   /**
    * `recencyWindow`: per-prompt injection sets it, so a relevance search keeps
    * the default recency window (CLAUDE_MEM_SEARCH_RECENCY_DAYS) on both legs.
-   * A typed search leaves it off and ranks Chroma and keyword matches of any
+   * A typed search leaves it off and ranks semantic and keyword matches of any
    * age, as the server's hybrid search does (#6539).
    */
   async search(

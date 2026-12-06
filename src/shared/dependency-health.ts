@@ -1,10 +1,8 @@
 import { executableFingerprint } from './executable-fingerprint.js';
 
-export type DependencyStatusKind =
-  | 'setup_required'
-  | 'vector_search_unavailable';
+export type DependencyStatusKind = 'setup_required';
 
-export type DependencyName = 'claude_cli' | 'codex_cli' | 'observer_dir' | 'uvx' | 'chroma';
+export type DependencyName = 'claude_cli' | 'codex_cli' | 'observer_dir';
 
 /**
  * The one kind of status each dependency reports, and the words a person reads
@@ -20,8 +18,6 @@ export const DEPENDENCY_STATUS_LABELS: Record<DependencyName, {
   claude_cli: { kind: 'setup_required', statusCommandHint: 'Claude CLI setup required', doctorCheckName: 'Claude CLI setup' },
   codex_cli: { kind: 'setup_required', statusCommandHint: 'Codex CLI setup required', doctorCheckName: 'Codex CLI setup' },
   observer_dir: { kind: 'setup_required', statusCommandHint: 'Observer data directory setup required', doctorCheckName: 'Observer data directory' },
-  uvx: { kind: 'vector_search_unavailable', statusCommandHint: 'uvx unavailable for vector search', doctorCheckName: 'uvx (vector search)' },
-  chroma: { kind: 'vector_search_unavailable', statusCommandHint: 'Chroma unavailable for vector search', doctorCheckName: 'Chroma vector search' },
 };
 
 /**
@@ -92,14 +88,6 @@ export const OBSERVER_DIR_SETUP_REMEDIATION =
  */
 export const OBSERVER_DIR_UNUSABLE_CODE = 'observer_dir_unusable';
 
-export const UVX_VECTOR_SEARCH_REMEDIATION =
-  'Install uv/uvx and make uvx visible to the worker PATH, then restart claude-mem. ' +
-  'Try `curl -LsSf https://astral.sh/uv/install.sh | sh` or `brew install uv`.';
-
-export const CHROMA_VECTOR_SEARCH_REMEDIATION =
-  'Stop the other claude-mem worker using the same Chroma data directory, or configure a distinct ' +
-  'CLAUDE_MEM_DATA_DIR / remote Chroma instance, then restart claude-mem.';
-
 const statuses = new Map<DependencyName, DependencyStatus>();
 
 export interface DependencyHealthSnapshot {
@@ -163,14 +151,6 @@ export function recordClaudeSetupRequired(error: { message: string; code?: strin
  */
 export function recordCodexCliSetupRequired(message: string, remediation: string = CODEX_CLI_SETUP_REMEDIATION): DependencyStatus {
   return recordDependencyStatus('codex_cli', 'setup_required', message, remediation);
-}
-
-export function recordUvxVectorSearchUnavailable(message: string): DependencyStatus {
-  return recordDependencyStatus('uvx', 'vector_search_unavailable', message, UVX_VECTOR_SEARCH_REMEDIATION);
-}
-
-export function recordChromaVectorSearchUnavailable(message: string): DependencyStatus {
-  return recordDependencyStatus('chroma', 'vector_search_unavailable', message, CHROMA_VECTOR_SEARCH_REMEDIATION);
 }
 
 export function clearDependencyStatus(dependency: DependencyName): void {

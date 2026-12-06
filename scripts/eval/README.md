@@ -9,7 +9,7 @@
 - **Dates:** each observation keeps its real date: the LOCOMO session date, or the merge date of the pull request. "Now" is the newest observation of the query's project. Results are also grouped by the age of a question's evidence.
 - **keyword:** the keyword leg alone.
 - **vector 90d:** `fuseByReciprocalRank` with `RRF_K`. The vector leg drops rows older than the default 90-day window the way `ChromaSearchStrategy` does: it widens 100..1600 candidates until a page of 20 rows survives. This is a typed search after #6539.
-- **no window:** the same fusion, with the vector leg's first `CHROMA_BATCH_SIZE` rows of any age. This is the server's hybrid search.
+- **no window:** the same fusion, with the vector leg's first 100 rows of any age. This reproduces the hybrid search baseline used in this evaluation.
 - **decay:** "no window", with each fused score multiplied by age^-0.5 in days, the ACT-R decay of `src/services/reinforcement/rank.ts`.
 - **recency list:** "no window", plus a third ranked list: the fused rows, newest first.
 - **rrf k=5:** "no window" with a smaller k, for comparison.

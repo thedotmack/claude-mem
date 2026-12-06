@@ -53,7 +53,6 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // (flag | default | persisted | prompt) on install_completed.
   'provider_source',
   'bun_version',
-  'uv_version',
   'claude_code_version',
   // Installer CMEM Pro offer exposure — a fixed trial-length integer plus
   // closed experiment/surface/source enums. Never user or account data.

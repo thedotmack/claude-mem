@@ -3,12 +3,10 @@ import { Database } from 'bun:sqlite';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { openGuardedSqliteDatabase } from '../sqlite/connection.js';
-import { ChromaSync } from '../sync/ChromaSync.js';
 import { createMeaningSearchIndex, type MeaningSearchIndex } from '../vector/VectorIndexer.js';
 import { CloudSync, isCloudSyncConfigured } from '../sync/CloudSync.js';
 import { BackupManager } from '../backup/BackupManager.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { loadLegacyChromaSettings } from '../../shared/legacy-chroma-settings.js';
 import { USER_SETTINGS_PATH, DB_PATH, DATA_DIR, ensurePrivateDir } from '../../shared/paths.js';
 import { MediaStore } from '../media/store.js';
 import { MediaCloudClient, MediaCloudReplicaResolver, MediaCloudSync, mediaCloudUploadsEnabled } from '../media/cloud.js';
@@ -28,7 +26,6 @@ export class DatabaseManager {
   private db: Database | null = null;
   private sessionStore: SessionStore | null = null;
   private sessionSearch: SessionSearch | null = null;
-  private chromaSync: ChromaSync | null = null;
   private meaningSearch: MeaningSearchIndex | null = null;
   private cloudSync: CloudSync | null = null;
   private syncRecoveryReader: SyncRecoveryReader | null = null;
@@ -108,12 +105,6 @@ export class DatabaseManager {
       this.mediaCloudSync.start();
     }
 
-    const chromaEnabled = loadLegacyChromaSettings(USER_SETTINGS_PATH).CLAUDE_MEM_CHROMA_ENABLED !== 'false';
-    if (chromaEnabled) {
-      this.chromaSync = new ChromaSync('claude-mem');
-    } else {
-      logger.info('DB', 'Chroma disabled via CLAUDE_MEM_CHROMA_ENABLED=false, using SQLite-only search');
-    }
 
     // Inactive installs get null so the write-site `getCloudSync()?.notify()`
     // nudges are free no-ops.
@@ -167,7 +158,6 @@ export class DatabaseManager {
     this.mediaCloudSync = null;
     this.mediaReplicaResolver = null;
     this.mediaStore = null;
-    this.chromaSync = null;
 
     this.cloudSync?.stop();
     this.cloudSync = null;
@@ -215,10 +205,6 @@ export class DatabaseManager {
       throw new Error('Database not initialized');
     }
     return this.sessionSearch;
-  }
-
-  getChromaSync(): ChromaSync | null {
-    return this.chromaSync;
   }
 
   getMeaningSearch(): MeaningSearchIndex | null {

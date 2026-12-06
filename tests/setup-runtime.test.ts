@@ -11,7 +11,6 @@ import {
   writeInstallMarker,
   isInstallCurrent,
   bunCommonPaths,
-  uvCommonPaths,
   installPluginDependencies,
   ensureServerEmbedder,
   provisionTreeSitterCli,
@@ -21,7 +20,7 @@ import {
   installRuntimeRelease,
   type RuntimeReleaseAssetDownload,
 } from '../src/npx-cli/install/setup-runtime';
-import { tarOf, zipOf } from './helpers/fake-conda-package';
+import { zipOf } from './helpers/fake-conda-package';
 import { ensureTreeSitterCliBinary, isTreeSitterCliBinaryUsable, treeSitterCliBinaryPath } from '../src/services/smart-file-read/tree-sitter-cli-provision';
 import { pinnedTreeSitterExecutableSha256, treeSitterReleaseAssetUrl } from '../src/services/smart-file-read/tree-sitter-cli-checksums';
 import { createInstallSummary, InstallAbortError } from '../src/npx-cli/install/error-reporter';
@@ -70,12 +69,11 @@ describe('setup-runtime install marker', () => {
     });
 
     it('returns parsed marker when file is valid', () => {
-      writeInstallMarker(tempDir, '1.2.3', '1.0.0', '0.5.0');
+      writeInstallMarker(tempDir, '1.2.3', '1.0.0');
       const marker = readInstallMarker(tempDir);
       expect(marker).not.toBeNull();
       expect(marker?.version).toBe('1.2.3');
       expect(marker?.bun).toBe('1.0.0');
-      expect(marker?.uv).toBe('0.5.0');
     });
 
     it('returns parsed marker when file is a legacy plain-text version', () => {
@@ -92,8 +90,8 @@ describe('setup-runtime install marker', () => {
   });
 
   describe('writeInstallMarker', () => {
-    it('writes a JSON file with the canonical schema { version, bun, uv, installedAt }', () => {
-      writeInstallMarker(tempDir, '12.4.7', '1.2.0', '0.4.18');
+    it('writes a JSON file with the canonical schema { version, bun, installedAt }', () => {
+      writeInstallMarker(tempDir, '12.4.7', '1.2.0');
 
       const path = join(tempDir, '.install-version');
       expect(existsSync(path)).toBe(true);
@@ -101,21 +99,20 @@ describe('setup-runtime install marker', () => {
       const parsed = JSON.parse(readFileSync(path, 'utf-8'));
       expect(parsed.version).toBe('12.4.7');
       expect(parsed.bun).toBe('1.2.0');
-      expect(parsed.uv).toBe('0.4.18');
       expect(typeof parsed.installedAt).toBe('string');
       expect(() => new Date(parsed.installedAt).toISOString()).not.toThrow();
     });
 
-    it('only writes the four documented fields', () => {
-      writeInstallMarker(tempDir, '1.0.0', '1.0.0', '0.1.0');
+    it('only writes the three documented fields', () => {
+      writeInstallMarker(tempDir, '1.0.0', '1.0.0');
       const parsed = JSON.parse(readFileSync(join(tempDir, '.install-version'), 'utf-8'));
-      expect(Object.keys(parsed).sort()).toEqual(['bun', 'installedAt', 'uv', 'version'].sort());
+      expect(Object.keys(parsed).sort()).toEqual(['bun', 'installedAt', 'version'].sort());
     });
   });
 
   describe('isInstallCurrent', () => {
     it('returns false when node_modules is missing', () => {
-      writeInstallMarker(tempDir, '1.0.0', '1.0.0', '0.1.0');
+      writeInstallMarker(tempDir, '1.0.0', '1.0.0');
       expect(isInstallCurrent(tempDir, '1.0.0')).toBe(false);
     });
 
@@ -127,7 +124,7 @@ describe('setup-runtime install marker', () => {
     it('returns false when marker version does not match expected', () => {
       mkdirSync(join(tempDir, 'node_modules'));
       const bunVersion = probeBunVersion() ?? '1.0.0';
-      writeInstallMarker(tempDir, '1.0.0', bunVersion, '0.1.0');
+      writeInstallMarker(tempDir, '1.0.0', bunVersion);
       expect(isInstallCurrent(tempDir, '2.0.0')).toBe(false);
     });
 
@@ -137,7 +134,7 @@ describe('setup-runtime install marker', () => {
         return;
       }
       mkdirSync(join(tempDir, 'node_modules'));
-      writeInstallMarker(tempDir, '1.0.0', bunVersion, '0.1.0');
+      writeInstallMarker(tempDir, '1.0.0', bunVersion);
       expect(isInstallCurrent(tempDir, '1.0.0')).toBe(true);
     });
 
@@ -162,15 +159,9 @@ describe('setup-runtime binary detection honours installer env vars', () => {
     expect(paths).toContain(join('/opt/bun', 'bin', bunName));
   });
 
-  it('uvCommonPaths honours UV_INSTALL_DIR', () => {
-    const paths = uvCommonPaths({ UV_INSTALL_DIR: '/opt/uv/bin' });
-    expect(paths).toContain(join('/opt/uv/bin', uvName));
-  });
 
-  it('uvCommonPaths honours XDG_BIN_HOME', () => {
-    const paths = uvCommonPaths({ XDG_BIN_HOME: '/xdg/bin' });
-    expect(paths).toContain(join('/xdg/bin', uvName));
-  });
+
+
 
   it('bunCommonPaths returns absolute paths and no duplicates', () => {
     const paths = bunCommonPaths({ BUN_INSTALL: '/opt/bun' });
@@ -206,10 +197,8 @@ describe('runtime libc detection', () => {
     expect(ldd).toHaveBeenCalledWith('ldd', ['--version'], {
       encoding: 'utf8', shell: false, stdio: ['ignore', 'pipe', 'pipe'], timeout: 1_000,
     });
-    for (const tool of ['bun', 'uv'] as const) {
-      for (const arch of ['x64', 'arm64']) {
-        expect(runtimeReleaseAsset(tool, 'linux', arch)).toBe(runtimeReleaseAsset(tool, 'linux', arch, expected));
-      }
+    for (const arch of ['x64', 'arm64']) {
+      expect(runtimeReleaseAsset('bun', 'linux', arch)).toBe(runtimeReleaseAsset('bun', 'linux', arch, expected));
     }
   });
 
@@ -217,19 +206,16 @@ describe('runtime libc detection', () => {
     ldd.mockImplementation(() => { throw new Error('ldd output could not be read'); });
     expect(detectRuntimeLibc('linux')).toBe('glibc');
     expect(runtimeReleaseAsset('bun', 'linux', 'x64')).toBe('bun-linux-x64.zip');
-    expect(runtimeReleaseAsset('uv', 'linux', 'x64')).toBe('uv-x86_64-unknown-linux-gnu.tar.gz');
   });
 
   it.each(['darwin', 'win32'] as const)('does not probe ldd on %s', platform => {
     expect(detectRuntimeLibc(platform)).toBe('glibc');
     runtimeReleaseAsset('bun', platform, 'x64');
-    runtimeReleaseAsset('uv', platform, 'arm64');
     expect(ldd).not.toHaveBeenCalled();
   });
 
   it('does not probe ldd when libc is overridden', () => {
     expect(runtimeReleaseAsset('bun', 'linux', 'x64', 'musl')).toBe('bun-linux-x64-musl.zip');
-    expect(runtimeReleaseAsset('uv', 'linux', 'arm64', 'glibc')).toBe('uv-aarch64-unknown-linux-gnu.tar.gz');
     expect(ldd).not.toHaveBeenCalled();
   });
 });
@@ -241,18 +227,18 @@ describe('verified runtime release installation', () => {
   const runs = { probeExecutable: () => true, isRosettaTranslated: () => false };
   const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
   const platforms = [
-    ['linux', 'x64', 'glibc', 'bun-linux-x64.zip', 'uv-x86_64-unknown-linux-gnu.tar.gz'],
-    ['linux', 'arm64', 'glibc', 'bun-linux-aarch64.zip', 'uv-aarch64-unknown-linux-gnu.tar.gz'],
-    ['darwin', 'x64', 'glibc', 'bun-darwin-x64.zip', 'uv-x86_64-apple-darwin.tar.gz'],
-    ['darwin', 'arm64', 'glibc', 'bun-darwin-aarch64.zip', 'uv-aarch64-apple-darwin.tar.gz'],
-    ['win32', 'x64', 'glibc', 'bun-windows-x64.zip', 'uv-x86_64-pc-windows-msvc.zip'],
-    ['win32', 'arm64', 'glibc', 'bun-windows-aarch64.zip', 'uv-aarch64-pc-windows-msvc.zip'],
-    ['linux', 'x64', 'musl', 'bun-linux-x64-musl.zip', 'uv-x86_64-unknown-linux-musl.tar.gz'],
-    ['linux', 'arm64', 'musl', 'bun-linux-aarch64-musl.zip', 'uv-aarch64-unknown-linux-musl.tar.gz'],
-    ['darwin', 'x64', 'musl', 'bun-darwin-x64.zip', 'uv-x86_64-apple-darwin.tar.gz'],
-    ['darwin', 'arm64', 'musl', 'bun-darwin-aarch64.zip', 'uv-aarch64-apple-darwin.tar.gz'],
-    ['win32', 'x64', 'musl', 'bun-windows-x64.zip', 'uv-x86_64-pc-windows-msvc.zip'],
-    ['win32', 'arm64', 'musl', 'bun-windows-aarch64.zip', 'uv-aarch64-pc-windows-msvc.zip'],
+    ['linux', 'x64', 'glibc', 'bun-linux-x64.zip'],
+    ['linux', 'arm64', 'glibc', 'bun-linux-aarch64.zip'],
+    ['darwin', 'x64', 'glibc', 'bun-darwin-x64.zip'],
+    ['darwin', 'arm64', 'glibc', 'bun-darwin-aarch64.zip'],
+    ['win32', 'x64', 'glibc', 'bun-windows-x64.zip'],
+    ['win32', 'arm64', 'glibc', 'bun-windows-aarch64.zip'],
+    ['linux', 'x64', 'musl', 'bun-linux-x64-musl.zip'],
+    ['linux', 'arm64', 'musl', 'bun-linux-aarch64-musl.zip'],
+    ['darwin', 'x64', 'musl', 'bun-darwin-x64.zip'],
+    ['darwin', 'arm64', 'musl', 'bun-darwin-aarch64.zip'],
+    ['win32', 'x64', 'musl', 'bun-windows-x64.zip'],
+    ['win32', 'arm64', 'musl', 'bun-windows-aarch64.zip'],
   ] as const;
 
   beforeEach(() => {
@@ -263,15 +249,12 @@ describe('verified runtime release installation', () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  function archiveFor(asset: string, includeUvx = true): Buffer {
+  function archiveFor(asset: string): Buffer {
     const stem = asset.replace(/\.(zip|tar\.gz)$/, '');
     const isWindows = asset.includes('windows');
-    const primary = `${asset.startsWith('bun-') ? 'bun' : 'uv'}${isWindows ? '.exe' : ''}`;
-    // Bun uses a wrapper directory; uv's Windows ZIP has root-level binaries.
-    const prefix = isWindows && asset.startsWith('uv-') ? '' : `${stem}/`;
-    const files: Record<string, Buffer> = { [`${prefix}${primary}`]: executable };
-    if (asset.startsWith('uv-') && includeUvx) files[`${prefix}uvx${isWindows ? '.exe' : ''}`] = executable;
-    return asset.endsWith('.zip') ? zipOf(files, Object.keys(files)) : gzipSync(tarOf(files));
+    const primary = `bun${isWindows ? '.exe' : ''}`;
+    const filename = `${stem}/${primary}`;
+    return zipOf({ [filename]: executable }, [filename]);
   }
 
   function serving(asset: string, archive = archiveFor(asset), checksums = `${sha256(archive)}  ${asset}\n`) {
@@ -279,49 +262,45 @@ describe('verified runtime release installation', () => {
     const download: RuntimeReleaseAssetDownload = async (url, timeoutMs) => {
       downloads.push(url);
       expect(timeoutMs).toBeGreaterThan(0);
-      const base = `https://github.com/${asset.startsWith('bun-') ? 'oven-sh/bun' : 'astral-sh/uv'}/releases/latest/download/`;
+      const base = 'https://github.com/oven-sh/bun/releases/latest/download/';
       if (url === `${base}${asset}`) return archive;
-      if (url === `${base}${asset.startsWith('bun-') ? 'SHASUMS256.txt' : `${asset}.sha256`}`) return Buffer.from(checksums);
+      if (url === `${base}SHASUMS256.txt`) return Buffer.from(checksums);
       throw new Error(`Unexpected download: ${url}`);
     };
     return { download, downloads };
   }
 
-  it.each(platforms)('selects and installs verified assets for %s-%s (%s)', async (platform, arch, libc, bunAsset, uvAsset) => {
-    for (const [tool, asset] of [['bun', bunAsset], ['uv', uvAsset]] as const) {
-      expect(runtimeReleaseAsset(tool, platform, arch, libc)).toBe(asset);
-      const binary = `${tool}${platform === 'win32' ? '.exe' : ''}`;
-      const destination = join(root, tool, binary);
-      const { download, downloads } = serving(asset);
+  it.each(platforms)('selects and installs verified assets for %s-%s (%s)', async (platform, arch, libc, asset) => {
+    const tool = 'bun';
+    expect(runtimeReleaseAsset(tool, platform, arch, libc)).toBe(asset);
+    const binary = `${tool}${platform === 'win32' ? '.exe' : ''}`;
+    const destination = join(root, tool, binary);
+    const { download, downloads } = serving(asset);
 
-      await installRuntimeRelease(tool, destination, download, platform, arch, libc, runs);
+    await installRuntimeRelease(tool, destination, download, platform, arch, libc, runs);
 
-      expect(readFileSync(destination)).toEqual(executable);
-      if (tool === 'uv') expect(readFileSync(join(dirname(destination), `uvx${platform === 'win32' ? '.exe' : ''}`))).toEqual(executable);
-      if (platform !== 'win32' && !IS_WINDOWS) expect(statSync(destination).mode & 0o777).toBe(0o755);
-      expect(downloads).toHaveLength(2);
-      expect(readdirSync(dirname(destination)).some(name => name.startsWith('.runtime-'))).toBe(false);
-    }
+    expect(readFileSync(destination)).toEqual(executable);
+    if (platform !== 'win32' && !IS_WINDOWS) expect(statSync(destination).mode & 0o777).toBe(0o755);
+    expect(downloads).toHaveLength(2);
+    expect(readdirSync(dirname(destination)).some(name => name.startsWith('.runtime-'))).toBe(false);
   });
 
   it.each([
-    ['musl', '', 'musl libc (x86_64)', 1, 'bun-linux-x64-musl.zip', 'uv-x86_64-unknown-linux-musl.tar.gz'],
-    ['glibc', 'ldd (GNU libc) 2.40', '', 0, 'bun-linux-x64.zip', 'uv-x86_64-unknown-linux-gnu.tar.gz'],
-    ['missing ldd', null, null, null, 'bun-linux-x64.zip', 'uv-x86_64-unknown-linux-gnu.tar.gz'],
-  ] as const)('installs the detected default assets with %s', async (_name, stdout, stderr, status, bunAsset, uvAsset) => {
+    ['musl', '', 'musl libc (x86_64)', 1, 'bun-linux-x64-musl.zip'],
+    ['glibc', 'ldd (GNU libc) 2.40', '', 0, 'bun-linux-x64.zip'],
+    ['missing ldd', null, null, null, 'bun-linux-x64.zip'],
+  ] as const)('installs the detected default assets with %s', async (_name, stdout, stderr, status, asset) => {
     const ldd = spyOn(childProcess, 'spawnSync').mockReturnValue({
       pid: 0, output: [], stdout, stderr, status, signal: null,
       ...(status === null ? { error: Object.assign(new Error('spawnSync ldd ENOENT'), { code: 'ENOENT' }) } : {}),
     } as ReturnType<typeof spawnSync>);
     try {
-      for (const [tool, asset] of [['bun', bunAsset], ['uv', uvAsset]] as const) {
-        const destination = join(root, tool, tool);
-        const { download, downloads } = serving(asset);
-        await installRuntimeRelease(tool, destination, download, 'linux', 'x64', undefined, runs);
-        expect(readFileSync(destination)).toEqual(executable);
-        expect(downloads).toHaveLength(2);
-      }
-      expect(ldd).toHaveBeenCalledTimes(2);
+      const destination = join(root, 'bun', 'bun');
+      const { download, downloads } = serving(asset);
+      await installRuntimeRelease('bun', destination, download, 'linux', 'x64', undefined, runs);
+      expect(readFileSync(destination)).toEqual(executable);
+      expect(downloads).toHaveLength(2);
+      expect(ldd).toHaveBeenCalledTimes(1);
     } finally {
       ldd.mockRestore();
     }
@@ -330,7 +309,6 @@ describe('verified runtime release installation', () => {
   it('writes to the env-directed paths used by the unchanged probes', async () => {
     const destinations = [
       ['bun', bunCommonPaths({ BUN_INSTALL: join(root, 'bun') })[0]],
-      ['uv', uvCommonPaths({ UV_INSTALL_DIR: join(root, 'uv') })[0]],
     ] as const;
     for (const [tool, destination] of destinations) {
       const asset = runtimeReleaseAsset(tool, process.platform, process.arch, 'glibc');
@@ -339,7 +317,7 @@ describe('verified runtime release installation', () => {
     }
   });
 
-  it.each(['bun', 'uv'] as const)('%s rejects unsupported platforms and architectures before downloading', async tool => {
+  it.each(['bun'] as const)('%s rejects unsupported platforms and architectures before downloading', async tool => {
     for (const [platform, arch] of [['freebsd', 'x64'], ['linux', 'ia32'], ['linux', 'riscv64']] as const) {
       const { download, downloads } = serving(runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc'));
       await expect(installRuntimeRelease(tool, join(root, tool), download, platform, arch, 'glibc', runs))
@@ -349,7 +327,7 @@ describe('verified runtime release installation', () => {
     }
   });
 
-  it.each(['bun-linux-x64.zip', 'uv-x86_64-unknown-linux-gnu.tar.gz'])('parses exact checksum entries for %s', asset => {
+  it.each(['bun-linux-x64.zip'])('parses exact checksum entries for %s', asset => {
     const digest = sha256(Buffer.from('archive'));
     const checksums = `${'a'.repeat(64)}  ${asset}.extra\r\n${digest.toUpperCase()} *${asset}\r\n`;
     expect(parseRuntimeChecksum(checksums, asset)).toBe(digest);
@@ -360,7 +338,7 @@ describe('verified runtime release installation', () => {
     expect(() => parseRuntimeChecksum(`${digest}  ${asset}\n${digest}  ${asset}\n`, asset)).toThrow('found 2');
   });
 
-  it.each(['bun', 'uv'] as const)('%s rejects tampered bytes before trying to open them', async tool => {
+  it.each(['bun'] as const)('%s rejects tampered bytes before trying to open them', async tool => {
     const asset = runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc');
     const { download } = serving(asset, Buffer.from('not even an archive'), `${sha256(archiveFor(asset))}  ${asset}\n`);
     await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc', runs))
@@ -368,7 +346,7 @@ describe('verified runtime release installation', () => {
     expect(readdirSync(root)).toEqual([]);
   });
 
-  it.each(['bun', 'uv'] as const)('%s rejects tampered, malformed, or missing checksums without installing', async tool => {
+  it.each(['bun'] as const)('%s rejects tampered, malformed, or missing checksums without installing', async tool => {
     const asset = runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc');
     const archive = archiveFor(asset);
     for (const checksums of [`${'0'.repeat(64)}  ${asset}\n`, `not-a-digest  ${asset}\n`, `${sha256(archive)}  ${asset}.extra\n`, '']) {
@@ -378,11 +356,11 @@ describe('verified runtime release installation', () => {
     }
   });
 
-  it.each(['bun', 'uv'] as const)('%s leaves no files after either download fails', async tool => {
+  it.each(['bun'] as const)('%s leaves no files after either download fails', async tool => {
     const asset = runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc');
     for (const failArchive of [false, true]) {
       const download: RuntimeReleaseAssetDownload = async url => {
-        if (failArchive && url.endsWith(tool === 'bun' ? 'SHASUMS256.txt' : '.sha256')) {
+        if (failArchive && url.endsWith('SHASUMS256.txt')) {
           return Buffer.from(`${sha256(archiveFor(asset))}  ${asset}\n`);
         }
         throw new Error('GET release asset answered HTTP 503');
@@ -392,26 +370,20 @@ describe('verified runtime release installation', () => {
     }
   });
 
-  it.each(['bun', 'uv'] as const)('%s leaves no binaries after verified but unextractable bytes', async tool => {
+  it.each(['bun'] as const)('%s leaves no binaries after verified but unextractable bytes', async tool => {
     const asset = runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc');
     const { download } = serving(asset, Buffer.from('invalid archive with a matching digest'));
     await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow();
     expect(readdirSync(root)).toEqual([]);
   });
 
-  it('rejects a truncated tar member even when its archive checksum matches', async () => {
-    const asset = runtimeReleaseAsset('uv', 'linux', 'x64', 'glibc');
-    const tar = tarOf({ 'uv-x86_64-unknown-linux-gnu/uv': executable });
-    const { download } = serving(asset, gzipSync(tar.subarray(0, 1025)));
-    await expect(installRuntimeRelease('uv', join(root, 'uv'), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow('Truncated tar entry');
-    expect(readdirSync(root)).toEqual([]);
-  });
+
 
   it('requires the primary executable and ignores unrelated archive paths', async () => {
-    for (const tool of ['bun', 'uv'] as const) {
+    for (const tool of ['bun'] as const) {
       const asset = runtimeReleaseAsset(tool, 'linux', 'x64', 'glibc');
       const files = { [`other/${tool}`]: executable };
-      const { download } = serving(asset, tool === 'bun' ? zipOf(files) : gzipSync(tarOf(files)));
+      const { download } = serving(asset, zipOf(files));
       await expect(installRuntimeRelease(tool, join(root, tool), download, 'linux', 'x64', 'glibc', runs)).rejects.toThrow(`No ${tool} executable`);
       expect(readdirSync(root)).toEqual([]);
     }
@@ -450,11 +422,7 @@ describe('verified runtime release installation', () => {
     expect(readdirSync(root)).toEqual(['bun']);
   });
 
-  it('installs uv without uvx when the archive omits the companion', async () => {
-    const asset = runtimeReleaseAsset('uv', 'linux', 'x64', 'glibc');
-    await installRuntimeRelease('uv', join(root, 'uv'), serving(asset, archiveFor(asset, false)).download, 'linux', 'x64', 'glibc', runs);
-    expect(readdirSync(root)).toEqual(['uv']);
-  });
+
 
   it('cleans staging files if moving a binary into place fails', async () => {
     const asset = runtimeReleaseAsset('bun', 'linux', 'x64', 'glibc');
@@ -519,7 +487,6 @@ describe('verified runtime release installation', () => {
       expect(runtimeReleaseAsset('bun', 'win32', 'x64', 'glibc', true)).toBe('bun-windows-x64-baseline.zip');
       expect(runtimeReleaseAsset('bun', 'darwin', 'x64', 'glibc', true)).toBe('bun-darwin-x64-baseline.zip');
       expect(() => runtimeReleaseAsset('bun', 'linux', 'arm64', 'glibc', true)).toThrow('No baseline bun');
-      expect(() => runtimeReleaseAsset('uv', 'linux', 'x64', 'glibc', true)).toThrow('No baseline uv');
     });
 
     it('aborts and keeps the existing binary when the baseline build does not run either', async () => {
@@ -559,8 +526,6 @@ describe('verified runtime release installation', () => {
 
     it.each([
       ['bun', 'bun-linux-aarch64.zip'],
-      ['uv', 'uv-aarch64-unknown-linux-gnu.tar.gz'],
-      ['uv', 'uv-x86_64-unknown-linux-gnu.tar.gz'],
     ] as const)('%s aborts without a fallback when %s does not run', async (tool, asset) => {
       const arch = asset.includes('aarch64') ? 'arm64' : 'x64';
       const destination = join(root, tool);
@@ -577,7 +542,6 @@ describe('verified runtime release installation', () => {
 
     it.each([
       ['bun', 'bun-darwin-aarch64.zip'],
-      ['uv', 'uv-aarch64-apple-darwin.tar.gz'],
     ] as const)('installs the native %s build for an x64 process under Rosetta', async (tool, asset) => {
       const { download, downloads } = serving(asset);
       await installRuntimeRelease(tool, join(root, tool), download, 'darwin', 'x64', 'glibc', {
@@ -606,7 +570,7 @@ describe('verified runtime release installation', () => {
     });
   });
 
-  it.each(['bun', 'uv'] as const)('%s preserves verification ABORT diagnostics and manual remediation with timers disabled', tool => {
+  it.each(['bun'] as const)('%s preserves verification ABORT diagnostics and manual remediation with timers disabled', tool => {
     const source = new URL('../src/npx-cli/install/setup-runtime.ts', import.meta.url).href;
     const toolPaths = new URL('../src/npx-cli/install/tool-path.ts', import.meta.url).href;
     const asset = runtimeReleaseAsset(tool, process.platform, process.arch, 'glibc');
@@ -630,13 +594,13 @@ describe('verified runtime release installation', () => {
       globalThis.fetch = async (url, options) => {
         if (options.signal !== undefined) throw new Error('Expected no download timeout when the override is zero');
         return new Response(
-          String(url).endsWith(${JSON.stringify(tool === 'bun' ? 'SHASUMS256.txt' : '.sha256')})
+          String(url).endsWith('SHASUMS256.txt')
             ? ${JSON.stringify(`${'0'.repeat(64)}  ${asset}\n`)}
             : 'unverified archive bytes'
         );
       };
       const runtime = await import(${JSON.stringify(source)});
-      try { await runtime.${tool === 'bun' ? 'ensureBun' : 'ensureUv'}(); process.exitCode = 2; }
+      try { await runtime.ensureBun(); process.exitCode = 2; }
       catch (error) { console.log(JSON.stringify({ name: error.name, message: error.message, remediation: error.remediation })); }
     `], {
       encoding: 'utf8', timeout: 10_000,
@@ -644,14 +608,13 @@ describe('verified runtime release installation', () => {
         ...process.env,
         CLAUDE_MEM_DATA_DIR: join(root, 'data'),
         CLAUDE_MEM_INSTALL_TIMEOUT_MS: '0',
-        UV_INSTALL_DIR: join(root, 'bin'),
       },
     });
     expect({ status: result.status, stderr: result.stderr }).toEqual({ status: 0, stderr: '' });
     expect(JSON.parse(result.stdout)).toMatchObject({
       name: 'InstallAbortError',
       message: expect.stringContaining('it was not opened'),
-      remediation: expect.stringContaining(`Install ${tool === 'bun' ? 'Bun' : 'uv'} manually:`),
+      remediation: expect.stringContaining('Install Bun manually:'),
     });
     const record = JSON.parse(readFileSync(join(root, 'data', 'last-install-error.json'), 'utf8'));
     expect(record.component).toBe(`${tool}-install`);
@@ -659,9 +622,9 @@ describe('verified runtime release installation', () => {
     expect(existsSync(join(root, 'bin'))).toBe(false);
   });
 
-  it('contains no piped installer commands in either automatic install path', () => {
+  it('contains no piped installer commands in the automatic Bun install path', () => {
     const source = readFileSync(new URL('../src/npx-cli/install/setup-runtime.ts', import.meta.url), 'utf8');
-    for (const name of ['runBunInstaller', 'runUvInstaller']) {
+    for (const name of ['runBunInstaller']) {
       const start = source.indexOf(`async function ${name}(`);
       expect(start).toBeGreaterThan(0);
       const body = source.slice(start, source.indexOf('\n}\n', start));

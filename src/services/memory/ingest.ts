@@ -12,7 +12,7 @@
  * KIND of artifact the observation generator produces. So memory-ingest does NOT
  * run the generation pipeline. It stores each file's prose DIRECTLY as an
  * observation (mechanical store-direct, zero model spend), reusing claude-mem's
- * existing `storeObservation` seam (content-hash dedup + Chroma sync).
+ * existing `storeObservation` seam (content-hash dedup).
  *
  * Reads stay inside Claude Code's projects directory: every source is resolved
  * (symlinks included) and must lie within it. A sibling transcript is read only
@@ -608,7 +608,7 @@ export interface MemoryObservationToStore {
 
 export interface MemoryIngestDeps {
   /**
-   * Persist one observation mechanically (storeObservation + Chroma sync) and
+   * Persist one observation mechanically (storeObservation) and
    * report whether it was newly inserted or collapsed onto an existing row by
    * content_hash. Implemented by the worker route; faked in tests.
    */

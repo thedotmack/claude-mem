@@ -206,9 +206,13 @@ export class SearchRoutes extends BaseRouteHandler {
     return store.getWorkStateEntries(projects);
   }
 
+  getMeaningSearchStatus() {
+    return this.searchManager.getMeaningSearchStatus();
+  }
+
   setupRoutes(app: express.Application): void {
     app.get('/api/search/status', this.wrapHandler(async (_req: Request, res: Response) => {
-      res.json(this.searchManager.getMeaningSearchStatus());
+      res.json(this.getMeaningSearchStatus());
     }));
     // One telemetry site for every /api/search* endpoint (unified + dedicated
     // variants), so search adoption is not undercounted. Properties are the

@@ -19,10 +19,11 @@ function parseFacts(value: string | null): string[] {
   if (!value) return [];
   try {
     const facts: unknown = JSON.parse(value);
-    return Array.isArray(facts) ? facts.filter((fact): fact is string => typeof fact === 'string') : [];
+    if (Array.isArray(facts)) return facts.filter((fact): fact is string => typeof fact === 'string');
+    return [typeof facts === 'string' ? facts : value];
   } catch {
-    // Older databases can contain malformed JSON.
-    return [];
+    // Older observations can store their facts as plain text.
+    return [value];
   }
 }
 

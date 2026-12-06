@@ -143,7 +143,6 @@ export const viewerZh: Record<string, string> = {
   'Parser': '解析器',
   'System': '系统',
   'Session': '会话',
-  'Chroma': 'Chroma',
   'Other': '其他',
   'Select none': '全不选',
   'Select all': '全选',

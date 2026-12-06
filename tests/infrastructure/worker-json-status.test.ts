@@ -81,23 +81,11 @@ describe('worker-json-status', () => {
               message: 'Claude executable not found',
               recordedAtMs: 123,
             },
-            {
-              dependency: 'uvx',
-              kind: 'vector_search_unavailable',
-              message: 'uvx executable not found',
-              recordedAtMs: 124,
-            },
-            {
-              dependency: 'chroma',
-              kind: 'vector_search_unavailable',
-              message: 'Chroma data dir already has a writer',
-              recordedAtMs: 125,
-            },
           ],
         },
       });
 
-      expect(hint).toBe('  Dependencies: degraded (Claude CLI setup required, uvx unavailable for vector search, Chroma unavailable for vector search). Run npx claude-mem doctor for remediation.');
+      expect(hint).toBe('  Dependencies: degraded (Claude CLI setup required). Run npx claude-mem doctor for remediation.');
     });
 
     it('words every dependency the worker can report, never its raw identifier', () => {

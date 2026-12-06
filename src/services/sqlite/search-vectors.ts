@@ -82,9 +82,14 @@ const WHITESPACE = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197
 
 function hasSearchText(kind: DocKind): string {
   return SEARCH_DOCUMENT_FIELDS[kind].map(field => field === 'facts'
-    ? `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(d.facts)
-         THEN CASE WHEN json_type(d.facts) = 'array' THEN d.facts END END)
-         WHERE type = 'text' AND trim(value, ${WHITESPACE}) <> '')`
+    ? `CASE WHEN json_valid(d.facts) THEN
+         CASE json_type(d.facts)
+           WHEN 'array' THEN EXISTS (SELECT 1 FROM json_each(d.facts)
+             WHERE type = 'text' AND trim(value, ${WHITESPACE}) <> '')
+           WHEN 'text' THEN trim(json_extract(d.facts, '$'), ${WHITESPACE}) <> ''
+           ELSE trim(d.facts, ${WHITESPACE}) <> ''
+         END
+       ELSE trim(d.facts, ${WHITESPACE}) <> '' END`
     : `trim(d.${field}, ${WHITESPACE}) <> ''`,
   ).join(' OR ');
 }

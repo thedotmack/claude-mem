@@ -1,5 +1,3 @@
-import { logger } from '../utils/logger.js';
-
 export interface NumberBounds {
   min: number;
   max: number;
@@ -28,29 +26,4 @@ export function parseBoundedNumber(raw: RawSetting, bounds: NumberBounds): numbe
   if (!Number.isFinite(parsed) || parsed < bounds.min || parsed > bounds.max) return null;
   if (bounds.integer && !Number.isInteger(parsed)) return null;
   return parsed;
-}
-
-/**
- * Reads a bounded numeric setting. An unset/empty value yields the default
- * silently; an invalid one yields the default and a single warning that
- * names the key.
- */
-export function resolveBoundedNumber(
-  component: 'CHROMA_MCP' | 'CHROMA_SYNC',
-  key: string,
-  raw: RawSetting,
-  bounds: NumberBounds,
-  defaultValue: number,
-): number {
-  const parsed = parseBoundedNumber(raw, bounds);
-  if (parsed !== null) return parsed;
-  if (rawText(raw) !== '') {
-    logger.warn(component, `Invalid ${key}, using default`, {
-      value: raw,
-      min: bounds.min,
-      max: bounds.max,
-      default: defaultValue,
-    });
-  }
-  return defaultValue;
 }

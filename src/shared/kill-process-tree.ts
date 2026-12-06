@@ -1,19 +1,3 @@
-/**
- * Shared process-tree teardown.
- *
- * Extracted verbatim from ChromaMcpManager.killProcessTree /
- * .collectDescendantPids so every teardown path gets the same behavior. The
- * algorithm is unchanged from the Chroma implementation (PR #2282) — only the
- * log category moved from 'CHROMA_MCP' to 'PROCESS' now that the module is
- * shared.
- *
- * Why this matters beyond Chroma: Windows has no process groups, and Node's
- * `process.kill(pid, signal)` force-terminates exactly one PID. Any spawn
- * chain deeper than one level (uvx -> uv -> python -> chroma-mcp, or a `.cmd`
- * shim wrapping a real binary) leaves descendants running — they inherit
- * listening sockets and wedge the worker port.
- */
-
 import { execFile } from 'child_process';
 import { readdirSync, readFileSync } from 'fs';
 import { promisify } from 'util';
@@ -130,8 +114,7 @@ export interface KillProcessTreeOptions {
    *     function's awaits — descendant enumeration and the graceful settle.
    *   - caller-supplied: additionally detects reuse that happened BEFORE
    *     entry, which self-capture cannot see because by then it would be
-   *     reading the replacement's token. ChromaMcpManager needs this: its PID
-   *     is captured before `await transport.close()`.
+   *     reading the replacement's token.
    *
    * On mismatch this function does nothing at all — it does not signal the
    * root, and it does not enumerate descendants from it either (they would be
@@ -235,9 +218,7 @@ export async function killProcessTree(
   }
 
   // POSIX: walk descendants recursively (bottom-up) and signal each.
-  // `pkill -P <pid>` only reaches direct children, so `python` /
-  // `chroma-mcp` under `uv` (grandchildren) get re-parented to init and
-  // survive. We collect the full descendant set via `pgrep -P` walks before
+  // `pkill -P <pid>` only reaches direct children. Snapshot all descendants before
   // signaling, so the SIGTERM phase reaches every layer
   // (CodeRabbit review on PR #2282).
   try {
@@ -563,9 +544,8 @@ async function readProcessTableWindows(): Promise<ProcessTableRow[]> {
  * in the same table read that discovered it. Bottom-up (leaves first) so
  * callers can signal leaves before their ancestors.
  *
- * Works on Windows as well as POSIX. That is load-bearing, not a nicety: the
- * chroma teardown snapshots descendants BEFORE closing the transport, because
- * once the root exits its children re-parent and become unreachable from it.
+ * Works on Windows and POSIX. Snapshot before the root exits, when its
+ * descendants can still be found from it.
  *
  * Returns [] both when the tree genuinely has no descendants and when the
  * table could not be read; the latter logs a warning first, because it

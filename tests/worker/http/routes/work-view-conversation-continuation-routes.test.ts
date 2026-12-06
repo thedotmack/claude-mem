@@ -16,7 +16,7 @@ import { isRunning, nonCollectingParentAndZombieWrittenTo, pidWrittenTo, stateAn
 import { removeTempDir } from '../../../helpers/temp-dir.js';
 import type { UsableAgent, UsableAgentId } from '../../../../src/services/agent-runner/detect.js';
 import {
-  performGracefulShutdown, type CloseableDatabase, type ShutdownableService, type StoppableService,
+  performGracefulShutdown, type CloseableClient, type CloseableDatabase, type ShutdownableService,
 } from '../../../../src/services/infrastructure/GracefulShutdown.js';
 import { Server } from '../../../../src/services/server/Server.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
@@ -954,12 +954,12 @@ describe('when the worker shuts down, with a real turn running', () => {
    * A signal's shutdown starts no successor; a restart's spawns one, refused while the cascade runs, as spawnDaemon is.
    */
   async function runWorkerShutdown(turn: RealTurn, {
-    reason = 'signal', gracefulDeadlineMs, sessionManager, chromaMcpManager, dbManager, successor = [], onSupervisorCascadeBegins = () => {},
+    reason = 'signal', gracefulDeadlineMs, sessionManager, contextReader, dbManager, successor = [], onSupervisorCascadeBegins = () => {},
   }: {
     reason?: 'signal' | 'restart';
     gracefulDeadlineMs: number;
     sessionManager: ShutdownableService;
-    chromaMcpManager?: StoppableService;
+    contextReader?: CloseableClient;
     dbManager?: CloseableDatabase;
     /** What became of the successor a restart spawns. */
     successor?: string[];
@@ -977,7 +977,7 @@ describe('when the worker shuts down, with a real turn running', () => {
         markShuttingDown: () => { shuttingDown = true; },
         beforeGracefulShutdown: async () => { turn.routes.close(); },
         performGracefulShutdown: () => performGracefulShutdown({
-          server: null, commandsStoppedAsShutdownBegan: turn.runner, sessionManager, chromaMcpManager, dbManager,
+          server: null, commandsStoppedAsShutdownBegan: turn.runner, sessionManager, contextReader, dbManager,
         }),
         gracefulDeadlineMs,
         forceStopCommandsStillRunning: () => turn.runner.forceStopCommandsStillRunning(),
@@ -1029,15 +1029,15 @@ describe('when the worker shuts down, with a real turn running', () => {
     await runWorkerShutdown(turn, {
       gracefulDeadlineMs: WORKER_GRACEFUL_SHUTDOWN_DEADLINE_BASE_MS,
       sessionManager: { shutdownAll: async () => { standInRanWhenTheSessionDrainBegan = isRunning(turn.standInPid); steps.push('session drain'); } },
-      chromaMcpManager: { stop: async () => { steps.push('Chroma stop'); } },
+      contextReader: { close: async () => { steps.push('context reader close'); } },
       dbManager: { close: async () => { steps.push('database close'); } },
       onSupervisorCascadeBegins: () => { standInRanWhenTheCascadeBegan = isRunning(turn.standInPid); steps.push('supervisor cascade'); },
     });
-    // The stand-in ends a moment after its stop. The session drain, Chroma and the database did not wait for it; the
+    // The stand-in ends a moment after its stop. The session drain and resource cleanup did not wait for it; the
     // supervisor's cascade, whose SIGTERM would cut a turn short, did. It ran once: the graceful shutdown finished.
     expect(standInRanWhenTheSessionDrainBegan).toBe(true);
     expect(standInRanWhenTheCascadeBegan).toBe(false);
-    expect(steps).toEqual(['session drain', 'Chroma stop', 'database close', 'supervisor cascade']);
+    expect(steps).toEqual(['session drain', 'context reader close', 'database close', 'supervisor cascade']);
     expect(isRunning(-turn.standInPid)).toBe(false);
     const stopped = await turn.nextEnded();
     expect(stopped.state).toBe('failed');
@@ -1074,7 +1074,7 @@ describe('when the worker shuts down, with a real turn running', () => {
 
   itOnMacOsAndLinux("runs every other step at once beside a turn that ignores its stop, and the supervisor's cascade before the worker exits, so a restart starts its successor", async () => {
     const turn = await realTurnRunning(STAND_IN_TURN_THAT_IGNORES_SIGINT);
-    // Another child of the worker's in its registry, as chroma-mcp or an observer is, which takes a moment to stop on the
+    // Another child of the worker's in its registry, such as an observer, which takes a moment to stop on the
     // cascade's SIGTERM. It leads a process group of its own, as the cascade's record of it says.
     const childPidFile = join(turn.folder, 'registered-child.pid');
     const registeredChild = spawnRealProcess(STAND_IN_TURN, [], {
@@ -1093,7 +1093,7 @@ describe('when the worker shuts down, with a real turn running', () => {
       // Short only so the test is: the turn outlasts any deadline.
       gracefulDeadlineMs: 300,
       sessionManager: { shutdownAll: async () => { turnRanWhenTheSessionDrainBegan = isRunning(turn.standInPid); steps.push('session drain'); } },
-      chromaMcpManager: { stop: async () => { steps.push('Chroma stop'); } },
+      contextReader: { close: async () => { steps.push('context reader close'); } },
       dbManager: { close: async () => { steps.push('database close'); } },
       successor,
     });
@@ -1101,7 +1101,7 @@ describe('when the worker shuts down, with a real turn running', () => {
     // runShutdownSequence has returned: the worker exits now, once it has started its successor. Every step had run, the
     // session drain without waiting for the turn, and nothing it started is left running.
     expect(turnRanWhenTheSessionDrainBegan).toBe(true);
-    expect(steps).toEqual(['session drain', 'Chroma stop', 'database close']);
+    expect(steps).toEqual(['session drain', 'context reader close', 'database close']);
     expect(isRunning(turn.standInPid)).toBe(false);
     expect(isRunning(-registeredChild.pid!)).toBe(false);
     expect(turn.registry.getAll()).toEqual([]);

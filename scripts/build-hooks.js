@@ -598,8 +598,7 @@ async function buildHooks() {
         // ships no macOS x86_64 binary from 1.24 on (v1.24.1 release notes), so
         // every Intel Mac would lose search by meaning, as in #3199. 1.23.2 is
         // the last release with all six targets, {linux,darwin,win32} x
-        // {x64,arm64}, and the version uv resolves Chroma's `onnxruntime>=1.20`
-        // to on an Intel Mac. Its vectors are bit-identical to 1.21.0's.
+        // {x64,arm64}. Its vectors are bit-identical to 1.21.0's.
         'onnxruntime-node': onnxruntimeNode,
         // A workaround, not a real package: transformers lists onnxruntime-web
         // (a 141 MB nightly) as a hard dependency, but its Node build runs on
@@ -670,9 +669,6 @@ async function buildHooks() {
         'bun:sqlite',
         // bun:ffi backs Windows listen-socket HANDLE_FLAG_INHERIT clearing (#3300).
         'bun:ffi',
-        'cohere-ai',
-        'ollama',
-        '@chroma-core/default-embed',
         'onnxruntime-node',
         // better-auth (~3.7MB) is only reachable through BetterAuthRoutes' request-time
         // dynamic import('better-auth/node') / import('./auth.js'). esbuild otherwise
@@ -734,7 +730,7 @@ async function buildHooks() {
       ...SOURCEMAP_OPTS,
       logLevel: 'error',
       external: [
-        'sharp', 'bun:sqlite', 'bun:ffi', 'cohere-ai', 'ollama', '@chroma-core/default-embed', 'onnxruntime-node',
+        'sharp', 'bun:sqlite', 'bun:ffi', 'onnxruntime-node',
         'better-auth', 'better-auth/node', 'better-auth/plugins', 'better-auth/db/migration', '@better-auth/api-key',
         ...POSTHOG_OPTIONAL_IMPORTS,
       ],
@@ -781,7 +777,7 @@ async function buildHooks() {
       ...SOURCEMAP_OPTS,
       logLevel: 'error',
       external: [
-        'bun:sqlite', 'bun:ffi', 'cohere-ai', 'ollama', '@chroma-core/default-embed', 'onnxruntime-node',
+        'bun:sqlite', 'bun:ffi', 'onnxruntime-node',
         'better-auth', 'better-auth/node', 'better-auth/plugins', 'better-auth/db/migration', '@better-auth/api-key',
         ...POSTHOG_OPTIONAL_IMPORTS,
       ],
@@ -843,8 +839,7 @@ async function buildHooks() {
     // worker-service.cjs lazy-requires these via createRequire("../sqlite/…"),
     // intentionally kept external from the worker bundle (#2584). They must ship
     // as sibling files under plugin/sqlite/, or clean installs can throw
-    // "Cannot find module '../sqlite/SessionStore.js'" when Chroma vector sync
-    // reaches the SQLite helpers (#3107/#3126).
+    // "Cannot find module '../sqlite/SessionStore.js'" when loading the SQLite helpers.
     console.log(`\n🔧 Building sqlite runtime modules...`);
     const SQLITE_MODULES = [
       { source: 'src/services/sqlite/SessionStore.ts', out: 'plugin/sqlite/SessionStore.js' },
@@ -865,9 +860,6 @@ async function buildHooks() {
         external: [
           'bun:sqlite',
           'zod',
-          'cohere-ai',
-          'ollama',
-          '@chroma-core/default-embed',
           'onnxruntime-node',
           'better-auth',
           'better-auth/node',
@@ -1014,7 +1006,7 @@ async function buildHooks() {
     const bunRequireMatch = mcpBundleContent.match(bunRequireRegex);
     if (bunRequireMatch) {
       throw new Error(
-        `mcp-server.cjs contains a Bun-only ${bunRequireMatch[0]} call. This means a transitive import in src/servers/mcp-server.ts pulled in code from worker-service.ts (or another module that touches DatabaseManager/ChromaSync). The MCP server runs under Node and cannot load bun:* modules. Audit recent imports in src/servers/mcp-server.ts and src/services/worker-spawner.ts — the spawner module is intentionally lightweight and MUST NOT import anything that touches SQLite or other Bun-only modules. See PR #1645 for context.`
+        `mcp-server.cjs contains a Bun-only ${bunRequireMatch[0]} call. This means a transitive import in src/servers/mcp-server.ts pulled in code from worker-service.ts (or another module that touches DatabaseManager). The MCP server runs under Node and cannot load bun:* modules. Audit recent imports in src/servers/mcp-server.ts and src/services/worker-spawner.ts — the spawner module is intentionally lightweight and MUST NOT import anything that touches SQLite or other Bun-only modules. See PR #1645 for context.`
       );
     }
     const zodRequireRegex = /require\(\s*["']zod(?:\/[^"']*)?["']\s*\)/;

@@ -1,0 +1,91 @@
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runChromaCleanup } from '../../src/npx-cli/commands/chroma-cleanup.js';
+import { legacyChromaCheck } from '../../src/npx-cli/commands/doctor.js';
+
+let dataDir: string;
+let indexDir: string;
+let database: string;
+let marker: string;
+
+beforeEach(() => {
+  dataDir = mkdtempSync(join(tmpdir(), 'chroma-cleanup-test-'));
+  indexDir = join(dataDir, 'chroma');
+  database = join(dataDir, 'claude-mem.db');
+  marker = join(dataDir, 'chroma-sync-state.json');
+  mkdirSync(join(indexDir, 'index'), { recursive: true });
+  writeFileSync(join(indexDir, 'index', 'sample.bin'), 'x'.repeat(123));
+  writeFileSync(database, 'keep');
+  writeFileSync(marker, 'keep');
+});
+
+afterEach(() => rmSync(dataDir, { recursive: true, force: true }));
+
+it('reports the old index size and the cleanup command without deleting the index', async () => {
+  expect(await legacyChromaCheck(dataDir)).toMatchObject({
+    detail: expect.stringMatching(/123 B.*cleanup --chroma/),
+  });
+  expect(existsSync(indexDir)).toBe(true);
+});
+
+it('prints the size before confirmation and keeps the index when the user declines', async () => {
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    await runChromaCleanup(dataDir, { yes: false, dryRun: false }, async () => {
+      expect(log.mock.calls.flat().join(' ')).toContain('123 B');
+      return false;
+    });
+    expect(existsSync(indexDir)).toBe(true);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it.each([false, true])('deletes only the old index after approval (explicit --yes: %s)', async yes => {
+  let asked = false;
+  await runChromaCleanup(dataDir, { yes, dryRun: false }, async () => {
+    asked = true;
+    return true;
+  });
+  expect(asked).toBe(!yes);
+  expect(existsSync(indexDir)).toBe(false);
+  expect(existsSync(database)).toBe(true);
+  expect(existsSync(marker)).toBe(true);
+});
+
+it('preserves the index when previewing even with --yes', async () => {
+  await runChromaCleanup(dataDir, { yes: true, dryRun: true });
+  expect(existsSync(indexDir)).toBe(true);
+});
+
+it('refuses a symlink in place of the old index directory', async () => {
+  if (process.platform === 'win32') return;
+  const target = join(dataDir, 'keep-dir');
+  rmSync(indexDir, { recursive: true });
+  mkdirSync(target);
+  symlinkSync(target, indexDir, 'dir');
+  await expect(runChromaCleanup(dataDir, { yes: true, dryRun: false })).rejects.toThrow();
+  expect(existsSync(indexDir)).toBe(true);
+  expect(existsSync(target)).toBe(true);
+});
+
+it('requires an explicit confirmation when cleanup runs without a terminal', () => {
+  const worker = join(import.meta.dir, '../../src/services/worker-service.ts');
+  const run = (args: string[]) => Bun.spawnSync([process.execPath, worker, 'cleanup', '--chroma', ...args], {
+    env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_WORKER_PORT: '39581' },
+    stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
+  });
+
+  const preview = run([]);
+  expect(preview.exitCode).toBe(0);
+  expect(preview.stdout.toString()).toContain('Use --yes to confirm');
+  expect(existsSync(indexDir)).toBe(true);
+
+  const confirmed = run(['--yes']);
+  expect(confirmed.exitCode).toBe(0);
+  expect(existsSync(indexDir)).toBe(false);
+  expect(existsSync(database)).toBe(true);
+  expect(existsSync(marker)).toBe(true);
+});

@@ -1,116 +1,22 @@
 /**
- * Port reclaim for the two spawn launchers.
- *
- * TWO distinct failure modes reclaim the worker port here:
- *
- *   1. A WEDGED worker we own (all platforms) — reclaimWedgedOwnedWorker. Our
- *      PID file names a LIVE process that holds the port, but it has stopped
- *      answering /health (e.g. a worker spinning at 100% CPU during a provider
- *      quota cooldown, #4127). It ignores SIGTERM and never yields the port, so
- *      every launcher gives up and the machine hard-blocks. This case is not
- *      Windows-specific and the owner is alive, so the ghost-listener logic
- *      below never sees it — it is handled first, before the Windows gate.
- *      It kills only on evidence: the worker is past its boot grace, fails two
- *      spaced health re-probes, owns the LISTEN socket, still carries the start
- *      token our PID file recorded, and its command line is a claude-mem worker.
- *      This is a backstop; an in-process wedge watchdog is the root fix.
- *
- *   2. A GHOST listener (Windows only) — the rest of this module. Detailed
- *      below.
- *
- * Ghost-listener reclaim on Windows.
- *
- * WHY THIS EXISTS — the 2026-09-07 reproduction (and #3482 / #3300 / plan-15
- * #3603): the worker daemon's listening socket is inherited by the chroma-mcp
- * sidecar tree (uvx -> uv -> python) it spawns. When the worker is killed
- * OUT-OF-BAND — crash, `taskkill /F` without `/T`, a kill that runs no
- * shutdown code — nothing tree-kills the sidecar, so the descendants stay
- * alive holding the inherited socket handle. Windows keeps the port LISTENING
- * under the DEAD worker's PID (netstat shows an owner that no longer exists),
- * and every launcher treats "port in use" as proof of a live worker:
- *
- *   - the daemon duplicate gate logs "Port already in use, refusing to start
- *     duplicate" and exit(0)s;
- *   - ensureWorkerStarted() logs "Port in use but worker not responding to
- *     health checks" and returns 'dead'.
- *
- * Neither ever reclaims, so the port stays bound until a human tree-kills the
- * chroma chain by hand (the recovery manual). This module automates that
- * recovery with the same evidence the manual uses:
- *
- *   1. netstat finds the LISTENING owner PID(s) for the port;
- *   2. if EVERY owner is dead, the surviving sidecar is located two ways:
- *      a. walking down the process table's parent chain from the dead PID
- *         (Windows preserves the parent link after the parent exits);
- *      b. a full-table scan for processes whose command line points at THIS
- *         install's chroma store (`--data-dir <DATA_DIR>`), which catches the
- *         broken-chain case: when the worker dies, its uvx/uv stdio parents
- *         read EOF and exit, leaving the chroma-mcp/python sidecar orphaned
- *         one or two links BELOW a dead PID — unreachable by walk (a), but
- *         still carrying our data-dir argument;
- *   3. only processes that are chroma sidecars by executable name (walk a)
- *      or by data-dir fingerprint (scan b) are killed, so a reused PID whose
- *      new owner happens to have children cannot pull unrelated processes
- *      into the kill;
- *   4. every kill goes through killProcessTree with the start token from the
- *      SAME table read that discovered the target, so a PID that exits and is
- *      reissued between discovery and kill is never signalled.
- *
- * A live owner the ghost path finds — a foreign service, another install, or
- * a worker the wedged path above declined — is never touched: those keep the
- * current "in use" behavior, not get killed by a launcher.
+ * Reclaim the worker port from a live, unresponsive worker owned by this install.
+ * Before signalling, check the PID file, both health probes, the socket owner,
+ * the heartbeat and the process identity.
  */
-
 import { execFile } from 'node:child_process';
-import { readdirSync, readFileSync, readlinkSync, statSync, promises as fsPromises } from 'node:fs';
+import { readdirSync, readFileSync, readlinkSync, promises as fsPromises } from 'node:fs';
 import { promisify } from 'node:util';
 import { logger } from '../utils/logger.js';
 import { killProcessTree } from './kill-process-tree.js';
-import { isPidAlive, type PidInfo } from '../supervisor/process-registry.js';
+import { type PidInfo } from '../supervisor/process-registry.js';
 import { readOwnedWorkerPidInfo } from '../supervisor/index.js';
 import { waitForHealth } from '../services/infrastructure/HealthMonitor.js';
-import { captureProcessStartToken, isSameProcess, isSameProcessStartToken, normalizeProcessName, startTokenProbeEnv, withUtcStartTokenPrefix } from './process-identity.js';
+import { captureProcessStartToken, isSameProcess, isSameProcessStartToken } from './process-identity.js';
 import { readWedgedWorkerUptimeSeconds } from './hook-constants.js';
-import { DATA_DIR, USER_SETTINGS_PATH, paths } from './paths.js';
+import { USER_SETTINGS_PATH, paths } from './paths.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 
 const execFileAsync = promisify(execFile);
-
-/**
- * Executable names of the chroma-mcp sidecar chain the worker spawns
- * (uvx -> uv -> python -> chroma-mcp). Only descendants matching these are
- * reclaim targets: they are the only processes in the tree that can hold the
- * inherited listening socket, and the whitelist is what makes the kill safe
- * against PID reuse.
- */
-const CHROMA_SIDECAR_NAME_PATTERN = /^(uv|uvx|python|chroma-mcp)(\.exe)?$/i;
-
-/** Whitelist check for a process-table Name column value. */
-export function isChromaSidecarName(name: string): boolean {
-  return CHROMA_SIDECAR_NAME_PATTERN.test(name.trim());
-}
-
-/**
- * The chroma-mcp entry point anywhere in a command line, in either spelling
- * (`chroma-mcp` console script, `chroma_mcp` module form).
- *
- * Needed alongside isChromaSidecarName because the chain's LEAF is an
- * interpreter: on POSIX the python running the chroma-mcp console script
- * reports comm `python3.13` — 15-char kernel truncation and version suffix
- * keep it off the name whitelist — while its argv still names chroma-mcp and
- * carries the data-dir fingerprint.
- */
-const CHROMA_MCP_CMDLINE_PATTERN = /chroma[-_]mcp/i;
-
-/**
- * A process-table row names a chroma-mcp sidecar chain member: by executable
- * name (the uvx/uv/uvx.exe/... launchers) or by the chroma-mcp entry point in
- * its command line (the python leaf). Only ever combined with a data-dir
- * fingerprint match — the name alone never justifies a kill.
- */
-function isChromaSidecarCandidate(row: WindowsProcessRow): boolean {
-  return isChromaSidecarName(row.name) || (row.cmdline !== null && CHROMA_MCP_CMDLINE_PATTERN.test(row.cmdline));
-}
 
 export interface WindowsProcessRow {
   pid: number;
@@ -121,34 +27,6 @@ export interface WindowsProcessRow {
   cmdline: string | null;
   /** Owning uid (POSIX readers only; Windows rows leave it undefined). */
   uid?: number | null;
-}
-
-/**
- * Does a command line point at THIS install's chroma store?
- *
- * chroma-mcp is always spawned with `--data-dir <DATA_DIR>/chroma`, so the
- * argument is a reliable ownership fingerprint. Matching it matters for the
- * broken-chain case (see reclaimGhostListeningPort): when the uvx/uv layers
- * exit after the worker dies, the surviving chroma-mcp/python sidecar is no
- * longer reachable by walking down from the dead owner's PID — but its
- * command line still names our data dir, which is how we know it is ours.
- */
-export function chromaCmdlineMatchesDataDir(cmdline: string | null, dataDir: string): boolean {
-  if (!cmdline) return false;
-  const normalizedCmdline = cmdline.toLowerCase().replace(/\\/g, '/');
-  const flagIndex = normalizedCmdline.indexOf('--data-dir');
-  if (flagIndex < 0) return false;
-  let value = normalizedCmdline.slice(flagIndex + '--data-dir'.length).trim();
-  // A value containing spaces is double-quoted by the spawner.
-  if (value.startsWith('"')) {
-    const endQuote = value.indexOf('"', 1);
-    value = endQuote < 0 ? value.slice(1) : value.slice(1, endQuote);
-  }
-  const normalizedDir = dataDir.toLowerCase().replace(/\\/g, '/');
-  return (
-    value === normalizedDir ||
-    (value.startsWith(normalizedDir) && value[normalizedDir.length] === '/')
-  );
 }
 
 /** A read's own timeout, cut to `capMs` (what is left of a caller's deadline) when there is one. */
@@ -197,147 +75,11 @@ async function readWindowsProcessTableWithNames(capMs?: number): Promise<Windows
   } catch (error) {
     logger.warn(
       'PROCESS',
-      'Cannot enumerate the Windows process table with names — ghost-port reclaim disabled',
+      'Cannot enumerate the Windows process table with names — worker port reclaim disabled',
       { error: error instanceof Error ? error.message : String(error) }
     );
     return null;
   }
-}
-
-/**
- * Linux counterpart of readWindowsProcessTableWithNames: one readdir plus up
- * to three small reads per pid. Identity comes from /proc/<pid>/stat, which
- * yields ppid and starttime (the token format captureProcessStartToken()
- * revalidates against on this platform) from the SAME read — the atomicity
- * rule that keeps a discovered PID from being certified with a replacement's
- * token (see readProcessTable in kill-process-tree.ts).
- */
-function readLinuxProcessTableWithNames(): WindowsProcessRow[] {
-  let entries: string[];
-  try {
-    entries = readdirSync('/proc');
-  } catch (error) {
-    logger.warn(
-      'PROCESS',
-      'Cannot read /proc — orphan chroma-mcp sweep disabled for this attempt',
-      { error: error instanceof Error ? error.message : String(error) }
-    );
-    return [];
-  }
-
-  const rows: WindowsProcessRow[] = [];
-  for (const entry of entries) {
-    if (!/^\d+$/.test(entry)) continue;
-    const pid = Number.parseInt(entry, 10);
-    let raw: string;
-    try {
-      raw = readFileSync(`/proc/${entry}/stat`, 'utf-8');
-    } catch {
-      // Exited between readdir and read. Safe: a row we never observed simply
-      // is not a target.
-      continue;
-    }
-    const stat = parseLinuxProcStat(raw);
-    if (!stat) continue;
-    let name = '';
-    let cmdline: string | null = null;
-    let uid: number | null = null;
-    try {
-      uid = statSync(`/proc/${entry}`).uid;
-    } catch { /* exited — an unknown owner is never a target */ }
-    try {
-      name = readFileSync(`/proc/${entry}/comm`, 'utf-8').trim();
-    } catch { /* name is supplementary evidence; the cmdline marker still applies */ }
-    try {
-      cmdline = readFileSync(`/proc/${entry}/cmdline`, 'utf-8').split('\0').filter(Boolean).join(' ') || null;
-    } catch { /* kernel thread or exited — nothing to fingerprint */ }
-    rows.push({ pid, ppid: stat.ppid, name, cmdline, uid, startToken: stat.startToken });
-  }
-  return rows;
-}
-
-/**
- * ppid and starttime from one /proc/<pid>/stat line. comm (field 2) is
- * parenthesised and may itself contain spaces or `) `, so fields are read
- * after its LAST closing paren. Pure and exported for tests.
- */
-export function parseLinuxProcStat(raw: string): { ppid: number; startToken: string | null } | null {
-  const tailStart = raw.lastIndexOf(') ');
-  if (tailStart < 0) return null;
-  const fields = raw.slice(tailStart + 2).split(' ');
-  const ppid = Number.parseInt(fields[1] ?? '', 10);
-  if (!Number.isFinite(ppid)) return null;
-  const starttime = fields[19];
-  return { ppid, startToken: starttime && /^\d+$/.test(starttime) ? starttime : null };
-}
-
-/**
- * macOS/BSD counterpart: `ps -eo pid=,ppid=,uid=,lstart=,command=` is one snapshot
- * carrying discovery and identity. Its lstart is byte-identical to
- * `ps -p <pid> -o lstart=`, which is what captureProcessStartToken() uses on
- * this platform — the same agreement readProcessTablePosix() in
- * kill-process-tree.ts relies on (and asserts by test). LC_ALL/LANG are
- * pinned so a locale-formatted date would not compare unequal on the
- * revalidation, and TZ is pinned with them (#5311): ps prints lstart in the
- * calling process's zone, and a token that shifts with it misreads every
- * zone change as PID reuse. The rows carry the same utc: prefix the
- * single-PID reader stamps, so the byte-identical agreement survives.
- */
-async function readMacProcessTableWithNames(capMs?: number): Promise<WindowsProcessRow[]> {
-  let stdout: string;
-  try {
-    const result = await execFileAsync('ps', ['-eo', 'pid=,ppid=,uid=,lstart=,command='], {
-      timeout: cappedTimeoutMs(10_000, capMs),
-      maxBuffer: 32 * 1024 * 1024,
-      env: startTokenProbeEnv(process.env),
-    });
-    stdout = result.stdout;
-  } catch (error) {
-    logger.warn(
-      'PROCESS',
-      'Cannot enumerate the process table with names — orphan chroma-mcp sweep disabled for this attempt',
-      { error: error instanceof Error ? error.message : String(error) }
-    );
-    return [];
-  }
-  return parseMacProcessTable(stdout);
-}
-
-/** Rows from `ps -eo pid=,ppid=,uid=,lstart=,command=` output. Pure and exported for tests. */
-export function parseMacProcessTable(stdout: string): WindowsProcessRow[] {
-  const rows: WindowsProcessRow[] = [];
-  for (const line of stdout.split('\n')) {
-    // lstart is `EEE MMM d HH:mm:ss yyyy` — five fields with whatever internal
-    // padding ps printed, preserved verbatim so the token byte-matches the
-    // later revalidation read (which stamps the same utc: prefix onto the
-    // same string). The command line follows it.
-    const match = line.trim().match(
-      /^(\d+)\s+(\d+)\s+(\d+)\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.*)$/
-    );
-    if (!match) continue;
-    rows.push({
-      pid: Number.parseInt(match[1]!, 10),
-      ppid: Number.parseInt(match[2]!, 10),
-      uid: Number.parseInt(match[3]!, 10),
-      name: normalizeProcessName(match[5]!.split(' ')[0] ?? ''),
-      cmdline: match[5]!.trim().length > 0 ? match[5]! : null,
-      startToken: withUtcStartTokenPrefix(match[4]!.trim()),
-    });
-  }
-  return rows;
-}
-
-/**
- * Cross-platform process table with names and command lines.
- *
- * Null means "cannot enumerate" — only the Windows reader signals that (it is
- * shared with the ghost-listener path); the POSIX readers degrade to an empty
- * table and log. Callers must refuse to kill on null, never guess.
- */
-function readProcessTableWithNames(capMs?: number): Promise<WindowsProcessRow[] | null> {
-  if (process.platform === 'win32') return readWindowsProcessTableWithNames(capMs);
-  if (process.platform === 'linux') return Promise.resolve(readLinuxProcessTableWithNames());
-  return readMacProcessTableWithNames(capMs);
 }
 
 /** Owner PIDs currently LISTENING on `port`, or null when netstat failed. */
@@ -352,7 +94,7 @@ async function listListeningOwnerPids(port: number, capMs?: number): Promise<num
   } catch (error) {
     logger.warn(
       'PROCESS',
-      'netstat failed — ghost-port reclaim disabled for this attempt',
+      'netstat failed — worker port reclaim disabled for this attempt',
       { port, error: error instanceof Error ? error.message : String(error) }
     );
     return null;
@@ -508,17 +250,13 @@ export function parseNetstatListeningPids(netstatOutput: string, port: number): 
   return [...pids];
 }
 
-export type GhostPortReclaimResult =
+export type WorkerPortReclaimResult =
   | { reclaimed: true; killedPids: number[] }
   | {
       reclaimed: false;
       reason:
-        | 'not-supported' // non-Windows — no inheritable-handle ghost mechanism
+        | 'no-owned-worker'
         | 'netstat-unreadable'
-        | 'no-listener' // port is not bound by anything
-        | 'owner-alive' // a live process owns the port — never touch it
-        | 'table-unreadable' // could not enumerate processes — refuse to guess
-        | 'no-chroma-descendants' // owner dead but nothing reclaimable found
         | 'kill-failed' // a tree-kill genuinely failed
         | 'still-bound' // everything reclaimable was killed, port stayed bound
         // Wedged-worker path refusals — our worker is alive but not provably wedged:
@@ -571,12 +309,11 @@ const RECLAIM_MIN_BUDGET_MS = 2 * WEDGED_HEALTH_PROBE_TIMEOUT_MS + WEDGED_HEALTH
  * integration gate). `capMs` on a read is what is left of the caller's
  * deadline (see RECLAIM_MIN_BUDGET_MS), or undefined without one.
  */
-export interface GhostPortReclaimDeps {
+export interface WorkerPortReclaimDeps {
   isWin32?: () => boolean;
   listOwners?: (port: number, capMs?: number) => Promise<number[] | null>;
   readTable?: (capMs?: number) => Promise<WindowsProcessRow[] | null>;
   killTree?: (pid: number, options: KillTreeOptions) => Promise<void>;
-  dataDir?: () => string | null;
   /** The live worker our PID file claims (start-token verified), or null. */
   readOwnedWorker?: () => PidInfo | null;
   /** One bounded /api/health probe; true when the worker answered. */
@@ -619,13 +356,8 @@ interface WedgedReclaimDeps {
  * wait (both launchers reach reclaim only after waitForHealth timed out). A
  * worker spinning at 100% CPU — e.g. stuck in a provider quota cooldown
  * (#4127) — stops answering /health while it still holds the port and its PID
- * file, and ignores SIGTERM. The owner is ALIVE and the mechanism is not
- * Windows-specific, so the netstat / sidecar path never reaches it.
- *
- * Returns null when this mechanism does not apply — no live worker we own, or
- * it records a different port — so the caller falls through to the
- * ghost-listener logic. A live FOREIGN owner (a process our PID file does not
- * claim) is never matched here, so it stays protected.
+ * file, and ignores SIGTERM. Returns null if this install has no live worker
+ * that owns the port.
  *
  * Killing a live process from a spawn path needs evidence, all of it gathered
  * before anything is signalled:
@@ -644,13 +376,13 @@ interface WedgedReclaimDeps {
 async function reclaimWedgedOwnedWorker(
   port: number,
   deps: WedgedReclaimDeps,
-): Promise<GhostPortReclaimResult | null> {
+): Promise<WorkerPortReclaimResult | null> {
   const owned = deps.readOwnedWorker();
   if (owned === null || owned.port !== port) return null;
   const refuse = (
     reason: 'owner-booting' | 'owner-responding' | 'owner-progressing' | 'owner-identity-mismatch' | 'netstat-unreadable' | 'out-of-budget',
     details: Record<string, unknown> = {},
-  ): GhostPortReclaimResult => {
+  ): WorkerPortReclaimResult => {
     logger.info('PROCESS', 'Wedged-worker reclaim declined', { port, pid: owned.pid, reason, ...details });
     return { reclaimed: false, reason, killedPids: [] };
   };
@@ -668,10 +400,7 @@ async function reclaimWedgedOwnedWorker(
   const listeners = await deps.listOwners(port);
   if (listeners === null) return refuse('netstat-unreadable');
   if (!listeners.includes(owned.pid)) {
-    // Our worker is alive but something else holds the port. Not a wedged
-    // worker of ours: let the ghost-listener logic judge the actual owner
-    // (a dead owner's sidecar is reclaimable, a live foreign one never is).
-    logger.info('PROCESS', 'Wedged-worker reclaim: our worker does not own the port — deferring to the ghost-listener check', {
+    logger.info('PROCESS', 'Wedged-worker reclaim declined: our worker does not own the port', {
       port,
       pid: owned.pid,
       listeners,
@@ -735,7 +464,7 @@ async function reclaimWedgedOwnedWorker(
   try {
     // Graceful: SIGTERM, a settle, then SIGKILL. A worker that ignores SIGTERM
     // (the 100% CPU wedge) still dies on the uncatchable SIGKILL, and the
-    // tree-kill reaps its chroma sidecar chain so the inherited socket frees.
+    // tree-kill also reaps its children.
     // A signal shutdown never spawns a successor (worker-shutdown.ts), so this
     // runs no restart handoff.
     await deps.killTree(owned.pid, {
@@ -787,33 +516,11 @@ async function readProcessIdentity(
   return { startToken, cmdline };
 }
 
-/**
- * Reclaim the worker port. First handles a WEDGED worker we own on every
- * platform (reclaimWedgedOwnedWorker), then a ghost listener — one whose
- * owning PID is dead but whose socket stays bound because the dead owner's
- * surviving descendants inherited the handle (Windows). Returns reclaimed:true
- * only when the port is verified free again after the kill.
- *
- * Safety rules (all must hold before anything is signalled):
- *   - The wedged-worker path fires only for a live PID our OWN PID file claims
- *     for this exact port; a live FOREIGN owner is never matched there.
- *   - The ghost-listener path is Windows only; POSIX sockets die with their
- *     owner, so once the wedged path declines there is nothing left to reclaim
- *     and it resolves to not-supported.
- *   - A LIVE FOREIGN owner means "leave it alone": a process our PID file does
- *     not claim is not ours to kill from a spawn path.
- *   - Every ghost kill target is (a) a chroma sidecar reachable down the dead
- *     owner's parent chain, or (b) a chroma sidecar whose command line names
- *     THIS install's data dir — PID reuse cannot pull in strangers, and a
- *     chain that broke between the dead owner and the survivor is still
- *     identified by its data-dir argument.
- *   - Each kill goes through killProcessTree() with the start token captured
- *     in the same table read that discovered the target.
- */
-export async function reclaimGhostListeningPort(
+/** Check and reclaim a wedged worker within the launcher's remaining budget. */
+export async function reclaimUnresponsiveWorkerPort(
   port: number,
-  deps: GhostPortReclaimDeps = {}
-): Promise<GhostPortReclaimResult> {
+  deps: WorkerPortReclaimDeps = {}
+): Promise<WorkerPortReclaimResult> {
   const isWin32 = deps.isWin32 ?? (() => process.platform === 'win32');
   const now = deps.now ?? Date.now;
   const deadlineAt = deps.deadlineAt ?? null;
@@ -837,15 +544,10 @@ export async function reclaimGhostListeningPort(
         : listListeningOwnerPidsPosix(p, capMs)));
   const listOwners = (p: number) => readOwners(p, readCapMs());
   const readProcessTable = deps.readTable ?? readWindowsProcessTableWithNames;
-  const readTable = () => readProcessTable(readCapMs());
   const killTree = deps.killTree ?? ((pid, options) => killProcessTree(pid, options));
-  const dataDir = deps.dataDir ?? (() => DATA_DIR);
   const readIdentity = deps.readIdentity
     ?? ((pid: number, capMs?: number) => readProcessIdentity(pid, isWin32(), readProcessTable, capMs));
 
-  // Wedged-worker reclaim runs on every platform, before the Windows-only
-  // ghost-listener path: a live worker we own that has stopped answering
-  // /health (#4127) is invisible to the dead-owner netstat/sidecar logic.
   const wedged = await reclaimWedgedOwnedWorker(port, {
     listOwners,
     killTree,
@@ -860,270 +562,9 @@ export async function reclaimGhostListeningPort(
     sleep: deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))),
     hasKillBudget: () => !lacksBudget(RECLAIM_KILL_BUDGET_MS),
   });
-  if (wedged !== null) return wedged;
-
-  if (!isWin32()) {
-    return { reclaimed: false, reason: 'not-supported', killedPids: [] };
-  }
-
-  const owners = await listOwners(port);
-  if (owners === null) return { reclaimed: false, reason: 'netstat-unreadable', killedPids: [] };
-  if (owners.length === 0) return { reclaimed: false, reason: 'no-listener', killedPids: [] };
-
-  const table = await readTable();
-  if (table === null) return { reclaimed: false, reason: 'table-unreadable', killedPids: [] };
-
-  // A live owner is authoritative: something real owns the port. Killing or
-  // reclaiming here could take down a wedged-but-alive worker that still
-  // owns its socket — the launcher must keep reporting it as in use.
-  const aliveOwners = owners.filter(owner => isPidAlive(owner));
-  if (aliveOwners.length > 0) {
-    return { reclaimed: false, reason: 'owner-alive', killedPids: [] };
-  }
-
-  const childrenByParent = new Map<number, WindowsProcessRow[]>();
-  for (const row of table) {
-    const siblings = childrenByParent.get(row.ppid);
-    if (siblings) siblings.push(row);
-    else childrenByParent.set(row.ppid, [row]);
-  }
-
-  const killTargets = new Map<number, WindowsProcessRow>();
-
-  // (a) Walk every dead owner's surviving descendants. Windows keeps the
-  // parent link after the parent exits, so the chain the dead worker spawned
-  // is still reachable from its PID — when no intermediate link died.
-  const seen = new Set<number>();
-  const walk = (parentPid: number): void => {
-    for (const child of childrenByParent.get(parentPid) ?? []) {
-      if (seen.has(child.pid)) continue;
-      seen.add(child.pid);
-      walk(child.pid);
-      if (isChromaSidecarName(child.name)) killTargets.set(child.pid, child);
-    }
-  };
-  for (const owner of owners) walk(owner);
-
-  // (b) Broken-chain scan: the worker's uvx/uv layers read EOF on the MCP
-  // stdio pipes and exit when the worker dies, so the surviving
-  // chroma-mcp/python sidecar can sit one or two links BELOW a dead PID —
-  // invisible to the walk above. Its `--data-dir <DATA_DIR>` argument still
-  // proves it belongs to this install, so match every sidecar-named process
-  // against our data dir anywhere in the table. (Walk targets already carry
-  // their own evidence; a data-dir match is not required of them.)
-  const ownDataDir = dataDir();
-  if (ownDataDir) {
-    for (const row of table) {
-      if (killTargets.has(row.pid)) continue;
-      if (!isChromaSidecarName(row.name)) continue;
-      if (chromaCmdlineMatchesDataDir(row.cmdline, ownDataDir)) {
-        killTargets.set(row.pid, row);
-      }
-    }
-  }
-
-  if (killTargets.size === 0) {
-    logger.info('PROCESS', 'Ghost listener owner is dead but no chroma-sidecar descendants found', {
-      port,
-      deadOwners: owners,
-      processTableRows: table.length,
-      dataDir: ownDataDir ?? '(unresolved)',
-    });
-    return { reclaimed: false, reason: 'no-chroma-descendants', killedPids: [] };
-  }
-  logger.warn('PROCESS', 'Reclaiming ghost listener: killing dead worker\'s surviving chroma sidecar chain', {
-    port,
-    deadOwners: owners,
-    targets: [...killTargets.values()].map(target => ({ pid: target.pid, name: target.name })),
-  });
-
-  const killedPids: number[] = [];
-  for (const target of killTargets.values()) {
-    // Each tree-kill can take its full taskkill timeout, so a caller's
-    // deadline is checked before every one, not once for the whole chain.
-    if (lacksBudget(RECLAIM_KILL_BUDGET_MS)) {
-      logger.info('PROCESS', 'Ghost-listener reclaim stopped before a kill: the hook budget is spent', { port, killedPids });
-      return { reclaimed: false, reason: 'out-of-budget', killedPids };
-    }
-    try {
-      await killTree(target.pid, {
-        // Identity from the discovery read — never re-probed against a
-        // different observation, and never self-captured after an await.
-        expectedStartToken: target.startToken,
-        signalMode: 'immediate',
-      });
-      killedPids.push(target.pid);
-    } catch (error) {
-      logger.error(
-        'PROCESS',
-        'Ghost-port reclaim tree-kill failed',
-        { port, pid: target.pid },
-        error instanceof Error ? error : new Error(String(error))
-      );
-      return { reclaimed: false, reason: 'kill-failed', killedPids };
-    }
-  }
-
-  const after = await listOwners(port);
-  if (after !== null && after.length === 0) {
-    logger.info('PROCESS', 'Ghost listener reclaimed — port is free again', { port, killedPids });
-    return { reclaimed: true, killedPids };
-  }
-  logger.warn('PROCESS', 'Ghost-port reclaim killed the sidecar chain but the port is still bound', {
-    port,
-    killedPids,
-    stillOwnedBy: after,
-  });
-  return { reclaimed: false, reason: 'still-bound', killedPids };
+  return wedged ?? { reclaimed: false, reason: 'no-owned-worker', killedPids: [] };
 }
 
-/**
- * Injectable seams for the orphan sweep, mirroring GhostPortReclaimDeps: the
- * suite injects a fake table and kill so every decision branch runs on every
- * CI platform without touching real processes.
- */
-export interface OrphanSweepDeps {
-  /** The exact chroma store this worker holds the writer lock for. Required: no root default. */
-  dataDir: () => string | null;
-  /**
-   * Re-checked after the (possibly slow) table read and before every kill:
-   * false once this connection was cancelled or lost its writer lock, so a
-   * sweep overtaken by stop() can never kill a replacement worker's sidecar.
-   */
-  stillOwnsStore?: () => boolean;
-  readTable?: (capMs?: number) => Promise<WindowsProcessRow[] | null>;
-  killTree?: (pid: number, options: KillTreeOptions) => Promise<void>;
-  /** Our uid on POSIX, null on Windows (rows there carry no owner). */
-  ownUid?: () => number | null;
-  platform?: NodeJS.Platform;
-}
-
-/**
- * Does a command line's --data-dir name EXACTLY this store?
- *
- * Stricter than chromaCmdlineMatchesDataDir (which the ghost-port path calls
- * with the DATA_DIR root and so must accept children): a machine-wide kill
- * may only target the store whose writer lock we hold. A child directory, or
- * a path differing only in case on a case-sensitive filesystem (Linux), is a
- * different store with its own lock.
- */
-export function chromaCmdlineNamesExactDataDir(
-  cmdline: string | null,
-  dataDir: string,
-  platform: NodeJS.Platform = process.platform,
-): boolean {
-  if (!cmdline) return false;
-  const flagIndex = cmdline.indexOf('--data-dir');
-  if (flagIndex < 0) return false;
-  let value = cmdline.slice(flagIndex + '--data-dir'.length).trim();
-  if (value.startsWith('=')) value = value.slice(1);
-  // A value containing spaces is double-quoted by the spawner.
-  if (value.startsWith('"')) {
-    const endQuote = value.indexOf('"', 1);
-    value = endQuote < 0 ? value.slice(1) : value.slice(1, endQuote);
-  }
-  const caseInsensitive = platform === 'win32' || platform === 'darwin';
-  const normalize = (dir: string): string => {
-    const slashed = dir.replace(/\\/g, '/').replace(/\/+$/, '');
-    return caseInsensitive ? slashed.toLowerCase() : slashed;
-  };
-  return normalize(value) === normalize(dataDir);
-}
-
-/**
- * Kill every chroma-mcp sidecar still holding THIS install's chroma data dir
- * (#4608).
- *
- * When a worker dies out of band — crash, SIGKILL without tree teardown, a
- * package upgrade replacing it — its chroma-mcp sidecar chain survives
- * re-parented to init (PPID=1). It holds no port (POSIX sockets died with the
- * worker), so the Windows ghost-listener path above never sees it, and the
- * chroma writer lock cannot help either: the lock only governs lock-file
- * lifetime, while the orphan keeps the DATA DIR open and accepts nothing that
- * would tell it to stop. The next worker then spawns its own chroma-mcp on
- * the same store — two concurrent writers, which is what the reporter logged
- * for 16 days (110 failed batch adds, 84 transport errors, a store once
- * judged corrupt).
- *
- * Call it while holding the chroma writer lock: the lock proves no LIVE
- * worker owns this store, so any process still carrying our --data-dir
- * fingerprint is by definition an orphan of a dead generation. Every kill
- * target is evidence-matched four ways — chroma sidecar by name or by the
- * chroma-mcp entry point in its command line, PLUS exactly our data dir
- * in its command line, PLUS our uid on POSIX, PLUS not our own pid — and goes through killProcessTree with
- * the start token from the SAME table read that discovered it, so PID reuse
- * between discovery and kill is never signalled.
- *
- * Fail-soft by design: an unreadable table or a failed tree-kill is logged
- * and skipped, never thrown — the sweep is a pre-spawn cleanup, and turning
- * a ps hiccup into a chroma outage would trade one degradation for another.
- * Graceful teardown (SIGTERM first) leaves uv its builds-scratch cleanup.
- */
-export async function reclaimOrphanChromaDataDirWriters(deps: OrphanSweepDeps): Promise<{ killedPids: number[] }> {
-  const dataDir = deps.dataDir;
-  const stillOwnsStore = deps.stillOwnsStore ?? (() => true);
-  const platform = deps.platform ?? process.platform;
-  const ownUid = (deps.ownUid ?? (() => (typeof process.getuid === 'function' ? process.getuid() : null)))();
-  const readTable = deps.readTable ?? readProcessTableWithNames;
-  const killTree = deps.killTree ?? ((pid: number, options: KillTreeOptions) => killProcessTree(pid, options));
-
-  const ownDataDir = dataDir();
-  if (!ownDataDir) return { killedPids: [] };
-
-  const table = await readTable();
-  if (table === null) {
-    logger.warn('PROCESS', 'Cannot enumerate the process table — refusing to guess at chroma orphans');
-    return { killedPids: [] };
-  }
-  if (!stillOwnsStore()) {
-    logger.debug('PROCESS', 'Chroma connection cancelled during the orphan sweep table read; killing nothing');
-    return { killedPids: [] };
-  }
-
-  const targets = table.filter(
-    row =>
-      row.pid !== process.pid &&
-      // POSIX: only our own uid's processes. A row with an unknown owner is
-      // never a target. Windows rows carry no owner; the exact data-dir match
-      // below binds them to this profile's store.
-      (ownUid === null || row.uid === ownUid) &&
-      isChromaSidecarCandidate(row) &&
-      chromaCmdlineNamesExactDataDir(row.cmdline, ownDataDir, platform)
-  );
-  if (targets.length === 0) return { killedPids: [] };
-
-  logger.warn('PROCESS', 'Killing orphaned chroma-mcp sidecar(s) still holding this install\'s chroma data dir', {
-    dataDir: ownDataDir,
-    targets: targets.map(target => ({ pid: target.pid, ppid: target.ppid, name: target.name })),
-  });
-
-  const killedPids: number[] = [];
-  for (const target of targets) {
-    if (!stillOwnsStore()) {
-      logger.debug('PROCESS', 'Chroma connection cancelled mid-sweep; leaving the remaining targets alone');
-      break;
-    }
-    try {
-      await killTree(target.pid, {
-        // Identity from the discovery read — never re-probed against a
-        // different observation, and never self-captured after an await.
-        expectedStartToken: target.startToken,
-        signalMode: 'graceful',
-      });
-      killedPids.push(target.pid);
-    } catch (error) {
-      logger.error(
-        'PROCESS',
-        'Orphan chroma-mcp tree-kill failed; leaving the rest of the sweep to proceed',
-        { pid: target.pid },
-        error instanceof Error ? error : new Error(String(error))
-      );
-    }
-  }
-  return { killedPids };
-}
-
-/** How often the worker refreshes its liveness heartbeat file. */
 export const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
 export const WORKER_HEARTBEAT_STALE_DEFAULT_MS = 120_000;
 const WORKER_HEARTBEAT_STALE_BOUNDS_MS = { min: 10_000, max: 3_600_000 } as const;

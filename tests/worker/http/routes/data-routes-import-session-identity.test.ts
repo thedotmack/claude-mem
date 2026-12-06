@@ -41,16 +41,14 @@ describe('memory import into an existing content session', () => {
   let store: SessionStore;
   let server: Server;
   let baseUrl: string;
-  const syncObservation = mock(async (..._args: unknown[]) => {});
 
   beforeEach(async () => {
     store = new SessionStore(':memory:');
-    syncObservation.mockClear();
     const app = express();
     app.use(express.json());
     const routes = new DataRoutes(
       {} as any,
-      { getSessionStore: () => store, getChromaSync: () => ({ syncObservation }) } as any,
+      { getSessionStore: () => store } as any,
       {} as any, {} as any, {} as any, Date.now(),
     );
     routes.setupRoutes(app);
@@ -103,9 +101,6 @@ describe('memory import into an existing content session', () => {
     const search = new SessionSearch(store.db);
     expect(search.searchObservations('Recovered', { project }).map(row => row.memory_session_id)).toEqual([memoryId]);
     expect(search.searchSessions('Recovered', { project }).map(row => row.memory_session_id)).toEqual([memoryId]);
-    expect(syncObservation).toHaveBeenCalledTimes(1);
-    expect(syncObservation.mock.calls[0][1]).toBe(memoryId);
-    expect(syncObservation.mock.calls[0][6]).toBe('claude');
 
     const replayed = await importMemory(payload);
     expect(replayed.stats).toMatchObject({
@@ -113,7 +108,6 @@ describe('memory import into an existing content session', () => {
       summariesImported: 0, summariesSkipped: 1, promptsImported: 0, promptsSkipped: 1,
       observationsRejected: 0, summariesRejected: 0, promptsRejected: 0,
     });
-    expect(syncObservation).toHaveBeenCalledTimes(1);
   });
 
   it('keeps overlapping Claude and Cursor content ids in their own existing sessions', async () => {
@@ -146,20 +140,16 @@ describe('memory import into an existing content session', () => {
       { platform_source: 'claude', prompt_number: 2 },
       { platform_source: 'cursor', prompt_number: 2 },
     ]);
-    expect(syncObservation.mock.calls.map(call => [call[1], call[6]])).toEqual([
-      ['local-claude-memory', 'claude'], ['local-cursor-memory', 'cursor'],
-    ]);
     expect(store.db.query('SELECT count(*) AS n FROM sdk_sessions').get()).toEqual({ n: 2 });
     expect(store.db.query('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 
-  it('syncs an imported merged observation to Chroma with its merge target', async () => {
+  it('finds an imported merged observation under its merge target', async () => {
     const payload = exportedMemory();
     payload.observations[0].merged_into_project = 'app';
     const restored = await importMemory(payload);
     expect(restored.stats).toMatchObject({ observationsImported: 1, observationsRejected: 0 });
-    expect(syncObservation).toHaveBeenCalledTimes(1);
-    expect((syncObservation.mock.calls[0][3] as { merged_into_project: string | null }).merged_into_project).toBe('app');
+    expect(new SessionSearch(store.db).searchObservations('Recovered', { project: 'app' })).toHaveLength(1);
   });
 
   it('still rejects memories whose exported parent session is missing', async () => {
@@ -171,6 +161,5 @@ describe('memory import into an existing content session', () => {
     expect(restored.rejected.observations[0].reason).toContain('FOREIGN KEY constraint failed');
     expect(restored.rejected.summaries[0].reason).toContain('FOREIGN KEY constraint failed');
     expect(store.db.query('SELECT count(*) AS n FROM sdk_sessions').get()).toEqual({ n: 0 });
-    expect(syncObservation).not.toHaveBeenCalled();
   });
 });

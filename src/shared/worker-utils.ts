@@ -28,7 +28,7 @@ import {
   spawnDetachedWorkerDaemon,
 } from "../services/infrastructure/ProcessManager.js";
 import { acquireSpawnLock, releaseSpawnLock } from "./worker-spawn-gate.js";
-import { reclaimGhostListeningPort } from "./port-reclaim.js";
+import { reclaimUnresponsiveWorkerPort } from "./port-reclaim.js";
 import { sanitizeEnv } from "../supervisor/env-sanitizer.js";
 import { killProcessTree } from "./kill-process-tree.js";
 import { writeJsonFileAtomic } from "./atomic-json.js";
@@ -1366,14 +1366,6 @@ async function killWorkerForRecycle(
     });
     return false;
   }
-  // #3482 — a single-PID kill here orphans the stale worker's whole spawn
-  // chain (uvx -> uv -> python -> chroma-mcp). Those descendants inherited
-  // the worker's listening socket, so they keep the port bound after the
-  // root dies: waitForWorkerPortReleased() below never succeeds, every hook
-  // hard-blocks, and the recycle repeats forever (834 health-check failures
-  // observed). This is NOT Windows-specific — on POSIX the same descendants
-  // simply re-parent to init and survive identically.
-  //
   // 'immediate' is required, not incidental: it sends SIGKILL with no
   // SIGTERM and no grace window, so the #3378 invariant above still holds
   // exactly as written — SIGKILL is uncatchable, so zero stale-version
@@ -1628,7 +1620,7 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
     }
 
     // Cold boot (#2795): on the first session after a reboot the SessionStart
-    // `start` hook is booting the daemon in parallel, and a cold macOS+Chroma
+    // `start` hook is booting the daemon in parallel, and a cold macOS
     // worker needs ~7s to bind. The old 3-attempt/250ms budget (~0.75s) expired
     // long before that, so the context (and session-init) hooks raced boot and
     // soft-failed to empty — dropping memory injection and the user_prompts row
@@ -1746,7 +1738,7 @@ async function preSpawnPortIsFree(
   // The reclaim gets the hook's own deadline, not the 5 s probe bound: it
   // declines ('out-of-budget') rather than start a kill it cannot finish
   // before the host kills the hook, and runs unbounded for callers without one.
-  const reclaim = await reclaimGhostListeningPort(port, { deadlineAt: hookDeadlineAt });
+  const reclaim = await reclaimUnresponsiveWorkerPort(port, { deadlineAt: hookDeadlineAt });
   if (reclaim.reclaimed) {
     logger.info('SYSTEM', 'Reclaimed the worker port before lazy-spawn', { port, killedPids: reclaim.killedPids });
     return true;

@@ -3,35 +3,25 @@
 // sweep treats any composite key with no live worktree as orphaned, so a live,
 // actively-used submodule must not be mistaken for a removed worktree and
 // folded into its superproject.
-import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import * as realChromaMcpManager from '../../../src/services/sync/ChromaMcpManager.js';
 
-const realChromaMcpManagerSnapshot = { ...realChromaMcpManager };
 
-mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ChromaMcpManager: {
-    getInstance: () => ({ callTool: async () => ({}) })
-  }
-}));
 
 import {
   adoptMergedWorktrees,
   adoptMergedWorktreesForAllKnownRepos
 } from '../../../src/services/infrastructure/WorktreeAdoption.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { ChromaSyncState } from '../../../src/services/sync/ChromaSyncState.js';
 import { getPathModeProjectContext } from '../../../src/utils/project-name.js';
 
 let tempRoot: string | undefined;
 
 afterEach(() => {
   // The verified digest is keyed by project name; do not let it reach another test.
-  ChromaSyncState.resetCacheForTests();
-  rmSync(path.join(process.env.CLAUDE_MEM_DATA_DIR!, 'chroma-sync-state.json'), { recursive: true, force: true });
   if (tempRoot) {
     try { rmSync(tempRoot, { recursive: true, force: true }); } catch {}
   }
@@ -39,7 +29,6 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  mock.module('../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpManagerSnapshot);
 });
 
 function git(cwd: string, ...args: string[]): void {

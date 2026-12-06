@@ -1,24 +1,11 @@
-// Gate P2-4: `project merge` has to patch Chroma, and only the worker can (it
-// holds the Chroma writer lock; a second process is refused), so the merge runs
-// through a worker route. The merge re-keys memory and syncs to every device, so
-// browser pages on other localhost origins may not call it.
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import type { Server } from 'node:http';
 import express from 'express';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import * as realChromaMcpManager from '../../../../src/services/sync/ChromaMcpManager.js';
 
-const realChromaMcpManagerSnapshot = { ...realChromaMcpManager };
 
-mock.module('../../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ChromaMcpManager: {
-    getInstance: () => ({
-      callTool: async () => ({})
-    })
-  }
-}));
 
 import { DataRoutes } from '../../../../src/services/worker/http/routes/DataRoutes.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
@@ -30,7 +17,6 @@ let savedDataDir: string | undefined;
 let observationId: number;
 
 afterAll(() => {
-  mock.module('../../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpManagerSnapshot);
 });
 
 beforeEach(async () => {
@@ -107,11 +93,11 @@ function mergedInto(): string | null {
 }
 
 describe('POST /api/projects/merge (gate P2-4)', () => {
-  it('merges inside the worker and patches Chroma', async () => {
+  it('merges inside the worker', async () => {
     const response = await postMerge({ from: 'frontend', into: 'work' });
     expect(response.status).toBe(200);
     const result = await response.json() as Record<string, unknown>;
-    expect(result).toMatchObject({ from: 'frontend', into: 'work', mergedObservations: 1, chromaUpdates: 1, chromaFailed: 0, dryRun: false });
+    expect(result).toMatchObject({ from: 'frontend', into: 'work', mergedObservations: 1, dryRun: false });
     expect(mergedInto()).toBe('work');
   });
 

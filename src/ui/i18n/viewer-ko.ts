@@ -141,7 +141,6 @@ export const viewerKo: Record<string, string> = {
   'Parser': '파서',
   'System': '시스템',
   'Session': '세션',
-  'Chroma': 'Chroma',
   'Other': '기타',
   'Select none': '모두 해제',
   'Select all': '모두 선택',

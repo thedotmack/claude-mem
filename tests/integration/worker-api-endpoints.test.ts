@@ -52,14 +52,11 @@ describe('Worker API Endpoints Integration', () => {
         authMethod: 'cli',
         lastInteraction: null,
       }),
-      getChromaCrashState: () => ({
-        count: 1,
-        lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-        chromaMcpVersion: '0.2.6',
-        dependencyOverrides: ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'],
-        prewarm: { consecutiveFailures: 0, state: 'ok' },
-      }),
     };
+
+    mockOptions.getMeaningSearchStatus = () => ({
+      state: 'unavailable', model: 'test-model', indexed: 1, total: 2, reason: 'runtime unavailable',
+    });
 
     testPort = 0;
   });
@@ -107,10 +104,10 @@ describe('Worker API Endpoints Integration', () => {
 
       serialIt('includes dependency health and stays HTTP 200 for dependency-only degradation', async () => {
         recordDependencyStatus(
-          'uvx',
-          'vector_search_unavailable',
-          'uvx executable not found on effective PATH for vector search',
-          'Install uv and restart claude-mem',
+          'codex_cli',
+          'setup_required',
+          'Codex executable not found',
+          'Install Codex CLI',
         );
 
         server = new Server(mockOptions);
@@ -125,12 +122,12 @@ describe('Worker API Endpoints Integration', () => {
           degraded: true,
           statuses: [
             {
-              dependency: 'uvx',
-              kind: 'vector_search_unavailable',
+              dependency: 'codex_cli',
+              kind: 'setup_required',
               // The probe is unauthenticated, so it names the status with its
               // fixed label; the recorded message stays on /api/admin/doctor.
-              message: 'uvx unavailable for vector search',
-              remediation: 'Install uv and restart claude-mem',
+              message: 'Codex CLI setup required',
+              remediation: 'Install Codex CLI',
             },
           ],
         });
@@ -200,12 +197,8 @@ describe('Worker API Endpoints Integration', () => {
           },
         ],
       });
-      expect(body.health.chroma).toEqual({
-        count: 1,
-        lastExit: { timestamp: '2026-07-23T12:00:00.000Z', code: null, signal: 'SIGSEGV' },
-        chromaMcpVersion: '0.2.6',
-        dependencyOverrides: ['onnxruntime>=1.20', 'protobuf<7', 'chromadb==1.5.9'],
-        prewarm: { consecutiveFailures: 0, state: 'ok' },
+      expect(body.health.meaningSearch).toEqual({
+        state: 'unavailable', model: 'test-model', indexed: 1, total: 2, reason: 'runtime unavailable',
       });
     });
 

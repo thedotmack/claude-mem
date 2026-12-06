@@ -8,7 +8,6 @@ import { renameWithWindowsRetry } from '../../shared/atomic-json.js';
 import { runSqliteFileJob, SqliteFileJobError } from './sqlite-file-job.js';
 import { openRestoreStagingLock } from './snapshot-staging.js';
 import { LATEST_SCHEMA_VERSION } from '../sqlite/connection.js';
-import { ChromaSyncState } from '../sync/ChromaSyncState.js';
 import { stageRestoreCatchUp } from '../sync/restore-catch-up.js';
 import { contextCacheDir, listContextCacheFiles } from '../../shared/context-cache.js';
 import {
@@ -199,9 +198,8 @@ function readAutoincrementCounters(dbPath: string, liveLock: Database | null): A
 /**
  * Raise the staged database's AUTOINCREMENT counters to at least the live
  * ones, so rows written after the restore never reuse an id the replaced
- * database already handed out. Chroma documents and cloud-sync ops are keyed
- * by those ids; a reused id would attach old vectors or a stale origin id to
- * a new row.
+ * database already handed out. Cloud-sync ops are keyed by those IDs, so
+ * reuse could attach a stale origin ID to a new row.
  */
 function carryAutoincrementCounters(stagedDb: string, counters: Array<{ name: string; seq: number }>): void {
   if (counters.length === 0) return;
@@ -366,21 +364,6 @@ export async function swapDatabaseFromSnapshot(
   return { preRestoreCopy };
 }
 
-/**
- * The semantic index still describes the replaced database: rows deleted or
- * edited after the snapshot come back older than their vectors, and the
- * backfill watermarks sit past them. Flag every project for a rebuild from
- * zero, the same path a dropped corrupt collection takes; the next backfill
- * re-upserts every row. Failure only leaves search stale, so it is logged.
- */
-function queueSemanticIndexRebuild(): void {
-  try {
-    ChromaSyncState.markAllForRebuild();
-  } catch (error) {
-    logger.error('BACKUP', 'Could not flag the semantic index for a rebuild after the restore; semantic search may miss restored rows', {}, error instanceof Error ? error : new Error(String(error)));
-  }
-}
-
 /** The cache service has not started yet; remove pre-restore bodies directly. */
 function invalidateSessionStartCache(): void {
   try {
@@ -431,7 +414,6 @@ export async function applyPendingRestore(
     result = { snapshot, at: Date.now(), ok: true, preRestoreCopy, error: null };
     logger.info('BACKUP', 'Pending restore applied', { snapshot, preRestoreCopy });
     invalidateSessionStartCache();
-    queueSemanticIndexRebuild();
   } catch (error) {
     const normalized = error instanceof Error ? error : new Error(String(error));
     // A marker that cannot be read or applied is cleared, never retried on
