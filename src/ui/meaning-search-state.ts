@@ -39,3 +39,9 @@ export function meaningSearchNotice({ state, indexed, total }: MeaningSearchProg
   const partial = indexed < total ? ` (${indexed.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} records indexed)` : '';
   return `${MEANING_SEARCH_STATE_WORDS[state]}${partial}.`;
 }
+
+export function meaningSearchResultNotice(progress: MeaningSearchProgress, keywordFallback: boolean): string {
+  const notice = progress.state === 'ready' ? '' : meaningSearchNotice(progress);
+  if (!keywordFallback) return notice;
+  return `${notice ? notice + '\n' : ''}This search used keyword matching.`;
+}

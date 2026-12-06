@@ -88,7 +88,7 @@ it('repairs an existing observation trigger and reindexes rows with legacy text'
   writeDocumentVectors(store.db, 'observation', current, 'm', textHash('Current title'), [unitX]);
 
   store = new SessionStore(store.db);
-  expect(loadVectorMatrix(store.db, 'm').ids).toEqual(Int32Array.of(current));
+  expect(loadVectorMatrix(store.db, 'm').ids).toEqual(Float64Array.of(current));
   expect(listDocumentsMissingVectors(store.db, 'm', 2)).toEqual([
     { kind: 'observation', id: legacy, text: 'Title\nOld body', textHash: textHash('Title\nOld body') },
   ]);
@@ -96,7 +96,7 @@ it('repairs an existing observation trigger and reindexes rows with legacy text'
   store = new SessionStore(store.db);
   expect(countIndexed(store.db, 'm')).toEqual({ indexed: 2, total: 2 });
   store.db.run("UPDATE observations SET text = 'New body' WHERE id = ?", [legacy]);
-  expect(loadVectorMatrix(store.db, 'm').ids).toEqual(Int32Array.of(current));
+  expect(loadVectorMatrix(store.db, 'm').ids).toEqual(Float64Array.of(current));
 });
 
 it('lists and counts only nonempty documents that need the requested model', () => {
@@ -148,5 +148,5 @@ it('removes old models after switching models', () => {
   writeDocumentVectors(store.db, 'observation', id, 'm2', textHash('Title'), [unitY]);
   expect(deleteVectorsForOtherModels(store.db, 'm2')).toBe(1);
   expect(loadVectorMatrix(store.db, 'm1').ids).toHaveLength(0);
-  expect(loadVectorMatrix(store.db, 'm2').ids).toEqual(Int32Array.of(id));
+  expect(loadVectorMatrix(store.db, 'm2').ids).toEqual(Float64Array.of(id));
 });

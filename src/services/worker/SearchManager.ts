@@ -560,8 +560,8 @@ export class SearchManager {
       }
     }
 
-    state.status = !searchObservations ? 'not_requested' : observationSearchFailed ? 'error'
-      : observations.length ? 'success_nonempty' : 'success_empty';
+    state.status = !searchObservations ? 'not_requested' : observations.length ? 'success_nonempty'
+      : observationSearchFailed ? 'error' : 'success_empty';
     const totalResults = observations.length + sessions.length + prompts.length;
     if (telemetryOut) {
       telemetryOut.result_count = totalResults;

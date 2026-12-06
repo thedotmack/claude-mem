@@ -159,7 +159,7 @@ export function countIndexed(db: Database, model: string): { indexed: number; to
 export interface VectorMatrix {
   dims: number;
   kinds: Uint8Array;
-  ids: Int32Array;
+  ids: Float64Array;
   chunks: Uint8Array;
   scales: Float32Array;
   values: Int8Array;
@@ -188,7 +188,7 @@ export function loadVectorMatrix(db: Database, model: string): VectorMatrix {
     `).get(model)!;
     const { dims } = size;
     const kinds = new Uint8Array(size.size);
-    const ids = new Int32Array(size.size);
+    const ids = new Float64Array(size.size);
     const chunks = new Uint8Array(size.size);
     const scales = new Float32Array(size.size);
     const values = new Int8Array(size.size * dims);

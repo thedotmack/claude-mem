@@ -4,6 +4,7 @@ import type { VectorIndexer } from '../../../vector/VectorIndexer.js';
 import { DOC_KINDS, type DocKind } from '../../../vector/doc-kind.js';
 import type { MeaningSearchStatus } from '../../../../ui/meaning-search-state.js';
 import { scoreQuantized } from '../../../vector/quantize.js';
+import { logger } from '../../../../utils/logger.js';
 import { MeaningSearchUnavailableError } from '../errors.js';
 
 export interface VectorSearchScope {
@@ -82,7 +83,13 @@ export class VectorSearchStrategy implements VectorSearchSource {
     const limit = Math.trunc(k);
     if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
     const vector = await this.embedWithinBudget(query);
-    const matrix = this.options.cache.snapshot();
+    let matrix: ReturnType<VectorCache['snapshot']>;
+    try {
+      matrix = this.options.cache.snapshot();
+    } catch (error) {
+      logger.warn('SEARCH', 'Could not read the search vector index', {}, error instanceof Error ? error : undefined);
+      throw new MeaningSearchUnavailableError('Could not read the search vector index');
+    }
     if (matrix.ids.length === 0) return [];
     if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
 

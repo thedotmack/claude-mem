@@ -116,6 +116,18 @@ describe('raw-tool search is an explicit deeper tier', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
+  it('reports observations found when keywords match after a model timeout', async () => {
+    const id = observation(query);
+    const vectors = fixedVectorSearch();
+    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('fixture model deadline', true); };
+    manager = new SearchManager(search, store, vectors, new FormattingService(), {} as any);
+    const probe = spyOn(search, 'searchToolUses');
+    const result = await manager.search(args);
+    expect(result.observations.map((row: { id: number }) => row.id)).toEqual([id]);
+    expect(result.deep.status).toBe('observations_found');
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it('reserves MCP output space for raw evidence when many summaries also match', async () => {
     const result = await manager.search(args);
     result.sessions = Array.from({length: 500}, (_, i) => ({id:i,request:'summary '.repeat(40)}));

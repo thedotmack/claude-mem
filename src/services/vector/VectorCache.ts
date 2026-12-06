@@ -37,7 +37,7 @@ export class VectorCache {
     if (chunks.some(chunk => chunk.length !== dims)) throw new Error('Inconsistent search vector dimensions');
     const size = retained + chunks.length;
     const next: VectorMatrix = {
-      dims, kinds: new Uint8Array(size), ids: new Int32Array(size),
+      dims, kinds: new Uint8Array(size), ids: new Float64Array(size),
       chunks: new Uint8Array(size), scales: new Float32Array(size), values: new Int8Array(size * dims),
     };
     const before = offset < 0 ? previous.ids.length : offset;

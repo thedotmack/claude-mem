@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
-import { meaningSearchNotice } from '../../../../ui/meaning-search-state.js';
+import { meaningSearchResultNotice } from '../../../../ui/meaning-search-state.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
@@ -269,11 +269,15 @@ export class SearchRoutes extends BaseRouteHandler {
     const result = await this.searchManager.search(this.searchArgsFromRequest(req), searchTelemetry);
     const { state, indexed, total } = this.searchManager.getMeaningSearchStatus();
     const meaningSearch = { state, indexed, total };
+    const reason = searchTelemetry.fallback_reason;
+    const keywordFallback = searchTelemetry.search_strategy === 'fts'
+      && (reason === 'vector_timeout' || reason === 'vector_unavailable' || reason === 'vector_zero_results');
+    const notice = meaningSearchResultNotice(meaningSearch, keywordFallback);
     const [first, ...remaining] = result.content ?? [];
-    const content = state !== 'ready' && first?.type === 'text'
-      ? [{ ...first, text: `${meaningSearchNotice(meaningSearch)}\n${first.text}` }, ...remaining]
+    const content = notice && first?.type === 'text'
+      ? [{ ...first, text: `${notice}\n${first.text}` }, ...remaining]
       : result.content;
-    res.json({ ...result, content, meaningSearch });
+    res.json({ ...result, content, meaningSearch, ...(keywordFallback && { keywordFallback }) });
   });
 
   private handleDumbSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {

@@ -91,6 +91,27 @@ it('uses the best chunk per document and computes cosine distance', async () => 
   expect(hits[1].distance).toBeCloseTo(1, 6);
 });
 
+it('hydrates safe integer document IDs above the signed 32-bit range', async () => {
+  const small = save('First record', [orthogonal]);
+  store.db.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'observations'", [2 ** 31 - 1]);
+  const large = save('Second record', [aligned]);
+  expect(large).toBe(2 ** 31);
+  const { manager } = search();
+  const result = await manager.search({ query: 'semantic', type: 'observations', format: 'json', limit: 2 });
+  expect(result.observations.map((row: { id: number }) => row.id)).toEqual([large, small]);
+});
+
+it('returns keyword matches when refreshing the vector matrix fails', async () => {
+  const id = save('literalneedle', [aligned]);
+  const { manager } = search();
+  // The matrix loader rejects this persisted mismatch before scoring.
+  store.db.run('UPDATE search_vectors SET dims = 3 WHERE doc_id = ?', [id]);
+  const telemetry: import('../../../src/services/worker/SearchManager.js').SearchTelemetryEnvelope = {};
+  const result = await manager.search({ query: 'literalneedle', type: 'observations', format: 'json' }, telemetry);
+  expect(result.observations.map((row: { id: number }) => row.id)).toEqual([id]);
+  expect(telemetry.fallback_reason).toBe('vector_unavailable');
+});
+
 it('keeps the exact top candidates and ID tie order across the whole matrix', async () => {
   const scores = [0.5, 1, 0.75, 1, 0.25, 0.5, 1, 0.75, 1, 0.5, 0.75, 1];
   const rows = scores.map((score, i) => ({ id: save(`record ${i}`, [Float32Array.of(score, 0)]), score }));
@@ -210,6 +231,29 @@ it('serves keyword results and index progress while the model is loading', async
     expect(status).toEqual({ state: 'loading', indexed: 1, total: 4, model });
     const text = await fetch(`${base}/api/search?query=needle`).then(response => response.json());
     expect(text.content[0].text.split('\n')[0]).toContain('1 of 4');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+});
+
+it('announces a request timeout in HTTP and MCP while the model remains ready', async () => {
+  const id = save('literalneedle', [aligned]);
+  const { manager } = search({ embedQuery: () => new Promise(() => {}), timeoutMs: 5, total: 1, indexed: 1 });
+  const app = express();
+  new SearchRoutes(manager).setupRoutes(app);
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise<void>(resolve => server.once('listening', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test server port');
+    const url = `http://127.0.0.1:${address.port}/api/search?query=literalneedle`;
+    const text = await fetch(url).then(response => response.json());
+    expect(text.meaningSearch.state).toBe('ready');
+    expect(text.content[0].text).toContain('This search used keyword matching.');
+    const json = await fetch(`${url}&format=json`).then(response => response.json());
+    expect(json.observations.map((row: { id: number }) => row.id)).toEqual([id]);
+    expect(formatWorkerMcpResponse('search', json).content[0].text).toContain('This search used keyword matching.');
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

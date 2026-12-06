@@ -4,7 +4,7 @@ import { logger } from '../utils/logger.js';
 import { projectMemoryContent } from '../shared/progressive-search.js';
 import { retainTextHeadTail } from '../shared/text-truncation.js';
 import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../shared/memory-save-refusal.js';
-import { isMeaningSearchState, meaningSearchNotice } from '../ui/meaning-search-state.js';
+import { isMeaningSearchState, meaningSearchResultNotice } from '../ui/meaning-search-state.js';
 
 export type McpTextPurpose = 'save' | 'observation-add' | 'event' | 'search' | 'server-search' | 'server-timeline' | 'context' | 'job'
   | 'observations' | 'tool-uses' | 'corpus-list' | 'corpus-build' | 'corpus-prime' | 'corpus-query' | 'review-stack' | 'review-import';
@@ -232,8 +232,9 @@ export function formatMcpPayload(purpose: McpTextPurpose, payload: unknown): Mcp
       if (deepText) text += '\n\n' + deepText;
       if (!server) {
         const { state, indexed, total } = record(data.meaningSearch);
-        if (isMeaningSearchState(state) && state !== 'ready' && typeof indexed === 'number' && typeof total === 'number') {
-          text = `${meaningSearchNotice({ state, indexed, total })}\n${text}`;
+        if (isMeaningSearchState(state) && typeof indexed === 'number' && typeof total === 'number') {
+          const notice = meaningSearchResultNotice({ state, indexed, total }, data.keywordFallback === true);
+          if (notice) text = `${notice}\n${text}`;
         }
       }
       break;
