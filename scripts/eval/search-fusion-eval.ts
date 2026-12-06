@@ -98,6 +98,9 @@ async function main() {
       `  --arm vector-only --model ${REFERENCE_MODELS.join('|')} --unit ${DOCUMENT_UNITS.join('|')} --precision ${PRECISIONS.join('|')} [--dtype ${WEIGHT_DTYPES.join('|')}]`,
     ].join('\n'));
   }
+  if (dataset === 'prs' && !folder) {
+    throw new Error('Pass the folder containing prs.json for the prs dataset. See scripts/eval/README.md for the export command.');
+  }
   if (dataset !== 'memsearch' && pair !== 'en-en') throw new Error(`${dataset} supports only en-en`);
   const workerDataDir = process.env.CLAUDE_MEM_DATA_DIR;
   if (!workerDataDir) throw new Error('Set CLAUDE_MEM_DATA_DIR=$(mktemp -d) before running the eval');

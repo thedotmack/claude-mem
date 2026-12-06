@@ -62,10 +62,34 @@ async function json<T>(route: string): Promise<T> {
 }
 
 function hostPid(): number | undefined {
-  const registry = JSON.parse(readFileSync(join(dataDir, 'supervisor.json'), 'utf8')) as {
+  let contents: string;
+  try {
+    contents = readFileSync(join(dataDir, 'supervisor.json'), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
+  const registry = JSON.parse(contents) as {
     processes: Record<string, { pid: number; type: string }>;
   };
   return Object.values(registry.processes).find(entry => entry.type === 'embedding-host')?.pid;
+}
+
+async function withCleanup<T>(run: () => Promise<T>, clean: () => Promise<void>): Promise<T> {
+  let failed = false;
+  try {
+    return await run();
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    try {
+      await clean();
+    } catch (error) {
+      if (!failed) throw error;
+      console.error('Additional benchmark cleanup error:', error);
+    }
+  }
 }
 
 function rssMiB(pid: number): number {
@@ -99,7 +123,7 @@ async function withWorker<T>(run: (pid: number) => Promise<T>): Promise<T> {
     },
     stdio: ['ignore', 'ignore', 'inherit'],
   });
-  try {
+  return withCleanup(async () => {
     const deadline = performance.now() + 30_000;
     while (performance.now() < deadline && worker.exitCode === null) {
       const health = await json<{ pid: number; initialized: boolean }>('/api/health').catch(() => undefined);
@@ -108,12 +132,12 @@ async function withWorker<T>(run: (pid: number) => Promise<T>): Promise<T> {
       await Bun.sleep(50);
     }
     throw new Error(`Benchmark worker did not become ready on port ${port}`);
-  } finally {
+  }, async () => {
     worker.kill();
     const code = await worker.exited;
     if (code !== 0) throw new Error(`Benchmark worker exited with code ${code}`);
     if (hostPid()) throw new Error('Embedding host still registered after worker shutdown');
-  }
+  });
 }
 
 async function waitForIndex(documents: number, sample?: () => void): Promise<void> {
@@ -179,7 +203,7 @@ async function benchmark(documents: number): Promise<void> {
   });
 }
 
-try {
+await withCleanup(async () => {
   // Warm only the disk cache before timing. Each measurement uses a new worker
   // and a new host with an already installed runtime and downloaded weights.
   await withWorker(async () => {
@@ -189,6 +213,6 @@ try {
   console.log('| Documents | Idle worker RSS (MiB) | Active host RSS (MiB) | Warm p50 (ms) | Warm p95 (ms) | Cold first search (ms) | Backfill (docs/s) | DB growth (MiB) |');
   console.log('| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
   for (const size of sizes) await benchmark(size);
-} finally {
+}, async () => {
   rmSync(dataDir, { recursive: true, force: true });
-}
+});

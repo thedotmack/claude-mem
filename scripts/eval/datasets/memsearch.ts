@@ -76,13 +76,16 @@ export async function loadMemsearch(cacheDir: string, pair: LanguagePair): Promi
     const eligible = english.filter(hasEvidence);
     for (const [id, ja] of fixtureMap(translated.queries, row => row.queryId, eligible.map(q => q.query_id))) queryText.set(id, ja);
   }
-  const docs: EvalDocument[] = chunks.map(chunk => ({
-    key: chunk.chunk_id,
-    project: PROJECT,
-    title: chunk.heading,
-    narrative: translatedDocs?.get(chunk.chunk_id) ?? chunk.content,
-    createdAt: Date.parse(chunk.date),
-  }));
+  const docs: EvalDocument[] = chunks.map(chunk => {
+    const translation = translatedDocs?.get(chunk.chunk_id);
+    // The Japanese fixture translates the body. Use its first line as the
+    // required observation title, keeping every indexed word from the fixture.
+    const [title, ...body] = translation?.trim().split('\n') ?? [chunk.heading, chunk.content];
+    return {
+      key: chunk.chunk_id, project: PROJECT, title,
+      narrative: body.join('\n'), createdAt: Date.parse(chunk.date),
+    };
+  });
   return {
     docs,
     queries: questions.map(question => {

@@ -9,6 +9,16 @@ export async function useEvalModelCache(cacheDir: string) {
   return AutoTokenizer;
 }
 
+export function embeddingCacheKey(embedder: LocalEmbedder, texts: string[], role: 'query' | 'passage'): string {
+  return createHash('sha256').update(JSON.stringify([embedder.encodingIdentity, role, texts])).digest('hex');
+}
+
+export function assertTokenBudget(
+  texts: string[], encode: (text: string) => { length: number }, maxTokens: number, label: string,
+): void {
+  if (texts.some(text => encode(text).length > maxTokens)) throw new Error(`${label} exceeds model token cap`);
+}
+
 export async function embedAll(
   embedder: LocalEmbedder,
   texts: string[],
@@ -16,7 +26,7 @@ export async function embedAll(
   role: 'query' | 'passage',
 ) {
   const { dims } = embedder;
-  const hash = createHash('sha256').update(JSON.stringify([embedder.modelId, role, texts])).digest('hex');
+  const hash = embeddingCacheKey(embedder, texts, role);
   const cachePath = join(cacheDir, `${role}-${hash}.f32`);
   const file = Bun.file(cachePath);
   const expectedBytes = texts.length * dims * Float32Array.BYTES_PER_ELEMENT;

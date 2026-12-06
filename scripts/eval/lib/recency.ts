@@ -16,6 +16,7 @@ function scoreRanking(ranked: number[], relevant: Set<number>) {
 
 export async function runRecencyComparison(dataset: string, context: EvalContext): Promise<void> {
   const { docs, queries, idByKey, docById } = context;
+  if (!queries.length) throw new Error(`No queries to score for the ${dataset} recency comparison`);
   const legs = await prepareBaselineLegs(context);
   const rowEpoch = (id: number) => docById.get(id)!.createdAt;
   const nowOf = new Map<string, number>();

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { EMBEDDING_MODELS } from '../../src/services/vector/models.js';
 import { loadMemsearch } from './datasets/memsearch.js';
+import { assertTokenBudget } from './lib/embedding.js';
 import { sampleWithSeed } from './lib/random.js';
 import { fieldTexts } from './lib/fragments.js';
 import { chunkDocument, DOCUMENT_UNITS, documentText, REFERENCE_MODELS, WEIGHT_DTYPES } from './lib/reference.js';
@@ -55,19 +56,17 @@ const { AutoModel, AutoTokenizer, FeatureExtractionPipeline, env } = await impor
 const afterImport = memory();
 env.cacheDir = join(cacheDir, 'models');
 const tokenizer = await AutoTokenizer.from_pretrained(model.repo);
-const sessionModel = await AutoModel.from_pretrained(model.repo, { dtype, device: 'cpu', session_options: sessionOptions });
-const extractor = new FeatureExtractionPipeline({ task: 'feature-extraction', tokenizer, model: sessionModel });
-const afterLoad = memory();
-
 const passageTokens = (text: string) => tokenizer.encode(model.passagePrefix + text).length;
 const passages = documents.flatMap(doc => unit === 'field' ? fieldTexts(doc) : chunkDocument(
   documentText(doc), passageTokens, model.maxTokens,
 )).map(text => model.passagePrefix + text);
 if (documents.length !== 100 || questions.length !== 200) throw new Error('Incomplete benchmark sample');
-if (questions.some(text => tokenizer.encode(text).length > model.maxTokens)) throw new Error('Query exceeds model token cap');
-if (tokenizer.model_max_length > model.maxTokens && passages.some(text => tokenizer.encode(text).length > model.maxTokens)) {
-  throw new Error('Passage exceeds model token cap');
-}
+assertTokenBudget(questions, text => tokenizer.encode(text), model.maxTokens, 'Query');
+assertTokenBudget(passages, text => tokenizer.encode(text), model.maxTokens, 'Passage');
+
+const sessionModel = await AutoModel.from_pretrained(model.repo, { dtype, device: 'cpu', session_options: sessionOptions });
+const extractor = new FeatureExtractionPipeline({ task: 'feature-extraction', tokenizer, model: sessionModel });
+const afterLoad = memory();
 
 const pooling = { pooling: model.pooling, normalize: true } as const;
 async function embedPassages() {
