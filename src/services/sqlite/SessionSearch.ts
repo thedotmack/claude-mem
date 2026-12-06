@@ -720,17 +720,19 @@ export class SessionSearch {
   }
 
   private buildOrderClause(
-    orderBy: SearchOptions['orderBy'] = 'relevance', hasFTS = true, ftsTable = 'observations_fts', epoch = 'o.created_at_epoch',
+    orderBy: SearchOptions['orderBy'] = 'relevance', hasFTS = true, ftsTable = 'observations_fts', viewerEpoch?: string,
   ): string {
+    const epoch = viewerEpoch ?? 'o.created_at_epoch';
+    const tieBreaker = viewerEpoch ? ', o.id DESC' : '';
     switch (orderBy) {
       case 'relevance':
-        return hasFTS ? `ORDER BY ${ftsTable}.rank ASC, o.id DESC` : `ORDER BY ${epoch} DESC, o.id DESC`;
+        return hasFTS ? `ORDER BY ${ftsTable}.rank ASC${tieBreaker}` : `ORDER BY ${epoch} DESC${tieBreaker}`;
       case 'date_desc':
         return `ORDER BY ${epoch} DESC, o.id DESC`;
       case 'date_asc':
         return `ORDER BY ${epoch} ASC, o.id ASC`;
       default:
-        return `ORDER BY ${epoch} DESC, o.id DESC`;
+        return `ORDER BY ${epoch} DESC${tieBreaker}`;
     }
   }
 
@@ -836,14 +838,15 @@ export class SessionSearch {
         LIMIT ? OFFSET ?
       `;
 
-      params.unshift(SessionSearch.buildFTSMatchQuery(query));
+      const matchQuery = SessionSearch.buildFTSMatchQuery(query);
+      params.unshift(viewerSearch ? SessionSearch.viewerObservationFtsQuery(matchQuery) : matchQuery);
 
       if (viewerSearch) {
         const match = indexedMemorySubstringClause(this.db, 'observations', 'o', query, true);
         return this.searchFtsWithSubstrings<ObservationSearchResult>(
           'observations_fts', 'observations o', 'o', match,
           filterClause, params, orderBy === 'relevance' ? undefined : orderClause, limit, offset,
-        ) ?? this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? [];
+        ) ?? this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts', viewerSearch) ?? [];
       }
 
       let rows: ObservationSearchResult[];
@@ -918,7 +921,7 @@ export class SessionSearch {
         ? `ORDER BY ${epoch} ASC, s.id ASC`
         : orderBy === 'date_desc'
           ? `ORDER BY ${epoch} DESC, s.id DESC`
-          : 'ORDER BY session_summaries_fts.rank ASC, s.id DESC';
+          : `ORDER BY session_summaries_fts.rank ASC${viewerSearch ? ', s.id DESC' : ''}`;
 
       const sql = `
         SELECT s.*, s.discovery_tokens
@@ -1007,6 +1010,11 @@ export class SessionSearch {
     return hasMatches || requiresLiteralMatch ? rows : null;
   }
 
+  private static viewerObservationFtsQuery(matchQuery: string): string {
+    // The viewer matches these JSON lists through the decoded substring leg.
+    return `-{facts concepts} : (${matchQuery})`;
+  }
+
   /**
    * Re-run an FTS search whose AND form, and the substring fallback, matched nothing with the any-term form. `params[0]` is the MATCH
    * argument and the rest are the filter parameters, as built by the callers. Returns null when the query has
@@ -1019,12 +1027,16 @@ export class SessionSearch {
     limit: number,
     offset: number,
     ftsTable: AnyTermFtsTable,
+    viewerSearch = false,
   ): T[] | null {
     const anyTermQuery = this.buildFTSAnyTermQuery(query, ftsTable);
     if (!anyTermQuery) {
       return null;
     }
-    const anyTermParams = [anyTermQuery, ...params.slice(1)];
+    const matchQuery = viewerSearch && ftsTable === 'observations_fts'
+      ? SessionSearch.viewerObservationFtsQuery(anyTermQuery)
+      : anyTermQuery;
+    const anyTermParams = [matchQuery, ...params.slice(1)];
     const rows = this.db.prepare(sql).all(...anyTermParams, limit, offset) as T[];
     if (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...anyTermParams, 1, 0).length > 0)) {
       return rows;
@@ -1155,7 +1167,7 @@ export class SessionSearch {
       filterClause,
       SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
     ].filter(Boolean).join(' AND ');
-    const orderClause = this.buildOrderClause(orderBy, false);
+    const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
 
     const observationsSql = `
       SELECT o.*, o.discovery_tokens

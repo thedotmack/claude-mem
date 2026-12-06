@@ -78,6 +78,30 @@ for (const indexed of [false, true]) {
       store.close();
     }
   });
+
+  it.each([
+    { facts: 'null', concepts: '[]', query: 'null' },
+    { facts: JSON.stringify(['Line\nneedle']), concepts: '[]', query: 'nneedle' },
+    { facts: '[]', concepts: 'null', query: 'explain null markers' },
+  ])(`ignores serialized list tokens in viewer queries ($query) with the substring index ${indexed ? 'ready' : 'absent'}`, async ({ facts, concepts, query }) => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('serialized-content', 'test-project', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'serialized-memory');
+      const { id } = store.storeObservation('serialized-memory', 'test-project', {
+        type: 'discovery', title: 'Saved details', subtitle: null, narrative: null,
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1);
+      store.db.run('UPDATE observations SET facts = ?, concepts = ? WHERE id = ?', [facts, concepts, id]);
+      const search = new SessionSearch(store.db);
+      if (indexed) await search.initializeMemorySubstringIndexes();
+
+      expect(search.searchObservations(query).map(row => row.id)).toEqual([id]);
+      expect(search.searchObservations(query, { viewerSearch: true })).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
 }
 
 it('stops each batch at the byte budget and indexes an oversized row on its own', async () => {
