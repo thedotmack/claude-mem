@@ -2,23 +2,48 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadLocomo, loadPrs } from './datasets/legacy.js';
 import { LANGUAGE_PAIRS, loadMemsearch } from './datasets/memsearch.js';
-import type { EvalArm } from './lib/arm.js';
-import { baseline } from './lib/baseline.js';
+import type { EvalContext, EvalQuery, RankQuery } from './lib/arm.js';
+import { baseline, fuseLegs, keywordLeg } from './lib/baseline.js';
 import { downloadIfMissing, writeAtomically } from './lib/files.js';
 import { runRecencyComparison } from './lib/recency.js';
-import { mrrAt, ndcgAt, recallAt } from './metrics.js';
+import { DOCUMENT_UNITS, PRECISIONS, REFERENCE_MODELS, prepareReferences } from './lib/reference.js';
+import { mrrAt, ndcgAt, pairedBootstrapCI, recallAt } from './metrics.js';
 
 const CACHE_DIR = join(import.meta.dir, '.cache');
 const RESULTS_DIR = join(import.meta.dir, 'results');
 const LOCOMO_URL = 'https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json';
 const DATASETS = ['memsearch', 'locomo', 'prs'] as const;
-const arms = { baseline } satisfies Record<string, EvalArm>;
 
 interface QueryScore {
   queryId: string;
   ndcg10: number;
   recall10: number;
   mrr10: number;
+}
+
+function labeledQueries({ queries, idByKey }: EvalContext) {
+  return queries.flatMap(query => {
+    const relevant = new Set(query.relevant.flatMap(key => {
+      const id = idByKey.get(key);
+      return id === undefined ? [] : [id];
+    }));
+    // Some LOCOMO questions cite turns absent from the released dialogue.
+    return relevant.size ? [{ query, relevant }] : [];
+  });
+}
+
+async function measure(queries: Array<{ query: EvalQuery; relevant: Set<number> }>, rank: RankQuery) {
+  const perQuery: QueryScore[] = [];
+  for (const { query, relevant } of queries) {
+    const ranked = await rank(query);
+    perQuery.push({
+      queryId: query.key, ndcg10: ndcgAt(10, ranked, relevant),
+      recall10: recallAt(10, ranked, relevant), mrr10: mrrAt(10, ranked, relevant),
+    });
+  }
+  const mean = (metric: 'ndcg10' | 'recall10' | 'mrr10') =>
+    perQuery.reduce((sum, row) => sum + row[metric], 0) / perQuery.length;
+  return { ndcg10: mean('ndcg10'), recall10: mean('recall10'), mrr10: mean('mrr10'), perQuery };
 }
 
 async function main() {
@@ -28,14 +53,28 @@ async function main() {
       dataset: { type: 'string' },
       pair: { type: 'string' },
       arm: { type: 'string' },
+      model: { type: 'string' },
+      unit: { type: 'string' },
+      precision: { type: 'string' },
     },
   });
   const [datasetArg, folder, ...extra] = values.dataset ? [values.dataset, ...positionals] : positionals;
   const dataset = DATASETS.find(name => name === datasetArg);
   const pair = LANGUAGE_PAIRS.find(name => name === (values.pair ?? 'en-en'));
-  const armName = Object.keys(arms).find((name): name is keyof typeof arms => name === (values.arm ?? 'baseline'));
-  if (!dataset || !pair || !armName || extra.length || (dataset === 'memsearch' && folder)) {
-    throw new Error(`Usage: search-fusion-eval.ts --dataset ${DATASETS.join('|')} --pair ${LANGUAGE_PAIRS.join('|')} --arm ${Object.keys(arms).join('|')} [folder]`);
+  const arm = values.arm ?? 'baseline';
+  const model = REFERENCE_MODELS.find(name => name === values.model);
+  const unit = DOCUMENT_UNITS.find(name => name === values.unit);
+  const precision = PRECISIONS.find(name => name === values.precision);
+  const validArm = arm === 'baseline' ? !values.model && !values.unit && !values.precision
+    : arm === 'fused' ? model && !values.unit && !values.precision
+    : arm === 'vector-only' && model && unit && precision;
+  if (!dataset || !pair || !validArm || extra.length || (dataset === 'memsearch' && folder)) {
+    throw new Error([
+      `Usage: search-fusion-eval.ts --dataset ${DATASETS.join('|')} --pair ${LANGUAGE_PAIRS.join('|')} [folder]`,
+      '  --arm baseline',
+      `  --arm fused --model ${REFERENCE_MODELS.join('|')}`,
+      `  --arm vector-only --model ${REFERENCE_MODELS.join('|')} --unit ${DOCUMENT_UNITS.join('|')} --precision ${PRECISIONS.join('|')}`,
+    ].join('\n'));
   }
   if (dataset !== 'memsearch' && pair !== 'en-en') throw new Error(`${dataset} supports only en-en`);
   if (!process.env.CLAUDE_MEM_DATA_DIR) throw new Error('Set CLAUDE_MEM_DATA_DIR=$(mktemp -d) before running the eval');
@@ -57,35 +96,55 @@ async function main() {
       await runRecencyComparison(dataset, context);
       return;
     }
-    const rank = await arms[armName](context);
-    const scores: QueryScore[] = [];
-    for (const query of data.queries) {
-      const evidence = query.relevant.flatMap(key => {
-        const id = context.idByKey.get(key);
-        return id === undefined ? [] : [id];
-      });
-      // Some LOCOMO questions cite turns absent from the released dialogue.
-      if (!evidence.length) continue;
-      const relevant = new Set(evidence);
-      const ranked = await rank(query);
-      scores.push({
-        queryId: query.key, ndcg10: ndcgAt(10, ranked, relevant),
-        recall10: recallAt(10, ranked, relevant), mrr10: mrrAt(10, ranked, relevant),
-      });
+    const queries = labeledQueries(context);
+    if (!queries.length) throw new Error('No queries with labeled evidence to score');
+
+    console.log('| Dataset | Pair | Arm | Documents | Queries | nDCG@10 | Recall@10 | MRR@10 | Δ nDCG [95% CI] |');
+    console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |');
+    async function record(name: string, scores: Awaited<ReturnType<typeof measure>>, comparison?: {
+      baseline: Awaited<ReturnType<typeof measure>>;
+      rssBytes: number;
+      corpusInputs: number;
+      corpusEmbeddingMs: number | null;
+    }) {
+      const { baseline: base, ...modelProfile } = comparison ?? {};
+      // Both arms score the same labeled queries in this order.
+      const delta = base && pairedBootstrapCI(
+        scores.perQuery.map(row => row.ndcg10), base.perQuery.map(row => row.ndcg10), 2000, 1,
+      );
+      const result = {
+        dataset, pair, arm: name, documents: data.docs.length, queries: queries.length, ...scores,
+        ...(delta ? { deltaNdcg10: delta, modelProfile } : {}),
+      };
+      const output = join(RESULTS_DIR, `${dataset}-${pair}-${name}.json`);
+      await writeAtomically(output, JSON.stringify(result, null, 2) + '\n');
+      const f = (value: number) => value.toFixed(4);
+      const interval = delta ? `${f(delta.meanDiff)} [${f(delta.low)}, ${f(delta.high)}]` : '—';
+      console.log(`| ${dataset} | ${pair} | ${name} | ${result.documents} | ${result.queries} | ${f(result.ndcg10)} | ${f(result.recall10)} | ${f(result.mrr10)} | ${interval} |`);
+      console.error(`Wrote ${output}`);
     }
-    if (!scores.length) throw new Error('No queries with labeled evidence to score');
-    const mean = (metric: 'ndcg10' | 'recall10' | 'mrr10') =>
-      scores.reduce((sum, row) => sum + row[metric], 0) / scores.length;
-    const result = {
-      dataset, pair, arm: armName, documents: data.docs.length, queries: scores.length,
-      ndcg10: mean('ndcg10'), recall10: mean('recall10'), mrr10: mean('mrr10'), perQuery: scores,
-    };
-    const output = join(RESULTS_DIR, `${dataset}-${pair}-${armName}.json`);
-    await writeAtomically(output, JSON.stringify(result, null, 2) + '\n');
-    console.log('| Dataset | Pair | Arm | Documents | Queries | nDCG@10 | Recall@10 | MRR@10 |');
-    console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |');
-    console.log(`| ${dataset} | ${pair} | ${armName} | ${result.documents} | ${result.queries} | ${result.ndcg10.toFixed(3)} | ${result.recall10.toFixed(3)} | ${result.mrr10.toFixed(3)} |`);
-    console.error(`Wrote ${output}`);
+
+    // Sample the candidate's RSS before anything can load the baseline's model.
+    const reference = model && await prepareReferences(context, model, unit ? [unit] : DOCUMENT_UNITS);
+    const base = await measure(queries, await baseline(context));
+    if (!reference) {
+      await record('baseline', base);
+      return;
+    }
+    const keyword = keywordLeg(context);
+    for (const prepared of reference.prepared) {
+      for (const format of precision ? [precision] : PRECISIONS) {
+        const scores = await measure(queries, query => {
+          const vector = prepared.rank(query, format);
+          return arm === 'vector-only' ? vector.map(row => row.id) : fuseLegs(vector, keyword(query));
+        });
+        const suffix = arm === 'vector-only' ? '-vector-only' : '';
+        await record(`${model}-${prepared.unit}-${format}${suffix}`, scores, {
+          baseline: base, rssBytes: reference.rssBytes,
+          corpusInputs: prepared.inputs, corpusEmbeddingMs: prepared.embeddingMs,
+        });
+      }
+    }
   } finally {
     context.store.close();
   }
