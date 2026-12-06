@@ -52,6 +52,32 @@ it('does not publish a partial runtime even if its top-level packages resolve', 
     .toEqual({ ok: true, dir });
 });
 
+it.each(['missing packages', 'outdated packages'])('replaces an existing runtime with %s', async damage => {
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'package.json'), '{}');
+  if (damage === 'outdated packages') {
+    const pkg = join(dir, 'node_modules', 'onnxruntime-node');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), '{"version":"0.0.0"}');
+  }
+  expect(await ensureVectorRuntime({ dir, install: async staging => installTopLevelPackages(staging) }))
+    .toEqual({ ok: true, dir });
+  expect(JSON.parse(readFileSync(join(dir, 'node_modules', 'onnxruntime-node', 'package.json'), 'utf8')).version)
+    .toBe('1.23.2');
+});
+
+it('keeps a complete runtime published by another installer during staging', async () => {
+  expect(await ensureVectorRuntime({ dir, install: async staging => {
+    installTopLevelPackages(staging);
+    mkdirSync(dir);
+    const manifest = readFileSync(join(staging, 'package.json'));
+    writeFileSync(join(dir, 'package.json'), manifest);
+    installTopLevelPackages(dir);
+    writeFileSync(join(dir, 'other-installer'), '');
+  } })).toEqual({ ok: true, dir });
+  expect(existsSync(join(dir, 'other-installer'))).toBe(true);
+});
+
 it('shares a failed installation and permits a later explicit request without retrying in the background', async () => {
   let attempts = 0;
   const install = async () => { throw new Error(`offline attempt ${++attempts}`); };

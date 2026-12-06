@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -95,6 +95,10 @@ export function ensureVectorRuntime(options: {
           await (options.install ?? installVectorRuntime)(staging);
           if (!vectorRuntimeInstalled(staging)) throw new Error('Search runtime install is incomplete');
           try {
+            // An incomplete destination would otherwise block the rename permanently.
+            if (existsSync(dir) && !vectorRuntimeInstalled(dir)) {
+              rmSync(dir, { recursive: true, force: true });
+            }
             renameSync(staging, dir);
           } catch (error) {
             // A second worker may have published a complete install first.
