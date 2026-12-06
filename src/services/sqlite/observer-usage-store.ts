@@ -80,7 +80,7 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
   // the cohort before we normalize and group it.
   db.query(`
     WITH old_observations AS (
-      SELECT memory_session_id, generated_by_model AS model, discovery_tokens,
+      SELECT memory_session_id, prompt_number, generated_by_model AS model, discovery_tokens,
         CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
       FROM observations
       WHERE origin_device_id IS NULL AND (
@@ -89,7 +89,7 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
       )
     ),
     old_summaries AS (
-      SELECT memory_session_id, discovery_tokens,
+      SELECT memory_session_id, prompt_number, discovery_tokens,
         CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
       FROM session_summaries
       WHERE origin_device_id IS NULL AND discovery_tokens > 0 AND (
@@ -97,15 +97,27 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
         OR (created_at_epoch >= $start / 1000.0 AND created_at_epoch < $cutover / 1000.0 AND created_at_epoch < $millis)
       )
     ),
-    evidence AS (
+    observation_turns AS (
       SELECT memory_session_id, stamp,
+        CASE WHEN MIN(prompt_number) = MAX(prompt_number) THEN MIN(prompt_number) END AS prompt_number,
         SUM(DISTINCT CASE WHEN discovery_tokens > 0 THEN discovery_tokens END) AS tokens,
         CASE WHEN COUNT(DISTINCT COALESCE(model, '')) = 1 THEN COALESCE(MIN(model), '') ELSE '' END AS model
       FROM old_observations
       GROUP BY memory_session_id, stamp
+    ),
+    evidence AS (
+      SELECT memory_session_id, stamp, tokens, model FROM observation_turns
       UNION ALL
-      SELECT memory_session_id, stamp, MAX(discovery_tokens), NULL
-      FROM old_summaries
+      SELECT summary.memory_session_id, summary.stamp, MAX(summary.discovery_tokens), NULL
+      FROM old_summaries summary
+      -- Updating a summary moves its timestamp but keeps the highest token count
+      -- for that prompt. Earlier observations can already account for that count.
+      WHERE NOT EXISTS (
+        SELECT 1 FROM observation_turns turn
+        WHERE turn.memory_session_id = summary.memory_session_id
+          AND turn.prompt_number = summary.prompt_number AND summary.prompt_number <> 0
+          AND turn.stamp < summary.stamp AND turn.tokens >= summary.discovery_tokens
+      )
       GROUP BY memory_session_id, stamp
     ),
     turns AS (
@@ -127,13 +139,20 @@ type StoredCall = Pick<ObserverCallUsage, 'provider' | 'model' | 'billing' | 'en
   cacheCreation1hTokens: number | null;
 };
 
-function summarizeWindow(db: Database, nowMs: number, cutoverMs: number, days: ObserverUsageDays): ObserverUsageWindow {
-  const start = startOfWindow(nowMs, days);
-  const window: ObserverUsageWindow = {
+function emptyWindow(days: ObserverUsageDays): ObserverUsageWindow {
+  return {
     days, calls: 0, incompleteCalls: 0, unpricedCalls: 0, subscriptionCalls: 0, estimatedUsd: null,
     tokens: { inputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, outputTokens: 0 },
     legacy: { discoveryTokens: 0, unpricedTokens: 0, estimatedUsd: null },
   };
+}
+
+function summarizeWindows(db: Database, nowMs: number, cutoverMs: number): ObserverUsageSummary['windows'] {
+  const [short, long] = OBSERVER_USAGE_WINDOWS;
+  const shortStart = startOfWindow(nowMs, short);
+  const longStart = startOfWindow(nowMs, long);
+  const windows = { [short]: emptyWindow(short), [long]: emptyWindow(long) };
+  const ranges = [[longStart, windows[long]], [shortStart, windows[short]]] as const;
 
   // A prompt tier applies to its request before costs are summed for the window.
   const calls = db.query<StoredCall, [number, number]>(`
@@ -146,36 +165,43 @@ function summarizeWindow(db: Database, nowMs: number, cutoverMs: number, days: O
   `);
 
   for (const { provider, model, billing, callCount, reported, endedAtMs, cacheCreation1hTokens, ...tokens }
-    of streamRows(calls, start, nowMs) as Iterable<StoredCall>) {
-    window.calls += callCount;
-    window.tokens.inputTokens += tokens.inputTokens;
-    window.tokens.cacheCreationTokens += tokens.cacheCreationTokens;
-    window.tokens.cacheReadTokens += tokens.cacheReadTokens;
-    window.tokens.outputTokens += tokens.outputTokens;
-    if (billing === 'subscription') window.subscriptionCalls += callCount;
-    if (!reported) window.incompleteCalls += callCount;
+    of streamRows(calls, longStart, nowMs) as Iterable<StoredCall>) {
     const cost = estimateObserverCallUsd({
       provider, model, billing, endedAtMs, hasReportedUsage: Boolean(reported), tokens, callCount,
       cacheCreation1hTokens: cacheCreation1hTokens ?? undefined,
     });
-    if (cost === null) window.unpricedCalls += callCount;
-    else window.estimatedUsd = (window.estimatedUsd ?? 0) + cost;
-  }
-
-  if (start < cutoverMs) {
-    const history = db.query<{ model: string; tokens: number; day: string }, [string, string]>(`
-      SELECT model, discovery_tokens AS tokens, day_utc AS day
-      FROM observer_usage_legacy_daily WHERE day_utc BETWEEN ? AND ?
-    `).all(utcDay(start), utcDay(nowMs));
-    for (const { model, tokens, day } of history) {
-      window.legacy.discoveryTokens += tokens;
-      const cost = estimateLegacyDiscoveryUsd(model, tokens, Date.parse(day));
-      if (cost === null) window.legacy.unpricedTokens += tokens;
-      else window.legacy.estimatedUsd = (window.legacy.estimatedUsd ?? 0) + cost;
+    for (const [start, window] of ranges) {
+      if (endedAtMs < start) continue;
+      window.calls += callCount;
+      window.tokens.inputTokens += tokens.inputTokens;
+      window.tokens.cacheCreationTokens += tokens.cacheCreationTokens;
+      window.tokens.cacheReadTokens += tokens.cacheReadTokens;
+      window.tokens.outputTokens += tokens.outputTokens;
+      if (billing === 'subscription') window.subscriptionCalls += callCount;
+      if (!reported) window.incompleteCalls += callCount;
+      if (cost === null) window.unpricedCalls += callCount;
+      else window.estimatedUsd = (window.estimatedUsd ?? 0) + cost;
     }
   }
 
-  return window;
+  if (longStart < cutoverMs) {
+    const history = db.query<{ model: string; tokens: number; day: string }, [string, string]>(`
+      SELECT model, discovery_tokens AS tokens, day_utc AS day
+      FROM observer_usage_legacy_daily WHERE day_utc BETWEEN ? AND ?
+    `).all(utcDay(longStart), utcDay(nowMs));
+    for (const { model, tokens, day } of history) {
+      const dayMs = Date.parse(day);
+      const cost = estimateLegacyDiscoveryUsd(model, tokens, dayMs);
+      for (const [start, window] of ranges) {
+        if (dayMs < start || start >= cutoverMs) continue;
+        window.legacy.discoveryTokens += tokens;
+        if (cost === null) window.legacy.unpricedTokens += tokens;
+        else window.legacy.estimatedUsd = (window.legacy.estimatedUsd ?? 0) + cost;
+      }
+    }
+  }
+
+  return windows;
 }
 
 export function readObserverUsageSummary(db: Database, nowMs: number): ObserverUsageSummary {
@@ -184,13 +210,9 @@ export function readObserverUsageSummary(db: Database, nowMs: number): ObserverU
       'SELECT applied_at FROM schema_versions WHERE version = ?',
     ).get(OBSERVER_USAGE_SCHEMA_VERSION)!;
     const trackedSinceMs = Date.parse(version.applied_at);
-    const [short, long] = OBSERVER_USAGE_WINDOWS;
     return {
       asOfMs: nowMs, trackedSinceMs, currency: 'USD',
-      windows: {
-        [short]: summarizeWindow(db, nowMs, trackedSinceMs, short),
-        [long]: summarizeWindow(db, nowMs, trackedSinceMs, long),
-      },
+      windows: summarizeWindows(db, nowMs, trackedSinceMs),
     };
   })();
 }

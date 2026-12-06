@@ -14,8 +14,9 @@ export type ModelTokenPrice = ModelTokenRates & {
 };
 
 const HAIKU_45 = { input: 1, cacheCreation5m: 1.25, cacheCreation1h: 2, cacheRead: 0.10, output: 5 };
-const GEMINI_36_FLASH_INTRO = { input: 0.75, cacheCreation5m: null, cacheCreation1h: null, cacheRead: 0.075, output: 3.75 };
-const GEMINI_36_STANDARD_RATE_START_MS = Date.UTC(2027, 0, 1);
+const GEMINI_FLASH_STANDARD = { input: 1.50, cacheCreation5m: null, cacheCreation1h: null, cacheRead: 0.15, output: 7.50 };
+const GEMINI_FLASH_INTRO = { input: 0.75, cacheCreation5m: null, cacheCreation1h: null, cacheRead: 0.075, output: 3.75 };
+const GEMINI_FLASH_STANDARD_RATE_START_MS = Date.UTC(2027, 0, 1);
 
 // Standard text prices in USD per million tokens, checked 2026-12-06.
 // Match served model IDs exactly. The Haiku 4.5 alias pins the same snapshot.
@@ -55,13 +56,15 @@ export const OBSERVER_MODEL_PRICES: Readonly<Partial<Record<SelectableProvider, 
     // Historical served ID. The Developer API now routes gemini-3.5-flash to 3.6.
     // https://ai.google.dev/gemini-api/docs/deprecations#gemini-3-models
     'gemini-3.5-flash-001': { input: 1.50, cacheCreation5m: null, cacheCreation1h: null, cacheRead: 0.15, output: 9 },
-    'gemini-3.6-flash': { input: 1.50, cacheCreation5m: null, cacheCreation1h: null, cacheRead: 0.15, output: 7.50 },
+    'gemini-3.6-flash': GEMINI_FLASH_STANDARD,
+    'gemini-3.8-flash': GEMINI_FLASH_STANDARD,
   },
 };
 
 function exactPrice(provider: SelectableProvider, model: string, endedAtMs: number): ModelTokenPrice | undefined {
-  if (provider === 'gemini' && model === 'gemini-3.6-flash' && endedAtMs < GEMINI_36_STANDARD_RATE_START_MS) {
-    return GEMINI_36_FLASH_INTRO;
+  if (provider === 'gemini' && (model === 'gemini-3.6-flash' || model === 'gemini-3.8-flash') &&
+      endedAtMs < GEMINI_FLASH_STANDARD_RATE_START_MS) {
+    return GEMINI_FLASH_INTRO;
   }
   const models = OBSERVER_MODEL_PRICES[provider];
   return models && Object.hasOwn(models, model) ? models[model] : undefined;

@@ -41,7 +41,7 @@ const row = {
   tokens: { inputTokens: 1, cacheCreationTokens: 2, cacheReadTokens: 3, outputTokens: 4 },
 } as const;
 
-it('summarizes UTC 7- and 30-day windows with exact boundary inclusion', async () => {
+it('summarizes both UTC windows in one ledger scan with exact boundary inclusion', async () => {
   const { insertObserverCallUsage, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
   const store = new SessionStore(':memory:');
   try {
@@ -50,7 +50,10 @@ it('summarizes UTC 7- and 30-day windows with exact boundary inclusion', async (
     for (const endedAtMs of [thirty - 1, thirty, seven - 1, seven, now, now + 1]) {
       insertObserverCallUsage(store.db, { ...row, callId: String(endedAtMs), endedAtMs });
     }
+    const query = spyOn(store.db, 'query');
     const summary = readObserverUsageSummary(store.db, now);
+    expect(query.mock.calls.filter(([sql]) => /FROM observer_model_calls\b/.test(sql))).toHaveLength(1);
+    query.mockRestore();
     expect(summary).toMatchObject({
       asOfMs: now, currency: 'USD',
       windows: {
@@ -256,7 +259,38 @@ it('freezes the legacy cohort and deduplicates a same-turn summary', async () =>
   }
 });
 
-it('prices exact served model IDs and applies the Gemini 3.6 rate on the call date', async () => {
+it('does not count a moved legacy summary twice when its prompt already accounts for the tokens', async () => {
+  const { ensureObserverUsageSchema, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const store = new SessionStore(':memory:');
+  try {
+    const { db } = store;
+    db.run('DELETE FROM schema_versions WHERE version >= 79');
+    db.run('DROP TABLE observer_model_calls');
+    db.run('DROP TABLE observer_usage_legacy_daily');
+    const id = store.createSDKSession('updated-legacy-summary', 'fixture', 'Fixture');
+    store.ensureMemorySessionIdRegistered(id, 'updated-summary-memory');
+    const observation = {
+      title: 'Fixture observation', type: 'discovery', subtitle: null, narrative: 'Fixture narrative',
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    };
+    const summary = { request: 'Fixture', investigated: '', learned: '', completed: '', next_steps: '', notes: null };
+    const save = (observations: Parameters<SessionStore['storeObservations']>[2], prompt: number, tokens: number, stamp: number) =>
+      store.storeObservations('updated-summary-memory', 'fixture', observations, { ...summary }, prompt, tokens, stamp, row.model);
+    const before = save([observation], 1, 100, now - 2 * hour);
+    const updated = save([], 1, 30, now - hour);
+    expect(updated).toMatchObject({ summaryUpdated: true, summaryId: before.summaryId });
+    save([], 2, 50, now - hour / 2);
+
+    ensureObserverUsageSchema(db, now);
+    expect(readObserverUsageSummary(db, now).windows[7].legacy).toMatchObject({
+      discoveryTokens: 150, unpricedTokens: 50,
+    });
+  } finally {
+    store.close();
+  }
+});
+
+it('prices exact served model IDs and applies Gemini Flash rates on the call date', async () => {
   const { insertObserverCallUsage, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
   const store = new SessionStore(':memory:');
   const rateChange = Date.UTC(2027, 0, 1);
@@ -267,12 +301,14 @@ it('prices exact served model IDs and applies the Gemini 3.6 rate on the call da
     add('three-five-served', 'gemini', 'gemini-3.5-flash-001', rateChange);
     add('three-six-before', 'gemini', 'gemini-3.6-flash', rateChange - 1);
     add('three-six-after', 'gemini', 'gemini-3.6-flash', rateChange);
+    add('three-eight-before', 'gemini', 'gemini-3.8-flash', rateChange - 1);
+    add('three-eight-after', 'gemini', 'gemini-3.8-flash', rateChange);
     add('moving-alias', 'gemini', 'gemini-flash-latest', rateChange);
     add('retired-alias', 'gemini', 'gemini-3.5-flash', rateChange);
     add('sonnet-five', 'claude', 'claude-sonnet-5', rateChange);
     const window = readObserverUsageSummary(store.db, rateChange).windows[7];
-    expect(window).toMatchObject({ calls: 6, unpricedCalls: 2 });
-    expect(window.estimatedUsd).toBeCloseTo(10.65 + 4.575 + 9.15 + 12.2, 8);
+    expect(window).toMatchObject({ calls: 8, unpricedCalls: 2 });
+    expect(window.estimatedUsd).toBeCloseTo(10.65 + 2 * (4.575 + 9.15) + 12.2, 8);
   } finally {
     store.close();
   }
