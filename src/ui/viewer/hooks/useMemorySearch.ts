@@ -41,6 +41,7 @@ interface SearchRequest {
   url: string;
   busy: boolean;
   keywordOnly: boolean;
+  loadedOffset: number;
   refreshPending: boolean;
   timer?: number;
 }
@@ -51,7 +52,8 @@ export function useMemorySearch(url: string | null) {
   const owner = useRef<SearchRequest | null>(null);
 
   function scheduleFirstPage(request: SearchRequest) {
-    if (request.controller.signal.aborted || request.timer !== undefined) return;
+    // Keep the loaded pages and their offsets together once the reader has paged.
+    if (request.controller.signal.aborted || request.timer !== undefined || request.loadedOffset > 0) return;
     if (request.busy) {
       // A newer memory change needs one fresh read after the current one settles.
       request.refreshPending = true;
@@ -66,12 +68,16 @@ export function useMemorySearch(url: string | null) {
   async function requestPage(request: SearchRequest, offset: number) {
     if (request.busy || request.controller.signal.aborted) return;
     request.busy = true;
+    if (offset === 0) request.keywordOnly = false;
     setPage(current => current?.url !== request.url
       ? pendingPage(request.url) : { ...current, phase: 'loading', nextOffset: offset });
+    const call = new AbortController();
+    const stop = () => call.abort();
+    request.controller.signal.addEventListener('abort', stop);
+    const timeout = window.setTimeout(stop, SEARCH_TIMEOUT_MS);
     try {
-      const signal = AbortSignal.any([request.controller.signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]);
       const fetchPage = (offset: number) => fetchMemorySearchPage(
-        request.keywordOnly ? `${request.url}&viewer_keyword_only=true` : request.url, offset, signal,
+        request.keywordOnly ? `${request.url}&viewer_keyword_only=true` : request.url, offset, call.signal,
       );
       let result = await fetchPage(offset);
       if (result.meaningSearch === 'unavailable' && !request.keywordOnly && !request.controller.signal.aborted) {
@@ -84,6 +90,7 @@ export function useMemorySearch(url: string | null) {
         }
       }
       if (!request.controller.signal.aborted) {
+        request.loadedOffset = offset;
         setPage(current => {
           if (current?.url !== request.url) return current;
           const rows = offset === 0 ? [] : current.rows;
@@ -102,6 +109,8 @@ export function useMemorySearch(url: string | null) {
         setPage(current => current?.url === request.url ? { ...current, phase: 'error' } : current);
       }
     } finally {
+      window.clearTimeout(timeout);
+      request.controller.signal.removeEventListener('abort', stop);
       request.busy = false;
       if (request.refreshPending) {
         request.refreshPending = false;
@@ -113,7 +122,9 @@ export function useMemorySearch(url: string | null) {
   useEffect(() => {
     setPage(current => current?.url === url ? current : null);
     if (!url) return;
-    const request: SearchRequest = { url, controller: new AbortController(), busy: false, keywordOnly: false, refreshPending: false };
+    const request: SearchRequest = {
+      url, controller: new AbortController(), busy: false, keywordOnly: false, loadedOffset: 0, refreshPending: false,
+    };
     owner.current = request;
     scheduleFirstPage(request);
     return () => {
@@ -139,7 +150,12 @@ export function useMemorySearch(url: string | null) {
     },
     loadMore: () => {
       const request = owner.current;
-      if (!request || request.timer !== undefined || request.url !== current?.url || current.phase === 'loading' || current.nextOffset === null) return;
+      if (!request || request.url !== current?.url || current.phase === 'loading' || current.nextOffset === null) return;
+      if (request.timer !== undefined) {
+        window.clearTimeout(request.timer);
+        request.timer = undefined;
+        request.refreshPending = current.nextOffset > 0;
+      }
       void requestPage(request, current.nextOffset);
     },
   };

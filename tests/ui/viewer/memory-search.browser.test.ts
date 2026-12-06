@@ -111,6 +111,16 @@ async function withViewer(supported: boolean | 'degraded' | 'stream', width: num
         if (offset) return Response.json({ ...empty, meaningSearch: MEANING_SEARCH_STATES[0] });
         return Response.json({ ...empty, observations: Array.from({ length: 21 }, (_, index) => observation(index + 10, `Hybrid ${index + 1}`)) });
       }
+      if (query === 'recover') {
+        if (!memoryUpdated || searchParams.has('viewer_keyword_only')) {
+          return Response.json({ ...empty, observations: [observation(9, 'Keyword while offline')], meaningSearch: MEANING_SEARCH_STATES[0] });
+        }
+        return Response.json({ ...empty, observations: [observation(9, 'Recovered meaning match')] });
+      }
+      if (query === 'timeout') {
+        if (errorAttempts++ === 0) await Bun.sleep(800);
+        return Response.json({ ...empty, observations: [observation(9, 'Retried request')] });
+      }
       if (query === 'retry' && errorAttempts++ === 0) return new Response(null, { status: 503 });
       if (query === '' && searchParams.has('dateStart')) {
         return Response.json({ ...empty, observations: [observation(2, 'Within date range')] });
@@ -161,7 +171,19 @@ for (const [evidence, title] of [
   }, 15_000);
 }
 
-browserIt('reloads the first search page once when the saved memory stream changes', async () => {
+browserIt('refreshes unpaged search results once for a pair of saved-memory events', async () => {
+  await withViewer(true, 1440, async (page, requests, updateMemory) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'needle' });
+    await until(page, `${titles}.includes("Old record 1")`, 'the first result');
+    updateMemory();
+    await until(page, `${titles}.includes("New needle") && ${titles}.includes("Updated record 1")`, 'the updated results');
+    expect(requests.map(request => request.get('offset'))).toEqual(['0', '0']);
+  });
+}, 15_000);
+
+browserIt('keeps the last loaded page and its open record when memory changes', async () => {
   await withViewer(true, 1440, async (page, requests, updateMemory) => {
     await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
     await page.evaluate(`${field}.focus()`);
@@ -169,10 +191,69 @@ browserIt('reloads the first search page once when the saved memory stream chang
     await until(page, `${titles}.includes("Old record 1")`, 'the first result');
     await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more').click()`);
     await until(page, `${titles}.includes("Needle last page")`, 'the second page');
+    const last = `Array.from(${results}.querySelectorAll('.mem-record-row')).find(row => row.querySelector('.mem-row-title')?.textContent === 'Needle last page')`;
+    await page.evaluate(`${last}.click()`);
     updateMemory();
-    await until(page, `${titles}.includes("New needle") && ${titles}.includes("Updated record 1")`, 'the updated results');
-    expect(await page.evaluate(`${titles}.includes("Needle last page")`)).toBe(false);
-    expect(requests.map(request => request.get('offset'))).toEqual(['0', '20', '0']);
+    await Bun.sleep(600);
+    expect(await page.evaluate(`${last}?.getAttribute('aria-expanded')`)).toBe('true');
+    expect(requests.map(request => request.get('offset'))).toEqual(['0', '20']);
+  });
+}, 15_000);
+
+browserIt('honors Load more while a stream refresh is waiting to run', async () => {
+  await withViewer(true, 1440, async (page, requests, updateMemory) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'needle' });
+    await until(page, `${titles}.includes("Old record 1")`, 'the first result');
+    await page.evaluate(`(() => {
+      const schedule = window.setTimeout;
+      window.setTimeout = (callback, delay, ...args) => {
+        const timer = schedule(callback, delay === 300 ? 1000 : delay, ...args);
+        if (delay === 300) window.refreshScheduled = true;
+        return timer;
+      };
+    })()`);
+    updateMemory();
+    await until(page, 'window.refreshScheduled === true', 'the pending live refresh');
+    await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more').click()`);
+    await until(page, `${titles}.includes("Needle last page")`, 'the requested next page');
+    await Bun.sleep(1100);
+    expect(requests.map(request => request.get('offset'))).toEqual(['0', '20']);
+  });
+}, 15_000);
+
+browserIt('tries meaning search again when live refresh starts at offset zero', async () => {
+  await withViewer(true, 1440, async (page, requests, updateMemory) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'recover' });
+    await until(page, `${titles}.includes("Keyword while offline")`, 'the unavailable response');
+    expect(await page.evaluate(`!!${results}.querySelector('.mem-meaning-search')`)).toBe(true);
+    updateMemory();
+    await until(page, `${titles}.includes("Recovered meaning match")`, 'the recovered response');
+    expect(await page.evaluate(`!!${results}.querySelector('.mem-meaning-search')`)).toBe(false);
+    expect(requests.map(request => [request.get('offset'), request.get('viewer_keyword_only')])).toEqual([['0', null], ['0', null]]);
+  });
+}, 15_000);
+
+browserIt('supports browsers without AbortSignal combinators and retries a timed-out call', async () => {
+  await withViewer(true, 1440, async (page, requests) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`(() => {
+      AbortSignal.any = undefined;
+      AbortSignal.timeout = undefined;
+      const schedule = window.setTimeout;
+      window.setTimeout = (callback, delay, ...args) =>
+        schedule(callback, delay === ${CHROMA_SEARCH_BUDGET_MS + 10_000} ? 200 : delay, ...args);
+    })()`);
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'timeout' });
+    await until(page, `${results}?.querySelector('[role=alert]')?.textContent === "Could not search memory."`, 'the timed-out call');
+    expect(requests).toHaveLength(1);
+    await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Retry').click()`);
+    await until(page, `${titles}.includes("Retried request")`, 'the successful retry');
+    expect(requests.map(request => request.get('offset'))).toEqual(['0', '0']);
   });
 }, 15_000);
 
