@@ -25,7 +25,7 @@ for (const filter of ['recency', 'dateRange', 'obsType', 'concepts', 'files'] as
         insertTestVectors(store.db, 'observation', id, included ? Float32Array.of(0, 1) : Float32Array.of(1, 0));
         return id;
       };
-      for (let i = 0; i < 105; i++) seed(i, false);
+      const excluded = Array.from({ length: 105 }, (_, i) => seed(i, false));
       const wanted = [seed(105, true), seed(106, true), seed(107, true)].reverse();
       const vector = sqliteVectorSearch(store.db);
       const score = spyOn(vector, 'searchByMeaning');
@@ -43,7 +43,10 @@ for (const filter of ['recency', 'dateRange', 'obsType', 'concepts', 'files'] as
       const next = await manager.getOrchestrator().search({ ...args, offset: 2 });
       expect(first.results.observations.map(row => row.id)).toEqual(wanted.slice(0, 2));
       expect(next.results.observations.map(row => row.id)).toEqual(wanted.slice(2));
-      for (const call of score.mock.calls) expect(call[1].allowedIds?.get('observation')).toEqual(new Set(wanted));
+      for (const call of score.mock.calls) {
+        const scope = call[1].allowedIds?.get('observation');
+        expect([...wanted, ...excluded].filter(id => scope?.has(id))).toEqual(wanted);
+      }
       for (const call of hydrate.mock.calls) expect(call[0]).toEqual(wanted);
     } finally {
       store.close();

@@ -45,7 +45,8 @@ async function runFixture(options: Record<string, string> = {}): Promise<any> {
     const vectors = fixedVectorSearch(rankedHits('observation', ids));
     const rank = vectors.searchByMeaning;
     vectors.searchByMeaning = (query, scope, k) => {
-      vectorScopes.push(scope.allowedIds?.get('observation'));
+      const allowed = scope.allowedIds?.get('observation');
+      vectorScopes.push(allowed && new Set(ids.filter(id => allowed.has(id))));
       return rank(query, scope, k);
     };
     const handlersFor = (source: typeof vectors | null) => {

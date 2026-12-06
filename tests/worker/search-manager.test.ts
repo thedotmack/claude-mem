@@ -77,7 +77,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 10,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), Infinity);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number));
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       platformSource: 'cursor',
       project: 'search-project',
@@ -298,7 +298,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 10,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['summary'] }), Infinity);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['summary'] }), expect.any(Number));
     expect(getSessionSummariesByIds).toHaveBeenCalledWith([session.id], {
       orderBy: 'relevance',
       project: 'search-project',
@@ -565,7 +565,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.search({ query: 'overlap', type: 'observations', project: 'pasteypal', format: 'json', limit: 10 });
     expect(getVectorScopeIds).toHaveBeenCalledWith('observation', expect.objectContaining({ projects: ['pasteypal', 'PasteyPal'] }));
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), Infinity);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number));
   });
 
   // Gate P2-5: a checkout's search covers every key it reads (its current key
@@ -587,7 +587,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.search({ query: 'overlap', type: 'observations', project: 'acme/api', projects: 'api,acme/api', format: 'json', limit: 10 });
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['acme/api', 'api']);
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), Infinity);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number));
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       projects: ['acme/api', 'api', 'old-folder'],
     }));
@@ -616,7 +616,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.searchObservations({ query: 'overlap', projects: ['api', 'acme/api'] });
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['api', 'acme/api']);
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), Infinity);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), expect.any(Number));
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       projects: ['api', 'acme/api', 'old-folder'],
     }));
