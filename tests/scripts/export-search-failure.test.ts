@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
-import type { ChromaSync } from '../../src/services/sync/ChromaSync.js';
+import type { VectorSearchSource } from '../../src/services/worker/search/strategies/VectorSearchStrategy.js';
+import { MeaningSearchUnavailableError } from '../../src/services/worker/search/errors.js';
+import { fixedVectorSearch } from '../helpers/vector-search.js';
 import { FormattingService } from '../../src/services/worker/FormattingService.js';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
 import { TimelineService } from '../../src/services/worker/TimelineService.js';
@@ -44,10 +46,10 @@ describe('keyword memory exports', () => {
     rmSync(directory, { recursive: true, force: true });
   });
 
-  function worker(chroma: ChromaSync | null) {
+  function worker(vectors: VectorSearchSource | null) {
     const app = express();
     app.use(express.json());
-    const manager = new SearchManager(reader, store, chroma, new FormattingService(), new TimelineService());
+    const manager = new SearchManager(reader, store, vectors, new FormattingService(), new TimelineService());
     new SearchRoutes(manager).setupRoutes(app);
     new DataRoutes({} as any, { getSessionStore: () => store, getChromaSync: () => null } as any,
       {} as any, {} as any, {} as any, Date.now()).setupRoutes(app);
@@ -79,13 +81,14 @@ describe('keyword memory exports', () => {
     }
   }
 
-  const unavailable = { queryChroma: async () => { throw new Error('semantic search unavailable'); } } as ChromaSync;
-  for (const chroma of [null, unavailable]) {
-    describe(chroma ? 'after a semantic search error' : 'without Chroma', () => {
+  const unavailable = fixedVectorSearch();
+  unavailable.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('semantic search unavailable'); };
+  for (const vectors of [null, unavailable]) {
+    describe(vectors ? 'after a semantic search error' : 'when search by meaning is off', () => {
       for (const method of ['searchObservations', 'searchSessions'] as const) {
         it(`preserves the previous export when ${method} fails`, async () => {
           const read = spyOn(reader, method).mockImplementation(() => { throw new Error('fixture read failure'); });
-          const result = await runExport(worker(chroma), 'needle');
+          const result = await runExport(worker(vectors), 'needle');
           expect(read).toHaveBeenCalled();
           expect(result.code).toBe(1);
           expect(result.stderr).toContain('Failed to search: 500');
@@ -95,7 +98,7 @@ describe('keyword memory exports', () => {
       }
 
       it('publishes a genuine zero-match search', async () => {
-        const result = await runExport(worker(chroma), 'unmatched');
+        const result = await runExport(worker(vectors), 'unmatched');
         expect(result.code, result.stderr).toBe(0);
         expect(JSON.parse(readFileSync(output, 'utf8'))).toMatchObject({
           query: 'unmatched', observations: [], sessions: [], summaries: [], prompts: [],

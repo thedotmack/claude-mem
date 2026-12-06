@@ -1,3 +1,5 @@
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
+import { MeaningSearchUnavailableError } from '../../../src/services/worker/search/errors.js';
 import { describe, expect, it } from 'bun:test';
 import { SearchManager, type SearchTelemetryEnvelope } from '../../../src/services/worker/SearchManager.js';
 
@@ -14,11 +16,12 @@ const observation = {
 function fixture(options: {
   semanticMatch?: boolean;
   sqliteFailure?: Error;
-  chromaFailure?: Error;
+  vectorFailure?: Error;
   sessions?: Array<{ id: number }>;
 } = {}) {
   const calls = { observations: 0, sessions: 0 };
   const manager = new SearchManager({
+    getVectorScopeIds: () => undefined,
     searchObservations() { calls.observations++; return []; },
     searchSessions() {
       calls.sessions++;
@@ -32,20 +35,10 @@ function fixture(options: {
     getUserPromptsByIds: () => [],
     getProjectReadKeys: (projects: string[]) => projects,
   } as any, {
-    async queryChroma() {
-      if (options.chromaFailure) throw options.chromaFailure;
-      return options.semanticMatch === false
-        ? { ids: [], distances: [], metadatas: [] }
-        : {
-            ids: [observation.id],
-            distances: [0.1],
-            metadatas: [{
-              sqlite_id: observation.id,
-              doc_type: 'observation',
-              project: 'app',
-              created_at_epoch: observation.created_at_epoch,
-            }],
-          };
+    ...fixedVectorSearch(),
+    async searchByMeaning() {
+      if (options.vectorFailure) throw options.vectorFailure;
+      return options.semanticMatch === false ? [] : rankedHits('observation', [observation.id]);
     },
   } as any, {} as any, {} as any);
   return { manager, calls };
@@ -71,7 +64,7 @@ describe('SearchManager SQLite supplementation failures', () => {
     expect(calls).toEqual({ observations: 1, sessions: 1 });
   });
 
-  it('propagates a failed SQLite search after a successful zero-match Chroma response', async () => {
+  it('propagates a failed SQLite search after a successful zero-match vector search response', async () => {
     const failure = new Error('database disk image is malformed');
     const { manager, calls } = fixture({ semanticMatch: false, sqliteFailure: failure });
     let caught: unknown;
@@ -90,14 +83,14 @@ describe('SearchManager SQLite supplementation failures', () => {
       expect(result.sessions).toEqual(sessions);
       expect(result.totalResults).toBe(1 + sessions.length);
       expect(calls).toEqual({ observations: 1, sessions: 1 });
-      expect(telemetry.search_strategy).toBe(sessions.length ? 'hybrid' : 'chroma');
-      expect(telemetry.chroma_available).toBe(true);
+      expect(telemetry.search_strategy).toBe(sessions.length ? 'hybrid' : 'vector');
+      expect(telemetry.vector_available).toBe(true);
     }
   });
 
-  it('retains the existing tolerant keyword fallback when Chroma itself fails', async () => {
+  it('retains the existing tolerant keyword fallback when vector search itself fails', async () => {
     const { manager, calls } = fixture({
-      chromaFailure: new Error('Chroma connection failed'),
+      vectorFailure: new MeaningSearchUnavailableError('Embedding runtime unavailable'),
       sqliteFailure: new Error('keyword fallback unavailable'),
     });
     const telemetry: SearchTelemetryEnvelope = {};
@@ -105,6 +98,6 @@ describe('SearchManager SQLite supplementation failures', () => {
     expect(result.totalResults).toBe(0);
     expect(calls).toEqual({ observations: 1, sessions: 1 });
     expect(telemetry.search_strategy).toBe('fts');
-    expect(telemetry.chroma_available).toBe(false);
+    expect(telemetry.vector_available).toBe(false);
   });
 });

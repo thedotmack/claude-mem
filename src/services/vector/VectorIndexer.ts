@@ -4,6 +4,7 @@ import {
   deleteVectorsForOtherModels,
   listDocumentsMissingVectors,
   readSearchDocument,
+  searchVectorDatabaseVersion,
   writeDocumentVectors,
   type SearchDocument,
 } from '../sqlite/search-vectors.js';
@@ -17,6 +18,7 @@ export class VectorIndexer {
   private active: Promise<void> | undefined;
   private stopped = false;
   private failure: string | undefined;
+  private counts: { version: string; indexed: number; total: number } | undefined;
   private readonly batchSize: number;
   private readonly debounceMs: number;
 
@@ -44,7 +46,12 @@ export class VectorIndexer {
   }
 
   progress(): { indexed: number; total: number; running: boolean } {
-    return { ...countIndexed(this.db, this.model), running: this.active !== undefined };
+    const version = searchVectorDatabaseVersion(this.db);
+    if (this.counts?.version !== version) {
+      this.counts = { ...countIndexed(this.db, this.model), version };
+    }
+    const { indexed, total } = this.counts;
+    return { indexed, total, running: this.active !== undefined };
   }
 
   unavailableReason(): string | undefined {

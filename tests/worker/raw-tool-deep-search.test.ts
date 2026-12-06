@@ -1,3 +1,5 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
+import { MeaningSearchUnavailableError } from '../../src/services/worker/search/errors.js';
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
@@ -95,17 +97,19 @@ describe('raw-tool search is an explicit deeper tier', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it('surfaces a SQLite failure in the Chroma-empty supplement instead of probing raw evidence', async () => {
+  it('surfaces a SQLite failure in the empty vector supplement instead of probing raw evidence', async () => {
     spyOn(search, 'searchObservations').mockImplementation(() => { throw new Error('fixture read failure'); });
-    manager = new SearchManager(search, store, { queryChroma: async () => ({ ids: [], distances: [], metadatas: [] }) } as any,
+    manager = new SearchManager(search, store, fixedVectorSearch(),
       new FormattingService(), {} as any);
     const probe = spyOn(search, 'searchToolUses');
     await expect(manager.search(args)).rejects.toThrow('fixture read failure');
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it('does not treat a Chroma failure followed by empty keyword results as cleanly empty', async () => {
-    manager = new SearchManager(search, store, { queryChroma: async () => { throw new Error('fixture Chroma unavailable'); } } as any,
+  it('does not treat a model failure followed by empty keyword results as cleanly empty', async () => {
+    const vectors = fixedVectorSearch();
+    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('fixture model unavailable'); };
+    manager = new SearchManager(search, store, vectors,
       new FormattingService(), {} as any);
     const probe = spyOn(search, 'searchToolUses');
     expect((await manager.search(args)).deep.status).toBe('observation_error');

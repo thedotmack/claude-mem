@@ -25,6 +25,9 @@ import {
 } from './connection.js';
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { pageMatchingRows } from './stream-rows.js';
+import type { DocKind } from '../vector/doc-kind.js';
+
+type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
 
 /**
  * The sync triggers each external-content index depends on. SQLite drops a
@@ -331,7 +334,7 @@ export class SessionSearch {
   }
 
   private buildFilterClause(
-    filters: SearchFilters,
+    filters: VectorScopeFilters,
     params: any[],
     tableAlias: string = 'o'
   ): string {
@@ -708,6 +711,49 @@ export class SessionSearch {
     }
   }
 
+  /** Filter vector candidates using the same canonical row predicates as SQLite search. */
+  getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): Set<number> | undefined {
+    const params: any[] = [];
+    if (kind === 'prompt') {
+      const conditions = this.promptFilterConditions(filters, params);
+      if (conditions.length === 0) return undefined;
+      const rows = this.db.query<{ id: number }, any[]>(`
+        SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id
+        WHERE ${conditions.join(' AND ')}
+      `).all(...params);
+      return new Set(rows.map(row => row.id));
+    }
+
+    const scoped = kind === 'summary' ? { ...filters, type: undefined, concepts: undefined } : filters;
+    const alias = kind === 'summary' ? 's' : 'o';
+    const where = this.buildFilterClause(scoped, params, alias);
+    if (!where) return undefined;
+    const table = kind === 'summary' ? 'session_summaries' : 'observations';
+    const rows = this.db.query<{ id: number }, any[]>(`SELECT ${alias}.id FROM ${table} ${alias} WHERE ${where}`).all(...params);
+    return new Set(rows.map(row => row.id));
+  }
+
+  private substringOrder(
+    query: string,
+    alias: 'o' | 's',
+    orderBy: SearchOptions['orderBy'],
+    weights: Record<string, number>,
+  ): { sql: string; params: string[] } {
+    if (orderBy !== 'relevance' || !SessionSearch.UNSEGMENTED_SCRIPT.test(query)) {
+      if (alias === 'o') return { sql: this.buildOrderClause(orderBy, false), params: [] };
+      const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
+      return { sql: `ORDER BY ${alias}.created_at_epoch ${direction}, ${alias}.id ${direction}`, params: [] };
+    }
+    const terms = SessionSearch.buildSubstringClause(query, [`${alias}.id`]).params;
+    const score = Object.entries(weights).map(([column, weight]) =>
+      `${weight} * COALESCE(${alias}.${column} LIKE term.value ESCAPE '\\', 0)`,
+    ).join(' + ');
+    return {
+      sql: `ORDER BY (SELECT SUM(${score}) FROM json_each(?) term) DESC, ${alias}.created_at_epoch DESC, ${alias}.id DESC`,
+      params: [JSON.stringify(terms)],
+    };
+  }
+
   private searchObservationsBySubstring(
     query: string,
     filters: SearchFilters,
@@ -720,17 +766,18 @@ export class SessionSearch {
     ]);
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
+    const order = this.substringOrder(query, 'o', orderBy, { title: 3, subtitle: 2, narrative: 1, facts: 1, text: 0.5 });
 
     const sql = `
       SELECT o.*, o.discovery_tokens
       FROM observations o
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
-      ${this.buildOrderClause(orderBy, false)}
+      ${order.sql}
       LIMIT ? OFFSET ?
     `;
 
-    return this.db.prepare(sql).all(...match.params, ...filterParams, limit, offset) as ObservationSearchResult[];
+    return this.db.prepare(sql).all(...match.params, ...filterParams, ...order.params, limit, offset) as ObservationSearchResult[];
   }
 
   private searchSessionsBySubstring(
@@ -748,20 +795,20 @@ export class SessionSearch {
     delete filterOptions.concepts;
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filterOptions, filterParams, 's');
-    const orderClause = orderBy === 'date_asc'
-      ? 'ORDER BY s.created_at_epoch ASC, s.id ASC'
-      : 'ORDER BY s.created_at_epoch DESC, s.id DESC';
+    const order = this.substringOrder(query, 's', orderBy, {
+      request: 3, learned: 2, completed: 2, investigated: 1, next_steps: 1, notes: 1,
+    });
 
     const sql = `
       SELECT s.*, s.discovery_tokens
       FROM session_summaries s
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
-      ${orderClause}
+      ${order.sql}
       LIMIT ? OFFSET ?
     `;
 
-    return this.db.prepare(sql).all(...match.params, ...filterParams, limit, offset) as SessionSummarySearchResult[];
+    return this.db.prepare(sql).all(...match.params, ...filterParams, ...order.params, limit, offset) as SessionSummarySearchResult[];
   }
 
   searchObservations(query: string | undefined, options: SearchOptions = {}): ObservationSearchResult[] {
@@ -1168,10 +1215,7 @@ export class SessionSearch {
     return this.db.prepare(sql).all(...params) as ObservationSearchResult[];
   }
 
-  searchUserPrompts(query: string | undefined, options: SearchOptions = {}): UserPromptSearchResult[] {
-    const params: any[] = [];
-    const { limit = 20, offset = 0, orderBy = 'relevance', ...filters } = options;
-
+  private promptFilterConditions(filters: VectorScopeFilters, params: any[]): string[] {
     const baseConditions: string[] = [];
     const projects = scopedProjects(filters);
     if (projects.length > 0) {
@@ -1196,6 +1240,13 @@ export class SessionSearch {
         params.push(resolveDateBound(end, 'end'));
       }
     }
+    return baseConditions;
+  }
+
+  searchUserPrompts(query: string | undefined, options: SearchOptions = {}): UserPromptSearchResult[] {
+    const params: any[] = [];
+    const { limit = 20, offset = 0, orderBy = 'relevance', ...filters } = options;
+    const baseConditions = this.promptFilterConditions(filters, params);
 
     if (!query) {
       if (baseConditions.length === 0) {

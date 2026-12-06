@@ -38,7 +38,7 @@ export class SQLiteSearchStrategy {
     let sessions: SessionSummarySearchResult[] = [];
     let prompts: UserPromptSearchResult[] = [];
 
-    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange };
+    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files };
 
     logger.debug('SEARCH', 'SQLiteSearchStrategy: SQLite query', {
       searchType,
@@ -81,7 +81,7 @@ export class SQLiteSearchStrategy {
 
     return {
       results: { observations, sessions, prompts },
-      usedChroma: false,
+      usedVector: false,
       strategy: 'sqlite'
     };
   }

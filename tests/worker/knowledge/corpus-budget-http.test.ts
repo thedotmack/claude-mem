@@ -11,8 +11,7 @@ const fixture = String.raw`
   import { CorpusBuilder } from './src/services/worker/knowledge/CorpusBuilder.ts';
   import { CorpusStore } from './src/services/worker/knowledge/CorpusStore.ts';
   import { CorpusRoutes } from './src/services/worker/http/routes/CorpusRoutes.ts';
-  import { ChromaSync } from './src/services/sync/ChromaSync.ts';
-  import { ChromaMcpManager } from './src/services/sync/ChromaMcpManager.ts';
+  import { fixedVectorSearch, rankedHits } from './tests/helpers/vector-search.ts';
   const store = new SessionStore(':memory:');
   const sid = store.createSDKSession('corpus-budget-content', 'budget-project', 'ask');
   store.ensureMemorySessionIdRegistered(sid, 'corpus-budget-memory');
@@ -24,22 +23,18 @@ const fixture = String.raw`
       narrative: 'Recorded fact for module ' + n, facts: ['module-' + n],
       concepts: [], files_read: [], files_modified: []
     }, n + 1, 0, epoch - n * 1000).id;
-    docs.push({ id: 'obs_' + id + '_narrative', metadata: {
-      doc_type: 'observation', sqlite_id: id, project: 'budget-project', created_at_epoch: epoch - n * 1000
-    } });
+    docs.push(id);
   }
   const calls = [];
-  // Only ranked transport results are controlled. The real ChromaSync handles
-  // transport counts, metadata filters and fragment deduplication.
-  ChromaMcpManager.getInstance().callTool = async (tool, args) => {
-    if (tool === 'chroma_create_collection') return {};
-    if (tool !== 'chroma_query_documents') throw new Error('Unexpected vector tool: ' + tool);
-    calls.push(args);
-    const hits = docs.slice(0, args.n_results);
-    return { ids: [hits.map(d => d.id)], metadatas: [hits.map(d => d.metadata)], distances: [hits.map((_, n) => n / 1000)] };
-  };
   const corpusStore = new CorpusStore();
-  const vector = process.env.CORPUS_VECTOR === '1' ? new ChromaSync('budget-project') : null;
+  const vector = process.env.CORPUS_VECTOR === '1' ? fixedVectorSearch(rankedHits('observation', docs)) : null;
+  if (vector) {
+    const rank = vector.searchByMeaning;
+    vector.searchByMeaning = (query, scope, k) => {
+      calls.push(k);
+      return rank(query, scope, k);
+    };
+  }
   const builder = new CorpusBuilder(store, new SearchOrchestrator(new SessionSearch(store.db), store, vector), corpusStore);
   const app = express(); app.use(express.json());
   new CorpusRoutes(corpusStore, builder, {}).setupRoutes(app);
@@ -98,6 +93,7 @@ describe('corpus observation budget through registered HTTP routes', () => {
       { name: 'semantic-small', project: 'budget-project', query: 'unindexed meaning request', limit: 4 },
     ]);
     expect(result.available).toBe(520);
+    expect(result.calls).toEqual([300, 1000, 100]);
     expect(result.requests[0].status).toBe(200);
     expect(result.requests[0].count).toBe(150);
     expect(result.requests[0].persisted).toBe(150);

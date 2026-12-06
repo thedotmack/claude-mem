@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
+import type { VectorSearchHit } from '../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
+import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
-import { ChromaSearchStrategy } from '../../../src/services/worker/search/strategies/ChromaSearchStrategy.js';
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 
 const DAY = 86_400_000;
@@ -21,34 +22,34 @@ function fixture(dates: Dates[], observationsOnly = false) {
   store = new SessionStore(':memory:');
   const sid = store.createSDKSession('content', PROJECT, 'ask');
   store.ensureMemorySessionIdRegistered(sid, 'memory');
-  const docs: Array<{ id: number; meta: { doc_type: string; created_at_epoch: number; sqlite_id: number; project: string } }> = [];
+  const hits: VectorSearchHit[] = [];
   store.db.transaction(() => {
     for (const [index, date] of dates.entries()) {
       const observation = store.storeObservation('memory', PROJECT, {
         type: 'discovery', title: `Memory ${index + 1}`, subtitle: null, narrative: 'A paraphrased result',
         facts: [], concepts: [], files_read: [], files_modified: [],
-      }, index + 1, 0, date.stored);
-      docs.push({ id: observation.id, meta: { sqlite_id: observation.id, doc_type: 'observation', project: PROJECT, created_at_epoch: date.indexed } });
+      }, index + 1, 0, date.indexed);
+      hits.push(...rankedHits('observation', [observation.id], () => index / 1000));
+      store.db.run('UPDATE observations SET created_at_epoch = ? WHERE id = ?', [date.stored, observation.id]);
       if (observationsOnly) continue;
       const summary = store.storeSummary('memory', PROJECT, {
         request: `Task ${index + 1}`, investigated: null, learned: null, completed: null, next_steps: null, notes: null,
-      }, index + 1, 0, date.stored);
-      docs.push({ id: summary.id, meta: { sqlite_id: summary.id, doc_type: 'session_summary', project: PROJECT, created_at_epoch: date.indexed } });
+      }, index + 1, 0, date.indexed);
+      hits.push(...rankedHits('summary', [summary.id], () => index / 1000));
+      store.db.run('UPDATE session_summaries SET created_at_epoch = ? WHERE id = ?', [date.stored, summary.id]);
       const promptId = Number(store.db.prepare(`INSERT INTO user_prompts
         (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch)
-        VALUES (?, ?, ?, ?, ?, ?)`).run(sid, 'content', index + 1, `Question ${index + 1}`, new Date(date.stored).toISOString(), date.stored).lastInsertRowid);
-      docs.push({ id: promptId, meta: { sqlite_id: promptId, doc_type: 'user_prompt', project: PROJECT, created_at_epoch: date.indexed } });
+        VALUES (?, ?, ?, ?, ?, ?)`).run(sid, 'content', index + 1, `Question ${index + 1}`, new Date(date.indexed).toISOString(), date.indexed).lastInsertRowid);
+      hits.push(...rankedHits('prompt', [promptId], () => index / 1000));
+      store.db.run('UPDATE user_prompts SET created_at_epoch = ? WHERE id = ?', [date.stored, promptId]);
     }
   })();
-  // Only vector ranking and its stale date copy are controlled. SQLite row
-  // filtering, hydration, paging, fallback and timeline formatting are real.
   const windows: number[] = [];
-  const chroma = Object.create(ChromaSync.prototype) as ChromaSync;
-  chroma.queryChroma = async (_query, limit, _where, progress) => {
-    windows.push(limit);
-    const selected = docs.slice(0, limit);
-    if (progress) progress.exhausted = docs.length < limit;
-    return { ids: selected.map(doc => doc.id), metadatas: selected.map(doc => doc.meta), distances: selected.map((_, index) => index / 1000) };
+  const vectors = fixedVectorSearch(hits);
+  const rank = vectors.searchByMeaning;
+  vectors.searchByMeaning = async (query, scope, k) => {
+    windows.push(k);
+    return rank(query, scope, k);
   };
   const hydrated: number[] = [];
   const getObservations = store.getObservationsByIds.bind(store);
@@ -56,8 +57,9 @@ function fixture(dates: Dates[], observationsOnly = false) {
     hydrated.push(...ids);
     return getObservations(ids, options);
   };
-  const manager = new SearchManager(new SessionSearch(store.db), store, chroma, new FormattingService(), new TimelineService());
-  return { chroma, manager, windows, hydrated };
+  const sqlite = new SessionSearch(store.db);
+  const manager = new SearchManager(sqlite, store, vectors, new FormattingService(), new TimelineService());
+  return { vectors, sqlite, manager, windows, hydrated };
 }
 
 describe('semantic date filtering against current SQLite rows', () => {
@@ -65,7 +67,7 @@ describe('semantic date filtering against current SQLite rows', () => {
     it(`uses current dates and inclusive explicit bounds through ${pipeline}`, async () => {
       const start = Date.UTC(2020, 5, 1);
       const end = start + DAY;
-      const { chroma, manager } = fixture([
+      const { manager } = fixture([
         { stored: start - 1, indexed: start },
         { stored: start + 1000, indexed: start - DAY },
         { stored: end + 1, indexed: end },
@@ -77,7 +79,7 @@ describe('semantic date filtering against current SQLite rows', () => {
         ? await manager.search({ ...args, format: 'json' })
         : pipeline === 'orchestrator'
           ? (await manager.getOrchestrator().search(args)).results
-          : (await new ChromaSearchStrategy(chroma, store).search(args)).results;
+          : (await manager.getOrchestrator().searchVector(args)).results;
       for (const category of CATEGORIES) expect(result[category].map((row: { id: number }) => row.id)).toEqual([2, 4, 5]);
     });
   }
@@ -85,54 +87,52 @@ describe('semantic date filtering against current SQLite rows', () => {
   it('uses current dates for the default recency window', async () => {
     const now = Date.now();
     const old = now - 120 * DAY;
-    const { chroma } = fixture([{ stored: old, indexed: now }, { stored: now, indexed: old }]);
-    const result = await new ChromaSearchStrategy(chroma, store).search({ query: QUERY, project: PROJECT });
+    const { manager, vectors, sqlite } = fixture([{ stored: old, indexed: now }, { stored: now, indexed: old }]);
+    const result = await manager.getOrchestrator().searchVector({ query: QUERY, project: PROJECT });
     for (const category of CATEGORIES) expect(result.results[category].map(row => row.id)).toEqual([2]);
   });
 
   it('keeps disabled and explicitly unrestricted date windows', async () => {
     const now = Date.now();
     const old = now - 120 * DAY;
-    const { chroma } = fixture([{ stored: old, indexed: now }, { stored: now, indexed: old }]);
+    const { manager, vectors, sqlite } = fixture([{ stored: old, indexed: now }, { stored: now, indexed: old }]);
     for (const options of [{ ignoreDefaultRecencyWindow: true }, { dateRange: {} }]) {
-      const result = await new ChromaSearchStrategy(chroma, store).search({ query: QUERY, project: PROJECT, orderBy: 'relevance', ...options });
+      const result = await manager.getOrchestrator().searchVector({ query: QUERY, project: PROJECT, orderBy: 'relevance', ...options });
       for (const category of CATEGORIES) expect(result.results[category].map(row => row.id)).toEqual([1, 2]);
     }
-    const disabled = await new ChromaSearchStrategy(chroma, store, 0).search({ query: QUERY, project: PROJECT, orderBy: 'relevance' });
+    const disabled = await new SearchOrchestrator(sqlite, store, vectors, 0).searchVector({ query: QUERY, project: PROJECT, orderBy: 'relevance' });
     for (const category of CATEGORIES) expect(disabled.results[category].map(row => row.id)).toEqual([1, 2]);
   });
 
-  it('widens past stale in-window metadata before applying offset and limit', async () => {
+  it('applies current date bounds before scoring and paging', async () => {
     const now = Date.now();
     const old = now - 120 * DAY;
-    const { chroma, windows, hydrated } = fixture([
+    const { manager, windows, hydrated } = fixture([
       { stored: now, indexed: old },
       ...Array.from({ length: 100 }, () => ({ stored: old, indexed: now })),
       { stored: now, indexed: old },
       { stored: now, indexed: old },
     ], true);
-    const result = await new ChromaSearchStrategy(chroma, store).search({ query: QUERY, project: PROJECT,
+    const result = await manager.getOrchestrator().searchVector({ query: QUERY, project: PROJECT,
       searchType: 'observations', orderBy: 'relevance', offset: 1, limit: 2 });
     expect(result.results.observations.map(row => row.id)).toEqual([102, 103]);
-    expect(windows).toEqual([100, 200]);
-    expect(hydrated).toHaveLength(103);
+    expect(windows).toEqual([100]);
+    expect(hydrated).toEqual([1, 102, 103]);
     expect(new Set(hydrated).size).toBe(hydrated.length);
-    expect(result.semanticBudgetReached).toBeUndefined();
   });
 
-  it('retains the finite semantic work cap when current dates reject the entire prefix', async () => {
+  it('finds the eligible row even when every high-ranked row is too old', async () => {
     const now = Date.now();
     const old = now - 120 * DAY;
-    const { chroma, windows, hydrated } = fixture([
+    const { manager, windows, hydrated } = fixture([
       ...Array.from({ length: 1600 }, () => ({ stored: old, indexed: now })),
       { stored: now, indexed: old },
     ], true);
-    const result = await new ChromaSearchStrategy(chroma, store).search({ query: QUERY, project: PROJECT,
+    const result = await manager.getOrchestrator().searchVector({ query: QUERY, project: PROJECT,
       searchType: 'observations', orderBy: 'relevance', limit: 1 });
-    expect(result.results.observations).toEqual([]);
-    expect(result.semanticBudgetReached).toBe(true);
-    expect(windows).toEqual([100, 200, 400, 800, 1600]);
-    expect(hydrated).toHaveLength(1600);
+    expect(result.results.observations.map(row => row.id)).toEqual([1601]);
+    expect(windows).toEqual([100]);
+    expect(hydrated).toEqual([1601]);
     expect(new Set(hydrated).size).toBe(hydrated.length);
   });
 

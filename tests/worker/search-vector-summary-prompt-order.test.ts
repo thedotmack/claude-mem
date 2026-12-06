@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 import { describe, expect, it } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
@@ -7,19 +8,7 @@ import { TimelineService } from '../../src/services/worker/TimelineService.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-function chromaRanking(ids: number[], docType: string, epochOf: (id: number) => number) {
-  return {
-    async queryChroma() {
-      return {
-        ids,
-        distances: ids.map((_, i) => i / 10),
-        metadatas: ids.map(id => ({ doc_type: docType, created_at_epoch: epochOf(id) })),
-      };
-    },
-  };
-}
-
-describe('SearchManager Chroma hydration keeps relevance order for summaries and prompts', () => {
+describe('SearchManager vector search hydration keeps relevance order for summaries and prompts', () => {
   it('returns the most relevant (older) session summary first', async () => {
     const store = new SessionStore(':memory:');
     const now = Date.now();
@@ -38,7 +27,7 @@ describe('SearchManager Chroma hydration keeps relevance order for summaries and
     const ranking = [exact, ...newer];
     const epochOf = (id: number) => (store.getSessionSummariesByIds([id])[0] as any).created_at_epoch;
 
-    const manager = new SearchManager(new SessionSearch(store.db), store, chromaRanking(ranking, 'session_summary', epochOf) as any, new FormattingService(), new TimelineService());
+    const manager = new SearchManager(new SessionSearch(store.db), store, fixedVectorSearch(rankedHits('summary', ranking)), new FormattingService(), new TimelineService());
 
     const top = await manager.search({ query: 'retry limit queue', type: 'sessions', limit: 1, format: 'json' });
     expect(top.sessions.map((s: any) => s.id)).toEqual([exact]);
@@ -60,7 +49,7 @@ describe('SearchManager Chroma hydration keeps relevance order for summaries and
     const ranking = [exact, ...newer];
     const epochOf = (id: number) => (store.getUserPromptsByIds([id])[0] as any).created_at_epoch;
 
-    const manager = new SearchManager(new SessionSearch(store.db), store, chromaRanking(ranking, 'user_prompt', epochOf) as any, new FormattingService(), new TimelineService());
+    const manager = new SearchManager(new SessionSearch(store.db), store, fixedVectorSearch(rankedHits('prompt', ranking)), new FormattingService(), new TimelineService());
 
     const top = await manager.search({ query: 'retry limit queue', type: 'prompts', limit: 1, format: 'json' });
     expect(top.prompts.map((p: any) => p.id)).toEqual([exact]);

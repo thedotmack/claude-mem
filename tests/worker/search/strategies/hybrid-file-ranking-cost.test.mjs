@@ -2,35 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { HybridSearchStrategy } from '../../../../src/services/worker/search/strategies/HybridSearchStrategy.js';
 
-function fixture(ids, ranking, hydrate = ids => [...ids].reverse().map(id => ({ id, created_at_epoch: id }))) {
-  let requested;
+function fixture(ids, ranking) {
   const observations = ids.map(id => ({ id, created_at_epoch: id }));
   const sessions = [{ id: 8 }];
   const strategy = new HybridSearchStrategy(
-    { queryChroma: async () => ({ ids: ranking }) },
-    {
-      getProjectReadKeys: projects => projects,
-      getObservationsByIds: (ids, options) => { requested = [...ids]; return hydrate(ids, options); },
-    },
+    { searchByMeaning: async () => ranking.map(id => ({ id, kind: 'observation', distance: 0, similarity: 1 })) },
+    { getProjectReadKeys: projects => projects },
     { findByFile: () => ({ observations, sessions }) },
   );
-  return { strategy, sessions, requested: () => requested };
+  return { strategy, sessions };
 }
 
 test('semantic ranks precede remaining metadata matches without duplicates', async () => {
   const f = fixture([1, 2, 3, 4, 2], [3, 3, 999, 1]);
   const result = await f.strategy.findByFile('src/main.ts', { limit: 10 });
-  assert.deepEqual(f.requested(), [3, 1, 2, 4]);
   assert.deepEqual(result.observations.map(row => row.id), [3, 1, 2, 4]);
   assert.equal(result.sessions, f.sessions);
-  assert.equal(result.usedChroma, true);
+  assert.equal(result.usedVector, true);
 });
 
 test('an explicit date order keeps the storage ordering', async () => {
-  const f = fixture([1, 2, 3], [3, 1], (ids, options) => {
-    assert.equal(options.orderBy, 'date_asc');
-    return [...ids].sort((a, b) => a - b).map(id => ({ id }));
-  });
+  const f = fixture([1, 2, 3], [3, 1]);
   const result = await f.strategy.findByFile('src/main.ts', { limit: 10, orderBy: 'date_asc' });
   assert.deepEqual(result.observations.map(row => row.id), [1, 2, 3]);
 });
@@ -39,7 +31,7 @@ test('empty semantic intersection retains metadata fallback ordering and limit',
   const f = fixture([1, 3, 2], [999]);
   const result = await f.strategy.findByFile('src/main.ts', { limit: 2 });
   assert.deepEqual(result.observations.map(row => row.id), [3, 2]);
-  assert.equal(result.usedChroma, false);
+  assert.equal(result.usedVector, false);
 });
 
 test('large file histories retain every metadata match and the semantic prefix', async () => {

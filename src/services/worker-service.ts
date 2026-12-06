@@ -191,6 +191,8 @@ import { ClassifiedProviderError, isClassified, type ProviderErrorClass } from '
 import { PaginationHelper } from './worker/PaginationHelper.js';
 import { SettingsManager } from './worker/SettingsManager.js';
 import { SearchManager } from './worker/SearchManager.js';
+import { VectorCache } from './vector/VectorCache.js';
+import { VectorSearchStrategy } from './worker/search/strategies/VectorSearchStrategy.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from './worker/search/types.js';
 import { FormattingService } from './worker/FormattingService.js';
 import { TimelineService } from './worker/TimelineService.js';
@@ -1384,7 +1386,12 @@ export class WorkerService implements WorkerRef {
       }
 
       logger.info('WORKER', 'Initializing search services...');
-      this.dbManager.getMeaningSearch()?.indexer.start();
+      const meaningSearch = this.dbManager.getMeaningSearch();
+      meaningSearch?.indexer.start();
+      const vectorSearch = meaningSearch && new VectorSearchStrategy({
+        ...meaningSearch,
+        cache: new VectorCache(this.dbManager.getConnection(), meaningSearch.model),
+      });
       const formattingService = new FormattingService();
       const timelineService = new TimelineService();
       const parsedRecencyWindowMs = parseSearchRecencyWindowMs(settings.CLAUDE_MEM_SEARCH_RECENCY_DAYS);
@@ -1403,7 +1410,7 @@ export class WorkerService implements WorkerRef {
       const searchManager = new SearchManager(
         this.dbManager.getSessionSearch(),
         this.dbManager.getSessionStore(),
-        this.dbManager.getChromaSync(),
+        vectorSearch,
         formattingService,
         timelineService,
         searchRecencyWindowMs,

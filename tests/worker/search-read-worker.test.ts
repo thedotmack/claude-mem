@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 import { describe, expect, it, mock } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawn } from 'node:child_process';
@@ -182,12 +183,7 @@ describe('SearchManager keyword-read delegation', () => {
       files_read: '[]', files_modified: '[]', prompt_number: 1, discovery_tokens: 0,
       created_at: new Date().toISOString(), created_at_epoch: Date.now(),
     };
-    const chromaSync = {
-      queryChroma: mock(() => Promise.resolve({
-        ids: [observation.id], distances: [0.1],
-        metadatas: [{ sqlite_id: observation.id, doc_type: 'observation', project: 'searchproj', created_at_epoch: observation.created_at_epoch }],
-      })),
-    };
+    const vectors = fixedVectorSearch(rankedHits('observation', [observation.id]));
     const sessionStore = {
       getProjectReadKeys: (projects: string[]) => projects,
       getObservationsByIds: mock(() => [observation]),
@@ -200,9 +196,9 @@ describe('SearchManager keyword-read delegation', () => {
       searchUserPrompts: async () => [],
     };
     const manager = new SearchManager(
-      { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
+      { getVectorScopeIds: () => undefined, searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
       sessionStore as any,
-      chromaSync as any,
+      vectors,
       {} as any, {} as any, undefined, rejectingReader,
     );
 

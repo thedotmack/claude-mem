@@ -4,6 +4,7 @@ import { logger } from '../utils/logger.js';
 import { projectMemoryContent } from '../shared/progressive-search.js';
 import { retainTextHeadTail } from '../shared/text-truncation.js';
 import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../shared/memory-save-refusal.js';
+import { isMeaningSearchState, meaningSearchNotice } from '../services/vector/meaning-search-state.js';
 
 export type McpTextPurpose = 'save' | 'observation-add' | 'event' | 'search' | 'server-search' | 'server-timeline' | 'context' | 'job'
   | 'observations' | 'tool-uses' | 'corpus-list' | 'corpus-build' | 'corpus-prime' | 'corpus-query' | 'review-stack' | 'review-import';
@@ -229,6 +230,12 @@ export function formatMcpPayload(purpose: McpTextPurpose, payload: unknown): Mcp
         + (included.length < results.length ? `\n${results.length - included.length} results omitted to fit the response budget; narrow the query or page the search.` : '')
         + `\n${next}` : 'No matching memories found.';
       if (deepText) text += '\n\n' + deepText;
+      if (!server) {
+        const { state, indexed, total } = record(data.meaningSearch);
+        if (isMeaningSearchState(state) && state !== 'ready' && typeof indexed === 'number' && typeof total === 'number') {
+          text = `${meaningSearchNotice({ state, indexed, total })}\n${text}`;
+        }
+      }
       break;
     }
     case 'context':

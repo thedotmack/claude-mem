@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../../../helpers/vector-search.js';
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
 import type { Request, Response } from 'express';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -210,17 +211,8 @@ describe('/api/context/semantic observation filters', () => {
         files_read: [], files_modified: [],
       }, index + 1, 0, now - index * 1000, undefined, { skipTitleDedup: true }).id);
     }
-    const chroma = {
-      async queryChroma(_query: string, limit: number) {
-        const ranked = ids.slice(0, limit);
-        return {
-          ids: ranked, distances: ranked.map(() => 0.1),
-          metadatas: ranked.map(id => ({ sqlite_id: id, doc_type: 'observation',
-            project: 'filter-project', created_at_epoch: now })),
-        };
-      },
-    };
-    manager = new SearchManager(new SessionSearch(store.db), store, chroma as any, {} as any, {} as any);
+    const vectors = fixedVectorSearch(rankedHits('observation', ids));
+    manager = new SearchManager(new SessionSearch(store.db), store, vectors, {} as any, {} as any);
   });
 
   afterEach(() => {

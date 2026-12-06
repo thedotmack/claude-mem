@@ -1,5 +1,6 @@
 
 import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult, SearchOptions, DateRange } from '../../sqlite/types.js';
+import type { DocKind } from '../../vector/doc-kind.js';
 
 export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult, SearchOptions, DateRange };
 
@@ -7,7 +8,7 @@ export const SEARCH_CONSTANTS = {
   RECENCY_WINDOW_MS: 90 * 24 * 60 * 60 * 1000,
   DEFAULT_LIMIT: 20,
   CHROMA_BATCH_SIZE: 100,
-  // Keyword (FTS5) rows a relevance search fuses with Chroma's, at least: the
+  // Keyword (FTS5) rows a relevance search fuses with the vector leg, at least: the
   // server's HYBRID_LEG_CANDIDATES. A deeper page reads to its end.
   KEYWORD_LEG_CANDIDATES: 100
 } as const;
@@ -57,6 +58,17 @@ export type ChromaDocType = 'observation' | 'session_summary' | 'user_prompt';
 export const SEARCH_CATEGORIES = ['observations', 'sessions', 'prompts'] as const;
 
 export type SearchCategory = typeof SEARCH_CATEGORIES[number];
+
+export const SEARCH_CATEGORY_KIND: Record<SearchCategory, DocKind> = {
+  observations: 'observation', sessions: 'summary', prompts: 'prompt',
+};
+
+export function vectorCandidateCount(offset: number, limit: number): number {
+  return Math.max(100, 2 * (offset + limit));
+}
+
+export const SEARCH_FALLBACK_REASONS = ['none', 'vector_off', 'vector_unavailable', 'vector_timeout', 'vector_zero_results'] as const;
+export type SearchFallbackReason = typeof SEARCH_FALLBACK_REASONS[number];
 
 export type SearchSelection = SearchCategory | SearchCategory[] | 'all';
 
@@ -109,21 +121,18 @@ export interface ExtendedSearchOptions extends SearchOptions {
   files?: string | string[];
   format?: 'text' | 'json';
   /**
-   * Skip the implicit 90-day window Chroma results get when no dateRange is given. Corpus
+   * Skip the implicit 90-day window semantic results get when no dateRange is given. Corpus
    * builds set it: a corpus is defined by its stored filter, so a date-less corpus must not
    * lose everything older than 90 days each time it is rebuilt.
    */
   ignoreDefaultRecencyWindow?: boolean;
   /**
-   * Return every row hydrated from the Chroma windows already read, in Chroma's
-   * order, not only the requested page. Relevance search fuses this window
-   * with the keyword rows, so the fused order does not depend on the page and
-   * costs no further Chroma reads.
+   * Give reciprocal rank fusion the full vector candidate window.
    */
   keepCandidateWindow?: boolean;
 }
 
-export type SearchStrategyHint = 'chroma' | 'sqlite' | 'hybrid' | 'auto';
+export type SearchStrategyHint = 'vector' | 'sqlite' | 'hybrid' | 'auto';
 
 export interface StrategySearchOptions extends ExtendedSearchOptions {
   query?: string;
@@ -132,10 +141,8 @@ export interface StrategySearchOptions extends ExtendedSearchOptions {
 
 export interface StrategySearchResult {
   results: SearchResults;
-  usedChroma: boolean;
+  usedVector: boolean;
   strategy: SearchStrategyHint;
-  /** The bounded semantic prefix was insufficient; keyword hits may fill its remaining slots. */
-  semanticBudgetReached?: boolean;
 }
 
 export interface CombinedResult {

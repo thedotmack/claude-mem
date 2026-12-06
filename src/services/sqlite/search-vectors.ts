@@ -147,6 +147,14 @@ export interface VectorMatrix {
   values: Int8Array;
 }
 
+/** Read local writes and other connections' commits with one SQLite statement. */
+export function searchVectorDatabaseVersion(db: Database): string {
+  const version = db.query<{ writes: number; external: number }, []>(`
+    SELECT total_changes() AS writes, (SELECT data_version FROM pragma_data_version) AS external
+  `).get()!;
+  return `${version.writes}:${version.external}`;
+}
+
 interface VectorRow {
   doc_id: number;
   chunk: number;

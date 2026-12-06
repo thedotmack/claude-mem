@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../../../helpers/vector-search.js';
 // GET /api/search/by-file passed `projects` straight from the query string.
 // With Chroma off, a comma-separated value reached SessionSearch as a string
 // and threw (scopedProjects called .map on it). With Chroma on, the hybrid
@@ -62,14 +63,10 @@ const titleFormatter = {
 
 // Ranks every stored observation; the hybrid strategy keeps only the rows its
 // SQLite file lookup matched.
-function fakeChromaSync() {
-  return {
-    queryChroma: mock(async () => ({
-      ids: (store.db.prepare('SELECT id FROM observations ORDER BY id DESC').all() as Array<{ id: number }>).map(row => row.id),
-      distances: [],
-      metadatas: [],
-    })),
-  };
+function fakeVectors() {
+  const ranked = store.db.query<{ id: number }, []>('SELECT id FROM observations ORDER BY id DESC').all();
+  const vectors = fixedVectorSearch(rankedHits('observation', ranked.map(row => row.id)));
+  return { ...vectors, searchByMeaning: mock(vectors.searchByMeaning) };
 }
 
 function byFileHandler(chromaSync: unknown): Handler {
@@ -118,7 +115,7 @@ describe('GET /api/search/by-file scoped by a projects list', () => {
   });
 
   it('reads every listed project and the projects merged into them, with Chroma on', async () => {
-    const chromaSync = fakeChromaSync();
+    const chromaSync = fakeVectors();
     const handler = byFileHandler(chromaSync);
 
     for (const projects of ['api,acme/api', ['api', 'acme/api']]) {
@@ -126,7 +123,7 @@ describe('GET /api/search/by-file scoped by a projects list', () => {
       expect(status).toBe(200);
       expect(titlesIn(body)).toEqual(READ_BY_THE_CHECKOUT);
     }
-    expect(chromaSync.queryChroma).toHaveBeenCalled();
+    expect(chromaSync.searchByMeaning).toHaveBeenCalled();
   });
 
   it('rejects a projects value that is not a key or a list of keys', async () => {
@@ -143,7 +140,7 @@ describe('GET /api/search/by-file scoped by a projects list', () => {
 describe('GET /api/search/by-file folder flag', () => {
   for (const backend of ['sqlite', 'hybrid']) {
     it(`treats explicit false as a file lookup with ${backend}`, async () => {
-      const handler = byFileHandler(backend === 'hybrid' ? fakeChromaSync() : null);
+      const handler = byFileHandler(backend === 'hybrid' ? fakeVectors() : null);
       const query = { filePath: 'src/app.ts', project: 'other', orderBy: 'date_desc' };
       const lookup = async (options: Record<string, unknown>) => {
         const result = await requestByFile(handler, options);

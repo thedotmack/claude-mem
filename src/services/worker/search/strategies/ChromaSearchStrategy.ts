@@ -3,7 +3,6 @@ import {
   StrategySearchOptions,
   SearchSelection,
   SearchResults,
-  StrategySearchResult,
   SEARCH_CONSTANTS,
   acceptsSemanticDistance,
   isCategoryRequested,
@@ -23,6 +22,13 @@ import { resolveDateBound } from '../../../../shared/date-bounds.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from '../project-where-filter.js';
 import { scopeRowIdsFor } from '../scope-row-ids.js';
 
+interface ChromaStrategySearchResult {
+  results: SearchResults;
+  usedChroma: boolean;
+  strategy: 'chroma';
+  semanticBudgetReached?: boolean;
+}
+
 export class ChromaSearchStrategy {
   constructor(
     private chromaSync: ChromaSync,
@@ -36,7 +42,7 @@ export class ChromaSearchStrategy {
     private maxDistance: number = Infinity
   ) {}
 
-  private emptyResult(strategy: 'chroma'): StrategySearchResult {
+  private emptyResult(strategy: 'chroma'): ChromaStrategySearchResult {
     return {
       results: { observations: [], sessions: [], prompts: [] },
       usedChroma: true,
@@ -44,7 +50,7 @@ export class ChromaSearchStrategy {
     };
   }
 
-  async search(options: StrategySearchOptions): Promise<StrategySearchResult> {
+  async search(options: StrategySearchOptions): Promise<ChromaStrategySearchResult> {
     const {
       query,
       searchType = 'all',
@@ -105,7 +111,7 @@ export class ChromaSearchStrategy {
       ignoreDefaultRecencyWindow: boolean;
       keepCandidateWindow: boolean;
     }
-  ): Promise<StrategySearchResult> {
+  ): Promise<ChromaStrategySearchResult> {
     const offset = Number(options.offset);
     const limit = Number(options.limit);
     const requiredResults = offset + limit;

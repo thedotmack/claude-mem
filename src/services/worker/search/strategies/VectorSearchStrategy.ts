@@ -1,0 +1,110 @@
+import type { EmbeddingService } from '../../../vector/EmbeddingService.js';
+import type { VectorCache } from '../../../vector/VectorCache.js';
+import type { VectorIndexer } from '../../../vector/VectorIndexer.js';
+import { DOC_KINDS, type DocKind } from '../../../vector/doc-kind.js';
+import type { MeaningSearchStatus } from '../../../vector/meaning-search-state.js';
+import { scoreQuantized } from '../../../vector/quantize.js';
+import { MeaningSearchUnavailableError } from '../errors.js';
+
+export interface VectorSearchScope {
+  kinds: readonly DocKind[];
+  allowedIds?: ReadonlyMap<DocKind, ReadonlySet<number>>;
+}
+
+export interface VectorSearchHit {
+  kind: DocKind;
+  id: number;
+  similarity: number;
+  distance: number;
+}
+
+export interface VectorSearchSource {
+  searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]>;
+  status(): MeaningSearchStatus;
+}
+
+export class VectorSearchStrategy implements VectorSearchSource {
+  private coldQuery: Promise<Float32Array> | undefined;
+
+  constructor(private readonly options: {
+    cache: VectorCache;
+    model: string;
+    embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>;
+    indexer: Pick<VectorIndexer, 'progress' | 'unavailableReason'>;
+    timeoutMs?: number;
+  }) {
+    options.embeddings.onStateChange(state => {
+      if (state !== 'ready') options.cache.drop();
+    });
+  }
+
+  status(): MeaningSearchStatus {
+    const { embeddings, indexer, model } = this.options;
+    const { indexed, total } = indexer.progress();
+    const reason = embeddings.unavailableReason() ?? indexer.unavailableReason();
+    const embeddingState = embeddings.state();
+    const state = reason ? 'unavailable' : embeddingState === 'ready' && indexed < total ? 'loading' : embeddingState;
+    return { state, indexed, total, model, ...(reason && { reason }) };
+  }
+
+  private async embedWithinBudget(query: string): Promise<Float32Array> {
+    const { embeddings } = this.options;
+    const state = embeddings.state();
+    if (state === 'unavailable') {
+      throw new MeaningSearchUnavailableError(embeddings.unavailableReason() ?? 'Search model unavailable');
+    }
+    if (state !== 'ready' && this.coldQuery) {
+      throw new MeaningSearchUnavailableError('The search model is still loading');
+    }
+    const pending = embeddings.embedQuery(query).catch((error: unknown) => {
+      throw new MeaningSearchUnavailableError(error instanceof Error ? error.message : String(error));
+    });
+    if (state !== 'ready') {
+      this.coldQuery = pending;
+      void pending.then(
+        () => { this.coldQuery = undefined; },
+        () => { this.coldQuery = undefined; },
+      );
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new MeaningSearchUnavailableError('Search model exceeded the query deadline', true)),
+          this.options.timeoutMs ?? 2_500);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]> {
+    if (!query.trim() || k <= 0 || scope.kinds.length === 0) return [];
+    const vector = await this.embedWithinBudget(query);
+    const matrix = this.options.cache.snapshot();
+    if (matrix.ids.length === 0) return [];
+    if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
+
+    const hits: VectorSearchHit[] = [];
+    const kinds = new Set(scope.kinds);
+    let i = 0;
+    // Chunks for the same document are adjacent in the matrix.
+    while (i < matrix.ids.length) {
+      const id = matrix.ids[i];
+      const kindIndex = matrix.kinds[i];
+      const kind = DOC_KINDS[kindIndex];
+      const allowedIds = scope.allowedIds?.get(kind);
+      const allowed = kinds.has(kind) && (allowedIds === undefined || allowedIds.has(id));
+      let similarity = -Infinity;
+      do {
+        if (allowed) {
+          const score = scoreQuantized(vector, matrix.values, i * matrix.dims, matrix.dims, matrix.scales[i]);
+          similarity = Math.max(similarity, score);
+        }
+        i++;
+      } while (i < matrix.ids.length && matrix.ids[i] === id && matrix.kinds[i] === kindIndex);
+      if (allowed) hits.push({ kind, id, similarity, distance: 1 - similarity });
+    }
+    hits.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
+    return hits.slice(0, k);
+  }
+}

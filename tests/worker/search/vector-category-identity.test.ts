@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
-import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
+import { insertTestVectors, sqliteVectorSearch } from '../../helpers/vector-search.js';
 import { CorpusBuilder } from '../../../src/services/worker/knowledge/CorpusBuilder.js';
 import type { CorpusStore } from '../../../src/services/worker/knowledge/CorpusStore.js';
 
@@ -13,7 +13,7 @@ let store: SessionStore | undefined;
 let search: SessionSearch | undefined;
 let fixtureDir: string;
 let dbPath: string;
-beforeEach(() => { fixtureDir = mkdtempSync(join(tmpdir(), 'chroma-identities-')); dbPath = join(fixtureDir, 'fixture.db'); });
+beforeEach(() => { fixtureDir = mkdtempSync(join(tmpdir(), 'vector-identities-')); dbPath = join(fixtureDir, 'fixture.db'); });
 afterEach(() => { search?.close(); store?.close(); rmSync(fixtureDir, { recursive: true, force: true }); });
 
 describe('semantic search identities across SQLite tables', () => {
@@ -30,20 +30,10 @@ describe('semantic search identities across SQLite tables', () => {
       (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch)
       VALUES (?, ?, 1, ?, ?, ?) RETURNING id`).all(sessionId, 'host-session', 'Related opening task', new Date(epoch).toISOString(), epoch)[0] as { id: number };
     expect(prompt.id).toBe(observation.id);
-    // Use production Chroma normalization: its numeric IDs are deliberately table-local,
-    // and its metadata remains aligned after deduplicating each document category.
-    const chroma = Object.create(ChromaSync.prototype) as ChromaSync;
-    const results = (chroma as any).deduplicateQueryResults({
-      ids: [[`prompt_${prompt.id}`, `obs_${observation.id}_narrative`, `obs_${observation.id}_fact_0`]],
-      metadatas: [[
-        { sqlite_id: prompt.id, doc_type: 'user_prompt', created_at_epoch: epoch },
-        { sqlite_id: observation.id, doc_type: 'observation', created_at_epoch: epoch },
-        { sqlite_id: observation.id, doc_type: 'observation', created_at_epoch: epoch },
-      ]], distances: [[0.1, 0.2, 0.3]],
-    });
-    chroma.queryChroma = async () => results;
+    insertTestVectors(store.db, 'prompt', prompt.id, Float32Array.of(1, 0));
+    insertTestVectors(store.db, 'observation', observation.id, Float32Array.of(1, 0), Float32Array.of(0, 1));
     search = new SessionSearch(dbPath);
-    const orchestrator = new SearchOrchestrator(search, store, chroma);
+    const orchestrator = new SearchOrchestrator(search, store, sqliteVectorSearch(store.db));
     const result = await orchestrator.search({ query: 'unindexed semantic query', project: 'project' });
     expect(result.results.prompts.map(row => row.id)).toEqual([prompt.id]);
     expect(result.results.observations.map(row => row.id)).toEqual([observation.id]);
@@ -61,12 +51,13 @@ describe('semantic search identities across SQLite tables', () => {
       type: 'discovery', title: 'A current semantic finding', subtitle: null,
       narrative: 'Meaning-related fact', facts: [], concepts: [], files_read: [], files_modified: [],
     }, 1, 0, epoch);
-    const chroma = { queryChroma: async () => ({ ids: [observation.id, observation.id], distances: [0.1, 0.2], metadatas: [
-      { sqlite_id: observation.id, doc_type: 'user_prompt', created_at_epoch: epoch - 180 * 86400000 },
-      { sqlite_id: observation.id, doc_type: 'observation', created_at_epoch: epoch },
-    ] }) } as unknown as ChromaSync;
+    const oldPromptId = store.saveUserPrompt('host-session', 1, 'An archival prompt', sessionId, undefined, undefined, epoch - 180 * 86400000);
+    expect(oldPromptId).toBe(observation.id);
+    insertTestVectors(store.db, 'prompt', oldPromptId, Float32Array.of(1, 0));
+    insertTestVectors(store.db, 'observation', observation.id, Float32Array.of(0, 1));
     search = new SessionSearch(dbPath);
-    const result = await new SearchOrchestrator(search, store, chroma).search({ query: 'unindexed semantic query', project: 'project' });
+    const result = await new SearchOrchestrator(search, store, sqliteVectorSearch(store.db)).search({ query: 'unindexed semantic query', project: 'project' });
     expect(result.results.observations.map(row => row.id)).toEqual([observation.id]);
+    expect(result.results.prompts).toEqual([]);
   });
 });

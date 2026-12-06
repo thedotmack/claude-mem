@@ -9,6 +9,7 @@
 
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
+import { SEARCH_FALLBACK_REASONS } from '../../services/worker/search/types.js';
 import {
   explainTelemetryConsent,
   loadTelemetryConfig,
@@ -65,8 +66,8 @@ const COLLECTED_FIELDS = [
   'install_age_days / days_since_last_obs / obs_count_7d / obs_count_30d',
   '                 install age and recent activity, in days/counts',
   'result_count     how many results a search returned (never the query)',
-  'chroma_available whether vector search was reachable for a search',
-  'fallback_reason  none / chroma_connection / chroma_error / chroma_not_initialized / chroma_zero_results',
+  'vector_available whether the vector leg answered the search',
+  `fallback_reason  ${SEARCH_FALLBACK_REASONS.join(' / ')}`,
   'invalid_output_class   xml / idle / prose (never the output)',
   'consecutive_invalid_outputs   legacy unusable-output counter',
   'respawn_triggered      legacy recovery flag for old invalid-output restarts',

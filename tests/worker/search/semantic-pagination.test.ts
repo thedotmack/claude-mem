@@ -2,14 +2,15 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import express from 'express';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
-import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
+import { DOC_KINDS } from '../../../src/services/vector/doc-kind.js';
+import { MeaningSearchUnavailableError } from '../../../src/services/worker/search/errors.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
 import { SearchRoutes } from '../../../src/services/worker/http/routes/SearchRoutes.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
-import { ChromaSearchStrategy } from '../../../src/services/worker/search/strategies/ChromaSearchStrategy.js';
-import { SEARCH_CATEGORIES, type SearchCategory } from '../../../src/services/worker/search/types.js';
+import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, type SearchCategory } from '../../../src/services/worker/search/types.js';
 import { fuseByReciprocalRank } from '../../../src/shared/reciprocal-rank-fusion.js';
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 
@@ -38,22 +39,14 @@ function fixture({ count = 8, ranking = Array.from({ length: count }, (_, index)
       VALUES (?, ?, ?, ?, ?, ?)`).run(sessionId, 'content', n, `Authentication question ${n}`, new Date(timestamp).toISOString(), timestamp);
   }
   // Only vector ranking is controlled; filtering, hydration, union and paging use real SQLite.
-  const chroma = Object.create(ChromaSync.prototype) as ChromaSync;
-  const categories = observationsOnly ? ['observation'] : ['observation', 'session_summary', 'user_prompt'];
-  chroma.queryChroma = async () => ({
-    ids: ranking.flatMap(id => categories.map(() => id)),
-    distances: ranking.flatMap((_, index) => categories.map(() => index / 10)),
-    metadatas: ranking.flatMap(id => categories.map(doc_type => ({
-      sqlite_id: id, doc_type, project: 'auth-service', platform_source: 'claude',
-      created_at_epoch: ties ? epoch : epoch - id * 1000,
-    }))),
-  });
+  const kinds = observationsOnly ? ['observation'] as const : DOC_KINDS;
+  const vectors = fixedVectorSearch(ranking.flatMap((id, i) => kinds.flatMap(kind => rankedHits(kind, [id], () => i / 100))));
   const sqlite = new SessionSearch(store.db);
-  const manager = (vector: ChromaSync | null = chroma) => new SearchManager(sqlite, store, vector, new FormattingService(), new TimelineService());
-  return { chroma, manager, orchestrator: new SearchOrchestrator(sqlite, store, chroma) };
+  const manager = (vector: typeof vectors | null = vectors) => new SearchManager(sqlite, store, vector, new FormattingService(), new TimelineService());
+  return { vectors, manager, orchestrator: new SearchOrchestrator(sqlite, store, vectors) };
 }
 
-// Relevance order fuses Chroma's ranking with the keyword (FTS5) ranking of the
+// Relevance order fuses the vector leg's ranking with the keyword (FTS5) ranking of the
 // same rows (#6539). Every fixture row matches the query, so the expected page
 // is the fusion of the controlled vector ranking with the real keyword order.
 function fusedOrder(category: SearchCategory, ranking: number[], filters: Record<string, unknown> = {}): number[] {
@@ -108,9 +101,9 @@ describe('semantic memory pagination', () => {
   }
 
   it('retains observation-only HTTP pages when semantic search is absent or fails', async () => {
-    const { chroma, manager } = fixture();
-    chroma.queryChroma = async () => { throw new Error('Controlled vector outage'); };
-    for (const vector of [null, chroma]) {
+    const { vectors, manager } = fixture();
+    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('Controlled vector outage'); };
+    for (const vector of [null, vectors]) {
       await withSearchRoute(manager(vector), async url => {
         const query = new URLSearchParams({ query: 'Authentication', project: 'auth-service',
           orderBy: 'date_desc', type: 'bugfix', limit: '2', offset: '1' });
@@ -140,9 +133,9 @@ describe('semantic memory pagination', () => {
   });
 
   it('retains the observation-only default limit and filter-only requests', async () => {
-    const { chroma, manager } = fixture({ count: 30, observationsOnly: true });
+    const { vectors, manager } = fixture({ count: 30, observationsOnly: true });
     for (const textQuery of ['Authentication', '']) {
-      await withSearchRoute(manager(textQuery ? chroma : null), async url => {
+      await withSearchRoute(manager(textQuery ? vectors : null), async url => {
         const offset = textQuery ? 0 : 5;
         const query = new URLSearchParams({ query: textQuery, project: 'auth-service', orderBy: 'date_desc', offset: String(offset) });
         const response = await fetch(`${url}/observations?${query}`);
@@ -176,7 +169,7 @@ describe('semantic memory pagination', () => {
   for (const orderBy of ['date_asc', 'date_desc'] as const) {
     for (const category of ['sessions', 'prompts'] as const) {
       it(`pages semantic-only ${category} with tied timestamps in ${orderBy}`, async () => {
-        const { chroma, manager, orchestrator } = fixture({ count: 4, ties: true });
+        const { vectors, manager, orchestrator } = fixture({ count: 4, ties: true });
         const ordered = orderBy === 'date_asc' ? [1, 2, 3, 4] : [4, 3, 2, 1];
         const args = { query: 'SemanticOnly', project: 'auth-service', orderBy, limit: 2 };
         for (const offset of [0, 2, 4]) {
@@ -185,7 +178,7 @@ describe('semantic memory pagination', () => {
           expect(unified[category].map((row: { id: number }) => row.id)).toEqual(expected);
           const pipeline = await orchestrator.search({ ...args, searchType: category, offset });
           expect(pipeline.results[category].map(row => row.id)).toEqual(expected);
-          const direct = await new ChromaSearchStrategy(chroma, store).search({ ...args, searchType: category, offset });
+          const direct = await orchestrator.searchVector({ ...args, searchType: category, offset });
           expect(direct.results[category].map(row => row.id)).toEqual(expected);
         }
       });
@@ -222,18 +215,10 @@ describe('semantic memory pagination', () => {
     });
 
     it(`pages keyword-filled categories beside semantic ${category} when limit is omitted`, async () => {
-      const { chroma, manager } = fixture({ count: 30 });
-      const queryChroma = chroma.queryChroma;
-      const docType = { observations: 'observation', sessions: 'session_summary', prompts: 'user_prompt' }[category];
-      chroma.queryChroma = async (...args) => {
-        const result = await queryChroma(...args);
-        const indexes = result.metadatas.flatMap((metadata, index) => metadata?.doc_type === docType ? [index] : []);
-        return {
-          ids: indexes.map(index => result.ids[index]),
-          distances: indexes.map(index => result.distances[index]),
-          metadatas: indexes.map(index => result.metadatas[index]),
-        };
-      };
+      const { vectors, manager } = fixture({ count: 30 });
+      const originalSearch = vectors.searchByMeaning;
+      vectors.searchByMeaning = async (...args) => (await originalSearch(...args))
+        .filter(hit => hit.kind === SEARCH_CATEGORY_KIND[category]);
       const ordered = fusedOrder(category, Array.from({ length: 30 }, (_, index) => index + 1));
       const keyword = await manager(null).search({ query: 'Authentication', project: 'auth-service', format: 'json', orderBy: 'relevance', limit: 30 });
       for (const requested of SEARCH_CATEGORIES) expect(keyword[requested]).toHaveLength(30);
@@ -258,13 +243,13 @@ describe('semantic memory pagination', () => {
     expect(pipeline.results.observations.map(row => row.id)).toEqual([5, 7]);
   });
 
-  it("continues relevance pages with keyword hits after Chroma's candidates run out", async () => {
+  it("continues relevance pages with keyword hits after the vector leg's candidates run out", async () => {
     const ranking = [5, 1, 7, 3];
     const { manager, orchestrator } = fixture({ ranking });
     const args = { query: 'Authentication', project: 'auth-service', limit: 2, offset: 2, orderBy: 'relevance' };
     const unified = await manager().search({ ...args, type: 'observations', format: 'json' });
     expect(unified.observations.map((row: { id: number }) => row.id)).toEqual(fusedOrder('observations', ranking).slice(2, 4));
-    // Before #6539 a page past Chroma's four candidates came back empty,
+    // Before #6539 a page past the vector leg's four candidates came back empty,
     // although the keyword index matched all eight rows.
     const pipeline = await orchestrator.search({ ...args, offset: 4 });
     const beyond = await manager().search({ ...args, offset: 4, format: 'json' });
@@ -276,27 +261,25 @@ describe('semantic memory pagination', () => {
     }
   });
 
-  it('supports the standalone Chroma strategy and retains category supplementation', async () => {
-    const { chroma, orchestrator } = fixture();
+  it('supports the standalone vector search and retains category supplementation', async () => {
+    const { vectors, orchestrator } = fixture();
     const args = { query: 'Authentication', project: 'auth-service', limit: 2, offset: 2 };
-    const direct = await new ChromaSearchStrategy(chroma, store).search(args);
+    const direct = await orchestrator.searchVector(args);
     for (const category of SEARCH_CATEGORIES) expect(direct.results[category].map(row => row.id)).toEqual([3, 4]);
-    chroma.queryChroma = async () => ({ ids: [1, 2, 3, 4], distances: [0.1, 0.2, 0.3, 0.4], metadatas: [1, 2, 3, 4].map(id => ({
-      sqlite_id: id, doc_type: 'observation', created_at_epoch: Date.now(),
-    })) });
+    vectors.searchByMeaning = fixedVectorSearch(rankedHits('observation', [1, 2, 3, 4])).searchByMeaning;
     const supplemented = await orchestrator.search(args);
     expect(supplemented.strategy).toBe('hybrid');
     for (const category of SEARCH_CATEGORIES) expect(supplemented.results[category].map(row => row.id)).toEqual([3, 4]);
   });
 
-  it('retains SQLite-only and Chroma-error pagination', async () => {
-    const { chroma, manager } = fixture();
+  it('retains SQLite-only and model-error pagination', async () => {
+    const { vectors, manager } = fixture();
     const args = { query: 'Authentication', project: 'auth-service', format: 'json', limit: 2, offset: 2, orderBy: 'date_desc' };
     for (const category of SEARCH_CATEGORIES) {
       const result = await manager(null).search({ ...args, type: category });
       expect(result[category].map((row: { id: number }) => row.id)).toEqual([3, 4]);
     }
-    chroma.queryChroma = async () => { throw new Error('Controlled vector outage'); };
+    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('Controlled vector outage'); };
     const result = await manager().search(args);
     for (const category of SEARCH_CATEGORIES) expect(result[category].map((row: { id: number }) => row.id)).toEqual([3, 4]);
   });

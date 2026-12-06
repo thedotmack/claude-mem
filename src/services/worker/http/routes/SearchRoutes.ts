@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
+import { meaningSearchNotice } from '../../../vector/meaning-search-state.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
@@ -206,6 +207,9 @@ export class SearchRoutes extends BaseRouteHandler {
   }
 
   setupRoutes(app: express.Application): void {
+    app.get('/api/search/status', this.wrapHandler(async (_req: Request, res: Response) => {
+      res.json(this.searchManager.getMeaningSearchStatus());
+    }));
     // One telemetry site for every /api/search* endpoint (unified + dedicated
     // variants), so search adoption is not undercounted. Properties are the
     // endpoint name (OUR route segment, bounded to a known enum), outcome, and
@@ -219,7 +223,7 @@ export class SearchRoutes extends BaseRouteHandler {
       const endpoint = KNOWN_SEARCH_ENDPOINTS.has(segment) ? segment : 'other';
       res.once('finish', () => {
         // res.locals.searchTelemetry is the retrieval-quality envelope
-        // (result_count, search_strategy, chroma_available, fallback_reason)
+        // (result_count, search_strategy, vector_available, fallback_reason)
         // populated by SearchManager.search() and stashed by the handler —
         // counts/booleans/enums only, never response-body introspection.
         captureEvent('search_performed', {
@@ -259,7 +263,13 @@ export class SearchRoutes extends BaseRouteHandler {
     const searchTelemetry: SearchTelemetryEnvelope = {};
     res.locals.searchTelemetry = searchTelemetry;
     const result = await this.searchManager.search(this.searchArgsFromRequest(req), searchTelemetry);
-    res.json(result);
+    const { state, indexed, total } = this.searchManager.getMeaningSearchStatus();
+    const meaningSearch = { state, indexed, total };
+    const [first, ...remaining] = result.content ?? [];
+    const content = state !== 'ready' && first?.type === 'text'
+      ? [{ ...first, text: `${meaningSearchNotice(meaningSearch)}\n${first.text}` }, ...remaining]
+      : result.content;
+    res.json({ ...result, content, meaningSearch });
   });
 
   private handleDumbSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -294,7 +304,7 @@ export class SearchRoutes extends BaseRouteHandler {
         ? rawFilePath.split(',')[0].trim()
         : rawFilePath;
 
-    const { observations, sessions } = await orchestrator.findByFile(filePath, query);
+    const { observations, sessions, usedVector } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
 
     if (totalResults === 0) {
@@ -327,8 +337,8 @@ export class SearchRoutes extends BaseRouteHandler {
       }))
     ];
 
-    const order = query.orderBy === 'date_asc' ? 'asc' : 'desc';
-    combined.sort((a, b) => order === 'asc' ? a.epoch - b.epoch : b.epoch - a.epoch);
+    const order = usedVector ? 'first-seen' : query.orderBy === 'date_asc' ? 'asc' : 'desc';
+    if (order !== 'first-seen') combined.sort((a, b) => order === 'asc' ? a.epoch - b.epoch : b.epoch - a.epoch);
     const resultsByDate = groupByDate(combined, item => item.created_at, { order });
 
     const lines: string[] = [];
@@ -716,7 +726,7 @@ export class SearchRoutes extends BaseRouteHandler {
       }, undefined, { recencyWindow: true });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
-      logger.error('HTTP', 'Semantic context query failed', { query, project, platformSource }, normalizedError);
+      logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
       res.json({ context: '', count: 0 });
       return;
     }
@@ -785,8 +795,7 @@ export class SearchRoutes extends BaseRouteHandler {
 
   /**
    * Reject an unparseable date bound up front. Left alone it reaches the search
-   * strategies, where it matches nothing on the SQLite path and filters nothing
-   * on the Chroma path, and the strategies' own error handling would swallow it.
+   * strategies, where it looks like a search with no matches.
    */
   private static assertValidDateBounds(searchArgs: Record<string, any>): void {
     for (const [keys, boundary] of [

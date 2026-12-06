@@ -3,20 +3,23 @@ import { Database } from 'bun:sqlite';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
+import { MeaningSearchUnavailableError } from '../../src/services/worker/search/errors.js';
+import type { DateRange } from '../../src/services/sqlite/types.js';
 
 function makeSearchManager({
-  search = {}, store = {}, chroma = null, formatter = {}, timeline = {}, recencyWindowMs,
+  search = {}, store = {}, vectors = null, formatter = {}, timeline = {}, recencyWindowMs,
 }: {
-  search?: object; store?: object; chroma?: object | null; formatter?: object; timeline?: object;
+  search?: object; store?: object; vectors?: object | null; formatter?: object; timeline?: object;
   recencyWindowMs?: number;
 } = {}): SearchManager {
   return new SearchManager(
-    { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []), ...search } as any,
+    { getVectorScopeIds: () => undefined, searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []), ...search } as any,
     {
       getObservationsByIds: mock(() => []), getSessionSummariesByIds: mock(() => []), getUserPromptsByIds: mock(() => []),
       getProjectReadKeys: (projects: string[]) => projects, ...store,
     } as any,
-    chroma as any, formatter as any, timeline as any, recencyWindowMs,
+    vectors && { ...fixedVectorSearch(), ...vectors } as any, formatter as any, timeline as any, recencyWindowMs,
   );
 }
 
@@ -29,7 +32,7 @@ function observationRow(id: number, overrides: object = {}) {
   };
 }
 
-describe('SearchManager platform-scoped Chroma hydration', () => {
+describe('SearchManager platform-scoped vector search hydration', () => {
   it('normalizes date_from/date_to filters into dateRange for worker search', async () => {
     const searchObservations = mock(() => []);
     const manager = makeSearchManager({
@@ -51,28 +54,18 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     }));
   });
 
-  it('passes platformSource into Chroma observation where filter and SQLite hydration', async () => {
+  it('passes platformSource into vector search observation where filter and SQLite hydration', async () => {
     const observation = observationRow(5, {
       memory_session_id: 'cursor-memory-id',
       title: 'cursor overlap observation',
       narrative: 'cursor overlap narrative',
     });
     const getObservationsByIds = mock(() => [observation]);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [observation.id],
-      distances: [0.1],
-      metadatas: [{
-        sqlite_id: observation.id,
-        doc_type: 'observation',
-        project: 'search-project',
-        platform_source: 'cursor',
-        created_at_epoch: Date.now(),
-      }],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('observation', [observation.id], i => [0.1][i]));
 
     const manager = makeSearchManager({
       store: { getObservationsByIds },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
 
     const result = await manager.search({
@@ -84,13 +77,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       limit: 10,
     });
 
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
-      $and: [
-        { doc_type: 'observation' },
-        { $or: [{ project: 'search-project' }, { merged_into_project: 'search-project' }] },
-        { platform_source: 'cursor' },
-      ],
-    }, expect.any(Object), expect.any(Function), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), 100);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       platformSource: 'cursor',
       project: 'search-project',
@@ -133,22 +120,18 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     expect(text.indexOf('### Jan 6')).toBeLessThan(text.indexOf('### Jan 4'));
   });
 
-  it('keeps Chroma at its candidate batch, hydrates in the requested date order, and adds FTS matches selected by date', async () => {
+  it('keeps vector search at its candidate batch, hydrates in the requested date order, and adds FTS matches selected by date', async () => {
     const getObservationsByIds = mock(() => []);
     const getSessionSummariesByIds = mock(() => []);
     const getUserPromptsByIds = mock(() => []);
     const searchObservations = mock(() => []);
     const searchSessions = mock(() => []);
     const searchUserPrompts = mock(() => []);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [11, 22, 33],
-      distances: [0.1, 0.2, 0.3],
-      metadatas: [
-        { sqlite_id: 11, doc_type: 'observation', created_at_epoch: Date.now() },
-        { sqlite_id: 22, doc_type: 'session_summary', created_at_epoch: Date.now() },
-        { sqlite_id: 33, doc_type: 'user_prompt', created_at_epoch: Date.now() },
-      ],
-    }));
+    const searchByMeaning = mock(async () => [
+      ...rankedHits('observation', [11], () => 0.1),
+      ...rankedHits('summary', [22], () => 0.2),
+      ...rankedHits('prompt', [33], () => 0.3),
+    ]);
 
     const manager = makeSearchManager({
       search: {
@@ -161,7 +144,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
         getSessionSummariesByIds,
         getUserPromptsByIds,
       },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
 
     await manager.search({
@@ -171,7 +154,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       limit: 5,
     });
 
-    expect(queryChroma).toHaveBeenCalledWith('trading', 100, undefined, expect.any(Object), expect.any(Function), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), 100);
     expect(getObservationsByIds).toHaveBeenCalledWith([11], expect.objectContaining({ orderBy: 'date_asc' }));
     expect(getSessionSummariesByIds).toHaveBeenCalledWith([22], expect.objectContaining({ orderBy: 'date_asc' }));
     expect(getUserPromptsByIds).toHaveBeenCalledWith([33], expect.objectContaining({ orderBy: 'date_asc' }));
@@ -180,8 +163,8 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     expect(searchUserPrompts).toHaveBeenCalledWith('trading', expect.objectContaining({ orderBy: 'date_asc', limit: 5 }));
   });
 
-  // #4135: Chroma picks its candidates by relevance, so the newest match can sit outside them.
-  it('returns and renders first the newest keyword match that is outside the Chroma candidates (date_desc)', async () => {
+  // #4135: vector search picks its candidates by relevance, so the newest match can sit outside them.
+  it('returns and renders first the newest keyword match that is outside the vector search candidates (date_desc)', async () => {
     const dayMs = 24 * 60 * 60 * 1000;
     const makeRow = (id: number, title: string, epoch: number) => (observationRow(id, {
       title,
@@ -189,18 +172,14 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       created_at: new Date(epoch).toISOString(),
       created_at_epoch: epoch,
     }));
-    const olderChromaCandidate = makeRow(11, 'Older semantic match', Date.now() - 10 * dayMs);
+    const olderVectorCandidate = makeRow(11, 'Older semantic match', Date.now() - 10 * dayMs);
     const newestKeywordMatch = makeRow(99, 'Newest keyword match', Date.now() - dayMs);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [olderChromaCandidate.id],
-      distances: [0.1],
-      metadatas: [{ sqlite_id: olderChromaCandidate.id, doc_type: 'observation', created_at_epoch: olderChromaCandidate.created_at_epoch }],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('observation', [olderVectorCandidate.id], i => [0.1][i]));
 
     const manager = makeSearchManager({
       search: { searchObservations: mock(() => [newestKeywordMatch]) },
-      store: { getObservationsByIds: mock(() => [olderChromaCandidate]) },
-      chroma: { queryChroma },
+      store: { getObservationsByIds: mock(() => [olderVectorCandidate]) },
+      vectors: { searchByMeaning },
       formatter: {
         formatSearchTableHeader: mock(() => '| h |'),
         formatObservationSearchRow: mock((obs: any) => ({ row: obs.title, time: '' })),
@@ -226,18 +205,12 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     }));
     const mostRelevantNewer = makeRow(1, 'Most relevant match', Date.now() - dayMs);
     const lessRelevantOlder = makeRow(2, 'Less relevant match', Date.now() - 10 * dayMs);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [1, 2],
-      distances: [0.1, 0.4],
-      metadatas: [
-        { sqlite_id: 1, doc_type: 'observation', created_at_epoch: mostRelevantNewer.created_at_epoch },
-        { sqlite_id: 2, doc_type: 'observation', created_at_epoch: lessRelevantOlder.created_at_epoch },
-      ],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('observation', [1, 2], i => [0.1, 0.4][i]));
 
     const manager = makeSearchManager({
-      store: { getObservationsByIds: mock(() => [lessRelevantOlder, mostRelevantNewer]) },
-      chroma: { queryChroma },
+      store: { getObservationsByIds: mock((ids: number[]) =>
+        ids.map(id => id === mostRelevantNewer.id ? mostRelevantNewer : lessRelevantOlder)) },
+      vectors: { searchByMeaning },
       formatter: {
         formatSearchTableHeader: mock(() => '| h |'),
         formatObservationSearchRow: mock((obs: any) => ({ row: obs.title, time: '' })),
@@ -250,29 +223,19 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     expect(text.indexOf('Most relevant match')).toBeLessThan(text.indexOf('Less relevant match'));
   });
 
-  it('hydrates Chroma observation matches in relevance order, not by date', async () => {
-    // Chroma returns up to 100 candidates already ranked by distance. Hydrating
+  it('hydrates vector search observation matches in relevance order, not by date', async () => {
+    // vector search returns up to 100 candidates already ranked by distance. Hydrating
     // them with orderBy 'date_desc' discards that ranking and yields the N
     // newest candidates instead of the N most relevant, so an older exact match
     // loses to a newer vague one. 'relevance' preserves the caller-provided id
     // order (tests/services/sqlite/get-observations-by-ids-relevance.test.ts).
-    // performChromaSemanticSearch already does this; these two paths did not.
+    // searchVector already does this; these two paths did not.
     const olderExactMatch = 11;
     const newerVagueMatch = 22;
-    const now = Date.now();
-
     const makeManager = (getObservationsByIds: any) => makeSearchManager({
       store: { getObservationsByIds },
-      chroma: {
-        queryChroma: mock(() => Promise.resolve({
-          // Chroma's own order: the exact match ranks first despite being older.
-          ids: [olderExactMatch, newerVagueMatch],
-          distances: [0.05, 0.4],
-          metadatas: [
-            { sqlite_id: olderExactMatch, doc_type: 'observation', created_at_epoch: now - 86_400_000 },
-            { sqlite_id: newerVagueMatch, doc_type: 'observation', created_at_epoch: now },
-          ],
-        })),
+      vectors: {
+        searchByMeaning: mock(async () => rankedHits('observation', [olderExactMatch, newerVagueMatch], i => [0.05, 0.4][i])),
       },
     });
 
@@ -290,7 +253,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       expect.objectContaining({ orderBy: 'relevance' })
     );
 
-    // timeline() picks a single anchor via searchChromaForTimeline; the anchor
+    // timeline() picks a single anchor via searchTimelineByMeaning; the anchor
     // should be the top-ranked match, not merely the most recent one.
     const anchorHydrate = mock(() => []);
     await makeManager(anchorHydrate).timeline({ query: 'exact phrase' });
@@ -300,7 +263,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     );
   });
 
-  it('passes platformSource into Chroma session where filter and SQLite hydration', async () => {
+  it('passes platformSource into vector search session where filter and SQLite hydration', async () => {
     const session = {
       id: 6,
       memory_session_id: 'cursor-memory-id',
@@ -319,21 +282,11 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       created_at_epoch: Date.now(),
     };
     const getSessionSummariesByIds = mock(() => [session]);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [session.id],
-      distances: [0.1],
-      metadatas: [{
-        sqlite_id: session.id,
-        doc_type: 'session_summary',
-        project: 'search-project',
-        platform_source: 'cursor',
-        created_at_epoch: Date.now(),
-      }],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('summary', [session.id], i => [0.1][i]));
 
     const manager = makeSearchManager({
       store: { getSessionSummariesByIds },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
 
     const result = await manager.search({
@@ -345,13 +298,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       limit: 10,
     });
 
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
-      $and: [
-        { doc_type: 'session_summary' },
-        { $or: [{ project: 'search-project' }, { merged_into_project: 'search-project' }] },
-        { platform_source: 'cursor' },
-      ],
-    }, expect.any(Object), expect.any(Function), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['summary'] }), 100);
     expect(getSessionSummariesByIds).toHaveBeenCalledWith([session.id], {
       orderBy: 'relevance',
       project: 'search-project',
@@ -361,7 +308,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     expect(result.sessions).toEqual([session]);
   });
 
-  it('passes platformSource into Chroma prompt SQLite hydration', async () => {
+  it('passes platformSource into vector search prompt SQLite hydration', async () => {
     const prompt = {
       id: 7,
       content_session_id: 'shared-raw-id',
@@ -373,21 +320,11 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       created_at_epoch: Date.now(),
     };
     const getUserPromptsByIds = mock(() => [prompt]);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [prompt.id],
-      distances: [0.1],
-      metadatas: [{
-        sqlite_id: prompt.id,
-        doc_type: 'user_prompt',
-        project: 'search-project',
-        platform_source: 'cursor',
-        created_at_epoch: Date.now(),
-      }],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('prompt', [prompt.id], i => [0.1][i]));
 
     const manager = makeSearchManager({
       store: { getUserPromptsByIds },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
 
     const result = await manager.search({
@@ -450,7 +387,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     );
   });
 
-  it('falls back to scoped SQLite/FTS when platform-scoped Chroma returns zero matches', async () => {
+  it('falls back to scoped SQLite/FTS when platform-scoped vector search returns zero matches', async () => {
     const observation = observationRow(9, {
       memory_session_id: 'cursor-memory-id',
       title: 'cursor fallback observation',
@@ -486,11 +423,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => [session]);
     const searchUserPrompts = mock(() => [prompt]);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [],
-      distances: [],
-      metadatas: [],
-    }));
+    const searchByMeaning = mock(async () => []);
 
     const manager = makeSearchManager({
       search: {
@@ -498,7 +431,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
         searchSessions,
         searchUserPrompts,
       },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
     const telemetry = {};
 
@@ -531,12 +464,12 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     expect(telemetry).toEqual(expect.objectContaining({
       result_count: 3,
       search_strategy: 'fts',
-      chroma_available: true,
-      fallback_reason: 'chroma_zero_results',
+      vector_available: true,
+      fallback_reason: 'vector_zero_results',
     }));
   });
 
-  it('falls back to unscoped SQLite/FTS when unscoped Chroma returns zero matches', async () => {
+  it('falls back to unscoped SQLite/FTS when unscoped vector search returns zero matches', async () => {
     const observation = observationRow(12, {
       memory_session_id: 'unscoped-memory-id',
       title: 'unscoped fallback observation',
@@ -545,11 +478,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
     const searchUserPrompts = mock(() => []);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [],
-      distances: [],
-      metadatas: [],
-    }));
+    const searchByMeaning = mock(async () => []);
 
     const manager = makeSearchManager({
       search: {
@@ -557,7 +486,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
         searchSessions,
         searchUserPrompts,
       },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
     const telemetry = {};
 
@@ -574,12 +503,12 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     expect(telemetry).toEqual(expect.objectContaining({
       result_count: 1,
       search_strategy: 'fts',
-      chroma_available: true,
-      fallback_reason: 'chroma_zero_results',
+      vector_available: true,
+      fallback_reason: 'vector_zero_results',
     }));
   });
 
-  it('falls back to FTS5 when Chroma returns candidates but none survive the date-range filter', async () => {
+  it('falls back to FTS5 when vector search returns candidates but none survive the date-range filter', async () => {
     const observation = observationRow(13, {
       memory_session_id: 'old-memory-id',
       title: 'old glossary observation',
@@ -590,28 +519,20 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
     const searchUserPrompts = mock(() => []);
-    // Chroma returns a non-empty candidate set (nearest-neighbor match on
+    // vector search returns a non-empty candidate set (nearest-neighbor match on
     // today's unrelated session content), but its created_at_epoch is
     // "today" -- entirely outside the caller's requested historical
     // dateRange, so it must be filtered out by the recency check.
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [999],
-      distances: [0.2],
-      metadatas: [{
-        sqlite_id: 999,
-        doc_type: 'observation',
-        project: 'search-project',
-        created_at_epoch: Date.now(),
-      }],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('observation', [999], i => [0.2][i]));
 
     const manager = makeSearchManager({
       search: {
+        getVectorScopeIds: () => new Set(),
         searchObservations,
         searchSessions,
         searchUserPrompts,
       },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
 
     const result = await manager.search({
@@ -630,36 +551,29 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     }));
   });
 
-  // #3531 — SQLite reads compare project keys case-insensitively, but Chroma
-  // metadata filters are exact, so every stored spelling is passed to Chroma.
-  it('hands Chroma every stored spelling of the project', async () => {
-    const queryChroma = mock(() => Promise.resolve({ ids: [], distances: [], metadatas: [] }));
+  // #3531 — SQLite reads compare project keys case-insensitively, but vector search
+  // metadata filters are exact, so every stored spelling is passed to vector search.
+  it('hands vector search every stored spelling of the project', async () => {
+    const searchByMeaning = mock(async () => []);
+    const getVectorScopeIds = mock(() => undefined);
     const manager = makeSearchManager({
+      search: { getVectorScopeIds },
       store: { getProjectReadKeys: () => ['pasteypal', 'PasteyPal'] },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
 
     await manager.search({ query: 'overlap', type: 'observations', project: 'pasteypal', format: 'json', limit: 10 });
+    expect(getVectorScopeIds).toHaveBeenCalledWith('observation', expect.objectContaining({ projects: ['pasteypal', 'PasteyPal'] }));
 
-    const spellings = { $in: ['pasteypal', 'PasteyPal'] };
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
-      $and: [
-        { doc_type: 'observation' },
-        { $or: [{ project: spellings }, { merged_into_project: spellings }] },
-      ],
-    }, expect.any(Object), expect.any(Function), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), 100);
   });
 
   // Gate P2-5: a checkout's search covers every key it reads (its current key
-  // and the ones it wrote under before a re-key), in Chroma and in the SQLite
+  // and the ones it wrote under before a re-key), in vector search and in the SQLite
   // hydration alike.
   it('searches every project of a checkout and hydrates with the same keys', async () => {
     const observation = { id: 7, title: 'from the folder key', created_at_epoch: Date.now() };
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [observation.id],
-      distances: [0.1],
-      metadatas: [{ sqlite_id: observation.id, doc_type: 'observation', project: 'api', created_at_epoch: Date.now() }],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('observation', [observation.id], i => [0.1][i]));
     const getProjectReadKeys = mock((projects: string[]) => [...projects, 'old-folder']);
     const getObservationsByIds = mock(() => [observation]);
     const manager = makeSearchManager({
@@ -667,34 +581,24 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
         getObservationsByIds,
         getProjectReadKeys,
       },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
     });
 
     await manager.search({ query: 'overlap', type: 'observations', project: 'acme/api', projects: 'api,acme/api', format: 'json', limit: 10 });
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['acme/api', 'api']);
-    const keys = { $in: ['acme/api', 'api', 'old-folder'] };
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
-      $and: [
-        { doc_type: 'observation' },
-        { $or: [{ project: keys }, { merged_into_project: keys }] },
-      ],
-    }, expect.any(Object), expect.any(Function), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), 100);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       projects: ['acme/api', 'api', 'old-folder'],
     }));
   });
 
   // #4248: /api/search/observations parses `projects` at the route (#4304) and
-  // its keyword fallback reads it, but the Chroma query and the hydration read
+  // its keyword fallback reads it, but the vector search query and the hydration read
   // only `project`, so a `projects`-scoped search returned every project.
-  it('scopes /api/search/observations Chroma and hydration by `projects`', async () => {
+  it('scopes /api/search/observations vector search and hydration by `projects`', async () => {
     const observation = { id: 9, title: 'from api', created_at: new Date().toISOString(), created_at_epoch: Date.now() };
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [observation.id],
-      distances: [0.1],
-      metadatas: [{ sqlite_id: observation.id, doc_type: 'observation', project: 'api', created_at_epoch: Date.now() }],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('observation', [observation.id], i => [0.1][i]));
     const getProjectReadKeys = mock((projects: string[]) => [...projects, 'old-folder']);
     const getObservationsByIds = mock(() => [observation]);
     const manager = makeSearchManager({
@@ -702,7 +606,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
         getObservationsByIds,
         getProjectReadKeys,
       },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
       formatter: {
         formatTableHeader: () => '',
         formatObservationIndex: () => '',
@@ -712,25 +616,19 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     await manager.searchObservations({ query: 'overlap', projects: ['api', 'acme/api'] });
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['api', 'acme/api']);
-    const keys = { $in: ['api', 'acme/api', 'old-folder'] };
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
-      $and: [
-        { doc_type: 'observation' },
-        { $or: [{ project: keys }, { merged_into_project: keys }] },
-      ],
-    }, expect.any(Object), expect.any(Function), expect.any(Number));
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), 100);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       projects: ['api', 'acme/api', 'old-folder'],
     }));
   });
 
-  // Gate P2-14: the keyword fallback after a Chroma error was the one search
+  // Gate P2-14: the keyword fallback after a vector search error was the one search
   // path without a catch, so a query that broke both surfaced as a failed
-  // request instead of an empty answer (the Chroma-less path already caught).
-  it('answers instead of throwing when Chroma fails and the keyword fallback fails too', async () => {
+  // request instead of an empty answer (the vector search-less path already caught).
+  it('answers instead of throwing when vector search fails and the keyword fallback fails too', async () => {
     const manager = makeSearchManager({
       search: { searchObservations: mock(() => { throw new Error('Expression tree is too large (maximum depth 1000)'); }) },
-      chroma: { queryChroma: mock(() => Promise.reject(new Error('chroma-mcp tool "chroma_query_documents" returned error'))) },
+      vectors: { searchByMeaning: mock(() => Promise.reject(new MeaningSearchUnavailableError('Embedding runtime unavailable'))) },
     });
 
     const result = await manager.search({ query: 'a pasted wall of text', format: 'json', limit: 10 });
@@ -809,15 +707,11 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     created_at_epoch: Date.now(),
   };
 
-  function chromaReturningOnlyPrompt(promptId: number) {
-    return mock(() => Promise.resolve({
-      ids: [promptId],
-      distances: [0.1],
-      metadatas: [{ sqlite_id: promptId, doc_type: 'user_prompt', project: 'supplement-project', created_at_epoch: Date.now() }],
-    }));
+  function rankPrompt(promptId: number) {
+    return mock(async () => rankedHits('prompt', [promptId], i => [0.1][i]));
   }
 
-  it('fills observations from SQLite FTS when Chroma only surfaces prompts (CJK query)', async () => {
+  it('fills observations from SQLite FTS when vector search only surfaces prompts (CJK query)', async () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
     const searchUserPrompts = mock(() => []);
@@ -830,7 +724,7 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
         searchUserPrompts,
       },
       store: { getUserPromptsByIds },
-      chroma: { queryChroma: chromaReturningOnlyPrompt(userPrompt.id) },
+      vectors: { searchByMeaning: rankPrompt(userPrompt.id) },
     });
 
     const telemetry = {};
@@ -844,12 +738,12 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     expect(telemetry).toEqual(expect.objectContaining({
       result_count: 2,
       search_strategy: 'hybrid',
-      chroma_available: true,
+      vector_available: true,
       fallback_reason: 'none',
     }));
   });
 
-  it('reads the keyword leg even when Chroma fills every requested category, and counts a row both legs rank once', async () => {
+  it('reads the keyword leg even when vector search fills every requested category, and counts a row both legs rank once', async () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
     const searchUserPrompts = mock(() => [userPrompt]);
@@ -862,12 +756,12 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
         searchUserPrompts,
       },
       store: { getUserPromptsByIds },
-      chroma: { queryChroma: chromaReturningOnlyPrompt(userPrompt.id) },
+      vectors: { searchByMeaning: rankPrompt(userPrompt.id) },
     });
 
     const result = await manager.search({ query: 'テスト', type: 'prompts', format: 'json', limit: 10 });
 
-    // Before #6539 a full Chroma page kept the keyword leg out of relevance order.
+    // Before #6539 a full vector search page kept the keyword leg out of relevance order.
     expect(searchObservations).not.toHaveBeenCalled();
     expect(searchUserPrompts).toHaveBeenCalledTimes(1);
     expect(result.prompts).toEqual([userPrompt]);
@@ -892,8 +786,8 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
       }, 1).id;
     }
 
-    function managerWithChroma(queryChroma: ReturnType<typeof mock>): SearchManager {
-      return new SearchManager(new SessionSearch(db), store, { queryChroma } as any, {} as any, {} as any);
+    function managerWithVectors(searchByMeaning: ReturnType<typeof mock>): SearchManager {
+      return new SearchManager(new SessionSearch(db), store, { ...fixedVectorSearch(), searchByMeaning }, {} as any, {} as any);
     }
 
     beforeEach(() => {
@@ -907,29 +801,25 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
       db.close();
     });
 
-    // Plan-25's founding repro: Chroma's top-N for a CJK query is all prompts, so the
+    // Plan-25's founding repro: vector search's top-N for a CJK query is all prompts, so the
     // observations bucket comes back empty although the substring path finds the row.
-    it('fills observations from the CJK substring path when Chroma only returns a prompt', async () => {
+    it('fills observations from the CJK substring path when vector search only returns a prompt', async () => {
       storeObservation('用户身份验证流程', 'discovery');
       const promptId = store.saveUserPrompt('supplement-content', 2, '检查用户身份验证', sdkSessionId);
 
-      const result = await managerWithChroma(chromaReturningOnlyPrompt(promptId))
+      const result = await managerWithVectors(rankPrompt(promptId))
         .search({ query: '用户身份', format: 'json' });
 
       expect(result.observations.map((o: { title: string }) => o.title)).toEqual(['用户身份验证流程']);
       expect(result.prompts.map((p: { id: number }) => p.id)).toEqual([promptId]);
     });
 
-    it('refills observations when the obs_type filter excludes every Chroma candidate', async () => {
+    it('refills observations when the obs_type filter excludes every vector search candidate', async () => {
       const discoveryId = storeObservation('cache eviction discovery', 'discovery');
       storeObservation('cache eviction bugfix', 'bugfix');
-      const queryChroma = mock(() => Promise.resolve({
-        ids: [discoveryId],
-        distances: [0.1],
-        metadatas: [{ sqlite_id: discoveryId, doc_type: 'observation', project: 'supplement-project', created_at_epoch: Date.now() }],
-      }));
+      const searchByMeaning = mock(async () => rankedHits('observation', [discoveryId], i => [0.1][i]));
 
-      const result = await managerWithChroma(queryChroma)
+      const result = await managerWithVectors(searchByMeaning)
         .search({ query: 'cache eviction', obs_type: 'bugfix', format: 'json' });
 
       expect(result.observations.map((o: { title: string }) => o.title)).toEqual(['cache eviction bugfix']);
@@ -939,7 +829,7 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
       for (let i = 1; i <= 8; i++) storeObservation(`队列积压排查 ${i}`, 'discovery');
       const promptId = store.saveUserPrompt('supplement-content', 2, '队列为什么积压', sdkSessionId);
 
-      const result = await managerWithChroma(chromaReturningOnlyPrompt(promptId))
+      const result = await managerWithVectors(rankPrompt(promptId))
         .search({ query: '队列', limit: 3, format: 'json' });
 
       expect(result.observations).toHaveLength(3);
@@ -1000,33 +890,32 @@ describe('SearchManager recency window wiring (#4770)', () => {
   const DAY_MS = 24 * 60 * 60 * 1000;
 
   // One fresh hit (10 days old) and one ancient hit (365 days old) served by
-  // the same mocked Chroma response, so every window wiring below is judged
+  // the same mocked vector search response, so every window wiring below is judged
   // by whether the ancient match survives the manager's own filtering.
   function makeManager(recencyWindowMs?: number) {
     const newEpoch = Date.now() - 10 * DAY_MS;
     const oldEpoch = Date.now() - 365 * DAY_MS;
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [101, 102],
-      distances: [0.2, 0.3],
-      metadatas: [
-        { sqlite_id: 101, doc_type: 'observation', created_at_epoch: newEpoch },
-        { sqlite_id: 102, doc_type: 'observation', created_at_epoch: oldEpoch },
-      ],
-    }));
+    const searchByMeaning = mock(async () => rankedHits('observation', [101, 102], i => [0.2, 0.3][i]));
     const getObservationsByIds = mock((ids: number[]) =>
       ids.map(id => ({ id, created_at_epoch: id === 101 ? newEpoch : oldEpoch }))
     );
     const manager = makeSearchManager({
+      search: {
+        getVectorScopeIds: (_kind: string, filters: { dateRange?: DateRange }) => {
+          const start = Number(filters.dateRange?.start ?? -Infinity);
+          return new Set([101, 102].filter(id => (id === 101 ? newEpoch : oldEpoch) >= start));
+        },
+      },
       store: { getObservationsByIds },
-      chroma: { queryChroma },
+      vectors: { searchByMeaning },
       recencyWindowMs,
     });
-    return { manager, queryChroma, getObservationsByIds };
+    return { manager, searchByMeaning, getObservationsByIds };
   }
 
   const keptIds = (rows: Array<{ id: number }>) => rows.map(row => row.id);
 
-  // A typed relevance search ranks Chroma matches of any age (#6758); the
+  // A typed relevance search ranks vector search matches of any age (#6758); the
   // window applies to the per-prompt injection search (`recencyWindow`).
   it('keeps the shipped 90-day window when the constructor gets no window (injection search)', async () => {
     const { manager } = makeManager();
@@ -1054,25 +943,23 @@ describe('SearchManager recency window wiring (#4770)', () => {
     expect(keptIds(results.observations)).toEqual([101]);
   });
 
-  it('keeps every match when the window is disabled with 0 (hybridSemanticHydrate)', async () => {
-    const { manager, getObservationsByIds } = makeManager(0);
-    const rows = await (manager as any).hybridSemanticHydrate(
-      'memory', 'observation', undefined, undefined,
-      getObservationsByIds
-    );
+  it('keeps every match when the window is disabled with 0 (timeline vector filter)', async () => {
+    const { manager } = makeManager(0);
+    const { results: { observations: rows } } = await manager.getOrchestrator().searchVector({
+      query: 'memory', searchType: 'observations', orderBy: 'relevance',
+    });
     expect(keptIds(rows)).toEqual([101, 102]);
   });
 
-  it('honors a custom window of 30 days (hybridSemanticHydrate)', async () => {
-    const { manager, getObservationsByIds } = makeManager(30 * DAY_MS);
-    const rows = await (manager as any).hybridSemanticHydrate(
-      'memory', 'observation', undefined, undefined,
-      getObservationsByIds
-    );
+  it('honors a custom window of 30 days (timeline vector filter)', async () => {
+    const { manager } = makeManager(30 * DAY_MS);
+    const { results: { observations: rows } } = await manager.getOrchestrator().searchVector({
+      query: 'memory', searchType: 'observations', orderBy: 'relevance',
+    });
     expect(keptIds(rows)).toEqual([101]);
   });
 
-  it('forwards the constructor window to the orchestrator Chroma strategy', async () => {
+  it('forwards the constructor window to the orchestrator vector search strategy', async () => {
     const disabled = makeManager(0);
     const disabledResult = await disabled.manager.getOrchestrator().search({ query: 'memory', type: 'observations' });
     expect(keptIds(disabledResult.results.observations)).toEqual([101, 102]);

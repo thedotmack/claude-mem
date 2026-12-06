@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import express from 'express';
@@ -136,15 +137,9 @@ describe('worker Dumb search with real SQLite fixtures', () => {
     const ids = [...Array.from({ length: 5 }, (_, i) => `Authentication notes ${i}`), query]
       .map((title, i) => seed(target, title, `CANDIDATE_BODY_${i}`, recent + i));
     const exactId = ids[5];
-    const chroma = {
-      queryChroma: async () => ({
-        ids: ids.map(Number),
-        distances: ids.map((_, i) => 0.1 + i * 0.01),
-        metadatas: ids.map((id, i) => ({ sqlite_id: Number(id), doc_type: 'observation', project: target, created_at_epoch: recent + i })),
-      }),
-    };
+    const vectors = fixedVectorSearch(rankedHits('observation', ids.map(Number)));
     const semantic = new ProgressiveMemorySearch(
-      new SearchManager(new SessionSearch(db), store, chroma as any, new FormattingService(), new TimelineService()),
+      new SearchManager(new SessionSearch(db), store, vectors, new FormattingService(), new TimelineService()),
       store,
     );
     const result = await semantic.run({ query, project: target, limit: 5, maxDetails: 1, depthBefore: 0, depthAfter: 0 });

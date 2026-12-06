@@ -19,7 +19,7 @@ describe('scrubProperties', () => {
       'hook', 'compression_ms', 'tokens_input', 'tokens_output', 'compression_ratio', 'model',
       'cost_usd', 'endpoint_class', 'db_observation_count', 'db_session_count', 'db_summary_count',
       'db_project_count', 'db_size_mb', 'install_age_days', 'obs_count_7d', 'obs_count_30d',
-      'days_since_last_obs', 'result_count', 'chroma_available', 'fallback_reason',
+      'days_since_last_obs', 'result_count', 'vector_available', 'fallback_reason',
       'invalid_output_class', 'consecutive_invalid_outputs', 'respawn_triggered', 'abort_reason',
       'outcomes_aborted', 'outcomes_aborted_deadline_exceeded', 'previous_shutdown',
       'previous_uptime_seconds', 'uptime_seconds', 'shutdown_reason', 'process_rss_mb',

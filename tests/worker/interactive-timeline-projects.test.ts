@@ -4,9 +4,9 @@ import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../src/services/worker/TimelineService.js';
-import type { ChromaSync } from '../../src/services/sync/ChromaSync.js';
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 
-it.each([false, true])('scopes interactive timeline candidates to the requested projects (Chroma: %s)', async useChroma => {
+it.each([false, true])('scopes interactive timeline candidates to the requested projects (vector search: %s)', async useVectors => {
   const store = new SessionStore(':memory:');
   try {
     const rows = ['inside-one', 'inside-two', 'outside-three'].map(project => {
@@ -18,11 +18,8 @@ it.each([false, true])('scopes interactive timeline candidates to the requested 
       }, 1);
       return result.id;
     });
-    const chroma = useChroma ? {
-      queryChroma: async () => ({ ids: rows, distances: [0.1, 0.2, 0.3],
-        metadatas: rows.map(() => ({ created_at_epoch: Date.now() })) }),
-    } as unknown as ChromaSync : null;
-    const manager = new SearchManager(new SessionSearch(store.db), store, chroma, new FormattingService(), new TimelineService());
+    const vectors = useVectors ? fixedVectorSearch(rankedHits('observation', rows)) : null;
+    const manager = new SearchManager(new SessionSearch(store.db), store, vectors, new FormattingService(), new TimelineService());
     const result = await manager.getTimelineByQuery({ query: 'needle', mode: 'interactive', projects: 'inside-one,inside-two' });
     const text = result.content[0].text;
     expect(text).toContain('inside-one');

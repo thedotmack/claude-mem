@@ -1,0 +1,43 @@
+import type { Database } from 'bun:sqlite';
+import { writeDocumentVectors } from '../../src/services/sqlite/search-vectors.js';
+import { VectorCache } from '../../src/services/vector/VectorCache.js';
+import type { DocKind } from '../../src/services/vector/doc-kind.js';
+import { VectorSearchStrategy, type VectorSearchHit, type VectorSearchSource } from '../../src/services/worker/search/strategies/VectorSearchStrategy.js';
+
+const model = 'multilingual-e5-small';
+
+export function insertTestVectors(db: Database, kind: DocKind, id: number, ...vectors: Float32Array[]): void {
+  writeDocumentVectors(db, kind, id, model, 'fixture', vectors);
+}
+
+export function sqliteVectorSearch(db: Database): VectorSearchStrategy {
+  return new VectorSearchStrategy({
+    cache: new VectorCache(db, model),
+    model,
+    embeddings: {
+      embedQuery: async () => Float32Array.of(1, 0),
+      state: () => 'ready',
+      onStateChange: () => () => {},
+      unavailableReason: () => undefined,
+    },
+    indexer: {
+      progress: () => ({ indexed: 0, total: 0, running: false }),
+      unavailableReason: () => undefined,
+    },
+  });
+}
+
+export function rankedHits(kind: DocKind, ids: number[], distance = (i: number) => i / 100): VectorSearchHit[] {
+  return ids.map((id, i) => ({ kind, id, distance: distance(i), similarity: 1 - distance(i) }));
+}
+
+/** Stub scores while retaining the production search paths and their SQLite scope. */
+export function fixedVectorSearch(hits: VectorSearchHit[] = []): VectorSearchSource {
+  return {
+    async searchByMeaning(_query, scope, k) {
+      return hits.filter(hit => scope.kinds.includes(hit.kind)
+        && (scope.allowedIds?.get(hit.kind)?.has(hit.id) ?? true)).slice(0, k);
+    },
+    status: () => ({ state: 'ready', model, indexed: 0, total: 0 }),
+  };
+}

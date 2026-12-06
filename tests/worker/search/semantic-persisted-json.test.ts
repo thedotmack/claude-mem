@@ -4,7 +4,7 @@ import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
-import type { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 
 for (const filter of ['concepts', 'files'] as const) {
   it(`retains semantic ${filter} matches beside legacy imported metadata`, async () => {
@@ -27,11 +27,9 @@ for (const filter of ['concepts', 'files'] as const) {
       const object = store.importObservation({ ...row, title: 'Object metadata',
         concepts: '{"tag":"problem-solution"}', files_read: '{"path":"src/auth.ts"}', created_at_epoch: epoch - 1000 }).id;
       const ids = [object, malformed, legacyConcept, good];
-      const chroma = { queryChroma: async () => ({ ids, distances: ids.map(() => 0.1),
-        metadatas: ids.map(sqlite_id => ({sqlite_id, doc_type: 'observation', project: 'project', platform_source: 'claude', created_at_epoch: epoch})),
-      }) } as unknown as ChromaSync;
+      const vectors = fixedVectorSearch(rankedHits('observation', ids));
       const sqlite = new SessionSearch(store.db);
-      const manager = new SearchManager(sqlite, store, chroma, new FormattingService(), new TimelineService());
+      const manager = new SearchManager(sqlite, store, vectors, new FormattingService(), new TimelineService());
       const options = { query: 'MeaningOnly', project: 'project', type: 'observations', format: 'json',
         [filter]: filter === 'concepts' ? 'problem-solution' : 'src/auth.ts', limit: 10 };
       const result = await manager.search(options);

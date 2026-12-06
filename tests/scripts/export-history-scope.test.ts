@@ -7,6 +7,7 @@ const fixture = String.raw`
   import express from 'express';
   import { readFileSync, writeFileSync } from 'node:fs';
   import { join } from 'node:path';
+  import { fixedVectorSearch, rankedHits } from './tests/helpers/vector-search.ts';
   import { SessionStore } from './src/services/sqlite/SessionStore.ts';
   import { SessionSearch } from './src/services/sqlite/SessionSearch.ts';
   import { SearchManager } from './src/services/worker/SearchManager.ts';
@@ -43,17 +44,8 @@ const fixture = String.raw`
       facts: [], concepts: [], files_read: [], files_modified: [],
     }, 1, 0, epoch).id);
   }
-  const rows = source.getObservationsByIds(ids, { orderBy: 'relevance' });
-  // Only the external semantic transport is faked. Its candidates still pass
-  // through production recency filtering, SQLite hydration and project scope.
-  const chroma = process.env.EXPORT_CASE === 'semantic' ? {
-    queryChroma: async () => ({
-      ids, distances: ids.map(() => 0.1),
-      metadatas: rows.map(row => ({ sqlite_id: row.id, doc_type: 'observation',
-        project: row.project, created_at_epoch: row.created_at_epoch })),
-    }),
-  } : null;
-  const manager = new SearchManager(new SessionSearch(source.db), source, chroma,
+  const vectors = process.env.EXPORT_CASE === 'semantic' ? fixedVectorSearch(rankedHits('observation', ids)) : null;
+  const manager = new SearchManager(new SessionSearch(source.db), source, vectors,
     new FormattingService(), new TimelineService());
   const app = express(); app.use(express.json());
   new SearchRoutes(manager).setupRoutes(app);

@@ -2,17 +2,18 @@ import { describe, expect, it, beforeEach, afterEach } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
+import { fixedVectorSearch, rankedHits } from '../../helpers/vector-search.js';
 
-// A typed relevance search fuses Chroma with the keyword leg (#6539), and the
-// keyword leg reads matches of any age. The Chroma leg still dropped rows older
+// A typed relevance search fuses vector search with the keyword leg (#6539), and the
+// keyword leg reads matches of any age. The vector search leg still dropped rows older
 // than the default 90-day window, so a note that shares no word with the query
-// and is older than 90 days was lost, though Chroma ranked it first. The
+// and is older than 90 days was lost, though vector search ranked it first. The
 // server's hybrid search applies no window. Per-prompt injection keeps it.
 
 const DAY = 24 * 60 * 60 * 1000;
 const QUERY = 'authentication outage';
 
-describe('typed relevance search reads Chroma matches of any age', () => {
+describe('typed relevance search reads vector search matches of any age', () => {
   let store: SessionStore;
   let search: SessionSearch;
   let decoyIds: number[];
@@ -55,24 +56,10 @@ describe('typed relevance search reads Chroma matches of any age', () => {
     formatObservationIndex: (row: { title: string }) => row.title,
   } as any;
 
-  // Chroma's order for the query: the old note first, then every decoy.
+  // vector search's order for the query: the old note first, then every decoy.
   function manager(): SearchManager {
     const ranking = [targetId, ...decoyIds];
-    const chromaSync = {
-      async queryChroma(_query: string, limit: number) {
-        const ids = ranking.slice(0, limit);
-        const rows = store.getObservationsByIds(ids, {});
-        const epochById = new Map(rows.map(row => [row.id, row.created_at_epoch]));
-        return {
-          ids,
-          distances: ids.map((_, index) => 0.2 + index / 100),
-          metadatas: ids.map(id => ({
-            sqlite_id: id, doc_type: 'observation', project: 'app', created_at_epoch: epochById.get(id),
-          })),
-        };
-      },
-    };
-    return new SearchManager(search, store, chromaSync as any, formatter, {} as any);
+    return new SearchManager(search, store, fixedVectorSearch(rankedHits('observation', ranking)), formatter, {} as any);
   }
 
   const args = { query: QUERY, type: 'observations', project: 'app', format: 'json', limit: 10 };
@@ -91,7 +78,7 @@ describe('typed relevance search reads Chroma matches of any age', () => {
     expect(result.content[0].text).toContain('OAuth callback returned 500');
   });
 
-  it('keeps the recency window on the Chroma leg for per-prompt injection', async () => {
+  it('keeps the recency window on the vector search leg for per-prompt injection', async () => {
     const result = await manager().search(args, undefined, { recencyWindow: true });
 
     expect(ids(result)).not.toContain(targetId);
