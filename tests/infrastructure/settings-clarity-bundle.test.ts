@@ -9,10 +9,12 @@ it('ships the settings metadata endpoint and preset UI in the installed bundles'
   const shell = read('plugin/ui/viewer.html');
 
   expect(worker.includes('/api/settings/metadata'), '/api/settings/metadata').toBe(true);
+  expect(worker.includes('clearableSecretKeys'), 'clearableSecretKeys').toBe(true);
   expect(viewer.includes('/api/settings/metadata'), '/api/settings/metadata').toBe(true);
   expect(viewer.includes('Preview preset'), 'Preview preset').toBe(true);
   expect(viewer.includes('次のセッションに引き継ぐ内容'), '次のセッションに引き継ぐ内容').toBe(true);
   expect(viewer.includes('CLAUDE_MEM_SEARCH_RECENCY_DAYS'), 'CLAUDE_MEM_SEARCH_RECENCY_DAYS').toBe(true);
+  expect(viewer.includes('Chroma is reachable.'), 'Chroma is reachable.').toBe(true);
   expect(shell.includes('.settings-presets'), '.settings-presets').toBe(true);
 });
 
