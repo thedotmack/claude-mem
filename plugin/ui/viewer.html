@@ -1623,6 +1623,40 @@
     /* The timeline's scroll box (Feed): the pinned bar inside it sticks to its top. scroll-padding-top is the room the
        bar takes (10px + 46px + 8px; .mem-position-bar); an opening record row reads it to stay clear of the bar. */
     .mem-feed { position: relative; scroll-padding-top: 64px; }
+    .mem-feed--searchable { scrollbar-gutter: stable; }
+    .mem-search-icon { display: inline-flex; cursor: text; }
+    .mem-search--whole { flex-basis: 220px; gap: 8px; padding-inline-end: 0; }
+    .mem-search--whole input { min-height: 44px; }
+    .mem-search--whole input:focus { box-shadow: none; }
+    .mem-search--whole input::-webkit-search-cancel-button { display: none; }
+    .mem-search-clear { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--color-text-secondary); cursor: pointer; }
+    .mem-search-clear[hidden] { display: inline-grid; visibility: hidden; }
+    .mem-search-clear:hover { background: var(--color-bg-control-hover); color: var(--color-text-primary); }
+    .mem-search-clear:focus-visible { outline-offset: -4px; }
+    .mem-search-dates { position: relative; }
+    .mem-search-dates > summary { list-style: none; }
+    .mem-search-dates > summary::-webkit-details-marker { display: none; }
+    .mem-search-date-fields { position: absolute; z-index: 10; inset-inline-end: 0; top: calc(100% + 6px); display: grid; gap: 10px; min-width: 210px; padding: 12px; border: 1px solid var(--color-border-control); border-radius: 8px; background: var(--color-bg-card); box-shadow: var(--shadow-panel); }
+    .mem-search-date-fields label { display: grid; gap: 4px; color: var(--color-text-secondary); font-size: 14px; }
+    .mem-search-date-fields input { min-height: 44px; min-width: 0; padding: 6px 8px; border: 1px solid var(--color-border-control); border-radius: 6px; background: var(--color-bg-card); color: var(--color-text-primary); font: inherit; font-size: 16px; }
+    .mem-search-results { min-block-size: 10rem; border-top: 1px solid var(--color-border-secondary); }
+    .mem-meaning-search, .mem-search-message { margin: 0; padding: 14px 0; }
+    .mem-search-message[role="alert"] { color: var(--color-text-primary); }
+    .mem-search-actions { padding: 16px 0; }
+    .mem-search-actions button[aria-disabled="true"] { color: var(--color-text-secondary); cursor: wait; }
+    .mem-search-results .mem-time { overflow-wrap: anywhere; }
+    .mem-search-results .mem-time span { display: block; }
+    .mem-search-excerpt { display: block; margin-block-start: 6px; color: var(--color-text-secondary); font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+    .mem-search-results mark { color: var(--color-tone-green); background: var(--color-tone-green-bg); border-radius: 2px; }
+    @media (max-width: 767px) {
+      .mem-search-dates { position: static; }
+      .mem-search-dates > summary { min-width: 44px; padding-inline: 10px; }
+      .mem-search-dates > summary span { display: none; }
+      .mem-feed--searchable .mem-toolbar { position: relative; column-gap: 6px; }
+      .mem-feed--searchable .mem-toolbar .project-picker { max-inline-size: 100%; }
+      .mem-feed--searchable .mem-toolbar .project-picker-trigger,
+      .mem-feed--searchable .mem-toolbar .menu-trigger.mem-btn { padding-inline: 9px; }
+    }
 
     /* The find box, All projects and All types (Codex's toolbar); the note under it while a search or a type is on. */
     .mem-toolbar .menu-trigger.mem-btn { width: auto; height: auto; padding: 9px 16px; }
