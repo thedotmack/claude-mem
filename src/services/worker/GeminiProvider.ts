@@ -687,8 +687,7 @@ function resolveGeminiKeys(settings: ReturnType<typeof SettingsDefaultsManager.l
   ));
 }
 
-export function isGeminiAvailable(): boolean {
-  const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
+export function isGeminiAvailable(settings = SettingsDefaultsManager.loadFromFile(paths.settings())): boolean {
   // A pool-only install (no CLAUDE_MEM_GEMINI_API_KEY, keys supplied as a list)
   // is still available — dispatch must not silently fall through to Claude.
   return resolveGeminiKeys(settings).length > 0;

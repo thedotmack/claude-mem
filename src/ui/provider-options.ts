@@ -14,3 +14,23 @@ export function parseOpenAICompatReasoningEffort(value: unknown): OpenAICompatRe
   const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
   return OPENAI_COMPAT_REASONING_EFFORTS.find(effort => effort === normalized);
 }
+
+/**
+ * Every reasoning effort a Codex release has accepted. The app-server passes
+ * the value through untyped, so the settings boundary checks it; an older CLI
+ * or a model that serves fewer refuses the rest, which is classified as setup.
+ */
+export const CODEX_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+
+export function isCodexReasoningEffort(value: string): boolean {
+  return (CODEX_REASONING_EFFORTS as readonly string[]).includes(value);
+}
+
+export const OPENROUTER_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'] as const;
+export type OpenRouterReasoningEffort = typeof OPENROUTER_REASONING_EFFORTS[number];
+
+/** The setting as an effort, or undefined when unset or not one of the values. */
+export function parseOpenRouterReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undefined {
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return OPENROUTER_REASONING_EFFORTS.find(effort => effort === value);
+}

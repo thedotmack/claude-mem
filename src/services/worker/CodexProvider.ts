@@ -1,3 +1,5 @@
+import { isCodexReasoningEffort } from '../../ui/provider-options.js';
+export { CODEX_REASONING_EFFORTS, isCodexReasoningEffort } from '../../ui/provider-options.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
@@ -43,17 +45,6 @@ interface CodexConfig {
 }
 
 type CodexErrorKind = ConstructorParameters<typeof ClassifiedProviderError>[1]['kind'];
-
-/**
- * Every reasoning effort a Codex release has accepted. The app-server passes
- * the value through untyped, so the settings boundary checks it; an older CLI
- * or a model that serves fewer refuses the rest, which is classified as setup.
- */
-export const CODEX_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
-
-export function isCodexReasoningEffort(value: string): boolean {
-  return (CODEX_REASONING_EFFORTS as readonly string[]).includes(value);
-}
 
 /**
  * A 4xx Codex answers the same way every time: the model, the effort, or the

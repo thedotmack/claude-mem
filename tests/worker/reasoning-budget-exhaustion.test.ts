@@ -22,7 +22,7 @@ import {
   markEndpointRefusesStreamingForTests,
   resetStreamingEndpointMemoryForTests,
 } from '../../src/services/worker/streamed-chat-completion.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 
 /**
  * A reasoning-by-default model spends max_tokens on reasoning and returns
@@ -751,9 +751,7 @@ describe('observer auth method', () => {
 });
 
 describe('CLAUDE_MEM_OPENAI_COMPAT_REASONING validation', () => {
-  const validate = (value: string) => (new SettingsRoutes({} as never) as unknown as {
-    validateSettings(settings: unknown): { valid: boolean; error?: string };
-  }).validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING: value });
+  const validate = (value: string) => validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING: value });
 
   it('accepts off and on, including the aliases, and rejects anything else', () => {
     for (const value of ['', 'off', 'false', 'disabled', 'none', 'on', 'true', 'enabled']) {
@@ -761,18 +759,15 @@ describe('CLAUDE_MEM_OPENAI_COMPAT_REASONING validation', () => {
     }
     const rejected = validate('high');
     expect(rejected.valid).toBe(false);
-    expect(rejected.error).toContain('must be "off" (default) or "on"');
+    expect(rejected).toMatchObject({ error: expect.stringContaining('must be "off" (default) or "on"') });
   });
 });
 
 it('validates OpenAI-compatible effort separately from the legacy reasoning toggle', () => {
-  const routes = new SettingsRoutes({} as never) as unknown as {
-    validateSettings(settings: unknown): { valid: boolean };
-  };
   for (const value of ['', '  ', 'none', 'low', 'medium', 'high', 'xhigh', 'max', ' High ']) {
-    expect(routes.validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: value }).valid).toBe(true);
+    expect(validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: value }).valid).toBe(true);
   }
   for (const value of ['on', 'minimal', 2, null]) {
-    expect(routes.validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: value }).valid).toBe(false);
+    expect(validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: value }).valid).toBe(false);
   }
 });
