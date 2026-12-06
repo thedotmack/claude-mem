@@ -1,6 +1,12 @@
 import { expect, it } from 'bun:test';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore';
+import { SessionSearch } from '../../../src/services/sqlite/SessionSearch';
 import { CHROMA_SEARCH_BUDGET_MS } from '../../../src/services/sync/chroma-search-budget';
+import { FormattingService } from '../../../src/services/worker/FormattingService';
+import { SearchManager } from '../../../src/services/worker/SearchManager';
+import { TimelineService } from '../../../src/services/worker/TimelineService';
 import { MEANING_SEARCH_STATES, MEANING_SEARCH_STATE_WORDS } from '../../../src/ui/meaning-search-state';
+import { sessionHash, sessionsHash, timelineHash } from '../../../src/ui/viewer/utils/memory-route';
 import {
   chromeExecutablePath, compileBrowserFixture, connectToPage, failOnCiWithoutChrome, htmlResponse, launchChrome,
   readViewerTemplateHtml, scriptResponse, UNTHROTTLED_TIMER_FLAGS, type DevToolsPage,
@@ -54,7 +60,8 @@ async function press(page: DevToolsPage, key: string) {
 }
 
 async function withViewer(supported: boolean | 'degraded' | 'stream', width: number,
-  check: (page: DevToolsPage, requests: URLSearchParams[], updateMemory: (deletedObservation?: number) => void) => Promise<void>) {
+  check: (page: DevToolsPage, requests: URLSearchParams[], updateMemory: (deletedObservation?: number) => void) => Promise<void>,
+  fixtureRoute?: (request: Request) => Response | undefined | Promise<Response | undefined>) {
   const requests: URLSearchParams[] = [];
   const deleted = new Set<string>();
   const encoder = new TextEncoder();
@@ -73,6 +80,8 @@ async function withViewer(supported: boolean | 'degraded' | 'stream', width: num
   let errorAttempts = 0;
   const script = bundle();
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, async fetch(request) {
+    const response = await fixtureRoute?.(request);
+    if (response) return response;
     const { pathname, searchParams } = new URL(request.url);
     if (pathname === '/') return htmlResponse(readViewerTemplateHtml());
     if (pathname === '/viewer-bundle.js') return scriptResponse(script);
@@ -430,6 +439,64 @@ browserIt('deletes old observations and summaries through record actions and ref
     await until(page, `${titles}.includes("Needle last page")`, 'the remaining observation');
     expect(await page.evaluate(titles)).toHaveLength(22);
   });
+}, 45_000);
+
+browserIt('updates the owning Codex session count after deleting an observation found only by search', async () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const session = { contentSessionId: 'codex-older', platformSource: 'codex' };
+    const sessionId = store.createSDKSession(session.contentSessionId, project, 'Earlier session', undefined, session.platformSource);
+    store.ensureMemorySessionIdRegistered(sessionId, 'older-memory');
+    const { id } = store.storeObservation('older-memory', project, {
+      type: 'discovery', title: 'Searchonly observation', subtitle: null, narrative: null,
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1, 0, now);
+    const search = new SearchManager(new SessionSearch(store.db), store, null,
+      new FormattingService(), new TimelineService());
+
+    await withViewer(true, 1440, async page => {
+      const navigate = (hash: string) => page.evaluate(`location.hash = ${JSON.stringify(hash)}`);
+      await navigate(sessionsHash());
+      await until(page, 'document.querySelector(".mem-session-count")?.textContent === "1 memory"', 'the original session count');
+      await navigate(timelineHash());
+      await until(page, `${field}?.placeholder === "Search memory"`, 'the timeline search field');
+      await page.evaluate(`${field}.focus()`);
+      await page.send('Input.insertText', { text: 'searchonly' });
+      await until(page, `${titles}.includes("Searchonly observation")`, 'the search-only observation');
+      await page.evaluate(`${rowButton(0)}.click()`);
+      const card = `${results}.querySelector('.mem-record--observation')`;
+      await until(page, `!!${card}.querySelector('.mem-record-menu')`, 'the opened observation');
+      await page.evaluate(`${card}.querySelector('.mem-record-menu').click()`);
+      await until(page, `!!${card}.querySelector('[role=menuitem]')`, 'the observation actions');
+      await page.evaluate(`Array.from(${card}.querySelectorAll('[role=menuitem]')).find(item => item.textContent.startsWith('Delete')).click()`);
+      await until(page, `!!${card}.querySelector('.inline-confirm-danger')`, 'the deletion confirmation');
+      await page.evaluate(`${card}.querySelector('.inline-confirm-danger').click()`);
+      await until(page, `!${titles}.includes("Searchonly observation")`, 'the deleted result');
+
+      await navigate(sessionHash(session));
+      const count = 'document.querySelector(".mem-session-memories h2")?.textContent';
+      await until(page, `!!${count}`, 'the session detail');
+      expect(await page.evaluate(count)).toBe('0 memories');
+    }, async request => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === '/api/observations') return Response.json({
+        items: searchParams.has('contentSessionId') ? [] : [observation(99, 'Loaded timeline row')], hasMore: false,
+      });
+      if (pathname === '/api/sessions') return Response.json({ sessions: [{
+        content_session_id: session.contentSessionId, platform_source: session.platformSource,
+        project, started_at_epoch: now, item_count: 1,
+      }], hasMore: false });
+      if (pathname === '/api/search') {
+        return Response.json(await search.search(Object.fromEntries(searchParams), undefined, { viewer: true }));
+      }
+      if (request.method === 'DELETE' && pathname === `/api/observation/${id}`) {
+        store.db.run('DELETE FROM observations WHERE id = ?', [id]);
+        return Response.json({ success: true });
+      }
+    });
+  } finally {
+    store.close();
+  }
 }, 45_000);
 
 browserIt('searches older memory with a stable mobile toolbar, highlights, keyboard navigation and offsets', async () => {

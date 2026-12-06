@@ -4,7 +4,8 @@ import { checkAndRaiseSchemaWriterStampInTransaction, LATEST_SCHEMA_VERSION } fr
 import { buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
 import { pageMatchingRows } from './stream-rows.js';
 
-const TEXT_COLUMNS = ['title', 'subtitle', 'narrative', 'text', 'facts', 'concepts'];
+const TEXT_COLUMNS = ['title', 'subtitle', 'narrative', 'text'];
+const DETAIL_LIST_COLUMNS = ['facts', 'concepts'];
 const FILE_COLUMNS = ['files_read', 'files_modified'];
 const METADATA_COLUMNS = ['project', 'type'];
 const SUMMARY_COLUMNS = ['request', 'investigated', 'learned', 'completed', 'next_steps', 'notes'];
@@ -25,18 +26,19 @@ function indexWrite<T>(db: Database, write: () => T): T {
   }
 }
 
+function decodedStringList(field: string): string {
+  return `CASE WHEN json_valid(${field}) THEN CASE WHEN json_type(${field}) = 'array' THEN
+    (SELECT group_concat(value, ' ') FROM json_each(${field}) WHERE type = 'text')
+    ELSE ${field} END ELSE ${field} END`;
+}
+
 function observationSubstringColumns(alias: string, viewerSearch: boolean): string[] {
   const text = TEXT_COLUMNS.map(column => `${alias}.${column}`);
-  if (!viewerSearch) return text;
-  // Match the card's decoded strings, including legacy plain-text paths.
-  const files = FILE_COLUMNS.map(column => {
-    const field = `${alias}.${column}`;
-    return `CASE WHEN json_valid(${field}) THEN
-      (SELECT group_concat(value, ' ') FROM json_each(${field}) WHERE type = 'text'
-        AND json_type(${field}) IN ('array', 'text'))
-      ELSE ${field} END`;
-  });
-  return [...text, ...METADATA_COLUMNS.map(column => `${alias}.${column}`), ...files];
+  const details = DETAIL_LIST_COLUMNS.map(column => `${alias}.${column}`);
+  if (!viewerSearch) return [...text, ...details];
+  // All viewer matching paths use decoded strings and retain legacy raw values.
+  return [...text, ...details.map(decodedStringList), ...METADATA_COLUMNS.map(column => `${alias}.${column}`),
+    ...FILE_COLUMNS.map(column => decodedStringList(`${alias}.${column}`))];
 }
 
 function summarySubstringColumns(alias: string, viewerSearch: boolean): string[] {
@@ -56,7 +58,7 @@ function substringIndex(prefix: string, indexedColumns: string[], columns: typeo
 }
 
 const INDEXES = {
-  observations: substringIndex('observation', [...TEXT_COLUMNS, ...METADATA_COLUMNS, ...FILE_COLUMNS], observationSubstringColumns),
+  observations: substringIndex('observation', [...TEXT_COLUMNS, ...DETAIL_LIST_COLUMNS, ...METADATA_COLUMNS, ...FILE_COLUMNS], observationSubstringColumns),
   session_summaries: substringIndex('summary', [...SUMMARY_COLUMNS, 'project'], summarySubstringColumns),
 };
 type IndexedTable = keyof typeof INDEXES;

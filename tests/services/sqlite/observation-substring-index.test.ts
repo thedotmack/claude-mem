@@ -9,6 +9,39 @@ import { ensureMemorySubstringIndex } from '../../../src/services/sqlite/memory-
 
 const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 
+for (const indexed of [false, true]) {
+  it(`matches decoded facts and concepts with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('literal-content', 'test-project', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'literal-memory');
+      const path = String.raw`C:\Users\alice\config.json`;
+      const quote = 'prefixAB"CDsuffix';
+      const { id } = store.storeObservation('literal-memory', 'test-project', {
+        type: 'discovery', title: 'Saved details', subtitle: null, narrative: null,
+        facts: [path], concepts: [quote], files_read: [], files_modified: [],
+      }, 1);
+      const { id: legacyId } = store.storeObservation('literal-memory', 'test-project', {
+        type: 'discovery', title: 'Legacy details', subtitle: null, narrative: null,
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1);
+      store.db.run('UPDATE observations SET facts = ?, concepts = ? WHERE id = ?', [
+        String.raw`[legacy\path`, String.raw`{"label":"legacy\"tag"}`, legacyId,
+      ]);
+      const search = new SessionSearch(store.db);
+      if (indexed) await search.initializeMemorySubstringIndexes();
+
+      const lookup = (query: string) => search.searchObservations(query, { viewerSearch: true, limit: 1 }).map(row => row.id);
+      expect(lookup(path)).toEqual([id]);
+      expect(lookup('ab"cd')).toEqual([id]);
+      expect(lookup(String.raw`legacy\path`)).toEqual([legacyId]);
+      expect(lookup(String.raw`legacy\"tag`)).toEqual([legacyId]);
+    } finally {
+      store.close();
+    }
+  });
+}
+
 it('stops each batch at the byte budget and indexes an oversized row on its own', async () => {
   const store = new SessionStore(':memory:');
   const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));

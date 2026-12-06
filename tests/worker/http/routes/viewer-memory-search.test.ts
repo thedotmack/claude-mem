@@ -6,6 +6,7 @@ import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
 import { indexedMemorySubstringClause } from '../../../../src/services/sqlite/memory-substring-index.js';
 import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
+import { PaginationHelper } from '../../../../src/services/worker/PaginationHelper.js';
 import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
 import { FormattingService } from '../../../../src/services/worker/FormattingService.js';
@@ -15,6 +16,7 @@ import { MEANING_SEARCH_STATES } from '../../../../src/ui/meaning-search-state';
 import { asMs } from '../../../../src/services/telemetry/common.js';
 import { MAX_LISTING_OFFSET } from '../../../../src/shared/listing-offset-cap.js';
 import { fetchMemorySearchPage } from '../../../../src/ui/viewer/utils/memory-search';
+import { sessionRefOf } from '../../../../src/ui/viewer/utils/sessions';
 
 const oldest = Date.UTC(2024, 0, 1);
 let store: SessionStore;
@@ -78,6 +80,43 @@ it('returns viewer JSON for each saved kind and preserves default text and plain
   expect(plain.observations[0].matchedBy).toBeUndefined();
   const legacy = await (await fetch(`${url}?query=needle&project=alpha`)).json();
   expect(legacy.content).toEqual([{ type: 'text', text: expect.stringContaining('needle') }]);
+});
+
+it('returns the timeline row and Codex session reference for keyword and semantic hits of every kind', async () => {
+  const contentId = 'shared-content';
+  store.createSDKSession(contentId, 'alpha', 'Other platform');
+  const session = store.createSDKSession(contentId, 'alpha', 'Codex', undefined, 'codex');
+  store.ensureMemorySessionIdRegistered(session, 'codex-memory');
+  store.storeObservation('codex-memory', 'alpha', {
+    type: 'discovery', title: 'termcode observation', subtitle: null, narrative: null,
+    facts: [], concepts: [], files_read: ['/work/alpha/config.json'], files_modified: [],
+  }, 1, 0, oldest);
+  store.storeSummary('codex-memory', 'alpha', {
+    request: 'termcode summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+  }, 1, 0, oldest);
+  store.saveUserPrompt(contentId, 1, 'termcode prompt', session);
+
+  const timeline = new PaginationHelper({ getSessionStore: () => store } as ConstructorParameters<typeof PaginationHelper>[0]);
+  const expected = {
+    observations: timeline.getObservations(0, 10, 'alpha', 'codex', contentId).items,
+    sessions: timeline.getSummaries(0, 10, 'alpha', 'codex', contentId).items,
+    prompts: timeline.getPrompts(0, 10, 'alpha', 'codex', contentId).items,
+  };
+  const ids = [expected.observations[0].id, expected.sessions[0].id, expected.prompts[0].id];
+  const semantic = manager({ async queryChroma() {
+    return {
+      ids, distances: [0.1, 0.1, 0.1],
+      metadatas: ['observation', 'session_summary', 'user_prompt'].map((doc_type, index) => ({ doc_type, sqlite_id: ids[index] })),
+    };
+  } });
+  const keywordResult = await (await fetch(`${url}?viewer=true&format=json&query=termcode`)).json();
+  const semanticResult = await semantic.search({ viewer: 'true', format: 'json', query: 'unrelated' }, undefined, { viewer: true });
+  for (const [result, matchedBy] of [[keywordResult, 'keyword'], [semanticResult, 'meaning']] as const) {
+    for (const kind of ['observations', 'sessions', 'prompts'] as const) {
+      expect(result[kind]).toEqual(expected[kind].map(row => ({ ...row, matchedBy })));
+      expect(sessionRefOf(result[kind][0])).toEqual({ platformSource: 'codex', contentSessionId: contentId });
+    }
+  }
 });
 
 it('applies Other, project and date filters before paginating observations', async () => {

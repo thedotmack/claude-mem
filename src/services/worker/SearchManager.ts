@@ -34,7 +34,7 @@ import { ResultFormatter } from './search/ResultFormatter.js';
 import { ChromaUnavailableError } from './search/errors.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from './search/project-where-filter.js';
 import { scopeRowIdsFor } from './search/scope-row-ids.js';
-import { withObservationMedia } from '../media/feed.js';
+import { hydrateViewerSearchRows } from './PaginationHelper.js';
 
 /**
  * Ceiling for `depth_before` / `depth_after` on the timeline route. Every unit
@@ -59,7 +59,7 @@ export interface SearchTelemetryEnvelope {
 
 type ObservationSearchState = { status: 'not_requested' | 'success_empty' | 'success_nonempty' | 'error' };
 
-function viewerMatches<T extends { id: number }>(rows: T[], semanticRows: T[] | undefined) {
+function viewerMatches<T extends { id: number }>(rows: T[], semanticRows: readonly { id: number }[] | undefined) {
   const semanticIds = new Set(semanticRows?.map(row => row.id));
   return rows.map(row => ({ ...row, matchedBy: (semanticIds.has(row.id) ? 'meaning' : 'keyword') satisfies MemorySearchMatch }));
 }
@@ -789,18 +789,22 @@ export class SearchManager {
     }
 
     if (format === 'json' || format === 'export') {
+      if (!viewer) return { observations, sessions, prompts, totalResults, query: query || '' };
+
+      const rows = hydrateViewerSearchRows(this.sessionStore.db, { observations, sessions, prompts });
       let meaningSearch: MeaningSearchState | undefined;
-      if (viewer && textSearch && idText === undefined) {
+      if (textSearch && idText === undefined) {
         if (!this.chromaSync || chromaFailed || keywordOnly) meaningSearch = 'unavailable';
         else if (semanticBudgetReached) meaningSearch = 'limited';
       }
       return {
-        observations: viewer ? (textSearch ? viewerMatches(observations, semanticMatches?.observations) : observations)
-          .map(row => withObservationMedia(row, false)) : observations,
-        sessions: viewer && textSearch ? viewerMatches(sessions, semanticMatches?.sessions) : sessions,
-        prompts: viewer && textSearch ? viewerMatches(prompts, semanticMatches?.prompts) : prompts,
+        ...(textSearch ? {
+          observations: viewerMatches(rows.observations, semanticMatches?.observations),
+          sessions: viewerMatches(rows.sessions, semanticMatches?.sessions),
+          prompts: viewerMatches(rows.prompts, semanticMatches?.prompts),
+        } : rows),
         ...(meaningSearch && { meaningSearch }),
-        totalResults,
+        totalResults: rows.observations.length + rows.sessions.length + rows.prompts.length,
         query: query || ''
       };
     }
