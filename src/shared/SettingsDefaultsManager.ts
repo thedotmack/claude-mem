@@ -216,7 +216,7 @@ function markSettingsMigrationDone(settingsPath: string, markerTag: string): voi
 // file. A read-only settings.json (a symlink into the Nix store) fails on every
 // load, and every observer request loads settings (retry.ts), so the failure is
 // said once.
-const raisedDefaultFailuresReported = new Set<string>();
+const settingsMigrationFailuresReported = new Set<string>();
 const SEARCH_BY_MEANING_MIGRATION = 'search-by-meaning-migrated-v1';
 const SEARCH_DISTANCE_MIGRATION = 'search-cosine-distance-migrated-v1';
 
@@ -1141,8 +1141,8 @@ export class SettingsDefaultsManager {
             // With no marker, the next load tries the rewrite again.
             if (raised.applyOnlyWhenSaved) flatSettings = beforeMove;
             const reported = `${raised.key}\0${settingsPath}`;
-            if (!raisedDefaultFailuresReported.has(reported)) {
-              raisedDefaultFailuresReported.add(reported);
+            if (!settingsMigrationFailuresReported.has(reported)) {
+              settingsMigrationFailuresReported.add(reported);
               warn(
                 raised.applyOnlyWhenSaved
                   ? `[SETTINGS] Failed to migrate ${raised.key}; keeping the saved ${raised.legacy} (reported once per process):`
@@ -1189,8 +1189,12 @@ export class SettingsDefaultsManager {
               markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
               warn('[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:', settingsPath);
             } catch (error) {
-              warn('[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:', settingsPath,
-                error instanceof Error ? error.message : String(error));
+              const reported = `${SEARCH_DISTANCE_MIGRATION}\0${settingsPath}`;
+              if (!settingsMigrationFailuresReported.has(reported)) {
+                settingsMigrationFailuresReported.add(reported);
+                warn('[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:', settingsPath,
+                  error instanceof Error ? error.message : String(error));
+              }
             }
           }
         } else if (!options.readOnly) {

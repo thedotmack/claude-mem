@@ -4,7 +4,7 @@ import { logger } from '../utils/logger.js';
 import { projectMemoryContent } from '../shared/progressive-search.js';
 import { retainTextHeadTail } from '../shared/text-truncation.js';
 import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../shared/memory-save-refusal.js';
-import { isMeaningSearchState, meaningSearchResultNotice } from '../ui/meaning-search-state.js';
+import { isMeaningSearchState, KEYWORD_FALLBACK_NOTICE, meaningSearchResultNotice } from '../ui/meaning-search-state.js';
 
 export type McpTextPurpose = 'save' | 'observation-add' | 'event' | 'search' | 'server-search' | 'server-timeline' | 'context' | 'job'
   | 'observations' | 'tool-uses' | 'corpus-list' | 'corpus-build' | 'corpus-prime' | 'corpus-query' | 'review-stack' | 'review-import';
@@ -259,7 +259,11 @@ export function formatMcpPayload(purpose: McpTextPurpose, payload: unknown): Mcp
         + corpora.slice(0, 20).map(corpusSummary).join('\n\n') : 'No knowledge corpora found.';
       break;
     }
-    case 'corpus-build': text = `Corpus ready.\n${corpusSummary(data)}\nUse prime_corpus before querying.`; break;
+    case 'corpus-build': {
+      const notice = data.keywordFallback === true ? KEYWORD_FALLBACK_NOTICE + '\n' : '';
+      text = `Corpus ready.\n${corpusSummary(data)}\n${notice}Use prime_corpus before querying.`;
+      break;
+    }
     case 'corpus-prime': text = `Corpus ${line(data.name, 'requested corpus')} primed. Use query_corpus to ask a question.`; break;
     case 'corpus-query': {
       const answer = typeof data.answer === 'string' ? data.answer : 'No answer returned.';

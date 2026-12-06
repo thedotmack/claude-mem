@@ -110,6 +110,34 @@ describe('SettingsDefaultsManager', () => {
       expect(second.value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('0');
       expect(second.warnings).toEqual([]);
     });
+    it('warns once when the distance migration cannot be saved and clears the cutoff on every load', () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      const storeDir = join(tempDir, 'read-only-store');
+      mkdirSync(storeDir);
+      const storedSettings = join(storeDir, 'settings.json');
+      const raw = JSON.stringify({ CLAUDE_MEM_SEARCH_MAX_DISTANCE: '0.4' });
+      writeFileSync(storedSettings, raw);
+      symlinkSync(storedSettings, settingsPath);
+      chmodSync(storeDir, 0o555);
+      try {
+        const loads = [1, 2, 3].map(() => captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath)));
+        for (const { value } of loads) expect(value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('');
+        const failures = loads.flatMap(load => load.warnings).filter(line => line.includes('Could not save the cosine-distance migration'));
+        expect(failures).toHaveLength(1);
+        expect(readFileSync(storedSettings, 'utf8')).toBe(raw);
+      } finally {
+        chmodSync(storeDir, 0o755);
+      }
+    });
+
+    it('honors an explicit distance environment override when migrating the saved cutoff', () => {
+      writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_SEARCH_MAX_DISTANCE: '0.4' }));
+      process.env.CLAUDE_MEM_SEARCH_MAX_DISTANCE = '0.8';
+      const { value } = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+      expect(value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('0.8');
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8')).CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('');
+    });
+
     describe('search by meaning migration', () => {
       const marker = '.settings.json.search-by-meaning-migrated-v1';
 
