@@ -109,15 +109,23 @@ async function withViewer(supported: boolean | 'degraded' | 'stream', width: num
       }
       if (query === 'intermittent') {
         const offset = Number(searchParams.get('offset'));
+        const limit = Number(searchParams.get('limit'));
         if (searchParams.has('viewer_keyword_only')) {
-          return Response.json({ ...empty, observations: [observation(99, 'Stable keyword results')], meaningSearch: MEANING_SEARCH_STATES[0] });
+          const rows = Array.from({ length: 65 }, (_, index) => observation(index + 100, `Keyword ${index + 1}`));
+          if (memoryUpdated) rows[0].title = 'Keyword 1 after save';
+          return Response.json({ ...empty, observations: rows.slice(offset, offset + limit), meaningSearch: MEANING_SEARCH_STATES[0] });
         }
-        if (offset) return Response.json({ ...empty, meaningSearch: MEANING_SEARCH_STATES[0] });
-        return Response.json({ ...empty, observations: Array.from({ length: 21 }, (_, index) => observation(index + 10, `Hybrid ${index + 1}`)) });
+        if (offset === 40) return Response.json({ ...empty, meaningSearch: MEANING_SEARCH_STATES[0] });
+        const rows = Array.from({ length: 65 }, (_, index) => observation(index + 10, `Hybrid ${index + 1}`));
+        return Response.json({ ...empty, observations: rows.slice(offset, offset + limit) });
       }
-      if (query === 'recover') {
-        if (!memoryUpdated || searchParams.has('viewer_keyword_only')) {
+      if (query?.startsWith('recover')) {
+        if (!memoryUpdated) {
           return Response.json({ ...empty, observations: [observation(9, 'Keyword while offline')], meaningSearch: MEANING_SEARCH_STATES[0] });
+        }
+        if (searchParams.has('viewer_keyword_only')) {
+          if (query === 'recover retry') return new Response(null, { status: 503 });
+          return Response.json({ ...empty, observations: [observation(9, 'Refreshed keyword match')], meaningSearch: MEANING_SEARCH_STATES[0] });
         }
         return Response.json({ ...empty, observations: [observation(9, 'Recovered meaning match')] });
       }
@@ -256,7 +264,7 @@ browserIt('keeps all loaded pages after the stream reports a deleted record', as
   });
 }, 15_000);
 
-browserIt('tries meaning search again when live refresh starts at offset zero', async () => {
+browserIt('refreshes keyword results after a save and tries meaning search for a new query', async () => {
   await withViewer(true, 1440, async (page, requests, updateMemory) => {
     await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
     await page.evaluate(`${field}.focus()`);
@@ -264,9 +272,30 @@ browserIt('tries meaning search again when live refresh starts at offset zero', 
     await until(page, `${titles}.includes("Keyword while offline")`, 'the unavailable response');
     expect(await page.evaluate(`!!${results}.querySelector('.mem-meaning-search')`)).toBe(true);
     updateMemory();
+    await until(page, `${titles}.includes("Refreshed keyword match")`, 'the refreshed keyword result');
+    expect(await page.evaluate(`!!${results}.querySelector('.mem-meaning-search')`)).toBe(true);
+    await page.send('Input.insertText', { text: ' again' });
     await until(page, `${titles}.includes("Recovered meaning match")`, 'the recovered response');
     expect(await page.evaluate(`!!${results}.querySelector('.mem-meaning-search')`)).toBe(false);
-    expect(requests.map(request => [request.get('offset'), request.get('viewer_keyword_only')])).toEqual([['0', null], ['0', null]]);
+    expect(requests.map(request => [request.get('query'), request.get('viewer_keyword_only')])).toEqual([
+      ['recover', null], ['recover', 'true'], ['recover again', null],
+    ]);
+  });
+}, 15_000);
+
+browserIt('tries meaning search again on explicit retry after a keyword refresh fails', async () => {
+  await withViewer(true, 1440, async (page, requests, updateMemory) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'recover retry' });
+    await until(page, `${titles}.includes("Keyword while offline")`, 'the unavailable response');
+    updateMemory();
+    await until(page, `!!${results}.querySelector('[role=alert]')`, 'the failed keyword refresh');
+    await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Retry').click()`);
+    await until(page, `${titles}.includes("Recovered meaning match")`, 'the recovered response');
+    expect(requests.map(request => [request.get('offset'), request.get('viewer_keyword_only')])).toEqual([
+      ['0', null], ['0', 'true'], ['0', null],
+    ]);
   });
 }, 15_000);
 
@@ -332,17 +361,23 @@ browserIt('waits for the semantic deadline and displays the keyword fallback', a
   });
 }, 45_000);
 
-browserIt('restarts at the first keyword page if semantic search fails while loading more', async () => {
-  await withViewer(true, 1440, async (page, requests) => {
+browserIt('rebuilds the loaded window with keyword results if meaning search fails while paging', async () => {
+  await withViewer(true, 1440, async (page, requests, updateMemory) => {
+    const loadMore = `Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more')`;
     await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
     await page.evaluate(`${field}.focus()`);
     await page.send('Input.insertText', { text: 'intermittent' });
     await until(page, `${titles}.includes("Hybrid 1")`, 'the hybrid results');
-    await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more').click()`);
-    await until(page, `${titles}.includes("Stable keyword results")`, 'the first keyword page');
-    expect(await page.evaluate(titles)).toEqual(['Stable keyword results']);
-    expect(requests.map(request => [request.get('offset'), request.get('viewer_keyword_only')])).toEqual([
-      ['0', null], ['20', null], ['0', 'true'],
+    await page.evaluate(`${loadMore}.click()`);
+    await until(page, `${titles}.includes("Hybrid 40")`, 'the second hybrid page');
+    await page.evaluate(`${loadMore}.click()`);
+    await until(page, `${titles}.includes("Keyword 60")`, 'the full keyword window');
+    expect(await page.evaluate(titles)).toEqual(Array.from({ length: 60 }, (_, i) => `Keyword ${i + 1}`));
+    updateMemory();
+    await until(page, `${titles}.includes("Keyword 1 after save")`, 'the refreshed keyword window');
+    expect(await page.evaluate(titles)).toHaveLength(60);
+    expect(requests.map(request => [request.get('offset'), request.get('limit'), request.get('viewer_keyword_only')])).toEqual([
+      ['0', '21', null], ['20', '21', null], ['40', '21', null], ['0', '61', 'true'], ['0', '61', 'true'],
     ]);
   });
 }, 45_000);

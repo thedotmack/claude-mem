@@ -1,4 +1,5 @@
 import { SQLiteError, type Database } from 'bun:sqlite';
+import { createHash } from 'node:crypto';
 import { checkAndRaiseSchemaWriterStampInTransaction, LATEST_SCHEMA_VERSION } from './connection.js';
 import { buildSubstringClause, substringTerms } from './search-query.js';
 
@@ -7,6 +8,7 @@ const FILE_COLUMNS = ['files_read', 'files_modified'];
 const METADATA_COLUMNS = ['project', 'type'];
 const SUMMARY_COLUMNS = ['request', 'investigated', 'learned', 'completed', 'next_steps', 'notes'];
 const BATCH_SIZE = 64;
+const BATCH_BYTES = 1024n * 1024n;
 const INDEX_BUSY_TIMEOUT_MS = 50;
 const BUSY_YIELD_MS = 250;
 
@@ -45,6 +47,7 @@ function substringIndex(prefix: string, indexedColumns: string[], columns: typeo
   return {
     index: `${prefix}_substring_fts`,
     cursor: `${prefix}_substring_cursor`,
+    bodyVersion: createHash('sha256').update(JSON.stringify([body(columns, 'row'), indexedColumns])).digest('hex'),
     triggers: [`${prefix}_substring_ai`, `${prefix}_substring_ad`, `${prefix}_substring_au`],
     indexedColumns: ['id', ...indexedColumns],
     columns,
@@ -58,25 +61,31 @@ const INDEXES = {
 type IndexedTable = keyof typeof INDEXES;
 type IndexSchema = (typeof INDEXES)[IndexedTable];
 
-function body({ columns }: IndexSchema, alias: string): string {
+function body(columns: typeof observationSubstringColumns, alias: string): string {
   return columns(alias, true).map(column => `coalesce(${column}, '')`).join(" || ' ' || ");
 }
 
-function hasIndexSchema(db: Database, { index, cursor, triggers }: IndexSchema): boolean {
-  return (db.query(`SELECT name FROM sqlite_master WHERE
-    (type = 'table' AND name IN (?, ?)) OR (type = 'trigger' AND name IN (?, ?, ?))`)
-    .all(index, cursor, ...triggers)).length === triggers.length + 2;
+function readIndexCursor(db: Database, { index, cursor, bodyVersion, triggers }: IndexSchema) {
+  // Older databases may have a cursor without a body version.
+  const objects = db.query(`SELECT name FROM sqlite_master WHERE
+    (type = 'table' AND (name = ? OR (name = ? AND EXISTS (
+      SELECT 1 FROM pragma_table_info(?) WHERE name = 'body_version'
+    )))) OR (type = 'trigger' AND name IN (?, ?, ?))`).all(index, cursor, cursor, ...triggers);
+  if (objects.length !== triggers.length + 2) return null;
+  return db.query<{ next_id: bigint | null }, [string]>(
+    `SELECT next_id FROM ${cursor} WHERE body_version = ?`,
+  ).safeIntegers(true).get(bodyVersion);
 }
 
 function indexIsComplete(db: Database, schema: IndexSchema): boolean {
-  return hasIndexSchema(db, schema) && !!db.query(`SELECT 1 FROM ${schema.cursor} WHERE next_id IS NULL`).get();
+  return readIndexCursor(db, schema)?.next_id === null;
 }
 
 function prepareIndex(db: Database, table: IndexedTable, schema: IndexSchema): void {
-  if (hasIndexSchema(db, schema)) return;
-  const { index, cursor, triggers, indexedColumns } = schema;
+  if (readIndexCursor(db, schema)) return;
+  const { index, cursor, bodyVersion, triggers, indexedColumns, columns } = schema;
   const prepare = db.transaction(() => {
-    if (hasIndexSchema(db, schema)) return;
+    if (readIndexCursor(db, schema)) return;
     checkAndRaiseSchemaWriterStampInTransaction(db, LATEST_SCHEMA_VERSION);
     for (const trigger of triggers) db.run(`DROP TRIGGER IF EXISTS ${trigger}`);
     db.run(`DROP TABLE IF EXISTS ${index}`);
@@ -87,18 +96,18 @@ function prepareIndex(db: Database, table: IndexedTable, schema: IndexSchema): v
     // next_id is the first unindexed id, or NULL once all rows are covered.
     const indexed = (row: 'old' | 'new') => `(SELECT next_id IS NULL OR ${row}.id < next_id FROM ${cursor})`;
     const insert = `INSERT INTO ${index}(rowid, body)
-      SELECT new.id, ${body(schema, 'new')} WHERE ${indexed('new')};`;
+      SELECT new.id, ${body(columns, 'new')} WHERE ${indexed('new')};`;
     const remove = `INSERT INTO ${index}(${index}, rowid, body)
-      SELECT 'delete', old.id, ${body(schema, 'old')} WHERE ${indexed('old')};`;
+      SELECT 'delete', old.id, ${body(columns, 'old')} WHERE ${indexed('old')};`;
     db.run(`
-      CREATE TABLE ${cursor}(next_id INTEGER);
-      INSERT INTO ${cursor} SELECT min(id) FROM ${table};
+      CREATE TABLE ${cursor}(next_id INTEGER, body_version TEXT NOT NULL);
       CREATE TRIGGER ${triggers[0]} AFTER INSERT ON ${table} BEGIN ${insert} END;
       CREATE TRIGGER ${triggers[1]} AFTER DELETE ON ${table} BEGIN ${remove} END;
       CREATE TRIGGER ${triggers[2]} AFTER UPDATE OF ${indexedColumns.join(', ')}
       ON ${table} WHEN ${indexedColumns.map(column => `old.${column} IS NOT new.${column}`).join(' OR ')}
       BEGIN ${remove} ${insert} END;
     `);
+    db.run(`INSERT INTO ${cursor} SELECT min(id), ? FROM ${table}`, [bodyVersion]);
   });
   indexWrite(db, prepare.immediate);
 }
@@ -108,17 +117,30 @@ export async function ensureMemorySubstringIndex(db: Database, table: IndexedTab
   const schema = INDEXES[table];
   const { index, cursor } = schema;
   if (signal?.aborted || indexIsComplete(db, schema)) return;
+  // The stored fields bound the decoded body, plus its separating spaces.
+  // Read at most one row past the batch, including on older SQLite.
+  const fields = schema.indexedColumns.slice(1);
+  const bytes = fields.map(column => `coalesce(length(CAST(${column} AS BLOB)), 0)`).join(' + ');
+  const selectRow = `SELECT id, ${bytes} + ${fields.length - 1} AS bytes FROM ${table} WHERE id`;
+  type RowSize = { id: bigint; bytes: bigint };
+  const firstRow = db.query<RowSize, [bigint]>(`${selectRow} >= ? ORDER BY id LIMIT 1`).safeIntegers(true);
+  const nextRow = db.query<RowSize, [bigint]>(`${selectRow} > ? ORDER BY id LIMIT 1`).safeIntegers(true);
   let prepared = false;
   const buildBatch = db.transaction(() => {
     const firstId = db.query<{ next_id: bigint | null }, []>(
       `SELECT next_id FROM ${cursor}`,
     ).safeIntegers(true).get()!.next_id;
     if (firstId === null) return false;
-    const next = db.query<{ id: bigint }, [bigint, number]>(
-      `SELECT id FROM ${table} WHERE id >= ? ORDER BY id LIMIT 1 OFFSET ?`,
-    ).safeIntegers(true).get(firstId, BATCH_SIZE)?.id;
+    let row = firstRow.get(firstId);
+    let batchBytes = 0n;
+    for (let count = 0; row && count < BATCH_SIZE; count++) {
+      batchBytes += row.bytes;
+      if (count > 0 && batchBytes > BATCH_BYTES) break;
+      row = nextRow.get(row.id);
+    }
+    const next = row?.id;
     db.run(`INSERT INTO ${index}(rowid, body)
-      SELECT row.id, ${body(schema, 'row')} FROM ${table} row WHERE row.id >= ? ${next === undefined ? '' : 'AND row.id < ?'}
+      SELECT row.id, ${body(schema.columns, 'row')} FROM ${table} row WHERE row.id >= ? ${next === undefined ? '' : 'AND row.id < ?'}
       ORDER BY row.id`, next === undefined ? [firstId] : [firstId, next]);
     db.run(`UPDATE ${cursor} SET next_id = ?`, [next ?? null]);
     return next !== undefined;

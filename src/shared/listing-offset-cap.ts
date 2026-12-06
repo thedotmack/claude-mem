@@ -1,3 +1,5 @@
+import { MAX_LISTING_OFFSET } from '../ui/listing-offset-limit.js';
+
 /**
  * The deepest `offset` a listing route serves, on both planes: the worker's
  * SQLite feeds (DataRoutes), the server's viewer feeds (ServerViewerRoutes)
@@ -7,7 +9,7 @@
  * it are reachable only through a filter that narrows the listing; a keyset
  * cursor would lift the cap, and none exists yet.
  */
-export const MAX_LISTING_OFFSET = 10_000;
+export { MAX_LISTING_OFFSET };
 
 /** The 400 message for an `offset` above MAX_LISTING_OFFSET. */
 export const LISTING_OFFSET_CAP_MESSAGE =

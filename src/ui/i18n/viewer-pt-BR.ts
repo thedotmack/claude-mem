@@ -160,6 +160,7 @@ export const viewerPtBr: Record<string, string> = {
   'End date': 'Data final',
   'Clear dates': 'Limpar datas',
   'Search results': 'Resultados da busca',
+  'Search result limit reached. Narrow your search to see more.': 'O limite de resultados foi atingido. Refine a busca para ver mais resultados.',
   'Keyword match': 'Correspondência por palavra-chave',
   'Meaning match': 'Correspondência por significado',
   'Search by meaning is unavailable': 'A busca por significado está indisponível',

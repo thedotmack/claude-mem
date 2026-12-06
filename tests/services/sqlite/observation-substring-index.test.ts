@@ -5,8 +5,69 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { ensureMemorySubstringIndex } from '../../../src/services/sqlite/memory-substring-index.js';
 
 const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
+
+it('stops each batch at the byte budget and indexes an oversized row on its own', async () => {
+  const store = new SessionStore(':memory:');
+  const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+  const controller = new AbortController();
+  let built: Promise<void> | undefined;
+  try {
+    const session = store.createSDKSession('byte-content', 'test-project', 'prompt');
+    store.ensureMemorySessionIdRegistered(session, 'byte-memory');
+    const insert = store.db.query(`INSERT INTO observations(id, memory_session_id, project, type, title, narrative, created_at, created_at_epoch)
+      VALUES (?, 'byte-memory', 'test-project', 'discovery', 'bytebudget', ?, '2024-01-01', 1704067200000)`);
+    insert.run(1, '漢'.repeat(400_000));
+    insert.run(2, '漢'.repeat(200_000));
+    insert.run(3, '漢'.repeat(200_000));
+    insert.run(4, 'small');
+    const indexed = () => store.db.query(`SELECT rowid FROM ${OBSERVATION_SUBSTRING_INDEX}
+      WHERE ${OBSERVATION_SUBSTRING_INDEX} MATCH 'byt' ORDER BY rowid`).all();
+    built = ensureMemorySubstringIndex(store.db, 'observations', controller.signal);
+    await nextTurn();
+    expect(indexed()).toEqual([{ rowid: 1 }]);
+    await nextTurn();
+    expect(indexed()).toEqual([{ rowid: 1 }, { rowid: 2 }]);
+    await built;
+    expect(indexed()).toEqual([{ rowid: 1 }, { rowid: 2 }, { rowid: 3 }, { rowid: 4 }]);
+  } finally {
+    controller.abort();
+    await built;
+    store.close();
+  }
+});
+
+for (const cursorVersion of ['missing', 'stale']) {
+  it(`rebuilds a completed index with a ${cursorVersion} body version`, async () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const session = store.createSDKSession('old-content', 'test-project', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'old-memory');
+      store.storeObservation('old-memory', 'test-project', {
+        type: 'discovery', title: 'preversionedpost', subtitle: null, narrative: '',
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1);
+      const search = new SessionSearch(store.db);
+      await ensureMemorySubstringIndex(store.db, 'observations');
+      store.db.run(`INSERT INTO ${OBSERVATION_SUBSTRING_INDEX}(${OBSERVATION_SUBSTRING_INDEX}) VALUES('delete-all')`);
+      if (cursorVersion === 'missing') {
+        store.db.exec(`DROP TABLE observation_substring_cursor;
+          CREATE TABLE observation_substring_cursor(next_id INTEGER);
+          INSERT INTO observation_substring_cursor VALUES(NULL);`);
+      } else {
+        store.db.run("UPDATE observation_substring_cursor SET body_version = 'previous'");
+      }
+      expect(search.searchObservations('versioned', { viewerSearch: true }).map(row => row.title)).toEqual(['preversionedpost']);
+      await ensureMemorySubstringIndex(store.db, 'observations');
+      expect(store.db.query(`SELECT count(*) AS count FROM ${OBSERVATION_SUBSTRING_INDEX}
+        WHERE ${OBSERVATION_SUBSTRING_INDEX} MATCH 'ver'`).get()).toEqual({ count: 1 });
+    } finally {
+      store.close();
+    }
+  });
+}
 
 it('yields during backfill, keeps writes in sync across the cursor and resumes after abort', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'observation-index-'));

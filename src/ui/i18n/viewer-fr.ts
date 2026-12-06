@@ -160,6 +160,7 @@ export const viewerFr: Record<string, string> = {
   'End date': 'Date de fin',
   'Clear dates': 'Effacer les dates',
   'Search results': 'Résultats de recherche',
+  'Search result limit reached. Narrow your search to see more.': 'La limite de résultats est atteinte. Affinez votre recherche pour en voir davantage.',
   'Keyword match': 'Correspondance par mot-clé',
   'Meaning match': 'Correspondance par le sens',
   'Search by meaning is unavailable': 'La recherche par le sens est indisponible',

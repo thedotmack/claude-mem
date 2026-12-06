@@ -162,6 +162,7 @@ export const viewerRu: Record<string, string> = {
   'End date': 'Конечная дата',
   'Clear dates': 'Сбросить даты',
   'Search results': 'Результаты поиска',
+  'Search result limit reached. Narrow your search to see more.': 'Достигнут предел результатов. Уточните запрос, чтобы увидеть другие результаты.',
   'Keyword match': 'Совпадение по словам',
   'Meaning match': 'Совпадение по смыслу',
   'Search by meaning is unavailable': 'Поиск по смыслу недоступен',

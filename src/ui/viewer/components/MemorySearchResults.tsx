@@ -55,6 +55,9 @@ export function MemorySearchResults({ page, query, onLoadMore, deletes }: {
         })}
       </div>
       {message && <p className="mem-meta mem-search-message" role={retry ? 'alert' : 'status'}>{message}</p>}
+      {phase === 'ready' && page.offsetCapReached && (
+        <p className="mem-meta mem-search-message" role="status">{t('Search result limit reached. Narrow your search to see more.')}</p>
+      )}
       {(retry || (hasRows && nextOffset !== null)) && (
         <div className="mem-search-actions">
           <button className="mem-btn" type="button" aria-disabled={loading || undefined} onClick={onLoadMore}>

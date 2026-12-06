@@ -162,6 +162,7 @@ export const viewerZh: Record<string, string> = {
   'End date': '结束日期',
   'Clear dates': '清除日期',
   'Search results': '搜索结果',
+  'Search result limit reached. Narrow your search to see more.': '已达到搜索结果上限。请缩小搜索范围以查看更多结果。',
   'Keyword match': '关键词匹配',
   'Meaning match': '语义匹配',
   'Search by meaning is unavailable': '语义搜索不可用',

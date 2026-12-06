@@ -20,6 +20,7 @@ import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
 import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
+import { epochMs } from '../../../shared/epoch-ms.js';
 
 interface NormalizedParams extends StrategySearchOptions {
   concepts?: string[];
@@ -244,6 +245,7 @@ export class SearchOrchestrator {
     const requestedCategories = SEARCH_CATEGORIES
       .filter(category => isCategoryRequested(options.searchType, category));
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
     const emptyCategories = requestedCategories
       .filter(category => chromaResult.results[category].length === 0);
     const refillCategories = requestedCategories.filter(category =>
@@ -284,8 +286,8 @@ export class SearchOrchestrator {
             return true;
           })];
           if (options.orderBy === 'date_asc' || options.orderBy === 'date_desc') rows.sort((a, b) => options.orderBy === 'date_asc'
-            ? a.created_at_epoch - b.created_at_epoch || a.id - b.id
-            : b.created_at_epoch - a.created_at_epoch || b.id - a.id);
+            ? readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id
+            : readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id);
           // Each category owns a separate SQLite ID space.
           copyCategory(mergedResults, { ...mergedResults, [category]: rows.slice(0, limit) }, category);
         }

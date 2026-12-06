@@ -5,11 +5,12 @@ import path from 'path';
 import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
-import { SEARCH_CATEGORIES } from '../../search/types.js';
+import { SEARCH_CATEGORIES, SEARCH_CONSTANTS } from '../../search/types.js';
 import { KNOWN_OBSERVATION_TYPES } from '../../../../ui/memory-search-contract.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
@@ -262,6 +263,9 @@ export class SearchRoutes extends BaseRouteHandler {
     res.locals.searchTelemetry = searchTelemetry;
     const args = this.searchArgsFromRequest(req);
     const viewer = args.format === 'json' && args.viewer === 'true';
+    if (viewer && Number(args.offset ?? 0) + Number(args.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT) > MAX_LISTING_OFFSET + 1) {
+      throw new AppError(`Search exceeds the ${MAX_LISTING_OFFSET}-result window per kind. Narrow the search with filters.`, 400, 'INVALID_PAGINATION');
+    }
     if (viewer && args.obs_other === 'true') {
       // Other covers custom types, including types whose records have never been loaded by the viewer.
       const other = (this.searchManager.getSessionStore().db.query('SELECT DISTINCT type FROM observations').all() as { type: string }[])

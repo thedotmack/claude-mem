@@ -1,5 +1,6 @@
 import { MEMORY_SEARCH_MATCHES, type MemorySearchMatch } from '../../memory-search-contract';
 import { isMeaningSearchState } from '../../meaning-search-state';
+import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
 import type { Category } from './category';
 import { parseStoredStringList } from './stored-string-list';
@@ -73,9 +74,13 @@ export async function fetchMemorySearchPage(url: string, offset: number, limit: 
   // Preserve the worker's ranking within each kind. Its offset applies independently to each kind.
   const rows = Array.from({ length: Math.max(...byKind.map(kind => kind.length)) }, (_, i) =>
     byKind.flatMap(kind => kind[i] ? [kind[i]] : [])).flat();
+  const hasMore = [observations, sessions, prompts].some(kind => kind.length > limit);
+  const nextOffset = offset + limit;
+  const offsetCapReached = hasMore && nextOffset >= MAX_LISTING_OFFSET;
   return {
     rows,
-    nextOffset: [observations, sessions, prompts].some(kind => kind.length > limit) ? offset + limit : null,
+    nextOffset: hasMore && !offsetCapReached ? nextOffset : null,
+    offsetCapReached,
     meaningSearch: isMeaningSearchState(meaningSearch) ? meaningSearch : undefined,
   };
 }

@@ -12,6 +12,8 @@ import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
 import type { ChromaSync } from '../../../../src/services/sync/ChromaSync.js';
 import { MEANING_SEARCH_STATES } from '../../../../src/ui/meaning-search-state';
 import { asMs } from '../../../../src/services/telemetry/common.js';
+import { MAX_LISTING_OFFSET } from '../../../../src/shared/listing-offset-cap.js';
+import { fetchMemorySearchPage } from '../../../../src/ui/viewer/utils/memory-search';
 
 const oldest = Date.UTC(2024, 0, 1);
 let store: SessionStore;
@@ -207,6 +209,38 @@ it('reports a capped semantic window even when filters leave no visible candidat
   expect(result.meaningSearch).toBeDefined();
   expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[1]);
   expect(limits).toEqual([1600]);
+});
+
+it('keeps a newer meaning-only row stored in seconds when refilling a date-ordered page', async () => {
+  const id = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Known'").get()!.id;
+  store.db.run("UPDATE observations SET narrative = 'related concept', created_at_epoch = created_at_epoch / 1000 WHERE id = ?", [id]);
+  const search = manager({ async queryChroma(_query, _limit, _where, progress) {
+    if (progress) progress.exhausted = false;
+    return { ids: [id], distances: [0.1], metadatas: [{ sqlite_id: id, doc_type: 'observation' }] };
+  } });
+  const args = { query: 'needle', format: 'json', project: 'alpha', type: 'observations', orderBy: 'date_desc', dateStart: oldest, limit: 2 };
+  const result = await search.search(args, undefined, { viewer: true });
+  expect(result.observations).toMatchObject([{ title: 'Known', matchedBy: 'meaning' }, { title: 'Custom newest', matchedBy: 'keyword' }]);
+});
+
+it('bounds viewer search to the listing window plus one lookahead row', async () => {
+  const base = `${url}?query=needle&format=json&type=observations`;
+  expect((await fetch(`${base}&viewer=true&limit=${MAX_LISTING_OFFSET + 1}`)).status).toBe(200);
+  expect((await fetch(`${base}&viewer=true&offset=${MAX_LISTING_OFFSET - 20}&limit=21`)).status).toBe(200);
+  const rejected = await fetch(`${base}&viewer=true&limit=${MAX_LISTING_OFFSET + 2}`);
+  expect(rejected.status).toBe(400);
+  expect((await fetch(`${base}&viewer=true&offset=${MAX_LISTING_OFFSET}&limit=21`)).status).toBe(400);
+  expect((await fetch(`${base}&limit=${MAX_LISTING_OFFSET + 2}`)).status).toBe(200);
+
+  store.db.run(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n <= ?)
+    INSERT INTO observations(memory_session_id, project, type, title, created_at, created_at_epoch)
+    SELECT 'memory-alpha', 'alpha', 'discovery', 'Capped result ' || n, '2024-01-01', ? FROM numbers`,
+  [MAX_LISTING_OFFSET, oldest]);
+  const page = await fetchMemorySearchPage(`${url}?viewer=true&format=json&type=observations&dateStart=${oldest}`,
+    MAX_LISTING_OFFSET - 1, 1, new AbortController().signal);
+  expect(page.rows).toHaveLength(1);
+  expect(page.offsetCapReached).toBe(true);
+  expect(page.nextOffset).toBeNull();
 });
 
 it('reports that meaning search is unavailable when Chroma is absent', async () => {

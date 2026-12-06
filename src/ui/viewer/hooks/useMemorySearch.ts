@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
 import { CHROMA_SEARCH_BUDGET_MS } from '../../memory-search-contract';
 import type { MeaningSearchState } from '../../meaning-search-state';
 import { feedItemKey } from '../utils/feed-display';
@@ -32,6 +33,7 @@ interface SearchPage {
   nextOffset: number | null;
   phase: SearchPhase;
   meaningSearch?: MeaningSearchState;
+  offsetCapReached?: boolean;
 }
 
 const pendingPage = (url: string): SearchPage => ({ url, rows: [], nextOffset: 0, phase: 'loading' });
@@ -51,7 +53,7 @@ export function useMemorySearch(url: string | null) {
   const [page, setPage] = useState<SearchPage | null>(null);
   const [refresh, setRefresh] = useState(0);
   const owner = useRef<SearchRequest | null>(null);
-  const deletedWindow = useRef<Pick<SearchRequest, 'url' | 'loadedLimit'> | null>(null);
+  const deletedWindow = useRef<Pick<SearchRequest, 'url' | 'loadedLimit' | 'keywordOnly'> | null>(null);
 
   function scheduleRefresh(request: SearchRequest) {
     if (request.controller.signal.aborted || request.timer !== undefined) return;
@@ -70,7 +72,6 @@ export function useMemorySearch(url: string | null) {
     if (request.busy || request.controller.signal.aborted) return;
     request.busy = true;
     request.requestedLimit = limit;
-    if (offset === 0) request.keywordOnly = false;
     setPage(current => current?.url !== request.url
       ? pendingPage(request.url) : { ...current, phase: 'loading', nextOffset: offset });
     const call = new AbortController();
@@ -86,6 +87,8 @@ export function useMemorySearch(url: string | null) {
         // Keyword-only offsets do not correspond to a previous hybrid page.
         request.keywordOnly = true;
         if (offset > 0) {
+          limit += offset;
+          request.requestedLimit = limit;
           offset = 0;
           setPage(current => current?.url === request.url ? { ...current, nextOffset: 0 } : current);
           result = await fetchPage(offset);
@@ -123,11 +126,12 @@ export function useMemorySearch(url: string | null) {
 
   useEffect(() => {
     setPage(current => current?.url === url ? current : null);
-    const limit = deletedWindow.current?.url === url ? deletedWindow.current.loadedLimit : MEMORY_SEARCH_PAGE_SIZE;
+    const previous = deletedWindow.current?.url === url ? deletedWindow.current : null;
+    const limit = previous?.loadedLimit ?? MEMORY_SEARCH_PAGE_SIZE;
     deletedWindow.current = null;
     if (!url) return;
     const request: SearchRequest = {
-      url, controller: new AbortController(), busy: false, keywordOnly: false,
+      url, controller: new AbortController(), busy: false, keywordOnly: previous?.keywordOnly ?? false,
       loadedLimit: limit, requestedLimit: limit, refreshPending: false,
     };
     owner.current = request;
@@ -150,18 +154,21 @@ export function useMemorySearch(url: string | null) {
       if (!request) return;
       // A deletion shifts the worker's offsets and can race an older page response.
       request.controller.abort();
-      deletedWindow.current = { url: request.url, loadedLimit: request.loadedLimit };
+      deletedWindow.current = { url: request.url, loadedLimit: request.loadedLimit, keywordOnly: request.keywordOnly };
       setPage(previous => previous ? { ...previous, rows: previous.rows.filter(keep), nextOffset: 0, phase: 'loading' } : previous);
       setRefresh(version => version + 1);
     },
     loadMore: () => {
       const request = owner.current;
       if (!request || request.url !== current?.url || current.phase === 'loading' || current.nextOffset === null) return;
-      const limit = current.phase === 'error' ? request.requestedLimit : MEMORY_SEARCH_PAGE_SIZE;
-      if (request.timer !== undefined) {
+      const retry = current.phase === 'error';
+      const limit = retry ? request.requestedLimit : Math.min(MEMORY_SEARCH_PAGE_SIZE, MAX_LISTING_OFFSET - current.nextOffset);
+      const refreshWindow = request.timer !== undefined || (retry && request.keywordOnly);
+      if (retry) request.keywordOnly = false;
+      if (refreshWindow) {
         window.clearTimeout(request.timer);
         request.timer = undefined;
-        // A saved-memory change can shift any offset. Refresh the full window and include the requested page.
+        // A save can shift offsets, as can switching back from keyword to meaning search.
         void requestPage(request, 0, current.nextOffset + limit);
       } else {
         void requestPage(request, current.nextOffset, limit);

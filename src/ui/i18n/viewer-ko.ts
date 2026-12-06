@@ -160,6 +160,7 @@ export const viewerKo: Record<string, string> = {
   'End date': '종료 날짜',
   'Clear dates': '날짜 지우기',
   'Search results': '검색 결과',
+  'Search result limit reached. Narrow your search to see more.': '검색 결과 한도에 도달했습니다. 더 보려면 검색 범위를 좁히세요.',
   'Keyword match': '키워드 일치',
   'Meaning match': '의미 일치',
   'Search by meaning is unavailable': '의미 검색을 사용할 수 없습니다',

@@ -160,6 +160,7 @@ export const viewerJa: Record<string, string> = {
   'End date': '終了日',
   'Clear dates': '期間をクリア',
   'Search results': '検索結果',
+  'Search result limit reached. Narrow your search to see more.': '検索結果の表示上限に達しました。検索条件を絞り込んでください。',
   'Keyword match': '語で一致',
   'Meaning match': '意味で一致',
   'Search by meaning is unavailable': '「意味で探す」を利用できません',

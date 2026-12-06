@@ -31,6 +31,7 @@ it('every search message and meaning-search state has a translation', () => {
   const keys = [
     'Search memory', 'Searching memory…', 'No memories match your search.', 'Could not search memory.',
     'Could not load more search results.', 'Load more', 'Date range', 'Start date', 'End date', 'Clear dates', 'Search results',
+    'Search result limit reached. Narrow your search to see more.',
     ...Object.values(MEANING_SEARCH_STATE_WORDS), ...Object.values(MEMORY_SEARCH_MATCH_WORDS),
   ];
   for (const catalog of [viewerFr, viewerJa, viewerKo, viewerPtBr, viewerRu, viewerZh]) {
