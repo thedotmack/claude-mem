@@ -253,6 +253,12 @@ const DEDUP_SCHEMA_VERSION = 56;
 /** ACT-R reinforcement columns (v56 is the dedup tables above, v58 advisor_calls). */
 const REINFORCEMENT_SCHEMA_VERSION = 57;
 
+// The viewer feed can only display summaries with a matching owner.
+function summarySearchSource(viewerSearch: boolean | undefined): string {
+  const join = viewerSearch ? 'JOIN' : 'LEFT JOIN';
+  return `session_summaries ss ${join} sdk_sessions s ON s.memory_session_id = ss.memory_session_id`;
+}
+
 /**
  * A by-ids lookup's row limit: a positive integer, or undefined for no limit.
  * Callers can pass a raw query-string value, so it is coerced and checked here
@@ -5117,8 +5123,7 @@ export class SessionStore {
 
     const stmt = this.db.prepare(`
       SELECT ss.*
-      FROM session_summaries ss
-      LEFT JOIN sdk_sessions s ON s.memory_session_id = ss.memory_session_id
+      FROM ${summarySearchSource(options.viewerSearch)}
       WHERE ss.id IN (SELECT value FROM json_each(?)) ${additionalFilter}
       ${orderClause}
       ${limitClause}
@@ -5202,7 +5207,7 @@ export class SessionStore {
       categories.observations && { alias: 'o', includeMerged: true,
         from: 'SELECT o.id FROM observations o LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id' },
       categories.sessions && { alias: 'ss', includeMerged: true,
-        from: 'SELECT ss.id FROM session_summaries ss LEFT JOIN sdk_sessions s ON s.memory_session_id = ss.memory_session_id' },
+        from: `SELECT ss.id FROM ${summarySearchSource(options.viewerSearch)}` },
       categories.prompts && { alias: 's', includeMerged: false,
         from: 'SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id' },
     ].filter((source): source is { alias: string; includeMerged: boolean; from: string } => !!source);

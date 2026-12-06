@@ -440,6 +440,13 @@ export class SessionSearch {
       params.push(...scope.params);
     }
 
+    if (requireCriterion && conditions.length === 0) return '';
+
+    // The viewer feed requires a session for summaries and keeps orphaned observations.
+    if (filters.viewerSearch && tableAlias === 's') {
+      conditions.push('EXISTS (SELECT 1 FROM sdk_sessions owner WHERE owner.memory_session_id = s.memory_session_id)');
+    }
+
     return conditions.join(' AND ');
   }
 

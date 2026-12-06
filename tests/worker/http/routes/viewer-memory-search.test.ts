@@ -103,6 +103,89 @@ function timelineRows(project?: string) {
   };
 }
 
+function seedRowsWithoutOwners() {
+  // Old databases can contain rows written with foreign keys disabled.
+  store.db.run('PRAGMA foreign_keys = OFF');
+  try {
+    const newer = oldest + 2 * 86400000;
+    store.db.run(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 21)
+      INSERT INTO session_summaries (memory_session_id, project, request, created_at, created_at_epoch)
+      SELECT 'missing-' || n, 'alpha', 'needle 東京', '2024-01-03', ? FROM numbers`, [newer]);
+    store.db.run(`INSERT INTO observations (memory_session_id, project, type, title, created_at, created_at_epoch)
+      VALUES ('missing-observation-owner', 'alpha', 'discovery', 'needle orphan observation', '2024-01-03', ?)`, [newer]);
+    store.db.run(`INSERT INTO user_prompts (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch)
+      VALUES (-1, 'content-alpha', 2, 'needle orphan prompt', '2024-01-03', ?)`, [newer]);
+  } finally {
+    store.db.run('PRAGMA foreign_keys = ON');
+  }
+  store.db.run("UPDATE session_summaries SET request = 'needle 東京' WHERE memory_session_id IN ('memory-alpha', 'memory-beta')");
+}
+
+for (const [path, filters] of [
+  ['filter-only', `dateStart=${oldest}`],
+  ['substring', 'query=東京'],
+  ['FTS union', 'query=needle'],
+]) {
+  it(`requires summary owners before the page and lookahead for ${path} viewer search`, async () => {
+    seedRowsWithoutOwners();
+    const expected = timelineRows().sessions.map(row => row.id);
+    expect(expected).toHaveLength(2);
+    const base = `${url}?viewer=true&format=json&type=sessions&orderBy=date_desc&${filters}`;
+    const signal = new AbortController().signal;
+    const first = await fetchMemorySearchPage(base, 0, 1, signal);
+    expect(first.rows.map(row => row.id)).toEqual(expected.slice(0, 1));
+    expect(first.nextOffset).toBe(1);
+    const second = await fetchMemorySearchPage(base, first.nextOffset!, 1, signal);
+    expect(second.rows.map(row => row.id)).toEqual(expected.slice(1));
+    expect(second.nextOffset).toBeNull();
+    const plain = await (await fetch(`${url}?format=json&type=sessions&orderBy=date_desc&limit=21&${filters}`)).json();
+    expect(plain.sessions).toHaveLength(21);
+    expect(plain.sessions.every((row: { memory_session_id: string }) => row.memory_session_id.startsWith('missing-'))).toBe(true);
+  });
+}
+
+it('keeps the same owning-session requirements as the feed before ranking semantic hits', async () => {
+  seedRowsWithoutOwners();
+  const expected = timelineRows();
+  expect(expected.observations[0].title).toBe('needle orphan observation');
+  expect(expected.prompts).toHaveLength(2);
+  const sources = [
+    ['observations', 'observation'], ['session_summaries', 'session_summary'], ['user_prompts', 'user_prompt'],
+  ] as const;
+  const metadatas = sources.flatMap(([table, doc_type]) => store.db.query<{ id: number }, []>(
+    `SELECT id FROM ${table} ORDER BY created_at_epoch DESC, id DESC`,
+  ).all().map(({ id }) => ({ doc_type, sqlite_id: id })));
+  const search = manager({ async queryChroma() {
+    return { ids: metadatas.map(row => row.sqlite_id), metadatas, distances: metadatas.map(() => 0.1) };
+  } });
+  const args = { query: 'related-but-no-keyword-match', format: 'json', limit: 2 };
+  const first = await search.search(args, undefined, { viewer: true });
+  const second = await search.search({ ...args, offset: 1 }, undefined, { viewer: true });
+  for (const kind of savedKinds) {
+    expect(first[kind]).toEqual(expected[kind].slice(0, 2).map(row => ({ ...row, matchedBy: 'meaning' })));
+    expect(second[kind]).toEqual(expected[kind].slice(1, 3).map(row => ({ ...row, matchedBy: 'meaning' })));
+  }
+  const plain = await search.search({ ...args, type: 'sessions' });
+  expect(plain.sessions).toMatchObject([
+    { memory_session_id: 'missing-21' }, { memory_session_id: 'missing-20' },
+  ]);
+
+  const keyword = await (await fetch(`${url}?viewer=true&format=json&orderBy=date_desc&query=needle&limit=5`)).json();
+  for (const kind of savedKinds) {
+    expect(keyword[kind]).toEqual(expected[kind].map(row => ({ ...row, matchedBy: 'keyword' })));
+  }
+});
+
+it('excludes orphaned summaries from the viewer semantic fallback scope', () => {
+  seedRowsWithoutOwners();
+  const categories = { observations: false, sessions: true, prompts: false };
+  const expected = timelineRows().sessions.map(row => row.id);
+  const eligibleIds = store.getSearchScopeRowIds(categories, { viewerSearch: true }, 2);
+  expect(eligibleIds).toEqual(expect.arrayContaining(expected));
+  expect(eligibleIds).toHaveLength(2);
+  expect(store.getSearchScopeRowIds(categories, {}, 2)).toBeNull();
+});
+
 function managerWithObserverCandidates() {
   const visible = timelineRows();
   const hidden = timelineRows(OBSERVER_SESSIONS_PROJECT);
