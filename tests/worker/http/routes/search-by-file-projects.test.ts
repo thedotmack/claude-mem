@@ -156,6 +156,19 @@ describe('GET /api/search/by-file folder flag', () => {
 });
 
 describe('GET /api/search/by-file date order', () => {
+  it('preserves vector rank across repeated date headings', async () => {
+    const project = 'ranked-project';
+    const firstDay = Date.UTC(2026, 0, 1, 12);
+    seedObservation('rank-three', project, 'Third', null, firstDay);
+    seedObservation('rank-two', project, 'Second', null, firstDay + 86_400_000);
+    seedObservation('rank-one', project, 'First', null, firstDay);
+    const { status, body } = await requestByFile(byFileHandler(fakeVectors()), {
+      filePath: 'src/app.ts', project, orderBy: 'relevance',
+    });
+    expect(status).toBe(200);
+    expect(body.content[0].text.match(/^OBS .+$/gm)).toEqual(['OBS First', 'OBS Second', 'OBS Third']);
+  });
+
   it.each(['date_asc', 'date_desc', undefined])('orders dates and rows for orderBy=%s', async (orderBy) => {
     const project = 'ordered-project';
     const firstDay = Date.UTC(2026, 0, 1, 12);

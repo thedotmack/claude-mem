@@ -492,12 +492,11 @@ export class SearchManager {
           ...searchOptions,
           // Expand the caller's scope only once per strategy.
           projects: normalized.projects,
-          keepCandidateWindow: !dateOrdered,
+          forFusion: !dateOrdered,
           ignoreDefaultRecencyWindow: !dateOrdered && !recencyWindow,
         });
       } catch (error) {
         if (!(error instanceof MeaningSearchUnavailableError)) throw error;
-        observationSearchFailed = true;
         fallbackReason = error.timedOut ? 'vector_timeout' : 'vector_unavailable';
         logger.debug('SEARCH', 'Search by meaning unavailable for this query', { timedOut: error.timedOut });
       }

@@ -12,7 +12,7 @@ import type {
   SearchResults,
   SearchCategory
 } from './types.js';
-import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, SEARCH_CONSTANTS, acceptsSemanticDistance, isCategoryRequested, vectorCandidateCount } from './types.js';
+import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, SEARCH_CONSTANTS, acceptsSemanticDistance, isCategoryRequested, relevanceCandidateCount, vectorCandidateCount } from './types.js';
 import { MeaningSearchUnavailableError } from './errors.js';
 import { projectReadKeysFor } from './project-where-filter.js';
 import { AppError } from '../../server/ErrorHandler.js';
@@ -101,7 +101,7 @@ export class SearchOrchestrator {
     if (!this.vectorSearch) throw new MeaningSearchUnavailableError('Search by meaning is off');
     const {
       query, searchType, obsType, concepts, files, project, projects, platformSource,
-      orderBy = 'date_desc', keepCandidateWindow, ignoreDefaultRecencyWindow,
+      orderBy = 'date_desc', forFusion, ignoreDefaultRecencyWindow,
     } = options;
     const offset = Number(options.offset ?? 0);
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
@@ -112,17 +112,14 @@ export class SearchOrchestrator {
     const observationFilters = { type: obsType, concepts, files };
     const kinds = SEARCH_CATEGORIES.filter(category => isCategoryRequested(searchType, category))
       .map(category => SEARCH_CATEGORY_KIND[category]);
-    const allowedIds = new Map<DocKind, Set<number>>();
+    const allowedIds = new Map<DocKind, { has(id: number): boolean }>();
     for (const kind of kinds) {
       const ids = this.sessionSearch.getVectorScopeIds(kind, { ...sqlOptions, dateRange, ...observationFilters });
       if (ids) allowedIds.set(kind, ids);
     }
-    // Date ordering works within a fixed semantic shortlist. Sorting every
-    // indexed record by date would admit unrelated rows regardless of score.
-    // Corpus builds keep their existing one-shot budget.
-    const candidateCount = keepCandidateWindow ? Infinity
-      : orderBy === 'relevance' || unpaged ? vectorCandidateCount(offset, limit)
-        : SEARCH_CONSTANTS.SEMANTIC_DATE_CANDIDATES;
+    let candidateCount = Math.max(SEARCH_CONSTANTS.SEMANTIC_DATE_CANDIDATES, offset + limit);
+    if (forFusion) candidateCount = relevanceCandidateCount(offset + limit);
+    else if (orderBy === 'relevance' || unpaged) candidateCount = vectorCandidateCount(offset, limit);
     const hits = query
       ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, candidateCount)
       : [];
@@ -138,7 +135,7 @@ export class SearchOrchestrator {
     const acceptsDate = ({ created_at_epoch: epoch }: { created_at_epoch: number }) =>
       (startEpoch === undefined || (epoch != null && epoch >= startEpoch))
       && (endEpoch === undefined || (epoch != null && epoch <= endEpoch));
-    const end = keepCandidateWindow ? undefined : offset + limit;
+    const end = forFusion ? undefined : offset + limit;
     return {
       results: {
         observations: ids.observation.length ? this.sessionStore
@@ -173,7 +170,7 @@ export class SearchOrchestrator {
       try {
         vectorResult = await this.searchVector({
           ...candidateOptions,
-          keepCandidateWindow: options.orderBy === 'relevance',
+          forFusion: options.orderBy === 'relevance',
         }, { unpaged });
       } catch (error) {
         if (!(error instanceof MeaningSearchUnavailableError)) throw error;
@@ -204,8 +201,8 @@ export class SearchOrchestrator {
    * identifier the embedding ranks badly still reaches the page (#6539), and a
    * category the vector leg left empty takes the keyword order alone.
    *
-   * Fuse complete rankings before slicing pages. Even a low-ranked keyword
-   * match can change the order of the highest-ranked semantic matches.
+   * Fuse bounded rankings before slicing pages. The candidate budget grows
+   * with the requested page depth.
    * The keyword leg applies the row filters and an explicit date range.
    *
    * A typed search reads keyword matches of any age. Per-prompt injection
@@ -229,8 +226,7 @@ export class SearchOrchestrator {
     const semanticRows = requested.some(category => semantic[category].length > 0);
     const keyword = await this.sqliteStrategy.search({
       ...options, dateRange, orderBy: 'relevance', offset: 0,
-      // SQLite LIMIT -1 reads the whole leg when its ranks can affect fusion.
-      limit: semanticRows ? -1 : limit,
+      limit: semanticRows ? relevanceCandidateCount(limit) : limit,
     });
 
     const fuse = <T extends { id: number; created_at_epoch: number }>(

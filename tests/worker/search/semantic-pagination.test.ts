@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import express from 'express';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
@@ -98,6 +98,48 @@ describe('semantic memory pagination', () => {
     const builder = new CorpusBuilder(store, orchestrator, {} as CorpusStore);
     const corpus = await builder.build('fixture', '', { query: 'SemanticOnly', limit: 105 }, { writeFile: false });
     expect(corpus.observations).toHaveLength(105);
+  });
+
+  it('returns semantic-only hits on date-ordered pages beyond the initial shortlist', async () => {
+    const { manager, orchestrator } = fixture({ count: 110, observationsOnly: true });
+    const args = { query: 'SemanticOnly', project: 'auth-service', orderBy: 'date_desc', offset: 100, limit: 3 };
+    const page = await manager().search({ ...args, type: 'observations', format: 'json' });
+    const pipeline = await orchestrator.search({ ...args, searchType: 'observations' });
+    expect(page.observations.map((row: { id: number }) => row.id)).toEqual([101, 102, 103]);
+    expect(pipeline.results.observations.map(row => row.id)).toEqual([101, 102, 103]);
+  });
+
+  it('passes bounded budgets to both relevance legs before loading result rows', async () => {
+    const { vectors, orchestrator } = fixture({ count: 150, observationsOnly: true });
+    const semantic = spyOn(vectors, 'searchByMeaning');
+    const keyword = spyOn(SessionSearch.prototype, 'searchObservations');
+    try {
+      const page = await orchestrator.search({
+        query: 'Authentication', project: 'auth-service', searchType: 'observations', orderBy: 'relevance', limit: 20,
+      });
+      expect(page.results.observations).toHaveLength(20);
+      expect(semantic).toHaveBeenCalledWith('Authentication', expect.anything(), 128);
+      expect(keyword).toHaveBeenCalledWith('Authentication', expect.objectContaining({ limit: 128 }));
+    } finally {
+      semantic.mockRestore();
+      keyword.mockRestore();
+    }
+  });
+
+  it('streams a compact scope and keeps matches beyond its first allocation', () => {
+    fixture({ count: 260, observationsOnly: true });
+    const sqlite = new SessionSearch(store.db);
+    const query = spyOn(store.db, 'query');
+    try {
+      const ids = sqlite.getVectorScopeIds('observation', { project: 'auth-service' });
+      expect(ids).not.toBeInstanceOf(Set);
+      expect(ids?.has(1)).toBe(true);
+      expect(ids?.has(260)).toBe(true);
+      expect(ids?.has(261)).toBe(false);
+      expect(query).toHaveBeenCalledWith(expect.stringContaining('ORDER BY o.id'));
+    } finally {
+      query.mockRestore();
+    }
   });
 
   it('keeps reciprocal-rank fusion stable when a deeper page reaches semantic rank 101', async () => {

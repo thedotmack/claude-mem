@@ -24,10 +24,35 @@ import {
   SchemaNewerThanBinaryError,
 } from './connection.js';
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
-import { pageMatchingRows } from './stream-rows.js';
+import { pageMatchingRows, streamRows } from './stream-rows.js';
 import type { DocKind } from '../vector/doc-kind.js';
 
 type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
+
+function compactScopeIds(rows: Iterable<{ id: number }>): { has(id: number): boolean } {
+  let ids = new Float64Array(256);
+  let count = 0;
+  for (const { id } of rows) {
+    if (count === ids.length) {
+      const expanded = new Float64Array(count * 2);
+      expanded.set(ids);
+      ids = expanded;
+    }
+    ids[count++] = id;
+  }
+  return {
+    has(id) {
+      let first = 0;
+      let last = count;
+      while (first < last) {
+        const middle = Math.floor((first + last) / 2);
+        if (ids[middle] < id) first = middle + 1;
+        else last = middle;
+      }
+      return first < count && ids[first] === id;
+    },
+  };
+}
 
 /**
  * The sync triggers each external-content index depends on. SQLite drops a
@@ -712,16 +737,18 @@ export class SessionSearch {
   }
 
   /** Filter vector candidates using the same canonical row predicates as SQLite search. */
-  getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): Set<number> | undefined {
+  getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): { has(id: number): boolean } | undefined {
     const params: any[] = [];
+    const readScope = (sql: string) => compactScopeIds(
+      streamRows(this.db.query(sql), ...params) as Iterable<{ id: number }>,
+    );
     if (kind === 'prompt') {
       const conditions = this.promptFilterConditions(filters, params);
       if (conditions.length === 0) return undefined;
-      const rows = this.db.query<{ id: number }, any[]>(`
+      return readScope(`
         SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id
-        WHERE ${conditions.join(' AND ')}
-      `).all(...params);
-      return new Set(rows.map(row => row.id));
+        WHERE ${conditions.join(' AND ')} ORDER BY up.id
+      `);
     }
 
     const scoped = kind === 'summary' ? { ...filters, type: undefined, concepts: undefined } : filters;
@@ -729,8 +756,7 @@ export class SessionSearch {
     const where = this.buildFilterClause(scoped, params, alias);
     if (!where) return undefined;
     const table = kind === 'summary' ? 'session_summaries' : 'observations';
-    const rows = this.db.query<{ id: number }, any[]>(`SELECT ${alias}.id FROM ${table} ${alias} WHERE ${where}`).all(...params);
-    return new Set(rows.map(row => row.id));
+    return readScope(`SELECT ${alias}.id FROM ${table} ${alias} WHERE ${where} ORDER BY ${alias}.id`);
   }
 
   private substringOrder(

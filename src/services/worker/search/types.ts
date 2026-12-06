@@ -65,6 +65,10 @@ export function vectorCandidateCount(offset: number, limit: number): number {
   return Math.max(100, 2 * (offset + limit));
 }
 
+export function relevanceCandidateCount(limit: number): number {
+  return Math.max(128, vectorCandidateCount(0, limit));
+}
+
 export const SEARCH_FALLBACK_REASONS = ['none', 'vector_off', 'vector_unavailable', 'vector_timeout', 'vector_zero_results'] as const;
 export type SearchFallbackReason = typeof SEARCH_FALLBACK_REASONS[number];
 
@@ -98,9 +102,9 @@ export interface ExtendedSearchOptions extends SearchOptions {
    */
   ignoreDefaultRecencyWindow?: boolean;
   /**
-   * Return the full semantic ranking for reciprocal rank fusion.
+   * Keep the entire bounded semantic shortlist for reciprocal rank fusion.
    */
-  keepCandidateWindow?: boolean;
+  forFusion?: boolean;
 }
 
 export type SearchStrategyHint = 'vector' | 'sqlite' | 'hybrid' | 'auto';

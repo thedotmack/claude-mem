@@ -13,7 +13,7 @@ import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
-import { groupByDate } from '../../../../shared/timeline-formatting.js';
+import { createTimelineDateFormatters } from '../../../../shared/timeline-formatting.js';
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
   SEMANTIC_CONTEXT_MIN_QUERY_CHARS,
@@ -345,27 +345,31 @@ export class SearchRoutes extends BaseRouteHandler {
       }))
     ];
 
-    const order = usedVector ? 'first-seen' : query.orderBy === 'date_asc' ? 'asc' : 'desc';
-    if (order !== 'first-seen') combined.sort((a, b) => order === 'asc' ? a.epoch - b.epoch : b.epoch - a.epoch);
-    const resultsByDate = groupByDate(combined, item => item.created_at, { order });
+    if (!usedVector) {
+      const direction = query.orderBy === 'date_asc' ? 1 : -1;
+      combined.sort((a, b) => direction * (a.epoch - b.epoch));
+    }
 
     const lines: string[] = [];
     lines.push(`Found ${totalResults} result(s) for file "${filePath}"`);
     lines.push('');
 
-    for (const [day, dayResults] of resultsByDate) {
-      lines.push(`### ${day}`);
-      lines.push('');
-      lines.push(formatter.formatTableHeader());
-      for (const result of dayResults) {
-        if (result.type === 'observation') {
-          lines.push(formatter.formatObservationIndex(result.data as ObservationSearchResult, 0));
-        } else {
-          lines.push(formatter.formatSessionIndex(result.data as SessionSummarySearchResult, 0));
-        }
+    const { formatDate } = createTimelineDateFormatters();
+    let previousDay: string | undefined;
+    for (const result of combined) {
+      const day = formatDate(result.created_at);
+      if (day !== previousDay) {
+        if (previousDay !== undefined) lines.push('');
+        lines.push(`### ${day}`, '', formatter.formatTableHeader());
+        previousDay = day;
       }
-      lines.push('');
+      if (result.type === 'observation') {
+        lines.push(formatter.formatObservationIndex(result.data as ObservationSearchResult, 0));
+      } else {
+        lines.push(formatter.formatSessionIndex(result.data as SessionSummarySearchResult, 0));
+      }
     }
+    lines.push('');
 
     res.json({
       content: [{

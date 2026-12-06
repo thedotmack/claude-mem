@@ -9,7 +9,7 @@ import { MeaningSearchUnavailableError } from '../errors.js';
 
 export interface VectorSearchScope {
   kinds: readonly DocKind[];
-  allowedIds?: ReadonlyMap<DocKind, ReadonlySet<number>>;
+  allowedIds?: ReadonlyMap<DocKind, { has(id: number): boolean }>;
 }
 
 export interface VectorSearchHit {

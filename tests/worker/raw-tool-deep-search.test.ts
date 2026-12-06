@@ -106,14 +106,14 @@ describe('raw-tool search is an explicit deeper tier', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it('does not treat a model failure followed by empty keyword results as cleanly empty', async () => {
+  it.each([false, true])('uses raw evidence after a successful empty keyword search (vector timed out: %s)', async timedOut => {
     const vectors = fixedVectorSearch();
-    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('fixture model unavailable'); };
-    manager = new SearchManager(search, store, vectors,
-      new FormattingService(), {} as any);
-    const probe = spyOn(search, 'searchToolUses');
-    expect((await manager.search(args)).deep.status).toBe('observation_error');
-    expect(probe).not.toHaveBeenCalled();
+    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('fixture model unavailable', timedOut); };
+    manager = new SearchManager(search, store, vectors, new FormattingService(), {} as any, undefined, null,
+      { search: async (text, options) => search.searchToolUses(text, options) });
+    const result = await manager.search(args);
+    expect(result.deep.status).toBe('ok');
+    expect(result.toolUses.map((row: { id: number }) => row.id)).toEqual([rawId]);
   });
 
   it('reports observations found when keywords match after a model timeout', async () => {
