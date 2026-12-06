@@ -32,7 +32,7 @@ export class VectorSearchStrategy implements VectorSearchSource {
     cache: VectorCache;
     model: string;
     embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>;
-    indexer: Pick<VectorIndexer, 'progress' | 'unavailableReason'>;
+    indexer: Pick<VectorIndexer, 'progress' | 'observeChanges' | 'unavailableReason'>;
     timeoutMs?: number;
   }) {
     options.embeddings.onStateChange(state => {
@@ -42,7 +42,14 @@ export class VectorSearchStrategy implements VectorSearchSource {
 
   status(): MeaningSearchStatus {
     const { embeddings, indexer, model } = this.options;
-    const { indexed, total } = indexer.progress();
+    let progress: ReturnType<VectorIndexer['progress']>;
+    try {
+      progress = this.readIndex(() => indexer.progress());
+    } catch (error) {
+      if (!(error instanceof MeaningSearchUnavailableError)) throw error;
+      return { state: 'unavailable', indexed: 0, total: 0, model, reason: error.message };
+    }
+    const { indexed, total } = progress;
     const reason = embeddings.unavailableReason() ?? indexer.unavailableReason();
     const embeddingState = embeddings.state();
     const state = reason ? 'unavailable' : embeddingState === 'ready' && indexed < total ? 'loading' : embeddingState;
@@ -82,17 +89,11 @@ export class VectorSearchStrategy implements VectorSearchSource {
   async searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]> {
     const limit = Math.trunc(k);
     if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
-    this.options.indexer.progress();
+    this.readIndex(() => this.options.indexer.observeChanges());
+    this.assertIndexAvailable();
     const vector = await this.embedWithinBudget(query);
-    let matrix: ReturnType<VectorCache['snapshot']>;
-    try {
-      matrix = this.options.cache.snapshot();
-    } catch (error) {
-      logger.warn('SEARCH', 'Could not read the search vector index', {}, error instanceof Error ? error : undefined);
-      throw new MeaningSearchUnavailableError('Could not read the search vector index');
-    }
-    if (matrix.ids.length === 0) return [];
-    if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
+    this.assertIndexAvailable();
+    const matrices = this.readIndex(() => this.options.cache.snapshot());
 
     const byKind = DOC_KINDS.map(() => ({
       hits: [] as VectorSearchHit[],
@@ -100,34 +101,52 @@ export class VectorSearchStrategy implements VectorSearchSource {
     }));
     const compareHits = (a: VectorSearchHit, b: VectorSearchHit) => b.similarity - a.similarity || b.id - a.id;
     const kinds = new Set(scope.kinds);
-    let i = 0;
-    // Chunks for the same document are adjacent in the matrix.
-    while (i < matrix.ids.length) {
-      const id = matrix.ids[i];
-      const kindIndex = matrix.kinds[i];
-      const kind = DOC_KINDS[kindIndex];
-      const allowedIds = scope.allowedIds?.get(kind);
-      const allowed = kinds.has(kind) && (allowedIds === undefined || allowedIds.has(id));
-      let similarity = -Infinity;
-      do {
-        if (allowed) {
-          const score = scoreQuantized(vector, matrix.values, i * matrix.dims, matrix.dims, matrix.scales[i]);
-          similarity = Math.max(similarity, score);
+    for (const matrix of matrices) {
+      if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
+      let i = 0;
+      // Chunks for the same document are adjacent in the matrix.
+      while (i < matrix.ids.length) {
+        const id = matrix.ids[i];
+        const kindIndex = matrix.kinds[i];
+        const kind = DOC_KINDS[kindIndex];
+        const allowedIds = scope.allowedIds?.get(kind);
+        const allowed = kinds.has(kind) && (allowedIds === undefined || allowedIds.has(id));
+        let similarity = -Infinity;
+        do {
+          if (allowed) {
+            const score = scoreQuantized(vector, matrix.values, i * matrix.dims, matrix.dims, matrix.scales[i]);
+            similarity = Math.max(similarity, score);
+          }
+          i++;
+        } while (i < matrix.ids.length && matrix.ids[i] === id && matrix.kinds[i] === kindIndex);
+        if (!allowed) continue;
+        const bucket = byKind[kindIndex];
+        const { hits, worstKept } = bucket;
+        if (worstKept && (similarity < worstKept.similarity || (similarity === worstKept.similarity && id <= worstKept.id))) continue;
+        hits.push({ kind, id, similarity, distance: 1 - similarity });
+        // Score every document, but sort only the contenders for the top K of its kind.
+        if (hits.length === 2 * limit) {
+          hits.sort(compareHits);
+          hits.length = limit;
+          bucket.worstKept = hits[limit - 1];
         }
-        i++;
-      } while (i < matrix.ids.length && matrix.ids[i] === id && matrix.kinds[i] === kindIndex);
-      if (!allowed) continue;
-      const bucket = byKind[kindIndex];
-      const { hits, worstKept } = bucket;
-      if (worstKept && (similarity < worstKept.similarity || (similarity === worstKept.similarity && id <= worstKept.id))) continue;
-      hits.push({ kind, id, similarity, distance: 1 - similarity });
-      // Score every document, but sort only the contenders for the top K of its kind.
-      if (hits.length === 2 * limit) {
-        hits.sort(compareHits);
-        hits.length = limit;
-        bucket.worstKept = hits[limit - 1];
       }
     }
     return byKind.flatMap(({ hits }) => hits.sort(compareHits).slice(0, limit));
+  }
+
+  private assertIndexAvailable(): void {
+    const reason = this.options.indexer.unavailableReason();
+    if (reason) throw new MeaningSearchUnavailableError(reason);
+  }
+
+  private readIndex<T>(read: () => T): T {
+    try {
+      return read();
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      logger.warn('SEARCH', 'Could not read the search vector index', {}, cause);
+      throw new MeaningSearchUnavailableError(`Could not read the search vector index: ${cause.message}`);
+    }
   }
 }

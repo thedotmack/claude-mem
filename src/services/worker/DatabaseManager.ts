@@ -71,7 +71,7 @@ export class DatabaseManager {
     // the canonical v2 outbox.
     this.sessionStore = new SessionStore(this.db, {
       syncOpsEnabled: cloudSyncConfigured,
-      onSearchDocumentSaved: (kind, id) => this.meaningSearch?.indexer.noteDocumentSaved(kind, id),
+      onSearchDocumentSaved: () => this.meaningSearch?.indexer.noteDocumentsChanged(),
     });
     this.sessionSearch = new SessionSearch(this.db);
     this.mediaStore = new MediaStore(this.db, DATA_DIR);

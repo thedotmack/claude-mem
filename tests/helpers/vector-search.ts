@@ -21,6 +21,7 @@ export function sqliteVectorSearch(db: Database): VectorSearchStrategy {
       unavailableReason: () => undefined,
     },
     indexer: {
+      observeChanges: () => {},
       progress: () => ({ indexed: 0, total: 0, running: false }),
       unavailableReason: () => undefined,
     },

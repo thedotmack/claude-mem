@@ -1,4 +1,8 @@
-import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { loadVectorMatrix } from '../../../src/services/sqlite/search-vectors.js';
 import { createMeaningSearchIndex, VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
@@ -12,7 +16,7 @@ let indexer: VectorIndexer | undefined;
 let session: number;
 
 beforeEach(() => {
-  store = new SessionStore(':memory:', { onSearchDocumentSaved: (kind, id) => indexer?.noteDocumentSaved(kind, id) });
+  store = new SessionStore(':memory:', { onSearchDocumentSaved: () => indexer?.noteDocumentsChanged() });
   session = store.createSDKSession('content', 'project', 'first prompt');
   store.ensureMemorySessionIdRegistered(session, 'memory');
 });
@@ -75,7 +79,7 @@ it('indexes an observation when its save commits and re-embeds a changed narrati
   expect(embeddings.seen).toEqual(['Title\nBody']);
 
   store.db.run("UPDATE observations SET narrative = 'updated' WHERE id = ?", [id]);
-  indexer.noteDocumentSaved('observation', id);
+  indexer.noteDocumentsChanged();
   await waitFor(() => indexer!.progress().indexed === 1);
   expect(embeddings.seen).toEqual(['Title\nBody', 'Title\nupdated']);
   expect(loadVectorMatrix(store.db, model).values).toEqual(Int8Array.of(0, 127));
@@ -102,6 +106,67 @@ it('resumes indexing on demand when the embedding host failure expires', async (
   unavailable = false;
   await waitFor(() => indexer!.progress().indexed === 1);
   expect(attempts).toBe(2);
+});
+
+it('resumes on the next demand after a competing SQLite writer releases its lock', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'vector-indexer-busy-'));
+  const filename = join(dir, 'test.db');
+  store.close();
+  store = new SessionStore(filename);
+  session = store.createSDKSession('content', 'project', 'first prompt');
+  store.ensureMemorySessionIdRegistered(session, 'memory');
+  seedObservation('Title', 'Body');
+  store.db.run('PRAGMA busy_timeout = 0');
+  const other = new Database(filename);
+  let locked = false;
+  let attempts = 0;
+  try {
+    indexer = new VectorIndexer(store.db, {
+      async embedDocuments(texts) {
+        if (++attempts === 1) {
+          other.run('BEGIN IMMEDIATE');
+          locked = true;
+        }
+        return fakeEmbeddings().embedDocuments(texts);
+      },
+    }, model, { debounceMs: 1 });
+    indexer.start();
+    await waitFor(() => Boolean(indexer!.unavailableReason()));
+    expect(indexer.unavailableReason()).toContain('locked');
+    other.run('ROLLBACK');
+    locked = false;
+    expect(attempts).toBe(1);
+    await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+    expect(indexer.unavailableReason()).toBeUndefined();
+    expect(attempts).toBe(2);
+  } finally {
+    if (locked) other.run('ROLLBACK');
+    other.close();
+    await indexer?.stop();
+    indexer = undefined;
+    store.close();
+    store = new SessionStore(':memory:');
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('recounts only the changed ID range and checks for demand without counting records', async () => {
+  const first = seedObservation('First', 'Body');
+  store.db.run("UPDATE sqlite_sequence SET seq = 511 WHERE name = 'observations'");
+  seedObservation('Later', 'Body');
+  indexer = new VectorIndexer(store.db, fakeEmbeddings(), model);
+  expect(indexer.progress().total).toBe(2);
+  store.db.run('DELETE FROM observations WHERE id = ?', [first]);
+  const query = spyOn(store.db, 'query');
+  try {
+    indexer.observeChanges();
+    const countQueries = () => query.mock.calls.filter(([sql]) => String(sql).includes('COUNT(*) AS total'));
+    expect(countQueries()).toHaveLength(0);
+    expect(indexer.progress().total).toBe(1);
+    expect(countQueries()).toHaveLength(1);
+  } finally {
+    query.mockRestore();
+  }
 });
 
 it('indexes a newly committed workspace import after startup backfill has finished', async () => {

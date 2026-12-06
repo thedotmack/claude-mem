@@ -1,10 +1,14 @@
 export const MEANING_SEARCH_STATES = ['off', 'standby', 'installing', 'loading', 'ready', 'unavailable'] as const;
 
 /**
- * EmbeddingService writes the state for an enabled worker.
+ * VectorSearchStrategy.status() reports the state for an enabled worker,
+ * combining EmbeddingService's lifecycle with the indexer's progress.
  * standby → installing → loading → ready → standby (idle)
  * standby ─────────────→ loading (runtime already installed)
- * standby / installing / loading / ready → unavailable (failure)
+ * ready → loading (backfill) → ready
+ * standby / installing / loading / ready → unavailable (model or index failure)
+ * unavailable → standby (next demand after a host failure expires)
+ * unavailable → current model state (a busy index write has cleared)
  * A worker with search disabled reports off.
  */
 export type MeaningSearchState = typeof MEANING_SEARCH_STATES[number];
@@ -34,6 +38,7 @@ export const MEANING_SEARCH_STATE_WORDS = {
 } as const satisfies Record<MeaningSearchState, string>;
 
 export type MeaningSearchTranslations = Record<typeof MEANING_SEARCH_STATE_WORDS[MeaningSearchState], string>;
+export const KEYWORD_FALLBACK_NOTICE = 'This search used keyword matching.';
 
 export function meaningSearchNotice({ state, indexed, total }: MeaningSearchProgress): string {
   const partial = indexed < total ? ` (${indexed.toLocaleString('en-US')} of ${total.toLocaleString('en-US')} records indexed)` : '';
@@ -43,5 +48,5 @@ export function meaningSearchNotice({ state, indexed, total }: MeaningSearchProg
 export function meaningSearchResultNotice(progress: MeaningSearchProgress, keywordFallback: boolean): string {
   const notice = progress.state === 'ready' ? '' : meaningSearchNotice(progress);
   if (!keywordFallback) return notice;
-  return `${notice ? notice + '\n' : ''}This search used keyword matching.`;
+  return `${notice ? notice + '\n' : ''}${KEYWORD_FALLBACK_NOTICE}`;
 }

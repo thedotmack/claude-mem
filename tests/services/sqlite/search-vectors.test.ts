@@ -83,11 +83,11 @@ it('keeps the cached matrix across unrelated commits and reloads it after an ext
     expect(cache.snapshot()).toBe(empty);
     writeDocumentVectors(writer, 'observation', 42, 'm', 'new', [unitX]);
     const loaded = cache.snapshot();
-    expect(loaded.ids).toEqual(Float64Array.of(42));
+    expect(loaded[0].ids).toEqual(Float64Array.of(42));
     reader.db.run("UPDATE sdk_sessions SET user_prompt = 'Another update'");
     expect(cache.snapshot()).toBe(loaded);
     writer.run('DELETE FROM search_vectors');
-    expect(cache.snapshot().ids).toHaveLength(0);
+    expect(cache.snapshot()).toHaveLength(0);
   } finally {
     writer.close();
     reader.close();

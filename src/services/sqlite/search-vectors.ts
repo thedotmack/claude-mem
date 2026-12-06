@@ -19,6 +19,13 @@ const SEARCH_DOCUMENTS = {
 
 type DocumentRow = { id: number } & SearchDocumentFields<DocKind>;
 
+// Align pages with the document and vector primary keys. A committed write
+// invalidates only the ID range that contains the rows it changed.
+const PAGE_SHIFT = 8;
+const PAGE_SIZE = 1 << PAGE_SHIFT;
+interface SearchIndexPage { kind: DocKind; page: number; documents: number; vectors: number }
+export type SearchIndexPages<T> = Map<string, { revision: number; value: T }>;
+
 export interface SearchDocument {
   kind: DocKind;
   id: number;
@@ -55,6 +62,42 @@ export function createSearchVectorsSchema(db: Database): void {
       BEGIN UPDATE search_index_revisions SET vectors = vectors + 1 WHERE id = 1; END
     `);
   }
+  db.transaction(() => {
+    const existing = db.query("SELECT 1 FROM sqlite_master WHERE name = 'search_index_pages'").get();
+    db.run(`
+      CREATE TABLE IF NOT EXISTS search_index_pages (
+        kind TEXT NOT NULL, page INTEGER NOT NULL, documents INTEGER NOT NULL, vectors INTEGER NOT NULL,
+        PRIMARY KEY (kind, page)
+      ) WITHOUT ROWID
+    `);
+    if (!existing) {
+      for (const kind of DOC_KINDS) {
+        db.run(`INSERT INTO search_index_pages SELECT ?, id >> ${PAGE_SHIFT}, 0, 0
+          FROM ${SEARCH_DOCUMENTS[kind].table} GROUP BY id >> ${PAGE_SHIFT}`, [kind]);
+      }
+      db.run(`INSERT OR IGNORE INTO search_index_pages SELECT doc_kind, doc_id >> ${PAGE_SHIFT}, 0, 0
+        FROM search_vectors GROUP BY doc_kind, doc_id >> ${PAGE_SHIFT}`);
+    }
+    const bumpPage = (kind: string, id: string, revision: 'documents' | 'vectors') => `
+      INSERT INTO search_index_pages (kind, page, documents, vectors)
+        VALUES (${kind}, ${id} >> ${PAGE_SHIFT}, ${revision === 'documents' ? 1 : 0}, ${revision === 'vectors' ? 1 : 0})
+      ON CONFLICT (kind, page) DO UPDATE SET ${revision} = ${revision} + 1;
+    `;
+    for (const action of ['INSERT', 'UPDATE', 'DELETE']) {
+      const rows = action === 'UPDATE' ? ['OLD', 'NEW'] : [action === 'INSERT' ? 'NEW' : 'OLD'];
+      db.run(`CREATE TRIGGER IF NOT EXISTS search_index_page_vectors_${action} AFTER ${action} ON search_vectors
+        BEGIN ${rows.map(row => bumpPage(`${row}.doc_kind`, `${row}.doc_id`, 'vectors')).join(' ')} END`);
+      for (const kind of DOC_KINDS) {
+        const { table } = SEARCH_DOCUMENTS[kind];
+        const fields = ['id', ...SEARCH_DOCUMENT_FIELDS[kind]];
+        const update = action === 'UPDATE'
+          ? ` OF ${fields.join(', ')} ON ${table} WHEN ${fields.map(field => `NEW.${field} IS NOT OLD.${field}`).join(' OR ')}`
+          : ` ON ${table}`;
+        db.run(`CREATE TRIGGER IF NOT EXISTS search_index_page_${kind}_${action} AFTER ${action}${update}
+          BEGIN ${rows.map(row => bumpPage(`'${kind}'`, `${row}.id`, 'documents')).join(' ')} END`);
+      }
+    }
+  }).immediate();
   // Replace the original v79 trigger and invalidate only embeddings that
   // could have missed the legacy text column.
   const oldObservationTrigger = db.query(`
@@ -163,21 +206,34 @@ export function listDocumentsMissingVectors(
   return missing;
 }
 
-export function countIndexed(db: Database, model: string): { indexed: number; total: number } {
-  return db.transaction(() => {
-    let indexed = 0;
-    let total = 0;
-    for (const kind of DOC_KINDS) {
-      const { table } = SEARCH_DOCUMENTS[kind];
-      const counts = db.query<{ indexed: number; total: number }, [DocKind, string]>(`
-        SELECT COALESCE(SUM(${HAS_VECTOR}), 0) AS indexed, COUNT(*) AS total
-        FROM ${table} d WHERE ${hasSearchText(kind)}
-      `).get(kind, model);
-      indexed += counts?.indexed ?? 0;
-      total += counts?.total ?? 0;
-    }
-    return { indexed, total };
-  })();
+export function countIndexed(db: Database, model: string, page?: SearchIndexPage): { indexed: number; total: number } {
+  const counts = { indexed: 0, total: 0 };
+  const bounds = page ? [page.page * PAGE_SIZE, (page.page + 1) * PAGE_SIZE] : [];
+  for (const kind of page ? [page.kind] : DOC_KINDS) {
+    const { table } = SEARCH_DOCUMENTS[kind];
+    const results = db.query<{ indexed: number; total: number }, [DocKind, string, ...number[]]>(`
+      SELECT COALESCE(SUM(${HAS_VECTOR}), 0) AS indexed, COUNT(*) AS total
+      FROM ${table} d WHERE (${hasSearchText(kind)}) ${page ? 'AND id >= ? AND id < ?' : ''}
+    `).get(kind, model, ...bounds)!;
+    counts.indexed += results.indexed;
+    counts.total += results.total;
+  }
+  return counts;
+}
+
+/** Call inside the same read transaction as the aggregate revision check. */
+export function refreshSearchIndexPages<T>(
+  db: Database, previous: SearchIndexPages<T>, revision: (page: SearchIndexPage) => number,
+  load: (page: SearchIndexPage) => T,
+): SearchIndexPages<T> {
+  const next: SearchIndexPages<T> = new Map();
+  for (const page of db.query<SearchIndexPage, []>('SELECT * FROM search_index_pages').all()) {
+    const key = `${page.kind}:${page.page}`;
+    const cached = previous.get(key);
+    const version = revision(page);
+    next.set(key, cached?.revision === version ? cached : { revision: version, value: load(page) });
+  }
+  return next;
 }
 
 export interface VectorMatrix {
@@ -191,9 +247,11 @@ export interface VectorMatrix {
 
 /** Visible across connections only when the source write commits. */
 export function searchIndexRevisions(db: Database): { documents: number; vectors: number } {
-  return db.query<{ documents: number; vectors: number }, []>(
+  const revisions = db.query<{ documents: number; vectors: number }, []>(
     'SELECT documents, vectors FROM search_index_revisions WHERE id = 1',
-  ).get()!;
+  ).get();
+  if (!revisions) throw new Error('Search index revision row is missing');
+  return revisions;
 }
 
 interface VectorRow {
@@ -204,24 +262,28 @@ interface VectorRow {
   vector: Uint8Array;
 }
 
-export function loadVectorMatrix(db: Database, model: string): VectorMatrix {
+export function loadVectorMatrix(db: Database, model: string, page?: SearchIndexPage): VectorMatrix {
   return db.transaction(() => {
-    const size = db.query<{ size: number; dims: number }, [string]>(`
+    const boundsSql = page ? 'AND doc_id >= ? AND doc_id < ?' : '';
+    const bounds = page ? [page.page * PAGE_SIZE, (page.page + 1) * PAGE_SIZE] : [];
+    const size = db.query<{ size: number; dims: number }, [string, ...Array<string | number>]>(`
       SELECT COUNT(*) AS size, COALESCE(MAX(dims), 0) AS dims FROM search_vectors WHERE model = ?
-    `).get(model)!;
+      ${page ? 'AND doc_kind = ?' : ''} ${boundsSql}
+    `).get(model, ...(page ? [page.kind, ...bounds] : []))!;
     const { dims } = size;
     const kinds = new Uint8Array(size.size);
     const ids = new Float64Array(size.size);
     const chunks = new Uint32Array(size.size);
     const scales = new Float32Array(size.size);
     const values = new Int8Array(size.size * dims);
-    const query = db.query<VectorRow, [DocKind, string]>(`
+    const query = db.query<VectorRow, [DocKind, string, ...number[]]>(`
       SELECT doc_id, chunk, dims, scale, vector FROM search_vectors
-      WHERE doc_kind = ? AND model = ? ORDER BY doc_id, chunk
+      WHERE doc_kind = ? AND model = ? ${boundsSql} ORDER BY doc_id, chunk
     `);
     let index = 0;
-    for (const [kindIndex, kind] of DOC_KINDS.entries()) {
-      for (const row of streamRows(query, kind, model) as Iterable<VectorRow>) {
+    for (const kind of page ? [page.kind] : DOC_KINDS) {
+      const kindIndex = DOC_KINDS.indexOf(kind);
+      for (const row of streamRows(query, kind, model, ...bounds) as Iterable<VectorRow>) {
         if (row.dims !== dims || row.vector.byteLength !== dims) throw new Error('Invalid stored search vector dimensions');
         kinds[index] = kindIndex;
         ids[index] = row.doc_id;

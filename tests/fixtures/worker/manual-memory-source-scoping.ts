@@ -25,7 +25,7 @@ const { saveMemory } = await import(source('services/memory/save-memory.ts'));
 const dbPath = join(dataDir, 'memory.db');
 let indexer: InstanceType<typeof VectorIndexer> | undefined;
 const store = new SessionStore(dbPath, {
-  onSearchDocumentSaved: (kind, id) => indexer?.noteDocumentSaved(kind, id),
+  onSearchDocumentSaved: () => indexer?.noteDocumentsChanged(),
 });
 const search = new SessionSearch(store.db);
 let embedded = 0;

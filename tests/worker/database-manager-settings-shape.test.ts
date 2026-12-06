@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import * as workerThreads from 'node:worker_threads';
 import * as vectorRuntime from '../../src/services/vector/runtime.js';
+import { EmbeddingService } from '../../src/services/vector/EmbeddingService.js';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
 import { DB_PATH, USER_SETTINGS_PATH } from '../../src/shared/paths.js';
@@ -90,6 +91,38 @@ describe('DatabaseManager reads cloud sync from the settings claude-mem actually
       if (priorMarker === null) rmSync(marker, { force: true });
       else writeFileSync(marker, priorMarker, { mode: 0o600 });
       if (priorOverride !== undefined) process.env.CLAUDE_MEM_SEARCH_BY_MEANING = priorOverride;
+    }
+  });
+
+  it('indexes a saved observation through DatabaseManager when meaning search is enabled', async () => {
+    const prior = process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    process.env.CLAUDE_MEM_SEARCH_BY_MEANING = 'true';
+    const embed = spyOn(EmbeddingService.prototype, 'embedDocuments')
+      .mockImplementation(async texts => texts.map(() => [Float32Array.of(1)]));
+    try {
+      manager = new DatabaseManager();
+      await manager.initialize();
+      const index = manager.getMeaningSearch()!;
+      index.indexer.start();
+      const store = manager.getSessionStore();
+      const session = store.createSDKSession('search-smoke', 'project', 'start');
+      store.ensureMemorySessionIdRegistered(session, 'search-smoke');
+      const { id } = store.storeObservation('search-smoke', 'project', {
+        type: 'discovery', title: 'Meaning search smoke test', subtitle: null, narrative: null,
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1);
+      const query = store.db.query("SELECT doc_id FROM search_vectors WHERE doc_kind = 'observation' AND doc_id = ?");
+      const deadline = performance.now() + 2000;
+      while (!query.get(id) && performance.now() < deadline) await Bun.sleep(5);
+      expect(query.get(id)).toEqual({ doc_id: id });
+      await manager.stopMeaningSearch();
+      expect(index.indexer.progress().running).toBe(false);
+      expect(manager.getMeaningSearch()).toBeNull();
+    } finally {
+      await manager?.stopMeaningSearch();
+      embed.mockRestore();
+      if (prior === undefined) delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+      else process.env.CLAUDE_MEM_SEARCH_BY_MEANING = prior;
     }
   });
 

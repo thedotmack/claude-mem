@@ -42,7 +42,7 @@ describe('remote project remaps use current SQLite scope for indexed records', (
         model,
         embeddings: { embedQuery: async () => vector, state: () => 'ready',
           onStateChange: () => () => {}, unavailableReason: () => undefined },
-        indexer: { progress: () => ({ indexed: 1, total: 1, running: false }), unavailableReason: () => undefined },
+        indexer: { observeChanges: () => {}, progress: () => ({ indexed: 1, total: 1, running: false }), unavailableReason: () => undefined },
       });
       const search = new SearchOrchestrator(new SessionSearch(store.db), store, strategy, 0);
       const category = kind === 'observation' ? 'observations' : 'sessions';

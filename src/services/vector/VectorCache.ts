@@ -1,71 +1,31 @@
 import type { Database } from 'bun:sqlite';
-import { loadVectorMatrix, searchIndexRevisions, type VectorMatrix } from '../sqlite/search-vectors.js';
-import { DOC_KINDS, type DocKind } from './doc-kind.js';
-import { quantizeInt8 } from './quantize.js';
+import {
+  loadVectorMatrix, refreshSearchIndexPages, searchIndexRevisions, type SearchIndexPages, type VectorMatrix,
+} from '../sqlite/search-vectors.js';
 
 export class VectorCache {
-  private current: VectorMatrix | undefined;
+  private pages: SearchIndexPages<VectorMatrix> = new Map();
   private version: number | undefined;
+  private matrices: VectorMatrix[] = [];
 
   constructor(private readonly db: Database, private readonly model: string) {}
 
-  load(): void {
-    const version = searchIndexRevisions(this.db).vectors;
-    // The vector triggers also fire for writers outside DatabaseManager, such
-    // as a sync reprojection or an administrative delete.
-    if (!this.current || version !== this.version) {
-      this.current = loadVectorMatrix(this.db, this.model);
-      this.version = version;
-    }
-  }
-
-  snapshot(): VectorMatrix {
-    this.load();
-    return this.current!;
-  }
-
-  upsert(kind: DocKind, id: number, chunks: Float32Array[]): void {
-    const previous = this.snapshot();
-    const kindIndex = DOC_KINDS.indexOf(kind);
-    const offset = previous.ids.findIndex((oldId, i) => oldId === id && previous.kinds[i] === kindIndex);
-    let end = offset;
-    while (end >= 0 && previous.ids[end] === id && previous.kinds[end] === kindIndex) end++;
-    const retained = previous.ids.length - (end - offset);
-    if (retained === previous.ids.length && chunks.length === 0) return;
-
-    const dims = previous.dims || chunks[0]?.length || 0;
-    if (chunks.some(chunk => chunk.length !== dims)) throw new Error('Inconsistent search vector dimensions');
-    const size = retained + chunks.length;
-    const next: VectorMatrix = {
-      dims, kinds: new Uint8Array(size), ids: new Float64Array(size),
-      chunks: new Uint32Array(size), scales: new Float32Array(size), values: new Int8Array(size * dims),
-    };
-    const before = offset < 0 ? previous.ids.length : offset;
-    const after = end < 0 ? previous.ids.length : end;
-    for (const key of ['kinds', 'ids', 'chunks', 'scales'] as const) {
-      next[key].set(previous[key].subarray(0, before));
-      next[key].set(previous[key].subarray(after), before);
-    }
-    next.values.set(previous.values.subarray(0, before * dims));
-    next.values.set(previous.values.subarray(after * dims), before * dims);
-    chunks.forEach((chunk, index) => {
-      const { values, scale } = quantizeInt8(chunk);
-      const row = retained + index;
-      next.kinds[row] = kindIndex;
-      next.ids[row] = id;
-      next.chunks[row] = index;
-      next.scales[row] = scale;
-      next.values.set(values, row * dims);
-    });
-    this.current = next;
-  }
-
-  remove(kind: DocKind, id: number): void {
-    this.upsert(kind, id, []);
+  snapshot(): VectorMatrix[] {
+    return this.db.transaction(() => {
+      const version = searchIndexRevisions(this.db).vectors;
+      if (this.version !== version) {
+        this.pages = refreshSearchIndexPages(this.db, this.pages, page => page.vectors,
+          page => loadVectorMatrix(this.db, this.model, page));
+        this.matrices = [...this.pages.values()].map(page => page.value).filter(matrix => matrix.ids.length > 0);
+        this.version = version;
+      }
+      return this.matrices;
+    })();
   }
 
   drop(): void {
-    this.current = undefined;
+    this.pages.clear();
+    this.matrices = [];
     this.version = undefined;
   }
 }

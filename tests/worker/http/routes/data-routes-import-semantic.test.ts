@@ -33,7 +33,7 @@ describe('HTTP imports enter the semantic index', () => {
   beforeEach(async () => {
     embedded.length = 0;
     store = new SessionStore(':memory:', {
-      onSearchDocumentSaved: (kind, id) => indexer.noteDocumentSaved(kind, id),
+      onSearchDocumentSaved: () => indexer.noteDocumentsChanged(),
     });
     indexer = new VectorIndexer(store.db, {
       async embedDocuments(texts) {
