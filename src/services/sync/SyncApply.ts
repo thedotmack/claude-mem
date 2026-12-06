@@ -376,6 +376,8 @@ export interface SyncApplyOptions {
   deviceId: string;
   /** Optional Chroma forwarder; fired after commit, never awaited. */
   chromaSync?: ChromaSyncLike | null;
+  /** Notify the local search index once the entire apply transaction commits. */
+  onSearchDocumentsChanged?: () => void;
   /** The configured hub, account and device; a restore catch-up marker applies only to the same one. */
   restoreCatchUpScope?: string;
   /** Injectable clock for the synced_at stamp (tests). NEVER row identity. */
@@ -469,6 +471,7 @@ export class SyncApply {
   private readonly deviceId: string;
   private readonly restoreCatchUpScope: string | undefined;
   private readonly chromaSync: ChromaSyncLike | null;
+  private readonly onSearchDocumentsChanged?: () => void;
   private readonly now: () => number;
   private readonly chromaWrites = new Map<string, Promise<void>>();
 
@@ -482,6 +485,7 @@ export class SyncApply {
     this.deviceId = options.deviceId;
     this.restoreCatchUpScope = options.restoreCatchUpScope;
     this.chromaSync = options.chromaSync ?? null;
+    this.onSearchDocumentsChanged = options.onSearchDocumentsChanged;
     this.now = options.now ?? Date.now;
   }
 
@@ -755,6 +759,7 @@ export class SyncApply {
     // row applied: the cached block may show removed or replaced content,
     // so it must not be served until re-rendered.
     if (result.applied > 0 || recovered.length > 0) {
+      this.onSearchDocumentsChanged?.();
       emitContextInvalidation('all', 'SyncApply.applyOps', removedOrRemapped ? 'removal' : 'additive', recovered.length ? undefined : {
         kinds: [...changedKinds], ...(!unknownWorkStateList ? { workStateLists: [...changedLists] } : {}),
       });

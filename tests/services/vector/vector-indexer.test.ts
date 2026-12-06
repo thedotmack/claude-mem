@@ -1,0 +1,128 @@
+import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { loadVectorMatrix } from '../../../src/services/sqlite/search-vectors.js';
+import { createMeaningSearchIndex, VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
+import { textHash } from '../../../src/services/vector/search-documents.js';
+
+const model = 'multilingual-e5-small';
+const nextModel = 'granite-embedding-97m-multilingual-r2';
+let store: SessionStore;
+let indexer: VectorIndexer | undefined;
+let session: number;
+
+beforeEach(() => {
+  store = new SessionStore(':memory:', { onSearchDocumentSaved: (kind, id) => indexer?.noteDocumentSaved(kind, id) });
+  session = store.createSDKSession('content', 'project', 'first prompt');
+  store.ensureMemorySessionIdRegistered(session, 'memory');
+});
+
+afterEach(async () => {
+  await indexer?.stop();
+  indexer = undefined;
+  store.close();
+});
+
+const seedObservation = (title: string, narrative: string) => store.storeObservation('memory', 'project', {
+  type: 'discovery', title, subtitle: null, narrative, facts: [], concepts: [], files_read: [], files_modified: [],
+}, 1).id;
+
+function fakeEmbeddings() {
+  const seen: string[] = [];
+  return {
+    seen,
+    async embedDocuments(texts: string[]) {
+      seen.push(...texts);
+      return texts.map(text => [text.includes('updated') ? Float32Array.of(0, 1) : Float32Array.of(1, 0)]);
+    },
+  };
+}
+
+async function waitFor(condition: () => boolean): Promise<void> {
+  const deadline = performance.now() + 1_000;
+  while (!condition()) {
+    if (performance.now() >= deadline) throw new Error('Vector index did not reach the expected state');
+    await Bun.sleep(2);
+  }
+}
+
+it('backfills nonempty observations, summaries and prompts in bounded batches', async () => {
+  seedObservation('Title', 'Body');
+  store.storeSummary('memory', 'project', {
+    request: 'Request', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+  });
+  store.saveUserPrompt('content', 1, 'Prompt', session);
+  store.db.run("UPDATE sdk_sessions SET user_prompt = '' WHERE id = ?", [session]);
+  store.storeSummary('memory', 'project', {
+    request: '　', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+  });
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, embeddings, model, { batchSize: 1 });
+  indexer.start();
+
+  await waitFor(() => indexer!.progress().indexed === 3 && !indexer!.progress().running);
+  expect(indexer.progress()).toEqual({ indexed: 3, total: 3, running: false });
+  expect(embeddings.seen).toEqual(['Title\nBody', 'Request', 'Prompt']);
+});
+
+it('indexes an observation when its save commits and re-embeds a changed narrative', async () => {
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, embeddings, model, { debounceMs: 10 });
+  indexer.start();
+  await Bun.sleep(10);
+  const id = seedObservation('Title', 'Body');
+  await waitFor(() => indexer!.progress().indexed === 1);
+  expect(embeddings.seen).toEqual(['Title\nBody']);
+
+  store.db.run("UPDATE observations SET narrative = 'updated' WHERE id = ?", [id]);
+  indexer.noteDocumentSaved('observation', id);
+  await waitFor(() => indexer!.progress().indexed === 1);
+  expect(embeddings.seen).toEqual(['Title\nBody', 'Title\nupdated']);
+  expect(loadVectorMatrix(store.db, model).values).toEqual(Int8Array.of(0, 127));
+});
+
+it('re-embeds under a new model and removes the old rows after backfill', async () => {
+  seedObservation('Title', 'Body');
+  indexer = new VectorIndexer(store.db, fakeEmbeddings(), model);
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 1);
+  await indexer.stop();
+
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, embeddings, nextModel);
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+  expect(embeddings.seen).toEqual(['Title\nBody']);
+  expect(loadVectorMatrix(store.db, model).ids).toHaveLength(0);
+});
+
+it('does not write stale or orphaned chunks when a document changes during embedding', async () => {
+  const id = seedObservation('Title', 'Body');
+  const removed = seedObservation('Delete me', 'Body');
+  let firstPass = true;
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, {
+    async embedDocuments(texts) {
+      if (firstPass) {
+        firstPass = false;
+        store.db.run("UPDATE observations SET narrative = 'updated' WHERE id = ?", [id]);
+        store.db.run('DELETE FROM observations WHERE id = ?', [removed]);
+      }
+      return embeddings.embedDocuments(texts);
+    },
+  }, model);
+  indexer.start();
+
+  await waitFor(() => indexer!.progress().indexed === 1);
+  expect(embeddings.seen).toEqual(['Title\nBody', 'Delete me\nBody', 'Title\nupdated']);
+  expect(store.db.query('SELECT doc_id, text_hash FROM search_vectors').all())
+    .toEqual([{ doc_id: id, text_hash: textHash('Title\nupdated') }]);
+});
+
+it('does not construct an embedding service when search by meaning is disabled', () => {
+  seedObservation('Title', 'Body');
+  const search = createMeaningSearchIndex(store.db, 'false', () => {
+    throw new Error('A disabled worker must not construct embeddings');
+  });
+  expect(search).toBeNull();
+  expect(loadVectorMatrix(store.db, model).ids).toHaveLength(0);
+});

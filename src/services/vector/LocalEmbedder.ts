@@ -128,8 +128,8 @@ export class LocalEmbedder implements Embedder {
     const { tokenizer } = await this.ready();
     const prefix = this.model.passagePrefix;
     const tokens: number[] = tokenizer.encode(text, { add_special_tokens: false });
-    if (tokens.length === 0) return [];
     const chunkSize = this.model.maxTokens - tokenizer.encode(prefix).length;
+    if (chunkSize < 1) throw new Error('Search document prefix exceeds the embedding model token limit');
     if (tokens.length <= chunkSize) return this.encode([prefix + text]);
 
     const chunks: string[] = [];

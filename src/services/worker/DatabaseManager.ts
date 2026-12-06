@@ -4,6 +4,7 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { openGuardedSqliteDatabase } from '../sqlite/connection.js';
 import { ChromaSync } from '../sync/ChromaSync.js';
+import { createMeaningSearchIndex, type MeaningSearchIndex } from '../vector/VectorIndexer.js';
 import { CloudSync, isCloudSyncConfigured } from '../sync/CloudSync.js';
 import { BackupManager } from '../backup/BackupManager.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
@@ -27,6 +28,7 @@ export class DatabaseManager {
   private sessionStore: SessionStore | null = null;
   private sessionSearch: SessionSearch | null = null;
   private chromaSync: ChromaSync | null = null;
+  private meaningSearch: MeaningSearchIndex | null = null;
   private cloudSync: CloudSync | null = null;
   private syncRecoveryReader: SyncRecoveryReader | null = null;
   private syncConflictRecovery: SyncConflictRecovery | null = null;
@@ -69,7 +71,10 @@ export class DatabaseManager {
     // The launch schema is SyncHub-native. SessionStore marks any pre-launch
     // local corpus as a nonqueued baseline once; only subsequent writes enter
     // the canonical v2 outbox.
-    this.sessionStore = new SessionStore(this.db, { syncOpsEnabled: cloudSyncConfigured });
+    this.sessionStore = new SessionStore(this.db, {
+      syncOpsEnabled: cloudSyncConfigured,
+      onSearchDocumentSaved: (kind, id) => this.meaningSearch?.indexer.noteDocumentSaved(kind, id),
+    });
     this.sessionSearch = new SessionSearch(this.db);
     this.mediaStore = new MediaStore(this.db, DATA_DIR);
     const reconcileMedia = () => {
@@ -145,10 +150,12 @@ export class DatabaseManager {
       this.backupManager = new BackupManager(settings);
     }
 
+    this.meaningSearch = createMeaningSearchIndex(this.db, settings.CLAUDE_MEM_SEARCH_BY_MEANING);
     logger.info('DB', 'Database initialized (shared connection)');
   }
 
   async close(): Promise<void> {
+    await this.stopMeaningSearch();
     // Stop any index build in flight, then arm a fresh signal: a busy init
     // retry (db-init-retry.ts) calls initialize() again on this manager.
     this.rawSearchAbort.abort();
@@ -211,6 +218,24 @@ export class DatabaseManager {
 
   getChromaSync(): ChromaSync | null {
     return this.chromaSync;
+  }
+
+  getMeaningSearch(): MeaningSearchIndex | null {
+    return this.meaningSearch;
+  }
+
+  async stopMeaningSearch(): Promise<void> {
+    const search = this.meaningSearch;
+    this.meaningSearch = null;
+    if (!search) return;
+    const stopped = search.indexer.stop();
+    try {
+      await search.embeddings.dispose();
+    } catch (error) {
+      logger.error('SEARCH', 'Could not terminate the embedding thread', {}, error as Error);
+    } finally {
+      await stopped;
+    }
   }
 
   getCloudSync(): CloudSync | null {

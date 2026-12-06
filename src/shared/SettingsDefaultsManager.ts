@@ -398,6 +398,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_CHROMA_UVX_PATH: string;            // uvx binary (or its folder) to launch chroma-mcp with
   CLAUDE_MEM_SEARCH_RECENCY_DAYS: string;        // Implicit 90-day recency window on date-less semantic searches (#4770); 0 = no window
   CLAUDE_MEM_SEARCH_MAX_DISTANCE: string;
+  CLAUDE_MEM_SEARCH_BY_MEANING: string;
   // Worker-native cloud sync. Active ⇔ TOKEN, USER_ID, and HUB_URL are all
   // non-empty — there is no separate enabled flag. HUB_URL points at the
   // two-lane sync hub (services/sync-hub); while it is empty, sync is OFF
@@ -783,6 +784,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_CHROMA_UVX_PATH: '',            // Empty = search uv's install folders, then PATH (#4195)
     CLAUDE_MEM_SEARCH_RECENCY_DAYS: '90',      // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
     CLAUDE_MEM_SEARCH_MAX_DISTANCE: '',       // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
+    CLAUDE_MEM_SEARCH_BY_MEANING: 'true',
     // Worker-native cloud sync: credentials come from cmem.ai → Connect.
     CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
     CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
@@ -1194,6 +1196,11 @@ export class SettingsDefaultsManager {
         if (flatSettings[key] !== undefined) {
           result[key] = coercePersistedSettingValue(flatSettings[key]) as string;
         }
+      }
+      // Preserve the saved keyword-only choice until the settings migration
+      // can write it under the new key.
+      if (flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING === undefined && result.CLAUDE_MEM_CHROMA_ENABLED === 'false') {
+        result.CLAUDE_MEM_SEARCH_BY_MEANING = 'false';
       }
 
       return this.finalizeSettings(result, applyEnvOverrides);

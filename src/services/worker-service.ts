@@ -1348,6 +1348,7 @@ export class WorkerService implements WorkerRef {
         const syncApply = new SyncApply(this.dbManager.getConnection(), {
           deviceId: pullDeviceId,
           chromaSync: this.dbManager.getChromaSync(),
+          onSearchDocumentsChanged: () => this.dbManager.getMeaningSearch()?.indexer.noteDocumentsChanged(),
           restoreCatchUpScope: restoreCatchUpScope(
             settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL,
             settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID,
@@ -1383,6 +1384,7 @@ export class WorkerService implements WorkerRef {
       }
 
       logger.info('WORKER', 'Initializing search services...');
+      this.dbManager.getMeaningSearch()?.indexer.start();
       const formattingService = new FormattingService();
       const timelineService = new TimelineService();
       const parsedRecencyWindowMs = parseSearchRecencyWindowMs(settings.CLAUDE_MEM_SEARCH_RECENCY_DAYS);
@@ -1779,6 +1781,7 @@ export class WorkerService implements WorkerRef {
         this.memoryFileWatcher?.stop();
         this.memoryFileWatcher = null;
 
+        await this.dbManager.stopMeaningSearch();
         await this.codexAgent.close();
         if (this.transcriptWatcher) {
           this.transcriptWatcher.stop();

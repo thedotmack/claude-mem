@@ -91,15 +91,28 @@ function hasSearchText(kind: DocKind): string {
 
 const HAS_VECTOR = `EXISTS (SELECT 1 FROM search_vectors v WHERE v.doc_kind = ? AND v.doc_id = d.id AND v.model = ?)`;
 
-export function listDocumentsMissingVectors(db: Database, model: string, limit: number): SearchDocument[] {
+export function readSearchDocument(db: Database, kind: DocKind, id: number): SearchDocument | null {
+  const { table, render } = SEARCH_DOCUMENTS[kind];
+  const row = db.query<DocumentRow, [number]>(`
+    SELECT id, ${SEARCH_DOCUMENT_FIELDS[kind].join(', ')} FROM ${table} WHERE id = ?
+  `).get(id);
+  if (!row) return null;
+  const text = render(row);
+  return text ? { kind, id, text, textHash: textHash(text) } : null;
+}
+
+export function listDocumentsMissingVectors(
+  db: Database, model: string, limit: number, after?: Pick<SearchDocument, 'kind' | 'id'>,
+): SearchDocument[] {
   const missing: SearchDocument[] = [];
-  for (const kind of DOC_KINDS) {
+  const start = after ? DOC_KINDS.indexOf(after.kind) : 0;
+  for (const kind of DOC_KINDS.slice(start)) {
     if (missing.length >= limit) break;
     const { table, render } = SEARCH_DOCUMENTS[kind];
-    const rows = db.query<DocumentRow, [DocKind, string, number]>(`
+    const rows = db.query<DocumentRow, [number, DocKind, string, number]>(`
       SELECT id, ${SEARCH_DOCUMENT_FIELDS[kind].join(', ')} FROM ${table} d
-      WHERE NOT ${HAS_VECTOR} AND (${hasSearchText(kind)}) ORDER BY id LIMIT ?
-    `).all(kind, model, limit - missing.length);
+      WHERE id > ? AND NOT ${HAS_VECTOR} AND (${hasSearchText(kind)}) ORDER BY id LIMIT ?
+    `).all(after?.kind === kind ? after.id : Number.MIN_SAFE_INTEGER, kind, model, limit - missing.length);
     for (const row of rows) {
       const text = render(row);
       missing.push({ kind, id: row.id, text, textHash: textHash(text) });
