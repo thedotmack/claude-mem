@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 
 type TransformerEnvironment = Pick<typeof import('@huggingface/transformers').env, 'fetch' | 'cacheDir' | 'allowLocalModels'>;
@@ -23,7 +24,19 @@ export async function configureEmbeddingModelCache(
   };
   if (existsSync(cachedWeights)) {
     const sha = createHash('sha256');
-    for await (const chunk of createReadStream(cachedWeights)) sha.update(chunk);
+    const file = await open(cachedWeights, 'r');
+    try {
+      // Reuse one read buffer to bound checksum memory before ONNX loads
+      // the weights.
+      const buffer = Buffer.allocUnsafe(1024 * 1024);
+      for (;;) {
+        const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        sha.update(buffer.subarray(0, bytesRead));
+      }
+    } finally {
+      await file.close();
+    }
     verify(sha.digest('hex'));
   }
 
