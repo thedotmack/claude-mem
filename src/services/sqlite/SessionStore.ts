@@ -5049,14 +5049,18 @@ export class SessionStore {
     // Identity reads and their writes share the writer lock, avoiding a stale
     // read snapshot if another connection commits before our first insert.
     const stored = storeTx.immediate();
-    if (!this.db.inTransaction && this.onSearchDocumentSaved) {
-      for (const id of stored.observationIds) this.onSearchDocumentSaved('observation', id);
-      if (stored.summaryId !== null) this.onSearchDocumentSaved('summary', stored.summaryId);
-    }
+    this.notifySearchDocumentsSaved(stored.observationIds, stored.summaryId);
     // A later stop replaces the same prompt's summary, including clearing
     // completed next steps. Do not serve that previous text while rendering.
     emitContextInvalidation({ projects: [project] }, 'storeObservations', stored.summaryUpdated ? 'removal' : 'additive');
     return stored;
+  }
+
+  /** A caller wrapping the store in a transaction calls this after its outer commit. */
+  notifySearchDocumentsSaved(observationIds: readonly number[], summaryId: number | null = null): void {
+    if (this.db.inTransaction || !this.onSearchDocumentSaved) return;
+    for (const id of observationIds) this.onSearchDocumentSaved('observation', id);
+    if (summaryId !== null) this.onSearchDocumentSaved('summary', summaryId);
   }
 
   /**

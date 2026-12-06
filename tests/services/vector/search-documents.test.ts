@@ -7,8 +7,8 @@ import {
 } from '../../../src/services/vector/search-documents.js';
 
 it('joins observation fields and puts each fact on its own line', () => {
-  expect(observationSearchText({ title: ' Title ', subtitle: null, narrative: 'Body', facts: '["a","b"," "]' }))
-    .toBe('Title\nBody\na\nb');
+  expect(observationSearchText({ title: ' Title ', subtitle: null, narrative: 'Body', text: 'Raw', facts: '["a","b"," "]' }))
+    .toBe('Title\nBody\nRaw\na\nb');
 });
 
 it('joins searchable summary fields in document order', () => {
@@ -18,7 +18,7 @@ it('joins searchable summary fields in document order', () => {
 });
 
 it('returns empty text when all searchable fields are blank', () => {
-  expect(observationSearchText({ title: null, subtitle: '', narrative: ' \n', facts: '[]' })).toBe('');
+  expect(observationSearchText({ title: null, subtitle: '', narrative: ' \n', text: null, facts: '[]' })).toBe('');
   expect(summarySearchText({
     request: null, investigated: null, learned: null, completed: null, next_steps: null, notes: null,
   })).toBe('');

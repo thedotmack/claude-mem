@@ -1155,6 +1155,7 @@ export async function processAgentResponse(
         );
         return stored;
       })();
+      sessionStore.notifySearchDocumentsSaved(result.observationIds, result.summaryId);
     }
   } finally {
     session.pendingAgentId = null;

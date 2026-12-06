@@ -10,6 +10,28 @@ afterEach(() => {
 });
 
 describe('explicit memory note revisions', () => {
+  it('notifies the index once after a source fingerprint save commits', () => {
+    const saved: Array<{ id: number; inTransaction: boolean }> = [];
+    const store = new SessionStore(':memory:', {
+      onSearchDocumentSaved: (_kind, id) => saved.push({ id, inTransaction: store.db.inTransaction }),
+    });
+    const manager = { getConnection: () => store.db, getSessionStore: () => store, getCloudSync: () => null };
+    const note = { text: 'Note from the bridge', metadata: { sourceFingerprint: 'file:bridge' } };
+    try {
+      store.db.run(`CREATE TRIGGER refuse_note BEFORE INSERT ON observations
+        BEGIN SELECT RAISE(ABORT, 'failed to save note'); END`);
+      expect(() => saveMemory(manager as any, 'notes', note)).toThrow('failed to save note');
+      expect(saved).toEqual([]);
+      store.db.run('DROP TRIGGER refuse_note');
+
+      const first = saveMemory(manager as any, 'notes', note);
+      expect(saveMemory(manager as any, 'notes', note)).toMatchObject({ id: first.id, duplicate: true });
+      expect(saved).toEqual([{ id: first.id, inTransaction: false }]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('stores changed prose under the same authored title while preserving exact replay identity', () => {
     process.env.CLAUDE_MEM_DEDUP_ENABLED = 'true';
     const store = new SessionStore(':memory:');

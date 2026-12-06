@@ -17,9 +17,10 @@ export interface SaveMemoryInput {
 export function saveMemory(dbManager: DatabaseManager, defaultProject: string, input: SaveMemoryInput) {
   const persist = () => persistMemory(dbManager, defaultProject, input);
   // Take the write lock BEFORE the replay lookup, including across processes.
-  return typeof input.metadata?.sourceFingerprint === 'string'
-    ? dbManager.getConnection().transaction(persist).immediate()
-    : persist();
+  if (typeof input.metadata?.sourceFingerprint !== 'string') return persist();
+  const result = dbManager.getConnection().transaction(persist).immediate();
+  if (!result.duplicate) dbManager.getSessionStore().notifySearchDocumentsSaved([result.id]);
+  return result;
 }
 
 function persistMemory(dbManager: DatabaseManager, defaultProject: string, input: SaveMemoryInput) {

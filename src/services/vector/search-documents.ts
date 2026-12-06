@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { DocKind } from './doc-kind.js';
 
 export const SEARCH_DOCUMENT_FIELDS = {
-  observation: ['title', 'subtitle', 'narrative', 'facts'],
+  observation: ['title', 'subtitle', 'narrative', 'text', 'facts'],
   summary: ['request', 'investigated', 'learned', 'completed', 'next_steps', 'notes'],
   prompt: ['prompt_text'],
 } as const satisfies Record<DocKind, readonly string[]>;

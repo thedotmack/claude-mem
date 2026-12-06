@@ -41,6 +41,19 @@ export function createSearchVectorsSchema(db: Database): void {
       PRIMARY KEY (doc_kind, doc_id, chunk, model)
     ) WITHOUT ROWID
   `);
+  // Replace the original v79 trigger and invalidate only embeddings that
+  // could have missed the legacy text column.
+  const oldObservationTrigger = db.query(`
+    SELECT 1 FROM sqlite_master WHERE name = 'search_vectors_observation_update' AND type = 'trigger'
+      AND instr(sql, 'NEW.text IS NOT OLD.text') = 0
+  `).get();
+  if (oldObservationTrigger) {
+    db.run(`
+      DROP TRIGGER search_vectors_observation_update;
+      DELETE FROM search_vectors WHERE doc_kind = 'observation'
+        AND doc_id IN (SELECT id FROM observations WHERE text <> '');
+    `);
+  }
   for (const kind of DOC_KINDS) {
     const { table } = SEARCH_DOCUMENTS[kind];
     const fields = ['id', ...SEARCH_DOCUMENT_FIELDS[kind]];

@@ -65,9 +65,9 @@ export class VectorIndexer {
   }
 
   private schedule(delay: number): void {
-    if (this.stopped || this.failure || this.active) return;
-    clearTimeout(this.timer);
+    if (this.stopped || this.failure || this.active || this.timer) return;
     this.timer = setTimeout(() => {
+      this.timer = undefined;
       this.active = this.backfill().catch((error: unknown) => {
         if (this.stopped) return;
         this.failure = error instanceof Error ? error.message : String(error);

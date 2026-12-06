@@ -80,6 +80,33 @@ it('indexes an observation when its save commits and re-embeds a changed narrati
   expect(loadVectorMatrix(store.db, model).values).toEqual(Int8Array.of(0, 127));
 });
 
+it('embeds a legacy observation whose only searchable field is text', async () => {
+  store.db.run(`
+    INSERT INTO observations (memory_session_id, project, type, text, created_at, created_at_epoch)
+    VALUES ('memory', 'project', 'discovery', 'Legacy body', '2025-01-01', 1735689600000)
+  `);
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, embeddings, model);
+  indexer.start();
+
+  await waitFor(() => indexer!.progress().indexed === 1);
+  expect(embeddings.seen).toEqual(['Legacy body']);
+});
+
+it('starts indexing while new observations keep arriving', async () => {
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, embeddings, model, { debounceMs: 100 });
+  let saves = 0;
+  const saving = setInterval(() => seedObservation(`Record ${++saves}`, 'Body'), 10);
+  try {
+    await waitFor(() => indexer!.progress().indexed > 0);
+    expect(saves).toBeGreaterThan(1);
+    expect(embeddings.seen).toContain('Record 1\nBody');
+  } finally {
+    clearInterval(saving);
+  }
+});
+
 it('re-embeds under a new model and removes the old rows after backfill', async () => {
   seedObservation('Title', 'Body');
   indexer = new VectorIndexer(store.db, fakeEmbeddings(), model);

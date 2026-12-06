@@ -75,6 +75,30 @@ it('invalidates vectors on text edits and preserves them on project adoption', (
   ]);
 });
 
+it('repairs an existing observation trigger and reindexes rows with legacy text', () => {
+  const legacy = observation('Title', null);
+  const current = observation('Current title', null);
+  store.db.run("UPDATE observations SET text = 'Old body' WHERE id = ?", [legacy]);
+  store.db.run(`
+    DROP TRIGGER search_vectors_observation_update;
+    CREATE TRIGGER search_vectors_observation_update AFTER UPDATE OF id, title, subtitle, narrative, facts ON observations
+    BEGIN DELETE FROM search_vectors WHERE doc_kind = 'observation' AND doc_id = OLD.id; END;
+  `);
+  writeDocumentVectors(store.db, 'observation', legacy, 'm', textHash('Title'), [unitX]);
+  writeDocumentVectors(store.db, 'observation', current, 'm', textHash('Current title'), [unitX]);
+
+  store = new SessionStore(store.db);
+  expect(loadVectorMatrix(store.db, 'm').ids).toEqual(Int32Array.of(current));
+  expect(listDocumentsMissingVectors(store.db, 'm', 2)).toEqual([
+    { kind: 'observation', id: legacy, text: 'Title\nOld body', textHash: textHash('Title\nOld body') },
+  ]);
+  writeDocumentVectors(store.db, 'observation', legacy, 'm', textHash('Title\nOld body'), [unitX]);
+  store = new SessionStore(store.db);
+  expect(countIndexed(store.db, 'm')).toEqual({ indexed: 2, total: 2 });
+  store.db.run("UPDATE observations SET text = 'New body' WHERE id = ?", [legacy]);
+  expect(loadVectorMatrix(store.db, 'm').ids).toEqual(Int32Array.of(current));
+});
+
 it('lists and counts only nonempty documents that need the requested model', () => {
   const indexed = observation('Indexed', null);
   observation(null, '\t　', '[" ",null]');
