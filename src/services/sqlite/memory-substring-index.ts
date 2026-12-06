@@ -164,55 +164,157 @@ export async function ensureMemorySubstringIndex(db: Database, table: IndexedTab
 export interface MemorySubstringMatch {
   clause: string;
   params: string[];
-  recheck?: { fields: string; terms: string[] };
+  recheck?: { columns: string[]; terms: string[] };
+}
+
+const MASKED_LIKE_CHARACTER = /[ik]|(?=[^\x00-\x7f])\p{Cased}/u;
+const SUBSTRING_BREAK = /[\0\u0307]/u;
+const NON_ASCII = /[^\x00-\x7f]/u;
+
+function foldSubstring(value: string): string {
+  return value.toLowerCase().replace(/ς/gu, 'σ');
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
 }
 
 export function memorySubstringMatch(query: string, columns: string[], viewerSearch: boolean): MemorySubstringMatch {
   if (!viewerSearch || viewerRecordIdText(query) !== undefined) {
     return buildSubstringClause(query, columns, viewerSearch);
   }
-  const lowerQuery = query.toLowerCase();
-  const terms = substringTerms(lowerQuery);
+  const folded = foldSubstring(query);
+  const terms = substringTerms(folded);
+  if (terms.length === 0) terms.push(folded);
+
+  const needsRecheck = terms.some(term => MASKED_LIKE_CHARACTER.test(term) || SUBSTRING_BREAK.test(term));
+  const params: string[] = [];
+  const groups = terms.flatMap(term => {
+    // U+0130 can account for both an i and the following dot. A run on
+    // either side is still required. Use the longest run to bound SQL size.
+    const run = term.split(SUBSTRING_BREAK).reduce((longest, part) => part.length > longest.length ? part : longest, '');
+    if (!run) return [];
+    const masked = Array.from(run, character => MASKED_LIKE_CHARACTER.test(character) ? '_' : escapeLike(character)).join('');
+    const unicodeAnchor = Array.from(run).find(character => NON_ASCII.test(character) && MASKED_LIKE_CHARACTER.test(character));
+    const variants = unicodeAnchor ? caseSources(unicodeAnchor) : [];
+    const firstByte = variants.length ? Buffer.from(variants[0])[0] : undefined;
+    const sharedByte = firstByte !== undefined && variants.every(variant => Buffer.from(variant)[0] === firstByte)
+      ? firstByte.toString(16).padStart(2, '0') : undefined;
+    const specialAsciiSources = [run.includes('i') ? 'İ' : '', run.includes('k') ? 'K' : ''].filter(Boolean);
+
+    return [`(${columns.map(column => {
+      const likeSql = `${column} LIKE ? ESCAPE '\\'`;
+      const bytes = `CAST(${column} AS BLOB)`;
+      // LIKE stops at an embedded NUL. Keep those rows eligible in SQL.
+      const hasNul = `instr(${bytes}, CAST(char(0) AS BLOB)) > 0`;
+      if (unicodeAnchor) {
+        // A LIKE made of underscores has no selective literal. Require a
+        // raw case variant of one letter, even when the field contains NUL.
+        // A shared UTF-8 lead byte cheaply rejects ASCII fields.
+        const byteGuard = sharedByte
+          ? `(length(CAST('a' AS BLOB)) <> 1 OR instr(${bytes}, X'${sharedByte}') > 0) AND ` : '';
+        const rawCase = variants.map(() => `instr(${bytes}, CAST(? AS BLOB)) > 0`).join(' OR ');
+        params.push(...variants, `%${masked}%`);
+        return `(${byteGuard}(${rawCase}) AND (${likeSql} OR ${hasNul}))`;
+      }
+      // Use a literal substring test so a NUL in the field doesn't hide it.
+      // UTF-8 can use the faster byte search without matching inside a character.
+      const literal = `CASE WHEN length(CAST('a' AS BLOB)) = 1
+        THEN instr(CAST(lower(${column}) AS BLOB), CAST(? AS BLOB))
+        ELSE instr(lower(${column}), ?) END > 0`;
+      params.push(run, run);
+      if (specialAsciiSources.length === 0) return literal;
+
+      // Use the relaxed pattern only on fields with an i/k case variant
+      // outside SQLite's ASCII fold.
+      const special = specialAsciiSources.map(() => `instr(${bytes}, CAST(? AS BLOB)) > 0`).join(' OR ');
+      params.push(...specialAsciiSources, `%${masked}%`);
+      return `${literal} OR ((${special}) AND (${likeSql} OR ${hasNul}))`;
+    }).join(' OR ')})`];
+  });
   return {
-    clause: '1',
-    params: [],
-    recheck: {
-      fields: `json_array(${columns.map(column => `CAST(${column} AS TEXT)`).join(', ')})`,
-      terms: terms.length ? terms : [lowerQuery],
-    },
+    clause: groups.length ? groups.join(' AND ') : '1',
+    params,
+    recheck: needsRecheck ? { columns, terms } : undefined,
   };
 }
 
-export function substringRecheckProjection(match: MemorySubstringMatch, alreadyMatched = '0'): string {
-  return match.recheck
-    ? `, CASE WHEN NOT (${alreadyMatched}) THEN ${match.recheck.fields} END AS substring_fields`
-    : '';
+interface MatchPageQuery {
+  idsSql: string;
+  params: SQLQueryBindings[];
+  source: string;
+  alias: string;
+  projection: string;
+  existenceProbe?: { sql: string; params: SQLQueryBindings[] };
+}
+
+interface MatchCandidate {
+  id: bigint;
+  already_matched?: bigint;
 }
 
 export function pageMemorySubstringMatches<T>(
-  db: Database, sql: string, params: SQLQueryBindings[], match: MemorySubstringMatch, limit: number, offset: number,
-): T[] {
-  if (!match.recheck) return db.prepare<T, SQLQueryBindings[]>(`${sql} LIMIT ? OFFSET ?`).all(...params, limit, offset);
-  const { terms } = match.recheck;
-  return pageMatchingRows<T & { substring_fields?: string | null }>(db.prepare(sql), params, row => {
-    const { substring_fields: fields } = row;
-    // A NULL projection marks a result that has already matched the whole-word FTS leg.
-    delete row.substring_fields;
-    if (fields == null) return true;
-    const lowerFields = (JSON.parse(fields) as (string | null)[]).map(field => field?.toLowerCase() ?? '');
-    return terms.every(term => lowerFields.some(field => field.includes(term)));
-  }, { limit, offset });
+  db: Database, query: MatchPageQuery, match: MemorySubstringMatch, limit: number, offset: number,
+): { rows: T[]; hasMatches: boolean } {
+  const { idsSql, params, source, alias, projection, existenceProbe } = query;
+  const byId = `FROM ${source} WHERE ${alias}.id = ?`;
+  // Candidate selection, rechecks and page hydration share one read snapshot.
+  return db.transaction(() => {
+    let hasMatches = false;
+    let candidates: MatchCandidate[];
+    if (match.recheck) {
+      const { columns, terms } = match.recheck;
+      const fields = db.query<unknown, [bigint]>(`SELECT ${columns.map(column => `CAST(${column} AS TEXT)`).join(', ')} ${byId}`);
+      candidates = pageMatchingRows<MatchCandidate>(db.prepare(idsSql).safeIntegers(true), params, candidate => {
+        if (!candidate.already_matched) {
+          const folded = (fields.values(candidate.id)[0] as (string | null)[]).map(field => foldSubstring(field ?? ''));
+          if (!terms.every(term => folded.some(field => field.includes(term)))) return false;
+        }
+        hasMatches = true;
+        return true;
+      }, limit === 0 && offset > 0 ? { limit: 1 } : { limit, offset });
+    } else {
+      const page = db.prepare<MatchCandidate, SQLQueryBindings[]>(`${idsSql} LIMIT ? OFFSET ?`).safeIntegers(true);
+      try {
+        candidates = page.all(...params, limit, offset);
+      } finally {
+        page.finalize();
+      }
+      hasMatches = candidates.length > 0;
+      if (!hasMatches && offset > 0 && existenceProbe) {
+        // SQL OFFSET hides skipped matches. Probe without sorting or merging.
+        hasMatches = Boolean(db.query<{ found: number }, SQLQueryBindings[]>(existenceProbe.sql)
+          .get(...existenceProbe.params)?.found);
+      }
+    }
+    if (limit === 0 || candidates.length === 0) return { rows: [], hasMatches };
+    const ids = JSON.stringify(candidates.map(({ id }) => String(id)));
+    const page = db.query<T & { page_index?: number }, [string]>(`
+      SELECT ${projection}, page.key AS page_index
+      FROM json_each(?) page CROSS JOIN ${source}
+      WHERE ${alias}.id = CAST(page.value AS INTEGER)
+    `).all(ids);
+    const rows: T[] = [];
+    for (const row of page) {
+      rows[row.page_index!] = row;
+      delete row.page_index;
+    }
+    return { rows, hasMatches };
+  })();
 }
 
 export function indexedMemorySubstringClause(db: Database, table: IndexedTable, alias: string, query: string, viewerSearch = false): MemorySubstringMatch {
   const schema = INDEXES[table];
   const match = memorySubstringMatch(query, schema.columns(alias, viewerSearch), viewerSearch);
-  const candidates = viewerSearch && substringIndexMatch(match.recheck?.terms ?? substringTerms(query));
+  const candidates = viewerSearch && substringIndexMatch(match.recheck?.terms ?? substringTerms(foldSubstring(query)));
   if (!candidates || !indexIsComplete(db, schema)) return match;
   const { index } = schema;
+  const indexed = `${alias}.id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`;
+  // The trigram index is already a superset. Recheck its ids directly.
+  if (match.recheck) return { ...match, clause: indexed, params: [candidates] };
   return {
     ...match,
-    clause: `${alias}.id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?) AND ${match.clause}`,
+    clause: `${indexed} AND (${match.clause})`,
     params: [candidates, ...match.params],
   };
 }
@@ -223,7 +325,7 @@ function substringIndexMatch(terms: string[]): string | undefined {
   for (const term of terms) {
     // JS lowercases U+0130 to i plus a combining dot. A trigram crossing that
     // expansion need not have three characters in the stored text.
-    for (const run of term.split(/[\0\u0307]/u)) {
+    for (const run of term.split(SUBSTRING_BREAK)) {
       const characters = Array.from(run);
       if (characters.length > longest.length) longest = characters;
     }
@@ -237,8 +339,7 @@ function substringIndexMatch(terms: string[]): string | undefined {
 let lowercaseSources: Map<string, string[]> | undefined;
 
 function buildLowercaseSources(): Map<string, string[]> {
-  // Capital sigma also lowercases to final sigma in context.
-  const sources = new Map<string, string[]>([['ς', ['Σ']]]);
+  const sources = new Map<string, string[]>([['σ', ['ς']]]);
   // SQLite's case table predates some of the pairs supported by JavaScript.
   // Include raw variants so the index is a superset even for those pairs.
   const offsets = Array.from({ length: 0x1000 }, (_, index) => index);
@@ -246,21 +347,25 @@ function buildLowercaseSources(): Map<string, string[]> {
     const chunk = String.fromCodePoint(...offsets.map(offset => base + offset));
     for (const source of chunk.matchAll(/\p{Changes_When_Lowercased}/gu)) {
       const character = source[0];
-      const lower = character.toLowerCase();
+      const lower = foldSubstring(character);
       sources.set(lower, [...(sources.get(lower) ?? []), character]);
     }
   }
   return sources;
 }
 
+function caseSources(character: string): string[] {
+  lowercaseSources ??= buildLowercaseSources();
+  return [character, ...(lowercaseSources.get(character) ?? [])];
+}
+
 function trigramMatch(trigram: string): string {
   const [firstLetters, secondLetters, thirdLetters] = Array.from(trigram, (character, index) => {
-    // SQLite already folds ASCII (and the Kelvin sign). A final 'i' can
-    // also be the first half of the expansion of U+0130.
+    // A final 'i' can also be the first half of the expansion of U+0130.
     if (character === 'i' && index === 2) return ['i', 'İ'];
-    if (!/[^\x00-\x7f]/u.test(character) || !/\p{Cased}/u.test(character)) return [character];
-    lowercaseSources ??= buildLowercaseSources();
-    return [character, ...(lowercaseSources.get(character) ?? [])];
+    if (character === 'k') return ['k', 'K'];
+    if (!MASKED_LIKE_CHARACTER.test(character) || character === 'i') return [character];
+    return caseSources(character);
   });
   const alternatives = firstLetters.flatMap(first => secondLetters.flatMap(second =>
     thirdLetters.map(third => `"${(first + second + third).replace(/"/g, '""')}"`)));

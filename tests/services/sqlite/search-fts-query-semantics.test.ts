@@ -85,11 +85,19 @@ describe('search FTS query semantics', () => {
     const plans: string[] = [];
     const spy = spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
       const statement = prepare(sql);
-      if (sql.includes('observations_fts MATCH')) {
-        const iterate = statement.iterate.bind(statement);
-        statement.iterate = (...args) => {
+      if (sql.includes('observations_fts MATCH') && sql.includes('ORDER BY')) {
+        const explain = (args: Parameters<typeof statement.all>) => {
           const details = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[];
           plans.push(...details.map(row => row.detail));
+        };
+        const all = statement.all.bind(statement);
+        statement.all = (...args) => {
+          explain(args);
+          return all(...args);
+        };
+        const iterate = statement.iterate.bind(statement);
+        statement.iterate = (...args) => {
+          explain(args);
           return iterate(...args);
         };
       }
@@ -126,11 +134,11 @@ describe('search FTS query semantics', () => {
     const spy = spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
       const statement = prepare(sql);
       if (sql.includes('observations_fts MATCH')) {
-        const iterate = statement.iterate.bind(statement);
-        statement.iterate = (...args) => {
+        const all = statement.all.bind(statement);
+        statement.all = (...args) => {
           const steps = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[];
           ftsSteps.push(...steps.map(step => step.detail).filter(detail => detail.includes('SCAN observations_fts')));
-          return iterate(...args);
+          return all(...args);
         };
       }
       return statement;
@@ -142,7 +150,7 @@ describe('search FTS query semantics', () => {
       expect(page(0)).toEqual(['Short FTS']);
       expect(page(1)).toEqual(['Short filename']);
       expect(page(2)).toEqual([]);
-      expect(ftsSteps).toHaveLength(4);
+      expect(ftsSteps).toHaveLength(3);
       expect(ftsSteps.every(step => !step.includes('LEFT-JOIN'))).toBe(true);
     } finally {
       spy.mockRestore();
@@ -152,13 +160,32 @@ describe('search FTS query semantics', () => {
   it('keeps trigram candidates for JavaScript lowercase mappings that SQLite does not share', () => {
     seedObservation('cherokee', 'Cherokee casing', 'preᎠᎡᎢpost');
     seedObservation('dotted-i', 'Dotted I casing', 'preABİpost');
-    seedObservation('sigma', 'Final sigma casing', 'preΟΣ.');
+    seedObservation('kelvin', 'Kelvin casing', 'preABKpost');
+    seedObservation('sigma-medial', 'Medial sigma casing', 'preΟΣpost');
+    seedObservation('sigma-final', 'Final sigma casing', 'preλας.');
     const lookup = (query: string) => search.searchObservations(query, { viewerSearch: true }).map(row => row.title);
     expect(lookup('ꭰꭱꭲ')).toEqual(['Cherokee casing']);
     expect(lookup('abi')).toEqual(['Dotted I casing']);
+    expect(lookup('abİp')).toEqual(['Dotted I casing']);
     expect(lookup('abip')).toEqual([]);
-    expect(lookup('reος')).toEqual(['Final sigma casing']);
-    expect(lookup('reοσ')).toEqual([]);
+    expect(lookup('abk')).toEqual(['Kelvin casing']);
+    expect(lookup('reος')).toEqual(['Medial sigma casing']);
+    expect(lookup('reΟΣ')).toEqual(['Medial sigma casing']);
+    expect(lookup('λΑσ')).toEqual(['Final sigma casing']);
+    expect(lookup('ΛΑΣ')).toEqual(['Final sigma casing']);
+  });
+
+  it('does not repeat the FTS union when the recheck skips every match for the offset', () => {
+    seedObservation('dotted-i', 'Dotted I casing', 'preABİpost');
+    const prepare = store.db.prepare.bind(store.db);
+    const spy = spyOn(store.db, 'prepare').mockImplementation(prepare);
+    try {
+      expect(search.searchObservations('abi', { viewerSearch: true, limit: 1, offset: 1 })).toEqual([]);
+      const unions = spy.mock.calls.filter(([sql]) => sql.includes('WITH candidates AS'));
+      expect(unions).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('matches decoded quote and backslash paths plus legacy text and removes old trigrams', () => {

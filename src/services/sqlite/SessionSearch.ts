@@ -2,7 +2,7 @@ import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, empt
 import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildFTSMatchQuery, viewerRecordIdText } from './search-query.js';
 import {
   ensureMemorySubstringIndex, indexedMemorySubstringClause, memorySubstringMatch,
-  pageMemorySubstringMatches, substringRecheckProjection, type MemorySubstringMatch,
+  pageMemorySubstringMatches, type MemorySubstringMatch,
 } from './memory-substring-index.js';
 import { Database, type Statement } from 'bun:sqlite';
 import { TableNameRow } from '../../types/database.js';
@@ -740,15 +740,17 @@ export class SessionSearch {
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
 
-    const sql = `
-      SELECT o.*, o.discovery_tokens${substringRecheckProjection(match)}
+    const idsSql = `
+      SELECT o.id
       FROM observations o
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
       ${this.buildOrderClause(orderBy, false, undefined, viewerSearch ? asMs('o.created_at_epoch') : undefined)}
     `;
 
-    return pageMemorySubstringMatches(this.db, sql, [...match.params, ...filterParams], match, limit, offset);
+    return pageMemorySubstringMatches<ObservationSearchResult>(this.db, {
+      idsSql, params: [...match.params, ...filterParams], source: 'observations o', alias: 'o', projection: 'o.*',
+    }, match, limit, offset).rows;
   }
 
   private searchSessionsBySubstring(
@@ -769,15 +771,17 @@ export class SessionSearch {
       ? `ORDER BY ${epoch} ASC, s.id ASC`
       : `ORDER BY ${epoch} DESC, s.id DESC`;
 
-    const sql = `
-      SELECT s.*, s.discovery_tokens${substringRecheckProjection(match)}
+    const idsSql = `
+      SELECT s.id
       FROM session_summaries s
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
       ${orderClause}
     `;
 
-    return pageMemorySubstringMatches(this.db, sql, [...match.params, ...filterParams], match, limit, offset);
+    return pageMemorySubstringMatches<SessionSummarySearchResult>(this.db, {
+      idsSql, params: [...match.params, ...filterParams], source: 'session_summaries s', alias: 's', projection: 's.*',
+    }, match, limit, offset).rows;
   }
 
   searchObservations(query: string | undefined, options: SearchOptions = {}): ObservationSearchResult[] {
@@ -963,24 +967,34 @@ export class SessionSearch {
     limit: number,
     offset: number,
   ): T[] | null {
-    const sql = `
+    const idsSql = `
       WITH candidates AS (
         SELECT rowid, rank FROM ${ftsTable} WHERE ${ftsTable} MATCH ?
         UNION ALL
         SELECT ${alias}.id, NULL FROM ${source}
         WHERE ${match.clause} ${filterClause ? 'AND ' + filterClause : ''}
       )
-      SELECT ${alias}.*${substringRecheckProjection(match, 'hit.rank IS NOT NULL')}
+      SELECT ${alias}.id${match.recheck ? ', hit.rank IS NOT NULL AS already_matched' : ''}
       FROM (SELECT rowid, min(rank) AS rank FROM candidates GROUP BY rowid) hit
       CROSS JOIN ${source} ON ${alias}.id = hit.rowid
       ${filterClause ? 'WHERE ' + filterClause : ''}
       ${dateOrder ?? `ORDER BY hit.rank IS NULL, hit.rank, ${asMs(`${alias}.created_at_epoch`)} DESC, ${alias}.id DESC`}
     `;
     const bindings = [matchQuery, ...match.params, ...filterParams, ...filterParams];
-    const rows = pageMemorySubstringMatches<T>(this.db, sql, bindings, match, limit, offset);
-    return rows.length > 0 || (offset > 0 && pageMemorySubstringMatches<T>(this.db, sql, bindings, match, 1, 0).length > 0)
-      ? rows
-      : null;
+    const filter = filterClause ? `AND ${filterClause}` : '';
+    const existenceProbe = {
+      sql: `SELECT EXISTS (
+        SELECT 1 FROM ${ftsTable} CROSS JOIN ${source} ON ${alias}.id = ${ftsTable}.rowid
+        WHERE ${ftsTable} MATCH ? ${filter}
+      ) OR EXISTS (
+        SELECT 1 FROM ${source} WHERE ${match.clause} ${filter}
+      ) AS found`,
+      params: [matchQuery, ...filterParams, ...match.params, ...filterParams],
+    };
+    const { rows, hasMatches } = pageMemorySubstringMatches<T>(this.db, {
+      idsSql, params: bindings, source, alias, projection: `${alias}.*`, existenceProbe,
+    }, match, limit, offset);
+    return hasMatches ? rows : null;
   }
 
   /**
@@ -1273,29 +1287,14 @@ export class SessionSearch {
       }
     }
 
+    const source = 'user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id';
+    const projection = `up.*, s.project, s.memory_session_id,
+      COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') AS platform_source`;
     if (!query) {
-      if (baseConditions.length === 0) {
-        // No query text and no filters: nothing to match, so return an empty
-        // result set rather than treating a benign empty search as an error.
-        return [];
-      }
-
-      const whereClause = `WHERE ${baseConditions.join(' AND ')}`;
-      const sql = `
-        SELECT
-          up.*,
-          s.project,
-          s.memory_session_id,
-          COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source
-        FROM user_prompts up
-        JOIN sdk_sessions s ON up.session_db_id = s.id
-        ${whereClause}
-        ${orderClause}
-        LIMIT ? OFFSET ?
-      `;
-
-      params.push(limit, offset);
-      return this.db.prepare(sql).all(...params) as UserPromptSearchResult[];
+      if (baseConditions.length === 0) return [];
+      return this.db.prepare(`SELECT ${projection} FROM ${source}
+        WHERE ${baseConditions.join(' AND ')} ${orderClause} LIMIT ? OFFSET ?`)
+        .all(...params, limit, offset) as UserPromptSearchResult[];
     }
 
     // Every term must appear, in any order, as in observation and summary search.
@@ -1303,20 +1302,10 @@ export class SessionSearch {
     baseConditions.push(match.clause);
     params.push(...match.params);
 
-    const whereClause = `WHERE ${baseConditions.join(' AND ')}`;
-    const sql = `
-      SELECT
-        up.*,
-        s.project,
-        s.memory_session_id,
-        COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source${substringRecheckProjection(match)}
-      FROM user_prompts up
-      JOIN sdk_sessions s ON up.session_db_id = s.id
-      ${whereClause}
-      ${orderClause}
-    `;
-
-    return pageMemorySubstringMatches(this.db, sql, params, match, limit, offset);
+    return pageMemorySubstringMatches<UserPromptSearchResult>(this.db, {
+      idsSql: `SELECT up.id FROM ${source} WHERE ${baseConditions.join(' AND ')} ${orderClause}`,
+      params, source, alias: 'up', projection,
+    }, match, limit, offset).rows;
   }
 
   close(): void {

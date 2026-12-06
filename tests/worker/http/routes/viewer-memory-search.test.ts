@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import type { Server } from 'node:http';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
+import { indexedMemorySubstringClause } from '../../../../src/services/sqlite/memory-substring-index.js';
 import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
 import { SearchRoutes } from '../../../../src/services/worker/http/routes/SearchRoutes.js';
 import { TimelineService } from '../../../../src/services/worker/TimelineService.js';
@@ -272,16 +273,17 @@ for (const body of ['preПРОВЕРКА_étiquettepost', 'preпроверка_�
     store.db.run("UPDATE observations SET narrative = ? WHERE title = 'Wrong project'", [decoy]);
     store.db.run("UPDATE session_summaries SET request = ? WHERE project = 'beta'", [decoy]);
     store.db.run("UPDATE user_prompts SET prompt_text = ? WHERE content_session_id = 'content-beta'", [decoy]);
-    await new SessionSearch(store.db).initializeMemorySubstringIndexes();
-
-    for (const query of ['проверка', 'ПРОВЕРКА', 'пр', 'ПР', 'п', 'П', 'étiquette', 'ÉTIQUETTE', 'ét', 'ÉT', 'é', 'É']) {
-      const base = `${url}?viewer=true&viewer_keyword_only=true&format=json&query=${encodeURIComponent(query)}`;
-      const response = await fetch(base + '&project=alpha');
-      expect(response.status).toBe(200);
-      const result = await response.json();
-      expect(result.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
-      expect(result.sessions).toMatchObject([{ request: body, matchedBy: 'keyword' }]);
-      expect(result.prompts).toMatchObject([{ prompt_text: body, matchedBy: 'keyword' }]);
+    for (const indexed of [false, true]) {
+      if (indexed) await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+      for (const query of ['проверка', 'ПРОВЕРКА', 'пр', 'ПР', 'п', 'П', 'étiquette', 'ÉTIQUETTE', 'ét', 'ÉT', 'é', 'É']) {
+        const base = `${url}?viewer=true&viewer_keyword_only=true&format=json&query=${encodeURIComponent(query)}`;
+        const response = await fetch(base + '&project=alpha');
+        expect(response.status).toBe(200);
+        const result = await response.json();
+        expect(result.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
+        expect(result.sessions).toMatchObject([{ request: body, matchedBy: 'keyword' }]);
+        expect(result.prompts).toMatchObject([{ prompt_text: body, matchedBy: 'keyword' }]);
+      }
     }
     const response = await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&query=проверка&limit=1`);
     const result = await response.json();
@@ -290,6 +292,64 @@ for (const body of ['preПРОВЕРКА_étiquettepost', 'preпроверка_�
     expect(result.prompts).toMatchObject([{ prompt_text: body, matchedBy: 'keyword' }]);
   });
 }
+
+it('pages all saved kinds in date and id order after rejecting trigram decoys', async () => {
+  // The decoys supply both sampled trigrams and pass LIKE '%ab_p%', but İ
+  // folds to i + combining dot, so the full substring doesn't match.
+  const bodies = ['xabipy', 'xabipy', 'xabipy', 'xABİpy xbipx', 'xABİpy xbipx'];
+  const epochs = [oldest + 2000, oldest + 1000, oldest + 2000, oldest + 3000, oldest + 2000];
+  for (const [index, body] of bodies.entries()) {
+    const project = `paged-${index}`;
+    seed(project, [['discovery', body, epochs[index]]]);
+    store.db.run('UPDATE session_summaries SET request = ?, created_at_epoch = ? WHERE project = ?', [body, epochs[index], project]);
+    store.db.run('UPDATE user_prompts SET prompt_text = ?, created_at_epoch = ? WHERE content_session_id = ?',
+      [body, epochs[index], `content-${project}`]);
+  }
+
+  const base = `${url}?viewer=true&viewer_keyword_only=true&format=json&query=abip`;
+  for (const indexed of [false, true]) {
+    if (indexed) await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+    for (const table of ['observations', 'session_summaries'] as const) {
+      const match = indexedMemorySubstringClause(store.db, table, 'row', 'abip', true);
+      const candidates = store.db.query(`SELECT project FROM ${table} row WHERE ${match.clause} ORDER BY id`).all(...match.params);
+      expect(candidates).toEqual(bodies.map((_, index) => ({ project: `paged-${index}` })));
+    }
+
+    for (const [order, expected] of [['date_desc', [2, 0, 1]], ['date_asc', [1, 0, 2]]] as const) {
+      for (const [offset, index] of [...expected, undefined].entries()) {
+        const result = await (await fetch(`${base}&orderBy=${order}&offset=${offset}&limit=1`)).json();
+        const projects = index === undefined ? [] : [`paged-${index}`];
+        for (const kind of ['observations', 'sessions', 'prompts']) {
+          expect(result[kind].map((row: { project: string }) => row.project)).toEqual(projects);
+        }
+      }
+      const result = await (await fetch(`${base}&orderBy=${order}&offset=1&limit=2`)).json();
+      const projects = expected.slice(1).map(index => `paged-${index}`);
+      for (const kind of ['observations', 'sessions', 'prompts']) {
+        expect(result[kind].map((row: { project: string }) => row.project)).toEqual(projects);
+      }
+    }
+  }
+});
+
+it('keeps Unicode substrings after a NUL and folds Kelvin and dotted I in prompt search', async () => {
+  store.db.run("UPDATE user_prompts SET prompt_text = ? WHERE content_session_id = 'content-alpha'",
+    ['before\0preABİpost preKapost preΟΣpost']);
+  store.db.run("UPDATE user_prompts SET prompt_text = ? WHERE content_session_id = 'content-beta'",
+    ['before\0preABipost prekApost preλας.']);
+  const projects = async (query: string) => {
+    const result = await (await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&type=prompts&query=${encodeURIComponent(query)}`)).json();
+    return result.prompts.map((row: { project: string }) => row.project).sort();
+  };
+  expect(await projects('ab')).toEqual(['alpha', 'beta']);
+  expect(await projects('ka')).toEqual(['alpha', 'beta']);
+  expect(await projects('Ka')).toEqual(['alpha', 'beta']);
+  expect(await projects('abi')).toEqual(['alpha', 'beta']);
+  expect(await projects('abİp')).toEqual(['alpha']);
+  expect(await projects('abip')).toEqual(['beta']);
+  expect(await projects('reος')).toEqual(['alpha']);
+  expect(await projects('λΑσ')).toEqual(['beta']);
+});
 
 it('includes observation file matches alongside indexed text matches', async () => {
   store.db.query("UPDATE observations SET files_modified = ? WHERE title = 'Known'").run(JSON.stringify(['src/visible-file.ts']));
