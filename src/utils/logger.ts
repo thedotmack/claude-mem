@@ -14,6 +14,11 @@ export enum LogLevel {
   SILENT = 4
 }
 
+export function parseLogLevel(value: unknown): LogLevel {
+  const name = (value || 'INFO').toString().toUpperCase();
+  return LogLevel[name as keyof typeof LogLevel] ?? LogLevel.INFO;
+}
+
 export type Component =
   | 'AGENTS_MD'
   | 'AUTO_UPDATE'
@@ -217,8 +222,7 @@ class Logger {
         const settingsPath = paths.settings();
         if (existsSync(settingsPath)) {
           const settings = settingsTarget(readJsonFileWithBom<Record<string, unknown>>(settingsPath));
-          const envLevel = (settings.CLAUDE_MEM_LOG_LEVEL || 'INFO').toString().toUpperCase();
-          this.level = LogLevel[envLevel as keyof typeof LogLevel] ?? LogLevel.INFO;
+          this.level = parseLogLevel(settings.CLAUDE_MEM_LOG_LEVEL);
         } else {
           this.level = LogLevel.INFO;
         }

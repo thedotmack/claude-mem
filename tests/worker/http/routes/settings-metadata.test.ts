@@ -270,6 +270,20 @@ describe('settings metadata and changes', () => {
     });
   });
 
+  it('compares the effective log level with the running level', async () => {
+    const boot = { ...SettingsDefaultsManager.getAllDefaults(), [logLevel]: 'INFO' };
+    await request(boot)(async url => {
+      for (const [value, pending] of [
+        ['info', []], ['', []], ['unknown', []], ['warn', [logLevel]],
+      ] as const) {
+        writeFileSync(settingsFile, JSON.stringify({ [logLevel]: value }));
+        const response = await fetch(`${url}/metadata`);
+        expect(response.status).toBe(200);
+        expect((await response.json()).restartPendingKeys).toEqual(pending);
+      }
+    });
+  });
+
   it('changes only the intended new HTTP settings', async () => {
     const protectedValues = { CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: 'https://example.org/v1', CLAUDE_CODE_PATH: '/existing/claude' };
     writeFileSync(settingsFile, JSON.stringify(protectedValues));

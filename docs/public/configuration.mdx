@@ -28,10 +28,11 @@ outside the viewer.
 
 For search limits, backup settings and the log level, a saved change can
 require a restart. In the local viewer, select **Restart worker** after saving,
-then confirm on the restart page. The worker requires a loopback connection for
-the restart POST. If local API token mode is on, the page uses the token already
-held by the tab or the one supplied as `/restart?token=<token>`.
-At a non-loopback address, worker settings are read-only.
+then confirm on the restart page (`GET /restart`). Its button sends a
+same-origin `POST /api/admin/restart`, which requires a loopback connection.
+If local API token mode is on, the page uses the token already held by the tab
+or the one supplied as `/restart?token=<token>`.
+The settings page is read-only at a non-loopback address.
 
 ### Settings API
 

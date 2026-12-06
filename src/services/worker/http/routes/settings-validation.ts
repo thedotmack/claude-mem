@@ -6,6 +6,7 @@ import { CORPUS_AGENT_CHOICES } from '../../knowledge/CorpusAgent.js';
 import { parseOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from '../../search/types.js';
 import { WORK_VIEW_AGENT_CHOICES } from '../../../work-view/refresh-task.js';
+import { parseLogLevel } from '../../../../utils/logger.js';
 
 const WORK_VIEW_MODEL_KEYS = [
   'CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL', 'CLAUDE_MEM_WORK_VIEW_CODEX_MODEL',
@@ -159,6 +160,8 @@ export function validateSettings(changes: Record<string, unknown>): { valid: tru
 
 export function restartSettingValue(key: SettingKey, value: unknown, fallback: string): string | number | boolean {
   switch (key) {
+    case 'CLAUDE_MEM_LOG_LEVEL':
+      return parseLogLevel(value);
     case 'CLAUDE_MEM_SEARCH_RECENCY_DAYS':
       return parseSearchRecencyWindowMs(value) ?? SEARCH_CONSTANTS.RECENCY_WINDOW_MS;
     case 'CLAUDE_MEM_SEARCH_MAX_DISTANCE':
