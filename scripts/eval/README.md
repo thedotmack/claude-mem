@@ -1,6 +1,6 @@
 # Search ranking eval
 
-`search-fusion-eval.ts` measures the worker's observation search on public datasets. It runs locally and uses an in-memory SQLite database.
+`search-fusion-eval.ts` measures the worker's observation search on public datasets. The baseline and reference arms use in-memory SQLite. The product arm uses the worker schema in a temporary SQLite file.
 
 ## Run the baseline
 
@@ -51,7 +51,7 @@ Both stored-vector precisions use the same `LocalEmbedder` float32 output. The i
 
 ## Multilingual results (2026-12-06)
 
-**Choose `granite-embedding-97m-multilingual-r2` with per-document fp32 vectors and keyword fusion.** All eight fused arms met the acceptance rule on each required pair. Memsearch and LOCOMO en-en each had to score at least the baseline minus 0.01 nDCG@10. Memsearch ja-en and zh-en each had to gain at least 0.15, with a strictly positive 95% CI lower bound. The ja-ja and zh-zh results had no acceptance threshold.
+The initial comparison with fp32 weights favored `granite-embedding-97m-multilingual-r2` with per-document fp32 vectors and keyword fusion. All eight fused arms met the acceptance rule on each required pair. Memsearch and LOCOMO en-en each had to score at least the baseline minus 0.01 nDCG@10. Memsearch ja-en and zh-en each had to gain at least 0.15, with a strictly positive 95% CI lower bound. The ja-ja and zh-zh results had no acceptance threshold.
 
 Among passing arms, the smaller of the ja-en and zh-en gains determined the ranking, with lower Memsearch en-en process RSS as the tiebreaker. Granite document fp32 gained 0.3248 on ja-en and 0.3911 on zh-en. Its smaller gain was 0.3248. The best E5 configuration by this rule was field int8, with a smaller gain of 0.2552. Granite document fp32 also improved both English pairs, by 0.0378 on Memsearch and 0.0541 on LOCOMO.
 
@@ -302,6 +302,31 @@ All six q8 arms passed. Both English pairs cleared baseline minus 0.01. Every ja
 | locomo en-en | E5 document | int8 | 0.3989 | 0.4900 | 0.4856 | 0.6199 | 0.4678 | +0.0867 [+0.0730, +0.0998] |
 | locomo en-en | E5 field | fp32 | 0.3989 | 0.4740 | 0.4706 | 0.6211 | 0.4464 | +0.0717 [+0.0586, +0.0852] |
 | locomo en-en | E5 field | int8 | 0.3989 | 0.4730 | 0.4708 | 0.6197 | 0.4474 | +0.0719 [+0.0585, +0.0857] |
+
+### Product arm
+
+The local worker uses Granite q8 with int8 vectors and up to four chunks per document. The weights use revision `536a9f241cb3f02a9c5995a1e708c784bd274859` and the Granite q8 SHA-256 above. The product arm indexes the corpus with the real background indexer and embedding host. It then calls `SearchManager.search` with a project filter, exercising `searchByMeaning` and the worker's keyword fusion. The run fails if a query has to use keyword search alone. The same query IDs, relevance labels, and bootstrap settings apply to all three columns.
+
+| Dataset and pair | Documents | Queries | Baseline nDCG@10 | Granite q8/int8 reference nDCG@10 | Product nDCG@10 | Product Recall@10 | Product MRR@10 | Product Δ nDCG [95% CI] |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Memsearch en-en | 955 | 600 | 0.6553 | 0.6851 | 0.6914 | 0.8502 | 0.6542 | +0.0361 [+0.0172, +0.0547] |
+| Memsearch ja-en | 955 | 600 | 0.1512 | 0.4213 | 0.4305 | 0.6219 | 0.3824 | +0.2793 [+0.2495, +0.3125] |
+| Memsearch zh-en | 955 | 600 | 0.1501 | 0.5024 | 0.5055 | 0.6887 | 0.4632 | +0.3554 [+0.3249, +0.3869] |
+| Memsearch zh-zh | 955 | 600 | 0.1488 | 0.5941 | 0.6001 | 0.7678 | 0.5639 | +0.4513 [+0.4206, +0.4832] |
+| Memsearch ja-ja | 200 | 115 | 0.2157 | 0.6752 | 0.6872 | 0.9000 | 0.6223 | +0.4715 [+0.3937, +0.5472] |
+| LOCOMO en-en | 5,882 | 1,535 | 0.3989 | 0.4281 | 0.4277 | 0.5738 | 0.4036 | +0.0288 [+0.0150, +0.0425] |
+
+In a keyword-only follow-up on the same labeled zh-zh and ja-ja queries, scored substring search returned no relevant hits in the top 10. A temporary FTS5 trigram table reached nDCG@10 of 0.6274 for zh-zh and 0.6997 for ja-ja. The probe ORed the distinct three-character windows of each run of letters or digits and ranked title, subtitle, narrative, and facts with BM25 weights of 3, 2, 1, and 1. This warrants testing trigram search with fusion and measuring its index size before adding it to the worker.
+
+Run the product arm from the repository root. The runs can share a temporary data directory to reuse the runtime and model files. Each run creates and removes its own database.
+
+```sh
+eval_data=$(mktemp -d)
+for pair in en-en ja-en zh-en zh-zh ja-ja; do
+  CLAUDE_MEM_DATA_DIR="$eval_data" bun scripts/eval/search-fusion-eval.ts --dataset memsearch --pair "$pair" --arm product
+done
+CLAUDE_MEM_DATA_DIR="$eval_data" bun scripts/eval/search-fusion-eval.ts --dataset locomo --arm product
+```
 
 ### Warm throughput and query latency
 

@@ -2,8 +2,8 @@
  * Embedding models, and what each one fixes about the stores that hold its
  * vectors.
  *
- * all-MiniLM-L6-v2 is the default because it is what Chroma used, so moving
- * off Chroma changes no ranking. It is English-only: its 30k-entry vocabulary
+ * The server defaults to all-MiniLM-L6-v2, the historical Chroma model.
+ * It is English-only: its 30k-entry vocabulary
  * reduces Chinese, Japanese and Korean text to single characters or [UNK],
  * which is where the CJK recall gap measured in #3422 comes from (plan-25,
  * #3982). This table exists so other models, multilingual ones especially,
@@ -12,12 +12,13 @@
  * choice: the server's Postgres column is declared vector(dims), so the
  * schema reads it from here (see applyVectorSchema).
  *
- * CLAUDE_MEM_EMBEDDING_MODEL names the entry in use; the other three entries
- * are the multilingual candidates measured in rich-murphey/claude-mem-search-eval.
+ * CLAUDE_MEM_EMBEDDING_MODEL selects the server entry. The local worker uses
+ * the separate model and weights below.
  */
 export interface EmbeddingModel {
   /** Hugging Face repository transformers.js loads. */
   repo: string;
+  /** Weight precision for this use of the model. */
   dtype: 'fp32' | 'q8';
   /** mean: the average over real tokens; cls: the first token's vector. */
   pooling: 'mean' | 'cls';
@@ -80,6 +81,12 @@ export const EMBEDDING_MODELS = {
 } satisfies Record<string, EmbeddingModel>;
 
 export type EmbeddingModelName = keyof typeof EMBEDDING_MODELS;
+
+export const WORKER_DEFAULT_EMBEDDING_MODEL: EmbeddingModelName = 'granite-embedding-97m-multilingual-r2';
+export const WORKER_MODEL_FORMAT = {
+  dtype: 'q8',
+  weights: 'onnx/model_quantized.onnx',
+} as const;
 
 /** Hugging Face revisions and LFS SHA-256 digests for onnx/model_quantized.onnx. */
 export const WORKER_MODEL_WEIGHTS: Record<EmbeddingModelName, { revision: string; sha256: string }> = {

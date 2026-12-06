@@ -1,3 +1,4 @@
+import { mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadLocomo, loadPrs } from './datasets/legacy.js';
@@ -84,20 +85,22 @@ async function main() {
   const unit = DOCUMENT_UNITS.find(name => name === values.unit);
   const precision = PRECISIONS.find(name => name === values.precision);
   const dtype = WEIGHT_DTYPES.find(name => name === (values.dtype ?? 'fp32'));
-  const validArm = arm === 'baseline' ? !values.model && !values.unit && !values.precision && !values.dtype
+  const validArm = arm === 'baseline' || arm === 'product'
+    ? !values.model && !values.unit && !values.precision && !values.dtype
     : arm === 'fused' ? model && (unit || values.unit === undefined) && !values.precision
     : arm === 'vector-only' && model && unit && precision;
   if (!dataset || !pair || !dtype || !validArm || extra.length || (dataset === 'memsearch' && folder)
     || (values['time-queries'] && arm !== 'fused')) {
     throw new Error([
       `Usage: search-fusion-eval.ts --dataset ${DATASETS.join('|')} --pair ${LANGUAGE_PAIRS.join('|')} [folder]`,
-      '  --arm baseline',
+      '  --arm baseline|product',
       `  --arm fused --model ${REFERENCE_MODELS.join('|')} [--unit ${DOCUMENT_UNITS.join('|')}] [--dtype ${WEIGHT_DTYPES.join('|')}] [--time-queries]`,
       `  --arm vector-only --model ${REFERENCE_MODELS.join('|')} --unit ${DOCUMENT_UNITS.join('|')} --precision ${PRECISIONS.join('|')} [--dtype ${WEIGHT_DTYPES.join('|')}]`,
     ].join('\n'));
   }
   if (dataset !== 'memsearch' && pair !== 'en-en') throw new Error(`${dataset} supports only en-en`);
-  if (!process.env.CLAUDE_MEM_DATA_DIR) throw new Error('Set CLAUDE_MEM_DATA_DIR=$(mktemp -d) before running the eval');
+  const workerDataDir = process.env.CLAUDE_MEM_DATA_DIR;
+  if (!workerDataDir) throw new Error('Set CLAUDE_MEM_DATA_DIR=$(mktemp -d) before running the eval');
 
   // The SQLite modules resolve the product data directory when imported.
   const { openEvalContext } = await import('./lib/arm.js');
@@ -110,8 +113,11 @@ async function main() {
     : dataset === 'locomo' ? loadLocomo(dataDir) : loadPrs(dataDir);
 
   console.error(`${dataset} ${pair}: ${data.docs.length} documents, ${data.queries.length} queries`);
-  const context = openEvalContext(data, CACHE_DIR);
+  const dbDir = arm === 'product' ? await mkdtemp(join(workerDataDir, 'search-eval-')) : undefined;
+  let store: EvalContext['store'] | undefined;
   try {
+    const context = openEvalContext(data, CACHE_DIR, dbDir && join(dbDir, 'claude-mem.db'));
+    store = context.store;
     if (dataset !== 'memsearch' && folder && !values.arm && !values.pair) {
       await runRecencyComparison(dataset, context);
       return;
@@ -124,9 +130,9 @@ async function main() {
     console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |');
     async function record(name: string, scores: Awaited<ReturnType<typeof measure>>, comparison?: {
       baseline: Awaited<ReturnType<typeof measure>>;
-      rssBytes: number;
-      corpusInputs: number;
-      corpusEmbeddingMs: number | null;
+      rssBytes?: number;
+      corpusInputs?: number;
+      corpusEmbeddingMs?: number | null;
       queryLatencyMs?: Awaited<ReturnType<typeof timeQueries>>;
     }) {
       const { baseline: base, ...modelProfile } = comparison ?? {};
@@ -136,7 +142,8 @@ async function main() {
       );
       const result = {
         dataset, pair, arm: name, documents: data.docs.length, queries: queries.length, ...scores,
-        ...(delta ? { deltaNdcg10: delta, modelProfile } : {}),
+        ...(delta && { deltaNdcg10: delta }),
+        ...(Object.keys(modelProfile).length && { modelProfile }),
       };
       const output = join(RESULTS_DIR, `${dataset}-${pair}-${name}.json`);
       await writeAtomically(output, JSON.stringify(result, null, 2) + '\n');
@@ -149,6 +156,17 @@ async function main() {
     // Sample the candidate's RSS before anything can load the baseline's model.
     const reference = model && await prepareReferences(context, model, unit ? [unit] : DOCUMENT_UNITS, dtype);
     const base = await measure(queries, await baseline(context));
+    if (arm === 'product') {
+      await record('baseline', base);
+      const { prepareProduct } = await import('./lib/product.js');
+      const product = await prepareProduct(context);
+      try {
+        await record('product', await measure(queries, product.rank), { baseline: base });
+      } finally {
+        await product.close();
+      }
+      return;
+    }
     if (!reference) {
       await record('baseline', base);
       return;
@@ -177,7 +195,8 @@ async function main() {
       }
     }
   } finally {
-    context.store.close();
+    store?.close();
+    if (dbDir) await rm(dbDir, { recursive: true, force: true });
   }
 }
 

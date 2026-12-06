@@ -35,8 +35,7 @@ export const LOAD_RETRY_MS = 5 * 60_000;
 /**
  * all-MiniLM-L6-v2, or another model from models.ts, via transformers.js,
  * in-process. all-MiniLM-L6-v2 is the model and dimensionality of Chroma's
- * default embedding function, which the worker's search uses, so with it the
- * server's vectors match the worker's.
+ * default embedding function. The server still uses it by default.
  *
  * onnxruntime-node is pinned below 1.24 for Intel Macs; see the plugin
  * `overrides` in scripts/build-hooks.js.

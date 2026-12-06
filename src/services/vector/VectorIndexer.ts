@@ -11,7 +11,7 @@ import {
 import { logger } from '../../utils/logger.js';
 import { EmbeddingService } from './EmbeddingService.js';
 import type { DocKind } from './doc-kind.js';
-import type { EmbeddingModelName } from './models.js';
+import { WORKER_DEFAULT_EMBEDDING_MODEL, type EmbeddingModelName } from './models.js';
 
 export class VectorIndexer {
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -123,8 +123,7 @@ export function createMeaningSearchIndex(
   createEmbeddings: (model: EmbeddingModelName) => EmbeddingService = model => new EmbeddingService({ model }),
 ): MeaningSearchIndex | null {
   if (setting === 'false') return null;
-  // Provisional worker model until the multilingual evaluation picks the default.
-  const model = 'multilingual-e5-small';
+  const model = WORKER_DEFAULT_EMBEDDING_MODEL;
   const embeddings = createEmbeddings(model);
   return { model, embeddings, indexer: new VectorIndexer(db, embeddings, model) };
 }

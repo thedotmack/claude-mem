@@ -37,8 +37,8 @@ export type RankQuery = (query: EvalQuery) => number[] | Promise<number[]>;
 /** Prepare an arm once on the shared SQLite corpus. Return observation IDs in rank order. */
 export type EvalArm = (context: EvalContext) => Promise<RankQuery>;
 
-export function openEvalContext(dataset: EvalDataset, cacheDir: string): EvalContext {
-  const store = new SessionStore(':memory:');
+export function openEvalContext(dataset: EvalDataset, cacheDir: string, dbPath = ':memory:'): EvalContext {
+  const store = new SessionStore(dbPath);
   try {
     const search = new SessionSearch(store.db);
     const idByKey = new Map<string, number>();
