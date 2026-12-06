@@ -1,5 +1,5 @@
 import { LocalEmbedder } from '../../../src/services/vector/LocalEmbedder.js';
-import { EMBEDDING_MODELS } from '../../../src/services/vector/models.js';
+import { EMBEDDING_MODELS, type EmbeddingModel } from '../../../src/services/vector/models.js';
 import type { EvalContext, EvalDocument, EvalQuery } from './arm.js';
 import { dot, embedAll, useEvalModelCache } from './embedding.js';
 
@@ -9,8 +9,13 @@ export const DOCUMENT_UNITS = ['document', 'field'] as const;
 export type DocumentUnit = typeof DOCUMENT_UNITS[number];
 export const PRECISIONS = ['fp32', 'int8'] as const;
 export type Precision = typeof PRECISIONS[number];
+export const WEIGHT_DTYPES = ['fp32', 'q8'] as const satisfies readonly EmbeddingModel['dtype'][];
 
 type Fields = Pick<EvalDocument, 'title' | 'subtitle' | 'narrative' | 'facts'>;
+
+export function documentText(doc: Fields): string {
+  return [doc.title, doc.subtitle, doc.narrative, ...(doc.facts ?? [])].filter(Boolean).join('\n');
+}
 
 export function fieldTexts(doc: Fields & { text?: string | null }): string[] {
   // Mirror ChromaSync.formatObservationDocs. Titles and subtitles are metadata
@@ -69,25 +74,31 @@ export function scoreInt8(query: Float32Array, document: QuantizedVector): numbe
   return dot(query, document.values) * document.scale;
 }
 
-export async function prepareReferences(context: EvalContext, name: ReferenceModel, units: readonly DocumentUnit[]) {
+export async function prepareReferences(
+  context: EvalContext, name: ReferenceModel, units: readonly DocumentUnit[], dtype: EmbeddingModel['dtype'],
+) {
   const { cacheDir, docs, queries, idByKey } = context;
   const model = EMBEDDING_MODELS[name];
   const AutoTokenizer = await useEvalModelCache(cacheDir);
-  const embedder = new LocalEmbedder(model);
+  const embedder = new LocalEmbedder({ ...model, dtype });
   // If warm fails, embed exposes the original load error cached by LocalEmbedder.
   if (!await embedder.warm()) await embedder.embed(['load probe'], 'query');
   const rssBytes = process.memoryUsage().rss;
-  console.error(`${name}: model loaded, RSS ${(rssBytes / 2 ** 20).toFixed(1)} MiB`);
+  console.error(`${name} ${dtype}: model loaded, RSS ${(rssBytes / 2 ** 20).toFixed(1)} MiB`);
 
   const tokenizer = units.includes('document') ? await AutoTokenizer.from_pretrained(model.repo) : null;
   const chunks = (doc: EvalDocument) => {
     if (!tokenizer) throw new Error('Document tokenizer is unavailable');
-    const joined = [doc.title, doc.subtitle, doc.narrative, ...(doc.facts ?? [])].filter(Boolean).join('\n');
-    return chunkDocument(joined, text => tokenizer.encode(model.passagePrefix + text).length, model.maxTokens);
+    return chunkDocument(documentText(doc), text => tokenizer.encode(model.passagePrefix + text).length, model.maxTokens);
   };
 
   const vectorByQuery = new Map<string, Float32Array>();
-  const prepared = [];
+  const prepared: Array<{
+    unit: DocumentUnit;
+    inputs: number;
+    embeddingMs: number | null;
+    rank(query: EvalQuery, precision: Precision, vector?: Float32Array): Array<{ id: number; created_at_epoch: number }>;
+  }> = [];
   for (const unit of units) {
     const textByDocument = docs.map(unit === 'document' ? chunks : fieldTexts);
     const texts = textByDocument.flat();
@@ -110,8 +121,7 @@ export async function prepareReferences(context: EvalContext, name: ReferenceMod
     });
     prepared.push({
       unit, inputs: texts.length, embeddingMs,
-      rank(query: EvalQuery, precision: Precision) {
-        const vector = vectorByQuery.get(query.key);
+      rank(query: EvalQuery, precision: Precision, vector = vectorByQuery.get(query.key)) {
         if (!vector) throw new Error(`Missing embedding for query ${query.key}`);
         return (docsByProject.get(query.project) ?? []).map(({ id, created_at_epoch, fp32, int8 }) => ({
           id, created_at_epoch,
@@ -125,5 +135,5 @@ export async function prepareReferences(context: EvalContext, name: ReferenceMod
 
   const { vectors } = await embedAll(embedder, queries.map(query => query.text), cacheDir, 'query');
   queries.forEach((query, i) => vectorByQuery.set(query.key, vectors[i]));
-  return { rssBytes, prepared };
+  return { rssBytes, prepared, embedder };
 }

@@ -6,7 +6,7 @@ import type { EvalContext, EvalQuery, RankQuery } from './lib/arm.js';
 import { baseline, fuseLegs, keywordLeg } from './lib/baseline.js';
 import { downloadIfMissing, writeAtomically } from './lib/files.js';
 import { runRecencyComparison } from './lib/recency.js';
-import { DOCUMENT_UNITS, PRECISIONS, REFERENCE_MODELS, prepareReferences } from './lib/reference.js';
+import { DOCUMENT_UNITS, PRECISIONS, REFERENCE_MODELS, WEIGHT_DTYPES, prepareReferences } from './lib/reference.js';
 import { mrrAt, ndcgAt, pairedBootstrapCI, recallAt } from './metrics.js';
 
 const CACHE_DIR = join(import.meta.dir, '.cache');
@@ -46,6 +46,22 @@ async function measure(queries: Array<{ query: EvalQuery; relevant: Set<number> 
   return { ndcg10: mean('ndcg10'), recall10: mean('recall10'), mrr10: mean('mrr10'), perQuery };
 }
 
+async function timeQueries(queries: EvalQuery[], rank: RankQuery) {
+  await rank(queries[0]);
+  const latencies: number[] = [];
+  for (const query of queries) {
+    const started = performance.now();
+    await rank(query);
+    latencies.push(performance.now() - started);
+  }
+  latencies.sort((a, b) => a - b);
+  return {
+    count: queries.length,
+    p50: latencies[Math.ceil(queries.length * 0.50) - 1],
+    p95: latencies[Math.ceil(queries.length * 0.95) - 1],
+  };
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
@@ -56,6 +72,8 @@ async function main() {
       model: { type: 'string' },
       unit: { type: 'string' },
       precision: { type: 'string' },
+      dtype: { type: 'string' },
+      'time-queries': { type: 'boolean' },
     },
   });
   const [datasetArg, folder, ...extra] = values.dataset ? [values.dataset, ...positionals] : positionals;
@@ -65,15 +83,17 @@ async function main() {
   const model = REFERENCE_MODELS.find(name => name === values.model);
   const unit = DOCUMENT_UNITS.find(name => name === values.unit);
   const precision = PRECISIONS.find(name => name === values.precision);
-  const validArm = arm === 'baseline' ? !values.model && !values.unit && !values.precision
-    : arm === 'fused' ? model && !values.unit && !values.precision
+  const dtype = WEIGHT_DTYPES.find(name => name === (values.dtype ?? 'fp32'));
+  const validArm = arm === 'baseline' ? !values.model && !values.unit && !values.precision && !values.dtype
+    : arm === 'fused' ? model && (unit || values.unit === undefined) && !values.precision
     : arm === 'vector-only' && model && unit && precision;
-  if (!dataset || !pair || !validArm || extra.length || (dataset === 'memsearch' && folder)) {
+  if (!dataset || !pair || !dtype || !validArm || extra.length || (dataset === 'memsearch' && folder)
+    || (values['time-queries'] && arm !== 'fused')) {
     throw new Error([
       `Usage: search-fusion-eval.ts --dataset ${DATASETS.join('|')} --pair ${LANGUAGE_PAIRS.join('|')} [folder]`,
       '  --arm baseline',
-      `  --arm fused --model ${REFERENCE_MODELS.join('|')}`,
-      `  --arm vector-only --model ${REFERENCE_MODELS.join('|')} --unit ${DOCUMENT_UNITS.join('|')} --precision ${PRECISIONS.join('|')}`,
+      `  --arm fused --model ${REFERENCE_MODELS.join('|')} [--unit ${DOCUMENT_UNITS.join('|')}] [--dtype ${WEIGHT_DTYPES.join('|')}] [--time-queries]`,
+      `  --arm vector-only --model ${REFERENCE_MODELS.join('|')} --unit ${DOCUMENT_UNITS.join('|')} --precision ${PRECISIONS.join('|')} [--dtype ${WEIGHT_DTYPES.join('|')}]`,
     ].join('\n'));
   }
   if (dataset !== 'memsearch' && pair !== 'en-en') throw new Error(`${dataset} supports only en-en`);
@@ -98,6 +118,7 @@ async function main() {
     }
     const queries = labeledQueries(context);
     if (!queries.length) throw new Error('No queries with labeled evidence to score');
+    if (values['time-queries'] && queries.length < 200) throw new Error('Query timing requires at least 200 queries');
 
     console.log('| Dataset | Pair | Arm | Documents | Queries | nDCG@10 | Recall@10 | MRR@10 | Δ nDCG [95% CI] |');
     console.log('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |');
@@ -106,6 +127,7 @@ async function main() {
       rssBytes: number;
       corpusInputs: number;
       corpusEmbeddingMs: number | null;
+      queryLatencyMs?: Awaited<ReturnType<typeof timeQueries>>;
     }) {
       const { baseline: base, ...modelProfile } = comparison ?? {};
       // Both arms score the same labeled queries in this order.
@@ -125,23 +147,32 @@ async function main() {
     }
 
     // Sample the candidate's RSS before anything can load the baseline's model.
-    const reference = model && await prepareReferences(context, model, unit ? [unit] : DOCUMENT_UNITS);
+    const reference = model && await prepareReferences(context, model, unit ? [unit] : DOCUMENT_UNITS, dtype);
     const base = await measure(queries, await baseline(context));
     if (!reference) {
       await record('baseline', base);
       return;
     }
     const keyword = keywordLeg(context);
+    const weights = dtype === 'fp32' ? '' : `-${dtype}`;
+    const suffix = arm === 'vector-only' ? '-vector-only' : values['time-queries'] ? '-timed' : '';
     for (const prepared of reference.prepared) {
       for (const format of precision ? [precision] : PRECISIONS) {
         const scores = await measure(queries, query => {
           const vector = prepared.rank(query, format);
           return arm === 'vector-only' ? vector.map(row => row.id) : fuseLegs(vector, keyword(query));
         });
-        const suffix = arm === 'vector-only' ? '-vector-only' : '';
-        await record(`${model}-${prepared.unit}-${format}${suffix}`, scores, {
+        const queryLatencyMs = values['time-queries'] ? await timeQueries(
+          queries.slice(0, 200).map(({ query }) => query),
+          async query => {
+            const [vector] = await reference.embedder.embed([query.text], 'query');
+            return fuseLegs(prepared.rank(query, format, vector), keyword(query));
+          },
+        ) : undefined;
+        await record(`${model}-${prepared.unit}-${format}${weights}${suffix}`, scores, {
           baseline: base, rssBytes: reference.rssBytes,
           corpusInputs: prepared.inputs, corpusEmbeddingMs: prepared.embeddingMs,
+          queryLatencyMs,
         });
       }
     }

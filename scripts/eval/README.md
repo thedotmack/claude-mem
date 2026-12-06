@@ -36,7 +36,7 @@ done
 
 The reference arms share the baseline's SQLite keyword leg, candidate counts, and RRF. Per-document inputs join the title, subtitle, narrative, and facts in that order with newlines. The model tokenizer splits the resulting text into at most four consecutive chunks, counting the passage prefix and special tokens toward the model's 512-token cap. Per-field inputs follow ChromaSync's narrative, raw text, and individual fact fragments. The joined title and subtitle are the fallback when those fragments are absent. The current fixtures supply titles and narratives. Each observation ranks by its highest chunk or fragment score before applying the vector candidate limit.
 
-Both precisions use the same `LocalEmbedder` fp32 model output. The int8 arm rounds each document vector using its own symmetric `max(abs(v)) / 127` scale. It multiplies the dot product with the fp32 query by that scale. E5 uses `query: ` and `passage: `. Granite uses unprefixed text. Use `--arm vector-only --model <model> --unit document|field --precision fp32|int8` to score the same vector ranking by itself.
+Both stored-vector precisions use the same `LocalEmbedder` float32 output. The int8 arm rounds each document vector using its own symmetric `max(abs(v)) / 127` scale. It multiplies the dot product with the fp32 query by that scale. E5 uses `query: ` and `passage: `. Granite uses unprefixed text. Weights default to fp32. Use `--dtype q8` to load quantized weights, and `--arm vector-only --model <model> --unit document|field --precision fp32|int8` to score the vector ranking on its own.
 
 ## Baseline results (2026-12-06)
 
@@ -167,6 +167,208 @@ RSS is `process.memoryUsage().rss` in a fresh process immediately after the mode
 | --- | ---: | ---: |
 | multilingual-e5-small | 1471.7 MiB | 1463.6–1471.7 MiB |
 | granite-embedding-97m-multilingual-r2 | 1291.8 MiB | 1291.8–1317.2 MiB |
+
+## Quantized weights and runtime memory (2026-12-06)
+
+**Granite with q8 weights, per-document int8 vectors, keyword fusion, and one intra-op thread had the lowest median startup RSS among the passing arms.** The CPU arena and memory pattern use their defaults. This configuration added **590.2 MB** at load across three fresh processes, using the median. It exceeds the 371 MB budget by **219.2 MB**. Starting the measurement after importing Transformers.js gives 543.4 MB added, still 172.4 MB over budget. The lowest E5 median was 606.9 MB. Both Granite vector precisions passed and share the same model-load footprint. The recommendation uses int8 for smaller stored vectors.
+
+One thread saved 3.2 MB versus the median for default Granite q8 and brought warm embedding throughput from 40.50 to 11.34 documents/s. Embedding a single query took 6.07 ms at p50 and 10.54 ms at p95 with one thread.
+
+The runs used an Apple M1 Max with 32 GiB of RAM, macOS 27.2.1, Bun 1.4.5, Transformers.js 4.3.2, and ONNX Runtime Node 1.23.2 with the CPU execution provider. Transformers.js selects `model.onnx` for `fp32` and `model_quantized.onnx` for `q8`. The runs used the cached files from the [Granite](https://huggingface.co/onnx-community/granite-embedding-97m-multilingual-r2-ONNX/tree/main/onnx) and [E5](https://huggingface.co/Xenova/multilingual-e5-small/tree/main/onnx) repositories. [Transformers.js dtype guide](https://huggingface.co/docs/transformers.js/en/guides/dtypes).
+
+| Model | Weights | ONNX file (MB) | SHA-256 |
+| --- | --- | ---: | --- |
+| Granite | fp32 | 390.0 | `68e592b160673d30250824c1116bc6ab33f70efb22b97c9e1d7ce1e69c1c9d70` |
+| Granite | q8 | 97.9 | `704c1ebca5fbb7cd83ced41827658ac4c9990c64f7f2874d22b78044e5022e22` |
+| E5 | fp32 | 470.3 | `4aa845c27760e06e9a686b9d8b5d440eae4b6612cd09e5b522b716d3941f77ff` |
+| E5 | q8 | 118.3 | `f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193` |
+
+### Resident memory
+
+[`measure-embedding-runtime.ts`](measure-embedding-runtime.ts) runs standalone with the same seeded sample of 100 English Memsearch documents in every process. It embeds in batches of four and disposes each output tensor. It samples immediately before and after importing Transformers.js, immediately after loading the tokenizer and model, after the first 100 documents, and after awaiting `Pipeline.dispose()`. That method calls the model's `dispose()` and in turn ONNX Runtime's `InferenceSession.release()`. The probe uses the runtime's normal garbage collection. The last reading includes any memory the process and its allocators still retain after release.
+
+On this version of Bun, `process.memoryUsage().rss` on macOS reports `phys_footprint`. The probe also reads `/bin/ps -o rss= -p <pid>` for its own PID, in KiB, to measure the resident set. The 1,291.8 MiB in the earlier comparison was the absolute Bun reading inside the ranking eval. The budget here is **371 MB (371,000,000 bytes)**. Added RSS includes importing Transformers.js and loading the tokenizer and model. The load-only column starts after the import. [Bun memory usage documentation](https://bun.sh/reference/bun/jsc/memoryUsage).
+
+In the matrix, **off** passes `false` through `session_options` for `enableCpuMemArena` or `enableMemPattern`. A thread count of **1** passes `intraOpNumThreads: 1`. **Default** leaves that property unset. Each row uses a fresh process. [ONNX Runtime session options](https://onnxruntime.ai/docs/api/js/interfaces/InferenceSession.SessionOptions.html).
+
+All memory values are in decimal MB. Bun Δ is the added physical footprint from before import to after load.
+
+| Model | Weights | Arena | Pattern | Threads | Before import | After import | After load | After 100 docs | After dispose | Added RSS | Load-only RSS | Bun Δ |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Granite | fp32 | default | default | default | 36.6 | 82.9 | 1,422.8 | 1,237.0 | 1,236.8 | 1,386.2 | 1,339.9 | 1,344.7 |
+| Granite | fp32 | default | default | 1 | 37.4 | 83.2 | 1,421.4 | 1,247.5 | 1,247.6 | 1,384.1 | 1,338.2 | 1,344.1 |
+| Granite | fp32 | default | off | default | 37.2 | 83.0 | 1,421.9 | 1,037.2 | 1,036.9 | 1,384.8 | 1,338.9 | 1,344.4 |
+| Granite | fp32 | default | off | 1 | 36.5 | 83.5 | 1,423.5 | 723.9 | 725.0 | 1,387.1 | 1,340.0 | 1,346.0 |
+| Granite | fp32 | off | default | default | 37.3 | 83.5 | 1,426.0 | 1,100.0 | 1,099.7 | 1,388.8 | 1,342.5 | 1,346.0 |
+| Granite | fp32 | off | default | 1 | 37.2 | 83.1 | 1,448.1 | 1,050.7 | 1,050.7 | 1,410.9 | 1,365.0 | 1,371.1 |
+| Granite | fp32 | off | off | default | 37.0 | 84.1 | 1,423.5 | 1,057.1 | 1,056.8 | 1,386.4 | 1,339.3 | 1,346.6 |
+| Granite | fp32 | off | off | 1 | 36.6 | 81.9 | 1,425.9 | 974.3 | 974.4 | 1,389.3 | 1,343.9 | 1,346.7 |
+| Granite | q8 | default | default | default | 36.8 | 83.1 | 630.2 | 737.0 | 736.8 | 593.3 | 547.0 | 550.7 |
+| Granite | q8 | default | default | 1 | 36.6 | 83.1 | 626.3 | 733.8 | 733.8 | 589.7 | 543.2 | 550.1 |
+| Granite | q8 | default | off | default | 36.9 | 82.2 | 630.3 | 711.6 | 711.3 | 593.3 | 548.1 | 550.5 |
+| Granite | q8 | default | off | 1 | 37.1 | 83.3 | 629.0 | 715.8 | 715.9 | 591.9 | 545.7 | 550.5 |
+| Granite | q8 | off | default | default | 36.5 | 83.3 | 627.2 | 793.3 | 793.1 | 590.7 | 543.9 | 551.1 |
+| Granite | q8 | off | default | 1 | 36.5 | 83.1 | 628.2 | 760.8 | 760.9 | 591.8 | 545.2 | 552.0 |
+| Granite | q8 | off | off | default | 36.4 | 82.2 | 630.0 | 739.2 | 739.0 | 593.6 | 547.8 | 551.6 |
+| Granite | q8 | off | off | 1 | 36.5 | 83.0 | 625.0 | 709.0 | 709.0 | 588.5 | 542.0 | 550.3 |
+| E5 | fp32 | default | default | default | 37.2 | 84.1 | 1,594.8 | 1,821.7 | 1,437.4 | 1,557.6 | 1,510.7 | 1,509.3 |
+| E5 | fp32 | default | default | 1 | 36.9 | 83.7 | 1,578.6 | 1,813.4 | 1,429.4 | 1,541.8 | 1,494.9 | 1,502.7 |
+| E5 | fp32 | default | off | default | 36.7 | 83.6 | 1,587.2 | 1,441.7 | 1,441.4 | 1,550.5 | 1,503.6 | 1,503.4 |
+| E5 | fp32 | default | off | 1 | 36.5 | 83.3 | 1,590.8 | 1,206.2 | 1,206.3 | 1,554.3 | 1,507.5 | 1,502.5 |
+| E5 | fp32 | off | default | default | 37.1 | 83.6 | 1,577.3 | 1,157.2 | 1,157.0 | 1,540.2 | 1,493.7 | 1,502.9 |
+| E5 | fp32 | off | default | 1 | 36.6 | 83.2 | 1,586.8 | 1,174.1 | 1,174.2 | 1,550.2 | 1,503.5 | 1,502.1 |
+| E5 | fp32 | off | off | default | 36.5 | 82.3 | 1,576.0 | 1,356.6 | 1,356.3 | 1,539.5 | 1,493.7 | 1,493.8 |
+| E5 | fp32 | off | off | 1 | 36.7 | 83.3 | 1,605.4 | 1,271.9 | 1,272.0 | 1,568.7 | 1,522.1 | 1,528.8 |
+| E5 | q8 | default | default | default | 36.3 | 83.4 | 651.4 | 927.1 | 926.9 | 615.1 | 568.0 | 569.5 |
+| E5 | q8 | default | default | 1 | 37.1 | 84.2 | 655.1 | 911.8 | 911.8 | 618.0 | 570.9 | 567.5 |
+| E5 | q8 | default | off | default | 36.6 | 81.5 | 645.2 | 865.9 | 865.6 | 608.6 | 563.8 | 567.2 |
+| E5 | q8 | default | off | 1 | 37.2 | 82.4 | 644.1 | 870.0 | 870.1 | 606.9 | 561.7 | 564.5 |
+| E5 | q8 | off | default | default | 36.4 | 83.5 | 656.3 | 890.3 | 890.5 | 619.9 | 572.8 | 572.5 |
+| E5 | q8 | off | default | 1 | 36.5 | 82.6 | 652.5 | 830.3 | 830.4 | 616.0 | 569.9 | 570.0 |
+| E5 | q8 | off | off | default | 37.1 | 83.3 | 655.1 | 860.9 | 860.7 | 618.0 | 571.8 | 567.0 |
+| E5 | q8 | off | off | 1 | 36.5 | 82.7 | 642.7 | 806.9 | 807.0 | 606.2 | 560.1 | 568.9 |
+
+Changing the weights from fp32 to q8 with default session options saved 792.8 MB on Granite and 942.6 MB on E5 at load. It was the largest change by a wide margin. Starting from Granite q8 defaults, the biggest individual ONNX change at load was one intra-op thread (3.6 MB saved). Turning off the arena saved 2.6 MB, and turning off the memory pattern yielded the same load delta to the reported precision. After 100 documents, turning off the memory pattern saved 25.5 MB and turning off the arena added 56.6 MB with the other options at defaults. E5 q8 saved 6.5 MB at load and 61.6 MB after 100 documents when the memory pattern alone was off.
+
+An exploratory q8 run also passed `graphOptimizationLevel: 'disabled'` through `--no-graph-opt` with the other options at defaults. These two processes ran during the accuracy evaluation. [ONNX Runtime graph optimizations](https://onnxruntime.ai/docs/performance/model-optimizations/graph-optimizations.html).
+
+| Model | Before import | After import | After load | After 100 docs | After dispose | Added RSS | Load-only RSS | Bun Δ |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Granite | 36.9 | 86.5 | 662.2 | 751.7 | 751.4 | 625.2 | 575.6 | 542.2 |
+| E5 | 37.0 | 84.3 | 666.1 | 927.6 | 927.3 | 629.1 | 581.8 | 583.9 |
+
+To rank the q8 settings, we used three independent startup readings in MB for each combination. Run 1 is the dedicated RSS pass. Run 2 is startup from the document timing pass. Run 3 is another dedicated RSS pass for Granite and startup from the field timing pass for E5. All startup readings precede inference. Ranking by the median accounts for the spread across fresh processes.
+
+| Model | Arena | Pattern | Threads | RSS run 1 | RSS run 2 | RSS run 3 | Median added RSS |
+| --- | --- | --- | --- | ---: | ---: | ---: | ---: |
+| Granite | default | default | default | 593.3 | 598.2 | 592.1 | 593.3 |
+| Granite | default | default | 1 | 589.7 | 590.2 | 592.7 | 590.2 |
+| Granite | default | off | default | 593.3 | 592.3 | 592.1 | 592.3 |
+| Granite | default | off | 1 | 591.9 | 592.4 | 585.6 | 591.9 |
+| Granite | off | default | default | 590.7 | 594.3 | 605.4 | 594.3 |
+| Granite | off | default | 1 | 591.8 | 594.5 | 591.7 | 591.8 |
+| Granite | off | off | default | 593.6 | 590.1 | 594.7 | 593.6 |
+| Granite | off | off | 1 | 588.5 | 591.7 | 608.4 | 591.7 |
+| E5 | default | default | default | 615.1 | 618.5 | 619.0 | 618.5 |
+| E5 | default | default | 1 | 618.0 | 613.4 | 619.3 | 618.0 |
+| E5 | default | off | default | 608.6 | 621.7 | 619.1 | 619.1 |
+| E5 | default | off | 1 | 606.9 | 606.6 | 615.2 | 606.9 |
+| E5 | off | default | default | 619.9 | 607.7 | 615.9 | 615.9 |
+| E5 | off | default | 1 | 616.0 | 619.8 | 606.1 | 616.0 |
+| E5 | off | off | default | 618.0 | 607.4 | 621.3 | 618.0 |
+| E5 | off | off | 1 | 606.2 | 623.6 | 619.7 | 619.7 |
+
+### Ranking accuracy
+
+All arms use keyword fusion, the existing batched corpus and query embedding path, and the same query IDs and evidence as the earlier fp32-weight runs. The two model scores use the stored-vector precision named in the row. The q8 query embeddings stay fp32. The intervals are 95% paired bootstrap intervals for the nDCG@10 change versus baseline, with 2,000 resamples and seed 1.
+
+All six q8 arms passed. Both English pairs cleared baseline minus 0.01. Every ja-en and zh-en gain exceeded 0.15, and every interval for those pairs was above zero. The ja-ja and zh-zh results had no threshold. The largest Granite drop versus matching fp32 weights was 0.0540 on ja-en with fp32 storage. For E5 the largest drop was 0.0130 on zh-en with fp32 field storage.
+
+| Dataset and pair | Arm | Stored vectors | Baseline nDCG | fp32-weight nDCG | q8 nDCG@10 | q8 Recall@10 | q8 MRR@10 | q8 Δ nDCG vs baseline [95% CI] |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| memsearch en-en | Granite document | fp32 | 0.6553 | 0.6930 | 0.6814 | 0.8471 | 0.6409 | +0.0262 [+0.0074, +0.0453] |
+| memsearch en-en | Granite document | int8 | 0.6553 | 0.6913 | 0.6851 | 0.8471 | 0.6465 | +0.0298 [+0.0112, +0.0487] |
+| memsearch en-en | E5 document | fp32 | 0.6553 | 0.6850 | 0.6849 | 0.8479 | 0.6473 | +0.0296 [+0.0119, +0.0495] |
+| memsearch en-en | E5 document | int8 | 0.6553 | 0.6874 | 0.6838 | 0.8479 | 0.6458 | +0.0285 [+0.0106, +0.0482] |
+| memsearch en-en | E5 field | fp32 | 0.6553 | 0.6870 | 0.6931 | 0.8560 | 0.6549 | +0.0378 [+0.0193, +0.0577] |
+| memsearch en-en | E5 field | int8 | 0.6553 | 0.6862 | 0.6928 | 0.8560 | 0.6546 | +0.0375 [+0.0191, +0.0569] |
+| memsearch ja-en | Granite document | fp32 | 0.1512 | 0.4760 | 0.4219 | 0.5963 | 0.3806 | +0.2708 [+0.2417, +0.3029] |
+| memsearch ja-en | Granite document | int8 | 0.1512 | 0.4727 | 0.4213 | 0.5932 | 0.3815 | +0.2702 [+0.2420, +0.3029] |
+| memsearch ja-en | E5 document | fp32 | 0.1512 | 0.4798 | 0.4821 | 0.6797 | 0.4345 | +0.3309 [+0.3013, +0.3620] |
+| memsearch ja-en | E5 document | int8 | 0.1512 | 0.4799 | 0.4769 | 0.6697 | 0.4308 | +0.3258 [+0.2960, +0.3584] |
+| memsearch ja-en | E5 field | fp32 | 0.1512 | 0.4909 | 0.4913 | 0.6935 | 0.4451 | +0.3402 [+0.3108, +0.3712] |
+| memsearch ja-en | E5 field | int8 | 0.1512 | 0.4933 | 0.4900 | 0.6896 | 0.4438 | +0.3389 [+0.3095, +0.3698] |
+| memsearch zh-en | Granite document | fp32 | 0.1501 | 0.5412 | 0.5012 | 0.6844 | 0.4563 | +0.3511 [+0.3209, +0.3813] |
+| memsearch zh-en | Granite document | int8 | 0.1501 | 0.5392 | 0.5024 | 0.6816 | 0.4591 | +0.3522 [+0.3212, +0.3831] |
+| memsearch zh-en | E5 document | fp32 | 0.1501 | 0.3617 | 0.3589 | 0.5848 | 0.2995 | +0.2087 [+0.1820, +0.2355] |
+| memsearch zh-en | E5 document | int8 | 0.1501 | 0.3622 | 0.3613 | 0.5836 | 0.3034 | +0.2111 [+0.1847, +0.2384] |
+| memsearch zh-en | E5 field | fp32 | 0.1501 | 0.4038 | 0.3908 | 0.5973 | 0.3380 | +0.2406 [+0.2130, +0.2684] |
+| memsearch zh-en | E5 field | int8 | 0.1501 | 0.4053 | 0.3923 | 0.5943 | 0.3418 | +0.2422 [+0.2149, +0.2696] |
+| memsearch zh-zh | Granite document | fp32 | 0.1488 | 0.6229 | 0.5963 | 0.7513 | 0.5639 | +0.4475 [+0.4173, +0.4793] |
+| memsearch zh-zh | Granite document | int8 | 0.1488 | 0.6229 | 0.5941 | 0.7530 | 0.5601 | +0.4453 [+0.4147, +0.4771] |
+| memsearch zh-zh | E5 document | fp32 | 0.1488 | 0.5513 | 0.5591 | 0.7183 | 0.5272 | +0.4103 [+0.3797, +0.4410] |
+| memsearch zh-zh | E5 document | int8 | 0.1488 | 0.5524 | 0.5595 | 0.7167 | 0.5277 | +0.4107 [+0.3795, +0.4415] |
+| memsearch zh-zh | E5 field | fp32 | 0.1488 | 0.5543 | 0.5545 | 0.7111 | 0.5246 | +0.4057 [+0.3738, +0.4367] |
+| memsearch zh-zh | E5 field | int8 | 0.1488 | 0.5563 | 0.5536 | 0.7119 | 0.5225 | +0.4048 [+0.3731, +0.4360] |
+| memsearch ja-ja | Granite document | fp32 | 0.2157 | 0.7200 | 0.6839 | 0.8609 | 0.6285 | +0.4682 [+0.3838, +0.5511] |
+| memsearch ja-ja | Granite document | int8 | 0.2157 | 0.7079 | 0.6752 | 0.8435 | 0.6221 | +0.4595 [+0.3789, +0.5404] |
+| memsearch ja-ja | E5 document | fp32 | 0.2157 | 0.6890 | 0.7248 | 0.9130 | 0.6657 | +0.5091 [+0.4350, +0.5840] |
+| memsearch ja-ja | E5 document | int8 | 0.2157 | 0.6958 | 0.7223 | 0.9130 | 0.6627 | +0.5066 [+0.4328, +0.5819] |
+| memsearch ja-ja | E5 field | fp32 | 0.2157 | 0.7153 | 0.7245 | 0.9043 | 0.6682 | +0.5088 [+0.4326, +0.5839] |
+| memsearch ja-ja | E5 field | int8 | 0.2157 | 0.7127 | 0.7258 | 0.9043 | 0.6698 | +0.5101 [+0.4343, +0.5856] |
+| locomo en-en | Granite document | fp32 | 0.3989 | 0.4530 | 0.4287 | 0.5717 | 0.4057 | +0.0298 [+0.0164, +0.0431] |
+| locomo en-en | Granite document | int8 | 0.3989 | 0.4528 | 0.4281 | 0.5708 | 0.4053 | +0.0292 [+0.0162, +0.0426] |
+| locomo en-en | E5 document | fp32 | 0.3989 | 0.4908 | 0.4842 | 0.6177 | 0.4668 | +0.0853 [+0.0719, +0.0984] |
+| locomo en-en | E5 document | int8 | 0.3989 | 0.4900 | 0.4856 | 0.6199 | 0.4678 | +0.0867 [+0.0730, +0.0998] |
+| locomo en-en | E5 field | fp32 | 0.3989 | 0.4740 | 0.4706 | 0.6211 | 0.4464 | +0.0717 [+0.0586, +0.0852] |
+| locomo en-en | E5 field | int8 | 0.3989 | 0.4730 | 0.4708 | 0.6197 | 0.4474 | +0.0719 [+0.0585, +0.0857] |
+
+### Warm throughput and query latency
+
+`--timing` runs in a separate process from the RSS matrix. After embedding the sample once, the probe times a second pass over the 100 documents in batches of four. Throughput includes tokenizing, inference, and pooling with normalization. Text preparation and vector-store work are outside the timer. After a single-query warm-up it times 200 serial English Memsearch query embeddings and reports nearest-rank p50 and p95. The two stored-vector precisions share these embedding timings.
+
+| Model | Unit | Arena | Pattern | Threads | Documents/s | Query p50 (ms) | Query p95 (ms) |
+| --- | --- | --- | --- | --- | ---: | ---: | ---: |
+| Granite | document | default | default | default | 40.50 | 4.21 | 5.91 |
+| Granite | document | default | default | 1 | 11.34 | 6.07 | 10.54 |
+| Granite | document | default | off | default | 40.76 | 4.01 | 5.74 |
+| Granite | document | default | off | 1 | 11.43 | 6.08 | 10.59 |
+| Granite | document | off | default | default | 40.06 | 4.03 | 5.63 |
+| Granite | document | off | default | 1 | 11.32 | 6.04 | 10.56 |
+| Granite | document | off | off | default | 37.87 | 3.83 | 5.70 |
+| Granite | document | off | off | 1 | 11.39 | 6.00 | 10.52 |
+| E5 | document | default | default | default | 39.42 | 3.62 | 5.30 |
+| E5 | document | default | default | 1 | 10.36 | 6.45 | 11.23 |
+| E5 | document | default | off | default | 36.86 | 3.73 | 5.42 |
+| E5 | document | default | off | 1 | 10.35 | 6.09 | 10.69 |
+| E5 | document | off | default | default | 39.29 | 3.57 | 5.28 |
+| E5 | document | off | default | 1 | 10.09 | 6.20 | 10.64 |
+| E5 | document | off | off | default | 35.59 | 3.62 | 5.34 |
+| E5 | document | off | off | 1 | 10.12 | 6.00 | 10.67 |
+| E5 | field | default | default | default | 40.01 | 3.52 | 5.17 |
+| E5 | field | default | default | 1 | 10.48 | 6.28 | 10.69 |
+| E5 | field | default | off | default | 39.99 | 3.83 | 5.34 |
+| E5 | field | default | off | 1 | 10.46 | 6.26 | 10.64 |
+| E5 | field | off | default | default | 39.23 | 3.51 | 5.17 |
+| E5 | field | off | default | 1 | 10.42 | 6.36 | 10.77 |
+| E5 | field | off | off | default | 39.00 | 3.77 | 5.40 |
+| E5 | field | off | off | 1 | 10.34 | 6.28 | 10.71 |
+
+For each model, the 200 single-query vectors had the same SHA-256 across all tested ONNX settings. The accuracy runs used default ONNX settings.
+
+`--time-queries` in the ranking eval measures a fresh `LocalEmbedder` query embedding plus vector scoring, SQLite FTS5, and fused ranking for each of the first 200 labeled Memsearch en-en queries. The corpus vectors and SQLite data are already indexed in the process, and each arm gets a warm-up query before timing. This is in-process latency with the default ONNX session options.
+
+| Model | Unit | Stored vectors | Fused p50 (ms) | Fused p95 (ms) |
+| --- | --- | --- | ---: | ---: |
+| Granite | document | fp32 | 8.80 | 12.38 |
+| Granite | document | int8 | 8.78 | 12.54 |
+| E5 | document | fp32 | 7.86 | 11.55 |
+| E5 | document | int8 | 8.01 | 11.13 |
+| E5 | field | fp32 | 7.77 | 10.86 |
+| E5 | field | int8 | 7.68 | 10.72 |
+
+### Reproduce the runs
+
+From the repository root on the evaluation Mac, use a separate product data directory for each invocation. Repeat the memory command for both models and weights, with all combinations of `--no-arena`, `--no-pattern` and `--one-thread`. For the timing matrix, use `--dtype q8 --timing` with the same flags and add `--unit field` for the E5 field runs. Repeat the dedicated RSS pass for Granite q8 to get the third startup sample. JSON from the probe reports both memory measurements in bytes.
+
+```sh
+CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/measure-embedding-runtime.ts \
+  --model granite-embedding-97m-multilingual-r2 --dtype q8
+```
+
+The following runs both stored-vector precisions. The cache keys include weight dtype, and q8 result files end in `-q8.json`. For the fused query latency table, add `--time-queries` to the two Memsearch en-en commands. These runs append `-timed` to the result names.
+
+```sh
+for dataset_pair in memsearch:en-en memsearch:ja-en memsearch:zh-en memsearch:zh-zh memsearch:ja-ja locomo:en-en; do
+  dataset=${dataset_pair%:*}
+  pair=${dataset_pair#*:}
+  CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/search-fusion-eval.ts \
+    --dataset "$dataset" --pair "$pair" --arm fused --model granite-embedding-97m-multilingual-r2 \
+    --unit document --dtype q8
+  CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/search-fusion-eval.ts \
+    --dataset "$dataset" --pair "$pair" --arm fused --model multilingual-e5-small --dtype q8
+done
+```
 
 ## Recency comparison
 
