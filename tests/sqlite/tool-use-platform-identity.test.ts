@@ -73,6 +73,9 @@ it('upgrades the legacy backup table without losing row IDs, receipt metadata, F
     store.db.run('DROP TABLE tool_uses');
     store.db.run(table.sql.replace(/UNIQUE\(platform_source, content_session_id, tool_use_id\)/, 'UNIQUE(content_session_id, tool_use_id)'));
     for (const item of dependents) store.db.run(item.sql);
+    // v79 creates both tables with its migration stamp in one transaction.
+    store.db.run('DROP TABLE IF EXISTS observer_usage_legacy_daily');
+    store.db.run('DROP TABLE IF EXISTS observer_model_calls');
     store.db.run('DELETE FROM schema_versions WHERE version > 74');
     store.db.run('PRAGMA user_version = 74');
     store.db.run(`INSERT INTO tool_uses

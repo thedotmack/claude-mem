@@ -20,3 +20,28 @@ export type ObserverCallUsage = {
   tokens: ObserverTokenCounts;
   hasReportedUsage: boolean;
 };
+
+export const OBSERVER_USAGE_WINDOWS = [7, 30] as const;
+export type ObserverUsageDays = typeof OBSERVER_USAGE_WINDOWS[number];
+
+export type ObserverUsageWindow = {
+  days: ObserverUsageDays;
+  calls: number;
+  tokens: ObserverTokenCounts;
+  incompleteCalls: number;
+  unpricedCalls: number;
+  subscriptionCalls: number;
+  estimatedUsd: number | null;
+  legacy: {
+    discoveryTokens: number;
+    unpricedTokens: number;
+    estimatedUsd: number | null;
+  };
+};
+
+export type ObserverUsageSummary = {
+  asOfMs: number;
+  trackedSinceMs: number;
+  currency: 'USD';
+  windows: Record<ObserverUsageDays, ObserverUsageWindow>;
+};

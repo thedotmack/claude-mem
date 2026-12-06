@@ -545,6 +545,9 @@ function rollBackWorkStateSyncSteps(db: Database): void {
     'block_pre_deletion_tool_use_insert', 'block_pre_deletion_tool_use_update']) {
     db.run(`DROP TRIGGER IF EXISTS ${trigger}`);
   }
+  // v79 records provider usage and freezes the pre-upgrade cohort.
+  db.run('DROP TABLE IF EXISTS observer_usage_legacy_daily');
+  db.run('DROP TABLE IF EXISTS observer_model_calls');
   db.run('DELETE FROM schema_versions WHERE version > 65');
 }
 

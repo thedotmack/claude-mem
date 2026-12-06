@@ -1,5 +1,6 @@
 import type { Database } from 'bun:sqlite';
-import type { ObserverCallUsage } from '../../shared/observer-usage-types.js';
+import { OBSERVER_USAGE_WINDOWS, type ObserverCallUsage, type ObserverUsageDays, type ObserverUsageSummary, type ObserverUsageWindow } from '../../shared/observer-usage-types.js';
+import { estimateLegacyDiscoveryUsd, estimateObserverCallUsd } from '../worker/observer-model-prices.js';
 
 const OBSERVER_USAGE_SCHEMA_VERSION = 79;
 
@@ -20,6 +21,7 @@ export function ensureObserverUsageSchema(db: Database, nowMs: number): void {
       has_reported_usage INTEGER NOT NULL
     )`);
     db.run('CREATE INDEX idx_observer_model_calls_ended_at ON observer_model_calls(ended_at_epoch)');
+    snapshotLegacyObserverUsage(db, nowMs);
     db.run('INSERT INTO schema_versions (version, applied_at) VALUES (?, ?)', [
       OBSERVER_USAGE_SCHEMA_VERSION, new Date(nowMs).toISOString(),
     ]);
@@ -36,4 +38,143 @@ export function insertObserverCallUsage(db: Database, row: ObserverCallUsage): v
     row.tokens.inputTokens, row.tokens.cacheCreationTokens, row.tokens.cacheReadTokens, row.tokens.outputTokens,
     Number(row.hasReportedUsage),
   );
+}
+
+const DAY_MS = 86_400_000;
+const MILLIS_EPOCH_FLOOR = 1_000_000_000_000;
+
+function startOfWindow(nowMs: number, days: ObserverUsageDays): number {
+  return (Math.floor(nowMs / DAY_MS) - (days - 1)) * DAY_MS;
+}
+
+function utcDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** Run once inside the migration; new writes never update this cohort. */
+export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): void {
+  db.run(`CREATE TABLE observer_usage_legacy_daily (
+    day_utc TEXT NOT NULL,
+    model TEXT NOT NULL,
+    discovery_tokens INTEGER NOT NULL,
+    PRIMARY KEY (day_utc, model)
+  ) WITHOUT ROWID`);
+
+  const start = startOfWindow(cutoverMs, 30);
+  // Bind each unit separately so the existing timestamp indexes can limit
+  // the cohort before we normalize and group it.
+  db.query(`
+    WITH old_observations AS (
+      SELECT memory_session_id, generated_by_model AS model, discovery_tokens,
+        CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
+      FROM observations
+      WHERE (created_at_epoch >= $start AND created_at_epoch < $cutover AND created_at_epoch >= $millis)
+         OR (created_at_epoch >= $start / 1000.0 AND created_at_epoch < $cutover / 1000.0 AND created_at_epoch < $millis)
+    ),
+    old_summaries AS (
+      SELECT memory_session_id, discovery_tokens,
+        CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
+      FROM session_summaries
+      WHERE discovery_tokens > 0 AND (
+        (created_at_epoch >= $start AND created_at_epoch < $cutover AND created_at_epoch >= $millis)
+        OR (created_at_epoch >= $start / 1000.0 AND created_at_epoch < $cutover / 1000.0 AND created_at_epoch < $millis)
+      )
+    ),
+    evidence AS (
+      SELECT memory_session_id, stamp,
+        SUM(DISTINCT CASE WHEN discovery_tokens > 0 THEN discovery_tokens END) AS tokens,
+        CASE WHEN COUNT(DISTINCT COALESCE(model, '')) = 1 THEN COALESCE(MIN(model), '') ELSE '' END AS model
+      FROM old_observations
+      GROUP BY memory_session_id, stamp
+      UNION ALL
+      SELECT memory_session_id, stamp, MAX(discovery_tokens), NULL
+      FROM old_summaries
+      GROUP BY memory_session_id, stamp
+    ),
+    turns AS (
+      SELECT stamp, MAX(tokens) AS tokens, COALESCE(MAX(model), '') AS model
+      FROM evidence
+      GROUP BY memory_session_id, stamp
+    )
+    INSERT INTO observer_usage_legacy_daily (day_utc, model, discovery_tokens)
+    SELECT strftime('%Y-%m-%d', stamp / 1000.0, 'unixepoch'), model, SUM(tokens)
+    FROM turns
+    WHERE tokens > 0
+    GROUP BY 1, 2
+  `).run({ $start: start, $cutover: cutoverMs, $millis: MILLIS_EPOCH_FLOOR });
+}
+
+type CallGroup = Pick<ObserverCallUsage, 'provider' | 'model' | 'billing'> & {
+  calls: number;
+  reported: number;
+  inputTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+};
+
+function summarizeWindow(db: Database, nowMs: number, cutoverMs: number, days: ObserverUsageDays): ObserverUsageWindow {
+  const start = startOfWindow(nowMs, days);
+  const window: ObserverUsageWindow = {
+    days, calls: 0, incompleteCalls: 0, unpricedCalls: 0, subscriptionCalls: 0, estimatedUsd: null,
+    tokens: { inputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, outputTokens: 0 },
+    legacy: { discoveryTokens: 0, unpricedTokens: 0, estimatedUsd: null },
+  };
+
+  // A missing rate for an active cache bucket only affects the calls that
+  // used it. Group those separately so other calls retain their estimates.
+  const calls = db.query<CallGroup, [number, number]>(`
+    SELECT provider, model, billing, has_reported_usage AS reported, COUNT(*) AS calls,
+      SUM(input_tokens) AS inputTokens, SUM(cache_creation_tokens) AS cacheCreationTokens,
+      SUM(cache_read_tokens) AS cacheReadTokens, SUM(output_tokens) AS outputTokens
+    FROM observer_model_calls
+    WHERE ended_at_epoch >= ? AND ended_at_epoch <= ?
+    GROUP BY provider, model, billing, reported, cache_creation_tokens > 0, cache_read_tokens > 0
+  `).all(start, nowMs);
+
+  for (const { provider, model, billing, calls: count, reported, ...tokens } of calls) {
+    window.calls += count;
+    window.tokens.inputTokens += tokens.inputTokens;
+    window.tokens.cacheCreationTokens += tokens.cacheCreationTokens;
+    window.tokens.cacheReadTokens += tokens.cacheReadTokens;
+    window.tokens.outputTokens += tokens.outputTokens;
+    if (billing === 'subscription') window.subscriptionCalls += count;
+    if (!reported) window.incompleteCalls += count;
+    const cost = estimateObserverCallUsd({ provider, model, billing, hasReportedUsage: Boolean(reported), tokens });
+    if (cost === null) window.unpricedCalls += count;
+    else window.estimatedUsd = (window.estimatedUsd ?? 0) + cost;
+  }
+
+  if (start < cutoverMs) {
+    const history = db.query<{ model: string; tokens: number }, [string, string]>(`
+      SELECT model, SUM(discovery_tokens) AS tokens
+      FROM observer_usage_legacy_daily WHERE day_utc BETWEEN ? AND ?
+      GROUP BY model
+    `).all(utcDay(start), utcDay(nowMs));
+    for (const { model, tokens } of history) {
+      window.legacy.discoveryTokens += tokens;
+      const cost = estimateLegacyDiscoveryUsd(model, tokens);
+      if (cost === null) window.legacy.unpricedTokens += tokens;
+      else window.legacy.estimatedUsd = (window.legacy.estimatedUsd ?? 0) + cost;
+    }
+  }
+
+  return window;
+}
+
+export function readObserverUsageSummary(db: Database, nowMs: number): ObserverUsageSummary {
+  return db.transaction((): ObserverUsageSummary => {
+    const version = db.query<{ applied_at: string }, [number]>(
+      'SELECT applied_at FROM schema_versions WHERE version = ?',
+    ).get(OBSERVER_USAGE_SCHEMA_VERSION)!;
+    const trackedSinceMs = Date.parse(version.applied_at);
+    const [short, long] = OBSERVER_USAGE_WINDOWS;
+    return {
+      asOfMs: nowMs, trackedSinceMs, currency: 'USD',
+      windows: {
+        [short]: summarizeWindow(db, nowMs, trackedSinceMs, short),
+        [long]: summarizeWindow(db, nowMs, trackedSinceMs, long),
+      },
+    };
+  })();
 }
