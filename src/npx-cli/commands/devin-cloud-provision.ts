@@ -63,7 +63,6 @@ export function buildDevinBlueprint(previous: string, version: string): string {
   if (document.errors.length || (document.contents && !isMap(document.contents))) {
     throw new Error('Existing Devin blueprint is not a valid YAML mapping. No changes made.');
   }
-  if (!document.contents) document.contents = document.createNode({});
   let changed = false;
   for (const [field, script, legacy] of [
     ['initialize', INIT.replace('__CMEM_VERSION__', version), LEGACY_INIT],
