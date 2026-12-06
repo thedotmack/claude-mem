@@ -33,6 +33,7 @@ export interface OpenAICompatUsagePayload {
   total_tokens?: number;
   prompt_tokens_details?: {
     cached_tokens?: number;
+    cache_write_tokens?: number;
   };
   prompt_cache_hit_tokens?: number;
   prompt_cache_miss_tokens?: number;
@@ -95,6 +96,7 @@ export function extractPromptCacheUsage(usage: OpenAICompatUsagePayload | undefi
   ]);
 
   const cacheWriteInputTokens = pickReportedCount([
+    asNonNegativeFinite(usage.prompt_tokens_details?.cache_write_tokens),
     sumOpencodeCacheWrites(usage.opencode?.tokens),
     asNonNegativeFinite(usage.cache_creation_input_tokens),
   ]);

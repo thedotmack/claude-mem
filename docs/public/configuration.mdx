@@ -302,7 +302,7 @@ Thresholds are fractions from 0 to 1 (`0.93` = 93%). A value outside that range,
 
 Open **Memory settings** to see usage above the **Loading** fields. **AI provider** also shows the split between fresh input, cache creation, cache reads, and output. The 7-day and 30-day windows cover today and the preceding 6 or 29 calendar days in UTC, through the time the panel loads.
 
-The local worker records token counts when a provider replies. One reply can save both a record and a summary, and it counts once. A reply can also use tokens without saving anything. Missing or incomplete reports and calls without an estimate are identified separately. The panel shows an unknown amount when it cannot price any of the recorded calls. A partial estimate covers the calls it can price.
+The local worker records token counts for observation, session summary, and field compression calls. Telegram session wrap-ups are excluded. One reply can save both a record and a summary, and it counts once. A reply can also use tokens without saving anything. Missing or incomplete reports and calls without an estimate are identified separately. The panel shows an unknown amount when it cannot price any of the recorded calls. A partial estimate covers the calls it can price.
 
 Estimated amounts use standard API list rates for known model IDs and token categories. A call with Claude cache writes is counted without an estimate when their duration is unknown. The provider determines what you actually pay, including discounts, free tiers and gateway rates. Calls authenticated with a subscription use that plan’s allowance and remain subject to its limits. Any estimated dollar amount shown for those calls is the API list-price equivalent.
 

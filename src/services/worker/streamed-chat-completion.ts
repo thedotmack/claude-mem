@@ -321,11 +321,11 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
     try {
       bodyText = await readBodyText(opened.chunks, opened.ok ? Number.POSITIVE_INFINITY : MAX_ERROR_BODY_BYTES);
     } catch (readError: unknown) {
+      // A successful non-streaming response already establishes the billed
+      // call, even if cancellation stops us reading its usage.
+      if (opened.ok) request.onBilledFailure?.();
       if (request.signal.aborted) throw readError;
       if (!opened.ok) throw classifyHttpError({ status: opened.status, bodyText: '', headers: opened.headers, cause: asError(readError) });
-      // The response arrived, so the work ran and was billed; only reading its
-      // body failed. Never resent.
-      request.onBilledFailure?.();
       throw outputFailure(`${request.label} response body could not be read: ${asError(readError).message}`, readError);
     }
 

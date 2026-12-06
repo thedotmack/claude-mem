@@ -1,10 +1,11 @@
-import { expect, it, spyOn } from 'bun:test';
+import { expect, it, mock, spyOn } from 'bun:test';
 import { ModeManager } from '../../src/services/domain/ModeManager.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import { GeminiProvider } from '../../src/services/worker/GeminiProvider.js';
 import { OpenRouterProvider } from '../../src/services/worker/OpenRouterProvider.js';
 import { OpenAICompatProvider } from '../../src/services/worker/OpenAICompatProvider.js';
+import { sendChatCompletion } from '../../src/services/worker/streamed-chat-completion.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import { resetKeyPoolStateForTesting } from '../../src/shared/api-key-pool.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
@@ -214,4 +215,57 @@ it('records OpenAI-compatible usage under the selectable provider ID', async () 
       { provider: 'openai-compatible', model: 'served-compatible-model', input_tokens: 120, output_tokens: 15 },
     ]);
   });
+});
+
+it('separates OpenRouter cache writes from fresh input without counting a mirrored field twice', async () => {
+  await runFixture('openrouter', [Response.json({
+    model: 'anthropic/claude-sonnet-4.6',
+    choices: [{ message: { content: reply }, finish_reason: 'stop' }],
+    usage: {
+      prompt_tokens: 194, completion_tokens: 10, total_tokens: 204,
+      prompt_tokens_details: { cache_write_tokens: 100 },
+      cache_creation_input_tokens: 100,
+    },
+  }), Response.json({
+    model: 'anthropic/claude-sonnet-4.6',
+    choices: [{ message: { content: reply }, finish_reason: 'stop' }],
+    usage: {
+      prompt_tokens: 194, completion_tokens: 10, total_tokens: 204,
+      prompt_tokens_details: { cache_write_tokens: 100, cached_tokens: 20 },
+    },
+  })], async fixture => {
+    for (let i = 0; i < 2; i++) {
+      fixture.manager.queueSummarize(fixture.sessionId, 'Finished inspection', 1);
+      await fixture.start();
+    }
+    expect(fixture.store.db.query(`SELECT input_tokens, cache_creation_tokens, cache_read_tokens, has_reported_usage
+      FROM observer_model_calls ORDER BY input_tokens DESC`).all()).toEqual([
+      { input_tokens: 94, cache_creation_tokens: 100, cache_read_tokens: 0, has_reported_usage: 1 },
+      { input_tokens: 74, cache_creation_tokens: 100, cache_read_tokens: 20, has_reported_usage: 1 },
+    ]);
+  });
+});
+
+it('records one billed failure when a successful JSON response is canceled during its body read', async () => {
+  const controller = new AbortController();
+  const aborted = new DOMException('Canceled', 'AbortError');
+  const onBilledFailure = mock(() => {});
+  const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(new Response(new ReadableStream({
+    pull(body) {
+      controller.abort(aborted);
+      body.error(aborted);
+    },
+  }, { highWaterMark: 0 }), { headers: { 'Content-Type': 'application/json' } }));
+  try {
+    await expect(sendChatCompletion({
+      url: 'http://127.0.0.1:1/chat/completions',
+      headers: {}, body: {}, maxOutputTokens: 64, signal: controller.signal,
+      liveness: null, label: 'fixture', onBilledFailure,
+      classify: () => { throw new Error('Unexpected classification'); },
+    })).rejects.toBe(aborted);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(onBilledFailure).toHaveBeenCalledTimes(1);
+  } finally {
+    fetch.mockRestore();
+  }
 });

@@ -382,6 +382,7 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
 
   function finish(usage?: ClaudeUsageSample, succeeded = false): void {
     const observed = [...calls.values()];
+    const finalized = succeeded && usage?.output_tokens != null;
     const reported = (sample?: ClaudeUsageSample) =>
       CLAUDE_USAGE_FIELDS.some(field => (sample?.[field] ?? 0) > 0);
     const mixedFrames = unidentifiedFrames > 0 && observed.length > 0;
@@ -392,7 +393,7 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
       const snapshot = mergeUsage(frame?.usage, usage);
       if ((succeeded && (frame || !sawSynthetic)) || reported(snapshot)) {
         const normalized = normalizeObserverCallUsage(snapshot, 'disjoint-input');
-        record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && !ambiguous && succeeded }, frame?.model);
+        record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && !ambiguous && finalized }, frame?.model);
       }
     } else {
       // Opaque frames could duplicate a known reply. Only the finalized
@@ -423,7 +424,7 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
         for (const frame of observed) {
           if (!succeeded && !reported(frame.usage)) continue;
           const normalized = normalizeObserverCallUsage(frame.usage ?? {}, 'disjoint-input');
-          record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && succeeded && attributed }, frame.model);
+          record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && finalized && attributed }, frame.model);
         }
         if (reported(remainder)) {
           const normalized = normalizeObserverCallUsage(remainder, 'disjoint-input');
@@ -1364,7 +1365,13 @@ export class ClaudeProvider {
             }
           }
           if (message.type === 'stream_event') {
-            const event = (message as any).event;
+            const { event } = message;
+            if (event?.type === 'message_start') {
+              const { id, model, usage } = event.message;
+              // Keep the provider's input counts if a cap stops the stream
+              // before the complete assistant frame. Output is still provisional.
+              turnUsage?.add({ id, model, usage: { ...usage, output_tokens: undefined } });
+            }
             if (
               event?.type === 'content_block_delta' &&
               event.delta?.type === 'text_delta' &&
@@ -1379,10 +1386,11 @@ export class ClaudeProvider {
             }
           }
           if (message.type === 'assistant') {
+            const synthetic = message.message.model === SYNTHETIC_ASSISTANT_MODEL;
+            if (!message.error || synthetic) turnUsage?.add(message.message);
             // The CLI's own notices come as assistant messages from the '<synthetic>'
             // model. They are never model text: not condensed text, not a wrap-up.
-            if ((message as any).message.model === SYNTHETIC_ASSISTANT_MODEL) continue;
-            if (!message.error) turnUsage?.add(message.message);
+            if (synthetic) continue;
             const content = (message as any).message.content;
             out += Array.isArray(content)
               ? content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n')

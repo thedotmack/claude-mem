@@ -617,6 +617,27 @@ it('prices a Claude reply with both cache write TTLs reported by the assistant f
   }
 });
 
+it.each([1, 2])('keeps %i Claude assistant frames unpriced when the result omits final output usage', async calls => {
+  const store = new SessionStore(':memory:');
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  const usage = { input_tokens: 120, output_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  sdkFixture.messages = [
+    ...Array.from({ length: calls }, (_, index) => ({
+      ...frame, message: { ...frame.message, id: `provisional-${index}`, model: 'claude-sonnet-4-6', usage },
+    })),
+    resultFrame({ usage: undefined }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    expect(readObserverUsageSummary(store.db, Date.now()).windows[7]).toMatchObject({
+      calls, incompleteCalls: calls, unpricedCalls: calls, estimatedUsd: null,
+    });
+  } finally {
+    store.close();
+  }
+});
+
 it('flushes identified Claude usage on abort when another frame lacked an ID', async () => {
   const store = new SessionStore(':memory:');
   try {
