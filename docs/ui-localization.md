@@ -6,7 +6,7 @@ Japanese.
 Use the **Language**
 menu in the viewer header, My Work header, or setup header to select **简体中文**,
 **한국어**, **Français**, **Português (Brasil)**, **Русский**, or **日本語**.
-My Work also supports **Türkçe**.
+My Work also supports **Türkçe**. The Settings page uses English as the fallback for Turkish.
 
 English remains the default. The choice is saved in browser local storage and
 shared between pages on the same origin; it does not change
@@ -40,6 +40,19 @@ node --test tests/ui-i18n.test.ts tests/ui-mywork-interpolation.test.ts
 # Viewer tests import TSX; use Bun as in the existing viewer test suite:
 bun test tests/viewer/i18n-errors.test.ts
 ```
+
+## Settings messages
+
+Use one English key for the whole message in each supported settings catalog.
+For example, in JSX, pass `Set {key} in {settingsFile} or the worker environment.`
+to `SettingsMessage` with the key and path as React code nodes. Translators can
+move either named placeholder to fit the sentence. Preserve the names and
+repeat each placeholder the same number of times. Field labels, help and
+option wording come from `src/shared/settings-schema.ts`.
+
+Update `tests/ui-i18n.test.ts` when you add a message with placeholders. Run
+`bun test ./tests/ui-i18n.test.ts` to check the six settings catalogs, including
+dynamic schema text and placeholder parity.
 
 ## Adding a language
 

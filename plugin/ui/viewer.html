@@ -1815,6 +1815,26 @@
     .settings-column { grid-column: 2; }
 
     /* One category: its heading, then a form row per field, a line between each. */
+    .settings-search-label { display: block; margin-top: 12px; }
+    .settings-search-input { width: min(100%, 28rem); }
+    .settings-search-results, .settings-issue-summary { padding-inline-start: 1.25rem; }
+    .settings-search-results button { text-align: start; }
+    .settings-search-results span, .settings-field-badges { color: var(--color-text-secondary); }
+    .settings-field-badges { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .settings-field-badges:empty { display: none; }
+    .settings-field-badges span { font-size: 13px; }
+    .settings-field-reset { align-self: start; }
+    .settings-page .field-help { overflow-wrap: anywhere; }
+    .settings-page .form-field > .toggle-switch { align-self: start; }
+    .settings-page .settings-field-badges:not(:empty) { grid-column: 1 / -1; }
+    .settings-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; }
+    .settings-summary dd { margin: 0; overflow-wrap: anywhere; }
+    .settings-search-status { margin-block: .5rem 1rem; }
+    .settings-presets > ul { list-style: none; padding: 0; }
+    .settings-presets > ul > li { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin: 12px 0; }
+    .settings-presets li p { margin: 4px 0 0; }
+    .settings-preset-preview { padding: 12px; border: 1px solid var(--color-border-secondary); border-radius: 8px; }
+    .settings-restart[aria-disabled="true"] { opacity: .5; cursor: default; }
     .settings-category-panel { display: flex; flex-direction: column; }
     .settings-category-panel[hidden] { display: none; }
     .settings-category-heading { margin-bottom: 6px; }
@@ -1847,7 +1867,7 @@
 
     /* "Saved context preview · Open preview →": one link from every category, in view at every width without scrolling
        (under the column, above the footer held at the foot of a 1440x844 window). Its sentence describes the link. */
-    .settings-preview-link { padding: 12px 12px 0; border-top: 1px solid var(--color-border-secondary); }
+    .settings-preview-link { order: -1; padding: 12px 12px 0; border-top: 1px solid var(--color-border-secondary); }
     .settings-preview-link-title { margin: 0; color: var(--color-text-secondary); font-size: 14px; font-weight: 600; line-height: 1.35; }
     .settings-preview-link .mem-textbtn { margin-left: -5px; }
 
@@ -1897,7 +1917,7 @@
       .settings-categories { display: none; }
       .settings-category-select { display: flex; }
       .settings-column { grid-column: 1; }
-      .settings-preview-link { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 54px; padding: 5px 0; border-top: 0; border-bottom: 1px solid var(--color-border-primary); }
+      .settings-preview-link { order: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 54px; padding: 5px 0; border-top: 0; border-bottom: 1px solid var(--color-border-primary); }
       .settings-preview-link-title { color: var(--color-text-primary); font-size: 16px; font-weight: 400; }
       .settings-preview-link .mem-textbtn { margin: 0 -5px 0 0; }
       .settings-category-heading p { font-size: 14px; }
