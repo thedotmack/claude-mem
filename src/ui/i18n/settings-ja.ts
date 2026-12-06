@@ -347,6 +347,5 @@ export const settingsJa: Record<string, string> = {
   "Images kept": "画像を保存",
   "Images not kept": "画像を保存しない",
   "Unavailable with the hosted claude-mem observer.": "ホスト型の claude-mem 記録係では利用できません。",
-  "Preview the {name} preset": "「{name}」プリセットの変更を確認",
   "Could not refresh settings details. Showing the last loaded details.": "設定の詳細を更新できませんでした。前回読み込んだ詳細を表示しています。",
 };

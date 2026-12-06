@@ -221,7 +221,7 @@ describe('settings schema and message placeholders', () => {
     keys.add('Set {key} in {settingsFile} or {envKey} in {envFile}.');
     keys.add('Run {command} to restore a snapshot.');
     keys.add('Loading settings…');
-    keys.add('Preview the {name} preset');
+    keys.add('Preview preset');
     keys.add('Unavailable with the hosted claude-mem observer.');
     keys.add('Open the viewer on the worker machine to change worker settings.');
     keys.add('Could not refresh settings details. Showing the last loaded details.');

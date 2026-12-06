@@ -42,7 +42,7 @@ async function waitFor(page: DevToolsPage, expression: string) {
     await waitFor(page, `${field}?.value === '37' && !!document.querySelector(".settings-category-hint")`);
     expect(await evaluate(`${field}.matches(':disabled')`)).toBe(true);
     expect(await evaluate('document.querySelector(".save-btn").disabled')).toBe(true);
-    expect(await evaluate('document.querySelector(".settings-restart")?.getAttribute("href") ?? null')).toBe('/restart');
+    expect(await evaluate('!!document.querySelector(".settings-restart")')).toBe(false);
     expect(await evaluate('document.querySelector(".settings-footer-state").textContent')).toContain('Open the viewer on the worker machine');
     await evaluate('document.querySelector(".save-btn").click()');
     expect(post).not.toHaveBeenCalled();
@@ -161,7 +161,7 @@ async function waitFor(page: DevToolsPage, expression: string) {
   }, { connect: connectLoadedSettings });
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('resets the shared reading size with appearance and language', async () => {
+(chromeExecutablePath ? it : it.skip)('resets appearance without changing the shared reading size', async () => {
   const storageKey = JSON.stringify(THEME_APPEARANCE_STORAGE_KEY);
   const fixture = serveSettingsFixture({
     settings: {}, post: () => Response.json({ success: true }),
@@ -172,7 +172,24 @@ async function waitFor(page: DevToolsPage, expression: string) {
     await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/appearance"]\').click()');
     await waitFor(page, 'document.documentElement.dataset.reading === "comfortable"');
     await page.evaluate('document.querySelector(".appearance-settings button").click()');
-    expect(await page.evaluate(`JSON.parse(localStorage.getItem(${storageKey}))`)).toEqual(DEFAULT_THEME_APPEARANCE);
+    expect(await page.evaluate(`JSON.parse(localStorage.getItem(${storageKey}))`))
+      .toEqual({ ...DEFAULT_THEME_APPEARANCE, reading: 'comfortable' });
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('shows the effective backup defaults for blank saved values', async () => {
+  const interval = 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS';
+  const retention = 'CLAUDE_MEM_BACKUP_RETAIN_COUNT';
+  const post = mock(() => Response.json({ success: true }));
+  const fixture = serveSettingsFixture({ settings: { [interval]: '', [retention]: '' }, post });
+  await withSettingsFixture(fixture, 'claude-mem-settings-backup-defaults-', async page => {
+    await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/backups"]\').click()');
+    await waitFor(page, `!!document.getElementById('${interval}')`);
+    expect(await page.evaluate(`['${interval}', '${retention}'].map(id => document.getElementById(id).value)`))
+      .toEqual(['24', '7']);
+    expect(await page.evaluate('document.querySelector(".save-btn").getAttribute("aria-disabled")')).toBe('true');
+    await page.evaluate('document.querySelector(".save-btn").click()');
+    expect(post).not.toHaveBeenCalled();
   }, { connect: connectLoadedSettings });
 }, 60_000);
 
@@ -612,7 +629,7 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/start"]\').click()');
     await waitFor(page, '!!document.querySelector("[data-settings-preset]:not(:disabled)")');
     expect(await evaluate(`Array.from(document.querySelectorAll('[data-settings-preset]'), button => button.getAttribute('aria-label'))`))
-      .toEqual(['Preview the Standard preset', 'Preview the Lower cost preset', 'Preview the Thorough preset']);
+      .toEqual(['Preview preset (Standard)', 'Preview preset (Lower cost)', 'Preview preset (Thorough)']);
     const preview = () => evaluate('document.querySelector(\'[data-settings-preset="lower-cost"]\').click()');
     await preview();
     await settle();
@@ -631,6 +648,29 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     await evaluate('document.querySelector(".save-btn").click()');
     await waitFor(page, '!!document.querySelector(".save-status .success")');
     expect(posts).toEqual([{ [sessions]: '5', [output]: '3072', CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: 'false' }]);
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('restores a cleared required count with the Standard preset', async () => {
+  const fixture = serveSettingsFixture({ settings: { [count]: '7' }, post: () => Response.json({ success: true }) });
+  await withSettingsFixture(fixture, 'claude-mem-settings-blank-preset-', async page => {
+    const field = `document.getElementById('${count}')`;
+    await page.evaluate(`{
+      const input = ${field};
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    expect(await page.evaluate(`${field}.getAttribute('aria-invalid')`)).toBe('true');
+    await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/start"]\').click()');
+    await waitFor(page, '!!document.querySelector(\'[data-settings-preset="standard"]\')');
+    await page.evaluate('document.querySelector(\'[data-settings-preset="standard"]\').click()');
+    expect(await page.evaluate('document.querySelector(".settings-preset-diff li")?.textContent'))
+      .toMatch(/^Observations — → \d+/);
+    await page.evaluate('document.querySelector(".inline-confirm-danger").click()');
+    await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/next-session"]\').click()');
+    await waitFor(page, `!!${field}`);
+    expect(await page.evaluate(`${field}.value`)).toBe('50');
+    expect(await page.evaluate(`${field}.hasAttribute('aria-invalid')`)).toBe(false);
   }, { connect: connectLoadedSettings });
 }, 60_000);
 

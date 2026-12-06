@@ -349,6 +349,5 @@ export const settingsRu: Record<string, string> = {
   "Images kept": "Изображения сохраняются",
   "Images not kept": "Изображения не сохраняются",
   "Unavailable with the hosted claude-mem observer.": "Недоступно при использовании облачного наблюдателя claude-mem.",
-  "Preview the {name} preset": "Предпросмотр набора «{name}»",
   "Could not refresh settings details. Showing the last loaded details.": "Не удалось обновить сведения о настройках. Показаны последние загруженные сведения.",
 };

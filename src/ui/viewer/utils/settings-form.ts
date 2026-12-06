@@ -90,7 +90,7 @@ export function presetDiff(id: PresetId, draft: Settings, metadata: SettingsMeta
     if (value === undefined || field.fileOnly || field.secret || metadata.fileOnlyKeys.includes(key)
       || metadata.envOverriddenKeys.includes(key) || !settingVisible(key, draft)) return [];
     const after = value === 'default' ? metadata.defaults[key] : value;
-    const before = draft[key] || metadata.defaults[key] || '';
+    const before = draft[key] ?? metadata.defaults[key] ?? '';
     if (after === undefined || before === after) return [];
     if (before && isValidNumericSetting(key, before) && Number(before) === Number(after)) return [];
     return [{ key, before, after }];

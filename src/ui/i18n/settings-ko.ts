@@ -349,6 +349,5 @@ export const settingsKo: Record<string, string> = {
   "Images kept": "이미지 보관",
   "Images not kept": "이미지 보관 안 함",
   "Unavailable with the hosted claude-mem observer.": "호스팅된 claude-mem 관찰기에서는 사용할 수 없습니다.",
-  "Preview the {name} preset": "{name} 프리셋 미리 보기",
   "Could not refresh settings details. Showing the last loaded details.": "설정 세부 정보를 새로 고치지 못했습니다. 마지막으로 불러온 정보를 표시합니다.",
 };

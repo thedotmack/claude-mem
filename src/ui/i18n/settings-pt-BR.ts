@@ -347,6 +347,5 @@ export const settingsPtBr: Record<string, string> = {
   "Images kept": "Imagens mantidas",
   "Images not kept": "Imagens não mantidas",
   "Unavailable with the hosted claude-mem observer.": "Indisponível com o observador hospedado do claude-mem.",
-  "Preview the {name} preset": "Prévia da predefinição {name}",
   "Could not refresh settings details. Showing the last loaded details.": "Não foi possível atualizar os detalhes das configurações. Os últimos detalhes carregados estão sendo exibidos.",
 };

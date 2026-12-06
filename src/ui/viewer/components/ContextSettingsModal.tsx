@@ -252,7 +252,7 @@ export function SettingsPage({
   const loadError = settingsLoadError ?? (metadata === null ? metadataLoadError : null);
   const isDirty = changedKeys.length > 0;
   const canEdit = isLoopbackHttpOrigin(window.location);
-  const showRestart = isLoaded && !isMetadataRefreshing && !metadataLoadError && !!metadata?.restartPendingKeys.length;
+  const showRestart = canEdit && isLoaded && !isMetadataRefreshing && !metadataLoadError && !!metadata?.restartPendingKeys.length;
   const restartDisabled = isDirty || isSaving;
   const showFailure = !isSaving && saveStatus !== draft.setAsideFailure;
   const reportedIssues = showFailure ? saveStatus.issues ?? [] : [];
@@ -309,6 +309,7 @@ export function SettingsPage({
   const imagesKeptHint = settingsLoaded ? formState.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true' : null;
   const providerDefault = metadata?.defaults.CLAUDE_MEM_PROVIDER || 'claude';
   const modelKey = modelSettingKey(settings.CLAUDE_MEM_PROVIDER || providerDefault);
+  const previewPresetLabel = t('Preview preset');
 
   const renderField = (key: SettingKey) => {
     if (!metadata || !fieldVisible(key)) return null;
@@ -316,7 +317,9 @@ export function SettingsPage({
     const isDraftEdit = changedKeys.includes(key);
     const useDefault = definition.kind === 'boolean'
       || ((definition.kind === 'count' || definition.kind === 'number') && !definition.allowEmpty);
-    const current = definition.kind === 'boolean' ? formState[key] || undefined : formState[key];
+    // An empty saved backup value uses the worker's default. Keep empty drafts editable.
+    const useDefaultForEmpty = definition.kind === 'boolean' || (definition.group === 'backups' && !isDraftEdit);
+    const current = useDefaultForEmpty ? formState[key] || undefined : formState[key];
     const value = current ?? (useDefault ? metadata.defaults[key] ?? '' : '');
     return <SettingsField key={key} settingKey={key} value={value} metadata={metadata} values={formState}
       issue={isDraftEdit ? issueByKey.get(key) : undefined}
@@ -425,15 +428,15 @@ export function SettingsPage({
                   <ul>{PRESET_IDS.map(id => <li key={id}>
                     <div><strong>{t(PRESET_WORDS[id].title)}</strong><p>{t(PRESET_WORDS[id].help)}</p></div>
                     <button type="button" className="mem-btn" data-settings-preset={id}
-                      aria-label={interpolate(t('Preview the {name} preset'), { name: t(PRESET_WORDS[id].title) })}
-                      onClick={event => previewPreset(id, event.currentTarget)}>{t('Preview preset')}</button>
+                      aria-label={`${previewPresetLabel} (${t(PRESET_WORDS[id].title)})`}
+                      onClick={event => previewPreset(id, event.currentTarget)}>{previewPresetLabel}</button>
                   </li>)}</ul>
                   {preview && <div className="settings-preset-preview" aria-label={t(PRESET_WORDS[preview.id].title)}>
                     <h4>{t(PRESET_WORDS[preview.id].title)}</h4>
                     {preview.changes.length ? <>
                       <ul className="settings-preset-diff">{preview.changes.map(({ key, before, after }) => (
                         <li key={key}><span>{t(SETTINGS_SCHEMA[key].label)}</span>{' '}
-                          {before ? (isValidNumericSetting(key, before) ? formatCount(Number(before)) : before) : t('Default')} → {formatCount(Number(after))}</li>
+                          {isValidNumericSetting(key, before) ? formatCount(Number(before)) : before || '—'} → {formatCount(Number(after))}</li>
                       ))}</ul>
                       <InlineConfirm question={t('Apply these changes to the draft? Save to send them to the worker.')}
                         confirmLabel={t('Apply to draft')} busyLabel={t('Apply to draft')} busy={isMetadataRefreshing}

@@ -349,6 +349,5 @@ export const settingsFr: Record<string, string> = {
   "Images kept": "Images conservées",
   "Images not kept": "Images non conservées",
   "Unavailable with the hosted claude-mem observer.": "Indisponible avec l’observateur claude-mem hébergé.",
-  "Preview the {name} preset": "Aperçu du préréglage {name}",
   "Could not refresh settings details. Showing the last loaded details.": "Impossible d’actualiser les détails des paramètres. Les derniers détails chargés sont affichés.",
 };

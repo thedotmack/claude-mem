@@ -349,6 +349,5 @@ export const settingsZh: Record<string, string> = {
   "Images kept": "保留图像",
   "Images not kept": "不保留图像",
   "Unavailable with the hosted claude-mem observer.": "使用托管的 claude-mem 观察器时不可用。",
-  "Preview the {name} preset": "预览「{name}」预设",
   "Could not refresh settings details. Showing the last loaded details.": "无法刷新设置详情。当前显示上次加载的详情。",
 };

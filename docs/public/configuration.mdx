@@ -26,13 +26,12 @@ empty. To change a locked value, update the worker environment. Fields marked
 **File only**, including worker paths and provider destinations, are configured
 outside the viewer.
 
-For search limits and backup settings, a saved change can require a restart.
-Select **Restart worker** after saving, then confirm on the restart page.
-`GET /restart` opens the confirmation page at the viewer's address, including
-the configured `CLAUDE_MEM_PUBLIC_URL` for a port-forward. Its button sends a
-same-origin `POST /api/admin/restart`. The worker requires a loopback
-connection for the POST. If local API token mode is on, the page uses the token
-already held by the tab or the one supplied as `/restart?token=<token>`.
+For search limits, backup settings and the log level, a saved change can
+require a restart. In the local viewer, select **Restart worker** after saving,
+then confirm on the restart page. The worker requires a loopback connection for
+the restart POST. If local API token mode is on, the page uses the token already
+held by the tab or the one supplied as `/restart?token=<token>`.
+At a non-loopback address, worker settings are read-only.
 
 ### Settings API
 
