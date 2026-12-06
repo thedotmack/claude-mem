@@ -173,7 +173,6 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { replaceObservationFileIndex } from '../sqlite/observations/files.js';
-import { searchIndexRevisions } from '../sqlite/search-vectors.js';
 import {
   assertCanonicalDecimal,
   compareCanonicalDecimals,
@@ -553,10 +552,7 @@ export class SyncApply {
     const changedLists = new Set<string>();
     let unknownWorkStateList = false;
     let discardedMalformedCatchUp = false;
-    let searchDocumentsChanged = false;
-
     const tx = this.db.transaction(() => {
-      const before = this.onSearchDocumentsChanged && searchIndexRevisions(this.db).documents;
       const cursor = this.getCursor();
       const epoch = this.getEpoch() ?? '';
       const restoreMarker = this.readRestoreCatchUpMarker(options);
@@ -665,7 +661,6 @@ export class SyncApply {
         }
       }
       result.cursor = lastSeq;
-      searchDocumentsChanged = before !== undefined && searchIndexRevisions(this.db).documents !== before;
     });
     // IMMEDIATE: take the write lock before the first read. A deferred
     // transaction reads the cursor first, and SQLite never runs the busy
@@ -686,7 +681,6 @@ export class SyncApply {
     // 'removal' when a tombstone, mutation, later row revision or recovered
     // row applied: the cached block may show removed or replaced content,
     // so it must not be served until re-rendered.
-    if (searchDocumentsChanged) this.onSearchDocumentsChanged?.();
     if (result.applied > 0 || recovered.length > 0) {
       emitContextInvalidation('all', 'SyncApply.applyOps', removedOrRemapped ? 'removal' : 'additive', recovered.length ? undefined : {
         kinds: [...changedKinds], ...(!unknownWorkStateList ? { workStateLists: [...changedLists] } : {}),
@@ -702,6 +696,15 @@ export class SyncApply {
       logger.info('SYNC_APPLY', 'Applied a previously set-aside op on retry', entry);
     }
 
+    if (changedKinds.has('observation') || changedKinds.has('summary') || changedKinds.has('prompt') || recovered.length > 0) {
+      try {
+        this.onSearchDocumentsChanged?.();
+      } catch (error) {
+        // The cursor and rows already committed. Report the local notification
+        // failure independently so the pull still acknowledges this batch.
+        logger.error('SEARCH', 'Could not notify the local index after cloud sync', {}, error instanceof Error ? error : new Error(String(error)));
+      }
+    }
     return result;
   }
 

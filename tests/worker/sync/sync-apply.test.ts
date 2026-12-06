@@ -169,6 +169,16 @@ describe('SyncApply', () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
+  it('acknowledges a committed batch even when the local search notification throws', () => {
+    const notify = mock(() => { throw new Error('fixture search notification failed'); });
+    const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
+    const batch = [op(1, 'observation', '11', obsBody())];
+    expect(apply.applyOps(batch)).toMatchObject({ applied: 1, cursor: '1' });
+    expect(db.query('SELECT synced_at FROM observations').get()).toMatchObject({ synced_at: expect.anything() });
+    expect(apply.applyOps(batch)).toMatchObject({ applied: 0, skippedCursor: 1, cursor: '1' });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
   // ---------------------------------------------------------------------------
   // Migration v41
   // ---------------------------------------------------------------------------
