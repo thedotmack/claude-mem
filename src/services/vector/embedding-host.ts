@@ -32,7 +32,7 @@ process.on('disconnect', () => { process.kill(process.pid, 'SIGTERM'); });
 const definition = EMBEDDING_MODELS[model];
 const { revision, sha256 } = WORKER_MODEL_WEIGHTS[model];
 
-const embedder = new LocalEmbedder({ ...definition, dtype: WORKER_MODEL_FORMAT.dtype }, 1, {
+const embedder = new LocalEmbedder({ ...definition, dtype: WORKER_MODEL_FORMAT.dtype }, undefined, {
   revision,
   loadTransformers: async () => {
     const requireFromRuntime = createRequire(join(runtimeDir, 'package.json'));

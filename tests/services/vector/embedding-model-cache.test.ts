@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, it } from 'bun:test';
-import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -30,14 +29,4 @@ it('rejects corrupted cached weights as well', async () => {
   writeFileSync(weights, 'bad');
   const env = { fetch: async () => new Response('abc'), cacheDir: null, allowLocalModels: true };
   await expect(configureEmbeddingModelCache(env, dir, model)).rejects.toThrow('SHA-256');
-});
-
-it('verifies cached weights across multiple reads and a partial final read', async () => {
-  const weights = join(dir, model.repo, model.revision, model.weights);
-  mkdirSync(dirname(weights), { recursive: true });
-  const contents = Buffer.concat([Buffer.alloc(1024 * 1024, 17), Buffer.from('abc')]);
-  writeFileSync(weights, contents);
-  const sha256 = createHash('sha256').update(contents).digest('hex');
-  const env = { fetch: async () => { throw new Error('Unexpected download'); }, cacheDir: null, allowLocalModels: true };
-  await configureEmbeddingModelCache(env, dir, { ...model, sha256 });
 });

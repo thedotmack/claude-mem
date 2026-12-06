@@ -307,7 +307,7 @@ All six q8 arms passed. Both English pairs cleared baseline minus 0.01. Every ja
 
 ### Product arm
 
-The local worker uses Granite q8 with 512-token chunks and int8 vectors. The weights use revision `536a9f241cb3f02a9c5995a1e708c784bd274859` and the Granite q8 SHA-256 above. The product arm indexes the corpus with the background indexer and embedding host. It then calls `SearchManager.search` with a project filter, exercising `searchByMeaning` and the worker's keyword fusion. The run fails if a query has to use keyword search alone. The same query IDs, relevance labels, and bootstrap settings apply to all three columns.
+The local worker uses Granite q8 with int8 vectors, up to four chunks per document, and ONNX Runtime's default thread settings. The weights use revision `536a9f241cb3f02a9c5995a1e708c784bd274859` and the Granite q8 SHA-256 above. The product arm indexes the corpus with the background indexer and embedding host. It then calls `SearchManager.search` with a project filter, exercising `searchByMeaning` and the worker's keyword fusion. The run fails if a query has to use keyword search alone. The same query IDs, relevance labels, and bootstrap settings apply to all three columns.
 
 | Dataset and pair | Documents | Queries | Baseline nDCG@10 | Granite q8/int8 reference nDCG@10 | Product nDCG@10 | Product Recall@10 | Product MRR@10 | Product Δ nDCG [95% CI] |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -407,73 +407,18 @@ CLAUDE_MEM_DATA_DIR=$(mktemp -d) CLAUDE_MEM_WORKER_PORT=38998 bun scripts/eval/s
 
 The benchmark installs the runtime and downloads the model before timing. Backfill starts with a freshly seeded database and includes worker startup, model load from disk, and indexing. DB growth is the database file's increase after SQLite checkpoints the WAL.
 
-For search timing, the benchmark starts a fresh worker over the indexed database and samples its RSS before the first embedding call. Cold latency includes starting the host and answering the first HTTP search. The benchmark then warms each topic once and times 100 more HTTP searches. Host RSS is the largest sample taken during backfill, cold load, and the warm queries. The original Chroma sidecar used 371 MB resident on this Mac at idle. The embedding host releases its process memory when it exits.
+For search timing, the benchmark starts a fresh worker over the indexed database and samples its RSS before the first embedding call. Cold latency includes starting the host and answering the first HTTP search. The benchmark then warms each topic once and times 100 more HTTP searches. Host RSS is the largest sample taken during backfill, cold load, and the warm queries. The original Chroma sidecar used 371 MB resident on this Mac at idle. On a long-running install it held 755 MB, and 812 MB about two hours later, at 20 hours of uptime. The embedding host releases its process memory when it exits.
 
-Measured on an Apple M1 Max with 32 GiB of memory, macOS 27.2.1, and Bun 1.4.5. The tuning runs were serial, with fresh temporary databases.
+Measured on an Apple M1 Max with 32 GiB of memory, macOS 27.2.1, and Bun 1.4.5. The runs used separate temporary databases, and other verification jobs shared the machine during the 100,000-document backfill.
 
 | Documents | Idle worker RSS (MiB) | Active host RSS (MiB) | Warm p50 (ms) | Warm p95 (ms) | Cold first search (ms) | Backfill (docs/s) | DB growth (MiB) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | 134.7 | 698.3 | 14.0 | 16.3 | 829.2 (ready) | 198.0 | 5.59 |
-| 100,000 | 142.7 | 701.3 | 114.0 | 120.8 | 1,270.5 (ready) | 189.2 | 55.88 |
+| 10,000 | 135.3 | 719.0 | 13.2 | 17.3 | 988.8 (ready) | 275.6 | 5.59 |
+| 100,000 | 143.4 | 700.2 | 106.7 | 126.8 | 1,304.3 (ready) | 176.7 | 55.88 |
 
 The first full sort measured 235.9 ms at p95 for 100,000 documents. The released scoring loop still visits every in-scope vector and keeps a bounded set of candidates for sorting. The six product accuracy runs returned identical per-query scores after this change.
 
-### Host memory tuning
-
-The baseline used commit `552d11a17`, with ONNX Runtime defaults, an indexing batch of 32 documents, and a 512-token per-chunk cap. The indexing batch controls how many documents travel in one IPC request. The host embeds each document separately. Each trial used a fresh worker and host, a temporary database, and the same pinned q8 weights. The 10,000-document runs screened individual changes and combinations in temporary copies of the bundles. The finalists also ran at 100,000 documents, where the limits were warm p95 ≤ 150 ms and backfill ≥ 150 documents/s. Rows marked rebuilt use the output of `npm run build`. The prepacking trials passed `extra: { 'session.disable_prepacking': '1' }` to ONNX Runtime.
-
-| Setting | Documents | Peak host RSS (MiB) | Backfill (docs/s) | Warm p50 (ms) | Warm p95 (ms) | First search (ms) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Baseline | 10,000 | 711.9 | 266.9 | 14.4 | 16.7 | 972.7 |
-| Baseline | 100,000 | 709.5 | 248.8 | 117.9 | 125.1 | 2,309.2 |
-| `enableCpuMemArena: false` | 10,000 | 707.7 | 287.3 | 15.0 | 17.6 | 832.0 |
-| `enableMemPattern: false` | 10,000 | 708.3 | 279.5 | 15.3 | 22.2 | 989.6 |
-| `executionMode: 'sequential'` | 10,000 | 711.6 | 275.5 | 15.3 | 17.7 | 906.1 |
-| `intraOpNumThreads: 1` | 10,000 | 700.9 | 186.5 | 14.4 | 16.3 | 887.0 |
-| `intraOpNumThreads: 1` | 100,000 | 701.3 | 191.9 | 111.6 | 114.9 | 1,192.3 |
-| `intraOpNumThreads: 2` | 10,000 | 702.4 | 233.2 | 14.7 | 17.8 | 822.0 |
-| `intraOpNumThreads: 4` | 10,000 | 702.9 | 272.0 | 16.7 | 23.4 | 898.3 |
-| `interOpNumThreads: 1` | 10,000 | 709.5 | 279.7 | 14.8 | 17.5 | 838.5 |
-| Indexing batch 16 | 10,000 | 722.3 | 280.0 | 14.6 | 17.2 | 830.2 |
-| Indexing batch 64 | 10,000 | 719.3 | 288.3 | 14.4 | 16.4 | 864.5 |
-| 256-token document cap | 10,000 | 710.2 | 292.6 | 14.2 | 16.4 | 830.8 |
-| Arena and memory pattern off | 10,000 | 711.9 | 301.6 | 14.4 | 16.5 | 964.1 |
-| Arena and memory pattern off, intra-op 1 | 10,000 | 697.5 | 197.9 | 14.2 | 16.6 | 839.2 |
-| Arena and memory pattern off, intra-op 2 | 10,000 | 705.5 | 275.9 | 14.4 | 16.9 | 849.1 |
-| Arena and memory pattern off, intra-op 1 (rebuilt) | 10,000 | 707.7 | 200.1 | 13.8 | 16.1 | 812.1 |
-| Arena and memory pattern off, intra-op 1 (rebuilt) | 100,000 | 708.4 | 193.9 | 111.8 | 116.1 | 1,174.3 |
-| Prepacking off | 10,000 | 690.8 | 254.6 | 14.9 | 16.9 | 835.1 |
-| Prepacking off, intra-op 1 | 10,000 | 686.8 | 144.0 | 17.3 | 24.7 | 864.6 |
-| Reused 1 MiB checksum buffer | 10,000 | 684.9 | 288.2 | 14.5 | 16.8 | 813.8 |
-| Reused buffer, prepacking off | 10,000 | 693.8 | 254.6 | 15.5 | 20.1 | 923.3 |
-| Reused buffer, intra-op 1 | 10,000 | 686.8 | 193.9 | 14.1 | 16.1 | 824.5 |
-| Reused buffer (rebuilt) | 10,000 | 701.1 | 283.5 | 14.2 | 16.6 | 784.8 |
-| Reused buffer (rebuilt) | 100,000 | 703.4 | 266.1 | 112.2 | 115.5 | 1,180.5 |
-| Reused buffer, intra-op 1 (rebuilt) | 10,000 | 698.3 | 198.0 | 14.0 | 16.3 | 829.2 |
-| Reused buffer, intra-op 1 (rebuilt) | 100,000 | 701.3 | 189.2 | 114.0 | 120.8 | 1,270.5 |
-
-The worker uses `intraOpNumThreads: 1` and reuses one 1 MiB buffer to verify cached weights with SHA-256 before model load. The two one-thread finalists tied for the lowest peak at 100,000 documents at the benchmark's reported precision. At 10,000 documents, the rebuilt combination peaked at 698.3 MiB and the one-thread-only trial peaked at 700.9 MiB. The worker uses the remaining ONNX Runtime defaults, indexing batches of 32, and a 512-token chunk cap. The embedding host exits after five minutes idle.
-
-The vector check sent the same fixed sample to each host over IPC. It used 49 documents, including short runbook entries, mixed-script text, repeated words around the token boundaries, multi-chunk documents, and a blank document. The baseline produced 59 chunks. The int8 SHA-256 includes each document's little-endian chunk count followed by its quantized bytes. The scale SHA-256 covers the float64 scales in the same order, and the query SHA-256 covers four FP32 query vectors in order. Every trial at the original token cap matched all three digests.
-
-| Values hashed | SHA-256 |
-| --- | --- |
-| Document int8 vectors | `b912c9c0019a6b7ae0655c90213d7ea246376b4bf8ab7a8faedb498c7a6dbb47` |
-| Document scales | `4f0cafb56eaeab61fdd30048375f6457865a06baf75c63441f0758d20d24383f` |
-| FP32 queries | `a5dae1be385ca5ea2889ad82ff5405df4c47c920ad153b23fc07a83ae8aa705e` |
-
-A fresh six-condition product replay compared the `552d11a17` host with the rebuilt host. The ranked observation IDs and all per-query metrics matched across 4,050 labeled queries.
-
-The 256-token document cap produced 76 chunks in the same sample, with int8 SHA-256 `ce8f226e937b640ec6c59adf9dd0fb7924745e4e65637406b96985671cc6318f`. The six product evaluations met the previous 95% interval's lower bound. The intervals below add the previous Chroma-equivalent baseline score to the paired difference bounds in the product table. The shorter cap changed long-document vectors and offered little RSS benefit on the short benchmark documents, so the worker keeps the 512-token cap.
-
-| Dataset and pair | Previous product nDCG@10 | Previous 95% CI | Product nDCG@10 at 256 tokens |
-| --- | ---: | --- | ---: |
-| Memsearch en-en | 0.6914 | [0.6724, 0.7100] | 0.6830 |
-| Memsearch ja-en | 0.4305 | [0.4007, 0.4637] | 0.4187 |
-| Memsearch zh-en | 0.5055 | [0.4750, 0.5370] | 0.4973 |
-| Memsearch zh-zh | 0.6001 | [0.5694, 0.6320] | 0.5792 |
-| Memsearch ja-ja | 0.6872 | [0.6094, 0.7629] | 0.6906 |
-| LOCOMO en-en | 0.4277 | [0.4140, 0.4414] | 0.4280 |
+Runtime options did not lower the host's peak. ONNX Runtime's CPU arena and memory pattern switches, sequential execution, one to four intra-op threads, one inter-op thread, disabled prepacking, indexing batches of 16 or 64, and a 256-token chunk cap each left the 10,000-document peak between 685 and 722 MiB. Reruns of one configuration differed by up to 16 MiB. One intra-op thread cut backfill from 267 to about 190 documents per second, so the host keeps the defaults.
 
 ## Recency comparison
 
