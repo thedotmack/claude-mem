@@ -28,6 +28,7 @@ import { pageMatchingRows, streamRows } from './stream-rows.js';
 import type { DocKind } from '../vector/doc-kind.js';
 
 type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
+type ObservationFileEvidence = { id: number; files_read?: string | null; files_modified?: string | null };
 
 function compactScopeIds(rows: Iterable<{ id: number }>): { has(id: number): boolean } {
   let ids = new Float64Array(256);
@@ -1034,8 +1035,8 @@ export class SessionSearch {
     return this.db.prepare(sql).all(...params) as ObservationSearchResult[];
   }
 
-  private hasDirectChildFile(obs: ObservationSearchResult, folderPath: string): boolean {
-    const checkFiles = (filesJson: string | null): boolean => {
+  private hasDirectChildFile(obs: ObservationFileEvidence, folderPath: string): boolean {
+    const checkFiles = (filesJson: string | null | undefined): boolean => {
       if (!filesJson) return false;
       try {
         const files = JSON.parse(filesJson);
@@ -1115,20 +1116,12 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
-  findByFile(filePath: string, options: SearchOptions & { unpagedObservations?: boolean } = {}): {
-    observations: ObservationSearchResult[];
-    sessions: SessionSummarySearchResult[];
-  } {
+  private fileObservationQuery(filePath: string, options: SearchOptions, columns: string) {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'date_desc', isFolder = false, unpagedObservations, ...filters } = options;
-    const observationPage = unpagedObservations ? { limit: Number.MAX_SAFE_INTEGER, offset: 0 } : { limit, offset };
+    const { orderBy = 'date_desc', isFolder = false, ...filters } = options;
     // filePath is the file filter; a caller's own `files` filter is not added on top.
     delete filters.files;
 
-    // Folder matching removes nested descendants, so a folder query pages the
-    // matching rows (pageMatchingRows), not a guessed multiple of the broader
-    // SQL candidates.
-    const paginationSql = isFolder ? '' : 'LIMIT ? OFFSET ?';
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
 
     const filterClause = this.buildFilterClause(filters, params, 'o');
@@ -1139,49 +1132,78 @@ export class SessionSearch {
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
 
-    const observationsSql = `
-      SELECT o.*, o.discovery_tokens
+    const sql = `
+      SELECT ${columns}
       FROM observations o
       WHERE ${whereClause}
       ${orderClause}
-      ${paginationSql}
     `;
+    return { sql, params };
+  }
 
-    if (!isFolder) params.push(observationPage.limit, observationPage.offset);
+  /** Date-ordered IDs for file ranking, with exact folder matching. */
+  findFileObservationIds(filePath: string, options: SearchOptions): Set<number> {
+    const { isFolder } = options;
+    const columns = isFolder ? 'o.id, o.files_read, o.files_modified' : 'o.id';
+    const { sql, params } = this.fileObservationQuery(filePath, options, columns);
+    const statement = this.db.prepare(sql);
+    try {
+      const ids = new Set<number>();
+      for (const row of streamRows(statement, ...params) as Iterable<ObservationFileEvidence>) {
+        if (!isFolder || this.hasDirectChildFile(row, filePath)) ids.add(row.id);
+      }
+      return ids;
+    } finally {
+      statement.finalize();
+    }
+  }
 
-    const observationStatement = this.db.prepare(observationsSql);
+  findByFile(filePath: string, options: SearchOptions = {}): {
+    observations: ObservationSearchResult[];
+    sessions: SessionSummarySearchResult[];
+  } {
+    const { limit = 50, offset = 0, isFolder } = options;
+    const { sql, params } = this.fileObservationQuery(filePath, options, 'o.*');
+    if (!isFolder) params.push(limit, offset);
+    // Folder matching removes nested descendants before counting the page.
+    const observationStatement = this.db.prepare(isFolder ? sql : `${sql} LIMIT ? OFFSET ?`);
     const observations = isFolder
       ? pageMatchingRows<ObservationSearchResult>(
           observationStatement,
           params,
           obs => this.hasDirectChildFile(obs, filePath),
-          observationPage,
+          { limit, offset },
         )
       : observationStatement.all(...params) as ObservationSearchResult[];
 
+    return { observations, sessions: this.findFileSessions(filePath, options) };
+  }
+
+  findFileSessions(filePath: string, options: SearchOptions): SessionSummarySearchResult[] {
+    const { limit = 50, offset = 0, orderBy, isFolder = false } = options;
     const sessionParams: any[] = [];
-    const sessionFilters = { ...filters };
-    delete sessionFilters.type; 
+    const paginationSql = isFolder ? '' : 'LIMIT ? OFFSET ?';
+    const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
 
     const baseConditions: string[] = [];
     // Gate P2-16 — summaries merged into the project (an adopted worktree's)
     // count, as they do for observations above and on every other read path.
-    const sessionProjects = scopedProjects(sessionFilters);
+    const sessionProjects = scopedProjects(options);
     if (sessionProjects.length > 0) {
       const scope = projectScopeSql('s', sessionProjects, { includeMerged: true });
       baseConditions.push(scope.sql);
       sessionParams.push(...scope.params);
     }
 
-    if (sessionFilters.platformSource) {
+    if (options.platformSource) {
       baseConditions.push(
         `COALESCE(NULLIF((SELECT s2.platform_source FROM sdk_sessions s2 WHERE s2.memory_session_id = s.memory_session_id), ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`
       );
-      sessionParams.push(normalizePlatformSource(sessionFilters.platformSource));
+      sessionParams.push(normalizePlatformSource(options.platformSource));
     }
 
-    if (sessionFilters.dateRange) {
-      const { start, end } = sessionFilters.dateRange;
+    if (options.dateRange) {
+      const { start, end } = options.dateRange;
       if (start != null && start !== '') {
         baseConditions.push('s.created_at_epoch >= ?');
         sessionParams.push(resolveDateBound(start, 'start'));
@@ -1206,7 +1228,7 @@ export class SessionSearch {
     if (!isFolder) sessionParams.push(limit, offset);
 
     const sessionStatement = this.db.prepare(sessionsSql);
-    const sessions = isFolder
+    return isFolder
       ? pageMatchingRows<SessionSummarySearchResult>(
           sessionStatement,
           sessionParams,
@@ -1214,8 +1236,6 @@ export class SessionSearch {
           { limit, offset },
         )
       : sessionStatement.all(...sessionParams) as SessionSummarySearchResult[];
-
-    return { observations, sessions };
   }
 
   findByType(
