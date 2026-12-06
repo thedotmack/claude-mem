@@ -31,14 +31,14 @@ function dayWords(date: Date, locale: Locale, withYear = false): string {
 /** French, Brazilian Portuguese, Russian and Japanese use a 24-hour clock. English writes am/pm in lower case. */
 function clockWords(date: Date, locale: Locale): string {
   const use24HourClock = locale === 'fr' || locale === 'pt-BR' || locale === 'ru' || locale === 'ja'
-  const clock = new Intl.DateTimeFormat(locale === 'ja' ? 'ja-JP' : locale, { hour: use24HourClock ? '2-digit' : 'numeric', minute: '2-digit', hour12: !use24HourClock }).format(date)
+  const clock = new Intl.DateTimeFormat(locale, { hour: use24HourClock ? '2-digit' : 'numeric', minute: '2-digit', hour12: !use24HourClock }).format(date)
   return locale === 'en' ? clock.replace(/\s?(AM|PM)$/, (_, half: string) => ` ${half.toLowerCase()}`) : clock
 }
 
 /** A day and a time together, joined in the reader's language: "Nov 14, 3:10 pm"; Korean "11월 14일 오후 3:10". */
 const dayAndTime = (day: string, time: string) => interpolate(t('{date}, {time}'), { date: day, time })
 
-const fullStamp = (date: Date, locale: Locale) => new Intl.DateTimeFormat(locale === 'ja' ? 'ja-JP' : locale, {
+const fullStamp = (date: Date, locale: Locale) => new Intl.DateTimeFormat(locale, {
   dateStyle: 'full',
   timeStyle: 'long',
   ...(locale === 'ja' ? { hour12: false } : {}),
@@ -101,7 +101,7 @@ export function clockDay(iso: string, now: number = Date.now()): { short: string
 export function todayWords(now: number = Date.now()): { short: string; iso: string } {
   const date = new Date(now)
   const locale = getLocale()
-  const day = new Intl.DateTimeFormat(locale === 'ja' ? 'ja-JP' : locale, { weekday: 'short', month: 'short', day: 'numeric' }).format(date)
+  const day = new Intl.DateTimeFormat(locale, { weekday: 'short', month: 'short', day: 'numeric' }).format(date)
   const short = locale === 'ja' ? day.replace('(', '（').replace(')', '）') : day
   const iso = [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part, index) => String(part).padStart(index === 0 ? 4 : 2, '0')).join('-')
   return { short, iso }

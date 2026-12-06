@@ -21,6 +21,15 @@ describe('Japanese UI glossary', () => {
     expect(settingsJa['Saved context preview']).toContain('引き継ぐ内容');
   });
 
+  it('keeps the Cloud Sync handoff note title verbatim in My Work', () => {
+    const title = 'Cloud Sync handoff';
+    const entries = Object.entries(myworkJa).filter(([english]) => english.includes(title));
+    expect(entries.length).toBeGreaterThan(0);
+    for (const [english, japanese] of entries) {
+      expect(japanese, english).toContain(title);
+    }
+  });
+
   for (const [name, catalog] of Object.entries({ viewerJa, settingsJa, setupJa, myworkJa })) {
     it(`${name} uses the glossary for UI labels`, () => {
       for (const [english, japanese] of Object.entries(glossary)) {

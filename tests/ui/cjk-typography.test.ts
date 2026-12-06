@@ -11,19 +11,20 @@ for (const [name, css] of [
 ] as const) {
   const japaneseRules: postcss.Rule[] = [];
   postcss.parse(css).walkRules(/:lang\(ja\)/, rule => { japaneseRules.push(rule); });
+  const declarations = japaneseRules.flatMap(rule => rule.nodes.filter(node => node.type === 'decl'));
+  const fallback = declarations.find(node => node.prop === '--japanese-font-fallbacks')?.value ?? '';
+  const serifRules = japaneseRules.filter(rule => rule.selector.includes('[data-font="serif"]'));
 
   it(`${name} uses Japanese line breaking and keeps heading phrases together`, () => {
-    const declarations = japaneseRules.flatMap(rule => rule.nodes.filter(node => node.type === 'decl'));
     expect(declarations.some(node => node.prop === 'line-break' && node.value === 'strict')).toBe(true);
     expect(declarations.some(node => node.prop === 'word-break' && node.value === 'auto-phrase')).toBe(true);
   });
 
-  it(`${name} prefers Japanese faces in all Japanese font choices`, () => {
+  it(`${name} prefers Japanese faces in the default, sans and mono choices`, () => {
     const japaneseFonts = ['Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'Yu Gothic UI', 'Noto Sans JP', 'Meiryo'];
-    const declarations = japaneseRules.flatMap(rule => rule.nodes.filter(node => node.type === 'decl'));
-    const fallback = declarations.find(node => node.prop === '--japanese-font-fallbacks')?.value ?? '';
-    const stacks = declarations.filter(node => node.prop === '--font-sans');
-    expect(stacks).toHaveLength(4);
+    const stacks = declarations.filter(node => node.prop === '--font-sans'
+      && !serifRules.some(rule => rule.nodes.includes(node)));
+    expect(stacks).toHaveLength(3);
 
     for (const stack of stacks) {
       const names = stack.value.replace('var(--japanese-font-fallbacks)', fallback)
@@ -33,5 +34,13 @@ for (const [name, css] of [
       const firstChineseFont = names.findIndex(font => /\b(SC|TC)\b/.test(font));
       if (firstChineseFont >= 0) expect(names.indexOf('Meiryo')).toBeLessThan(firstChineseFont);
     }
+  });
+
+  it(`${name} prefers Japanese serif faces in the serif choice`, () => {
+    const stacks = serifRules.flatMap(rule => rule.nodes.filter(node => node.type === 'decl' && node.prop === '--font-sans'));
+    expect(stacks).toHaveLength(1);
+    const stack = stacks[0].value.replace('var(--japanese-font-fallbacks)', fallback);
+    expect(stack).toMatch(/['"]Hiragino Mincho ProN['"]\s*,(?:[^,]*,)*\s*serif\s*$/);
+    expect(stack).not.toContain('Hiragino Sans');
   });
 }

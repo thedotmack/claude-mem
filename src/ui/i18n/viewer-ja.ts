@@ -193,7 +193,7 @@ export const viewerJa: Record<string, string> = {
   'Loading {type} timed out. Try again.': '{type}の読み込みがタイムアウトしました。もう一度お試しください。',
   'Cancel': 'キャンセル',
   'Copied': 'コピーしました',
-  'Dismiss': '閉じる',
+  'Dismiss': '非表示にする',
   'Facts': '要点',
   'Narrative': '経緯',
   'Show all {count}': '全{count}件を表示',
