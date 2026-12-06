@@ -67,3 +67,23 @@ it('yields during backfill, keeps writes in sync across the cursor and resumes a
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+it('still finds substring matches if the optional index cannot be written', async () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const session = store.createSDKSession('full-content', 'test-project', 'prompt');
+    store.ensureMemorySessionIdRegistered(session, 'full-memory');
+    const search = new SessionSearch(store.db);
+    store.storeObservation('full-memory', 'test-project', {
+      type: 'discovery', title: 'prematchingpost', subtitle: null,
+      narrative: Array.from({ length: 28_000 }, (_, i) => i.toString(36).padStart(5, '0')).join(' '),
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1);
+    const { page_count } = store.db.query<{ page_count: number }, []>('PRAGMA page_count').get()!;
+    store.db.run(`PRAGMA max_page_count = ${page_count}`);
+    await expect(search.initializeObservationSubstringIndex()).rejects.toMatchObject({ code: 'SQLITE_FULL' });
+    expect(search.searchObservations('matching', { viewerSearch: true }).map(row => row.title)).toEqual(['prematchingpost']);
+  } finally {
+    store.close();
+  }
+});
