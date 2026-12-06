@@ -20,6 +20,7 @@ import { SessionStore } from '../../../sqlite/SessionStore.js';
 import { logger } from '../../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../../shared/platform-source.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { epochMs } from '../../../../ui/epoch-ms.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from '../project-where-filter.js';
 import { scopeRowIdsFor } from '../scope-row-ids.js';
 
@@ -63,6 +64,7 @@ export class ChromaSearchStrategy {
       ignoreDefaultRecencyWindow = false,
       keepCandidateWindow = false,
       fixedCandidateWindow = false,
+      viewerSearch = false,
     } = options;
 
     if (!query) {
@@ -84,7 +86,7 @@ export class ChromaSearchStrategy {
       searchObservations, searchSessions, searchPrompts,
       obsType, concepts, files, orderBy, limit, offset, project,
       projects: readKeys.length > 0 ? readKeys : undefined,
-      platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow, fixedCandidateWindow,
+      platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow, fixedCandidateWindow, viewerSearch,
     });
   }
 
@@ -108,6 +110,7 @@ export class ChromaSearchStrategy {
       ignoreDefaultRecencyWindow: boolean;
       keepCandidateWindow: boolean;
       fixedCandidateWindow: boolean;
+      viewerSearch: boolean;
     }
   ): Promise<StrategySearchResult> {
     const offset = Number(options.offset);
@@ -124,7 +127,8 @@ export class ChromaSearchStrategy {
     const observationCache = new Map<number, ObservationSearchResult | undefined>();
     const sessionCache = new Map<number, SessionSummarySearchResult | undefined>();
     const promptCache = new Map<number, UserPromptSearchResult | undefined>();
-    const acceptsDate = this.recencyFilter(options.dateRange, options.ignoreDefaultRecencyWindow);
+    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
+    const acceptsDate = this.recencyFilter(options.dateRange, options.ignoreDefaultRecencyWindow, readEpoch);
     let results: SearchResults = { observations: [], sessions: [], prompts: [] };
     let budgetReached = false;
     const sqlOptions = {
@@ -149,11 +153,11 @@ export class ChromaSearchStrategy {
       const categorized = this.categorizeByDocType(chromaResults, options);
       results = {
         observations: this.hydrateCandidates(categorized.obsIds, observationCache, ids =>
-          this.sessionStore.getObservationsByIds(ids, { ...sqlOptions, type: options.obsType, concepts: options.concepts, files: options.files }), options.orderBy, acceptsDate),
+          this.sessionStore.getObservationsByIds(ids, { ...sqlOptions, type: options.obsType, concepts: options.concepts, files: options.files }), options.orderBy, acceptsDate, readEpoch),
         sessions: this.hydrateCandidates(categorized.sessionIds, sessionCache, ids =>
-          this.sessionStore.getSessionSummariesByIds(ids, sqlOptions), options.orderBy, acceptsDate),
+          this.sessionStore.getSessionSummariesByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
         prompts: this.hydrateCandidates(categorized.promptIds, promptCache, ids =>
-          this.sessionStore.getUserPromptsByIds(ids, sqlOptions), options.orderBy, acceptsDate),
+          this.sessionStore.getUserPromptsByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
       };
       // Each requested category is paged independently. A full prompt page
       // cannot make a partial observation or summary page sufficient.
@@ -191,7 +195,8 @@ export class ChromaSearchStrategy {
     cache: Map<number, T | undefined>,
     hydrate: (ids: number[]) => T[],
     orderBy: 'relevance' | 'date_desc' | 'date_asc',
-    acceptsDate: (row: T) => boolean
+    acceptsDate: (row: T) => boolean,
+    readEpoch: (epoch: number) => number,
   ): T[] {
     const unseen = ids.filter(id => !cache.has(id));
     for (let offset = 0; offset < unseen.length; offset += 500) {
@@ -207,8 +212,8 @@ export class ChromaSearchStrategy {
       return row ? [row] : [];
     });
     if (orderBy !== 'relevance') rows.sort((a, b) => orderBy === 'date_asc'
-      ? a.created_at_epoch - b.created_at_epoch || a.id - b.id
-      : b.created_at_epoch - a.created_at_epoch || b.id - a.id);
+      ? readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id
+      : readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id);
     return rows;
   }
 
@@ -237,7 +242,8 @@ export class ChromaSearchStrategy {
 
   private recencyFilter(
     dateRange: DateRange | undefined,
-    ignoreDefaultRecencyWindow: boolean
+    ignoreDefaultRecencyWindow: boolean,
+    readEpoch: (epoch: number) => number = epoch => epoch,
   ): (row: { created_at_epoch: number }) => boolean {
     let startEpoch: number | undefined;
     let endEpoch: number | undefined;
@@ -253,9 +259,11 @@ export class ChromaSearchStrategy {
       startEpoch = Date.now() - this.defaultRecencyWindowMs;
     }
 
-    return row => row.created_at_epoch != null
-      && (startEpoch === undefined || row.created_at_epoch >= startEpoch)
-      && (endEpoch === undefined || row.created_at_epoch <= endEpoch);
+    return row => {
+      if (row.created_at_epoch == null) return false;
+      const epoch = readEpoch(row.created_at_epoch);
+      return (startEpoch === undefined || epoch >= startEpoch) && (endEpoch === undefined || epoch <= endEpoch);
+    };
   }
 
   private categorizeByDocType(

@@ -299,7 +299,7 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
               icon={<><MoreHorizontalIcon size={18} /><span>{t('Record actions')}</span></>}>
               {close => (
                 <>
-                  <CopyMenuItem label={interpolate(t('Copy id #{id}'), { id: item.id })} text={() => String(item.id)} />
+                  <CopyMenuItem label={interpolate(t('Copy id #{id}'), { id: item.id })} text={() => `#${item.id}`} />
                   {deleteType && rowDeletion && (
                     <>
                       <MenuSeparator />

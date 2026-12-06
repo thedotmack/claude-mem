@@ -121,6 +121,9 @@ async function withViewer(supported: boolean | 'degraded' | 'stream', width: num
         if (errorAttempts++ === 0) await Bun.sleep(800);
         return Response.json({ ...empty, observations: [observation(9, 'Retried request')] });
       }
+      if (query === '#1') {
+        return Response.json({ ...empty, observations: [observation(1, 'Loaded timeline row')] });
+      }
       if (query === 'retry' && errorAttempts++ === 0) return new Response(null, { status: 503 });
       if (query === '' && searchParams.has('dateStart')) {
         return Response.json({ ...empty, observations: [observation(2, 'Within date range')] });
@@ -254,6 +257,26 @@ browserIt('supports browsers without AbortSignal combinators and retries a timed
     await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Retry').click()`);
     await until(page, `${titles}.includes("Retried request")`, 'the successful retry');
     expect(requests.map(request => request.get('offset'))).toEqual(['0', '0']);
+  });
+}, 15_000);
+
+browserIt('pastes the copied record id into whole-memory search', async () => {
+  await withViewer(true, 1440, async (page, requests) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: async text => { window.copiedRecordId = text; } },
+    })`);
+    await page.evaluate('document.querySelector(".mem-record-row").click()');
+    await until(page, '!!document.querySelector(".mem-record-menu")', 'the record actions');
+    await page.evaluate('document.querySelector(".mem-record-menu").click()');
+    const copy = `Array.from(document.querySelectorAll('[role=menuitem]')).find(item => item.textContent === 'Copy id #1')`;
+    await until(page, `!!${copy}`, 'the copy action');
+    await page.evaluate(`${copy}.click()`);
+    await until(page, 'window.copiedRecordId !== undefined', 'the copied id');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: await page.evaluate('window.copiedRecordId') });
+    await until(page, `${titles}.includes("Loaded timeline row")`, 'the copied record');
+    expect(requests.map(request => request.get('query'))).toEqual(['#1']);
   });
 }, 15_000);
 

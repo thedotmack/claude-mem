@@ -91,6 +91,36 @@ it('filters saved rows by date without a search term', async () => {
   expect(result.prompts).toEqual([]);
 });
 
+it('filters and orders mixed seconds and milliseconds in both viewer search paths', async () => {
+  const seconds = (epoch: number) => epoch / 1000;
+  const { id: included } = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Custom newest'").get()!;
+  const { id: excluded } = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Known'").get()!;
+  store.db.run('UPDATE observations SET created_at_epoch = created_at_epoch / 1000 WHERE id IN (?, ?)', [included, excluded]);
+  store.db.run("UPDATE session_summaries SET created_at_epoch = created_at_epoch / 1000 WHERE project = 'alpha'");
+  store.db.run('UPDATE user_prompts SET created_at_epoch = ?', [seconds(oldest + 1000)]);
+  const day = `${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01`;
+  for (const bounds of ['', '&dateStart=2024-01-01']) {
+    const result = await (await fetch(day + bounds)).json();
+    expect(result.observations.map((row: { title: string }) => row.title)).toEqual(['Custom newest', 'Custom oldest']);
+    expect(result.sessions).toMatchObject([{ project: 'alpha' }]);
+    expect(result.prompts).toMatchObject([{ project: 'alpha' }]);
+  }
+
+  const search = manager({ async queryChroma() {
+    return {
+      ids: [excluded, included],
+      distances: [0.1, 0.1],
+      metadatas: [excluded, included].map(id => ({ sqlite_id: id, doc_type: 'observation' })),
+    };
+  } });
+  for (const bounds of [{}, { dateStart: '2024-01-01' }]) {
+    const result = await search.search({
+      query: 'semantic-only', format: 'json', type: 'observations', dateEnd: '2024-01-01', ...bounds,
+    }, undefined, { viewer: true });
+    expect(result.observations).toMatchObject([{ id: included, matchedBy: 'meaning' }]);
+  }
+});
+
 it('keeps repeated observation types when Other is selected', async () => {
   store.db.query("UPDATE observations SET type = 'bugfix' WHERE title = 'Known'").run();
   store.db.query("UPDATE observations SET type = 'feature' WHERE title = 'Custom newest'").run();
@@ -106,18 +136,27 @@ it('keeps repeated document categories when Other has no observation types to se
   expect(result.prompts).toEqual([]);
 });
 
-it('looks up copied IDs exactly across each selected kind within the project', async () => {
+it('prioritizes copied ids within the project and pages text mentions without duplicates', async () => {
   const id = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Known'").get()!.id;
-  const result = await (await fetch(`${url}?query=%23${id}&viewer=true&format=json&project=alpha`)).json();
-  expect(result.observations).toMatchObject([{ id, title: 'Known' }]);
+  store.db.query('UPDATE observations SET narrative = ? WHERE project = ?').run(`See #${id} for context`, 'alpha');
+  const base = `${url}?query=%23${id}&viewer=true&format=json&project=alpha&limit=1`;
+  const result = await (await fetch(base)).json();
+  expect(result.observations).toMatchObject([{ id, title: 'Known', matchedBy: 'keyword' }]);
   expect(result.sessions).toMatchObject([{ id, project: 'alpha' }]);
   expect(result.prompts).toMatchObject([{ id, project: 'alpha' }]);
-  for (const row of [...result.observations, ...result.sessions, ...result.prompts]) {
-    expect(row.matchedBy).toBeUndefined();
-  }
-  expect(result.meaningSearch).toBeUndefined();
+  expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[0]);
+  const rest = await Promise.all([1, 2, 3].map(async offset =>
+    (await (await fetch(`${base}&offset=${offset}`)).json()).observations.map((row: { title: string }) => row.title)));
+  expect(rest).toEqual([['Custom newest'], ['Custom oldest'], []]);
   const other = await (await fetch(`${url}?query=%23${id}&viewer=true&format=json&project=beta&type=observations`)).json();
   expect(other.observations).toEqual([]);
+  const bare = await (await fetch(`${url}?query=${id}&viewer=true&format=json&project=alpha`)).json();
+  expect(bare.observations).toHaveLength(3);
+  expect(bare.sessions).toEqual([]);
+  expect(bare.prompts).toEqual([]);
+  store.db.query("UPDATE observations SET narrative = 'See #6809 for details' WHERE title = 'Custom oldest'").run();
+  const mention = await (await fetch(`${url}?query=%236809&viewer=true&format=json`)).json();
+  expect(mention.observations).toMatchObject([{ title: 'Custom oldest' }]);
 });
 
 it('reports a capped semantic window even when filters leave no visible candidate', async () => {

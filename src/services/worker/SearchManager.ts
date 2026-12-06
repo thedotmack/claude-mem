@@ -18,6 +18,7 @@ import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
+import { epochMs } from '../../ui/epoch-ms.js';
 import { formatDate, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
@@ -441,10 +442,11 @@ export class SearchManager {
     scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean }
   ): Promise<SearchResults> {
     const limit = options.limit || SEARCH_CONSTANTS.DEFAULT_LIMIT;
+    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
     const byDate = (a: { id: number; created_at_epoch: number }, b: { id: number; created_at_epoch: number }) =>
       dateOrder === 'date_desc'
-        ? b.created_at_epoch - a.created_at_epoch || b.id - a.id
-        : a.created_at_epoch - b.created_at_epoch || a.id - b.id;
+        ? readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id
+        : readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id;
     const mergeByDate = <T extends { id: number; created_at_epoch: number }>(chromaRows: T[], keywordRows: T[]): T[] => {
       const rowsById = new Map<number, T>();
       for (const row of [...chromaRows, ...keywordRows]) {
@@ -571,13 +573,19 @@ export class SearchManager {
     const searchSessions = isCategoryRequested(category, 'sessions');
     const searchPrompts = isCategoryRequested(category, 'prompts');
     const keywordOnly = viewer && args.viewer_keyword_only === 'true';
-    const recordId = viewer && typeof query === 'string' ? /^#(\d+)$/u.exec(query.trim()) : null;
-    const textSearch = Boolean(query && !recordId);
-    // A copied card ID is an exact lookup within the selected kinds and scope.
+    const recordId = viewer && typeof query === 'string' ? Number(/^#(\d+)$/u.exec(query.trim())?.[1]) : NaN;
+    const exactId = Number.isSafeInteger(recordId);
+    const textSearch = Boolean(query);
     delete options.recordId;
     delete options.viewerSearch;
-    if (recordId) options.recordId = Number(recordId[1]);
     if (viewer) options.viewerSearch = true;
+    const pageOffset = Number(options.offset ?? 0);
+    const pageLimit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    if (exactId) {
+      // A copied id takes priority within each kind. Page after merging with text results.
+      options.offset = 0;
+      options.limit = pageOffset + pageLimit;
+    }
 
     if (!textSearch) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
@@ -715,6 +723,23 @@ export class SearchManager {
         const message = this.chromaSync ? 'FTS5 fallback search failed after a Chroma error' : 'FTS5 fallback search failed';
         logger.error('WORKER', message, {}, errorObject);
         chromaFailed = true;
+      }
+    }
+
+    if (exactId) {
+      const exactOptions = { ...options, recordId, limit: 1, offset: 0 };
+      const pageWithExact = <T extends { id: number }>(exact: T[], text: T[]) =>
+        [...exact, ...text.filter(row => row.id !== exact[0]?.id)].slice(pageOffset, pageOffset + pageLimit);
+      if (searchObservations) {
+        observations = pageWithExact(this.sessionSearch.searchObservations(undefined, {
+          ...exactOptions, type: effectiveObsType, concepts, files,
+        }), observations);
+      }
+      if (searchSessions) {
+        sessions = pageWithExact(this.sessionSearch.searchSessions(undefined, exactOptions), sessions);
+      }
+      if (searchPrompts) {
+        prompts = pageWithExact(this.sessionSearch.searchUserPrompts(undefined, exactOptions), prompts);
       }
     }
 
