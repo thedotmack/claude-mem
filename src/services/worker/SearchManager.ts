@@ -16,6 +16,7 @@ import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
+import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import { formatDate, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
@@ -53,6 +54,11 @@ export interface SearchTelemetryEnvelope {
 }
 
 type ObservationSearchState = { status: 'not_requested' | 'success_empty' | 'success_nonempty' | 'error' };
+
+function viewerMatches<T extends { id: number }>(rows: T[], semanticRows: T[] | undefined) {
+  const semanticIds = new Set(semanticRows?.map(row => row.id));
+  return rows.map(row => ({ ...row, matchedBy: (semanticIds.has(row.id) ? 'meaning' : 'keyword') satisfies MemorySearchMatch }));
+}
 
 export class SearchManager {
   private orchestrator: SearchOrchestrator;
@@ -473,13 +479,13 @@ export class SearchManager {
   async search(
     args: any,
     telemetryOut?: SearchTelemetryEnvelope,
-    { recencyWindow = false }: { recencyWindow?: boolean } = {}
+    { recencyWindow = false, viewer = false }: { recencyWindow?: boolean; viewer?: boolean } = {}
   ): Promise<any> {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
     const state: ObservationSearchState = { status: 'not_requested' };
-    const result = await this.searchMemory(args, telemetryOut, state, recencyWindow);
+    const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
@@ -516,7 +522,8 @@ export class SearchManager {
     args: any,
     telemetryOut: SearchTelemetryEnvelope | undefined,
     state: ObservationSearchState,
-    recencyWindow: boolean
+    recencyWindow: boolean,
+    viewer = false
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
@@ -536,6 +543,7 @@ export class SearchManager {
     let chromaSupplementStrategy: StrategySearchResult['strategy'] = 'chroma';
     let fusedWithKeywords = false;
     let chromaFailureReason: { message: string; isConnectionError: boolean } | null = null;
+    let semanticMatches: SearchResults | undefined;
 
     // `type` historically doubles as a document-category selector
     // ('observations' | 'sessions' | 'prompts'). But it is documented in the
@@ -619,6 +627,7 @@ export class SearchManager {
       // A SQLite refill failure must escape, just as in SearchOrchestrator;
       // retrying it as a Chroma failure can silently discard semantic matches.
       if (chromaResult) {
+        if (viewer) semanticMatches = chromaResult.results;
         // Same policies as the orchestrator pipeline. Relevance order fuses Chroma's rows
         // with the keyword rows, as the server's hybrid search does. Date order refills
         // every requested category Chroma left empty, then unions keyword matches by date below.
@@ -686,7 +695,7 @@ export class SearchManager {
       } catch (ftsError) {
         const errorObject = ftsError instanceof Error ? ftsError : new Error(String(ftsError));
         // The exporter can replace an existing archive only after all requested reads succeed.
-        if (format === 'export') throw errorObject;
+        if (format === 'export' || viewer) throw errorObject;
         const message = this.chromaSync ? 'FTS5 fallback search failed after a Chroma error' : 'FTS5 fallback search failed';
         logger.error('WORKER', message, {}, errorObject);
         chromaFailed = true;
@@ -738,9 +747,9 @@ export class SearchManager {
 
     if (format === 'json' || format === 'export') {
       return {
-        observations,
-        sessions,
-        prompts,
+        observations: viewer ? viewerMatches(observations, semanticMatches?.observations) : observations,
+        sessions: viewer ? viewerMatches(sessions, semanticMatches?.sessions) : sessions,
+        prompts: viewer ? viewerMatches(prompts, semanticMatches?.prompts) : prompts,
         totalResults,
         query: query || ''
       };

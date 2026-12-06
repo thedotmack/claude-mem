@@ -476,6 +476,7 @@ export class WorkerService implements WorkerRef {
       getInitializationComplete: () => this.initializationCompleteFlag,
       initPhaseSource: this.initPhaseTracker,
       getMcpReady: () => this.mcpReady,
+      memorySearch: true,
       getDependencyHealth: () => snapshotDependencyHealth(),
       getChromaCrashState: () => this.chromaMcpManager
         ? { ...this.chromaMcpManager.getCrashState(), collectionDrop: ChromaSync.getLastCollectionDrop() }

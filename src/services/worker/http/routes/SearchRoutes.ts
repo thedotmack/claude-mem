@@ -5,6 +5,8 @@ import path from 'path';
 import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
+import { SEARCH_CATEGORIES } from '../../search/types.js';
+import { KNOWN_OBSERVATION_TYPES } from '../../../../ui/memory-search-contract.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
@@ -258,7 +260,27 @@ export class SearchRoutes extends BaseRouteHandler {
     // envelope survives even if response serialization fails afterwards.
     const searchTelemetry: SearchTelemetryEnvelope = {};
     res.locals.searchTelemetry = searchTelemetry;
-    const result = await this.searchManager.search(this.searchArgsFromRequest(req), searchTelemetry);
+    const args = this.searchArgsFromRequest(req);
+    const viewer = args.format === 'json' && args.viewer === 'true';
+    if (viewer && args.obs_other === 'true') {
+      // Other covers custom types, including types whose records have never been loaded by the viewer.
+      const other = (this.searchManager.getSessionStore().db.query('SELECT DISTINCT type FROM observations').all() as { type: string }[])
+        .map(row => row.type).filter(type => !KNOWN_OBSERVATION_TYPES.has(type));
+      const selected = typeof args.obs_type === 'string' ? args.obs_type.split(',').map((type: string) => type.trim()).filter(Boolean) : [];
+      args.obs_type = [...selected, ...other];
+      if (!args.obs_type.length) {
+        const types = typeof args.type === 'string' ? args.type.split(',') : [];
+        const remaining = SEARCH_CATEGORIES.filter(type => type !== 'observations' && (!types.length || types.includes('all') || types.includes(type)));
+        if (!remaining.length) {
+          res.json({ observations: [], sessions: [], prompts: [], query: args.query || '', totalResults: 0 });
+          return;
+        }
+        args.type = remaining;
+      }
+    }
+    const result = viewer
+      ? await this.searchManager.search(args, searchTelemetry, { viewer })
+      : await this.searchManager.search(args, searchTelemetry);
     res.json(result);
   });
 

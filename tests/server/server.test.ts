@@ -158,6 +158,14 @@ describe('Server', () => {
       expect(typeof body.platform).toBe('string');
       expect(body.pid).toBeDefined();
       expect(typeof body.pid).toBe('number');
+      expect(body.capabilities?.memorySearch).toBeUndefined();
+    });
+
+    it('advertises JSON memory search when the host provides it', async () => {
+      server = new Server({ ...mockOptions, memorySearch: true });
+      const testPort = await listenOnEphemeralPort(server);
+      const body = await (await fetch(`http://127.0.0.1:${testPort}/api/health`)).json();
+      expect(body.capabilities).toMatchObject({ memorySearch: true });
     });
 
     it('should reflect initialization state changes', async () => {

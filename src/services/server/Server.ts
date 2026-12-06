@@ -132,6 +132,7 @@ export interface ServerOptions {
   onRestart: () => Promise<void>;
   workerPath: string;
   runtime?: string;
+  memorySearch?: true;
   getAiStatus: () => AiStatus;
   getDependencyHealth?: () => DependencyHealthSnapshot;
   getChromaCrashState?: () => ChromaCrashState | undefined;
@@ -542,6 +543,7 @@ export class Server {
       res.status(queueDegraded ? 503 : 200).json({
         status: queueDegraded ? 'degraded' : 'ok',
         ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
+        ...(this.options.memorySearch ? { capabilities: { memorySearch: true } } : {}),
         version: BUILT_IN_VERSION,
         uptime: getUptimeSeconds(this.startTime),
         managed: process.env.CLAUDE_MEM_MANAGED === 'true',
