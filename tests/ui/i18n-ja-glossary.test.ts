@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { viewerJa } from '../../src/ui/i18n/viewer-ja';
 import { settingsJa } from '../../src/ui/i18n/settings-ja';
+import { setupJa } from '../../src/ui/i18n/setup-ja';
+import { myworkJa } from '../../src/ui/i18n/mywork-ja';
 
 const glossary = {
   Settings: '設定',
@@ -14,7 +16,7 @@ const glossary = {
 };
 
 describe('Japanese UI glossary', () => {
-  for (const [name, catalog] of Object.entries({ viewerJa, settingsJa })) {
+  for (const [name, catalog] of Object.entries({ viewerJa, settingsJa, setupJa, myworkJa })) {
     it(`${name} uses the glossary for UI labels`, () => {
       for (const [english, japanese] of Object.entries(glossary)) {
         if (english in catalog) expect(catalog[english], english).toBe(japanese);

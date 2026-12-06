@@ -28,6 +28,8 @@ import { setupRu } from '../src/ui/i18n/setup-ru.ts';
 import { settingsRu } from '../src/ui/i18n/settings-ru.ts';
 import { viewerJa } from '../src/ui/i18n/viewer-ja.ts';
 import { settingsJa } from '../src/ui/i18n/settings-ja.ts';
+import { setupJa } from '../src/ui/i18n/setup-ja.ts';
+import { myworkJa } from '../src/ui/i18n/mywork-ja.ts';
 import { MEMORY_PLACE, MY_WORK_PLACES } from '../src/ui/app-places.ts';
 
 const UI_ROOT = fileURLToPath(new URL('../src/ui/', import.meta.url));
@@ -122,7 +124,7 @@ describe('UI language catalogs', () => {
     viewerFr, myworkFr, setupFr, settingsFr,
     viewerPtBr, myworkPtBr, setupPtBr, settingsPtBr,
     viewerRu, myworkRu, setupRu, settingsRu,
-    viewerJa, settingsJa,
+    viewerJa, myworkJa, setupJa, settingsJa,
   })) {
     it(`${name} has nonempty translations and preserves interpolation placeholders`, () => {
       assert.ok(Object.keys(catalog).length > 0);
@@ -140,7 +142,7 @@ describe('UI language catalogs', () => {
     ['viewerFr', viewerFr, viewerZh], ['myworkFr', myworkFr, myworkZh], ['setupFr', setupFr, setupZh], ['settingsFr', settingsFr, settingsZh],
     ['viewerPtBr', viewerPtBr, viewerZh], ['myworkPtBr', myworkPtBr, myworkZh], ['setupPtBr', setupPtBr, setupZh], ['settingsPtBr', settingsPtBr, settingsZh],
     ['viewerRu', viewerRu, viewerZh], ['myworkRu', myworkRu, myworkZh], ['setupRu', setupRu, setupZh], ['settingsRu', settingsRu, settingsZh],
-    ['viewerJa', viewerJa, viewerZh], ['settingsJa', settingsJa, settingsZh],
+    ['viewerJa', viewerJa, viewerZh], ['myworkJa', myworkJa, myworkZh], ['setupJa', setupJa, setupZh], ['settingsJa', settingsJa, settingsZh],
   ] as const) {
     it(`${name} translates exactly the strings its Chinese catalog does`, () => {
       assert.deepEqual(Object.keys(localized).sort(), Object.keys(chinese).sort());
@@ -163,7 +165,7 @@ describe('UI language catalogs', () => {
   // search cannot see: every My Work catalog, Turkish included, has them.
   it('every place in the bar has its words in every My Work catalog', () => {
     const words = [...MY_WORK_PLACES.flatMap(place => [place.label, place.shortLabel]), MEMORY_PLACE.label];
-    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr })) {
+    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr, myworkJa })) {
       assert.deepEqual(words.filter(word => !(word in catalog)), [], name);
     }
   });
@@ -188,7 +190,7 @@ describe('UI language catalogs', () => {
     [viewerFr, myworkFr, setupFr, settingsFr],
     [viewerPtBr, myworkPtBr, setupPtBr, settingsPtBr],
     [viewerRu, myworkRu, setupRu, settingsRu],
-    [viewerJa, settingsJa],
+    [viewerJa, myworkJa, setupJa, settingsJa],
   ]) {
     it('shared English phrases have the same translation across catalogs', () => {
       const seen = new Map<string, string>();
