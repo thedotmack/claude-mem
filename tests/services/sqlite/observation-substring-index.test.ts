@@ -79,35 +79,7 @@ for (const indexed of [false, true]) {
     }
   });
 
-  it(`widens viewer queries to decoded facts and concepts with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
-    const store = new SessionStore(':memory:');
-    try {
-      const session = store.createSDKSession('fallback-content', 'test-project', 'prompt');
-      store.ensureMemorySessionIdRegistered(session, 'fallback-memory');
-      const observation = {
-        type: 'discovery', title: 'Saved details', subtitle: null, narrative: null,
-        facts: ['WidgetRegistry owns registrations'], concepts: ['regulatory'],
-        files_read: [], files_modified: [],
-      };
-      const { id } = store.storeObservation('fallback-memory', 'test-project', observation, 1);
-      store.storeObservation('fallback-memory', 'test-project', {
-        ...observation, title: 'Archived manifest', facts: ['Cargo manifest'], concepts: [],
-      }, 1);
-      const search = new SessionSearch(store.db);
-      if (indexed) await search.initializeMemorySubstringIndexes();
-
-      const lookup = (query: string) => search.searchObservations(query, { viewerSearch: true }).map(row => row.id);
-      expect(lookup('WidgetRegistry')).toEqual([id]);
-      expect(search.searchObservations('find the WidgetRegistry').map(row => row.id)).toEqual([id]);
-      expect(lookup('find the WidgetRegistry')).toEqual([id]);
-      expect(lookup('locate module regulatory')).toEqual([id]);
-      expect(lookup('go review WidgetRegistry')).toEqual([id]);
-    } finally {
-      store.close();
-    }
-  });
-
-  it(`ranks and pages the union of fallback matches with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
+  it(`ranks and pages FTS fallback matches across observation columns with the substring index ${indexed ? 'ready' : 'absent'}`, async () => {
     const store = new SessionStore(':memory:');
     try {
       const session = store.createSDKSession('fallback-page-content', 'test-project', 'prompt');
@@ -117,7 +89,7 @@ for (const indexed of [false, true]) {
         facts: ['WidgetRegistry owns registrations'], concepts: [], files_read: [], files_modified: [],
       }, 1).id;
       const ranked = add('WidgetRegistry');
-      const decoded = add('Saved details');
+      const factOnly = add('Saved details');
       const search = new SessionSearch(store.db);
       if (indexed) await search.initializeMemorySubstringIndexes();
 
@@ -125,61 +97,39 @@ for (const indexed of [false, true]) {
         'find the WidgetRegistry', { viewerSearch: true, limit: 1, offset, orderBy },
       ).map(row => row.id);
       expect(page(0)).toEqual([ranked]);
-      expect(page(1)).toEqual([decoded]);
+      expect(page(1)).toEqual([factOnly]);
       expect(page(2)).toEqual([]);
-      expect(page(0, 'date_desc')).toEqual([decoded]);
+      expect(page(0, 'date_desc')).toEqual([factOnly]);
       expect(page(1, 'date_desc')).toEqual([ranked]);
-    } finally {
-      store.close();
-    }
-  });
-
-  it.each([
-    { facts: 'null', concepts: '[]', query: 'null' },
-    { facts: JSON.stringify(['Line\nneedle']), concepts: '[]', query: 'nneedle' },
-    { facts: '[]', concepts: 'null', query: 'explain null markers' },
-    { facts: JSON.stringify(['Line\nneedle']), concepts: '[]', query: 'explain nneedle markers' },
-  ])(`ignores serialized list tokens in viewer queries ($query) with the substring index ${indexed ? 'ready' : 'absent'}`, async ({ facts, concepts, query }) => {
-    const store = new SessionStore(':memory:');
-    try {
-      const session = store.createSDKSession('serialized-content', 'test-project', 'prompt');
-      store.ensureMemorySessionIdRegistered(session, 'serialized-memory');
-      const { id } = store.storeObservation('serialized-memory', 'test-project', {
-        type: 'discovery', title: 'Saved details', subtitle: null, narrative: null,
-        facts: [], concepts: [], files_read: [], files_modified: [],
-      }, 1);
-      store.db.run('UPDATE observations SET facts = ?, concepts = ? WHERE id = ?', [facts, concepts, id]);
-      const search = new SessionSearch(store.db);
-      if (indexed) await search.initializeMemorySubstringIndexes();
-
-      expect(search.searchObservations(query).map(row => row.id)).toEqual([id]);
-      expect(search.searchObservations(query, { viewerSearch: true })).toEqual([]);
     } finally {
       store.close();
     }
   });
 }
 
-it('keeps selective decoded substring matches when another fallback term has too many trigram candidates', async () => {
+it('keeps an in-scope FTS fallback match when over 1024 observations in another project share its fact', async () => {
   const store = new SessionStore(':memory:');
   try {
-    const session = store.createSDKSession('broad-content', 'test-project', 'prompt');
-    store.ensureMemorySessionIdRegistered(session, 'broad-memory');
-    const add = (title: string, facts: string[]) => store.storeObservation('broad-memory', 'test-project', {
-      type: 'discovery', title, facts, subtitle: null, narrative: null,
+    const session = store.createSDKSession('scoped-content', 'test-project', 'prompt');
+    store.ensureMemorySessionIdRegistered(session, 'scoped-memory');
+    const other = store.createSDKSession('other-content', 'other-project', 'prompt');
+    store.ensureMemorySessionIdRegistered(other, 'other-memory');
+    const facts = ['WidgetRegistry owns registrations'];
+    const { id } = store.storeObservation('scoped-memory', 'test-project', {
+      type: 'discovery', title: 'Saved details', facts, subtitle: null, narrative: null,
       concepts: [], files_read: [], files_modified: [],
-    }, 1).id;
-    const registry = add('Saved details', ['WidgetRegistry owns registrations']);
-    const exactWord = add('Saved command', ['Find saved views']);
-    add('Archived details', ['Pathfinder handles routes']);
-    store.db.run(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 1025)
-      INSERT INTO observations (memory_session_id, project, type, title, created_at, created_at_epoch)
-      SELECT 'broad-memory', 'test-project', 'discovery', 'Final window ' || n, '2024-01-01', 1704067200000 FROM numbers`);
+    }, 1);
+    // Keep WidgetRegistry below the shared FTS term-frequency threshold.
+    store.db.run(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 4100)
+      INSERT INTO observations (memory_session_id, project, type, title, facts, created_at, created_at_epoch)
+      SELECT 'other-memory', 'other-project', 'discovery', 'Other details ' || n,
+        CASE WHEN n <= 1025 THEN ? ELSE '[]' END, '2024-01-01', 1704067200000 FROM numbers`, [JSON.stringify(facts)]);
     const search = new SessionSearch(store.db);
-    await search.initializeMemorySubstringIndexes();
-
-    const rows = search.searchObservations('find the registry', { viewerSearch: true });
-    expect(rows.map(row => row.id)).toEqual([exactWord, registry]);
+    for (const indexed of [false, true]) {
+      if (indexed) await search.initializeMemorySubstringIndexes();
+      const rows = search.searchObservations('find the WidgetRegistry', { viewerSearch: true, project: 'test-project' });
+      expect(rows.map(row => row.id)).toEqual([id]);
+    }
   } finally {
     store.close();
   }

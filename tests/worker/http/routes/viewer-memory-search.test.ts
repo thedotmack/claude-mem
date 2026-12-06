@@ -621,6 +621,27 @@ it('requires both viewer keyword terms and allows them in different columns', as
   expect(observations).toMatchObject([{ title: 'Deploy plan', narrative: 'Quota approved', matchedBy: 'keyword' }]);
 });
 
+it.each([
+  ['cafe deployment', ['café deployment'], []],
+  ['explain CI failures', ['CI'], []],
+  ['where is WidgetRegistry?', ['WidgetRegistry owns registrations'], []],
+  ['find the WidgetRegistry', ['WidgetRegistry owns registrations'], []],
+  ['locate module regulatory', [], ['regulatory']],
+])('matches observation details in keyword-only viewer search for %s', async (query, facts, concepts) => {
+  const { id } = store.storeObservation('memory-alpha', 'alpha', {
+    type: 'discovery', title: 'Saved details', subtitle: null, narrative: null,
+    facts, concepts, files_read: [], files_modified: [],
+  }, 1);
+
+  for (const indexed of [false, true]) {
+    if (indexed) await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+    const response = await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&type=observations&query=${encodeURIComponent(query)}`);
+    expect(response.status).toBe(200);
+    const { observations } = await response.json();
+    expect(observations).toMatchObject([{ id, matchedBy: 'keyword' }]);
+  }
+});
+
 it('pages all 50 same-timestamp observations when the trigram index becomes ready between pages', async () => {
   const query = '東京都';
   seed('tied', Array.from({ length: 50 }, (_, index) => [

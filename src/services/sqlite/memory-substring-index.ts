@@ -1,7 +1,7 @@
 import { SQLiteError, type Database, type SQLQueryBindings } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { checkAndRaiseSchemaWriterStampInTransaction, LATEST_SCHEMA_VERSION } from './connection.js';
-import { buildFTSMatchQuery, buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
+import { buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
 import { pageMatchingRows } from './stream-rows.js';
 
 const TEXT_COLUMNS = ['title', 'subtitle', 'narrative', 'text'];
@@ -13,7 +13,6 @@ const BATCH_SIZE = 64;
 const BATCH_BYTES = 1024n * 1024n;
 const INDEX_BUSY_TIMEOUT_MS = 50;
 const BUSY_YIELD_MS = 250;
-const DETAIL_ANY_TERM_CANDIDATE_LIMIT = 1024;
 
 function indexWrite<T>(db: Database, write: () => T): T {
   // These optional writes run on the worker's event loop. Limit waits for
@@ -176,7 +175,7 @@ export interface MemorySubstringMatch {
   clause: string;
   params: string[];
   requiresLiteralMatch?: boolean;
-  recheck?: { columns: string[]; terms: string[]; termMode: 'all' | 'any' };
+  recheck?: { columns: string[]; terms: string[] };
 }
 
 const MASKED_LIKE_CHARACTER = /[ik]|(?=[^\x00-\x7f])\p{Cased}/u;
@@ -198,13 +197,7 @@ export function memorySubstringMatch(query: string, columns: string[], viewerSea
   const folded = foldSubstring(query);
   const terms = substringTerms(folded);
   if (terms.length === 0) terms.push(folded);
-  return {
-    ...viewerSubstringMatch(columns, terms),
-    requiresLiteralMatch: /[%_\\]/u.test(query),
-  };
-}
 
-function viewerSubstringMatch(columns: string[], terms: string[]): MemorySubstringMatch {
   const needsRecheck = terms.some(term => MASKED_LIKE_CHARACTER.test(term) || SUBSTRING_BREAK.test(term));
   const params: string[] = [];
   const groups = terms.flatMap(term => {
@@ -253,7 +246,8 @@ function viewerSubstringMatch(columns: string[], terms: string[]): MemorySubstri
   return {
     clause: groups.length ? groups.join(' AND ') : '1',
     params,
-    recheck: needsRecheck ? { columns, terms, termMode: 'all' } : undefined,
+    requiresLiteralMatch: /[%_\\]/u.test(query),
+    recheck: needsRecheck ? { columns, terms } : undefined,
   };
 }
 
@@ -281,13 +275,12 @@ export function pageMemorySubstringMatches<T>(
     let hasMatches = false;
     let candidates: MatchCandidate[];
     if (match.recheck) {
-      const { columns, terms, termMode } = match.recheck;
+      const { columns, terms } = match.recheck;
       const fields = db.query<unknown, [bigint]>(`SELECT ${columns.map(column => `CAST(${column} AS TEXT)`).join(', ')} ${byId}`);
       candidates = pageMatchingRows<MatchCandidate>(db.prepare(idsSql).safeIntegers(true), params, candidate => {
         if (!candidate.already_matched) {
           const folded = (fields.values(candidate.id)[0] as (string | null)[]).map(field => foldSubstring(field ?? ''));
-          const hasTerm = (term: string) => folded.some(field => field.includes(term));
-          if (!(termMode === 'any' ? terms.some(hasTerm) : terms.every(hasTerm))) return false;
+          if (!terms.every(term => folded.some(field => field.includes(term)))) return false;
         }
         hasMatches = true;
         return true;
@@ -325,68 +318,7 @@ export function pageMemorySubstringMatches<T>(
 export function indexedMemorySubstringClause(db: Database, table: IndexedTable, alias: string, query: string, viewerSearch = false): MemorySubstringMatch {
   const schema = INDEXES[table];
   const match = memorySubstringMatch(query, schema.columns(alias, viewerSearch), viewerSearch);
-  const candidates = viewerSearch ? substringIndexMatch(match.recheck?.terms ?? substringTerms(foldSubstring(query))) : undefined;
-  return useSubstringIndex(db, schema, alias, match, candidates);
-}
-
-export function indexedObservationDetailAnyTermClause(db: Database, alias: string, tokens: string[]): MemorySubstringMatch | undefined {
-  const indexedTerms = [...new Set(tokens.map(foldSubstring))].flatMap(term => {
-    const trigrams = substringIndexMatch([term]);
-    return trigrams ? [{ term, trigrams }] : [];
-  });
-  if (indexedTerms.length === 0) return;
-
-  const { index } = INDEXES.observations;
-  const trigramSelect = `SELECT rowid FROM ${index} WHERE ${index} MATCH ?`;
-  const trigramProbe = indexIsComplete(db, INDEXES.observations)
-    ? db.query(`${trigramSelect} LIMIT 1 OFFSET ?`)
-    : undefined;
-  const trigramTerms: string[] = [];
-  const wordTerms: string[] = [];
-  const terms: string[] = [];
-  for (const { term, trigrams } of indexedTerms) {
-    // Trigrams can occur in different words or fields. If that produces too many
-    // candidates, use word hits in the raw lists, as we do while the index builds.
-    if (trigramProbe && !trigramProbe.get(trigrams, DETAIL_ANY_TERM_CANDIDATE_LIMIT)) {
-      trigramTerms.push(`(${trigrams})`);
-      terms.push(term);
-    } else {
-      wordTerms.push(term);
-    }
-  }
-
-  const selects: string[] = [];
-  const params: string[] = [];
-  const trigramQuery = trigramTerms.join(' OR ');
-  if (trigramTerms.length > 1 && trigramProbe?.get(trigramQuery, DETAIL_ANY_TERM_CANDIDATE_LIMIT)) {
-    wordTerms.push(...terms);
-    terms.length = 0;
-  } else if (trigramTerms.length > 0) {
-    selects.push(trigramSelect);
-    params.push(trigramQuery);
-  }
-  if (wordTerms.length > 0) {
-    const wordSelect = 'SELECT rowid FROM observations_fts WHERE observations_fts MATCH ?';
-    const wordQuery = `{facts concepts} : (${wordTerms.map(buildFTSMatchQuery).join(' OR ')})`;
-    if (!db.query(`${wordSelect} LIMIT 1 OFFSET ?`).get(wordQuery, DETAIL_ANY_TERM_CANDIDATE_LIMIT)) {
-      selects.push(wordSelect);
-      params.push(wordQuery);
-      terms.push(...wordTerms);
-    }
-  }
-  if (selects.length === 0) return;
-
-  // Recheck index candidates against decoded strings to exclude serialized JSON tokens.
-  return {
-    clause: `${alias}.id IN (${selects.join(' UNION ALL ')})`,
-    params,
-    recheck: { columns: DETAIL_LIST_COLUMNS.map(column => decodedStringList(`${alias}.${column}`)), terms, termMode: 'any' },
-  };
-}
-
-function useSubstringIndex(
-  db: Database, schema: IndexSchema, alias: string, match: MemorySubstringMatch, candidates: string | undefined,
-): MemorySubstringMatch {
+  const candidates = viewerSearch && substringIndexMatch(match.recheck?.terms ?? substringTerms(foldSubstring(query)));
   if (!candidates || !indexIsComplete(db, schema)) return match;
   const { index } = schema;
   const indexed = `${alias}.id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?)`;
