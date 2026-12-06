@@ -285,6 +285,7 @@ export const settingsKo: Record<string, string> = {
   "Start": "시작",
   "Review the settings the worker saved.": "워커에 저장된 설정을 확인합니다.",
   "What the next session receives": "다음 세션에 전달할 내용",
+  "Next session": "다음 세션",
   "Choose the memories and details to pass to the next session.": "다음 세션에 전달할 메모리와 세부 정보를 선택합니다.",
   "Record and summarize": "기록 및 요약",
   "Choose the AI that writes observations and summaries.": "기록과 요약을 작성할 AI를 선택합니다.",

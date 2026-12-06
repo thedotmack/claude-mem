@@ -2,10 +2,16 @@ import { providersMappedBySource } from '../../../shared/provider-by-source';
 import { SETTINGS_GROUPS, SETTINGS_SCHEMA, SETTING_KEYS, type PresetId, type SettingKey, type SettingsGroup, type SettingsMetadata } from '../../../shared/settings-schema';
 import type { Locale } from '../../i18n';
 import type { Settings } from '../types';
+import { claudeProviderOptionLabel } from './claude-auth-method';
 import { isClaudeMemObserverBaseUrl } from './observer-endpoint';
 
 export { SETTINGS_GROUPS as SETTINGS_SECTIONS };
 export type SettingsSection = SettingsGroup;
+
+export function settingOptionLabel(key: SettingKey, option: { value: string; label: string }, settings: Settings): string {
+  const provider = key === 'CLAUDE_MEM_PROVIDER' || key === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER';
+  return provider && option.value === 'claude' ? claudeProviderOptionLabel(settings.CLAUDE_MEM_CLAUDE_AUTH_METHOD) : option.label;
+}
 
 export function findSettingKeys(query: string, locale: Locale, t: (english: string) => string): SettingKey[] {
   const fold = (text: string) => text.normalize('NFKC').toLocaleLowerCase(locale);

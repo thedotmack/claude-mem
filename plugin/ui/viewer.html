@@ -1865,9 +1865,8 @@
     .settings-page .toggle-switch { min-height: 44px; }
     .settings-page .display-subsection { display: flex; flex-direction: column; gap: 15px; }
 
-    /* "Saved context preview · Open preview →": one link from every category, in view at every width without scrolling
-       (under the column, above the footer held at the foot of a 1440x844 window). Its sentence describes the link. */
-    .settings-preview-link { order: -1; padding: 12px 12px 0; border-top: 1px solid var(--color-border-secondary); }
+    /* Link to the saved context preview below the category list. */
+    .settings-preview-link { padding: 12px 12px 0; border-top: 1px solid var(--color-border-secondary); }
     .settings-preview-link-title { margin: 0; color: var(--color-text-secondary); font-size: 14px; font-weight: 600; line-height: 1.35; }
     .settings-preview-link .mem-textbtn { margin-left: -5px; }
 
@@ -1917,7 +1916,7 @@
       .settings-categories { display: none; }
       .settings-category-select { display: flex; }
       .settings-column { grid-column: 1; }
-      .settings-preview-link { order: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 54px; padding: 5px 0; border-top: 0; border-bottom: 1px solid var(--color-border-primary); }
+      .settings-preview-link { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 54px; padding: 5px 0; border-top: 0; border-bottom: 1px solid var(--color-border-primary); }
       .settings-preview-link-title { color: var(--color-text-primary); font-size: 16px; font-weight: 400; }
       .settings-preview-link .mem-textbtn { margin: 0 -5px 0 0; }
       .settings-category-heading p { font-size: 14px; }

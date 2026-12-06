@@ -66,7 +66,7 @@ const DISCARD = `[...document.querySelectorAll('.inline-confirm button')].find(b
 /** True when the page's beforeunload listener stops a full page load (the browser then asks in its own words). */
 const BEFOREUNLOAD_STOPS = `(() => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented; })()`;
 const visible = (selector: string) => `(() => { const element = document.querySelector(${JSON.stringify(selector)}); return !!element && element.getClientRects().length > 0; })()`;
-/** The preview link drawn inside the window at rest, above the footer held at its foot: one press, without scrolling. */
+/** The preview link inside the window and clear of the sticky footer. */
 const PREVIEW_IN_VIEW = `(() => {
   const link = document.querySelector('.settings-preview-link a').getBoundingClientRect();
   const footer = document.querySelector('.settings-footer').getBoundingClientRect();
@@ -198,7 +198,7 @@ const english = (words: string) => words;
 
     expect(layout).toEqual({
       title: 'Memory settings', crumb: 'Memory', crumbHref: timelineHash(),
-      categories: SETTINGS_SECTIONS.map(section => settingsHash(section)), current: 'What the next session receives', shownPanels: ['What the next session receives'], dialogs: 0,
+      categories: SETTINGS_SECTIONS.map(section => settingsHash(section)), current: 'Next session', shownPanels: ['What the next session receives'], dialogs: 0,
     });
     expect(clean).toEqual({ changes: 'No changes to save.', saveDimmed: 'true', saveDisabled: false });
     expect(unloadWhenClean).toBe(false);
@@ -266,11 +266,13 @@ const english = (words: string) => words;
     const widths: Record<number, unknown> = {};
     for (const width of [1440, 1024, 768]) {
       await setWidth(page, width);
+      await evaluate(`document.querySelector('.settings-preview-link a').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+      await page.settle();
       widths[width] = await controls();
     }
     await setWidth(page, 1440);
     const historyBefore = await evaluate('history.length');
-    await evaluate(showSection('What the next session receives'));
+    await evaluate(showSection('Next session'));
     await until(page, `location.hash === ${JSON.stringify(settingsHash('next-session'))}`, 'Choosing Display');
     const fromColumn = { ...(await shown()), history: await evaluate('history.length') };
     // Deep in a long category, another one opens at its heading, not part-way down.
@@ -322,7 +324,7 @@ const english = (words: string) => words;
 
     const desktop = { column: true, select: false, preview: true, previewHref: contextPreviewHash() };
     expect(widths).toEqual({ 1440: desktop, 1024: desktop, 768: desktop });
-    expect(fromColumn).toEqual({ hash: settingsHash('next-session'), panel: ['What the next session receives'], select: 'next-session', current: 'What the next session receives', history: historyBefore });
+    expect(fromColumn).toEqual({ hash: settingsHash('next-session'), panel: ['What the next session receives'], select: 'next-session', current: 'Next session', history: historyBefore });
     expect(deepInProvider.top).toBeGreaterThan(0);
     expect(advancedOpened).toEqual({ top: 0, headingInView: true });
     expect(phone).toEqual({ column: false, select: true, preview: true, previewHref: contextPreviewHash() });
@@ -362,7 +364,7 @@ const english = (words: string) => words;
     const { evaluate, settle } = page;
     const count = `${field('Full observations count')}.querySelector('input')`;
     const footerLine = () => evaluate(`document.querySelector('.settings-changes')?.textContent ?? document.querySelector('.save-status').textContent`);
-    await evaluate(showSection('What the next session receives'));
+    await evaluate(showSection('Next session'));
     await until(page, `location.hash === ${JSON.stringify(settingsHash('next-session'))}`, 'Choosing Display');
     await evaluate(setValue(count, '5')); await settle();
     const before = await footerLine();

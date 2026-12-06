@@ -216,6 +216,7 @@ describe('settings schema and message placeholders', () => {
     const guidance = 'Set {key} in {settingsFile} or the worker environment.';
     keys.add(guidance);
     for (const { title, help } of [...Object.values(SECTION_WORDS), ...Object.values(PRESET_WORDS)]) { keys.add(title); keys.add(help); }
+    for (const { navTitle } of Object.values(SECTION_WORDS)) if (navTitle) keys.add(navTitle);
     for (const word of [...Object.values(SETTING_ISSUE_WORDS), ...Object.values(SETTINGS_SEARCH_WORDS)]) keys.add(word);
     keys.add('Set {key} in {settingsFile} or {envKey} in {envFile}.');
     keys.add('Run {command} to restore a snapshot.');

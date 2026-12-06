@@ -3,10 +3,9 @@ import { interpolate, useI18n } from '../../i18n';
 import { isSettingKey, SETTINGS_SCHEMA, type SettingIssue, type SettingIssueCode, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
 import type { Settings } from '../types';
 import { openAICompatPresetOption } from '../constants/openai-compat-presets';
-import { claudeProviderOptionLabel } from '../utils/claude-auth-method';
 import { formatCount } from '../utils/formatters';
 import { isClaudeMemObserverBaseUrl } from '../utils/observer-endpoint';
-import { outOfRange } from '../utils/settings-form';
+import { outOfRange, settingOptionLabel } from '../utils/settings-form';
 import { InlineConfirm } from './InlineConfirm';
 import { LockIcon, WarningIcon } from './icons';
 
@@ -83,6 +82,7 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
   const locked = env || fileOnly || hostedKey;
   const stale = env && isDraftEdit;
   const defaultValue = metadata.defaults[settingKey] ?? '';
+  const canReset = !locked && (field.secret ? isDraftEdit : metadata.defaults[settingKey] !== undefined && value !== defaultValue);
   const numeric = field.kind === 'number' || field.kind === 'count';
   const configured = metadata.configuredSecretKeys.includes(settingKey);
   const error = issue ? formatSettingIssue(issue, t)
@@ -118,12 +118,11 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
     case 'select': {
       const selected = value || (field.options.some(option => option.value === '') ? '' : defaultValue);
       const custom = selected && !field.options.some(option => option.value === selected);
-      const authOption = settingKey === 'CLAUDE_MEM_PROVIDER' || settingKey === 'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER';
       control = <>
         <select {...props} disabled={locked} value={selected} onChange={event => onChange(event.target.value)}>
           {custom && <option value={selected}>{selected}</option>}
           {field.options.map(option => <option key={option.value} value={option.value}>
-            {t(authOption && option.value === 'claude' ? claudeProviderOptionLabel(values.CLAUDE_MEM_CLAUDE_AUTH_METHOD) : option.label)}
+            {t(settingOptionLabel(settingKey, option, values))}
           </option>)}
         </select>
         {field.allowCustom && <input type="text" aria-label={t('Custom model ID')} disabled={locked}
@@ -195,7 +194,7 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
         {settingKey === 'CLAUDE_MEM_OPENAI_COMPAT_PRESET' && preset.note && <p>{t(preset.note)}</p>}
         {hostedKey && <p>{t('Managed by the claude-mem observer. Run npx claude-mem install to use your own endpoint.')}</p>}
       </div>
-      {(!field.secret || isDraftEdit) && <button type="button" className="mem-textbtn settings-field-reset" disabled={locked && !stale}
+      {(stale || canReset) && <button type="button" className="mem-textbtn settings-field-reset"
         onClick={onReset}>{t(stale ? 'Discard edit' : field.secret ? 'Undo credential edit' : 'Reset to default')}</button>}
     </div>
   );

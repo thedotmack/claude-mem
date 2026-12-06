@@ -283,6 +283,7 @@ export const settingsPtBr: Record<string, string> = {
   "Start": "Início",
   "Review the settings the worker saved.": "Confira as configurações salvas pelo processo.",
   "What the next session receives": "O que a próxima sessão recebe",
+  "Next session": "Próxima sessão",
   "Choose the memories and details to pass to the next session.": "Escolha as memórias e os detalhes a enviar à próxima sessão.",
   "Record and summarize": "Registrar e resumir",
   "Choose the AI that writes observations and summaries.": "Escolha a IA que escreve observações e resumos.",

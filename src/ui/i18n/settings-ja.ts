@@ -283,6 +283,7 @@ export const settingsJa: Record<string, string> = {
   "Start": "はじめに",
   "Review the settings the worker saved.": "ワーカーに保存した設定を確認できます。",
   "What the next session receives": "次のセッションに引き継ぐ内容",
+  "Next session": "引き継ぐ内容",
   "Choose the memories and details to pass to the next session.": "次のセッションに渡す記憶や詳細を選びます。",
   "Record and summarize": "記録と要約",
   "Choose the AI that writes observations and summaries.": "記録と要約を書く AI を選びます。",

@@ -285,6 +285,7 @@ export const settingsFr: Record<string, string> = {
   "Start": "Démarrage",
   "Review the settings the worker saved.": "Consultez les réglages enregistrés par le service.",
   "What the next session receives": "Ce que reçoit la prochaine session",
+  "Next session": "Prochaine session",
   "Choose the memories and details to pass to the next session.": "Choisissez les souvenirs et les détails à transmettre à la prochaine session.",
   "Record and summarize": "Enregistrer et résumer",
   "Choose the AI that writes observations and summaries.": "Choisissez l’IA qui rédige les observations et les résumés.",

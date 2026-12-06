@@ -285,6 +285,7 @@ export const settingsRu: Record<string, string> = {
   "Start": "Начало",
   "Review the settings the worker saved.": "Просмотр сохранённых настроек службы.",
   "What the next session receives": "Что получит следующий сеанс",
+  "Next session": "Следующий сеанс",
   "Choose the memories and details to pass to the next session.": "Выберите воспоминания и сведения для следующего сеанса.",
   "Record and summarize": "Записи и сводки",
   "Choose the AI that writes observations and summaries.": "Выберите ИИ, который создаёт записи и сводки.",

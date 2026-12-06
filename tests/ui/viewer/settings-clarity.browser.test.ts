@@ -1,12 +1,15 @@
 import { expect, it } from 'bun:test';
 import { chromeExecutablePath, connectToPage, failOnCiWithoutChrome } from '../../helpers/chrome-devtools';
-import { launchSettingsFixture, serveSettingsFixture, SETTINGS_START_HASH } from './settings-fixture';
+import { connectLoadedSettings, launchSettingsFixture, serveSettingsFixture, SETTINGS_START_HASH } from './settings-fixture';
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the settings form.');
 
 const count = 'CLAUDE_MEM_CONTEXT_OBSERVATIONS';
 const key = 'CLAUDE_MEM_OPENROUTER_API_KEY';
 const locked = 'CLAUDE_MEM_SEARCH_RECENCY_DAYS';
+const sessionsDefault = '10';
+const sessionsKey = 'CLAUDE_MEM_CONTEXT_SESSION_COUNT';
+const endpoint = 'CLAUDE_MEM_OPENROUTER_BASE_URL';
 const metadata = {
   defaults: { [count]: '37', [locked]: '90' },
   envOverriddenKeys: [locked],
@@ -19,13 +22,16 @@ const metadata = {
   const posts: unknown[] = [];
   const probes: string[] = [];
   const { server, ready } = serveSettingsFixture({
-    settings: { [count]: '7', [key]: '******MASK', [locked]: '90', CLAUDE_MEM_PROVIDER: 'openrouter' },
+    settings: {
+      [count]: '7', [sessionsKey]: sessionsDefault, [key]: '******MASK', [locked]: '30',
+      [endpoint]: 'https://example.invalid/v1', CLAUDE_MEM_PROVIDER: 'openrouter',
+    },
     post: async request => { posts.push(await request.json()); return Response.json({ success: true }); },
     route: async request => {
       const url = new URL(request.url);
       if (url.pathname === '/api/settings/metadata') {
         await held;
-        return Response.json(metadata);
+        return Response.json({ ...metadata, defaults: { ...metadata.defaults, [sessionsKey]: sessionsDefault, [endpoint]: '' } });
       }
       if (url.pathname === '/api/chroma/status') {
         probes.push(url.search);
@@ -44,6 +50,7 @@ const metadata = {
     }
   };
   const field = (name: string) => `document.getElementById(${JSON.stringify(name)})`;
+  const reset = (name: string) => `${field(name)}.closest('.form-field').querySelector('.settings-field-reset')`;
   const choose = (name: string) => evaluate(`document.querySelector('.settings-categories a[href="#/settings/${name}"]').click()`);
   const input = (selector: string, value: string) => evaluate(`
     { const field = document.querySelector(${JSON.stringify(selector)});
@@ -57,8 +64,10 @@ const metadata = {
     await until('!document.querySelector(".save-btn").disabled');
     await choose('next-session');
     await settle();
-    await evaluate(`${field(count)}.closest('.form-field').querySelector('button').click()`);
+    expect(await evaluate(`!!${reset(sessionsKey)}`)).toBe(false);
+    await evaluate(`${reset(count)}.click()`);
     expect(await evaluate(`${field(count)}.value`)).toBe('37');
+    expect(await evaluate(`!!${reset(count)}`)).toBe(false);
     expect(posts).toEqual([]);
     for (const query of ['Observations', count, '記録']) {
       if (query === '記録') {
@@ -76,11 +85,12 @@ const metadata = {
     await choose('record-and-summarize');
     await settle();
     expect(await evaluate(`${field(key)}.value`)).toBe('');
+    expect(await evaluate(`!!${reset(endpoint)}`)).toBe(false);
     expect(await evaluate('document.body.textContent.includes("******MASK")')).toBe(false);
     await choose('search');
     await settle();
     expect(await evaluate(`${field(locked)}.disabled`)).toBe(true);
-    expect(await evaluate(`${field(locked)}.closest('.form-field').querySelector('button').disabled`)).toBe(true);
+    expect(await evaluate(`!!${reset(locked)}`)).toBe(false);
     expect(probes.length).toBeGreaterThan(0);
     expect([...new Set(probes)]).toEqual(['']);
     await evaluate('document.querySelector(".save-btn").click()');
@@ -88,6 +98,38 @@ const metadata = {
     expect(posts).toEqual([{ [count]: '37' }]);
   } finally {
     release();
+    page.close();
+    await chrome.close();
+    server.stop(true);
+  }
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('uses short Japanese sidebar text and shows the saved provider and model option labels', async () => {
+  const { server, ready } = serveSettingsFixture({
+    script: "localStorage.setItem('claude-mem-ui-language', 'ja'); fetch('/ready');",
+    settings: { CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_MODEL: 'haiku' },
+    post: () => Response.json({ success: true }),
+  });
+  const chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-settings-labels-');
+  const page = await connectLoadedSettings(chrome, server.url.href);
+  const { evaluate, settle } = page;
+  try {
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 768, height: 844, deviceScaleFactor: 1, mobile: false });
+    await settle();
+    expect(await evaluate(`document.querySelector('.settings-categories [aria-current="page"]').textContent`)).toBe('引き継ぐ内容');
+    expect(await evaluate(`document.querySelector('.settings-category-panel:not([hidden]) h2').textContent`)).toBe('次のセッションに引き継ぐ内容');
+    expect(await evaluate(`
+      document.querySelector('.settings-preview-link').getBoundingClientRect().top >
+      document.querySelector('.settings-categories').getBoundingClientRect().bottom
+    `)).toBe(true);
+    const choices = await evaluate(`['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_MODEL'].map(
+      id => document.getElementById(id).selectedOptions[0].textContent
+    )`);
+    expect(choices).toEqual(['Claude（アカウント認証）', 'haiku（最速）']);
+    await evaluate(`document.querySelector('.settings-categories a[href="#/settings/start"]').click()`);
+    await settle();
+    expect(await evaluate(`[...document.querySelectorAll('.settings-summary dd')].slice(0, 2).map(dd => dd.textContent)`)).toEqual(choices);
+  } finally {
     page.close();
     await chrome.close();
     server.stop(true);

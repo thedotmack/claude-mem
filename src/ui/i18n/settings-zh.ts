@@ -285,6 +285,7 @@ export const settingsZh: Record<string, string> = {
   "Start": "开始",
   "Review the settings the worker saved.": "查看已保存的工作进程设置。",
   "What the next session receives": "下一个会话接收的内容",
+  "Next session": "下个会话",
   "Choose the memories and details to pass to the next session.": "选择要传给下一个会话的记忆和详情。",
   "Record and summarize": "记录与总结",
   "Choose the AI that writes observations and summaries.": "选择负责写观察记录和会话总结的 AI。",

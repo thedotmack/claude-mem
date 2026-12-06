@@ -13,7 +13,7 @@ import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { formatCount, formatShortTime } from '../utils/formatters';
-import { SETTINGS_SECTIONS, findSettingKeys, presetDiff, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
+import { SETTINGS_SECTIONS, findSettingKeys, presetDiff, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
 import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 
@@ -39,9 +39,9 @@ interface SettingsPageProps {
 
 type Translate = (english: string) => string;
 
-export const SECTION_WORDS: Record<SettingsSection, { title: string; help: string }> = {
+export const SECTION_WORDS: Record<SettingsSection, { title: string; help: string; navTitle?: string }> = {
   start: { title: 'Start', help: 'Review the settings the worker saved.' },
-  'next-session': { title: 'What the next session receives', help: 'Choose the memories and details to pass to the next session.' },
+  'next-session': { title: 'What the next session receives', navTitle: 'Next session', help: 'Choose the memories and details to pass to the next session.' },
   'record-and-summarize': { title: 'Record and summarize', help: 'Choose the AI that writes observations and summaries.' },
   search: { title: 'Search', help: 'Set how meaning search filters matches.' },
   privacy: { title: 'Privacy', help: 'Choose what to keep and what to redact.' },
@@ -187,14 +187,21 @@ export function categoryLabel(section: SettingsSection, keepImages: boolean | nu
  * column on a desktop and beside the select on a phone. The draft, its save state and the leave question live in App
  * (useSettingsDraft), so the trip to the preview keeps them; the breadcrumb and Cancel ask it before leaving.
  */
-function savedModel(settings: Settings): string | undefined {
-  switch (settings.CLAUDE_MEM_PROVIDER) {
-    case 'codex': return settings.CLAUDE_MEM_CODEX_MODEL;
-    case 'gemini': return settings.CLAUDE_MEM_GEMINI_MODEL;
-    case 'openrouter': return settings.CLAUDE_MEM_OPENROUTER_MODEL;
-    case 'openai-compatible': return settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL;
-    default: return settings.CLAUDE_MEM_MODEL;
+function modelSettingKey(provider: string): SettingKey {
+  switch (provider) {
+    case 'codex': return 'CLAUDE_MEM_CODEX_MODEL';
+    case 'gemini': return 'CLAUDE_MEM_GEMINI_MODEL';
+    case 'openrouter': return 'CLAUDE_MEM_OPENROUTER_MODEL';
+    case 'openai-compatible': return 'CLAUDE_MEM_OPENAI_COMPAT_MODEL';
+    default: return 'CLAUDE_MEM_MODEL';
   }
+}
+
+function savedSettingLabel(key: SettingKey, settings: Settings, defaultValue: string | undefined, t: Translate): string {
+  const field = SETTINGS_SCHEMA[key];
+  const value = settings[key] || (field.kind === 'select' ? defaultValue : undefined);
+  const option = field.kind === 'select' ? field.options.find(option => option.value === value) : undefined;
+  return option ? t(settingOptionLabel(key, option, settings)) : value || t('Default');
 }
 
 export function SettingsPage({
@@ -280,6 +287,8 @@ export function SettingsPage({
   const footerLineId = `${idPrefix}-footer-line`;
   const categorySelectId = `${idPrefix}-category`;
   const imagesKeptHint = settingsLoaded ? formState.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true' : null;
+  const providerDefault = metadata?.defaults.CLAUDE_MEM_PROVIDER || 'claude';
+  const modelKey = modelSettingKey(settings.CLAUDE_MEM_PROVIDER || providerDefault);
 
   const renderField = (key: SettingKey) => {
     if (!metadata || !fieldVisible(key)) return null;
@@ -352,7 +361,7 @@ export function SettingsPage({
                           chooseCategory(section);
                         }}
                       >
-                        <span>{t(SECTION_WORDS[section].title)}</span>
+                        <span>{t(SECTION_WORDS[section].navTitle ?? SECTION_WORDS[section].title)}</span>
                         {/* Images are kept by default (#5426), so whether they are is in view from the list itself. */}
                         {hint && <span className="settings-category-hint">{hint}</span>}
                       </a>
@@ -384,8 +393,8 @@ export function SettingsPage({
             {SETTINGS_SECTIONS.filter(section => section !== 'appearance').map(section => panel(section, <>
               {section === activeSection && section === 'start' && <>
                 {settingsLoaded && <dl className="settings-summary">
-                  <dt>{t('Saved AI provider')}</dt><dd>{settings.CLAUDE_MEM_PROVIDER || 'Claude'}</dd>
-                  <dt>{t('Model')}</dt><dd>{savedModel(settings) || t('Default')}</dd>
+                  <dt>{t('Saved AI provider')}</dt><dd>{savedSettingLabel('CLAUDE_MEM_PROVIDER', settings, providerDefault, t)}</dd>
+                  <dt>{t('Model')}</dt><dd>{savedSettingLabel(modelKey, settings, metadata?.defaults[modelKey], t)}</dd>
                   <dt>{t('Observations')}</dt><dd>{formatCount(Number(settings.CLAUDE_MEM_CONTEXT_OBSERVATIONS ?? 0))}</dd>
                   <dt>{t('Sessions')}</dt><dd>{formatCount(Number(settings.CLAUDE_MEM_CONTEXT_SESSION_COUNT ?? 0))}</dd>
                 </dl>}
