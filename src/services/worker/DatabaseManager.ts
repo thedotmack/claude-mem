@@ -43,7 +43,7 @@ export class DatabaseManager {
     const signal = this.searchIndexAbort.signal;
     await Promise.all([
       this.sessionSearch?.configureToolUseIndex(this.rawSearchEnabled, signal),
-      this.sessionSearch?.initializeObservationSubstringIndex(signal),
+      this.sessionSearch?.initializeMemorySubstringIndexes(signal),
     ]);
   }
 

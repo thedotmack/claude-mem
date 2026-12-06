@@ -1476,7 +1476,7 @@ export class WorkerService implements WorkerRef {
       // Optional search indexing yields between committed batches. Start only
       // after core routes are usable; shutdown preserves the committed cursor.
       void this.dbManager.initializeSearchIndexes().catch(error => {
-        logger.error('DB', 'Observation substring index initialization failed', {}, error);
+        logger.error('DB', 'Search index initialization failed', {}, error);
       });
       this.resolveAutoUpdateFailuresNowThatThisWorkerIsReady();
 

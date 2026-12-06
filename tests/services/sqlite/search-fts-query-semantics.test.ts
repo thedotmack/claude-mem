@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
+import { buildSubstringClause } from '../../../src/services/sqlite/search-query.js';
 
 describe('search FTS query semantics', () => {
   let store: SessionStore;
@@ -57,7 +58,7 @@ describe('search FTS query semantics', () => {
     );
     seedSummary('sum-1', 'Trace orphaned plugin version mismatch during startup');
     search = new SessionSearch(store.db);
-    await search.initializeObservationSubstringIndex();
+    await search.initializeMemorySubstringIndexes();
   });
 
   afterEach(() => {
@@ -203,10 +204,6 @@ describe('search FTS query semantics', () => {
   });
 
   it('matches by substring on each distinct term, up to a statement-size cap', () => {
-    const buildSubstringClause = (SessionSearch as unknown as {
-      buildSubstringClause(query: string, columns: string[]): { clause: string; params: string[] };
-    }).buildSubstringClause;
-
     // A repeated term adds nothing to an AND.
     expect(buildSubstringClause('plugin plugin version plugin', ['o.title']).params)
       .toEqual(['%plugin%', '%version%']);

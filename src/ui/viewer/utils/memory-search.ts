@@ -24,7 +24,7 @@ interface SearchResponse {
   meaningSearch?: unknown;
 }
 
-const PAGE_SIZE = 20;
+export const MEMORY_SEARCH_PAGE_SIZE = 20;
 
 // Date inputs describe the reader's calendar day. Pass full timestamps so the worker uses the same boundaries.
 export const LAST_MEMORY_SEARCH_DATE = '9999-12-31';
@@ -40,7 +40,7 @@ export function memorySearchUrl(query: string, project: string, kinds: ReadonlyS
   const start = memorySearchDateBound(dates.start, false);
   const end = memorySearchDateBound(dates.end, true);
   if (!query && !start && !end) return null;
-  const params = new URLSearchParams({ query, format: 'json', viewer: 'true', limit: String(PAGE_SIZE + 1) });
+  const params = new URLSearchParams({ query, format: 'json', viewer: 'true' });
   if (project) params.set('project', project);
   if (kinds.size) {
     const observationTypes = [...kinds].filter(kind => kind !== 'prompt' && kind !== 'summary' && kind !== 'other');
@@ -58,23 +58,24 @@ export function memorySearchUrl(query: string, project: string, kinds: ReadonlyS
   return `/api/search?${params}`;
 }
 
-export async function fetchMemorySearchPage(url: string, offset: number, signal: AbortSignal) {
-  const response = await fetch(`${url}&offset=${offset}`, { cache: 'no-store', signal });
+export async function fetchMemorySearchPage(url: string, offset: number, limit: number, signal: AbortSignal) {
+  const response = await fetch(`${url}&offset=${offset}&limit=${limit + 1}`, { cache: 'no-store', signal });
   if (!response.ok) throw new Error(`Memory search failed (${response.status})`);
   const { observations, sessions, prompts, meaningSearch }: SearchResponse = await response.json();
   if (![observations, sessions, prompts].every(Array.isArray)) throw new Error('Invalid memory search response');
 
   const tagRows = <Row, Kind extends FeedItem['itemType']>(rows: SearchRows<Row>, itemType: Kind) =>
-    rows.slice(0, PAGE_SIZE).map(row => ({
+    rows.slice(0, limit).map(row => ({
       ...row, itemType,
       matchedBy: MEMORY_SEARCH_MATCHES.find(match => match === row.matchedBy),
     }));
   const byKind: MemorySearchRow[][] = [tagRows(observations, 'observation'), tagRows(sessions, 'summary'), tagRows(prompts, 'prompt')];
   // Preserve the worker's ranking within each kind. Its offset applies independently to each kind.
-  const rows = Array.from({ length: PAGE_SIZE }, (_, i) => byKind.flatMap(kind => kind[i] ? [kind[i]] : [])).flat();
+  const rows = Array.from({ length: Math.max(...byKind.map(kind => kind.length)) }, (_, i) =>
+    byKind.flatMap(kind => kind[i] ? [kind[i]] : [])).flat();
   return {
     rows,
-    nextOffset: [observations, sessions, prompts].some(kind => kind.length > PAGE_SIZE) ? offset + PAGE_SIZE : null,
+    nextOffset: [observations, sessions, prompts].some(kind => kind.length > limit) ? offset + limit : null,
     meaningSearch: isMeaningSearchState(meaningSearch) ? meaningSearch : undefined,
   };
 }

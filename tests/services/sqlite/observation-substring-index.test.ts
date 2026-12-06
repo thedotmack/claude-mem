@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { OBSERVATION_SUBSTRING_INDEX } from '../../../src/services/sqlite/observation-substring-index.js';
+
+const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 
 it('yields during backfill, keeps writes in sync across the cursor and resumes after abort', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'observation-index-'));
@@ -31,7 +32,7 @@ it('yields during backfill, keeps writes in sync across the cursor and resumes a
     `).all(trigram).map(row => row.rowid);
 
     const controller = new AbortController();
-    const pending = search.initializeObservationSubstringIndex(controller.signal);
+    const pending = search.initializeMemorySubstringIndexes(controller.signal);
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(rowIds('ori').length).toBeGreaterThan(0);
     expect(rowIds('ori').length).toBeLessThan(130);
@@ -47,7 +48,7 @@ it('yields during backfill, keeps writes in sync across the cursor and resumes a
     controller.abort();
     await pending;
 
-    const resumed = search.initializeObservationSubstringIndex();
+    const resumed = search.initializeMemorySubstringIndexes();
     expect(rowIds('upd')).toEqual([1]);
     await resumed;
     expect(rowIds('ori')).toEqual(Array.from({ length: 126 }, (_, i) => i + 3));
@@ -81,9 +82,48 @@ it('still finds substring matches if the optional index cannot be written', asyn
     }, 1);
     const { page_count } = store.db.query<{ page_count: number }, []>('PRAGMA page_count').get()!;
     store.db.run(`PRAGMA max_page_count = ${page_count}`);
-    await expect(search.initializeObservationSubstringIndex()).rejects.toMatchObject({ code: 'SQLITE_FULL' });
+    await expect(search.initializeMemorySubstringIndexes()).rejects.toMatchObject({ code: 'SQLITE_FULL' });
     expect(search.searchObservations('matching', { viewerSearch: true }).map(row => row.title)).toEqual(['prematchingpost']);
   } finally {
     store.close();
   }
 });
+
+for (const lockedAt of ['setup', 'backfill'] as const) {
+  it(`continues the same index build after a busy ${lockedAt} transaction`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'observation-index-busy-'));
+    const file = join(directory, 'test.db');
+    const store = new SessionStore(file);
+    const writer = new Database(file);
+    const controller = new AbortController();
+    const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
+    let built: Promise<unknown> | undefined;
+    try {
+      const search = new SessionSearch(store.db);
+      const session = store.createSDKSession('busy-content', 'test-project', 'prompt');
+      store.ensureMemorySessionIdRegistered(session, 'busy-memory');
+      store.db.exec(`WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id + 1 FROM ids WHERE id < 130)
+        INSERT INTO observations(id, memory_session_id, project, type, title, created_at, created_at_epoch)
+        SELECT id, 'busy-memory', 'test-project', 'discovery', 'prebusysearchpost', '2024-01-01', 1704067200000 FROM ids`);
+
+      if (lockedAt === 'setup') writer.exec('BEGIN IMMEDIATE');
+      built = search.initializeMemorySubstringIndexes(controller.signal).catch(error => error);
+      if (lockedAt === 'backfill') {
+        await nextTurn();
+        writer.exec('BEGIN IMMEDIATE');
+      }
+      await nextTurn();
+      writer.exec('COMMIT');
+
+      expect(await built).toBeUndefined();
+      expect(store.db.query(`SELECT count(*) AS count FROM ${OBSERVATION_SUBSTRING_INDEX}
+        WHERE ${OBSERVATION_SUBSTRING_INDEX} MATCH 'bus'`).get()).toEqual({ count: 130 });
+    } finally {
+      controller.abort();
+      await built;
+      writer.close();
+      store.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}

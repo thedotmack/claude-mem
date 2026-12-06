@@ -4,6 +4,7 @@ import { formatDeepSearch } from '../../shared/deep-search-format.js';
 import { AppError } from '../server/ErrorHandler.js';
 
 import { SessionSearch } from '../sqlite/SessionSearch.js';
+import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import { ChromaSync, type ChromaFallbackRowIds, type ChromaQueryProgress } from '../sync/ChromaSync.js';
@@ -572,9 +573,10 @@ export class SearchManager {
     const searchObservations = isCategoryRequested(category, 'observations');
     const searchSessions = isCategoryRequested(category, 'sessions');
     const searchPrompts = isCategoryRequested(category, 'prompts');
-    const keywordOnly = viewer && args.viewer_keyword_only === 'true';
-    const recordId = viewer && typeof query === 'string' ? Number(/^#(\d+)$/u.exec(query.trim())?.[1]) : NaN;
+    const idText = viewer ? viewerRecordIdText(query) : undefined;
+    const recordId = Number(idText);
     const exactId = Number.isSafeInteger(recordId);
+    const keywordOnly = viewer && (idText !== undefined || args.viewer_keyword_only === 'true');
     const textSearch = Boolean(query);
     delete options.recordId;
     delete options.viewerSearch;
@@ -788,7 +790,7 @@ export class SearchManager {
 
     if (format === 'json' || format === 'export') {
       let meaningSearch: MeaningSearchState | undefined;
-      if (viewer && textSearch) {
+      if (viewer && textSearch && idText === undefined) {
         if (!this.chromaSync || chromaFailed || keywordOnly) meaningSearch = 'unavailable';
         else if (semanticBudgetReached) meaningSearch = 'limited';
       }

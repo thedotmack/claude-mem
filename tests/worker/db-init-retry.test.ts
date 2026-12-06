@@ -167,7 +167,7 @@ describe('DatabaseManager after a busy-retry close', () => {
     spyOn(SessionSearch.prototype, 'configureToolUseIndex').mockImplementation(async (_enabled, signal) => {
       signals.push(signal);
     });
-    spyOn(SessionSearch.prototype, 'initializeObservationSubstringIndex').mockImplementation(async signal => {
+    spyOn(SessionSearch.prototype, 'initializeMemorySubstringIndexes').mockImplementation(async signal => {
       signals.push(signal);
     });
     const manager = new DatabaseManager();

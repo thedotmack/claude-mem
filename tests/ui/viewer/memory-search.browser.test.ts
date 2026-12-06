@@ -54,15 +54,19 @@ async function press(page: DevToolsPage, key: string) {
 }
 
 async function withViewer(supported: boolean | 'degraded' | 'stream', width: number,
-  check: (page: DevToolsPage, requests: URLSearchParams[], updateMemory: () => void) => Promise<void>) {
+  check: (page: DevToolsPage, requests: URLSearchParams[], updateMemory: (deletedObservation?: number) => void) => Promise<void>) {
   const requests: URLSearchParams[] = [];
   const deleted = new Set<string>();
   const encoder = new TextEncoder();
   let stream: ReadableStreamDefaultController;
   let memoryUpdated = false;
   const send = (frame: object) => stream.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`));
-  const updateMemory = () => {
+  const updateMemory = (deletedObservation?: number) => {
     memoryUpdated = true;
+    if (deletedObservation !== undefined) {
+      send({ type: 'item_deleted', itemType: 'observation', id: deletedObservation });
+      return;
+    }
     send({ type: 'data_changed', kinds: ['observation'] });
     send({ type: 'data_changed', kinds: ['observation'] });
   };
@@ -125,6 +129,13 @@ async function withViewer(supported: boolean | 'degraded' | 'stream', width: num
         return Response.json({ ...empty, observations: [observation(1, 'Loaded timeline row')] });
       }
       if (query === 'retry' && errorAttempts++ === 0) return new Response(null, { status: 503 });
+      if (query === 'paged') {
+        const offset = Number(searchParams.get('offset'));
+        const limit = Number(searchParams.get('limit'));
+        const rows = Array.from({ length: 65 }, (_, i) => observation(i + 1, `Paged result ${i + 1}`));
+        if (memoryUpdated) rows.shift();
+        return Response.json({ ...empty, observations: rows.slice(offset, offset + limit) });
+      }
       if (query === '' && searchParams.has('dateStart')) {
         return Response.json({ ...empty, observations: [observation(2, 'Within date range')] });
       }
@@ -186,7 +197,7 @@ browserIt('refreshes unpaged search results once for a pair of saved-memory even
   });
 }, 15_000);
 
-browserIt('keeps the last loaded page and its open record when memory changes', async () => {
+browserIt('refreshes the loaded pages and keeps the open record when memory changes', async () => {
   await withViewer(true, 1440, async (page, requests, updateMemory) => {
     await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
     await page.evaluate(`${field}.focus()`);
@@ -197,18 +208,21 @@ browserIt('keeps the last loaded page and its open record when memory changes', 
     const last = `Array.from(${results}.querySelectorAll('.mem-record-row')).find(row => row.querySelector('.mem-row-title')?.textContent === 'Needle last page')`;
     await page.evaluate(`${last}.click()`);
     updateMemory();
-    await Bun.sleep(600);
+    await until(page, `${titles}.includes("New needle")`, 'the refreshed paged results');
     expect(await page.evaluate(`${last}?.getAttribute('aria-expanded')`)).toBe('true');
-    expect(requests.map(request => request.get('offset'))).toEqual(['0', '20']);
+    expect(requests.map(request => [request.get('offset'), request.get('limit')])).toEqual([['0', '21'], ['20', '21'], ['0', '41']]);
   });
 }, 15_000);
 
-browserIt('honors Load more while a stream refresh is waiting to run', async () => {
+browserIt('loads the next page without a gap when an external deletion shifts the paged results', async () => {
   await withViewer(true, 1440, async (page, requests, updateMemory) => {
+    const loadMore = `Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more')`;
     await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
     await page.evaluate(`${field}.focus()`);
-    await page.send('Input.insertText', { text: 'needle' });
-    await until(page, `${titles}.includes("Old record 1")`, 'the first result');
+    await page.send('Input.insertText', { text: 'paged' });
+    await until(page, `${titles}.includes("Paged result 20")`, 'the first page');
+    await page.evaluate(`${loadMore}.click()`);
+    await until(page, `${titles}.includes("Paged result 40")`, 'the second page');
     await page.evaluate(`(() => {
       const schedule = window.setTimeout;
       window.setTimeout = (callback, delay, ...args) => {
@@ -219,10 +233,26 @@ browserIt('honors Load more while a stream refresh is waiting to run', async () 
     })()`);
     updateMemory();
     await until(page, 'window.refreshScheduled === true', 'the pending live refresh');
+    expect(await page.evaluate(`${titles}.includes("Paged result 1")`)).toBe(true);
+    await page.evaluate(`${loadMore}.click()`);
+    await until(page, `${titles}.includes("Paged result 61")`, 'the third page');
+    expect(await page.evaluate(titles)).toEqual(Array.from({ length: 60 }, (_, i) => `Paged result ${i + 2}`));
+    expect(requests.map(request => [request.get('offset'), request.get('limit')])).toEqual([['0', '21'], ['20', '21'], ['0', '61']]);
+  });
+}, 15_000);
+
+browserIt('keeps all loaded pages after the stream reports a deleted record', async () => {
+  await withViewer(true, 1440, async (page, requests, updateMemory) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'paged' });
+    await until(page, `${titles}.includes("Paged result 20")`, 'the first page');
     await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more').click()`);
-    await until(page, `${titles}.includes("Needle last page")`, 'the requested next page');
-    await Bun.sleep(1100);
-    expect(requests.map(request => request.get('offset'))).toEqual(['0', '20']);
+    await until(page, `${titles}.includes("Paged result 40")`, 'the second page');
+    updateMemory(1);
+    await until(page, `${titles}.includes("Paged result 41")`, 'the reloaded second page');
+    expect(await page.evaluate(titles)).toEqual(Array.from({ length: 40 }, (_, i) => `Paged result ${i + 2}`));
+    expect(requests.map(request => [request.get('offset'), request.get('limit')])).toEqual([['0', '21'], ['20', '21'], ['0', '41']]);
   });
 }, 15_000);
 

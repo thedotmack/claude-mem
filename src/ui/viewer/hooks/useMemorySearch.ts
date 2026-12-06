@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CHROMA_SEARCH_BUDGET_MS } from '../../memory-search-contract';
 import type { MeaningSearchState } from '../../meaning-search-state';
 import { feedItemKey } from '../utils/feed-display';
-import { fetchMemorySearchPage, type MemorySearchRow } from '../utils/memory-search';
+import { fetchMemorySearchPage, MEMORY_SEARCH_PAGE_SIZE, type MemorySearchRow } from '../utils/memory-search';
 
 const SEARCH_DELAY_MS = 300;
 const SEARCH_TIMEOUT_MS = CHROMA_SEARCH_BUDGET_MS + 10_000;
@@ -41,7 +41,8 @@ interface SearchRequest {
   url: string;
   busy: boolean;
   keywordOnly: boolean;
-  loadedOffset: number;
+  loadedLimit: number;
+  requestedLimit: number;
   refreshPending: boolean;
   timer?: number;
 }
@@ -50,10 +51,10 @@ export function useMemorySearch(url: string | null) {
   const [page, setPage] = useState<SearchPage | null>(null);
   const [refresh, setRefresh] = useState(0);
   const owner = useRef<SearchRequest | null>(null);
+  const deletedWindow = useRef<Pick<SearchRequest, 'url' | 'loadedLimit'> | null>(null);
 
-  function scheduleFirstPage(request: SearchRequest) {
-    // Keep the loaded pages and their offsets together once the reader has paged.
-    if (request.controller.signal.aborted || request.timer !== undefined || request.loadedOffset > 0) return;
+  function scheduleRefresh(request: SearchRequest) {
+    if (request.controller.signal.aborted || request.timer !== undefined) return;
     if (request.busy) {
       // A newer memory change needs one fresh read after the current one settles.
       request.refreshPending = true;
@@ -61,13 +62,14 @@ export function useMemorySearch(url: string | null) {
     }
     request.timer = window.setTimeout(() => {
       request.timer = undefined;
-      void requestPage(request, 0);
+      void requestPage(request, 0, request.loadedLimit);
     }, SEARCH_DELAY_MS);
   }
 
-  async function requestPage(request: SearchRequest, offset: number) {
+  async function requestPage(request: SearchRequest, offset: number, limit: number) {
     if (request.busy || request.controller.signal.aborted) return;
     request.busy = true;
+    request.requestedLimit = limit;
     if (offset === 0) request.keywordOnly = false;
     setPage(current => current?.url !== request.url
       ? pendingPage(request.url) : { ...current, phase: 'loading', nextOffset: offset });
@@ -77,7 +79,7 @@ export function useMemorySearch(url: string | null) {
     const timeout = window.setTimeout(stop, SEARCH_TIMEOUT_MS);
     try {
       const fetchPage = (offset: number) => fetchMemorySearchPage(
-        request.keywordOnly ? `${request.url}&viewer_keyword_only=true` : request.url, offset, call.signal,
+        request.keywordOnly ? `${request.url}&viewer_keyword_only=true` : request.url, offset, limit, call.signal,
       );
       let result = await fetchPage(offset);
       if (result.meaningSearch === 'unavailable' && !request.keywordOnly && !request.controller.signal.aborted) {
@@ -90,7 +92,7 @@ export function useMemorySearch(url: string | null) {
         }
       }
       if (!request.controller.signal.aborted) {
-        request.loadedOffset = offset;
+        request.loadedLimit = offset + limit;
         setPage(current => {
           if (current?.url !== request.url) return current;
           const rows = offset === 0 ? [] : current.rows;
@@ -114,19 +116,22 @@ export function useMemorySearch(url: string | null) {
       request.busy = false;
       if (request.refreshPending) {
         request.refreshPending = false;
-        scheduleFirstPage(request);
+        scheduleRefresh(request);
       }
     }
   }
 
   useEffect(() => {
     setPage(current => current?.url === url ? current : null);
+    const limit = deletedWindow.current?.url === url ? deletedWindow.current.loadedLimit : MEMORY_SEARCH_PAGE_SIZE;
+    deletedWindow.current = null;
     if (!url) return;
     const request: SearchRequest = {
-      url, controller: new AbortController(), busy: false, keywordOnly: false, loadedOffset: 0, refreshPending: false,
+      url, controller: new AbortController(), busy: false, keywordOnly: false,
+      loadedLimit: limit, requestedLimit: limit, refreshPending: false,
     };
     owner.current = request;
-    scheduleFirstPage(request);
+    scheduleRefresh(request);
     return () => {
       window.clearTimeout(request.timer);
       request.controller.abort();
@@ -138,25 +143,29 @@ export function useMemorySearch(url: string | null) {
   return {
     page: current,
     invalidate: () => {
-      if (owner.current) scheduleFirstPage(owner.current);
+      if (owner.current) scheduleRefresh(owner.current);
     },
     afterDelete: (keep: (row: MemorySearchRow) => boolean) => {
       const request = owner.current;
       if (!request) return;
       // A deletion shifts the worker's offsets and can race an older page response.
       request.controller.abort();
+      deletedWindow.current = { url: request.url, loadedLimit: request.loadedLimit };
       setPage(previous => previous ? { ...previous, rows: previous.rows.filter(keep), nextOffset: 0, phase: 'loading' } : previous);
       setRefresh(version => version + 1);
     },
     loadMore: () => {
       const request = owner.current;
       if (!request || request.url !== current?.url || current.phase === 'loading' || current.nextOffset === null) return;
+      const limit = current.phase === 'error' ? request.requestedLimit : MEMORY_SEARCH_PAGE_SIZE;
       if (request.timer !== undefined) {
         window.clearTimeout(request.timer);
         request.timer = undefined;
-        request.refreshPending = current.nextOffset > 0;
+        // A saved-memory change can shift any offset. Refresh the full window and include the requested page.
+        void requestPage(request, 0, current.nextOffset + limit);
+      } else {
+        void requestPage(request, current.nextOffset, limit);
       }
-      void requestPage(request, current.nextOffset);
     },
   };
 }

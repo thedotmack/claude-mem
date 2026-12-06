@@ -11,6 +11,7 @@ import { FormattingService } from '../../../../src/services/worker/FormattingSer
 import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
 import type { ChromaSync } from '../../../../src/services/sync/ChromaSync.js';
 import { MEANING_SEARCH_STATES } from '../../../../src/ui/meaning-search-state';
+import { asMs } from '../../../../src/services/telemetry/common.js';
 
 const oldest = Date.UTC(2024, 0, 1);
 let store: SessionStore;
@@ -91,6 +92,19 @@ it('filters saved rows by date without a search term', async () => {
   expect(result.prompts).toEqual([]);
 });
 
+it('uses the normalized date range and ordering indexes for every saved kind', () => {
+  const epoch = asMs('row.created_at_epoch');
+  for (const table of ['observations', 'session_summaries', 'user_prompts']) {
+    const plan = store.db.query<{ detail: string }, [number, number]>(`
+      EXPLAIN QUERY PLAN SELECT row.* FROM ${table} row
+      ${table === 'user_prompts' ? 'JOIN sdk_sessions s ON s.id = row.session_db_id' : ''}
+      WHERE ${epoch} >= ? AND ${epoch} <= ? ORDER BY ${epoch} DESC, row.id DESC LIMIT 21
+    `).all(oldest, oldest + 86_400_000).map(row => row.detail);
+    expect(plan.some(detail => detail.startsWith('SEARCH row USING INDEX') && detail.includes('<expr>>? AND <expr><?'))).toBe(true);
+    expect(plan.some(detail => detail.includes('TEMP B-TREE'))).toBe(false);
+  }
+});
+
 it('filters and orders mixed seconds and milliseconds in both viewer search paths', async () => {
   const seconds = (epoch: number) => epoch / 1000;
   const { id: included } = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Custom newest'").get()!;
@@ -139,12 +153,12 @@ it('keeps repeated document categories when Other has no observation types to se
 it('prioritizes copied ids within the project and pages text mentions without duplicates', async () => {
   const id = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Known'").get()!.id;
   store.db.query('UPDATE observations SET narrative = ? WHERE project = ?').run(`See #${id} for context`, 'alpha');
+  store.db.query('UPDATE observations SET narrative = ? WHERE project = ?').run(`Version ${id} ships today`, 'beta');
   const base = `${url}?query=%23${id}&viewer=true&format=json&project=alpha&limit=1`;
   const result = await (await fetch(base)).json();
   expect(result.observations).toMatchObject([{ id, title: 'Known', matchedBy: 'keyword' }]);
   expect(result.sessions).toMatchObject([{ id, project: 'alpha' }]);
   expect(result.prompts).toMatchObject([{ id, project: 'alpha' }]);
-  expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[0]);
   const rest = await Promise.all([1, 2, 3].map(async offset =>
     (await (await fetch(`${base}&offset=${offset}`)).json()).observations.map((row: { title: string }) => row.title)));
   expect(rest).toEqual([['Custom newest'], ['Custom oldest'], []]);
@@ -155,8 +169,27 @@ it('prioritizes copied ids within the project and pages text mentions without du
   expect(bare.sessions).toEqual([]);
   expect(bare.prompts).toEqual([]);
   store.db.query("UPDATE observations SET narrative = 'See #6809 for details' WHERE title = 'Custom oldest'").run();
+  store.db.run("UPDATE observations SET narrative = 'Version 6809 and #68090 ship today' WHERE title = 'Custom newest'");
+  store.db.run("UPDATE session_summaries SET notes = 'Version 6809 ships today' WHERE project = 'alpha'");
+  store.db.run("UPDATE user_prompts SET prompt_text = 'See #68090 for details'");
   const mention = await (await fetch(`${url}?query=%236809&viewer=true&format=json`)).json();
   expect(mention.observations).toMatchObject([{ title: 'Custom oldest' }]);
+  expect(mention.sessions).toEqual([]);
+  expect(mention.prompts).toEqual([]);
+  expect(result.meaningSearch).toBeUndefined();
+});
+
+it('looks for literal references to a missing id without consulting Chroma', async () => {
+  const digits = '9007199254740992';
+  store.db.run("UPDATE observations SET narrative = ? WHERE title = 'Custom oldest'", [`Build ${digits} passed`]);
+  let semanticCalls = 0;
+  const search = manager({ async queryChroma() {
+    semanticCalls++;
+    return { ids: [], distances: [], metadatas: [] };
+  } });
+  const result = await search.search({ query: `#${digits}`, format: 'json', type: 'observations' }, undefined, { viewer: true });
+  expect(result.observations).toEqual([]);
+  expect(semanticCalls).toBe(0);
 });
 
 it('reports a capped semantic window even when filters leave no visible candidate', async () => {
@@ -197,9 +230,18 @@ it('pages summary substring matches alongside whole-word matches without Chroma'
   store.db.run("UPDATE session_summaries SET request = 'Deploy plan' WHERE project = 'alpha'");
   store.db.run("UPDATE session_summaries SET request = 'Predeploy plan' WHERE project = 'beta'");
   const base = `${url}?query=deploy&viewer=true&format=json&type=sessions&limit=1`;
-  expect((await (await fetch(base)).json()).sessions).toMatchObject([{ request: 'Deploy plan', matchedBy: 'keyword' }]);
-  expect((await (await fetch(`${base}&offset=1`)).json()).sessions).toMatchObject([{ request: 'Predeploy plan', matchedBy: 'keyword' }]);
-  expect((await (await fetch(`${base}&offset=2`)).json()).sessions).toEqual([]);
+  const pages = () => Promise.all([0, 1, 2].map(async offset => (await (await fetch(`${base}&offset=${offset}`)).json()).sessions));
+  const unindexed = await pages();
+  expect(unindexed).toMatchObject([[{ request: 'Deploy plan', matchedBy: 'keyword' }],
+    [{ request: 'Predeploy plan', matchedBy: 'keyword' }], []]);
+  await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+  expect(await pages()).toEqual(unindexed);
+
+  store.db.run("UPDATE session_summaries SET request = 'Postdeploy plan' WHERE project = 'beta'");
+  store.db.run("DELETE FROM session_summaries WHERE project = 'alpha'");
+  expect((await (await fetch(base)).json()).sessions).toMatchObject([{ request: 'Postdeploy plan', matchedBy: 'keyword' }]);
+  expect(store.db.query(`SELECT rowid FROM summary_substring_fts WHERE summary_substring_fts MATCH 'dep'`).all())
+    .toEqual([{ rowid: unindexed[1][0].id }]);
 });
 
 it('matches the project shown on all kinds and the observation type along with text terms', async () => {
