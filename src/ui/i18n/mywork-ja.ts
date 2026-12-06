@@ -532,7 +532,7 @@ export const myworkJa: Record<string, string> = {
   'asked {times}×': '依頼{times}回',
   'Time not recorded': '時刻の記録なし',
   'Close': '閉じる',
-  'Loading': '読み込み中',
+  'Loading': '読み込み',
   'Notice: ': 'お知らせ：',
   'Needs attention: ': '要対応：',
   'Error: ': 'エラー：',

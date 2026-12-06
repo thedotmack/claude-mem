@@ -16,6 +16,11 @@ const glossary = {
 };
 
 describe('Japanese UI glossary', () => {
+  it('names the loading settings category and the context preview', () => {
+    expect(settingsJa.Loading).toBe('読み込み');
+    expect(settingsJa['Saved context preview']).toContain('引き継ぐ内容');
+  });
+
   for (const [name, catalog] of Object.entries({ viewerJa, settingsJa, setupJa, myworkJa })) {
     it(`${name} uses the glossary for UI labels`, () => {
       for (const [english, japanese] of Object.entries(glossary)) {
