@@ -248,13 +248,15 @@ export function SettingsPage({
   const restartDisabled = isDirty || isSaving;
   const showFailure = !isSaving && saveStatus !== draft.setAsideFailure;
   const reportedIssues = showFailure ? saveStatus.issues ?? [] : [];
+  const validationIssues = reportedIssues.filter(issue => issue.code !== 'env-overridden' &&
+    (issue.submittedValue === undefined || !isSettingKey(issue.key) || formState[issue.key] === issue.submittedValue));
   const staleKeys = changedKeys.filter(key =>
     metadata?.envOverriddenKeys.includes(key) || reportedIssues.some(issue => issue.key === key && issue.code === 'env-overridden'));
   const numericIssues = changedKeys.flatMap(key => numericSettingIssue(formState[key] ?? '', key) ?? []);
   const staleIssues = staleKeys.map((key): SettingIssue => ({ key, code: 'env-overridden', params: {} }));
   const saveBlocked = staleIssues.length > 0 || numericIssues.length > 0;
   const issueByKey = new Map([
-    ...numericIssues, ...reportedIssues.filter(issue => issue.code !== 'env-overridden'), ...staleIssues,
+    ...numericIssues, ...validationIssues, ...staleIssues,
   ].map(issue => [issue.key, issue]));
   const fieldVisible = (key: SettingKey) => settingVisible(key, formState);
   const hiddenIssues = [...issueByKey.values()].filter(({ key }) =>

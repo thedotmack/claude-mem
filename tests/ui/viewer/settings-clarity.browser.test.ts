@@ -358,6 +358,9 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     await save();
     await wait(`document.getElementById('${count}-error')?.textContent.includes('200 の範囲')`);
     await edit(count, '13');
+    await settle();
+    expect(await evaluate(`document.getElementById('${count}').hasAttribute('aria-invalid')`)).toBe(false);
+    expect(await evaluate(`!!document.getElementById('${count}-error')`)).toBe(false);
     await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/search"]\').click()');
     await settle();
     await edit(locked, '30');
@@ -372,6 +375,64 @@ it.each(['launch', 'connect'] as const)('releases the settings fixture after a %
     await wait('!!document.querySelector(".save-status .success")');
     expect(writes).toBe(3);
   });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('keeps typing a custom Claude model through a listed alias', async () => {
+  const model = 'CLAUDE_MEM_MODEL';
+  const posts: unknown[] = [];
+  const fixture = serveSettingsFixture({
+    settings: { [model]: 'sonnet' },
+    post: async request => { posts.push(await request.json()); return Response.json({ success: true }); },
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-custom-model-', async ({ evaluate, send, settle }) => {
+    await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/record-and-summarize"]\').click()');
+    await settle();
+    await evaluate(`document.getElementById('${model}-custom').focus()`);
+    await send('Input.insertText', { text: 'haiku' });
+    await send('Input.insertText', { text: '-custom' });
+    await settle();
+    expect(await evaluate(`document.getElementById('${model}-custom').value`)).toBe('haiku-custom');
+    await evaluate('document.querySelector(".save-btn").click()');
+    await settle();
+    expect(posts).toEqual([{ [model]: 'haiku-custom' }]);
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('refreshes a formerly overridden setting when the worker unlocks it', async () => {
+  let overridden = true;
+  const posts: unknown[] = [];
+  const fixture = serveSettingsFixture({
+    settings: () => Response.json({ [count]: '7', [locked]: overridden ? '30' : '90' }),
+    route: request => new URL(request.url).pathname === '/api/settings/metadata'
+      ? Response.json({ ...metadata, envOverriddenKeys: overridden ? [locked] : [] }) : undefined,
+    post: async request => {
+      posts.push(await request.json());
+      overridden = false;
+      return Response.json({ success: true });
+    },
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-unlocked-', async ({ evaluate, settle }) => {
+    const recencyField = `document.getElementById('${locked}')`;
+    await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/search"]\').click()');
+    await settle();
+    expect(await evaluate(`[${recencyField}.disabled, ${recencyField}.value]`)).toEqual([true, '30']);
+    await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/next-session"]\').click()');
+    await settle();
+    await evaluate(`{
+      const input = document.getElementById('${count}');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '8');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    await evaluate('document.querySelector(".save-btn").click()');
+    await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/search"]\').click()');
+    const deadline = Date.now() + 5000;
+    while (await evaluate(`${recencyField}.disabled`)) {
+      if (Date.now() > deadline) throw new Error('Worker override did not clear');
+      await Bun.sleep(15);
+    }
+    expect(await evaluate(`${recencyField}.value`)).toBe('90');
+    expect(posts).toEqual([{ [count]: '8' }]);
+  }, { connect: connectLoadedSettings });
 }, 60_000);
 
 (chromeExecutablePath ? it : it.skip)('previews a preset without editing then saves only confirmed unlocked fields', async () => {

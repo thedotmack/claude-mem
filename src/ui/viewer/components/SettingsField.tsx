@@ -67,6 +67,7 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
   const field = SETTINGS_SCHEMA[settingKey];
   const label = t(field.label);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [editingCustom, setEditingCustom] = useState(false);
   const clearButton = useRef<HTMLButtonElement>(null);
   const rememberFocus = useRef(false);
   useEffect(() => {
@@ -128,7 +129,9 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
           </option>)}
         </select>
         {field.allowCustom && <input {...props} id={`${settingKey}-custom`} type="text" aria-label={t('Custom model ID')} disabled={locked}
-          value={custom ? selected : ''} placeholder={t('Custom model ID')} onChange={event => onChange(event.target.value)} />}
+          value={editingCustom ? value : custom ? selected : ''} placeholder={t('Custom model ID')}
+          onBlur={() => setEditingCustom(false)}
+          onChange={event => { setEditingCustom(true); onChange(event.target.value); }} />}
       </>;
       break;
     }

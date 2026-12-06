@@ -1,6 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Settings } from '../types';
-import { isSettingKey, SETTINGS_SCHEMA, SETTING_KEYS, type SettingIssue, type SettingsMetadata } from '../../../shared/settings-schema';
+import { isSettingKey, SETTINGS_SCHEMA, SETTING_KEYS, type SettingIssue, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
 import { API_ENDPOINTS } from '../constants/api';
 import { readSettingsSaveFailure } from '../utils/save-error';
 
@@ -22,7 +22,7 @@ export interface SaveStatus {
   outcome: SaveOutcome;
   /** Why the save failed, as the worker or the network said it (shown under Details); null unless `failed`. */
   reason: string | null;
-  issues?: readonly SettingIssue[];
+  issues?: readonly (SettingIssue & { submittedValue?: string })[];
 }
 
 export const NO_SAVE_STATUS: SaveStatus = { outcome: 'none', reason: null };
@@ -62,7 +62,10 @@ export async function submitSettings(
 
   if (!response.ok) {
     const { reason, issues } = await readSettingsSaveFailure(response);
-    deps.setSaveStatus({ outcome: 'failed', reason, ...(issues.length ? { issues } : {}) });
+    const reportedIssues = issues.map(issue => Object.hasOwn(posted, issue.key)
+      ? { ...issue, submittedValue: posted[issue.key] }
+      : issue);
+    deps.setSaveStatus({ outcome: 'failed', reason, ...(reportedIssues.length ? { issues: reportedIssues } : {}) });
     deps.setIsSaving(false);
     return;
   }
@@ -132,6 +135,7 @@ export function useSettings() {
   const [isMetadataRefreshing, setIsMetadataRefreshing] = useState(true);
   const [metadataLoadError, setMetadataLoadError] = useState<string | null>(null);
   const [metadataAttempt, setMetadataAttempt] = useState(0);
+  const previousOverrides = useRef<readonly SettingKey[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>(NO_SAVE_STATUS);
 
@@ -159,18 +163,20 @@ export function useSettings() {
       .then(async (data: SettingsMetadata) => {
         if (controller.signal.aborted) return;
         const overrides = data.envOverriddenKeys.filter(key => isSettingKey(key) && !SETTINGS_SCHEMA[key].secret);
-        if (metadataAttempt > 0 && overrides.length) {
+        const refreshKeys = new Set([...previousOverrides.current, ...overrides]);
+        if (metadataAttempt > 0 && refreshKeys.size) {
           const effective = await fetchSettings(controller.signal);
           if (controller.signal.aborted) return;
           setSettings(previous => {
             const next = { ...previous };
-            for (const key of overrides) {
+            for (const key of refreshKeys) {
               if (effective[key] === undefined) delete next[key];
               else next[key] = effective[key];
             }
             return next;
           });
         }
+        previousOverrides.current = overrides;
         setMetadata(data);
         setMetadataLoadError(null);
       })
