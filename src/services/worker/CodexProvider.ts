@@ -280,6 +280,7 @@ function publishCodexFailure(error: ClassifiedProviderError): void {
 export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
   protected readonly providerName = 'Codex';
   protected readonly syntheticIdPrefix = 'codex';
+  protected readonly observerUsageProvider = 'codex';
 
   protected observerUsageBilling() { return 'subscription' as const; }
   protected readonly forwardEmptyMessageResponse = true;

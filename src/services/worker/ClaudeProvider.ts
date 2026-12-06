@@ -39,6 +39,7 @@ import { describeObserverOutputShape, formatEmptyOutputReason } from '../../sdk/
 import { ClassifiedProviderError, isClassified } from './provider-errors.js';
 import { resolveSummaryTierModel, resolveTierAlias } from './model-aliases.js';
 import { accumulateClaudeUsage, normalizeObserverCallUsage, observerCallRecorder, observerUsageLogFields, type ClaudeUsageSample } from './observer-usage.js';
+import { claudeCloudBackendOf } from '../../shared/observed-billing.js';
 import {
   shouldRecycleConversation,
   describeGenerationUsage,
@@ -425,7 +426,7 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
 }
 
 function claudeUsageBilling(env: Record<string, string | undefined>) {
-  if (env.ANTHROPIC_BASE_URL) return 'unknown' as const;
+  if (env.ANTHROPIC_BASE_URL || claudeCloudBackendOf(env)) return 'unknown' as const;
   const credential = observerCredentialOf(env);
   return credential === 'api-key' ? 'api' as const : credential ?? 'unknown';
 }

@@ -928,6 +928,7 @@ function resolveReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undef
 export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfig> {
   protected readonly providerName = 'OpenRouter';
   protected readonly syntheticIdPrefix = 'openrouter';
+  protected readonly observerUsageProvider = 'openrouter';
 
   protected observerUsageBilling(config: OpenRouterConfig) {
     return isOpenRouterApiUrl(config.apiUrl) ? 'api' as const : 'unknown' as const;

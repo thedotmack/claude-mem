@@ -1007,9 +1007,11 @@ for (const stop of ['abort', 'timeout'] as const) {
     const fake = createFakeCodex({ mode: 'finish-during-interrupt' });
     const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
     const controller = new AbortController();
+    const receipts: unknown[] = [];
     try {
       const turn = client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
-        prompt: 'Summarize.', timeoutMs: 1000, signal: controller.signal })
+        prompt: 'Summarize.', timeoutMs: 1000, signal: controller.signal,
+        onUsage: usage => receipts.push(usage) })
         .then(value => ({ value, error: null }), error => ({ value: null, error }));
       if (stop === 'abort') {
         const deadline = Date.now() + 5000;
@@ -1023,6 +1025,7 @@ for (const stop of ['abort', 'timeout'] as const) {
       expect(result.error).toBeInstanceOf(Error);
       expect(result.error.message).toContain(stop === 'abort' ? 'aborted' : 'timed out');
       expect(result.value).toBeNull();
+      expect(receipts).toEqual([expect.objectContaining({ inputTokens: 10, outputTokens: 3 })]);
       expect(readTrace(fake.trace).filter(entry => entry.method === 'turn/interrupt')).toHaveLength(1);
     } finally {
       await client.close();

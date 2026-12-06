@@ -327,6 +327,7 @@ interface GeminiConfig {
 export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
   protected readonly providerName = 'Gemini';
   protected readonly syntheticIdPrefix = 'gemini';
+  protected readonly observerUsageProvider = 'gemini';
 
   protected observerUsageBilling() { return 'api' as const; }
   protected readonly forwardEmptyMessageResponse = false;

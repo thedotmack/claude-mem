@@ -636,6 +636,7 @@ export class CodexAppServerClient {
       complete,
     };
     this.activeTurn = active;
+    let completedUsage: ObserverUsageSample | undefined;
 
     try {
       options.beforeSend?.();
@@ -664,14 +665,10 @@ export class CodexAppServerClient {
       }
       if (active.protocolError) throw active.protocolError;
       if (!active.terminalTurn) throw new Error('Codex app-server turn ended without terminal state');
-      const usage = normalizeUsage(active.tokenUsage);
-      if (active.terminalTurn.status === 'completed' || Object.values(usage).some(value => value > 0)) {
-        const servedModel = threadResponse.model;
-        options.onUsage?.(usage, typeof servedModel === 'string' && servedModel ? servedModel : undefined);
-      }
       if (active.terminalTurn.status !== 'completed') {
         throw codexTurnError(`Codex app-server turn ${String(active.terminalTurn.status)}`, active.terminalTurn.error);
       }
+      completedUsage = normalizeUsage(active.tokenUsage);
       if (active.finalText === null) {
         throw Object.assign(
           new Error(`Codex app-server completed without a final agent message (${this.describeEmptyTurn(active)})`),
@@ -704,7 +701,7 @@ export class CodexAppServerClient {
           diagnostics: this.describeEmptyTurn(active),
         });
       }
-      const { inputTokens, outputTokens } = usage;
+      const { inputTokens, outputTokens } = completedUsage;
       return {
         content,
         ...(inputTokens !== undefined ? { inputTokens } : {}),
@@ -714,7 +711,15 @@ export class CodexAppServerClient {
       };
     } finally {
       if (this.activeTurn === active) this.activeTurn = null;
-      await this.request('thread/unsubscribe', { threadId }, INTERRUPT_TIMEOUT_MS).catch(() => undefined);
+      try {
+        const usage = completedUsage ?? normalizeUsage(active.tokenUsage);
+        if (completedUsage || Object.values(usage).some(value => value > 0)) {
+          const servedModel = threadResponse.model;
+          options.onUsage?.(usage, typeof servedModel === 'string' && servedModel ? servedModel : undefined);
+        }
+      } finally {
+        await this.request('thread/unsubscribe', { threadId }, INTERRUPT_TIMEOUT_MS).catch(() => undefined);
+      }
     }
   }
 

@@ -567,3 +567,23 @@ it('flushes identified Claude usage on abort when another frame lacked an ID', a
     store.close();
   }
 });
+
+it.each(['BEDROCK', 'VERTEX', 'FOUNDRY'])('keeps Claude %s usage out of the subscription allowance', async backend => {
+  const store = new SessionStore(':memory:');
+  const previous = sdkFixture.credentials;
+  sdkFixture.credentials = { [`CLAUDE_CODE_USE_${backend}`]: '1' };
+  const usage = { input_tokens: 120, output_tokens: 40, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  sdkFixture.messages = [
+    { ...frame, message: { ...frame.message, id: 'cloud-reply', model: 'claude-sonnet-4-6', usage } },
+    resultFrame({ usage }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    expect(store.db.query('SELECT billing FROM observer_model_calls').all()).toEqual([{ billing: 'unknown' }]);
+  } finally {
+    sdkFixture.credentials = previous;
+    store.close();
+  }
+});

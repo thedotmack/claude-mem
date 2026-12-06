@@ -19,7 +19,7 @@ import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '.
 import { ModeManager } from '../domain/ModeManager.js';
 import type { ModeConfig } from '../domain/types.js';
 import { resolveSummaryTierModel } from './model-aliases.js';
-import { SELECTABLE_PROVIDERS } from '../../ui/provider-options.js';
+import type { SelectableProvider } from '../../ui/provider-options.js';
 import type { ObserverUsageBilling } from '../../shared/observer-usage-types.js';
 import { accumulateObserverUsage, normalizeObserverCallUsage, observerCallRecorder, observerUsageLogFields, type ObserverUsageSample } from './observer-usage.js';
 import { DEADLINE_EXCEEDED_CODE, DEFAULT_MODEL_DISABLED_CODE, HOST_MODEL_NOT_SERVED_CODE, OWN_MODEL_NOT_SERVED_CODE, PAID_SEND_BUDGET_EXHAUSTED_CODE, SESSION_ENDPOINT_REFUSED_CODE, isClassified, paidSendOutcomeOf, type ClassifiedProviderError } from './provider-errors.js';
@@ -143,6 +143,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
   protected abstract readonly providerName: string;
   /** Prefix for the synthetic memorySessionId (e.g. 'gemini', 'openrouter'). */
   protected abstract readonly syntheticIdPrefix: string;
+  protected readonly observerUsageProvider?: SelectableProvider;
   /**
    * When a query returns empty content for an observation/summary message:
    * OpenRouter still calls processAgentResponse('') (forwards the empty batch
@@ -162,7 +163,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
 
   private observerRequestLabel(session: ActiveSession, kind: ObserverRequestLabel['kind'], config: TConfig): ObserverRequestLabel {
     const label = generationLabel(session, kind);
-    const provider = SELECTABLE_PROVIDERS.find(name => name === this.syntheticIdPrefix);
+    const provider = this.observerUsageProvider;
     if (provider) {
       const record = observerCallRecorder(() => this.dbManager.getSessionStore().db, {
         sessionDbId: session.sessionDbId, provider, billing: this.observerUsageBilling(config), model: config.model || null,

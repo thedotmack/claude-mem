@@ -4,6 +4,7 @@ import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import { GeminiProvider } from '../../src/services/worker/GeminiProvider.js';
 import { OpenRouterProvider } from '../../src/services/worker/OpenRouterProvider.js';
+import { OpenAICompatProvider } from '../../src/services/worker/OpenAICompatProvider.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import { resetKeyPoolStateForTesting } from '../../src/shared/api-key-pool.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
@@ -20,7 +21,7 @@ function geminiReply(model: string, text: string, finishReason = 'STOP') {
 }
 
 async function runFixture(
-  kind: 'gemini' | 'openrouter',
+  kind: 'gemini' | 'openrouter' | 'openai-compatible',
   responses: Response[],
   run: (fixture: {
     store: SessionStore;
@@ -53,6 +54,9 @@ async function runFixture(
     CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'false',
     CLAUDE_MEM_OPENROUTER_API_KEY: 'owned-key',
     CLAUDE_MEM_OPENROUTER_BASE_URL: url,
+    CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'owned-key',
+    CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: url,
+    CLAUDE_MEM_OPENAI_COMPAT_MODEL: 'requested-compatible-model',
   }));
   const realFetch = globalThis.fetch;
   const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
@@ -65,7 +69,8 @@ async function runFixture(
   });
   const start = async () => {
     const session = manager.initializeSession(id);
-    const provider = kind === 'gemini' ? new GeminiProvider(db, manager) : new OpenRouterProvider(db, manager);
+    const Provider = { gemini: GeminiProvider, openrouter: OpenRouterProvider, 'openai-compatible': OpenAICompatProvider }[kind];
+    const provider = new Provider(db, manager);
     const iterator = manager.getMessageIterator(id);
     // Finite feed with the real buffer's claim/settlement behavior.
     const original = manager.getMessageIterator;
@@ -167,6 +172,13 @@ it.each([
   ['unusable', () => Response.json({
     error: { code: 200, message: 'Unable to get json response' },
   })],
+  ['classified HTTP 422', () => Response.json({
+    error: { code: 422, message: 'Unable to get json response' },
+  }, { status: 422 })],
+  ['early SSE error', () => new Response(
+    'data: {"error":{"code":502,"message":"Unable to get json response"}}\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  )],
 ] as const)('records coverage for an %s billed chat completion without resending it', async (_name, response) => {
   await runFixture('openrouter', [response()], async fixture => {
     fixture.manager.queueSummarize(fixture.sessionId, 'Finished inspection', 1);
@@ -174,6 +186,32 @@ it.each([
     expect(fixture.sends()).toBe(1);
     expect(fixture.store.db.query('SELECT has_reported_usage FROM observer_model_calls').all()).toEqual([
       { has_reported_usage: 0 },
+    ]);
+  });
+});
+
+it('leaves ambiguous HTTP 502 failures outside the billed usage ledger', async () => {
+  await runFixture('openrouter', [Response.json({
+    error: { code: 502, message: 'Unable to get json response' },
+  }, { status: 502 })], async fixture => {
+    fixture.manager.queueSummarize(fixture.sessionId, 'Finished inspection', 1);
+    await expect(fixture.start()).rejects.toThrow('502');
+    expect(fixture.sends()).toBe(1);
+    expect(fixture.store.db.query('SELECT COUNT(*) AS count FROM observer_model_calls').get()).toEqual({ count: 0 });
+  });
+});
+
+it('records OpenAI-compatible usage under the selectable provider ID', async () => {
+  await runFixture('openai-compatible', [Response.json({
+    model: 'served-compatible-model',
+    choices: [{ message: { content: reply }, finish_reason: 'stop' }],
+    usage: { prompt_tokens: 120, completion_tokens: 15 },
+  })], async fixture => {
+    fixture.manager.queueSummarize(fixture.sessionId, 'Finished inspection', 1);
+    await fixture.start();
+    expect(fixture.sends()).toBe(1);
+    expect(fixture.store.db.query('SELECT provider, model, input_tokens, output_tokens FROM observer_model_calls').all()).toEqual([
+      { provider: 'openai-compatible', model: 'served-compatible-model', input_tokens: 120, output_tokens: 15 },
     ]);
   });
 });
