@@ -565,6 +565,37 @@ it.each([100, 25])('preserves finalized Claude output of %i across multiple call
   }
 });
 
+it.each([0, 70])('preserves known Claude replies and leaves %i extra output tokens unattributed next to opaque frames', async extraOutput => {
+  const store = new SessionStore(':memory:');
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  const usage = { input_tokens: 120, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  sdkFixture.messages = [
+    { ...frame, message: { ...frame.message, id: 'one', model: 'claude-sonnet-4-6', usage } },
+    { ...frame, message: { ...frame.message, id: 'two', model: 'claude-opus-4-6', usage: { ...usage, output_tokens: 20 } } },
+    frame,
+    resultFrame({ usage: { ...usage, input_tokens: 240, output_tokens: 30 + extraOutput } }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    expect(store.db.query('SELECT model, input_tokens, output_tokens FROM observer_model_calls ORDER BY rowid').all()).toEqual([
+      { model: 'claude-sonnet-4-6', input_tokens: 120, output_tokens: 10 },
+      { model: 'claude-opus-4-6', input_tokens: 120, output_tokens: 20 },
+      ...(extraOutput ? [{ model: null, input_tokens: 0, output_tokens: extraOutput }] : []),
+    ]);
+    const window = readObserverUsageSummary(store.db, Date.now()).windows[7];
+    expect(window.tokens.outputTokens).toBe(30 + extraOutput);
+    if (extraOutput) {
+      expect(window).toMatchObject({ calls: 3, unpricedCalls: 3, estimatedUsd: null });
+    } else {
+      expect(window).toMatchObject({ calls: 2, unpricedCalls: 0 });
+      expect(window.estimatedUsd).toBeCloseTo(0.00161, 8);
+    }
+  } finally {
+    store.close();
+  }
+});
+
 it('prices a Claude reply with both cache write TTLs reported by the assistant frame', async () => {
   const store = new SessionStore(':memory:');
   const usage = { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 1e6, cache_read_input_tokens: 0 };

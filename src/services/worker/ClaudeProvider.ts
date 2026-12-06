@@ -384,10 +384,9 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
     const observed = [...calls.values()];
     const reported = (sample?: ClaudeUsageSample) =>
       CLAUDE_USAGE_FIELDS.some(field => (sample?.[field] ?? 0) > 0);
+    const mixedFrames = unidentifiedFrames > 0 && observed.length > 0;
 
-    // The finalized aggregate covers opaque frames. Without it, preserve
-    // every identifiable snapshot and avoid counting an opaque duplicate.
-    if ((unidentifiedFrames > 0 && usage) || observed.length <= 1) {
+    if (observed.length <= 1 && !(mixedFrames && usage)) {
       const frame = observed[0] ?? unidentified;
       const ambiguous = unidentifiedFrames > 0 || observed.length === 0;
       const snapshot = mergeUsage(frame?.usage, usage);
@@ -396,16 +395,20 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
         record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && !ambiguous && succeeded }, frame?.model);
       }
     } else {
-      // Assign a remainder only when exactly one call omitted that bucket.
+      // Opaque frames could duplicate a known reply. Only the finalized
+      // usage establishes additional tokens, and it cannot assign a model.
       let reconciled = true;
       const observedTotals: ClaudeUsageSample = {};
+      const remainder: ClaudeUsageSample = {};
       for (const field of CLAUDE_USAGE_FIELDS) {
         const missing = observed.filter(call => call.usage?.[field] == null);
         const known = observed.reduce((sum, call) => sum + (call.usage?.[field] ?? 0), 0);
         observedTotals[field] = known;
         const final = usage?.[field];
         if (final == null) continue;
-        if (missing.length === 1 && final >= known) {
+        if (mixedFrames && final >= known) {
+          remainder[field] = final - known;
+        } else if (!mixedFrames && missing.length === 1 && final >= known) {
           missing[0].usage = { ...missing[0].usage, [field]: final - known };
         } else if (final !== known) {
           reconciled = false;
@@ -416,10 +419,15 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
         const normalized = normalizeObserverCallUsage(mergeUsage(observedTotals, usage), 'disjoint-input');
         record({ ...normalized, hasReportedUsage: false, callCount: observed.length }, null);
       } else {
+        const attributed = !mixedFrames || CLAUDE_USAGE_FIELDS.every(field => remainder[field] === 0);
         for (const frame of observed) {
           if (!succeeded && !reported(frame.usage)) continue;
           const normalized = normalizeObserverCallUsage(frame.usage ?? {}, 'disjoint-input');
-          record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && succeeded && unidentifiedFrames === 0 }, frame.model);
+          record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && succeeded && attributed }, frame.model);
+        }
+        if (reported(remainder)) {
+          const normalized = normalizeObserverCallUsage(remainder, 'disjoint-input');
+          record({ ...normalized, hasReportedUsage: false }, null);
         }
       }
     }
