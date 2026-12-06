@@ -12,7 +12,7 @@ import type {
   SearchResults,
   SearchCategory
 } from './types.js';
-import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, SEARCH_CONSTANTS, acceptsSemanticDistance, isCategoryRequested, relevanceCandidateCount, vectorCandidateCount } from './types.js';
+import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, SEARCH_CONSTANTS, acceptsSemanticDistance, isCategoryRequested, vectorCandidateCount } from './types.js';
 import { MeaningSearchUnavailableError } from './errors.js';
 import { projectReadKeysFor } from './project-where-filter.js';
 import { AppError } from '../../server/ErrorHandler.js';
@@ -117,9 +117,10 @@ export class SearchOrchestrator {
       const ids = this.sessionSearch.getVectorScopeIds(kind, { ...sqlOptions, dateRange, ...observationFilters });
       if (ids) allowedIds.set(kind, ids);
     }
-    let candidateCount = Math.max(SEARCH_CONSTANTS.SEMANTIC_DATE_CANDIDATES, offset + limit);
-    if (forFusion) candidateCount = relevanceCandidateCount(offset + limit);
-    else if (orderBy === 'relevance' || unpaged) candidateCount = vectorCandidateCount(offset, limit);
+    // Date ordering considers every eligible semantic hit before slicing.
+    // An unpaged corpus keeps its explicit retrieval budget.
+    const candidateCount = forFusion ? SEARCH_CONSTANTS.RELEVANCE_CANDIDATES
+      : orderBy === 'relevance' || unpaged ? vectorCandidateCount(offset, limit) : Infinity;
     const hits = query
       ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, candidateCount)
       : [];
@@ -136,11 +137,16 @@ export class SearchOrchestrator {
       (startEpoch === undefined || (epoch != null && epoch >= startEpoch))
       && (endEpoch === undefined || (epoch != null && epoch <= endEpoch));
     const end = forFusion ? undefined : offset + limit;
+    const summaryScope = files?.length && ids.summary.length
+      ? this.sessionSearch.getVectorScopeIds('summary', { files })
+      : undefined;
     return {
       results: {
         observations: ids.observation.length ? this.sessionStore
           .getObservationsByIds(ids.observation, { ...sqlOptions, ...observationFilters }).filter(acceptsDate).slice(offset, end) : [],
-        sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(ids.summary, sqlOptions).filter(acceptsDate).slice(offset, end) : [],
+        sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(
+          summaryScope ? ids.summary.filter(id => summaryScope.has(id)) : ids.summary, sqlOptions,
+        ).filter(acceptsDate).slice(offset, end) : [],
         prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, sqlOptions).filter(acceptsDate).slice(offset, end) : [],
       },
       usedVector: true,
@@ -173,9 +179,9 @@ export class SearchOrchestrator {
           forFusion: options.orderBy === 'relevance',
         }, { unpaged });
       } catch (error) {
-        if (!(error instanceof MeaningSearchUnavailableError)) throw error;
+        if (unpaged || !(error instanceof MeaningSearchUnavailableError)) throw error;
         logger.debug('SEARCH', 'Search by meaning unavailable for this query', { timedOut: error.timedOut });
-        return await this.sqliteStrategy.search(sqliteOptions);
+        return { ...await this.sqliteStrategy.search(sqliteOptions), keywordFallback: true };
       }
       const pageOptions = { ...sqliteOptions, offset: 0, limit: offset + limit };
       const supplemented = options.orderBy === 'relevance'
@@ -201,8 +207,7 @@ export class SearchOrchestrator {
    * identifier the embedding ranks badly still reaches the page (#6539), and a
    * category the vector leg left empty takes the keyword order alone.
    *
-   * Fuse bounded rankings before slicing pages. The candidate budget grows
-   * with the requested page depth.
+   * Fuse the same bounded rankings before slicing every page.
    * The keyword leg applies the row filters and an explicit date range.
    *
    * A typed search reads keyword matches of any age. Per-prompt injection
@@ -224,9 +229,15 @@ export class SearchOrchestrator {
     const semantic = vectorResult.results;
     const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
     const semanticRows = requested.some(category => semantic[category].length > 0);
+    if (semanticRows && limit > SEARCH_CONSTANTS.RELEVANCE_CANDIDATES) {
+      throw new AppError(
+        `The relevance window ends at result ${SEARCH_CONSTANTS.RELEVANCE_CANDIDATES}. Use date order to browse deeper results.`,
+        400, 'SEARCH_RELEVANCE_WINDOW',
+      );
+    }
     const keyword = await this.sqliteStrategy.search({
       ...options, dateRange, orderBy: 'relevance', offset: 0,
-      limit: semanticRows ? relevanceCandidateCount(limit) : limit,
+      limit: semanticRows ? SEARCH_CONSTANTS.RELEVANCE_CANDIDATES : limit,
     });
 
     const fuse = <T extends { id: number; created_at_epoch: number }>(
@@ -266,7 +277,7 @@ export class SearchOrchestrator {
     if (emptyCategories.length === 0) return vectorResult;
 
     if (emptyCategories.length === requestedCategories.length) {
-      return await this.sqliteStrategy.search(options);
+      return { ...await this.sqliteStrategy.search(options), keywordFallback: true };
     }
 
     const mergedResults: SearchResults = { ...vectorResult.results };
@@ -288,6 +299,7 @@ export class SearchOrchestrator {
     observations: ObservationSearchResult[];
     sessions: any[];
     usedVector: boolean;
+    keywordFallback?: boolean;
   }> {
     const options = this.normalizeParams(args);
 

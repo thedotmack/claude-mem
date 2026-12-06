@@ -7,7 +7,7 @@ export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSea
 export const SEARCH_CONSTANTS = {
   RECENCY_WINDOW_MS: 90 * 24 * 60 * 60 * 1000,
   DEFAULT_LIMIT: 20,
-  SEMANTIC_DATE_CANDIDATES: 100,
+  RELEVANCE_CANDIDATES: 128,
   // Keyword candidate budget for progressive reads and the evaluation harness.
   KEYWORD_LEG_CANDIDATES: 100
 } as const;
@@ -65,10 +65,6 @@ export function vectorCandidateCount(offset: number, limit: number): number {
   return Math.max(100, 2 * (offset + limit));
 }
 
-export function relevanceCandidateCount(limit: number): number {
-  return Math.max(128, vectorCandidateCount(0, limit));
-}
-
 export const SEARCH_FALLBACK_REASONS = ['none', 'vector_off', 'vector_unavailable', 'vector_timeout', 'vector_zero_results'] as const;
 export type SearchFallbackReason = typeof SEARCH_FALLBACK_REASONS[number];
 
@@ -118,6 +114,7 @@ export interface StrategySearchResult {
   results: SearchResults;
   usedVector: boolean;
   strategy: SearchStrategyHint;
+  keywordFallback?: boolean;
 }
 
 export interface CombinedResult {

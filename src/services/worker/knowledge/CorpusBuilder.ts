@@ -93,6 +93,7 @@ export class CorpusBuilder {
       updated_at: now,
       filter,
       stats,
+      ...(searchResult.keywordFallback && { keywordFallback: true }),
       system_prompt: '',
       session_id: null,
       observations,

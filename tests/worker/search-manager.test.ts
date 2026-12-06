@@ -154,7 +154,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 5,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), 100);
+    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), Infinity);
     expect(getObservationsByIds).toHaveBeenCalledWith([11], expect.objectContaining({ orderBy: 'date_asc' }));
     expect(getSessionSummariesByIds).toHaveBeenCalledWith([22], expect.objectContaining({ orderBy: 'date_asc' }));
     expect(getUserPromptsByIds).toHaveBeenCalledWith([33], expect.objectContaining({ orderBy: 'date_asc' }));
@@ -622,18 +622,14 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     }));
   });
 
-  // Gate P2-14: the keyword fallback after a vector search error was the one search
-  // path without a catch, so a query that broke both surfaced as a failed
-  // request instead of an empty answer (the vector search-less path already caught).
-  it('answers instead of throwing when vector search fails and the keyword fallback fails too', async () => {
+  it('reports a keyword error when both search paths fail', async () => {
     const manager = makeSearchManager({
       search: { searchObservations: mock(() => { throw new Error('Expression tree is too large (maximum depth 1000)'); }) },
       vectors: { searchByMeaning: mock(() => Promise.reject(new MeaningSearchUnavailableError('Embedding runtime unavailable'))) },
     });
 
-    const result = await manager.search({ query: 'a pasted wall of text', format: 'json', limit: 10 });
-
-    expect(result).toEqual(expect.objectContaining({ observations: [], totalResults: 0 }));
+    await expect(manager.search({ query: 'a pasted wall of text', format: 'json', limit: 10 }))
+      .rejects.toMatchObject({ code: 'KEYWORD_SEARCH_FAILED' });
   });
 });
 

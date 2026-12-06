@@ -1115,12 +1115,13 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
-  findByFile(filePath: string, options: SearchOptions = {}): {
+  findByFile(filePath: string, options: SearchOptions & { unpagedObservations?: boolean } = {}): {
     observations: ObservationSearchResult[];
     sessions: SessionSummarySearchResult[];
   } {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'date_desc', isFolder = false, ...filters } = options;
+    const { limit = 50, offset = 0, orderBy = 'date_desc', isFolder = false, unpagedObservations, ...filters } = options;
+    const observationPage = unpagedObservations ? { limit: Number.MAX_SAFE_INTEGER, offset: 0 } : { limit, offset };
     // filePath is the file filter; a caller's own `files` filter is not added on top.
     delete filters.files;
 
@@ -1146,7 +1147,7 @@ export class SessionSearch {
       ${paginationSql}
     `;
 
-    if (!isFolder) params.push(limit, offset);
+    if (!isFolder) params.push(observationPage.limit, observationPage.offset);
 
     const observationStatement = this.db.prepare(observationsSql);
     const observations = isFolder
@@ -1154,7 +1155,7 @@ export class SessionSearch {
           observationStatement,
           params,
           obs => this.hasDirectChildFile(obs, filePath),
-          { limit, offset },
+          observationPage,
         )
       : observationStatement.all(...params) as ObservationSearchResult[];
 

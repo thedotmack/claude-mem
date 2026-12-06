@@ -6,7 +6,7 @@ import { AppError } from '../server/ErrorHandler.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
-import type { MeaningSearchStatus } from '../../ui/meaning-search-state.js';
+import { KEYWORD_FALLBACK_NOTICE, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
 import { FormattingService, singleLineTitle } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
@@ -24,7 +24,7 @@ import {
 } from './search/index.js';
 import type { SearchResults, StrategySearchResult, DateRange } from './search/index.js';
 import { assertSearchHasQueryOrFilter } from './search/SearchOrchestrator.js';
-import { isCategoryRequested, type SearchFallbackReason } from './search/types.js';
+import { isCategoryRequested, type SearchCategory, type SearchFallbackReason } from './search/types.js';
 import { MeaningSearchUnavailableError } from './search/errors.js';
 import { projectReadKeysFor } from './search/project-where-filter.js';
 
@@ -111,6 +111,18 @@ export class SearchManager {
       logger.debug('SEARCH', 'Search by meaning unavailable for timeline', { timedOut: error.timedOut });
       return [];
     }
+  }
+
+  private async searchTimelineAnchors(
+    query: string, scope: { project?: string; platformSource?: string; projects?: string[] }, limit: number,
+  ): Promise<{ results: ObservationSearchResult[]; keywordFallback: boolean }> {
+    const semantic = await this.searchTimelineByMeaning(query, scope, limit);
+    if (semantic.length > 0) return { results: semantic, keywordFallback: false };
+    const projects = projectReadKeysFor(this.sessionStore, scope.project, scope.projects);
+    return {
+      results: this.sessionSearch.searchObservations(query, { ...scope, projects, limit }),
+      keywordFallback: this.vectorSearch !== null,
+    };
   }
 
   /**
@@ -437,7 +449,7 @@ export class SearchManager {
     let sessions: SessionSummarySearchResult[] = [];
     let prompts: UserPromptSearchResult[] = [];
     let vectorUsed = false;
-    let observationSearchFailed = false;
+    const keywordFailures: { category: SearchCategory; message: string }[] = [];
     let strategy: SearchTelemetryEnvelope['search_strategy'] = query ? 'fts' : 'filter_only';
     let fallbackReason: SearchFallbackReason = 'none';
 
@@ -533,34 +545,43 @@ export class SearchManager {
       if (!this.vectorSearch) fallbackReason = 'vector_off';
       const keywordOptions = recencyWindow && !options.dateRange && this.searchRecencyWindowMs > 0
         ? { ...options, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : options;
-      try {
-        if (searchObservations) {
-          const filters = { ...keywordOptions, type: effectiveObsType, concepts, files };
-          observations = this.contextReader
-            ? await this.contextReader.searchObservations(query, filters)
-            : this.sessionSearch.searchObservations(query, filters);
+      const readKeywords = async <T>(category: SearchCategory, read: () => T[] | Promise<T[]>): Promise<T[]> => {
+        try {
+          return await read();
+        } catch (error) {
+          const cause = error instanceof Error ? error : new Error(String(error));
+          const message = `Keyword search failed for ${category}: ${cause.message}`;
+          if (format === 'export') {
+            throw new AppError(message, 500, 'KEYWORD_SEARCH_FAILED');
+          }
+          // Deep search has an explicit observation-error result and must
+          // distinguish it from an empty observation read eligible for raw search.
+          logger.error('WORKER', message, {}, cause);
+          keywordFailures.push({ category, message });
+          return [];
         }
-        if (searchSessions) {
-          const filters = { ...keywordOptions, files };
-          sessions = this.contextReader
-            ? await this.contextReader.searchSessions(query, filters)
-            : this.sessionSearch.searchSessions(query, filters);
-        }
-        if (searchPrompts) {
-          prompts = this.contextReader
-            ? await this.contextReader.searchUserPrompts(query, keywordOptions)
-            : this.sessionSearch.searchUserPrompts(query, keywordOptions);
-        }
-      } catch (error) {
-        const failure = error instanceof Error ? error : new Error(String(error));
-        if (format === 'export') throw failure;
-        logger.error('WORKER', 'FTS5 keyword search failed', {}, failure);
-        observationSearchFailed = true;
+      };
+      if (searchObservations) {
+        const filters = { ...keywordOptions, type: effectiveObsType, concepts, files };
+        observations = await readKeywords('observations', () => this.contextReader
+          ? this.contextReader.searchObservations(query, filters)
+          : this.sessionSearch.searchObservations(query, filters));
+      }
+      if (searchSessions) {
+        const filters = { ...keywordOptions, files };
+        sessions = await readKeywords('sessions', () => this.contextReader
+          ? this.contextReader.searchSessions(query, filters)
+          : this.sessionSearch.searchSessions(query, filters));
+      }
+      if (searchPrompts) {
+        prompts = await readKeywords('prompts', () => this.contextReader
+          ? this.contextReader.searchUserPrompts(query, keywordOptions)
+          : this.sessionSearch.searchUserPrompts(query, keywordOptions));
       }
     }
 
     state.status = !searchObservations ? 'not_requested' : observations.length ? 'success_nonempty'
-      : observationSearchFailed ? 'error' : 'success_empty';
+      : keywordFailures.some(failure => failure.category === 'observations') ? 'error' : 'success_empty';
     const totalResults = observations.length + sessions.length + prompts.length;
     if (telemetryOut) {
       telemetryOut.result_count = totalResults;
@@ -569,13 +590,22 @@ export class SearchManager {
       telemetryOut.fallback_reason = fallbackReason;
     }
 
+    const keywordFallback = fallbackReason === 'vector_unavailable' || fallbackReason === 'vector_timeout'
+      || fallbackReason === 'vector_zero_results';
+    const keywordFailure = keywordFailures.length > 0;
+    const failureNotice = keywordFailures.map(failure => failure.message).join('\n');
+    if (keywordFailure && totalResults === 0 && args.deep !== true && args.deep !== 'true') {
+      throw new AppError(failureNotice, 500, 'KEYWORD_SEARCH_FAILED');
+    }
     if (format === 'json' || format === 'export') {
       return {
         observations,
         sessions,
         prompts,
         totalResults,
-        query: query || ''
+        query: query || '',
+        ...(keywordFailure && { keywordFailures }),
+        ...(keywordFallback && { keywordFallback }),
       };
     }
 
@@ -583,8 +613,10 @@ export class SearchManager {
       return {
         content: [{
           type: 'text' as const,
-          text: `No results found matching "${query}"`
-        }]
+          text: failureNotice || `No results found matching "${query}"`
+        }],
+        ...(keywordFailure && { isError: true }),
+        ...(keywordFallback && { keywordFallback }),
       };
     }
 
@@ -634,6 +666,7 @@ export class SearchManager {
     );
 
     const lines: string[] = [];
+    if (keywordFailure) lines.push(failureNotice);
     lines.push(`Found ${totalResults} result(s) matching "${query}" (${observations.length} obs, ${sessions.length} sessions, ${prompts.length} prompts)`);
     lines.push('');
 
@@ -682,7 +715,9 @@ export class SearchManager {
       content: [{
         type: 'text' as const,
         text: lines.join('\n')
-      }]
+      }],
+      ...(keywordFailure && { isError: true }),
+      ...(keywordFallback && { keywordFallback }),
     };
   }
 
@@ -752,26 +787,19 @@ export class SearchManager {
     let anchorId: string | number;
     let anchorEpoch: number;
     let timelineData: any;
+    let keywordFallback = false;
 
     if (query) {
-      let results = await this.searchTimelineByMeaning(query, { project, projects, platformSource }, 1);
-
-      if (results.length === 0) {
-        try {
-          const ftsResults = this.sessionSearch.searchObservations(query, { ...scope, limit: 1 });
-          if (ftsResults.length > 0) {
-            results = ftsResults;
-          }
-        } catch (ftsError) {
-          logger.warn('SEARCH', 'FTS fallback failed for timeline', {}, ftsError instanceof Error ? ftsError : undefined);
-        }
-      }
+      const search = await this.searchTimelineAnchors(query, { project, projects, platformSource }, 1);
+      const { results } = search;
+      keywordFallback = search.keywordFallback;
 
       if (results.length === 0) {
         return {
+          ...(keywordFallback && { keywordFallback }),
           content: [{
             type: 'text' as const,
-            text: `No observations found matching "${query}". Try a different search query.`
+            text: `${keywordFallback ? KEYWORD_FALLBACK_NOTICE + '\n' : ''}No observations found matching "${query}". Try a different search query.`
           }]
         };
       }
@@ -852,10 +880,11 @@ export class SearchManager {
 
     if (!filteredItems || filteredItems.length === 0) {
       return {
+        ...(keywordFallback && { keywordFallback }),
         content: [{
           type: 'text' as const,
           text: query
-            ? `Found observation matching "${query}", but no timeline context available (${depthBefore} records before, ${depthAfter} records after).`
+            ? `${keywordFallback ? KEYWORD_FALLBACK_NOTICE + '\n' : ''}Found observation matching "${query}", but no timeline context available (${depthBefore} records before, ${depthAfter} records after).`
             : `No context found around anchor (${depthBefore} records before, ${depthAfter} records after)`
         }]
       };
@@ -864,6 +893,7 @@ export class SearchManager {
     const lines: string[] = [];
 
     if (query) {
+      if (keywordFallback) lines.push(KEYWORD_FALLBACK_NOTICE);
       const anchorObs = filteredItems.find(item => item.type === 'observation' && item.data.id === anchorId);
       const anchorTitle = anchorObs && anchorObs.type === 'observation' ? ((anchorObs.data as ObservationSearchResult).title || 'Untitled') : 'Unknown';
       lines.push(`# Timeline for query: "${query}"`);
@@ -878,6 +908,7 @@ export class SearchManager {
     lines.push(...this.renderTimeline(filteredItems, anchorId, cwd));
 
     return {
+      ...(keywordFallback && { keywordFallback }),
       content: [{
         type: 'text' as const,
         text: lines.join('\n')
@@ -890,6 +921,7 @@ export class SearchManager {
     const { query, ...options } = normalized;
     const limit = options.limit || 20;
     let results: ObservationSearchResult[] = [];
+    let keywordFallback = false;
 
     if (query && this.vectorSearch) {
       // Use the same filtered candidate window and final page boundary as the
@@ -903,19 +935,17 @@ export class SearchManager {
         limit,
       }, undefined, { status: 'not_requested' }, false);
       results = retrieved.observations;
+      keywordFallback = retrieved.keywordFallback === true;
     } else {
-      try {
-        results = this.sessionSearch.searchObservations(query, { ...options, limit });
-      } catch (ftsError) {
-        logger.warn('SEARCH', 'FTS fallback failed for observations', {}, ftsError instanceof Error ? ftsError : undefined);
-      }
+      results = this.sessionSearch.searchObservations(query, { ...options, limit });
     }
 
     if (results.length === 0) {
       return {
+        ...(keywordFallback && { keywordFallback }),
         content: [{
           type: 'text' as const,
-          text: `No observations found matching "${query}"`
+          text: `${keywordFallback ? KEYWORD_FALLBACK_NOTICE + '\n' : ''}No observations found matching "${query}"`
         }]
       };
     }
@@ -926,6 +956,7 @@ export class SearchManager {
     const resultsByDate = groupByDate(results, obs => obs.created_at, { order: 'first-seen' });
 
     const lines: string[] = [];
+    if (keywordFallback) lines.push(KEYWORD_FALLBACK_NOTICE);
     lines.push(`Found ${results.length} observation(s) matching "${query}"`);
     lines.push('');
 
@@ -940,6 +971,7 @@ export class SearchManager {
     }
 
     return {
+      ...(keywordFallback && { keywordFallback }),
       content: [{
         type: 'text' as const,
         text: lines.join('\n')
@@ -1081,30 +1113,20 @@ export class SearchManager {
       return this.timeline(args);
     }
 
-    let results = await this.searchTimelineByMeaning(query, { project, projects, platformSource }, limit);
-
-    if (results.length === 0) {
-      try {
-        const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
-        const ftsResults = this.sessionSearch.searchObservations(query, { project, projects: readKeys, platformSource, limit });
-        if (ftsResults.length > 0) {
-          results = ftsResults;
-        }
-      } catch (ftsError) {
-        logger.warn('SEARCH', 'FTS fallback failed for timeline by query', {}, ftsError instanceof Error ? ftsError : undefined);
-      }
-    }
+    const { results, keywordFallback } = await this.searchTimelineAnchors(query, { project, projects, platformSource }, limit);
 
     if (results.length === 0) {
       return {
+        ...(keywordFallback && { keywordFallback }),
         content: [{
           type: 'text' as const,
-          text: `No observations found matching "${query}". Try a different search query.`
+          text: `${keywordFallback ? KEYWORD_FALLBACK_NOTICE + '\n' : ''}No observations found matching "${query}". Try a different search query.`
         }]
       };
     }
 
     const lines: string[] = [];
+    if (keywordFallback) lines.push(KEYWORD_FALLBACK_NOTICE);
     lines.push(`# Timeline Anchor Search Results`);
     lines.push('');
     lines.push(`Found ${results.length} observation(s) matching "${query}"`);
@@ -1130,6 +1152,7 @@ export class SearchManager {
     }
 
     return {
+      ...(keywordFallback && { keywordFallback }),
       content: [{
         type: 'text' as const,
         text: lines.join('\n')

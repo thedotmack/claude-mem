@@ -13,6 +13,7 @@ import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
 import { SearchRoutes } from '../../../src/services/worker/http/routes/SearchRoutes.js';
 import { VectorSearchStrategy } from '../../../src/services/worker/search/strategies/VectorSearchStrategy.js';
+import { VectorIndexer } from '../../../src/services/vector/VectorIndexer.js';
 
 const model = 'multilingual-e5-small';
 const aligned = Float32Array.of(1, 0);
@@ -64,7 +65,7 @@ function search({
   const vector = new VectorSearchStrategy({
     cache, model, timeoutMs,
     embeddings: { embedQuery, state: () => state, onStateChange: () => () => {}, unavailableReason: () => undefined },
-    indexer: { progress: () => ({ indexed, total, running: indexed < total }), unavailableReason: () => undefined },
+    indexer: { observeChanges: () => {}, progress: () => ({ indexed, total, running: indexed < total }), unavailableReason: () => undefined },
   });
   const manager = new SearchManager(sqlite, store, vector, new FormattingService(), new TimelineService(),
     undefined, null, null, maxDistance);
@@ -169,7 +170,7 @@ it('restricts candidates before ranking independently of page size', async () =>
   const result = await manager.search({ ...args, limit: 5 });
   await manager.search({ ...args, offset: '75', limit: '25' });
   expect(result.observations.map((row: { id: number }) => row.id)).toEqual([allowed]);
-  expect(score.mock.calls.map(call => call[2])).toEqual([128, 200]);
+  expect(score.mock.calls.map(call => call[2])).toEqual([128, 128]);
   const scope = score.mock.calls[0][1].allowedIds?.get('observation');
   expect(scope?.has(allowed)).toBe(true);
   expect(scope?.has(remote) || scope?.has(wrongType)).toBe(false);
@@ -187,16 +188,79 @@ it('updates a warm cache after edits and deletes, including edits that remove ev
   expect(await vector.searchByMeaning('semantic', scope, 100)).toEqual([]);
 });
 
-it('replaces and removes a document in a loaded matrix', async () => {
+it('reuses the untouched matrix page when a committed vector edit replaces and removes chunks', async () => {
   const id = save('Several chunks', [aligned, orthogonal]);
+  store.db.run("UPDATE sqlite_sequence SET seq = 511 WHERE name = 'observations'");
+  const other = save('Untouched page', [aligned]);
   const { vector } = search();
   const scope = { kinds: ['observation'] as const };
-  expect(await vector.searchByMeaning('semantic', scope, 100)).toHaveLength(1);
-  cache.upsert('observation', id, [orthogonal]);
-  const [updated] = await vector.searchByMeaning('semantic', scope, 100);
-  expect(updated.distance).toBeCloseTo(1, 6);
-  cache.remove('observation', id);
-  expect(await vector.searchByMeaning('semantic', scope, 100)).toEqual([]);
+  const untouched = cache.snapshot().find(page => page.ids[0] === other);
+  expect(untouched).toBeDefined();
+  writeDocumentVectors(store.db, 'observation', id, model, 'edited', [orthogonal]);
+  const hits = await vector.searchByMeaning('semantic', scope, 100);
+  expect(hits.find(hit => hit.id === id)?.distance).toBeCloseTo(1, 6);
+  expect(cache.snapshot().find(page => page.ids[0] === other)).toBe(untouched);
+  store.db.run('DELETE FROM observations WHERE id = ?', [id]);
+  expect((await vector.searchByMeaning('semantic', scope, 100)).map(hit => hit.id)).toEqual([other]);
+  expect(cache.snapshot().find(page => page.ids[0] === other)).toBe(untouched);
+});
+
+it('uses a stable relevance order across file lookup pages', async () => {
+  const relevant = save('Most related', [aligned], { files: ['lib/a.ts'] });
+  const recent = save('More recent', [orthogonal], { files: ['lib/a.ts'] });
+  const { manager } = search();
+  const orchestrator = manager.getOrchestrator();
+  const args = { limit: 1, orderBy: 'relevance' };
+  const first = await orchestrator.findByFile('lib/a.ts', args);
+  const second = await orchestrator.findByFile('lib/a.ts', { ...args, offset: 1 });
+  expect(first.observations.map(row => row.id)).toEqual([relevant]);
+  expect(second.observations.map(row => row.id)).toEqual([recent]);
+});
+
+it('announces keyword matching when the vector index has failed', async () => {
+  const id = save('Needle', [orthogonal]);
+  save('Semantic distraction', [aligned]);
+  const embed = spyOn({ run: async () => aligned }, 'run');
+  const indexer = new VectorIndexer(store.db, { embedDocuments: async () => [] }, model);
+  const failed = spyOn(indexer, 'unavailableReason').mockReturnValue('The index write failed');
+  const vector = new VectorSearchStrategy({
+    indexer, cache, model,
+    embeddings: { embedQuery: embed, state: () => 'ready', onStateChange: () => () => {}, unavailableReason: () => undefined },
+  });
+  const manager = new SearchManager(sqlite, store, vector, new FormattingService(), new TimelineService());
+  try {
+    const result = await manager.search({ query: 'Needle', type: 'observations', format: 'json' });
+    expect(result.keywordFallback).toBe(true);
+    expect(result.observations.map((row: { id: number }) => row.id)).toEqual([id]);
+    const observations = await manager.searchObservations({ query: 'Needle' });
+    expect(observations.keywordFallback).toBe(true);
+    expect(observations.content[0].text).toContain('This search used keyword matching');
+    const timeline = await manager.getTimelineByQuery({ query: 'Needle', mode: 'interactive' });
+    expect(timeline.keywordFallback).toBe(true);
+    expect(timeline.content[0].text).toContain('This search used keyword matching');
+    expect(embed).not.toHaveBeenCalled();
+    expect(manager.getMeaningSearchStatus()).toMatchObject({ state: 'unavailable', reason: 'The index write failed' });
+  } finally {
+    failed.mockRestore();
+    await indexer.stop();
+  }
+});
+
+it('returns typed unavailability and keyword matches when the vector revision row is missing', async () => {
+  const id = save('Needle', []);
+  store.db.run('DELETE FROM search_index_revisions');
+  const indexer = new VectorIndexer(store.db, { embedDocuments: async () => [] }, model);
+  const vector = new VectorSearchStrategy({
+    indexer, cache, model,
+    embeddings: { embedQuery: async () => aligned, state: () => 'ready', onStateChange: () => () => {}, unavailableReason: () => undefined },
+  });
+  const manager = new SearchManager(sqlite, store, vector, new FormattingService(), new TimelineService());
+  await expect(vector.searchByMeaning('Needle', { kinds: ['observation'] }, 10))
+    .rejects.toMatchObject({ code: 'MEANING_SEARCH_UNAVAILABLE' });
+  const result = await manager.search({ query: 'Needle', type: 'observations', format: 'json' });
+  expect(result.keywordFallback).toBe(true);
+  expect(result.observations.map((row: { id: number }) => row.id)).toEqual([id]);
+  expect(manager.getMeaningSearchStatus()).toMatchObject({ state: 'unavailable', reason: expect.stringContaining('revision row is missing') });
 });
 
 it('reorders only the matching file rows by meaning and preserves explicit date order', async () => {

@@ -83,8 +83,8 @@ describe('semantic memory pagination', () => {
     const ranking = [...Array.from({ length: 100 }, (_, index) => index + 2), 1];
     const { manager, orchestrator } = fixture({ count: 101, ranking, observationsOnly: true });
     const args = { query: 'SemanticOnly', project: 'auth-service', orderBy: 'date_desc', limit: 50 };
-    const expected = Array.from({ length: 100 }, (_, index) => index + 2);
-    const offsets = [0, 50];
+    const expected = Array.from({ length: 101 }, (_, index) => index + 1);
+    const offsets = [0, 50, 100];
     const unified = await Promise.all(offsets.map(offset =>
       manager().search({ ...args, type: 'observations', format: 'json', offset })));
     const pipeline = await Promise.all(offsets.map(offset =>
@@ -98,6 +98,32 @@ describe('semantic memory pagination', () => {
     const builder = new CorpusBuilder(store, orchestrator, {} as CorpusStore);
     const corpus = await builder.build('fixture', '', { query: 'SemanticOnly', limit: 105 }, { writeFile: false });
     expect(corpus.observations).toHaveLength(105);
+  });
+
+  it('rejects a corpus build on semantic failure and labels a corpus filled from keywords', async () => {
+    const { vectors, orchestrator } = fixture({ ranking: [] });
+    const builder = new CorpusBuilder(store, orchestrator, {} as CorpusStore);
+    const filter = { query: 'Authentication' };
+    const options = { writeFile: false };
+    expect(await builder.build('fixture', '', filter, options)).toMatchObject({ keywordFallback: true });
+    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('fixture model outage'); };
+    await expect(builder.build('fixture', '', filter, options))
+      .rejects.toMatchObject({ code: 'MEANING_SEARCH_UNAVAILABLE', statusCode: 503 });
+  });
+
+  it('rechecks the summary file predicate after the asynchronous vector read', async () => {
+    const { vectors, orchestrator } = fixture({ count: 2 });
+    store.db.run(`UPDATE session_summaries SET files_read = '["src/auth.ts"]'`);
+    const search = vectors.searchByMeaning;
+    vectors.searchByMeaning = async (...args) => {
+      const hits = await search(...args);
+      store.db.run(`UPDATE session_summaries SET files_read = '["src/other.ts"]' WHERE id = 1`);
+      return hits;
+    };
+    const result = await orchestrator.searchVector({
+      query: 'Authentication', searchType: 'sessions', files: ['src/auth.ts'],
+    });
+    expect(result.results.sessions.map(row => row.id)).toEqual([2]);
   });
 
   it('returns semantic-only hits on date-ordered pages beyond the initial shortlist', async () => {
@@ -120,6 +146,11 @@ describe('semantic memory pagination', () => {
       expect(page.results.observations).toHaveLength(20);
       expect(semantic).toHaveBeenCalledWith('Authentication', expect.anything(), 128);
       expect(keyword).toHaveBeenCalledWith('Authentication', expect.objectContaining({ limit: 128 }));
+      const beyond = orchestrator.search({
+        query: 'Authentication', searchType: 'observations', orderBy: 'relevance', offset: 125, limit: 5,
+      });
+      await expect(beyond).rejects.toMatchObject({ code: 'SEARCH_RELEVANCE_WINDOW', statusCode: 400 });
+      expect(semantic.mock.calls.map(call => call[2])).toEqual([128, 128]);
     } finally {
       semantic.mockRestore();
       keyword.mockRestore();

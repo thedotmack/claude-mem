@@ -19,7 +19,7 @@ it('uses the SQLite file scope to rank and preserve all matching observations', 
   }));
   expect(searchByMeaning).toHaveBeenCalledWith('src/auth.ts', {
     kinds: ['observation'], allowedIds: new Map([['observation', new Set([1, 2, 3])]]),
-  }, 100);
+  }, 3);
   expect(result.observations.map(row => row.id)).toEqual([3, 1, 2]);
   expect(result.sessions).toBe(sessions);
   expect(result.usedVector).toBe(true);
@@ -44,7 +44,7 @@ it('returns the SQLite page on an embedding error and never retries', async () =
     findByFile: () => ({ observations, sessions }),
   } as any);
   expect(await strategy.findByFile('src/auth.ts', {})).toEqual({
-    observations: [...observations].reverse(), sessions, usedVector: false,
+    observations: [...observations].reverse(), sessions, usedVector: false, keywordFallback: true,
   });
   expect(searchByMeaning).toHaveBeenCalledTimes(1);
 });

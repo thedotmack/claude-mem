@@ -409,6 +409,10 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
   Number of results
 </ParamField>
 
+<ParamField query="orderBy" type="string" default="relevance">
+  Use `date_asc` or `date_desc` for chronological results. When relevant semantic matches are available, relevance pages share a fixed candidate window. A request with `offset + limit` above 128 returns `SEARCH_RELEVANCE_WINDOW`. Use date order to browse deeper results.
+</ParamField>
+
 <ParamField query="project" type="string">
   Filter by project name
 </ParamField>

@@ -97,6 +97,19 @@ describe('raw-tool search is an explicit deeper tier', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
+  it('returns a typed error for a failed regular keyword search instead of zero matches', async () => {
+    spyOn(search, 'searchObservations').mockImplementation(() => { throw new Error('fixture read failure'); });
+    await expect(manager.search({ ...args, deep: false })).rejects.toMatchObject({ code: 'KEYWORD_SEARCH_FAILED' });
+  });
+
+  it('reports a summary read failure without misclassifying empty observations', async () => {
+    spyOn(search, 'searchSessions').mockImplementation(() => { throw new Error('fixture summary failure'); });
+    const result = await manager.search(args);
+    expect(result.keywordFailures).toEqual([{ category: 'sessions', message: expect.stringContaining('fixture summary failure') }]);
+    expect(result.deep.status).toBe('ok');
+    expect(result.toolUses.map((row: { id: number }) => row.id)).toEqual([rawId]);
+  });
+
   it('surfaces a SQLite failure in the empty vector supplement instead of probing raw evidence', async () => {
     spyOn(search, 'searchObservations').mockImplementation(() => { throw new Error('fixture read failure'); });
     manager = new SearchManager(search, store, fixedVectorSearch(),

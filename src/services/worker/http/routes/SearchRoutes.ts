@@ -270,8 +270,7 @@ export class SearchRoutes extends BaseRouteHandler {
     const { state, indexed, total } = this.searchManager.getMeaningSearchStatus();
     const meaningSearch = { state, indexed, total };
     const reason = searchTelemetry.fallback_reason;
-    const keywordFallback = searchTelemetry.search_strategy === 'fts'
-      && (reason === 'vector_timeout' || reason === 'vector_unavailable' || reason === 'vector_zero_results');
+    const keywordFallback = reason === 'vector_timeout' || reason === 'vector_unavailable' || reason === 'vector_zero_results';
     const notice = meaningSearchResultNotice(meaningSearch, keywordFallback);
     const [first, ...remaining] = result.content ?? [];
     const content = notice && first?.type === 'text'
@@ -312,14 +311,15 @@ export class SearchRoutes extends BaseRouteHandler {
         ? rawFilePath.split(',')[0].trim()
         : rawFilePath;
 
-    const { observations, sessions, usedVector } = await orchestrator.findByFile(filePath, query);
+    const { observations, sessions, usedVector, keywordFallback } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
 
     if (totalResults === 0) {
       res.json({
+        ...(keywordFallback && { keywordFallback }),
         content: [{
           type: 'text' as const,
-          text: `No results found for file "${filePath}"`
+          text: `${keywordFallback ? 'This search used file matching.\n' : ''}No results found for file "${filePath}"`
         }]
       });
       return;
@@ -351,6 +351,7 @@ export class SearchRoutes extends BaseRouteHandler {
     }
 
     const lines: string[] = [];
+    if (keywordFallback) lines.push('This search used file matching.');
     lines.push(`Found ${totalResults} result(s) for file "${filePath}"`);
     lines.push('');
 
@@ -372,6 +373,7 @@ export class SearchRoutes extends BaseRouteHandler {
     lines.push('');
 
     res.json({
+      ...(keywordFallback && { keywordFallback }),
       content: [{
         type: 'text' as const,
         text: lines.join('\n')

@@ -88,14 +88,13 @@ describe('SearchManager SQLite supplementation failures', () => {
     }
   });
 
-  it('retains the existing tolerant keyword fallback when vector search itself fails', async () => {
+  it('reports an error when neither the vector path nor the keyword fallback can produce results', async () => {
     const { manager, calls } = fixture({
       vectorFailure: new MeaningSearchUnavailableError('Embedding runtime unavailable'),
       sqliteFailure: new Error('keyword fallback unavailable'),
     });
     const telemetry: SearchTelemetryEnvelope = {};
-    const result = await manager.search(searchArgs, telemetry);
-    expect(result.totalResults).toBe(0);
+    await expect(manager.search(searchArgs, telemetry)).rejects.toMatchObject({ code: 'KEYWORD_SEARCH_FAILED' });
     expect(calls).toEqual({ observations: 1, sessions: 1 });
     expect(telemetry.search_strategy).toBe('fts');
     expect(telemetry.vector_available).toBe(false);
