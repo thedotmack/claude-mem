@@ -90,6 +90,9 @@ for (const indexed of [false, true]) {
         files_read: [], files_modified: [],
       };
       const { id } = store.storeObservation('fallback-memory', 'test-project', observation, 1);
+      store.storeObservation('fallback-memory', 'test-project', {
+        ...observation, title: 'Archived manifest', facts: ['Cargo manifest'], concepts: [],
+      }, 1);
       const search = new SessionSearch(store.db);
       if (indexed) await search.initializeMemorySubstringIndexes();
 
@@ -98,6 +101,7 @@ for (const indexed of [false, true]) {
       expect(search.searchObservations('find the WidgetRegistry').map(row => row.id)).toEqual([id]);
       expect(lookup('find the WidgetRegistry')).toEqual([id]);
       expect(lookup('locate module regulatory')).toEqual([id]);
+      expect(lookup('go review WidgetRegistry')).toEqual([id]);
     } finally {
       store.close();
     }
@@ -155,6 +159,31 @@ for (const indexed of [false, true]) {
     }
   });
 }
+
+it('keeps selective decoded substring matches when another fallback term has too many trigram candidates', async () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const session = store.createSDKSession('broad-content', 'test-project', 'prompt');
+    store.ensureMemorySessionIdRegistered(session, 'broad-memory');
+    const add = (title: string, facts: string[]) => store.storeObservation('broad-memory', 'test-project', {
+      type: 'discovery', title, facts, subtitle: null, narrative: null,
+      concepts: [], files_read: [], files_modified: [],
+    }, 1).id;
+    const registry = add('Saved details', ['WidgetRegistry owns registrations']);
+    const exactWord = add('Saved command', ['Find saved views']);
+    add('Archived details', ['Pathfinder handles routes']);
+    store.db.run(`WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 1025)
+      INSERT INTO observations (memory_session_id, project, type, title, created_at, created_at_epoch)
+      SELECT 'broad-memory', 'test-project', 'discovery', 'Final window ' || n, '2024-01-01', 1704067200000 FROM numbers`);
+    const search = new SessionSearch(store.db);
+    await search.initializeMemorySubstringIndexes();
+
+    const rows = search.searchObservations('find the registry', { viewerSearch: true });
+    expect(rows.map(row => row.id)).toEqual([exactWord, registry]);
+  } finally {
+    store.close();
+  }
+});
 
 it('stops each batch at the byte budget and indexes an oversized row on its own', async () => {
   const store = new SessionStore(':memory:');

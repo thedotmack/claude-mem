@@ -860,8 +860,12 @@ export class SessionSearch {
         if (tokens.length === 0) return [];
         const anyTermMatch = indexedObservationDetailAnyTermClause(this.db, 'o', tokens);
         const anyTermQuery = SessionSearch.viewerObservationFtsQuery(SessionSearch.anyTermFtsQuery(tokens));
+        const anyTermParams = [anyTermQuery, ...params.slice(1)];
+        if (!anyTermMatch) {
+          return this.db.prepare(sql).all(...anyTermParams, limit, offset) as ObservationSearchResult[];
+        }
         return this.searchFtsWithSubstrings<ObservationSearchResult>(
-          'observations_fts', 'observations o', 'o', anyTermMatch, filterClause, [anyTermQuery, ...params.slice(1)],
+          'observations_fts', 'observations o', 'o', anyTermMatch, filterClause, anyTermParams,
           orderBy === 'relevance' ? 'ORDER BY hit.rank IS NULL, hit.rank, o.id DESC' : orderClause,
           limit, offset,
         ) ?? [];
