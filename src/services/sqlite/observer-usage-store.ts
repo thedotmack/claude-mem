@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { OBSERVER_USAGE_WINDOWS, type ObserverCallUsage, type ObserverUsageDays, type ObserverUsageSummary, type ObserverUsageWindow } from '../../shared/observer-usage-types.js';
-import { estimateLegacyDiscoveryUsd, estimateObserverCallUsd, GEMINI_36_STANDARD_RATE_START_MS } from '../worker/observer-model-prices.js';
+import { estimateLegacyDiscoveryUsd, estimateObserverCallUsd } from '../worker/observer-model-prices.js';
+import { streamRows } from './stream-rows.js';
 
 const OBSERVER_USAGE_SCHEMA_VERSION = 79;
 const OBSERVER_USAGE_DETAILS_SCHEMA_VERSION = 80;
@@ -120,14 +121,10 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
   `).run({ $start: start, $cutover: cutoverMs, $millis: MILLIS_EPOCH_FLOOR });
 }
 
-type CallGroup = Pick<ObserverCallUsage, 'provider' | 'model' | 'billing' | 'endedAtMs'> & {
-  calls: number;
+type StoredCall = Pick<ObserverCallUsage, 'provider' | 'model' | 'billing' | 'endedAtMs'> & ObserverCallUsage['tokens'] & {
+  callCount: number;
   reported: number;
-  inputTokens: number;
-  cacheCreationTokens: number;
   cacheCreation1hTokens: number | null;
-  cacheReadTokens: number;
-  outputTokens: number;
 };
 
 function summarizeWindow(db: Database, nowMs: number, cutoverMs: number, days: ObserverUsageDays): ObserverUsageWindow {
@@ -138,32 +135,30 @@ function summarizeWindow(db: Database, nowMs: number, cutoverMs: number, days: O
     legacy: { discoveryTokens: 0, unpricedTokens: 0, estimatedUsd: null },
   };
 
-  // A missing rate for an active cache bucket only affects the calls that
-  // used it. Group those separately so other calls retain their estimates.
-  const calls = db.query<CallGroup, [number, number, number]>(`
-    SELECT provider, model, billing, has_reported_usage AS reported, SUM(call_count) AS calls,
-      MIN(ended_at_epoch) AS endedAtMs, SUM(cache_creation_1h_tokens) AS cacheCreation1hTokens,
-      SUM(input_tokens) AS inputTokens, SUM(cache_creation_tokens) AS cacheCreationTokens,
-      SUM(cache_read_tokens) AS cacheReadTokens, SUM(output_tokens) AS outputTokens
+  // A prompt tier applies to its request before costs are summed for the window.
+  const calls = db.query<StoredCall, [number, number]>(`
+    SELECT provider, model, billing, has_reported_usage AS reported, call_count AS callCount,
+      ended_at_epoch AS endedAtMs, cache_creation_1h_tokens AS cacheCreation1hTokens,
+      input_tokens AS inputTokens, cache_creation_tokens AS cacheCreationTokens,
+      cache_read_tokens AS cacheReadTokens, output_tokens AS outputTokens
     FROM observer_model_calls
     WHERE ended_at_epoch >= ? AND ended_at_epoch <= ?
-    GROUP BY provider, model, billing, reported, cache_creation_tokens > 0, cache_read_tokens > 0,
-      cache_creation_1h_tokens IS NULL, ended_at_epoch < ?
-  `).all(start, nowMs, GEMINI_36_STANDARD_RATE_START_MS);
+  `);
 
-  for (const { provider, model, billing, calls: count, reported, endedAtMs, cacheCreation1hTokens, ...tokens } of calls) {
-    window.calls += count;
+  for (const { provider, model, billing, callCount, reported, endedAtMs, cacheCreation1hTokens, ...tokens }
+    of streamRows(calls, start, nowMs) as Iterable<StoredCall>) {
+    window.calls += callCount;
     window.tokens.inputTokens += tokens.inputTokens;
     window.tokens.cacheCreationTokens += tokens.cacheCreationTokens;
     window.tokens.cacheReadTokens += tokens.cacheReadTokens;
     window.tokens.outputTokens += tokens.outputTokens;
-    if (billing === 'subscription') window.subscriptionCalls += count;
-    if (!reported) window.incompleteCalls += count;
+    if (billing === 'subscription') window.subscriptionCalls += callCount;
+    if (!reported) window.incompleteCalls += callCount;
     const cost = estimateObserverCallUsd({
-      provider, model, billing, endedAtMs, hasReportedUsage: Boolean(reported), tokens,
+      provider, model, billing, endedAtMs, hasReportedUsage: Boolean(reported), tokens, callCount,
       cacheCreation1hTokens: cacheCreation1hTokens ?? undefined,
     });
-    if (cost === null) window.unpricedCalls += count;
+    if (cost === null) window.unpricedCalls += callCount;
     else window.estimatedUsd = (window.estimatedUsd ?? 0) + cost;
   }
 

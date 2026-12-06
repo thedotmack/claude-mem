@@ -107,6 +107,53 @@ it('keeps cache writes with an unknown lifetime out of the estimate even beside 
   }
 });
 
+it('prices each Haiku 5.5 request from its full prompt size before summing the window', async () => {
+  const { insertObserverCallUsage, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const { estimateObserverCallUsd } = await import('../../../src/services/worker/observer-model-prices.js');
+  const store = new SessionStore(':memory:');
+  try {
+    const cases = [
+      { cacheReadTokens: 49_999, usd: 0.00749999 },
+      { cacheReadTokens: 50_000, usd: 0.0075 },
+      { cacheReadTokens: 50_001, usd: 0.03750005 },
+    ];
+    for (const { cacheReadTokens, usd } of cases) {
+      const call = {
+        ...row, callId: String(cacheReadTokens), model: 'claude-haiku-5-5', cacheCreation1hTokens: 10_000,
+        tokens: { inputTokens: 20_000, cacheCreationTokens: 30_000, cacheReadTokens, outputTokens: 1_000 },
+      };
+      expect(estimateObserverCallUsd(call)).toBeCloseTo(usd, 10);
+      insertObserverCallUsage(store.db, call);
+    }
+    const windows = readObserverUsageSummary(store.db, now).windows;
+    for (const window of [windows[7], windows[30]]) {
+      expect(window).toMatchObject({ calls: 3, unpricedCalls: 0 });
+      expect(window.estimatedUsd).toBeCloseTo(0.05250004, 10);
+    }
+  } finally {
+    store.close();
+  }
+});
+
+it('leaves Haiku 5.5 usage unpriced when a total cannot establish the request tier', async () => {
+  const { estimateObserverCallUsd, estimateLegacyDiscoveryUsd } = await import('../../../src/services/worker/observer-model-prices.js');
+  expect(estimateObserverCallUsd({
+    ...row, model: 'claude-haiku-5-5', callCount: 2,
+    tokens: { inputTokens: 150_000, cacheCreationTokens: 0, cacheReadTokens: 0, outputTokens: 1_000 },
+  })).toBeNull();
+  expect(estimateLegacyDiscoveryUsd('claude-haiku-5-5', 150_000, now)).toBeNull();
+});
+
+it('uses the listed cache read rate for Fable 5.2 and leaves unknown IDs unpriced', async () => {
+  const { estimateObserverCallUsd } = await import('../../../src/services/worker/observer-model-prices.js');
+  const call = {
+    ...row, model: 'claude-fable-5-2',
+    tokens: { inputTokens: 10_000, cacheCreationTokens: 0, cacheReadTokens: 500_000, outputTokens: 1_000 },
+  };
+  expect(estimateObserverCallUsd(call)).toBeCloseTo(0.22, 10);
+  expect(estimateObserverCallUsd({ ...call, model: 'claude-fable-5-99' })).toBeNull();
+});
+
 it('prunes observer usage outside the longest UTC window on the daily maintenance sweep', async () => {
   const { insertObserverCallUsage } = await import('../../../src/services/sqlite/observer-usage-store.js');
   const { WorkerService } = await import('../../../src/services/worker-service.js');
