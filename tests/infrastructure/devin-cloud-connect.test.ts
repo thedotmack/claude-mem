@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import {
   buildDevinBlueprint, DevinProvisioner, readDevinPlugin, SYNC_SECRET,
@@ -66,6 +67,17 @@ describe('Devin cloud connect', () => {
     const updated = parse(buildDevinBlueprint(result, '17.3.0'));
     expect(updated.initialize).toContain('claude-mem@17.3.0');
     expect(updated.initialize).not.toContain('claude-mem@17.2.4');
+  });
+
+  test('upgrades the exact documented manual recipe without discarding other environment commands', () => {
+    const docs = readFileSync(new URL('../../docs/public/devin-integration.mdx', import.meta.url), 'utf8');
+    const yaml = docs.match(/```yaml\n([\s\S]*?)\n```/)?.[1];
+    if (!yaml) throw new Error('Missing manual recipe');
+    const migrated = parse(buildDevinBlueprint(yaml, plugin.version));
+    expect(migrated.initialize).toContain('claude-mem@17.2.4');
+    expect(migrated.initialize).not.toContain('claude-mem@latest');
+    expect(migrated.maintenance).toContain('plan = config');
+    expect(migrated.maintenance.match(/CLAUDE-MEM DEVIN MANAGED/g)).toHaveLength(2);
   });
 
   test('does not overwrite malformed or manually configured blueprints', () => {
