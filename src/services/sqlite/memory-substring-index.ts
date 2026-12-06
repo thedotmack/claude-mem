@@ -164,6 +164,7 @@ export async function ensureMemorySubstringIndex(db: Database, table: IndexedTab
 export interface MemorySubstringMatch {
   clause: string;
   params: string[];
+  requiresLiteralMatch?: boolean;
   recheck?: { columns: string[]; terms: string[] };
 }
 
@@ -235,6 +236,7 @@ export function memorySubstringMatch(query: string, columns: string[], viewerSea
   return {
     clause: groups.length ? groups.join(' AND ') : '1',
     params,
+    requiresLiteralMatch: /[%_\\]/u.test(query),
     recheck: needsRecheck ? { columns, terms } : undefined,
   };
 }

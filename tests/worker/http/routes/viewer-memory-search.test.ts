@@ -26,12 +26,12 @@ function manager(chroma: Pick<ChromaSync, 'queryChroma'> | null = null) {
     new FormattingService(), new TimelineService());
 }
 
-function seed(project: string, observations: [string, string, number][]) {
+function seed(project: string, observations: [type: string, title: string, epoch: number, narrative?: string][]) {
   const session = store.createSDKSession(`content-${project}`, project, 'needle');
   store.ensureMemorySessionIdRegistered(session, `memory-${project}`);
-  for (const [type, title, epoch] of observations) {
+  for (const [type, title, epoch, narrative = 'needle'] of observations) {
     store.storeObservation(`memory-${project}`, project, {
-      type, title, subtitle: null, narrative: 'needle', facts: [], concepts: [], files_read: [], files_modified: [],
+      type, title, subtitle: null, narrative, facts: [], concepts: [], files_read: [], files_modified: [],
     }, 1, 0, epoch);
   }
   store.storeSummary(`memory-${project}`, project, {
@@ -292,6 +292,40 @@ for (const body of ['preПРОВЕРКА_étiquettepost', 'preпроверка_�
     expect(result.prompts).toMatchObject([{ prompt_text: body, matchedBy: 'keyword' }]);
   });
 }
+
+for (const [searchPath, extraTerm] of [['SQL LIMIT', ''], ['recheck', ' é']] as const) {
+  it.each([
+    ['100%', '100% done'],
+    ['a_b', 'a_b'],
+    ['back\\slash', 'back\\slash'],
+  ])(`matches %s literally on the viewer keyword-only ${searchPath} path`, async (term, title) => {
+    const titles = ['100% done', '100 done', 'a_b', 'axb', 'a b', 'back\\slash', 'backslash', 'back slash'];
+    // All rows match the extra term so it cannot filter out the decoys.
+    seed('literal', titles.map((value, index) => ['discovery', value, oldest + index, 'É']));
+
+    const query = encodeURIComponent(term + extraTerm);
+    for (const indexed of [false, true]) {
+      if (indexed) await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+      const response = await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&type=observations&query=${query}`);
+      expect(response.status).toBe(200);
+      const { observations } = await response.json();
+      expect(observations).toMatchObject([{ title, matchedBy: 'keyword' }]);
+    }
+  });
+}
+
+it('requires both viewer keyword terms and allows them in different columns', async () => {
+  seed('cross-column', [
+    ['discovery', 'Deploy plan', oldest, 'Quota approved'],
+    ['discovery', 'Deploy notes', oldest + 1, 'Ready to go'],
+    ['discovery', 'Release notes', oldest + 2, 'Quota approved'],
+  ]);
+
+  const response = await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&type=observations&query=deploy%20quota`);
+  expect(response.status).toBe(200);
+  const { observations } = await response.json();
+  expect(observations).toMatchObject([{ title: 'Deploy plan', narrative: 'Quota approved', matchedBy: 'keyword' }]);
+});
 
 it('pages all saved kinds in date and id order after rejecting trigram decoys', async () => {
   // The decoys supply both sampled trigrams and pass LIKE '%ab_p%', but İ

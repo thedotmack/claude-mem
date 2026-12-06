@@ -967,6 +967,9 @@ export class SessionSearch {
     limit: number,
     offset: number,
   ): T[] | null {
+    const { requiresLiteralMatch } = match;
+    // FTS5 can drop punctuation. Use its rank only for rows the substring leg also finds.
+    const requireSubstringCandidate = requiresLiteralMatch ? 'HAVING max(rank IS NULL)' : '';
     const idsSql = `
       WITH candidates AS (
         SELECT rowid, rank FROM ${ftsTable} WHERE ${ftsTable} MATCH ?
@@ -974,15 +977,16 @@ export class SessionSearch {
         SELECT ${alias}.id, NULL FROM ${source}
         WHERE ${match.clause} ${filterClause ? 'AND ' + filterClause : ''}
       )
-      SELECT ${alias}.id${match.recheck ? ', hit.rank IS NOT NULL AS already_matched' : ''}
-      FROM (SELECT rowid, min(rank) AS rank FROM candidates GROUP BY rowid) hit
+      SELECT ${alias}.id${match.recheck && !requiresLiteralMatch ? ', hit.rank IS NOT NULL AS already_matched' : ''}
+      FROM (SELECT rowid, min(rank) AS rank FROM candidates GROUP BY rowid ${requireSubstringCandidate}) hit
       CROSS JOIN ${source} ON ${alias}.id = hit.rowid
       ${filterClause ? 'WHERE ' + filterClause : ''}
       ${dateOrder ?? `ORDER BY hit.rank IS NULL, hit.rank, ${asMs(`${alias}.created_at_epoch`)} DESC, ${alias}.id DESC`}
     `;
     const bindings = [matchQuery, ...match.params, ...filterParams, ...filterParams];
     const filter = filterClause ? `AND ${filterClause}` : '';
-    const existenceProbe = {
+    // Literal queries never widen, even when the requested page is empty.
+    const existenceProbe = requiresLiteralMatch ? undefined : {
       sql: `SELECT EXISTS (
         SELECT 1 FROM ${ftsTable} CROSS JOIN ${source} ON ${alias}.id = ${ftsTable}.rowid
         WHERE ${ftsTable} MATCH ? ${filter}
@@ -994,7 +998,7 @@ export class SessionSearch {
     const { rows, hasMatches } = pageMemorySubstringMatches<T>(this.db, {
       idsSql, params: bindings, source, alias, projection: `${alias}.*`, existenceProbe,
     }, match, limit, offset);
-    return hasMatches ? rows : null;
+    return hasMatches || requiresLiteralMatch ? rows : null;
   }
 
   /**
