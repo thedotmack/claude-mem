@@ -1,42 +1,51 @@
 import type { Database } from 'bun:sqlite';
 import { OBSERVER_USAGE_WINDOWS, type ObserverCallUsage, type ObserverUsageDays, type ObserverUsageSummary, type ObserverUsageWindow } from '../../shared/observer-usage-types.js';
-import { estimateLegacyDiscoveryUsd, estimateObserverCallUsd } from '../worker/observer-model-prices.js';
+import { estimateLegacyDiscoveryUsd, estimateObserverCallUsd, GEMINI_36_STANDARD_RATE_START_MS } from '../worker/observer-model-prices.js';
 
 const OBSERVER_USAGE_SCHEMA_VERSION = 79;
+const OBSERVER_USAGE_DETAILS_SCHEMA_VERSION = 80;
 
 export function ensureObserverUsageSchema(db: Database, nowMs: number): void {
   db.transaction(() => {
-    if (db.query('SELECT 1 FROM schema_versions WHERE version = ?').get(OBSERVER_USAGE_SCHEMA_VERSION)) return;
-    db.run(`CREATE TABLE observer_model_calls (
-      call_id TEXT PRIMARY KEY,
-      session_db_id INTEGER NOT NULL,
-      ended_at_epoch INTEGER NOT NULL,
-      provider TEXT NOT NULL,
-      model TEXT,
-      billing TEXT NOT NULL,
-      input_tokens INTEGER NOT NULL,
-      cache_creation_tokens INTEGER NOT NULL,
-      cache_read_tokens INTEGER NOT NULL,
-      output_tokens INTEGER NOT NULL,
-      has_reported_usage INTEGER NOT NULL
-    )`);
-    db.run('CREATE INDEX idx_observer_model_calls_ended_at ON observer_model_calls(ended_at_epoch)');
-    snapshotLegacyObserverUsage(db, nowMs);
-    db.run('INSERT INTO schema_versions (version, applied_at) VALUES (?, ?)', [
-      OBSERVER_USAGE_SCHEMA_VERSION, new Date(nowMs).toISOString(),
-    ]);
+    const hasVersion = db.query('SELECT 1 FROM schema_versions WHERE version = ?');
+    const stampVersion = db.query('INSERT INTO schema_versions (version, applied_at) VALUES (?, ?)');
+    const appliedAt = new Date(nowMs).toISOString();
+    if (!hasVersion.get(OBSERVER_USAGE_SCHEMA_VERSION)) {
+      db.run(`CREATE TABLE observer_model_calls (
+        call_id TEXT PRIMARY KEY,
+        session_db_id INTEGER NOT NULL,
+        ended_at_epoch INTEGER NOT NULL,
+        provider TEXT NOT NULL,
+        model TEXT,
+        billing TEXT NOT NULL,
+        input_tokens INTEGER NOT NULL,
+        cache_creation_tokens INTEGER NOT NULL,
+        cache_read_tokens INTEGER NOT NULL,
+        output_tokens INTEGER NOT NULL,
+        has_reported_usage INTEGER NOT NULL
+      )`);
+      db.run('CREATE INDEX idx_observer_model_calls_ended_at ON observer_model_calls(ended_at_epoch)');
+      snapshotLegacyObserverUsage(db, nowMs);
+      stampVersion.run(OBSERVER_USAGE_SCHEMA_VERSION, appliedAt);
+    }
+    if (!hasVersion.get(OBSERVER_USAGE_DETAILS_SCHEMA_VERSION)) {
+      db.run('ALTER TABLE observer_model_calls ADD COLUMN call_count INTEGER NOT NULL DEFAULT 1');
+      db.run('ALTER TABLE observer_model_calls ADD COLUMN cache_creation_1h_tokens INTEGER');
+      stampVersion.run(OBSERVER_USAGE_DETAILS_SCHEMA_VERSION, appliedAt);
+    }
   }).immediate();
 }
 
 export function insertObserverCallUsage(db: Database, row: ObserverCallUsage): void {
   db.query(`INSERT INTO observer_model_calls (
     call_id, session_db_id, ended_at_epoch, provider, model, billing,
-    input_tokens, cache_creation_tokens, cache_read_tokens, output_tokens, has_reported_usage
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    input_tokens, cache_creation_tokens, cache_read_tokens, output_tokens, has_reported_usage,
+    call_count, cache_creation_1h_tokens
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(call_id) DO NOTHING`).run(
     row.callId, row.sessionDbId, row.endedAtMs, row.provider, row.model, row.billing,
     row.tokens.inputTokens, row.tokens.cacheCreationTokens, row.tokens.cacheReadTokens, row.tokens.outputTokens,
-    Number(row.hasReportedUsage),
+    Number(row.hasReportedUsage), row.callCount ?? 1, row.cacheCreation1hTokens ?? null,
   );
 }
 
@@ -106,11 +115,12 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
   `).run({ $start: start, $cutover: cutoverMs, $millis: MILLIS_EPOCH_FLOOR });
 }
 
-type CallGroup = Pick<ObserverCallUsage, 'provider' | 'model' | 'billing'> & {
+type CallGroup = Pick<ObserverCallUsage, 'provider' | 'model' | 'billing' | 'endedAtMs'> & {
   calls: number;
   reported: number;
   inputTokens: number;
   cacheCreationTokens: number;
+  cacheCreation1hTokens: number | null;
   cacheReadTokens: number;
   outputTokens: number;
 };
@@ -125,16 +135,17 @@ function summarizeWindow(db: Database, nowMs: number, cutoverMs: number, days: O
 
   // A missing rate for an active cache bucket only affects the calls that
   // used it. Group those separately so other calls retain their estimates.
-  const calls = db.query<CallGroup, [number, number]>(`
-    SELECT provider, model, billing, has_reported_usage AS reported, COUNT(*) AS calls,
+  const calls = db.query<CallGroup, [number, number, number]>(`
+    SELECT provider, model, billing, has_reported_usage AS reported, SUM(call_count) AS calls,
+      MIN(ended_at_epoch) AS endedAtMs, SUM(cache_creation_1h_tokens) AS cacheCreation1hTokens,
       SUM(input_tokens) AS inputTokens, SUM(cache_creation_tokens) AS cacheCreationTokens,
       SUM(cache_read_tokens) AS cacheReadTokens, SUM(output_tokens) AS outputTokens
     FROM observer_model_calls
     WHERE ended_at_epoch >= ? AND ended_at_epoch <= ?
-    GROUP BY provider, model, billing, reported, cache_creation_tokens > 0, cache_read_tokens > 0
-  `).all(start, nowMs);
+    GROUP BY provider, model, billing, reported, cache_creation_tokens > 0, cache_read_tokens > 0, ended_at_epoch < ?
+  `).all(start, nowMs, GEMINI_36_STANDARD_RATE_START_MS);
 
-  for (const { provider, model, billing, calls: count, reported, ...tokens } of calls) {
+  for (const { provider, model, billing, calls: count, reported, endedAtMs, cacheCreation1hTokens, ...tokens } of calls) {
     window.calls += count;
     window.tokens.inputTokens += tokens.inputTokens;
     window.tokens.cacheCreationTokens += tokens.cacheCreationTokens;
@@ -142,20 +153,22 @@ function summarizeWindow(db: Database, nowMs: number, cutoverMs: number, days: O
     window.tokens.outputTokens += tokens.outputTokens;
     if (billing === 'subscription') window.subscriptionCalls += count;
     if (!reported) window.incompleteCalls += count;
-    const cost = estimateObserverCallUsd({ provider, model, billing, hasReportedUsage: Boolean(reported), tokens });
+    const cost = estimateObserverCallUsd({
+      provider, model, billing, endedAtMs, hasReportedUsage: Boolean(reported), tokens,
+      cacheCreation1hTokens: cacheCreation1hTokens ?? undefined,
+    });
     if (cost === null) window.unpricedCalls += count;
     else window.estimatedUsd = (window.estimatedUsd ?? 0) + cost;
   }
 
   if (start < cutoverMs) {
-    const history = db.query<{ model: string; tokens: number }, [string, string]>(`
-      SELECT model, SUM(discovery_tokens) AS tokens
+    const history = db.query<{ model: string; tokens: number; day: string }, [string, string]>(`
+      SELECT model, discovery_tokens AS tokens, day_utc AS day
       FROM observer_usage_legacy_daily WHERE day_utc BETWEEN ? AND ?
-      GROUP BY model
     `).all(utcDay(start), utcDay(nowMs));
-    for (const { model, tokens } of history) {
+    for (const { model, tokens, day } of history) {
       window.legacy.discoveryTokens += tokens;
-      const cost = estimateLegacyDiscoveryUsd(model, tokens);
+      const cost = estimateLegacyDiscoveryUsd(model, tokens, Date.parse(day));
       if (cost === null) window.legacy.unpricedTokens += tokens;
       else window.legacy.estimatedUsd = (window.legacy.estimatedUsd ?? 0) + cost;
     }

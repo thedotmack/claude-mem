@@ -57,7 +57,8 @@ browserTest('shows measured and approximate usage separately in both settings se
     await waitFor(page, `${panel}?.textContent.includes('1,234')`);
     const full = await page.evaluate(`${panel}.textContent`) as string;
     for (const label of ['過去7日間', '過去30日間', '1,234', '2,234', '入力トークン', 'キャッシュ作成',
-      'キャッシュ読み込み', '出力トークン', '推定費用', '一部の推定', '利用枠', '概算', '300', '$0.01未満', '$0.12']) {
+      'キャッシュ読み込み', '出力トークン', '推定費用', '一部の推定', '利用枠', '概算', '300', '$0.01未満', '$0.12',
+      '保持時間が不明な場合に5分の単価']) {
       expect(full).toContain(label);
     }
     await page.evaluate(showSection('読み込み'));

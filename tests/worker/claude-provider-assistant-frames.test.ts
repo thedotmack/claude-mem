@@ -3,6 +3,7 @@ import { installScriptedClaudeSdk, createScriptedSession } from '../fixtures/wor
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
 import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { readObserverUsageSummary } from '../../src/services/sqlite/observer-usage-store.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
 
@@ -540,6 +541,47 @@ it('stores one usage row when a reply saves observations and a summary', async (
     ]);
   } finally {
     manager.removeSessionImmediate(id);
+    store.close();
+  }
+});
+
+it.each([100, 25])('preserves finalized Claude output of %i across multiple call IDs without pricing it', async output_tokens => {
+  const store = new SessionStore(':memory:');
+  const usage = { input_tokens: 120, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  sdkFixture.messages = [
+    { ...frame, message: { ...frame.message, id: 'one', model: 'claude-sonnet-4-6', usage } },
+    { ...frame, message: { ...frame.message, id: 'two', model: 'claude-opus-4-6', usage: { ...usage, output_tokens: 20 } } },
+    resultFrame({ usage: { ...usage, input_tokens: 240, output_tokens } }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    expect(readObserverUsageSummary(store.db, Date.now()).windows[7]).toMatchObject({
+      calls: 2, tokens: { inputTokens: 240, outputTokens: output_tokens }, unpricedCalls: 2, estimatedUsd: null,
+    });
+  } finally {
+    store.close();
+  }
+});
+
+it('prices a Claude reply with both cache write TTLs reported by the assistant frame', async () => {
+  const store = new SessionStore(':memory:');
+  const usage = { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 1e6, cache_read_input_tokens: 0 };
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  sdkFixture.messages = [
+    { ...frame, message: { ...frame.message, id: 'cache-reply', model: 'claude-sonnet-4-6', usage: {
+      ...usage, cache_creation: { ephemeral_5m_input_tokens: 400_000, ephemeral_1h_input_tokens: 600_000 },
+    } } },
+    resultFrame({ usage }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    const window = readObserverUsageSummary(store.db, Date.now()).windows[7];
+    expect(window.tokens.cacheCreationTokens).toBe(1e6);
+    expect(window.estimatedUsd).toBeCloseTo(5.10033, 8);
+  } finally {
     store.close();
   }
 });

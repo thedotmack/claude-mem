@@ -19,6 +19,10 @@ export type ObserverCallUsage = {
   billing: ObserverUsageBilling;
   tokens: ObserverTokenCounts;
   hasReportedUsage: boolean;
+  /** A turn total may cover several calls with no reliable per-call split. */
+  callCount?: number;
+  /** Unset when the provider did not establish a split for cache writes. */
+  cacheCreation1hTokens?: number;
 };
 
 export const OBSERVER_USAGE_WINDOWS = [7, 30] as const;

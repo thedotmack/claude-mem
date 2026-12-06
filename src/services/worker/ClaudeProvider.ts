@@ -359,6 +359,7 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
     for (const field of CLAUDE_USAGE_FIELDS) {
       if (latest?.[field] != null) merged[field] = latest[field];
     }
+    if (latest?.cache_creation !== undefined) merged.cache_creation = latest.cache_creation;
     return merged;
   }
 
@@ -396,24 +397,30 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
       }
     } else {
       // Assign a remainder only when exactly one call omitted that bucket.
-      // For a mismatch with several possible owners, keep the observed counts
-      // and mark coverage incomplete instead of attributing spend to a model.
-      let reconciled = succeeded && unidentifiedFrames === 0;
+      let reconciled = true;
+      const observedTotals: ClaudeUsageSample = {};
       for (const field of CLAUDE_USAGE_FIELDS) {
-        const final = usage?.[field];
-        if (final == null) continue;
         const missing = observed.filter(call => call.usage?.[field] == null);
         const known = observed.reduce((sum, call) => sum + (call.usage?.[field] ?? 0), 0);
+        observedTotals[field] = known;
+        const final = usage?.[field];
+        if (final == null) continue;
         if (missing.length === 1 && final >= known) {
           missing[0].usage = { ...missing[0].usage, [field]: final - known };
         } else if (final !== known) {
           reconciled = false;
         }
       }
-      for (const frame of observed) {
-        if (!succeeded && !reported(frame.usage)) continue;
-        const normalized = normalizeObserverCallUsage(frame.usage ?? {}, 'disjoint-input');
-        record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && reconciled }, frame.model);
+      if (!reconciled) {
+        // Final totals replace provisional counts without assigning them to a model.
+        const normalized = normalizeObserverCallUsage(mergeUsage(observedTotals, usage), 'disjoint-input');
+        record({ ...normalized, hasReportedUsage: false, callCount: observed.length }, null);
+      } else {
+        for (const frame of observed) {
+          if (!succeeded && !reported(frame.usage)) continue;
+          const normalized = normalizeObserverCallUsage(frame.usage ?? {}, 'disjoint-input');
+          record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && succeeded && unidentifiedFrames === 0 }, frame.model);
+        }
       }
     }
     calls.clear();

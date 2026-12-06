@@ -2,7 +2,7 @@ import { expect, it } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 
-it('migrates v78 idempotently and preserves ledger entries on reopen', async () => {
+it('upgrades v78 and v79 idempotently and preserves ledger entries on reopen', async () => {
   const db = new Database(':memory:');
   try {
     new SessionStore(db);
@@ -10,7 +10,7 @@ it('migrates v78 idempotently and preserves ledger entries on reopen', async () 
     db.run('DROP TABLE IF EXISTS observer_model_calls');
     db.run('DROP TABLE IF EXISTS observer_usage_legacy_daily');
     new SessionStore(db);
-    expect(db.query('SELECT MAX(version) AS version FROM schema_versions').get()).toEqual({ version: 79 });
+    expect(db.query('SELECT MAX(version) AS version FROM schema_versions').get()).toEqual({ version: 80 });
 
     const { insertObserverCallUsage } = await import('../../../src/services/sqlite/observer-usage-store.js');
     const row = {
@@ -20,9 +20,13 @@ it('migrates v78 idempotently and preserves ledger entries on reopen', async () 
     } as const;
     insertObserverCallUsage(db, row);
     insertObserverCallUsage(db, { ...row, endedAtMs: 2000 });
+    db.run('DELETE FROM schema_versions WHERE version = 80');
+    db.run('ALTER TABLE observer_model_calls DROP COLUMN call_count');
+    db.run('ALTER TABLE observer_model_calls DROP COLUMN cache_creation_1h_tokens');
     new SessionStore(db);
-    expect(db.query('SELECT call_id, ended_at_epoch FROM observer_model_calls').all()).toEqual([
-      { call_id: 'receipt', ended_at_epoch: 1000 },
+    new SessionStore(db);
+    expect(db.query('SELECT call_id, ended_at_epoch, call_count, cache_creation_1h_tokens FROM observer_model_calls').all()).toEqual([
+      { call_id: 'receipt', ended_at_epoch: 1000, call_count: 1, cache_creation_1h_tokens: null },
     ]);
   } finally {
     db.close();
@@ -92,7 +96,7 @@ it('freezes the legacy cohort and deduplicates a same-turn summary', async () =>
   const store = new SessionStore(':memory:');
   const { db } = store;
   try {
-    db.run('DELETE FROM schema_versions WHERE version = 79');
+    db.run('DELETE FROM schema_versions WHERE version >= 79');
     db.run('DROP TABLE observer_model_calls');
     db.run('DROP TABLE IF EXISTS observer_usage_legacy_daily');
     const id = store.createSDKSession('owned-legacy', 'fixture', 'Fixture');
@@ -134,6 +138,28 @@ it('freezes the legacy cohort and deduplicates a same-turn summary', async () =>
     add('Backdated new observation', then, 900, row.model);
     ensureObserverUsageSchema(db, now + hour);
     expect(readObserverUsageSummary(db, now)).toEqual(before);
+  } finally {
+    store.close();
+  }
+});
+
+it('prices exact served model IDs and applies the Gemini 3.6 rate on the call date', async () => {
+  const { insertObserverCallUsage, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const store = new SessionStore(':memory:');
+  const rateChange = Date.UTC(2027, 0, 1);
+  try {
+    const tokens = { inputTokens: 1e6, cacheCreationTokens: 0, cacheReadTokens: 1e6, outputTokens: 1e6 };
+    const add = (callId: string, provider: 'claude' | 'gemini', model: string, endedAtMs: number) =>
+      insertObserverCallUsage(store.db, { ...row, callId, provider, model, endedAtMs, tokens });
+    add('three-five-served', 'gemini', 'gemini-3.5-flash-001', rateChange);
+    add('three-six-before', 'gemini', 'gemini-3.6-flash', rateChange - 1);
+    add('three-six-after', 'gemini', 'gemini-3.6-flash', rateChange);
+    add('moving-alias', 'gemini', 'gemini-flash-latest', rateChange);
+    add('retired-alias', 'gemini', 'gemini-3.5-flash', rateChange);
+    add('sonnet-five', 'claude', 'claude-sonnet-5', rateChange);
+    const window = readObserverUsageSummary(store.db, rateChange).windows[7];
+    expect(window).toMatchObject({ calls: 6, unpricedCalls: 2 });
+    expect(window.estimatedUsd).toBeCloseTo(10.65 + 4.575 + 9.15 + 12.2, 8);
   } finally {
     store.close();
   }

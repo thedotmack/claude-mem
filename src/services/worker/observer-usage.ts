@@ -118,7 +118,13 @@ export interface ClaudeUsageSample {
   output_tokens?: number | null;
   cache_creation_input_tokens?: number | null;
   cache_read_input_tokens?: number | null;
+  cache_creation?: {
+    ephemeral_5m_input_tokens: number;
+    ephemeral_1h_input_tokens: number;
+  } | null;
 }
+
+type ObserverUsageReceipt = Pick<ObserverCallUsage, 'tokens' | 'hasReportedUsage' | 'callCount' | 'cacheCreation1hTokens'>;
 
 /** Keep the legacy cache extraction precedence, without assuming its derived
  * uncached count already excluded writes. */
@@ -136,7 +142,7 @@ export function chatObserverUsage(usage: OpenAICompatUsagePayload | undefined): 
 export function normalizeObserverCallUsage(
   sample: ObserverUsageSample | ClaudeUsageSample,
   shape: 'gross-input' | 'disjoint-input',
-): Pick<ObserverCallUsage, 'tokens' | 'hasReportedUsage'> {
+): ObserverUsageReceipt {
   const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : undefined;
   const http = sample as ObserverUsageSample;
   const claude = sample as ClaudeUsageSample;
@@ -146,6 +152,8 @@ export function normalizeObserverCallUsage(
   const write = count(http.cacheWriteInputTokens ?? claude.cache_creation_input_tokens);
   const total = count(http.tokensUsed);
   const uncached = count(http.uncachedInputTokens);
+  const cache5m = count(claude.cache_creation?.ephemeral_5m_input_tokens);
+  const cache1h = count(claude.cache_creation?.ephemeral_1h_input_tokens);
 
   if ([input, output, read, write, uncached].every(value => value === undefined) && total !== undefined) {
     const inputTokens = Math.floor(total * FALLBACK_INPUT_SHARE);
@@ -174,6 +182,8 @@ export function normalizeObserverCallUsage(
   const outputTokens = output ?? 0;
   return {
     tokens: { inputTokens, cacheCreationTokens, cacheReadTokens, outputTokens },
+    ...(cache5m !== undefined && cache1h !== undefined && write !== undefined && cache5m + cache1h === cacheCreationTokens
+      ? { cacheCreation1hTokens: cache1h } : {}),
     hasReportedUsage: consistent && (input !== undefined || uncached !== undefined) && output !== undefined &&
       (shape === 'gross-input' || (read !== undefined && write !== undefined)) &&
       (total === undefined || total === inputTokens + cacheCreationTokens + cacheReadTokens + outputTokens),
@@ -192,7 +202,7 @@ export function recordObserverCallUsage(db: Database, row: ObserverCallUsage): v
 export function observerCallRecorder(
   getDb: () => Database,
   context: Pick<ObserverCallUsage, 'sessionDbId' | 'provider' | 'billing' | 'model'>,
-): (usage: Pick<ObserverCallUsage, 'tokens' | 'hasReportedUsage'>, model?: string) => void {
+): (usage: ObserverUsageReceipt, model?: string | null) => void {
   return (usage, model) => {
     let db: Database;
     try {
@@ -202,7 +212,7 @@ export function observerCallRecorder(
       return;
     }
     recordObserverCallUsage(db, {
-      ...context, ...usage, callId: randomUUID(), endedAtMs: Date.now(), model: model || context.model,
+      ...context, ...usage, callId: randomUUID(), endedAtMs: Date.now(), model: model === null ? null : model || context.model,
     });
   };
 }
