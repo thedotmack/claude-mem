@@ -33,6 +33,11 @@ for (const tokenRequired of [false, true]) {
       ]) {
         expect((await post(browser)).status).toBe(403);
       }
+      // Server runtime has no worker Host policy. A browser at a proxy's
+      // address must still be refused even when the upstream socket is local.
+      const untrustedHost = `unapproved.example.test:${port}`;
+      expect((await post({ Host: untrustedHost, Origin: `http://${untrustedHost}` })).status).toBe(403);
+      expect((await post({ Origin: origin, 'X-Forwarded-For': '192.0.2.10' })).status).toBe(403);
       expect(onRestart).toHaveBeenCalledTimes(0);
       if (tokenRequired) expect((await post({ Origin: origin }, {})).status).toBe(401);
       expect((await post()).status).toBe(200);

@@ -680,7 +680,8 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
  * cm_pro_ key pasted into either setting is dropped rather than sent to Google.
  */
 function resolveGeminiKeys(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>): string[] {
-  const primaryKey = settings.CLAUDE_MEM_GEMINI_API_KEY || getCredential('GEMINI_API_KEY') || '';
+  const stored = settings.CLAUDE_MEM_GEMINI_API_KEY;
+  const primaryKey = (typeof stored === 'string' ? stored : '') || getCredential('GEMINI_API_KEY') || '';
   return keysForEndpoint(GEMINI_API_URL, buildKeyPool(
     primaryKey,
     settings.CLAUDE_MEM_GEMINI_API_KEYS || getCredential('GEMINI_API_KEYS') || '',

@@ -14,9 +14,10 @@ import { snapshotDependencyHealth } from '../../../../shared/dependency-health.j
 import { ensureSettingsDocument, updateSettingsDocument } from '../../../../shared/settings-document.js';
 import { SETTINGS_SCHEMA, SETTING_KEYS, isSettingKey, type SettingIssue, type SettingsMetadata } from '../../../../shared/settings-schema.js';
 import { emitContextInvalidation, noteUserSettingsSaved } from '../../../../shared/context-invalidation.js';
+import { isCmemGatewayUrl } from '../../../../shared/cmem-gateway.js';
 import { isGeminiAvailable } from '../../GeminiProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
-import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
+import { resolveOpenRouterConfigFromSettings } from '../../OpenRouterProvider.js';
 import { restartSettingValue, validateSettings, LEGACY_WRITABLE_SETTINGS } from './settings-validation.js';
 
 const toggleMcpSchema = z.object({
@@ -186,8 +187,9 @@ export function isForeignLoopbackBrowserWrite(req: Pick<Request, 'headers'>): bo
  * same-site). Requests with no Origin, Referer or Sec-Fetch-Site (hooks, the
  * CLI, the MCP server) and `same-origin`/`none` fetches pass. Exported for tests.
  */
-export function isForeignBrowserRead(req: Pick<Request, 'headers'>): boolean {
-  if (isForeignLoopbackBrowserWrite(req)) return true;
+export function isForeignBrowserRead(req: Pick<Request, 'headers'>, isOwnOrigin?: (origin: string) => boolean): boolean {
+  const rawOrigin = req.headers?.origin;
+  if (isForeignLoopbackBrowserWrite(req) && !(typeof rawOrigin === 'string' && isOwnOrigin?.(rawOrigin))) return true;
   const rawReferer = req.headers?.referer;
   if (Array.isArray(rawReferer)) return true;
   const hasReferer = typeof rawReferer === 'string' && rawReferer.length > 0;
@@ -198,8 +200,7 @@ export function isForeignBrowserRead(req: Pick<Request, 'headers'>): boolean {
     } catch {
       return true;
     }
-    // Same test as the Origin above: only this worker's own loopback host:port.
-    if (isForeignLoopbackBrowserWrite({ headers: { origin: refererOrigin, host: req.headers.host } })) return true;
+    if (isForeignLoopbackBrowserWrite({ headers: { origin: refererOrigin, host: req.headers.host } }) && !isOwnOrigin?.(refererOrigin)) return true;
   }
   const site = req.headers?.['sec-fetch-site'];
   if (site === 'same-site' || site === 'cross-site') {
@@ -207,6 +208,22 @@ export function isForeignBrowserRead(req: Pick<Request, 'headers'>): boolean {
     if (!hasOrigin && !hasReferer) return true;
   }
   return false;
+}
+
+// The worker's Host middleware runs before routes. A TLS terminator can forward
+// over HTTP or change Host, so also recognize the configured public viewer URL.
+function isSettingsViewerOrigin(req: Request, origin: string, publicUrl: string): boolean {
+  const site = req.get('sec-fetch-site');
+  if (site && site !== 'same-origin') return false;
+  if (!URL.canParse(origin)) return false;
+  const viewer = new URL(origin);
+  if (viewer.protocol !== 'http:' && viewer.protocol !== 'https:') return false;
+  const host = req.get('host');
+  if (host && (site === 'same-origin' || viewer.protocol === `${req.protocol}:`)) {
+    const servingUrl = `${viewer.protocol}//${host}`;
+    if (URL.canParse(servingUrl) && new URL(servingUrl).origin === viewer.origin) return true;
+  }
+  return typeof publicUrl === 'string' && URL.canParse(publicUrl) && new URL(publicUrl).origin === viewer.origin;
 }
 
 function isDefaultKey(key: string, defaults: SettingsDefaults): key is keyof SettingsDefaults {
@@ -226,7 +243,8 @@ class SettingsRefusal extends Error {
 export class SettingsRoutes extends BaseRouteHandler {
   constructor(
     private settingsManager: SettingsManager,
-    private getBootSettings?: () => Readonly<SettingsDefaults> | undefined
+    private getBootSettings?: () => Readonly<SettingsDefaults> | undefined,
+    private publicViewerUrl = '',
   ) {
     super();
   }
@@ -250,14 +268,15 @@ export class SettingsRoutes extends BaseRouteHandler {
 
   private handleGetSettingsMetadata = this.wrapHandler((req: Request, res: Response): void => {
     res.set('Cache-Control', 'no-store');
-    if (isForeignBrowserRead(req)) {
-      res.status(403).json({ error: 'Settings metadata is only available to the local viewer' });
+    if (isForeignBrowserRead(req, origin => isSettingsViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: "Settings metadata is only available to the worker's own viewer" });
       return;
     }
 
     const settingsPath = paths.settings();
     const defaults = SettingsDefaultsManager.defaultsForSettingsPath(settingsPath);
     const effective = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+    const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true });
     const boot = this.getBootSettings?.();
     const restartRequiredKeys = SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].restart);
     const metadata: SettingsMetadata = {
@@ -266,13 +285,38 @@ export class SettingsRoutes extends BaseRouteHandler {
       restartRequiredKeys,
       fileOnlyKeys: SETTING_KEYS.filter(key => FILE_ONLY_SETTING_KEYS.has(key)),
       configuredSecretKeys: [],
+      clearableSecretKeys: [],
+      remainingSecretKeys: [],
       restartPendingKeys: boot ? restartRequiredKeys.filter(key =>
         !FILE_ONLY_SETTING_KEYS.has(key)
         && restartSettingValue(key, effective[key], defaults[key]) !== restartSettingValue(key, boot[key], defaults[key])
       ) : [],
     };
-    if (isGeminiAvailable(effective)) metadata.configuredSecretKeys.push('CLAUDE_MEM_GEMINI_API_KEY');
-    if (resolveOpenRouterConfig(settingsPath, { readOnly: true }).apiKeys.length) metadata.configuredSecretKeys.push('CLAUDE_MEM_OPENROUTER_API_KEY');
+    const geminiKey = 'CLAUDE_MEM_GEMINI_API_KEY';
+    const openRouterKey = 'CLAUDE_MEM_OPENROUTER_API_KEY';
+    const canClear = (key: typeof geminiKey | typeof openRouterKey) => {
+      const stored = persisted[key];
+      return typeof stored === 'string' && stored.trim() !== '' && !metadata.envOverriddenKeys.includes(key);
+    };
+
+    if (isGeminiAvailable(effective)) metadata.configuredSecretKeys.push(geminiKey);
+    const canClearGemini = canClear(geminiKey);
+    if (canClearGemini) metadata.clearableSecretKeys.push(geminiKey);
+    if (canClearGemini ? isGeminiAvailable({ ...effective, [geminiKey]: '' }) : metadata.configuredSecretKeys.includes(geminiKey)) {
+      metadata.remainingSecretKeys.push(geminiKey);
+    }
+
+    const openRouter = resolveOpenRouterConfigFromSettings(persisted, effective);
+    if (openRouter.apiKeys.length) metadata.configuredSecretKeys.push(openRouterKey);
+    const storedOpenRouterUrl = persisted.CLAUDE_MEM_OPENROUTER_BASE_URL;
+    const canClearOpenRouter = canClear(openRouterKey) && !isCmemGatewayUrl(openRouter.apiUrl)
+      && !(typeof storedOpenRouterUrl === 'string' && isCmemGatewayUrl(storedOpenRouterUrl));
+    if (canClearOpenRouter) metadata.clearableSecretKeys.push(openRouterKey);
+    const remainingOpenRouter = canClearOpenRouter
+      ? resolveOpenRouterConfigFromSettings({ ...persisted, [openRouterKey]: '' }, { ...effective, [openRouterKey]: '' })
+      : openRouter;
+    if (remainingOpenRouter.apiKeys.length) metadata.remainingSecretKeys.push(openRouterKey);
+
     if (resolveOpenAICompatConfig(settingsPath, undefined, undefined, effective).apiKeys.length) metadata.configuredSecretKeys.push('CLAUDE_MEM_OPENAI_COMPAT_API_KEY');
     res.json(metadata);
   });

@@ -7,7 +7,7 @@ import { openRouterAttributionHeaders, OPENROUTER_APP_TITLE } from '../../shared
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
 import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { clearProFallbackOnGatewaySuccess, isCmemGatewayUrl, isKeyAllowedForEndpoint, keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { clearCmemCapProbe, cmemCapProbeAllowed, noteCmemCapExhausted } from '../../shared/cmem-cap-probe.js';
@@ -784,6 +784,11 @@ export function resolveOpenRouterConfig(
 ): OpenRouterConfig {
   const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false, options);
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, options);
+  return resolveOpenRouterConfigFromSettings(persisted, settings);
+}
+
+/** Resolve the tuple from a saved document and its effective settings. */
+export function resolveOpenRouterConfigFromSettings(persisted: SettingsDefaults, settings: SettingsDefaults): OpenRouterConfig {
   const persistedBaseUrl = typeof persisted.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
     ? persisted.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
     : '';

@@ -1030,7 +1030,8 @@ function hostObserverModels(
  * each preset added.
  */
 function configuredOpenAICompatKeyPool(settings: SettingsDefaults): string[] {
-  const primaryKey = (settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim()
+  const stored = settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY;
+  const primaryKey = (typeof stored === 'string' ? stored.trim() : '')
     || getCredential('OPENAI_COMPAT_API_KEY')
     || '';
   return buildKeyPool(

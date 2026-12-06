@@ -1,7 +1,6 @@
 import type { SettingsDefaults } from '../../../../shared/SettingsDefaultsManager.js';
-import { parseContextCountValue } from '../../../../shared/context-count.js';
 import { parseProviderBySource } from '../../../../shared/provider-by-source.js';
-import { isSettingKey, SETTINGS_SCHEMA, type SettingIssue, type SettingIssueCode, type SettingKey } from '../../../../shared/settings-schema.js';
+import { isSettingKey, isValidNumericSetting, SETTINGS_SCHEMA, type SettingIssue, type SettingIssueCode, type SettingKey } from '../../../../shared/settings-schema.js';
 import { isCodexReasoningEffort, parseOpenAICompatReasoningEffort, parseOpenRouterReasoningEffort } from '../../../../ui/provider-options.js';
 import { CORPUS_AGENT_CHOICES } from '../../knowledge/CorpusAgent.js';
 import { parseOpenAICompatReasoning } from '../../reasoning-budget.js';
@@ -110,19 +109,11 @@ function validateField(key: SettingKey, value: unknown): Rejection | undefined {
     }
     case 'count':
     case 'number': {
-      const { min, max, allowEmpty } = field;
-      if (key === 'CLAUDE_MEM_SEARCH_RECENCY_DAYS' && parseSearchRecencyWindowMs(value) !== null) return;
-      if (key === 'CLAUDE_MEM_SEARCH_MAX_DISTANCE' && parseSearchMaxDistance(value) !== null) return;
+      const { min, max } = field;
       const isBackup = key === 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS' || key === 'CLAUDE_MEM_BACKUP_RETAIN_COUNT';
-      if ((allowEmpty || isBackup) && value === '') return;
-      const count = isBackup && (typeof value === 'number' || typeof value === 'string')
-        ? (field.kind === 'count' ? Number.parseInt(String(value), 10) : Number.parseFloat(String(value)))
-        : parseContextCountValue(value);
-      if (!allowEmpty && count !== undefined && Number.isFinite(count) && count >= min && (max === undefined || count <= max)) return;
+      if ((isBackup && value === '') || isValidNumericSetting(key, value)) return;
       const range: SettingIssue["params"] = max === undefined ? { min } : { min, max };
       if (key === 'CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW') {
-        const tokens = parseContextCountValue(value);
-        if (tokens !== undefined && tokens >= min) return;
         return refuse(key, 'range', `${key} must be empty (automatic) or a whole number of tokens, at least ${min}`, range);
       }
       const bounds = max === undefined ? `at least ${min}` : `between ${min} and ${max}`;
@@ -131,6 +122,7 @@ function validateField(key: SettingKey, value: unknown): Rejection | undefined {
     }
     case 'text':
     case 'list':
+      if (key === 'CLAUDE_MEM_OPENROUTER_MODEL' && Array.isArray(value) && value.every(model => typeof model === 'string')) return;
       if (key === 'CLAUDE_MEM_PROVIDER_BY_SOURCE') {
         if (parseProviderBySource(value).ok) return;
         return refuse(key, 'format', `${key} must be empty or a JSON object mapping a source to a provider`);

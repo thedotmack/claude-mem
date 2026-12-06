@@ -1,4 +1,6 @@
 import type { SettingsDefaults } from './SettingsDefaultsManager.js';
+import { parseContextCountValue } from './context-count.js';
+import { parseSearchMaxDistance, parseSearchRecencyWindowMs } from '../services/worker/search/types.js';
 import {
   CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
   QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type SelectableProvider,
@@ -190,6 +192,21 @@ export function isSettingKey(key: string): key is SettingKey {
 }
 export const SETTING_KEYS = Object.keys(SETTINGS_SCHEMA).filter(isSettingKey);
 
+/** Validate the entire input so a saved number has the same meaning at runtime. */
+export function isValidNumericSetting(key: SettingKey, value: unknown): boolean {
+  const field = SETTINGS_SCHEMA[key];
+  if (field.kind !== 'count' && field.kind !== 'number') return false;
+  if (key === 'CLAUDE_MEM_SEARCH_RECENCY_DAYS') return parseSearchRecencyWindowMs(value) !== null;
+  if (key === 'CLAUDE_MEM_SEARCH_MAX_DISTANCE') return parseSearchMaxDistance(value) !== null;
+  if (value === '') return field.allowEmpty === true;
+
+  const number = field.kind === 'count' ? parseContextCountValue(value)
+    : typeof value === 'number' ? value
+    : typeof value === 'string' && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()) ? Number(value)
+    : undefined;
+  return number !== undefined && Number.isFinite(number) && number >= field.min && (field.max === undefined || number <= field.max);
+}
+
 export const SETTING_ISSUE_CODES = ['boolean', 'type', 'option', 'range', 'format', 'env-overridden'] as const;
 export type SettingIssueCode = typeof SETTING_ISSUE_CODES[number];
 export type SettingIssue = { key: keyof SettingsDefaults; code: SettingIssueCode; params: Record<string, string | number> };
@@ -199,5 +216,9 @@ export type SettingsMetadata = {
   restartRequiredKeys: SettingKey[];
   fileOnlyKeys: SettingKey[];
   configuredSecretKeys: SettingKey[];
+  /** Single keys stored in settings.json that the viewer can clear. */
+  clearableSecretKeys: SettingKey[];
+  /** Credentials resolved independently of the clearable single key. */
+  remainingSecretKeys: SettingKey[];
   restartPendingKeys: SettingKey[];
 };
