@@ -216,6 +216,22 @@ const CHROMA_MCP_EMBEDDING_FUNCTIONS: ReadonlySet<string> = new Set([
   'default', 'openai', 'cohere', 'jina', 'voyageai', 'roboflow',
 ]);
 
+// Observation facts are indexed one document per fact by default. 'joined'
+// combines them into one document and 'off' leaves them out, so a large history
+// can keep semantic search with a much smaller index (#6818). Changing the mode
+// does not delete documents written under the previous mode; a collection
+// rebuild is the documented way to reclaim that space.
+const CHROMA_FACT_MODES: ReadonlySet<string> = new Set(['separate', 'joined', 'off']);
+type ChromaFactMode = 'separate' | 'joined' | 'off';
+const DEFAULT_CHROMA_FACT_MODE: ChromaFactMode = 'separate';
+const CHROMA_FACT_MODE_SETTING = 'CLAUDE_MEM_CHROMA_FACT_MODE';
+
+function resolveChromaFactMode(raw: unknown): ChromaFactMode {
+  if (typeof raw !== 'string') return DEFAULT_CHROMA_FACT_MODE;
+  const value = raw.trim().toLowerCase();
+  return CHROMA_FACT_MODES.has(value) ? value as ChromaFactMode : DEFAULT_CHROMA_FACT_MODE;
+}
+
 // Chroma's error for an HNSW segment that can no longer apply its write-ahead
 // log (#3202). Only this proves the collection itself is broken: an
 // embedding-runtime failure (onnxruntime INVALID_PROTOBUF, #2371), a protobuf
@@ -446,6 +462,8 @@ export class ChromaSync {
    */
   private thinDocTypeFreeWindows = new Map<string, number>();
   private collectionCreation: Promise<void> | null = null;
+  /** Resolved once per instance; a settings change takes effect after restart. */
+  private factMode: ChromaFactMode | null = null;
   private readonly BATCH_SIZE = 100;
   // How many rows in a row may fail to write before a backfill run gives up
   // (#3928). Set per run in ensureBackfilled and read by runBackfillPipeline.
@@ -920,10 +938,26 @@ export class ChromaSync {
     });
   }
 
+  private resolveFactMode(): ChromaFactMode {
+    if (this.factMode !== null) return this.factMode;
+    const raw = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)[CHROMA_FACT_MODE_SETTING];
+    const mode = resolveChromaFactMode(raw);
+    if (raw && raw.trim() && !CHROMA_FACT_MODES.has(raw.trim().toLowerCase())) {
+      logger.warn('CHROMA_SYNC', 'Invalid observation fact mode; using the default', {
+        setting: CHROMA_FACT_MODE_SETTING,
+        value: raw,
+        default: DEFAULT_CHROMA_FACT_MODE
+      });
+    }
+    this.factMode = mode;
+    return mode;
+  }
+
   private formatObservationDocs(obs: StoredObservation): ChromaDocument[] {
     const documents: ChromaDocument[] = [];
 
     const facts = parseStringListField(obs.facts, 'facts', obs.id);
+    const factMode = this.resolveFactMode();
     const concepts = parseStringListField(obs.concepts, 'concepts', obs.id);
     // parseFileList is SQLite-shaped (`bun:sqlite` in the import chain) —
     // resolve it through the deferred loader so this method stays out of
@@ -975,13 +1009,21 @@ export class ChromaSync {
       });
     }
 
-    facts.forEach((fact: string, index: number) => {
+    if (facts.length > 0 && factMode === 'joined') {
       documents.push({
-        id: `obs_${obs.id}_fact_${index}`,
-        document: fact,
-        metadata: { ...baseMetadata, field_type: 'fact', fact_index: index }
+        id: `obs_${obs.id}_facts`,
+        document: facts.join('\n'),
+        metadata: { ...baseMetadata, field_type: 'fact', fact_count: facts.length }
       });
-    });
+    } else if (factMode === 'separate') {
+      facts.forEach((fact: string, index: number) => {
+        documents.push({
+          id: `obs_${obs.id}_fact_${index}`,
+          document: fact,
+          metadata: { ...baseMetadata, field_type: 'fact', fact_index: index }
+        });
+      });
+    }
 
     // An observation with no narrative, text or facts still has a title. It
     // used to produce no document at all, so it was never searchable while the
