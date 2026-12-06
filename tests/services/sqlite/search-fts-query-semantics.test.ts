@@ -80,16 +80,17 @@ describe('search FTS query semantics', () => {
     store.db.run("UPDATE observations SET files_modified = ? WHERE title = 'Plugin version cleanup'", [JSON.stringify([query])]);
     seedObservation('obs-3', 'Indexed text', query);
     seedObservation('obs-4', 'Substring text', `pre${query}post`);
+    seedObservation('obs-5', 'Unicode substring', 'preПРОВЕРКАpost');
     const prepare = store.db.prepare.bind(store.db);
     const plans: string[] = [];
     const spy = spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
       const statement = prepare(sql);
       if (sql.includes('observations_fts MATCH')) {
-        const all = statement.all.bind(statement);
-        statement.all = (...args) => {
+        const iterate = statement.iterate.bind(statement);
+        statement.iterate = (...args) => {
           const details = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[];
           plans.push(...details.map(row => row.detail));
-          return all(...args);
+          return iterate(...args);
         };
       }
       return statement;
@@ -100,6 +101,11 @@ describe('search FTS query semantics', () => {
       expect(page(0)).toEqual(['Indexed text']);
       expect([...page(1), ...page(2)].sort()).toEqual(['Plugin version cleanup', 'Substring text']);
       expect(page(3)).toEqual([]);
+      expect(plans.some(detail => detail.includes('observation_substring_fts'))).toBe(true);
+      expect(plans.some(detail => /SCAN (?:o|observations)\b/.test(detail))).toBe(false);
+      plans.length = 0;
+      expect(search.searchObservations('проверка', options).map(row => row.title)).toEqual(['Unicode substring']);
+      expect(plans.some(detail => detail.includes('observation_substring_fts'))).toBe(true);
       expect(plans.some(detail => /SCAN (?:o|observations)\b/.test(detail))).toBe(false);
       store.db.run("UPDATE observations SET files_modified = ? WHERE title = 'Plugin version cleanup'", [JSON.stringify(['src/new-file.ts'])]);
       expect(page(1)).toEqual(['Substring text']);
@@ -120,11 +126,11 @@ describe('search FTS query semantics', () => {
     const spy = spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
       const statement = prepare(sql);
       if (sql.includes('observations_fts MATCH')) {
-        const all = statement.all.bind(statement);
-        statement.all = (...args) => {
+        const iterate = statement.iterate.bind(statement);
+        statement.iterate = (...args) => {
           const steps = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[];
           ftsSteps.push(...steps.map(step => step.detail).filter(detail => detail.includes('SCAN observations_fts')));
-          return all(...args);
+          return iterate(...args);
         };
       }
       return statement;
@@ -141,6 +147,18 @@ describe('search FTS query semantics', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('keeps trigram candidates for JavaScript lowercase mappings that SQLite does not share', () => {
+    seedObservation('cherokee', 'Cherokee casing', 'preᎠᎡᎢpost');
+    seedObservation('dotted-i', 'Dotted I casing', 'preABİpost');
+    seedObservation('sigma', 'Final sigma casing', 'preΟΣ.');
+    const lookup = (query: string) => search.searchObservations(query, { viewerSearch: true }).map(row => row.title);
+    expect(lookup('ꭰꭱꭲ')).toEqual(['Cherokee casing']);
+    expect(lookup('abi')).toEqual(['Dotted I casing']);
+    expect(lookup('abip')).toEqual([]);
+    expect(lookup('reος')).toEqual(['Final sigma casing']);
+    expect(lookup('reοσ')).toEqual([]);
   });
 
   it('matches decoded quote and backslash paths plus legacy text and removes old trigrams', () => {

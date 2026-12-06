@@ -1,7 +1,8 @@
-import { SQLiteError, type Database } from 'bun:sqlite';
+import { SQLiteError, type Database, type SQLQueryBindings } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { checkAndRaiseSchemaWriterStampInTransaction, LATEST_SCHEMA_VERSION } from './connection.js';
-import { buildSubstringClause, substringTerms } from './search-query.js';
+import { buildSubstringClause, substringTerms, viewerRecordIdText } from './search-query.js';
+import { pageMatchingRows } from './stream-rows.js';
 
 const TEXT_COLUMNS = ['title', 'subtitle', 'narrative', 'text', 'facts', 'concepts'];
 const FILE_COLUMNS = ['files_read', 'files_modified'];
@@ -160,28 +161,108 @@ export async function ensureMemorySubstringIndex(db: Database, table: IndexedTab
   }
 }
 
-export function indexedMemorySubstringClause(db: Database, table: IndexedTable, alias: string, query: string, viewerSearch = false) {
+export interface MemorySubstringMatch {
+  clause: string;
+  params: string[];
+  recheck?: { fields: string; terms: string[] };
+}
+
+export function memorySubstringMatch(query: string, columns: string[], viewerSearch: boolean): MemorySubstringMatch {
+  if (!viewerSearch || viewerRecordIdText(query) !== undefined) {
+    return buildSubstringClause(query, columns, viewerSearch);
+  }
+  const lowerQuery = query.toLowerCase();
+  const terms = substringTerms(lowerQuery);
+  return {
+    clause: '1',
+    params: [],
+    recheck: {
+      fields: `json_array(${columns.map(column => `CAST(${column} AS TEXT)`).join(', ')})`,
+      terms: terms.length ? terms : [lowerQuery],
+    },
+  };
+}
+
+export function substringRecheckProjection(match: MemorySubstringMatch, alreadyMatched = '0'): string {
+  return match.recheck
+    ? `, CASE WHEN NOT (${alreadyMatched}) THEN ${match.recheck.fields} END AS substring_fields`
+    : '';
+}
+
+export function pageMemorySubstringMatches<T>(
+  db: Database, sql: string, params: SQLQueryBindings[], match: MemorySubstringMatch, limit: number, offset: number,
+): T[] {
+  if (!match.recheck) return db.prepare<T, SQLQueryBindings[]>(`${sql} LIMIT ? OFFSET ?`).all(...params, limit, offset);
+  const { terms } = match.recheck;
+  return pageMatchingRows<T & { substring_fields?: string | null }>(db.prepare(sql), params, row => {
+    const { substring_fields: fields } = row;
+    // A NULL projection marks a result that has already matched the whole-word FTS leg.
+    delete row.substring_fields;
+    if (fields == null) return true;
+    const lowerFields = (JSON.parse(fields) as (string | null)[]).map(field => field?.toLowerCase() ?? '');
+    return terms.every(term => lowerFields.some(field => field.includes(term)));
+  }, { limit, offset });
+}
+
+export function indexedMemorySubstringClause(db: Database, table: IndexedTable, alias: string, query: string, viewerSearch = false): MemorySubstringMatch {
   const schema = INDEXES[table];
-  const match = buildSubstringClause(query, schema.columns(alias, viewerSearch), viewerSearch);
-  const candidates = viewerSearch && substringIndexMatch(query);
+  const match = memorySubstringMatch(query, schema.columns(alias, viewerSearch), viewerSearch);
+  const candidates = viewerSearch && substringIndexMatch(match.recheck?.terms ?? substringTerms(query));
   if (!candidates || !indexIsComplete(db, schema)) return match;
   const { index } = schema;
   return {
+    ...match,
     clause: `${alias}.id IN (SELECT rowid FROM ${index} WHERE ${index} MATCH ?) AND ${match.clause}`,
     params: [candidates, ...match.params],
   };
 }
 
 /** Select candidates from up to three trigrams of a required term, then verify against the original fields. */
-function substringIndexMatch(query: string): string | undefined {
-  if (query.includes('\0')) return;
+function substringIndexMatch(terms: string[]): string | undefined {
   let longest: string[] = [];
-  for (const term of substringTerms(query)) {
-    const characters = Array.from(term);
-    if (characters.length > longest.length) longest = characters;
+  for (const term of terms) {
+    // JS lowercases U+0130 to i plus a combining dot. A trigram crossing that
+    // expansion need not have three characters in the stored text.
+    for (const run of term.split(/[\0\u0307]/u)) {
+      const characters = Array.from(run);
+      if (characters.length > longest.length) longest = characters;
+    }
   }
   if (longest.length < 3) return;
   const last = longest.length - 3;
   const trigrams = new Set([0, Math.floor(last / 2), last].map(start => longest.slice(start, start + 3).join('')));
-  return [...trigrams].map(trigram => `"${trigram.replace(/"/g, '""')}"`).join(' AND ');
+  return [...trigrams].map(trigramMatch).join(' AND ');
+}
+
+let lowercaseSources: Map<string, string[]> | undefined;
+
+function buildLowercaseSources(): Map<string, string[]> {
+  // Capital sigma also lowercases to final sigma in context.
+  const sources = new Map<string, string[]>([['ς', ['Σ']]]);
+  // SQLite's case table predates some of the pairs supported by JavaScript.
+  // Include raw variants so the index is a superset even for those pairs.
+  const offsets = Array.from({ length: 0x1000 }, (_, index) => index);
+  for (let base = 0; base < 0x110000; base += offsets.length) {
+    const chunk = String.fromCodePoint(...offsets.map(offset => base + offset));
+    for (const source of chunk.matchAll(/\p{Changes_When_Lowercased}/gu)) {
+      const character = source[0];
+      const lower = character.toLowerCase();
+      sources.set(lower, [...(sources.get(lower) ?? []), character]);
+    }
+  }
+  return sources;
+}
+
+function trigramMatch(trigram: string): string {
+  const [firstLetters, secondLetters, thirdLetters] = Array.from(trigram, (character, index) => {
+    // SQLite already folds ASCII (and the Kelvin sign). A final 'i' can
+    // also be the first half of the expansion of U+0130.
+    if (character === 'i' && index === 2) return ['i', 'İ'];
+    if (!/[^\x00-\x7f]/u.test(character) || !/\p{Cased}/u.test(character)) return [character];
+    lowercaseSources ??= buildLowercaseSources();
+    return [character, ...(lowercaseSources.get(character) ?? [])];
+  });
+  const alternatives = firstLetters.flatMap(first => secondLetters.flatMap(second =>
+    thirdLetters.map(third => `"${(first + second + third).replace(/"/g, '""')}"`)));
+  return alternatives.length === 1 ? alternatives[0] : `(${alternatives.join(' OR ')})`;
 }

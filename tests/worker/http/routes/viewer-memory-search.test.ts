@@ -262,6 +262,35 @@ it('reports that meaning search is unavailable when Chroma is absent', async () 
   expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[0]);
 });
 
+for (const body of ['preПРОВЕРКА_étiquettepost', 'preпроверка_ÉTIQUETTEpost']) {
+  it(`matches Unicode substrings in all saved kinds with keyword-only search for ${body}`, async () => {
+    store.db.run("UPDATE observations SET narrative = ? WHERE title = 'Known'", [body]);
+    store.db.run("UPDATE session_summaries SET request = ? WHERE project = 'alpha'", [body]);
+    store.db.run("UPDATE user_prompts SET prompt_text = ? WHERE content_session_id = 'content-alpha'", [body]);
+    // These rows contain the indexed trigrams individually, but no full substring.
+    const decoy = 'ПРО ОВЕ РКА ÉTI QUE TTE';
+    store.db.run("UPDATE observations SET narrative = ? WHERE title = 'Wrong project'", [decoy]);
+    store.db.run("UPDATE session_summaries SET request = ? WHERE project = 'beta'", [decoy]);
+    store.db.run("UPDATE user_prompts SET prompt_text = ? WHERE content_session_id = 'content-beta'", [decoy]);
+    await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+
+    for (const query of ['проверка', 'ПРОВЕРКА', 'пр', 'ПР', 'п', 'П', 'étiquette', 'ÉTIQUETTE', 'ét', 'ÉT', 'é', 'É']) {
+      const base = `${url}?viewer=true&viewer_keyword_only=true&format=json&query=${encodeURIComponent(query)}`;
+      const response = await fetch(base + '&project=alpha');
+      expect(response.status).toBe(200);
+      const result = await response.json();
+      expect(result.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
+      expect(result.sessions).toMatchObject([{ request: body, matchedBy: 'keyword' }]);
+      expect(result.prompts).toMatchObject([{ prompt_text: body, matchedBy: 'keyword' }]);
+    }
+    const response = await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&query=проверка&limit=1`);
+    const result = await response.json();
+    expect(result.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
+    expect(result.sessions).toMatchObject([{ request: body, matchedBy: 'keyword' }]);
+    expect(result.prompts).toMatchObject([{ prompt_text: body, matchedBy: 'keyword' }]);
+  });
+}
+
 it('includes observation file matches alongside indexed text matches', async () => {
   store.db.query("UPDATE observations SET files_modified = ? WHERE title = 'Known'").run(JSON.stringify(['src/visible-file.ts']));
   store.db.query("UPDATE observations SET narrative = ? WHERE title = 'Custom newest'").run('needle visible-file.ts');
