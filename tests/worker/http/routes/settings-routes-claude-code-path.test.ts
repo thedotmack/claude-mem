@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from 'bun:test';
 import type { Request, Response } from 'express';
+import { localExpressRequest } from '../../../helpers/local-express-request.js';
 import { existsSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import {
   SettingsRoutes,
@@ -94,13 +95,13 @@ describe('SettingsRoutes — CLAUDE_CODE_PATH is not HTTP-writable', () => {
     }));
 
     const { res, statusSpy, jsonSpy } = createMockRes();
-    handler({
+    handler(localExpressRequest({
       body: { CLAUDE_MEM_MODEL: 'claude-sonnet-5' },
       path: '/api/settings',
       params: {},
       query: {},
       headers: { origin: 'http://localhost:3000', host: '127.0.0.1:37777' },
-    } as unknown as Request, res as Response);
+    }), res as Response);
 
     expect(statusSpy).toHaveBeenCalledWith(403);
     expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false }));

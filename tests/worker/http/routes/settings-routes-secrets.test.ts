@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from 'bun:test';
 import type { Request, Response } from 'express';
+import { localExpressRequest } from '../../../helpers/local-express-request.js';
 import { existsSync, readFileSync, writeFileSync, rmSync } from 'fs';
 import { SettingsRoutes } from '../../../../src/services/worker/http/routes/SettingsRoutes.js';
 import { SettingsDefaultsManager } from '../../../../src/shared/SettingsDefaultsManager.js';
@@ -139,12 +140,12 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
     }));
 
     const { res, jsonSpy } = createMockRes();
-    handlers.post({
+    handlers.post(localExpressRequest({
       body: { CLAUDE_MEM_GEMINI_API_KEY: '*new-gemini-secret' },
       path: '/api/settings',
       params: {},
       query: {},
-    } as Request, res as Response);
+    }), res as Response);
 
     expect(jsonSpy).toHaveBeenCalledWith({ success: true, message: 'Settings updated successfully' });
     const persisted = JSON.parse(readFileSync(settingsPath, 'utf-8'));
@@ -153,8 +154,9 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
 
   it('keeps the ingest token file/env-only when an unauthenticated settings write supplies another value', () => {
     writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_WORKER_INGEST_TOKEN: 'original-ingest-token' }));
-    const { res } = createMockRes();
-    handlers.post({ body: { CLAUDE_MEM_WORKER_INGEST_TOKEN: 'replacement-token' }, path: '/api/settings', params: {}, query: {} } as Request, res as Response);
+    const { res, jsonSpy } = createMockRes();
+    handlers.post(localExpressRequest({ body: { CLAUDE_MEM_WORKER_INGEST_TOKEN: 'replacement-token' }, path: '/api/settings', params: {}, query: {} }), res as Response);
+    expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
     expect(JSON.parse(readFileSync(settingsPath, 'utf8')).CLAUDE_MEM_WORKER_INGEST_TOKEN).toBe('original-ingest-token');
   });
 
@@ -162,8 +164,9 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
   // HTTP would let any localhost page point the token at itself.
   it('keeps CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST file-only', () => {
     writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_LOCAL_API_TOKEN: 'owner-token' }));
-    const { res } = createMockRes();
-    handlers.post({ body: { CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: 'attacker.example.com' }, path: '/api/settings', params: {}, query: {} } as Request, res as Response);
+    const { res, jsonSpy } = createMockRes();
+    handlers.post(localExpressRequest({ body: { CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: 'attacker.example.com' }, path: '/api/settings', params: {}, query: {} }), res as Response);
+    expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
     expect(JSON.parse(readFileSync(settingsPath, 'utf8')).CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST).toBeUndefined();
   });
 

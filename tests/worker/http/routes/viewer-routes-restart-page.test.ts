@@ -1,5 +1,6 @@
 import { describe, it, expect, mock } from 'bun:test';
 import type { Request, Response } from 'express';
+import { localExpressRequest } from '../../../helpers/local-express-request.js';
 import { ViewerRoutes } from '../../../../src/services/worker/http/routes/ViewerRoutes.js';
 
 /**
@@ -33,8 +34,7 @@ function renderRestartPage(host = '127.0.0.1:37777'): { html: string; headers: R
     send: (body: string) => { html = body; },
   } as unknown as Response;
 
-  const req = { socket: { remoteAddress: '127.0.0.1' }, header: (name: string) => name === 'host' ? host : undefined };
-  captureHandler('/restart')(req as Request, res);
+  captureHandler('/restart')(localExpressRequest({ headers: { host } }), res);
   return { html, headers, status };
 }
 

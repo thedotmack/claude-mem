@@ -9,6 +9,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { CodexProvider } from '../../src/services/worker/CodexProvider.js';
 import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
 import { paths } from '../../src/shared/paths.js';
+import { localExpressRequest } from '../helpers/local-express-request.js';
 
 const CMEM_KEY = 'cm_pro_0123456789abcdef01234567';
 const GATEWAY_URL = 'https://cmem.ai/api/v1';
@@ -24,7 +25,7 @@ function postSettings(body: Record<string, unknown>): ReturnType<typeof mock> {
   new SettingsRoutes({} as any).setupRoutes(app);
   const json = mock(() => {});
   const res = { json, status: mock(() => ({ json })), headersSent: false } as unknown as Response;
-  handler({ body, path: '/api/settings', params: {}, query: {}, headers: {} } as Request, res);
+  handler(localExpressRequest({ body, path: '/api/settings', params: {}, query: {} }), res);
   return json;
 }
 

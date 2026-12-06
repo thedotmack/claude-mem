@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import type { Request, Response } from 'express';
+import { localExpressRequest } from '../../../helpers/local-express-request.js';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { SettingsRoutes } from '../../../../src/services/worker/http/routes/SettingsRoutes.js';
 import { OpenRouterProvider } from '../../../../src/services/worker/OpenRouterProvider.js';
@@ -62,7 +63,7 @@ function postSettings(body: Record<string, string>): void {
   const json = mock(() => {});
   const status = mock(() => ({ json }));
   capturePost(new SettingsRoutes({} as any))(
-    { body, headers: {}, path: '/api/settings', params: {}, query: {} } as unknown as Request,
+    localExpressRequest({ body, path: '/api/settings', params: {}, query: {} }),
     { json, status, headersSent: false } as unknown as Response,
   );
   expect(status).not.toHaveBeenCalled();

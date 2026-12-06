@@ -2,6 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import type { Request, Response } from 'express';
+import { localExpressRequest } from '../../../helpers/local-express-request.js';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { FILE_ONLY_SETTING_KEYS, SettingsRoutes } from '../../../../src/services/worker/http/routes/SettingsRoutes.js';
 import { STEP_MODEL_SETTINGS } from '../../../../src/services/work-view/refresh-task.js';
@@ -30,7 +31,7 @@ function call(handler: (req: Request, res: Response) => void, body: Record<strin
     status: mock((code: number) => { statusCode = code; return { json }; }),
     headersSent: false,
   } as unknown as Response;
-  handler({ body, path: '/api/settings', params: {}, query: {}, headers: {} } as Request, res);
+  handler(localExpressRequest({ body, path: '/api/settings', params: {}, query: {} }), res);
   return { payload: json.mock.calls[0]?.[0] as Record<string, unknown>, status: () => statusCode };
 }
 
