@@ -71,12 +71,17 @@ it('refuses deletion when a legacy writer claims the index during confirmation',
   expect(existsSync(join(indexDir, 'index', 'sample.bin'))).toBe(true);
 });
 
-it('runs cleanup from the npx entry point without an installed worker', () => {
+it.each([false, true])('runs cleanup from the npx entry point with or without an old worker (installed: %s)', installed => {
   const cli = join(import.meta.dir, '../../src/npx-cli/index.ts');
+  const worker = join(dataDir, 'old-plugin', 'scripts', 'worker-service.cjs');
+  if (installed) {
+    mkdirSync(join(dataDir, 'old-plugin', 'scripts'), { recursive: true });
+    writeFileSync(worker, "console.error('Unknown flag: --chroma'); process.exit(1);");
+  }
   const result = Bun.spawnSync([process.execPath, cli, 'cleanup', '--chroma', '--yes'], {
     cwd: dataDir,
     env: { ...process.env, HOME: dataDir, USERPROFILE: dataDir, CLAUDE_CONFIG_DIR: join(dataDir, 'claude'),
-      CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEMETRY: '0' },
+      CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEMETRY: '0', CLAUDE_MEM_WORKER_SCRIPT_PATH: worker },
     stdout: 'pipe', stderr: 'pipe',
   });
   expect(result.exitCode).toBe(0);

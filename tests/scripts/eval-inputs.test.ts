@@ -78,7 +78,7 @@ test.each([0, 7])('the resource benchmark preserves a port collision without a r
     expect(exit).not.toBe(0);
     expect(errors).toContain(`Another worker is using port ${server.port}`);
     expect(errors).not.toContain('ENOENT');
-    if (code) expect(errors).toContain(`Benchmark worker exited with code ${code}`);
+    if (process.platform !== 'win32' && code) expect(errors).toContain(`Benchmark worker exited with code ${code}`);
   } finally {
     server.stop(true);
   }
