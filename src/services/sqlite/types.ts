@@ -64,7 +64,7 @@ export interface SearchFilters {
 }
 
 export interface SearchOptions extends SearchFilters {
-  includeObservationFiles?: boolean;
+  viewerSearch?: boolean;
   limit?: number;
   offset?: number;
   orderBy?: 'relevance' | 'date_desc' | 'date_asc';

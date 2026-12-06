@@ -94,7 +94,7 @@ describe('search FTS query semantics', () => {
       return statement;
     });
     try {
-      const options = { includeObservationFiles: true, limit: 1 } as const;
+      const options = { viewerSearch: true, limit: 1 } as const;
       const page = (offset: number) => search.searchObservations(query, { ...options, offset }).map(row => row.title);
       expect(page(0)).toEqual(['Indexed text']);
       expect([...page(1), ...page(2)].sort()).toEqual(['Plugin version cleanup', 'Substring text']);
@@ -130,7 +130,7 @@ describe('search FTS query semantics', () => {
     });
     try {
       const page = (offset: number) => search.searchObservations('go', {
-        includeObservationFiles: true, project: 'fts-project', limit: 1, offset,
+        viewerSearch: true, project: 'fts-project', limit: 1, offset,
       }).map(row => row.title);
       expect(page(0)).toEqual(['Short FTS']);
       expect(page(1)).toEqual(['Short filename']);
@@ -140,6 +140,22 @@ describe('search FTS query semantics', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('matches decoded quote and backslash paths plus legacy text and removes old trigrams', () => {
+    const title = 'Plugin version cleanup';
+    const { id } = store.db.query<{ id: number }, [string]>('SELECT id FROM observations WHERE title = ?').get(title)!;
+    const path = String.raw`src\spec"draft.ts`;
+    store.db.query('UPDATE observations SET files_read = ?, files_modified = ? WHERE id = ?')
+      .run(JSON.stringify([path]), 'src/legacy-path.ts', id);
+    const lookup = (query: string) => search.searchObservations(query, { viewerSearch: true }).map(row => row.id);
+    expect(lookup(path)).toEqual([id]);
+    expect(lookup('legacy-path.ts')).toEqual([id]);
+
+    store.db.query('DELETE FROM observations WHERE id = ?').run(id);
+    expect(store.db.query(`SELECT rowid FROM observation_substring_fts
+      WHERE observation_substring_fts MATCH ?`).all('"spe"')).toEqual([]);
+    expect(lookup(path)).toEqual([]);
   });
 
   it('matches multi-word session summary queries with token-level AND semantics', () => {

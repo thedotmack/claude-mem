@@ -21,7 +21,7 @@ export class SQLiteSearchStrategy {
       obsType,
       concepts,
       files,
-      includeObservationFiles,
+      viewerSearch,
       limit = SEARCH_CONSTANTS.DEFAULT_LIMIT,
       offset = 0,
       project,
@@ -39,7 +39,7 @@ export class SQLiteSearchStrategy {
     let sessions: SessionSummarySearchResult[] = [];
     let prompts: UserPromptSearchResult[] = [];
 
-    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange };
+    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, ...(viewerSearch && { viewerSearch }) };
 
     logger.debug('SEARCH', 'SQLiteSearchStrategy: SQLite query', {
       searchType,
@@ -49,7 +49,7 @@ export class SQLiteSearchStrategy {
     });
 
     const obsOptions = searchObservations ? {
-      ...baseOptions, type: obsType, concepts, files, ...(includeObservationFiles && { includeObservationFiles }),
+      ...baseOptions, type: obsType, concepts, files,
     } : null;
 
     try {

@@ -154,6 +154,34 @@ it('includes observation file matches alongside indexed text matches', async () 
   expect(second.observations).toMatchObject([{ title: 'Known', matchedBy: 'keyword' }]);
 });
 
+it('pages summary substring matches alongside whole-word matches without Chroma', async () => {
+  store.db.run("UPDATE session_summaries SET request = 'Deploy plan' WHERE project = 'alpha'");
+  store.db.run("UPDATE session_summaries SET request = 'Predeploy plan' WHERE project = 'beta'");
+  const base = `${url}?query=deploy&viewer=true&format=json&type=sessions&limit=1`;
+  expect((await (await fetch(base)).json()).sessions).toMatchObject([{ request: 'Deploy plan', matchedBy: 'keyword' }]);
+  expect((await (await fetch(`${base}&offset=1`)).json()).sessions).toMatchObject([{ request: 'Predeploy plan', matchedBy: 'keyword' }]);
+  expect((await (await fetch(`${base}&offset=2`)).json()).sessions).toEqual([]);
+});
+
+it('matches the project shown on all kinds and the observation type along with text terms', async () => {
+  const search = manager({ async queryChroma() { return { ids: [], distances: [], metadatas: [] }; } });
+  for (const query of ['alpha needle', 'alpha discovery needle']) {
+    const args = { query, format: 'json' };
+    const result = await search.search(args, undefined, { viewer: true });
+    const keyword = await (await fetch(`${url}?query=${encodeURIComponent(query)}&viewer=true&format=json`)).json();
+    expect(result.observations).toMatchObject(keyword.observations);
+    expect(result.sessions).toMatchObject(keyword.sessions);
+    expect(result.prompts).toMatchObject(keyword.prompts);
+    expect(result.observations).toHaveLength(query.includes('discovery') ? 1 : 3);
+    if (query === 'alpha needle') {
+      expect(result.sessions).toMatchObject([{ project: 'alpha' }]);
+      expect(result.prompts).toMatchObject([{ project: 'alpha' }]);
+    } else {
+      expect(result.observations).toMatchObject([{ title: 'Known', project: 'alpha', type: 'discovery' }]);
+    }
+  }
+});
+
 it('returns only validated image references on viewer observations', async () => {
   const media = { version: 1, attachments: [{ id: '3f8a1c2e-5b6d-4e7f-8a9b-123456789abc', label: 'event1_image1', inspection: 'inspected' }] };
   const setMetadata = store.db.query('UPDATE observations SET metadata = ? WHERE title = ?');

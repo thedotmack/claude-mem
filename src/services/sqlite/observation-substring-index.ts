@@ -5,6 +5,8 @@ import { substringTerms } from './search-query.js';
 export const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 const TEXT_COLUMNS = ['title', 'subtitle', 'narrative', 'text', 'facts', 'concepts'];
 const FILE_COLUMNS = ['files_read', 'files_modified'];
+const METADATA_COLUMNS = ['project', 'type'];
+const INDEXED_COLUMNS = ['id', ...TEXT_COLUMNS, ...METADATA_COLUMNS, ...FILE_COLUMNS];
 const TRIGGERS = ['observation_substring_ai', 'observation_substring_ad', 'observation_substring_au'];
 const CURSOR_TABLE = 'observation_substring_cursor';
 const BATCH_SIZE = 64;
@@ -22,10 +24,18 @@ function indexWrite<T>(db: Database, write: () => T): T {
   }
 }
 
-export function observationSubstringColumns(alias: string, includeFiles: boolean): string[] {
+export function observationSubstringColumns(alias: string, viewerSearch: boolean): string[] {
   const text = TEXT_COLUMNS.map(column => `${alias}.${column}`);
-  // Stored JSON escapes Windows path separators. Compare the spelling shown on the card.
-  return includeFiles ? [...text, ...FILE_COLUMNS.map(column => `replace(${alias}.${column}, char(92) || char(92), char(92))`)] : text;
+  if (!viewerSearch) return text;
+  // Match the card's decoded strings, including legacy plain-text paths.
+  const files = FILE_COLUMNS.map(column => {
+    const field = `${alias}.${column}`;
+    return `CASE WHEN json_valid(${field}) THEN
+      (SELECT group_concat(value, ' ') FROM json_each(${field}) WHERE type = 'text'
+        AND json_type(${field}) IN ('array', 'text'))
+      ELSE ${field} END`;
+  });
+  return [...text, ...METADATA_COLUMNS.map(column => `${alias}.${column}`), ...files];
 }
 
 function body(alias: string): string {
@@ -64,8 +74,9 @@ function prepareIndex(db: Database): void {
       INSERT INTO ${CURSOR_TABLE} SELECT min(id) FROM observations;
       CREATE TRIGGER ${TRIGGERS[0]} AFTER INSERT ON observations BEGIN ${insert} END;
       CREATE TRIGGER ${TRIGGERS[1]} AFTER DELETE ON observations BEGIN ${remove} END;
-      CREATE TRIGGER ${TRIGGERS[2]} AFTER UPDATE OF id, ${[...TEXT_COLUMNS, ...FILE_COLUMNS].join(', ')}
-      ON observations BEGIN ${remove} ${insert} END;
+      CREATE TRIGGER ${TRIGGERS[2]} AFTER UPDATE OF ${INDEXED_COLUMNS.join(', ')}
+      ON observations WHEN ${INDEXED_COLUMNS.map(column => `old.${column} IS NOT new.${column}`).join(' OR ')}
+      BEGIN ${remove} ${insert} END;
     `);
   });
   indexWrite(db, prepare.immediate);

@@ -95,6 +95,7 @@ export const SESSION_SUMMARIES_FTS_TRIGGERS_SQL = `
 const MEMORY_FTS_TOKENIZER = 'unicode61';
 
 type AnyTermFtsTable = 'observations_fts' | 'session_summaries_fts';
+const SUMMARY_SUBSTRING_COLUMNS = ['s.request', 's.investigated', 's.learned', 's.completed', 's.next_steps', 's.notes'];
 
 /** Rows of an FTS table holding a word, and the table's row count, for one any-term query. */
 interface DocFrequency {
@@ -729,10 +730,10 @@ export class SessionSearch {
     orderBy: SearchOptions['orderBy'],
     limit: number,
     offset: number,
-    includeFiles = false,
+    viewerSearch = false,
   ): ObservationSearchResult[] {
-    const match = SessionSearch.buildSubstringClause(query, observationSubstringColumns('o', includeFiles));
-    const indexedMatch = includeFiles && hasObservationSubstringIndex(this.db) ? observationSubstringMatch(query) : undefined;
+    const match = SessionSearch.buildSubstringClause(query, observationSubstringColumns('o', viewerSearch));
+    const indexedMatch = viewerSearch && hasObservationSubstringIndex(this.db) ? observationSubstringMatch(query) : undefined;
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
 
@@ -754,11 +755,10 @@ export class SessionSearch {
     filters: SearchFilters,
     orderBy: SearchOptions['orderBy'],
     limit: number,
-    offset: number
+    offset: number,
+    columns = SUMMARY_SUBSTRING_COLUMNS,
   ): SessionSummarySearchResult[] {
-    const match = SessionSearch.buildSubstringClause(query, [
-      's.request', 's.investigated', 's.learned', 's.completed', 's.next_steps', 's.notes',
-    ]);
+    const match = SessionSearch.buildSubstringClause(query, columns);
     const filterOptions = { ...filters };
     delete filterOptions.type;
     delete filterOptions.concepts;
@@ -782,7 +782,7 @@ export class SessionSearch {
 
   searchObservations(query: string | undefined, options: SearchOptions = {}): ObservationSearchResult[] {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'relevance', includeObservationFiles = false, ...filters } = options;
+    const { limit = 50, offset = 0, orderBy = 'relevance', viewerSearch = false, ...filters } = options;
 
     if (!query) {
       const filterClause = this.buildFilterClause(filters, params, 'o');
@@ -807,7 +807,7 @@ export class SessionSearch {
     }
 
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query)) {
-      return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, includeObservationFiles);
+      return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, viewerSearch);
     }
 
     if (this._fts5Available || this.canReadFtsIndex('observations_fts')) {
@@ -826,35 +826,18 @@ export class SessionSearch {
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
-      if (includeObservationFiles) {
-        // Include matches from visible filenames even when the FTS index finds other records.
+      if (viewerSearch) {
         const match = SessionSearch.buildSubstringClause(query, observationSubstringColumns('o', true));
         const indexedMatch = hasObservationSubstringIndex(this.db) ? observationSubstringMatch(query) : undefined;
-        const order = orderBy === 'relevance' ? 'ORDER BY hit.rank IS NULL, hit.rank, o.created_at_epoch DESC, o.id DESC' : orderClause;
-        // Run FTS once, even when SQLite trigrams cannot represent the query.
         const substringSource = indexedMatch
           ? `${OBSERVATION_SUBSTRING_INDEX} substring CROSS JOIN observations o ON o.id = substring.rowid`
           : 'observations o';
-        const candidatesSql = `
-          WITH candidates AS (
-            SELECT rowid, rank FROM observations_fts WHERE observations_fts MATCH ?
-            UNION ALL
-            SELECT o.id, NULL FROM ${substringSource}
-            WHERE ${indexedMatch ? `${OBSERVATION_SUBSTRING_INDEX} MATCH ? AND ` : ''}${match.clause}
-            ${filterClause ? 'AND ' + filterClause : ''}
-          )
-          SELECT o.*, o.discovery_tokens
-          FROM (SELECT rowid, min(rank) AS rank FROM candidates GROUP BY rowid) hit
-          CROSS JOIN observations o ON o.id = hit.rowid
-          ${filterClause ? 'WHERE ' + filterClause : ''}
-          ${order}
-          LIMIT ? OFFSET ?
-        `;
-        const statement = this.db.prepare(candidatesSql);
-        const bindings = [params[0], ...(indexedMatch ? [indexedMatch] : []), ...match.params, ...params.slice(1), ...params.slice(1)];
-        const rows = statement.all(...bindings, limit, offset) as ObservationSearchResult[];
-        if (rows.length > 0 || (offset > 0 && statement.all(...bindings, 1, 0).length > 0)) return rows;
-        return this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? [];
+        const substringClause = indexedMatch ? `${OBSERVATION_SUBSTRING_INDEX} MATCH ? AND ${match.clause}` : match.clause;
+        const substringParams = indexedMatch ? [indexedMatch, ...match.params] : match.params;
+        return this.searchFtsWithSubstrings<ObservationSearchResult>(
+          'observations_fts', 'observations o', 'o', substringSource, substringClause, substringParams,
+          filterClause, params, orderBy === 'relevance' ? undefined : orderClause, limit, offset,
+        ) ?? this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? [];
       }
 
       let rows: ObservationSearchResult[];
@@ -879,12 +862,13 @@ export class SessionSearch {
       return this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? substringRows;
     }
 
-    return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, includeObservationFiles);
+    return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, viewerSearch);
   }
 
   searchSessions(query: string | undefined, options: SearchOptions = {}): SessionSummarySearchResult[] {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'relevance', ...filters } = options;
+    const { limit = 50, offset = 0, orderBy = 'relevance', viewerSearch = false, ...filters } = options;
+    const columns = viewerSearch ? [...SUMMARY_SUBSTRING_COLUMNS, 's.project'] : SUMMARY_SUBSTRING_COLUMNS;
 
     if (!query) {
       const filterOptions = { ...filters };
@@ -914,7 +898,7 @@ export class SessionSearch {
     }
 
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query)) {
-      return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset);
+      return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset, columns);
     }
 
     if (this._fts5Available || this.canReadFtsIndex('session_summaries_fts')) {
@@ -941,6 +925,14 @@ export class SessionSearch {
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
+      if (viewerSearch) {
+        const match = SessionSearch.buildSubstringClause(query, columns);
+        return this.searchFtsWithSubstrings<SessionSummarySearchResult>(
+          'session_summaries_fts', 'session_summaries s', 's', 'session_summaries s', match.clause, match.params,
+          filterClause, params, orderBy === 'relevance' ? undefined : orderClause, limit, offset,
+        ) ?? this.searchFtsAnyTerm<SessionSummarySearchResult>(sql, query, params, limit, offset, 'session_summaries_fts') ?? [];
+      }
+
       let rows: SessionSummarySearchResult[];
       try {
         rows = this.db.prepare(sql).all(...params, limit, offset) as SessionSummarySearchResult[];
@@ -959,7 +951,40 @@ export class SessionSearch {
       return this.searchFtsAnyTerm<SessionSummarySearchResult>(sql, query, params, limit, offset, 'session_summaries_fts') ?? substringRows;
     }
 
-    return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset);
+    return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset, columns);
+  }
+
+  /** Run FTS independently, merge the two legs by id, then page their union. */
+  private searchFtsWithSubstrings<T>(
+    ftsTable: AnyTermFtsTable,
+    source: string,
+    alias: string,
+    substringSource: string,
+    substringClause: string,
+    substringParams: string[],
+    filterClause: string,
+    [matchQuery, ...filterParams]: any[],
+    dateOrder: string | undefined,
+    limit: number,
+    offset: number,
+  ): T[] | null {
+    const statement = this.db.prepare<T, any[]>(`
+      WITH candidates AS (
+        SELECT rowid, rank FROM ${ftsTable} WHERE ${ftsTable} MATCH ?
+        UNION ALL
+        SELECT ${alias}.id, NULL FROM ${substringSource}
+        WHERE ${substringClause} ${filterClause ? 'AND ' + filterClause : ''}
+      )
+      SELECT ${alias}.*
+      FROM (SELECT rowid, min(rank) AS rank FROM candidates GROUP BY rowid) hit
+      CROSS JOIN ${source} ON ${alias}.id = hit.rowid
+      ${filterClause ? 'WHERE ' + filterClause : ''}
+      ${dateOrder ?? `ORDER BY hit.rank IS NULL, hit.rank, ${alias}.created_at_epoch DESC, ${alias}.id DESC`}
+      LIMIT ? OFFSET ?
+    `);
+    const bindings = [matchQuery, ...substringParams, ...filterParams, ...filterParams];
+    const rows = statement.all(...bindings, limit, offset);
+    return rows.length > 0 || (offset > 0 && statement.all(...bindings, 1, 0).length > 0) ? rows : null;
   }
 
   /**
@@ -1217,7 +1242,7 @@ export class SessionSearch {
 
   searchUserPrompts(query: string | undefined, options: SearchOptions = {}): UserPromptSearchResult[] {
     const params: any[] = [];
-    const { limit = 20, offset = 0, orderBy = 'relevance', ...filters } = options;
+    const { limit = 20, offset = 0, orderBy = 'relevance', viewerSearch = false, ...filters } = options;
 
     const baseConditions: string[] = [];
     if (filters.recordId !== undefined) {
@@ -1278,7 +1303,7 @@ export class SessionSearch {
     }
 
     // Every term must appear, in any order, as in observation and summary search.
-    const match = SessionSearch.buildSubstringClause(query, ['up.prompt_text']);
+    const match = SessionSearch.buildSubstringClause(query, viewerSearch ? ['up.prompt_text', 's.project'] : ['up.prompt_text']);
     baseConditions.push(match.clause);
     params.push(...match.params);
 

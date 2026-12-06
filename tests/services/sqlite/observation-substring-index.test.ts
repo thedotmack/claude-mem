@@ -25,7 +25,7 @@ it('yields during backfill, keeps writes in sync across the cursor and resumes a
 
     const search = new SessionSearch(store.db);
     const readSearch = new SessionSearch(reader, { readOnly: true });
-    const lookup = (query: string) => readSearch.searchObservations(query, { includeObservationFiles: true }).map(row => row.id);
+    const lookup = (query: string) => readSearch.searchObservations(query, { viewerSearch: true }).map(row => row.id);
     const rowIds = (trigram: string) => reader.query<{ rowid: number }, [string]>(`
       SELECT rowid FROM ${OBSERVATION_SUBSTRING_INDEX} WHERE ${OBSERVATION_SUBSTRING_INDEX} MATCH ? ORDER BY rowid
     `).all(trigram).map(row => row.rowid);

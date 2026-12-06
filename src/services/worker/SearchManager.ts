@@ -575,9 +575,9 @@ export class SearchManager {
     const textSearch = Boolean(query && !recordId);
     // A copied card ID is an exact lookup within the selected kinds and scope.
     delete options.recordId;
-    delete options.includeObservationFiles;
+    delete options.viewerSearch;
     if (recordId) options.recordId = Number(recordId[1]);
-    if (viewer) options.includeObservationFiles = true;
+    if (viewer) options.viewerSearch = true;
 
     if (!textSearch) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
