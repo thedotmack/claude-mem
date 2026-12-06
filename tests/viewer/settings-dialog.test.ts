@@ -14,12 +14,30 @@ import { settingsKo } from '../../src/ui/i18n/settings-ko';
 import { settingsFr } from '../../src/ui/i18n/settings-fr';
 import type { Settings } from '../../src/ui/viewer/types';
 import {
-  SETTINGS_FOOTER_STATES, changedSettingKeys, numericSettingIssue, settingsFooterState,
+  SETTINGS_FOOTER_STATES, changedSettingKeys, numericSettingIssue, settingVisible, settingsFooterState,
 } from '../../src/ui/viewer/utils/settings-form';
 import { previewFacts } from '../../src/ui/viewer/utils/settings-preview';
 
 const REPO = join(import.meta.dir, '../..');
 const ESC = '\x1b';
+
+describe('provider fields', () => {
+  it('shows Gemini credentials and model for a Gemini quota fallback', () => {
+    const settings = { CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'gemini' };
+    expect(settingVisible('CLAUDE_MEM_GEMINI_API_KEY', settings)).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_GEMINI_MODEL', settings)).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_OPENROUTER_API_KEY', settings)).toBe(false);
+  });
+
+  it('shows fields for providers named only in the source map', () => {
+    const settings = { CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'off',
+      CLAUDE_MEM_PROVIDER_BY_SOURCE: '{"cursor":"openrouter","claude":"claude"}' };
+    expect(settingVisible('CLAUDE_MEM_OPENROUTER_MODEL', settings)).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_CLAUDE_AUTH_METHOD', settings)).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_QUOTA_FALLBACK_MODEL', settings)).toBe(false);
+  });
+});
+
 /** One observation row as the worker writes it (HumanFormatter.renderHumanTableRow). */
 const row = (id: number, title: string) => `  ${ESC}[2m#${id}${ESC}[0m  ${ESC}[2m5:21 PM${ESC}[0m  🔵  ${title} `;
 /** The note as the worker writes it (ContextBuilder.ts truncateTerminalPreview), from the one definition both share. */

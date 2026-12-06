@@ -26,18 +26,13 @@ export function findSettingKeys(query: string, locale: Locale, t: (english: stri
 
 export function settingVisible(key: SettingKey, draft: Settings): boolean {
   const primary = draft.CLAUDE_MEM_PROVIDER || 'claude';
-  const fallback = draft.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER || 'claude';
+  const fallback = draft.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER?.trim() || 'claude';
   const { visibleFor } = SETTINGS_SCHEMA[key];
-  if (key === 'CLAUDE_MEM_CLAUDE_AUTH_METHOD') return primary === 'claude' || fallback === 'claude';
   if (key === 'CLAUDE_MEM_QUOTA_FALLBACK_MODEL') return fallback === 'claude';
   if (key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' && isClaudeMemObserverBaseUrl(draft.CLAUDE_MEM_OPENROUTER_BASE_URL)) return false;
   if (!visibleFor) return true;
-  if (key === 'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS') {
-    const selected = [primary, fallback, ...providersMappedBySource(draft.CLAUDE_MEM_PROVIDER_BY_SOURCE)];
-    return visibleFor.some(provider => selected.includes(provider));
-  }
-  if ((key === 'CLAUDE_MEM_CODEX_MODEL' || key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT') && fallback === 'codex') return true;
-  return visibleFor.some(provider => provider === primary);
+  const selected = [primary, fallback, ...providersMappedBySource(draft.CLAUDE_MEM_PROVIDER_BY_SOURCE)];
+  return visibleFor.some(provider => selected.includes(provider));
 }
 
 /**
