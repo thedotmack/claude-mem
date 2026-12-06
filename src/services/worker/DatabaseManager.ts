@@ -70,7 +70,7 @@ export class DatabaseManager {
     // local corpus as a nonqueued baseline once; only subsequent writes enter
     // the canonical v2 outbox.
     this.sessionStore = new SessionStore(this.db, { syncOpsEnabled: cloudSyncConfigured });
-    this.sessionSearch = new SessionSearch(this.db);
+    this.sessionSearch = new SessionSearch(this.db, { viewerSearch: true });
     this.mediaStore = new MediaStore(this.db, DATA_DIR);
     const reconcileMedia = () => {
       // Cleanup rows stay durable on failure and are retried next interval.

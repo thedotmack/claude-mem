@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 
@@ -44,7 +44,6 @@ describe('search FTS query semantics', () => {
 
   beforeEach(() => {
     store = new SessionStore(':memory:');
-    search = new SessionSearch(store.db);
 
     seedObservation(
       'obs-1',
@@ -57,6 +56,7 @@ describe('search FTS query semantics', () => {
       'This mention has plugin and version but not the missing term.',
     );
     seedSummary('sum-1', 'Trace orphaned plugin version mismatch during startup');
+    search = new SessionSearch(store.db, { viewerSearch: true });
   });
 
   afterEach(() => {
@@ -71,6 +71,40 @@ describe('search FTS query semantics', () => {
   it('matches multi-word observation queries without requiring an exact phrase', () => {
     const results = search.searchObservations('plugin orphaned version', { project: 'fts-project' });
     expect(results.map(result => result.title)).toEqual(['Plugin version cleanup']);
+  });
+
+  it('seeks viewer text and path candidates instead of scanning observations for each page', () => {
+    const query = String.raw`src\needle.ts`;
+    store.db.run("UPDATE observations SET files_modified = ? WHERE title = 'Plugin version cleanup'", [JSON.stringify([query])]);
+    seedObservation('obs-3', 'Indexed text', query);
+    seedObservation('obs-4', 'Substring text', `pre${query}post`);
+    const prepare = store.db.prepare.bind(store.db);
+    const plans: string[] = [];
+    const spy = spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
+      const statement = prepare(sql);
+      if (sql.includes('observations_fts MATCH')) {
+        const all = statement.all.bind(statement);
+        statement.all = (...args) => {
+          const details = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[];
+          plans.push(...details.map(row => row.detail));
+          return all(...args);
+        };
+      }
+      return statement;
+    });
+    try {
+      const options = { includeObservationFiles: true, limit: 1 } as const;
+      const page = (offset: number) => search.searchObservations(query, { ...options, offset }).map(row => row.title);
+      expect(page(0)).toEqual(['Indexed text']);
+      expect([...page(1), ...page(2)].sort()).toEqual(['Plugin version cleanup', 'Substring text']);
+      expect(page(3)).toEqual([]);
+      expect(plans.some(detail => /SCAN (?:o|observations)\b/.test(detail))).toBe(false);
+      store.db.run("UPDATE observations SET files_modified = ? WHERE title = 'Plugin version cleanup'", [JSON.stringify(['src/new-file.ts'])]);
+      expect(page(1)).toEqual(['Substring text']);
+      expect(search.searchObservations('new-file.ts', options).map(row => row.title)).toEqual(['Plugin version cleanup']);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('matches multi-word session summary queries with token-level AND semantics', () => {

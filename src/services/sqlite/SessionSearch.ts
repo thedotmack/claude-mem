@@ -1,5 +1,9 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
 import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildSubstringClause, buildFTSMatchQuery } from './search-query.js';
+import {
+  OBSERVATION_SUBSTRING_INDEX, ensureObservationSubstringIndex, hasObservationSubstringIndex,
+  observationSubstringColumns, observationSubstringMatch,
+} from './observation-substring-index.js';
 import { Database, type Statement } from 'bun:sqlite';
 import { TableNameRow } from '../../types/database.js';
 import { DATA_DIR, DB_PATH, ensurePrivateDir } from '../../shared/paths.js';
@@ -108,7 +112,9 @@ export class SessionSearch {
    * writer connection owns them. Temp-schema tables (the FTS5 probe and the
    * fts5vocab term-frequency tables) still work on a read-only open.
    */
-  constructor(dbPathOrDb: string | Database = DB_PATH, options: { readOnly?: boolean; toolUseIndexEnabled?: boolean } = {}) {
+  constructor(dbPathOrDb: string | Database = DB_PATH, options: {
+    readOnly?: boolean; toolUseIndexEnabled?: boolean; viewerSearch?: boolean;
+  } = {}) {
     if (dbPathOrDb instanceof Database) {
       this.db = dbPathOrDb;
     } else {
@@ -125,6 +131,8 @@ export class SessionSearch {
     this._fts5Available = this.isFts5Available();
 
     if (!options.readOnly) this.ensureFTSTables();
+    if (!options.readOnly && options.viewerSearch && this._fts5Available) ensureObservationSubstringIndex(this.db);
+    this.observationSubstringIndex = (options.viewerSearch || options.readOnly) === true && hasObservationSubstringIndex(this.db);
     // This optional capability must be checked outside core FTS's early return.
     if (!options.readOnly && options.toolUseIndexEnabled !== undefined) {
       if (!this.isFts5Available()) this.rawIndexFailure = 'unsupported';
@@ -139,6 +147,7 @@ export class SessionSearch {
   }
 
   private _fts5Available: boolean;
+  private readonly observationSubstringIndex: boolean;
   private rawIndexFailure?: ToolUseIndexStatus;
 
   async configureToolUseIndex(enabled: boolean, signal?: AbortSignal): Promise<void> {
@@ -713,17 +722,6 @@ export class SessionSearch {
     }
   }
 
-  private observationSubstring(query: string, includeFiles: boolean) {
-    const columns = ['o.title', 'o.subtitle', 'o.narrative', 'o.text', 'o.facts', 'o.concepts'];
-    if (includeFiles) {
-      // Stored JSON escapes Windows path separators. Compare the spelling shown on the card.
-      for (const column of ['o.files_read', 'o.files_modified']) {
-        columns.push(`replace(${column}, char(92) || char(92), char(92))`);
-      }
-    }
-    return SessionSearch.buildSubstringClause(query, columns);
-  }
-
   private searchObservationsBySubstring(
     query: string,
     filters: SearchFilters,
@@ -732,7 +730,8 @@ export class SessionSearch {
     offset: number,
     includeFiles = false,
   ): ObservationSearchResult[] {
-    const match = this.observationSubstring(query, includeFiles);
+    const match = SessionSearch.buildSubstringClause(query, observationSubstringColumns('o', includeFiles));
+    const indexedMatch = includeFiles && this.observationSubstringIndex ? observationSubstringMatch(query) : undefined;
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
 
@@ -740,12 +739,13 @@ export class SessionSearch {
       SELECT o.*, o.discovery_tokens
       FROM observations o
       WHERE ${match.clause}
+      ${indexedMatch ? `AND o.id IN (SELECT rowid FROM ${OBSERVATION_SUBSTRING_INDEX} WHERE ${OBSERVATION_SUBSTRING_INDEX} MATCH ?)` : ''}
       ${filterClause ? 'AND ' + filterClause : ''}
       ${this.buildOrderClause(orderBy, false)}
       LIMIT ? OFFSET ?
     `;
 
-    return this.db.prepare(sql).all(...match.params, ...filterParams, limit, offset) as ObservationSearchResult[];
+    return this.db.prepare(sql).all(...match.params, ...(indexedMatch ? [indexedMatch] : []), ...filterParams, limit, offset) as ObservationSearchResult[];
   }
 
   private searchSessionsBySubstring(
@@ -827,19 +827,40 @@ export class SessionSearch {
 
       if (includeObservationFiles) {
         // Include matches from visible filenames even when the FTS index finds other records.
-        const match = this.observationSubstring(query, true);
+        const match = SessionSearch.buildSubstringClause(query, observationSubstringColumns('o', true));
+        const indexedMatch = this.observationSubstringIndex ? observationSubstringMatch(query) : undefined;
+        const order = orderBy === 'relevance' ? 'ORDER BY hit.rank IS NULL, hit.rank, o.created_at_epoch DESC, o.id DESC' : orderClause;
         const combinedSql = `
           SELECT o.*, o.discovery_tokens
           FROM observations o
           LEFT JOIN (SELECT rowid, rank FROM observations_fts WHERE observations_fts MATCH ?) hit ON hit.rowid = o.id
           WHERE (hit.rowid IS NOT NULL OR ${match.clause})
           ${filterClause ? 'AND ' + filterClause : ''}
-          ${orderBy === 'relevance' ? 'ORDER BY hit.rowid IS NULL, hit.rank, o.created_at_epoch DESC, o.id DESC' : orderClause}
+          ${order}
           LIMIT ? OFFSET ?
         `;
-        const bindings = [params[0], ...match.params, ...params.slice(1)];
-        const rows = this.db.prepare(combinedSql).all(...bindings, limit, offset) as ObservationSearchResult[];
-        if (rows.length > 0 || (offset > 0 && this.db.prepare(combinedSql).all(...bindings, 1, 0).length > 0)) return rows;
+        // Drive both branches from their indexes. Verify substrings only for
+        // trigram candidates, then retain the FTS rank where both legs match.
+        const indexedSql = `
+          WITH candidates AS (
+            SELECT rowid, rank FROM observations_fts WHERE observations_fts MATCH ?
+            UNION ALL
+            SELECT o.id, NULL FROM ${OBSERVATION_SUBSTRING_INDEX} substring
+            CROSS JOIN observations o ON o.id = substring.rowid
+            WHERE ${OBSERVATION_SUBSTRING_INDEX} MATCH ? AND ${match.clause}
+          )
+          SELECT o.*, o.discovery_tokens
+          FROM (SELECT rowid, min(rank) AS rank FROM candidates GROUP BY rowid) hit
+          CROSS JOIN observations o ON o.id = hit.rowid
+          ${filterClause ? 'WHERE ' + filterClause : ''}
+          ${order}
+          LIMIT ? OFFSET ?
+        `;
+        // SQLite trigrams cannot represent searches shorter than three code points.
+        const statement = this.db.prepare(indexedMatch ? indexedSql : combinedSql);
+        const bindings = [params[0], ...(indexedMatch ? [indexedMatch] : []), ...match.params, ...params.slice(1)];
+        const rows = statement.all(...bindings, limit, offset) as ObservationSearchResult[];
+        if (rows.length > 0 || (offset > 0 && statement.all(...bindings, 1, 0).length > 0)) return rows;
         return this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? [];
       }
 
