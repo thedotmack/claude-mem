@@ -137,17 +137,20 @@ export class SearchOrchestrator {
       (startEpoch === undefined || (epoch != null && epoch >= startEpoch))
       && (endEpoch === undefined || (epoch != null && epoch <= endEpoch));
     const end = forFusion ? undefined : offset + limit;
-    const summaryScope = files?.length && ids.summary.length
-      ? this.sessionSearch.getVectorScopeIds('summary', { files })
-      : undefined;
+    const hydration = {
+      ...sqlOptions,
+      ...(startEpoch !== undefined || endEpoch !== undefined ? { createdAt: { start: startEpoch, end: endEpoch } } : {}),
+      // SQLite orders and filters before reading the page's content.
+      ...(end !== undefined && Number.isSafeInteger(end) && end > 0 && { limit: end }),
+    };
     return {
       results: {
         observations: ids.observation.length ? this.sessionStore
-          .getObservationsByIds(ids.observation, { ...sqlOptions, ...observationFilters }).filter(acceptsDate).slice(offset, end) : [],
+          .getObservationsByIds(ids.observation, { ...hydration, ...observationFilters }).filter(acceptsDate).slice(offset, end) : [],
         sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(
-          summaryScope ? ids.summary.filter(id => summaryScope.has(id)) : ids.summary, sqlOptions,
+          ids.summary, { ...hydration, ...(files?.length && { files }) },
         ).filter(acceptsDate).slice(offset, end) : [],
-        prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, sqlOptions).filter(acceptsDate).slice(offset, end) : [],
+        prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, hydration).filter(acceptsDate).slice(offset, end) : [],
       },
       usedVector: true,
       strategy: 'vector',

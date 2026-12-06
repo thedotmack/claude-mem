@@ -128,11 +128,17 @@ describe('semantic memory pagination', () => {
 
   it('returns semantic-only hits on date-ordered pages beyond the initial shortlist', async () => {
     const { manager, orchestrator } = fixture({ count: 110, observationsOnly: true });
+    const hydrate = spyOn(store, 'getObservationsByIds');
     const args = { query: 'SemanticOnly', project: 'auth-service', orderBy: 'date_desc', offset: 100, limit: 3 };
-    const page = await manager().search({ ...args, type: 'observations', format: 'json' });
-    const pipeline = await orchestrator.search({ ...args, searchType: 'observations' });
-    expect(page.observations.map((row: { id: number }) => row.id)).toEqual([101, 102, 103]);
-    expect(pipeline.results.observations.map(row => row.id)).toEqual([101, 102, 103]);
+    try {
+      const page = await manager().search({ ...args, type: 'observations', format: 'json' });
+      const pipeline = await orchestrator.search({ ...args, searchType: 'observations' });
+      expect(page.observations.map((row: { id: number }) => row.id)).toEqual([101, 102, 103]);
+      expect(pipeline.results.observations.map(row => row.id)).toEqual([101, 102, 103]);
+      expect(hydrate.mock.calls.map(([ids, options]) => [ids.length, options?.limit])).toEqual([[110, 103], [110, 103]]);
+    } finally {
+      hydrate.mockRestore();
+    }
   });
 
   it('passes bounded budgets to both relevance legs before loading result rows', async () => {

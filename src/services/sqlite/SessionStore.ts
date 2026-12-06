@@ -77,6 +77,45 @@ import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
 import { createSearchVectorsSchema } from './search-vectors.js';
 import type { DocKind } from '../vector/doc-kind.js';
 
+interface ByIdsOptions {
+  orderBy?: 'date_desc' | 'date_asc' | 'relevance';
+  limit?: number;
+  project?: string;
+  projects?: string[];
+  platformSource?: string;
+  createdAt?: { start?: number; end?: number };
+}
+
+function appendCreatedAtBounds(
+  column: string, bounds: ByIdsOptions['createdAt'], conditions: string[], params: SQLQueryBindings[],
+): void {
+  if (bounds?.start !== undefined) {
+    conditions.push(`${column} >= ?`);
+    params.push(bounds.start);
+  }
+  if (bounds?.end !== undefined) {
+    conditions.push(`${column} <= ?`);
+    params.push(bounds.end);
+  }
+}
+
+function appendFileFilters(
+  readColumn: string, changedColumn: string, files: string | string[] | undefined,
+  conditions: string[], params: SQLQueryBindings[],
+): void {
+  if (!files) return;
+  const paths = typeof files === 'string' ? [files] : files;
+  if (paths.length === 0) return;
+  const match = (column: string) =>
+    `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(${column}) THEN CASE WHEN json_type(${column}) = 'array' THEN ${column} ELSE '[]' END ELSE '[]' END) WHERE type = 'text' AND replace(value, '\\', '/') LIKE ? ESCAPE '\\')`;
+  const predicate = `(${match(readColumn)} OR ${match(changedColumn)})`;
+  conditions.push(`(${paths.map(() => predicate).join(' OR ')})`);
+  for (const file of paths) {
+    const literal = file.replace(/\\/g, '/').replace(/[\\%_]/g, '\\$&');
+    params.push(`%${literal}%`, `%${literal}%`);
+  }
+}
+
 // A Telegram send normally completes in seconds. A five-minute lease absorbs
 // a slow request while allowing a later SessionEnd delivery to recover work
 // abandoned by a process crash between claiming and marking the row sent.
@@ -3680,7 +3719,7 @@ export class SessionStore {
 
   getObservationsByIds(
     ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[] } = {}
+    options: ByIdsOptions & { type?: string | string[]; concepts?: string | string[]; files?: string | string[] } = {}
   ): ObservationSearchResult[] {
     if (ids.length === 0) return [];
 
@@ -3731,23 +3770,8 @@ export class SessionStore {
       }
     }
 
-    if (files) {
-      const filesList = Array.isArray(files) ? files : [files];
-      // Imported non-array file metadata is absent evidence, as in SessionSearch.
-      const fileArrayJson = (column: string): string =>
-        `CASE WHEN json_valid(${column}) THEN CASE WHEN json_type(${column}) = 'array' THEN ${column} ELSE '[]' END ELSE '[]' END`;
-      const fileConditions = filesList.map(() => {
-        return `(EXISTS (SELECT 1 FROM json_each(${fileArrayJson('o.files_read')}) WHERE type = 'text' AND replace(value, '\\', '/') LIKE ? ESCAPE '\\') OR EXISTS (SELECT 1 FROM json_each(${fileArrayJson('o.files_modified')}) WHERE type = 'text' AND replace(value, '\\', '/') LIKE ? ESCAPE '\\'))`;
-      });
-      if (fileConditions.length > 0) {
-        filesList.forEach(file => {
-          // Match SQLite search's separator normalization and literal LIKE escaping.
-          const literal = file.replace(/\\/g, '/').replace(/[\\%_]/g, '\\$&');
-          params.push(`%${literal}%`, `%${literal}%`);
-        });
-        additionalConditions.push(`(${fileConditions.join(' OR ')})`);
-      }
-    }
+    appendFileFilters('o.files_read', 'o.files_modified', files, additionalConditions, params);
+    appendCreatedAtBounds('o.created_at_epoch', options.createdAt, additionalConditions, params);
 
     const whereClause = additionalConditions.length > 0
       ? `WHERE o.id IN (SELECT value FROM json_each(?)) AND ${additionalConditions.join(' AND ')}`
@@ -5123,7 +5147,7 @@ export class SessionStore {
 
   getSessionSummariesByIds(
     ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string } = {}
+    options: ByIdsOptions & { files?: string | string[] } = {}
   ): SessionSummarySearchResult[] {
     if (ids.length === 0) return [];
 
@@ -5148,6 +5172,8 @@ export class SessionStore {
       params.push(normalizePlatformSource(platformSource));
     }
 
+    appendFileFilters('ss.files_read', 'ss.files_edited', options.files, additionalConditions, params);
+    appendCreatedAtBounds('ss.created_at_epoch', options.createdAt, additionalConditions, params);
     const additionalFilter = additionalConditions.length > 0
       ? `AND ${additionalConditions.join(' AND ')}`
       : '';
@@ -5172,7 +5198,7 @@ export class SessionStore {
 
   getUserPromptsByIds(
     ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string } = {}
+    options: ByIdsOptions = {}
   ): UserPromptRecord[] {
     if (ids.length === 0) return [];
 
@@ -5197,6 +5223,7 @@ export class SessionStore {
       params.push(normalizePlatformSource(platformSource));
     }
 
+    appendCreatedAtBounds('up.created_at_epoch', options.createdAt, additionalConditions, params);
     const additionalFilter = additionalConditions.length > 0
       ? `AND ${additionalConditions.join(' AND ')}`
       : '';
