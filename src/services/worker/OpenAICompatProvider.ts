@@ -1171,6 +1171,39 @@ function errorText(error: unknown): string {
   return `${error.message}\n${cause}`;
 }
 
+/**
+ * Some models (claude-haiku-5-5, fixed-temperature reasoning models) reject
+ * any explicit `temperature`. Remember the rejection per endpoint+model so a
+ * resend succeeds and later requests omit the field up front.
+ */
+const endpointsThatRejectTemperature = new Set<string>();
+
+function temperatureRejectionKey(config: OpenAICompatConfig): string {
+  return `${config.apiUrl}\u0000${config.model}`;
+}
+
+export function endpointRejectsTemperature(config: OpenAICompatConfig): boolean {
+  return endpointsThatRejectTemperature.has(temperatureRejectionKey(config));
+}
+
+function rememberEndpointRejectsTemperature(config: OpenAICompatConfig): boolean {
+  const key = temperatureRejectionKey(config);
+  if (endpointsThatRejectTemperature.has(key)) return false;
+  endpointsThatRejectTemperature.add(key);
+  return true;
+}
+
+export function resetTemperatureRejectionsForTesting(): void {
+  endpointsThatRejectTemperature.clear();
+}
+
+/** A 400 that names a non-default/unsupported temperature, not a generic bad request. */
+export function isTemperatureRejection(text: string): boolean {
+  const lower = text.toLowerCase();
+  if (!lower.includes('temperature')) return false;
+  return /non-default temperature|does not support (?:a )?temperature|temperature (?:is )?not supported|unsupported temperature|temperature.*(?:must be|only).*(?:default|1(?:\.0)?)|fixed temperature/.test(lower);
+}
+
 export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatConfig> {
   protected readonly providerName = 'OpenAI-compatible';
   protected readonly syntheticIdPrefix = 'openai-compat';
@@ -1591,7 +1624,8 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     const label = config.preset.label;
     const sessionHeader = config.preset.sessionHeader;
     const includeReasoning = reasoning !== undefined && !endpointRejectsReasoningField(config.apiUrl, reasoning);
-    const send = (withReasoning: boolean) => sendChatCompletion({
+    const includeTemperature = !endpointRejectsTemperature(config);
+    const send = (withReasoning: boolean, withTemperature: boolean) => sendChatCompletion({
       url: config.apiUrl,
       headers: {
         'Content-Type': 'application/json',
@@ -1607,7 +1641,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       body: {
         model: config.model,
         messages,
-        temperature: 0.3,
+        ...(withTemperature ? { temperature: 0.3 } : {}),
         ...(liveness ? STREAMED_REQUEST_FIELDS : {}),
         ...(withReasoning ? reasoning : {}),
       },
@@ -1617,21 +1651,40 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       label,
       classify: (input) => classifyOpenAICompatError({ ...input, endpointLabel: label, requestUrl: config.apiUrl, hostChosenModel: hostChosenModelOfRequest(config), sessionEndpointProvider: config.sessionEndpointProvider, summaryTurn: config.summaryTurn }),
     });
-    try {
-      return await send(includeReasoning);
-    } catch (error) {
-      // Strict schemas (vLLM) 400 on the unknown field. Remember the URL and
-      // resend once without it. A model that says reasoning is mandatory is
-      // not this: stripping the field would hide that refusal.
-      const text = errorText(error);
-      if (!includeReasoning || !isClassified(error) || error.kind !== 'unrecoverable' || !isUnknownReasoningParameter(text)) {
+    let withReasoning = includeReasoning;
+    let withTemperature = includeTemperature;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        return await send(withReasoning, withTemperature);
+      } catch (error) {
+        const text = errorText(error);
+        if (!isClassified(error) || error.kind !== 'unrecoverable') throw error;
+
+        // A fixed-temperature model 400s on `temperature: 0.3`. Strip it for
+        // this model from now on; the retried body is otherwise identical.
+        if (withTemperature && isTemperatureRejection(text)) {
+          if (rememberEndpointRejectsTemperature(config)) {
+            logger.warn('SDK', `${label} rejected temperature; resending without it`, { url: config.apiUrl, model: config.model });
+          }
+          withTemperature = false;
+          continue;
+        }
+
+        // Strict schemas (vLLM) 400 on the unknown reasoning field. Remember
+        // the URL and resend once without it. A model that says reasoning is
+        // mandatory is not this: stripping the field would hide that refusal.
+        if (withReasoning && isUnknownReasoningParameter(text)) {
+          if (rememberEndpointRejectsReasoningField(config.apiUrl, reasoning)) {
+            logger.warn('SDK', `${label} rejected the reasoning field; resending without it`, { url: config.apiUrl });
+          }
+          withReasoning = false;
+          continue;
+        }
+
         throw error;
       }
-      if (rememberEndpointRejectsReasoningField(config.apiUrl, reasoning)) {
-        logger.warn('SDK', `${label} rejected the reasoning field; resending without it`, { url: config.apiUrl });
-      }
-      return send(false);
     }
+    throw new Error(`${label} request failed after stripping optional fields`);
   }
 
   private async queryChatCompletions(

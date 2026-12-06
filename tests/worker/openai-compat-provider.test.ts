@@ -10,6 +10,7 @@ import {
   isOpenAICompatAvailable,
   isOpenAICompatSelected,
   rememberServedModel,
+  resetTemperatureRejectionsForTesting,
   resetRefusedHostModelsForTesting,
   resetServedModelsForTesting,
   resetSessionEndpointRoutingForTesting,
@@ -2643,6 +2644,30 @@ describe('openai-compatible requests follow the shared observer contract', () =>
     expect(second.max_tokens).toBeUndefined();
     expect(second.max_completion_tokens).toBe(4096);
     expect(result.content).toBe('ok');
+  });
+
+  it('omits temperature after the model rejects a non-default value', async () => {
+    resetTemperatureRejectionsForTesting();
+    const fetchSpy = spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(reply({ error: {
+        message: 'claude-haiku-5-5 does not support non-default temperature',
+        type: 'invalid_request_error',
+      } }, 400))
+      .mockImplementation(() => Promise.resolve(reply({ choices: [{ message: { content: 'ok' } }] })));
+    spies.push(fetchSpy);
+
+    const result = await query([{ role: 'user', content: 'hi' }]);
+    expect(result.content).toBe('ok');
+
+    const [first, second] = sentBodies(fetchSpy);
+    expect(first.temperature).toBe(0.3);
+    expect(second.temperature).toBeUndefined();
+
+    // The rejection is remembered per endpoint+model: the next turn omits it
+    // without spending another 400.
+    await query([{ role: 'user', content: 'again' }]);
+    expect(sentBodies(fetchSpy).at(-1)?.temperature).toBeUndefined();
+    resetTemperatureRejectionsForTesting();
   });
 
   /**
