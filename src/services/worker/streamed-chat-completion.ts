@@ -152,6 +152,8 @@ export interface ChatCompletionRequest {
    * never resent that way; its refusal reaches `classify` instead.
    */
   allowMaxCompletionTokensRetry?: boolean;
+  /** A billed exchange that ended before it could return a completion. */
+  onBilledFailure?: (usage?: Record<string, unknown>, model?: string) => void;
   /** The provider's classifier, for HTTP errors, network errors and in-stream error objects. */
   classify: (input: ChatCompletionClassifyInput) => ClassifiedProviderError;
 }
@@ -317,6 +319,7 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
       if (!opened.ok) throw request.classify({ status: opened.status, bodyText: '', headers: opened.headers, cause: asError(readError) });
       // The response arrived, so the work ran and was billed; only reading its
       // body failed. Never resent.
+      request.onBilledFailure?.();
       throw outputFailure(`${request.label} response body could not be read: ${asError(readError).message}`, readError);
     }
 
@@ -343,9 +346,11 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
     try {
       parsed = JSON.parse(bodyText);
     } catch (parseError: unknown) {
+      request.onBilledFailure?.();
       throw outputFailure(`${request.label} response body could not be read: ${asError(parseError).message}`, parseError);
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      request.onBilledFailure?.();
       throw outputFailure(`${request.label} response body is not a JSON object`, new Error(bodyText.substring(0, 300)));
     }
     return { status: opened.status, headers: opened.headers, body: parsed as Record<string, unknown>, streamed: false };
@@ -442,6 +447,7 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
       }
     }
   } catch (streamError: unknown) {
+    if (outputStarted || usage) request.onBilledFailure?.(usage, model);
     if (streamError instanceof ClassifiedProviderError) throw streamError;
     if (request.signal.aborted) throw streamError;
     throw transportFailure(streamError, outputStarted, opened, request);
@@ -450,6 +456,7 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
   // A server that closes without `[DONE]` but after a finish_reason finished
   // its reply; one that closes before either broke off.
   if (!sawDone && finishReason === undefined) {
+    if (outputStarted || usage) request.onBilledFailure?.(usage, model);
     throw transportFailure(new Error('stream ended before the reply finished'), outputStarted, opened, request);
   }
 
