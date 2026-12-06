@@ -249,8 +249,9 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     ? input.thinking ?? { type: 'disabled' as const }
     : undefined;
   // Claude Code 2.1.337 sends adaptive thinking for Haiku 5.5 even with
-  // --thinking=disabled. The Messages API accepts disabled for Haiku 5.5.
-  // Set the body through per-session CLI settings so inherited env stays filtered.
+  // --thinking=disabled. Its disable flag stops the CLI from generating the
+  // clear_thinking edit. The body override keeps thinking explicitly disabled
+  // on the wire. Both settings belong to this child, outside the inherited env.
   const pinHaikuThinking = thinking?.type === 'disabled' && shouldPinHaikuThinking(input.model, input.env);
 
   return {
@@ -264,7 +265,12 @@ export function buildHardenedSdkOptions(input: HardenedSdkOptionsInput): Options
     ...(input.spawnClaudeCodeProcess ? { spawnClaudeCodeProcess: input.spawnClaudeCodeProcess } : {}),
     ...(thinking ? { thinking } : {}),
     ...(pinHaikuThinking
-      ? { settings: JSON.stringify({ env: { CLAUDE_CODE_EXTRA_BODY: JSON.stringify({ thinking }) } }) }
+      ? { settings: JSON.stringify({
+          env: {
+            CLAUDE_CODE_DISABLE_THINKING: '1',
+            CLAUDE_CODE_EXTRA_BODY: JSON.stringify({ thinking }),
+          },
+        }) }
       : {}),
 
     // === Tool lockdown (defense-in-depth) ===

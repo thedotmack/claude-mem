@@ -109,7 +109,10 @@ describe('ClaudeProvider thinking-param rejection (#4732)', () => {
 
     expect(capturedSdkOptions[0].thinking).toEqual({ type: 'disabled' });
     expect(capturedSdkOptions[0].settings).toBe(JSON.stringify({
-      env: { CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}' },
+      env: {
+        CLAUDE_CODE_DISABLE_THINKING: '1',
+        CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
+      },
     }));
     expect(capturedSdkOptions[0].env.DISABLE_PROMPT_CACHING).toBeUndefined();
     expect(session.observerThinkingStripped).toBe(true);

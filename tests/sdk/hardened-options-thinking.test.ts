@@ -25,12 +25,16 @@ describe('buildHardenedSdkOptions thinking policy', () => {
     expect(opts.settings).toBeUndefined();
   });
 
-  it.each(['haiku', 'haiku[1m]', 'claude-haiku-5-5', 'claude-haiku-5-5[1M]'])('disables thinking on the wire for %s', model => {
+  it.each(['haiku', 'haiku[1m]', 'claude-haiku-5-5', 'claude-haiku-5-5[1M]'])('disables thinking in the CLI and on the wire for %s', model => {
     const opts = build('Observer', model);
     expect(opts.model).toBe(model);
     expect(opts.settings).toBe(JSON.stringify({
-      env: { CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}' },
+      env: {
+        CLAUDE_CODE_DISABLE_THINKING: '1',
+        CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
+      },
     }));
+    expect(opts.env?.CLAUDE_CODE_DISABLE_THINKING).toBeUndefined();
     expect(opts.env?.CLAUDE_CODE_EXTRA_BODY).toBeUndefined();
     expect(build('KnowledgeAgent', model).settings).toBeUndefined();
   });
