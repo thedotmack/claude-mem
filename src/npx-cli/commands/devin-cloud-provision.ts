@@ -14,6 +14,10 @@ const MARKER_END = '# END CLAUDE-MEM DEVIN MANAGED';
 const INIT = "(\n  set -e\n  if [ -s \"$HOME/.nvm/nvm.sh\" ]; then\n    . \"$HOME/.nvm/nvm.sh\"\n    nvm install 22\n    nvm use 22\n  fi\n  CI=1 npx -y claude-mem@__CMEM_VERSION__ install --ide claude-code --provider claude --no-auto-start </dev/null\n) || exit $?";
 const MAINTENANCE = "if [ -z \"$CLAUDE_MEM_CLOUD_SYNC_TOKEN\" ]; then\n  echo \"Claude-Mem: missing organization Cloud Sync secret\" >&2\n  exit 1\nfi\npython3 - <<'PY'\nimport json, os, tempfile, urllib.request\np = os.path.expanduser('~/.claude-mem/settings.json')\ns = json.load(open(p)) if os.path.exists(p) else {}\ne = os.environ\ntoken = e['CLAUDE_MEM_CLOUD_SYNC_TOKEN'].strip()\nuser_id = e.get('CLAUDE_MEM_CLOUD_SYNC_USER_ID', '').strip()\ntry:\n    req = urllib.request.Request('https://cmem.ai/api/pro/validate-setup', data=json.dumps({'setup_token': token}).encode(), headers={'Content-Type': 'application/json'})\n    config = json.load(urllib.request.urlopen(req, timeout=30))['config']\n    if user_id and user_id != config['user_id']:\n        raise ValueError('account mismatch')\n    user_id = config['user_id']\n    plan = config['plan_tier']\n    if not user_id or not plan:\n        raise ValueError('missing account information')\nexcept Exception as err:\n    raise SystemExit('Claude-Mem: could not validate Cloud Sync credentials (' + type(err).__name__ + ')')\ns.update({\n  'CLAUDE_MEM_CLOUD_SYNC_TOKEN': token,\n  'CLAUDE_MEM_CLOUD_SYNC_USER_ID': user_id,\n  'CLAUDE_MEM_CLOUD_SYNC_HUB_URL': e.get('CLAUDE_MEM_CLOUD_SYNC_HUB_URL', '').strip() or 'https://sync.cmem.ai',\n  'CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID': '',\n  'CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME': 'devin-cloud',\n  'CLAUDE_MEM_PRO_TRIAL_STATE': 'active',\n  'CLAUDE_MEM_PRO_PLAN': plan,\n  'CLAUDE_MEM_PRO_FALLBACK_AT': '',\n  'CLAUDE_MEM_PROVIDER': 'openrouter',\n  'CLAUDE_MEM_OPENROUTER_BASE_URL': 'https://cmem.ai/api/inference/v1',\n  'CLAUDE_MEM_OPENROUTER_MODEL': 'cmem-observer',\n  'CLAUDE_MEM_OPENROUTER_API_KEY': e.get('CLAUDE_MEM_PRO_MEMORY_KEY') or e['CLAUDE_MEM_CLOUD_SYNC_TOKEN'],\n  'CLAUDE_MEM_PRO_MEMORY_KEY': '', 'CLAUDE_MEM_PRO_MEMORY_BASE_URL': '', 'CLAUDE_MEM_PRO_MEMORY_MODEL': '',\n})\nos.makedirs(os.path.dirname(p), exist_ok=True)\nfd, temp = tempfile.mkstemp(dir=os.path.dirname(p), prefix='.settings-')\ntry:\n    with os.fdopen(fd, 'w') as f: json.dump(s, f, indent=2)\n    os.replace(temp, p)\nfinally:\n    if os.path.exists(temp): os.unlink(temp)\nPY";
 
+// Match only the exact previously documented manual recipe when upgrading it.
+const LEGACY_INIT = "source ~/.nvm/nvm.sh\nnvm install 22\nnvm alias default 22\n# --ide claude-code only selects where the runtime files go; Claude Code is not installed.\nCI=1 npx -y claude-mem@latest install --ide claude-code --provider claude --no-auto-start </dev/null";
+const LEGACY_MAINTENANCE = "if [ -n \"$CLAUDE_MEM_CLOUD_SYNC_TOKEN\" ]; then\npython3 - <<'PY'\nimport json, os, urllib.request\np = os.path.expanduser('~/.claude-mem/settings.json')\ns = json.load(open(p)) if os.path.exists(p) else {}\ne = os.environ\ntoken = e['CLAUDE_MEM_CLOUD_SYNC_TOKEN'].strip()\nuser_id = e.get('CLAUDE_MEM_CLOUD_SYNC_USER_ID', '').strip()\nif not user_id:\n    try:\n        req = urllib.request.Request('https://cmem.ai/api/pro/validate-setup', data=json.dumps({'setup_token': token}).encode(), headers={'Content-Type': 'application/json'})\n        user_id = json.load(urllib.request.urlopen(req, timeout=30))['config']['user_id']\n    except Exception as err:\n        print(f'claude-mem: could not look up the cmem.ai user id ({type(err).__name__}); cloud sync stays off')\ns.update({\n  'CLAUDE_MEM_CLOUD_SYNC_TOKEN': token,\n  'CLAUDE_MEM_CLOUD_SYNC_USER_ID': user_id,\n  'CLAUDE_MEM_CLOUD_SYNC_HUB_URL': e.get('CLAUDE_MEM_CLOUD_SYNC_HUB_URL', '').strip() or 'https://sync.cmem.ai',\n  'CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID': '',\n  'CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME': 'devin-cloud',\n  'CLAUDE_MEM_PRO_TRIAL_STATE': 'active',\n  'CLAUDE_MEM_PRO_PLAN': e.get('CLAUDE_MEM_PRO_PLAN', 'pro'),\n  'CLAUDE_MEM_PRO_FALLBACK_AT': '',\n  'CLAUDE_MEM_PROVIDER': 'openrouter',\n  'CLAUDE_MEM_OPENROUTER_BASE_URL': 'https://cmem.ai/api/inference/v1',\n  'CLAUDE_MEM_OPENROUTER_MODEL': 'cmem-observer',\n  'CLAUDE_MEM_OPENROUTER_API_KEY': e.get('CLAUDE_MEM_PRO_MEMORY_KEY') or e['CLAUDE_MEM_CLOUD_SYNC_TOKEN'],\n  'CLAUDE_MEM_PRO_MEMORY_KEY': '', 'CLAUDE_MEM_PRO_MEMORY_BASE_URL': '', 'CLAUDE_MEM_PRO_MEMORY_MODEL': '',\n})\nos.makedirs(os.path.dirname(p), exist_ok=True)\nfd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)\nwith os.fdopen(fd, 'w') as f: json.dump(s, f, indent=2)\nPY\nfi";
+
 type PluginFile = { path: string; content: string; is_binary?: boolean };
 type Blueprint = { blueprint_id: string; type: string };
 type Secret = { key: string | null };
@@ -61,9 +65,9 @@ export function buildDevinBlueprint(previous: string, version: string): string {
   }
   if (!document.contents) document.contents = document.createNode({});
   let changed = false;
-  for (const [field, script] of [
-    ['initialize', INIT.replace('__CMEM_VERSION__', version)],
-    ['maintenance', MAINTENANCE],
+  for (const [field, script, legacy] of [
+    ['initialize', INIT.replace('__CMEM_VERSION__', version), LEGACY_INIT],
+    ['maintenance', MAINTENANCE, LEGACY_MAINTENANCE],
   ] as const) {
     const raw = document.get(field);
     if (raw !== undefined && raw !== null && typeof raw !== 'string') {
@@ -79,6 +83,9 @@ export function buildDevinBlueprint(previous: string, version: string): string {
         throw new Error('Existing Claude-Mem managed blueprint markers are invalid. No changes made.');
       }
       next = old.slice(0, start) + block + old.slice(end + MARKER_END.length);
+    } else if (old.includes(legacy) && old.indexOf(legacy) === old.lastIndexOf(legacy)) {
+      // Replace only the known recipe, not unrelated environment commands.
+      next = old.replace(legacy, block);
     } else {
       // Never append a second installation over the original manual integration.
       if (/claude-mem|CLAUDE_MEM_CLOUD_SYNC_TOKEN/.test(old)) {
@@ -124,7 +131,8 @@ export class DevinProvisioner {
       // Never print raw responses: they may contain credentials or blueprint content.
       throw new Error('Devin API returned HTTP ' + response.status + ' (' + method + ' ' + path.split('?')[0] + '). Check organization permissions and retry.');
     }
-    return await response.json() as T;
+    try { return await response.json() as T; }
+    catch { throw new Error('Devin returned an invalid API response.'); }
   }
 
   private async all<T>(path: string): Promise<T[]> {
@@ -145,11 +153,13 @@ export class DevinProvisioner {
 
   private async yamlFor(org: string, id: string): Promise<string> {
     const { url } = await this.json<{ url: string }>('GET', org + '/snapshot-setup/blueprints/' + encodeURIComponent(id) + '/contents');
-    if (new URL(url).protocol !== 'https:') throw new Error('Invalid Devin blueprint download URL.');
-    // Presigned downloads do not need (and must not receive) the Devin API key.
-    const response = await this.transport(url, { redirect: 'error', signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) throw new Error('Could not download existing Devin blueprint.');
-    return response.text();
+    try {
+      if (new URL(url).protocol !== 'https:') throw new Error();
+      // Presigned downloads do not need (and must not receive) the Devin API key.
+      const response = await this.transport(url, { redirect: 'error', signal: AbortSignal.timeout(30_000) });
+      if (!response.ok) throw new Error();
+      return await response.text();
+    } catch { throw new Error('Could not download existing Devin blueprint.'); }
   }
 
   async plan(plugin: PluginPackage, requestedOrg?: string): Promise<DevinPlan> {
@@ -196,7 +206,9 @@ export class DevinProvisioner {
         });
       } catch { throw new Error('Could not validate Cloud Sync account. No credentials were saved.'); }
       if (!response.ok) throw new Error('Cloud Sync key was not accepted (HTTP ' + response.status + '). No credentials were saved.');
-      const result = await response.json() as { success?: boolean; config?: { user_id?: string; plan_tier?: string } };
+      let result: { success?: boolean; config?: { user_id?: string; plan_tier?: string } };
+      try { result = await response.json() as typeof result; }
+      catch { throw new Error('Cloud Sync account validation returned an invalid response.'); }
       if (!result.success || !result.config?.user_id || !result.config?.plan_tier) throw new Error('Cloud Sync account validation returned incomplete information.');
       progress('Saving the organization Cloud Sync secret');
       await this.json('POST', org + '/secrets', {
