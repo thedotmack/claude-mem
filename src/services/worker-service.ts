@@ -1473,9 +1473,11 @@ export class WorkerService implements WorkerRef {
       this.resolveInitialization();
       this.initPhaseTracker.setInitPhase('ready');
       logger.info('SYSTEM', 'Core initialization complete (DB + search ready)');
-      // Optional raw-tool indexing yields between committed batches. Start only
+      // Optional search indexing yields between committed batches. Start only
       // after core routes are usable; shutdown preserves the committed cursor.
-      void this.dbManager.initializeToolUseSearch();
+      void this.dbManager.initializeSearchIndexes().catch(error => {
+        logger.error('DB', 'Observation substring index initialization failed', {}, error);
+      });
       this.resolveAutoUpdateFailuresNowThatThisWorkerIsReady();
 
       // Lifecycle telemetry. Profile-less: a person on this id would make every

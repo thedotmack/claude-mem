@@ -42,7 +42,7 @@ describe('search FTS query semantics', () => {
     });
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     store = new SessionStore(':memory:');
 
     seedObservation(
@@ -56,7 +56,8 @@ describe('search FTS query semantics', () => {
       'This mention has plugin and version but not the missing term.',
     );
     seedSummary('sum-1', 'Trace orphaned plugin version mismatch during startup');
-    search = new SessionSearch(store.db, { viewerSearch: true });
+    search = new SessionSearch(store.db);
+    await search.initializeObservationSubstringIndex();
   });
 
   afterEach(() => {

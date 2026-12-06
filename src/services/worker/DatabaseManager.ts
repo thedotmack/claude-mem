@@ -37,10 +37,14 @@ export class DatabaseManager {
   private mediaReplicaResolver: MediaCloudReplicaResolver | null = null;
 
   private rawSearchEnabled = false;
-  private rawSearchAbort = new AbortController();
+  private searchIndexAbort = new AbortController();
 
-  async initializeToolUseSearch(): Promise<void> {
-    await this.sessionSearch?.configureToolUseIndex(this.rawSearchEnabled, this.rawSearchAbort.signal);
+  async initializeSearchIndexes(): Promise<void> {
+    const signal = this.searchIndexAbort.signal;
+    await Promise.all([
+      this.sessionSearch?.configureToolUseIndex(this.rawSearchEnabled, signal),
+      this.sessionSearch?.initializeObservationSubstringIndex(signal),
+    ]);
   }
 
   async initialize(): Promise<void> {
@@ -70,7 +74,7 @@ export class DatabaseManager {
     // local corpus as a nonqueued baseline once; only subsequent writes enter
     // the canonical v2 outbox.
     this.sessionStore = new SessionStore(this.db, { syncOpsEnabled: cloudSyncConfigured });
-    this.sessionSearch = new SessionSearch(this.db, { viewerSearch: true });
+    this.sessionSearch = new SessionSearch(this.db);
     this.mediaStore = new MediaStore(this.db, DATA_DIR);
     const reconcileMedia = () => {
       // Cleanup rows stay durable on failure and are retried next interval.
@@ -151,8 +155,8 @@ export class DatabaseManager {
   async close(): Promise<void> {
     // Stop any index build in flight, then arm a fresh signal: a busy init
     // retry (db-init-retry.ts) calls initialize() again on this manager.
-    this.rawSearchAbort.abort();
-    this.rawSearchAbort = new AbortController();
+    this.searchIndexAbort.abort();
+    this.searchIndexAbort = new AbortController();
     if (this.mediaCleanupTimer) clearInterval(this.mediaCleanupTimer);
     this.mediaCleanupTimer = null;
     this.mediaCloudSync?.stop();

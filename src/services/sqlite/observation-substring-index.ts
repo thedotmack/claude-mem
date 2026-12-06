@@ -6,6 +6,21 @@ export const OBSERVATION_SUBSTRING_INDEX = 'observation_substring_fts';
 const TEXT_COLUMNS = ['title', 'subtitle', 'narrative', 'text', 'facts', 'concepts'];
 const FILE_COLUMNS = ['files_read', 'files_modified'];
 const TRIGGERS = ['observation_substring_ai', 'observation_substring_ad', 'observation_substring_au'];
+const CURSOR_TABLE = 'observation_substring_cursor';
+const BATCH_SIZE = 64;
+const INDEX_BUSY_TIMEOUT_MS = 50;
+
+function indexWrite<T>(db: Database, write: () => T): T {
+  // These optional writes run on the worker's event loop. Limit waits for
+  // another connection and restore the ordinary timeout before yielding.
+  const { timeout } = db.query<{ timeout: number }, []>('PRAGMA busy_timeout').get()!;
+  db.run(`PRAGMA busy_timeout = ${INDEX_BUSY_TIMEOUT_MS}`);
+  try {
+    return write();
+  } finally {
+    db.run(`PRAGMA busy_timeout = ${timeout}`);
+  }
+}
 
 export function observationSubstringColumns(alias: string, includeFiles: boolean): string[] {
   const text = TEXT_COLUMNS.map(column => `${alias}.${column}`);
@@ -17,34 +32,67 @@ function body(alias: string): string {
   return observationSubstringColumns(alias, true).map(column => `coalesce(${column}, '')`).join(" || ' ' || ");
 }
 
-export function hasObservationSubstringIndex(db: Database): boolean {
+function hasIndexSchema(db: Database): boolean {
   return (db.query(`SELECT name FROM sqlite_master WHERE
-    (type = 'table' AND name = ?) OR (type = 'trigger' AND name IN (?, ?, ?))`)
-    .all(OBSERVATION_SUBSTRING_INDEX, ...TRIGGERS)).length === TRIGGERS.length + 1;
+    (type = 'table' AND name IN (?, ?)) OR (type = 'trigger' AND name IN (?, ?, ?))`)
+    .all(OBSERVATION_SUBSTRING_INDEX, CURSOR_TABLE, ...TRIGGERS)).length === TRIGGERS.length + 2;
 }
 
-/** Rebuild inside the same write transaction that installs the sync triggers. */
-export function ensureObservationSubstringIndex(db: Database): void {
-  if (hasObservationSubstringIndex(db)) return;
-  db.transaction(() => {
-    if (hasObservationSubstringIndex(db)) return;
+export function hasObservationSubstringIndex(db: Database): boolean {
+  return hasIndexSchema(db) && !!db.query(`SELECT 1 FROM ${CURSOR_TABLE} WHERE next_id IS NULL`).get();
+}
+
+function prepareIndex(db: Database): void {
+  if (hasIndexSchema(db)) return;
+  const prepare = db.transaction(() => {
+    if (hasIndexSchema(db)) return;
     checkAndRaiseSchemaWriterStampInTransaction(db, LATEST_SCHEMA_VERSION);
     for (const trigger of TRIGGERS) db.run(`DROP TRIGGER IF EXISTS ${trigger}`);
     db.run(`DROP TABLE IF EXISTS ${OBSERVATION_SUBSTRING_INDEX}`);
+    db.run(`DROP TABLE IF EXISTS ${CURSOR_TABLE}`);
     db.run(`CREATE VIRTUAL TABLE ${OBSERVATION_SUBSTRING_INDEX} USING fts5(
       body, content='', tokenize='trigram', detail=none
     )`);
-    const insert = `INSERT INTO ${OBSERVATION_SUBSTRING_INDEX}(rowid, body) VALUES (new.id, ${body('new')});`;
+    // next_id is the first unindexed id, or NULL once all rows are covered.
+    const indexed = (row: 'old' | 'new') => `(SELECT next_id IS NULL OR ${row}.id < next_id FROM ${CURSOR_TABLE})`;
+    const insert = `INSERT INTO ${OBSERVATION_SUBSTRING_INDEX}(rowid, body)
+      SELECT new.id, ${body('new')} WHERE ${indexed('new')};`;
     const remove = `INSERT INTO ${OBSERVATION_SUBSTRING_INDEX}(${OBSERVATION_SUBSTRING_INDEX}, rowid, body)
-      VALUES ('delete', old.id, ${body('old')});`;
+      SELECT 'delete', old.id, ${body('old')} WHERE ${indexed('old')};`;
     db.run(`
-      INSERT INTO ${OBSERVATION_SUBSTRING_INDEX}(rowid, body) SELECT o.id, ${body('o')} FROM observations o;
+      CREATE TABLE ${CURSOR_TABLE}(next_id INTEGER);
+      INSERT INTO ${CURSOR_TABLE} SELECT min(id) FROM observations;
       CREATE TRIGGER ${TRIGGERS[0]} AFTER INSERT ON observations BEGIN ${insert} END;
       CREATE TRIGGER ${TRIGGERS[1]} AFTER DELETE ON observations BEGIN ${remove} END;
-      CREATE TRIGGER ${TRIGGERS[2]} AFTER UPDATE OF ${[...TEXT_COLUMNS, ...FILE_COLUMNS].join(', ')}
+      CREATE TRIGGER ${TRIGGERS[2]} AFTER UPDATE OF id, ${[...TEXT_COLUMNS, ...FILE_COLUMNS].join(', ')}
       ON observations BEGIN ${remove} ${insert} END;
     `);
-  }).immediate();
+  });
+  indexWrite(db, prepare.immediate);
+}
+
+/** Fill the derived index in the existing initialization path, committing and yielding between batches. */
+export async function ensureObservationSubstringIndex(db: Database, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || hasObservationSubstringIndex(db)) return;
+  prepareIndex(db);
+  const buildBatch = db.transaction(() => {
+    const cursor = db.query<{ next_id: bigint | null }, []>(
+      `SELECT next_id FROM ${CURSOR_TABLE}`,
+    ).safeIntegers(true).get()!.next_id;
+    if (cursor === null) return false;
+    const next = db.query<{ id: bigint }, [bigint, number]>(
+      'SELECT id FROM observations WHERE id >= ? ORDER BY id LIMIT 1 OFFSET ?',
+    ).safeIntegers(true).get(cursor, BATCH_SIZE)?.id;
+    db.run(`INSERT INTO ${OBSERVATION_SUBSTRING_INDEX}(rowid, body)
+      SELECT o.id, ${body('o')} FROM observations o WHERE o.id >= ? ${next === undefined ? '' : 'AND o.id < ?'}
+      ORDER BY o.id`, next === undefined ? [cursor] : [cursor, next]);
+    db.run(`UPDATE ${CURSOR_TABLE} SET next_id = ?`, [next ?? null]);
+    return next !== undefined;
+  });
+  while (!signal?.aborted) {
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (signal?.aborted || !indexWrite(db, buildBatch.immediate)) return;
+  }
 }
 
 /** Select candidates from up to three trigrams of a required term. LIKE still verifies every term in the original fields. */

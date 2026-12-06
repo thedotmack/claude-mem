@@ -113,7 +113,7 @@ export class SessionSearch {
    * fts5vocab term-frequency tables) still work on a read-only open.
    */
   constructor(dbPathOrDb: string | Database = DB_PATH, options: {
-    readOnly?: boolean; toolUseIndexEnabled?: boolean; viewerSearch?: boolean;
+    readOnly?: boolean; toolUseIndexEnabled?: boolean;
   } = {}) {
     if (dbPathOrDb instanceof Database) {
       this.db = dbPathOrDb;
@@ -131,8 +131,6 @@ export class SessionSearch {
     this._fts5Available = this.isFts5Available();
 
     if (!options.readOnly) this.ensureFTSTables();
-    if (!options.readOnly && options.viewerSearch && this._fts5Available) ensureObservationSubstringIndex(this.db);
-    this.observationSubstringIndex = (options.viewerSearch || options.readOnly) === true && hasObservationSubstringIndex(this.db);
     // This optional capability must be checked outside core FTS's early return.
     if (!options.readOnly && options.toolUseIndexEnabled !== undefined) {
       if (!this.isFts5Available()) this.rawIndexFailure = 'unsupported';
@@ -147,8 +145,11 @@ export class SessionSearch {
   }
 
   private _fts5Available: boolean;
-  private readonly observationSubstringIndex: boolean;
   private rawIndexFailure?: ToolUseIndexStatus;
+
+  async initializeObservationSubstringIndex(signal?: AbortSignal): Promise<void> {
+    if (this._fts5Available) await ensureObservationSubstringIndex(this.db, signal);
+  }
 
   async configureToolUseIndex(enabled: boolean, signal?: AbortSignal): Promise<void> {
     this.rawIndexFailure = undefined;
@@ -731,7 +732,7 @@ export class SessionSearch {
     includeFiles = false,
   ): ObservationSearchResult[] {
     const match = SessionSearch.buildSubstringClause(query, observationSubstringColumns('o', includeFiles));
-    const indexedMatch = includeFiles && this.observationSubstringIndex ? observationSubstringMatch(query) : undefined;
+    const indexedMatch = includeFiles && hasObservationSubstringIndex(this.db) ? observationSubstringMatch(query) : undefined;
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
 
@@ -828,7 +829,7 @@ export class SessionSearch {
       if (includeObservationFiles) {
         // Include matches from visible filenames even when the FTS index finds other records.
         const match = SessionSearch.buildSubstringClause(query, observationSubstringColumns('o', true));
-        const indexedMatch = this.observationSubstringIndex ? observationSubstringMatch(query) : undefined;
+        const indexedMatch = hasObservationSubstringIndex(this.db) ? observationSubstringMatch(query) : undefined;
         const order = orderBy === 'relevance' ? 'ORDER BY hit.rank IS NULL, hit.rank, o.created_at_epoch DESC, o.id DESC' : orderClause;
         // Run FTS once, even when SQLite trigrams cannot represent the query.
         const substringSource = indexedMatch

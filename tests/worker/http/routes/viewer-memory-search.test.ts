@@ -18,7 +18,7 @@ let server: Server;
 let url: string;
 
 function manager(chroma: Pick<ChromaSync, 'queryChroma'> | null = null) {
-  return new SearchManager(new SessionSearch(store.db, { viewerSearch: true }), store, chroma as ChromaSync | null,
+  return new SearchManager(new SessionSearch(store.db), store, chroma as ChromaSync | null,
     new FormattingService(), new TimelineService());
 }
 
