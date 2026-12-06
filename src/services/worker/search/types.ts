@@ -7,7 +7,7 @@ export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSea
 export const SEARCH_CONSTANTS = {
   RECENCY_WINDOW_MS: 90 * 24 * 60 * 60 * 1000,
   DEFAULT_LIMIT: 20,
-  RELEVANCE_CANDIDATES: 128,
+  MIN_RANKED_CANDIDATES: 128,
   // Keyword candidate budget for progressive reads and the evaluation harness.
   KEYWORD_LEG_CANDIDATES: 100
 } as const;

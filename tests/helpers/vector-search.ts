@@ -10,12 +10,12 @@ export function insertTestVectors(db: Database, kind: DocKind, id: number, ...ve
   writeDocumentVectors(db, kind, id, model, 'fixture', vectors);
 }
 
-export function sqliteVectorSearch(db: Database): VectorSearchStrategy {
+export function sqliteVectorSearch(db: Database, embedQuery = async (_query: string) => Float32Array.of(1, 0)): VectorSearchStrategy {
   return new VectorSearchStrategy({
     cache: new VectorCache(db, model),
     model,
     embeddings: {
-      embedQuery: async () => Float32Array.of(1, 0),
+      embedQuery,
       state: () => 'ready',
       onStateChange: () => () => {},
       unavailableReason: () => undefined,

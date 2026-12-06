@@ -410,7 +410,7 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
 </ParamField>
 
 <ParamField query="orderBy" type="string" default="relevance">
-  Use `date_asc` or `date_desc` for chronological results. When relevant semantic matches are available, relevance pages share a fixed candidate window. A request with `offset + limit` above 128 returns `SEARCH_RELEVANCE_WINDOW`. Use date order to browse deeper results.
+  Use `date_asc` or `date_desc` to sort query matches chronologically. Meaning search selects up to 128 ranked candidates per result type for the first 128 results and expands the candidate window for deeper pages.
 </ParamField>
 
 <ParamField query="project" type="string">

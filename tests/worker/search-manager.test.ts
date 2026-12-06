@@ -154,7 +154,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 5,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), Infinity);
+    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), 128);
     expect(getObservationsByIds).toHaveBeenCalledWith([11], expect.objectContaining({ orderBy: 'date_asc' }));
     expect(getSessionSummariesByIds).toHaveBeenCalledWith([22], expect.objectContaining({ orderBy: 'date_asc' }));
     expect(getUserPromptsByIds).toHaveBeenCalledWith([33], expect.objectContaining({ orderBy: 'date_asc' }));

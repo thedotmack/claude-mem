@@ -117,10 +117,12 @@ export class SearchOrchestrator {
       const ids = this.sessionSearch.getVectorScopeIds(kind, { ...sqlOptions, dateRange, ...observationFilters });
       if (ids) allowedIds.set(kind, ids);
     }
-    // Date ordering considers every eligible semantic hit before slicing.
-    // An unpaged corpus keeps its explicit retrieval budget.
-    const candidateCount = forFusion ? SEARCH_CONSTANTS.RELEVANCE_CANDIDATES
-      : orderBy === 'relevance' || unpaged ? vectorCandidateCount(offset, limit) : Infinity;
+    // Select the nearest candidates before applying the requested result order.
+    // A deeper page expands the shortlist. Standalone relevance lookups and
+    // corpus builds keep their existing retrieval budgets.
+    const usePageWindow = forFusion || (!unpaged && orderBy !== 'relevance');
+    const candidateCount = usePageWindow ? Math.max(SEARCH_CONSTANTS.MIN_RANKED_CANDIDATES, offset + limit)
+      : vectorCandidateCount(offset, limit);
     const hits = query
       ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, candidateCount)
       : [];
@@ -210,7 +212,7 @@ export class SearchOrchestrator {
    * identifier the embedding ranks badly still reaches the page (#6539), and a
    * category the vector leg left empty takes the keyword order alone.
    *
-   * Fuse the same bounded rankings before slicing every page.
+   * Fuse the rankings before slicing the page, expanding both legs for deep pages.
    * The keyword leg applies the row filters and an explicit date range.
    *
    * A typed search reads keyword matches of any age. Per-prompt injection
@@ -232,15 +234,9 @@ export class SearchOrchestrator {
     const semantic = vectorResult.results;
     const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
     const semanticRows = requested.some(category => semantic[category].length > 0);
-    if (semanticRows && limit > SEARCH_CONSTANTS.RELEVANCE_CANDIDATES) {
-      throw new AppError(
-        `The relevance window ends at result ${SEARCH_CONSTANTS.RELEVANCE_CANDIDATES}. Use date order to browse deeper results.`,
-        400, 'SEARCH_RELEVANCE_WINDOW',
-      );
-    }
     const keyword = await this.sqliteStrategy.search({
       ...options, dateRange, orderBy: 'relevance', offset: 0,
-      limit: semanticRows ? SEARCH_CONSTANTS.RELEVANCE_CANDIDATES : limit,
+      limit: semanticRows ? Math.max(SEARCH_CONSTANTS.MIN_RANKED_CANDIDATES, limit) : limit,
     });
 
     const fuse = <T extends { id: number; created_at_epoch: number }>(
