@@ -145,7 +145,7 @@ describe('SettingsDefaultsManager', () => {
         expect(load()).toBe('true');
         delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
         writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'true' }));
-        expect(load()).toBe('true');
+        expect(load()).toBe('false');
 
         rmSync(settingsPath);
         expect(load()).toBe('false');
@@ -153,6 +153,22 @@ describe('SettingsDefaultsManager', () => {
         expect(load()).toBe('false');
         delete process.env.CLAUDE_MEM_CHROMA_ENABLED;
         expect(load()).toBe('true');
+      });
+
+      it('leaves the search default implicit so a later legacy environment opt-out takes effect', () => {
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+        expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).not.toHaveProperty('CLAUDE_MEM_SEARCH_BY_MEANING');
+        process.env.CLAUDE_MEM_CHROMA_ENABLED = 'false';
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+      });
+
+      it('honors a legacy environment opt-in over a migrated file opt-out', () => {
+        writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+        process.env.CLAUDE_MEM_CHROMA_ENABLED = 'true';
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath, false).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+        process.env.CLAUDE_MEM_SEARCH_BY_MEANING = 'false';
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
       });
 
       it('honors a keyword-only choice on read-only loads without writing a marker', () => {
@@ -172,7 +188,9 @@ describe('SettingsDefaultsManager', () => {
         const result = SettingsDefaultsManager.loadFromFile(settingsPath);
 
         expect(existsSync(settingsPath)).toBe(true);
-        expect(result).toEqual(JSON.parse(readFileSync(settingsPath, 'utf-8')));
+        const { CLAUDE_MEM_SEARCH_BY_MEANING, ...persistedDefaults } = result;
+        expect(CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+        expect(persistedDefaults).toEqual(JSON.parse(readFileSync(settingsPath, 'utf-8')));
         expect(result.CLAUDE_MEM_WORKER_PORT).toBe(String(getDefaultWorkerPort(tempDir)));
       });
 

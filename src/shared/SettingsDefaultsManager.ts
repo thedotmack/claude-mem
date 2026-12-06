@@ -940,6 +940,10 @@ export class SettingsDefaultsManager {
 
   private static applyEnvOverrides(settings: SettingsDefaults): SettingsDefaults {
     const result = { ...settings };
+    const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+    if (legacyMeaning === 'true' || legacyMeaning === 'false') {
+      result.CLAUDE_MEM_SEARCH_BY_MEANING = legacyMeaning;
+    }
     for (const key of Object.keys(this.DEFAULTS) as Array<keyof SettingsDefaults>) {
       if (process.env[key] !== undefined) {
         result[key] = process.env[key]!;
@@ -954,14 +958,7 @@ export class SettingsDefaultsManager {
     options: { readOnly?: boolean; warn?: (...args: unknown[]) => void } = {},
   ): SettingsDefaults {
     const warn = options.warn ?? console.warn;
-    const legacySearchOptOut = process.env.CLAUDE_MEM_CHROMA_ENABLED === 'false';
-    const finalize = (settings: SettingsDefaults, hasSavedSearchSetting = false) =>
-      this.finalizeSettings(
-        applyEnvOverrides && legacySearchOptOut && !hasSavedSearchSetting
-          ? { ...settings, CLAUDE_MEM_SEARCH_BY_MEANING: 'false' }
-          : settings,
-        applyEnvOverrides,
-      );
+    const finalize = (settings: SettingsDefaults) => this.finalizeSettings(settings, applyEnvOverrides);
     try {
       const defaults = this.defaultsForSettingsPath(settingsPath);
       if (!existsSync(settingsPath)) {
@@ -969,7 +966,7 @@ export class SettingsDefaultsManager {
           try {
             // Leave the key absent so an environment-only choice keeps working on later loads.
             const seeded: Partial<SettingsDefaults> = { ...defaults };
-            if (legacySearchOptOut) delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+            delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
             writeJsonFileAtomic(settingsPath, seeded, { mode: 0o600 });
             // A fresh file already holds the raised deadlines: nothing to move.
             for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
@@ -1184,7 +1181,7 @@ export class SettingsDefaultsManager {
           result[key] = coercePersistedSettingValue(flatSettings[key]) as string;
         }
       }
-      return finalize(result, flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== undefined);
+      return finalize(result);
     } catch (error: unknown) {
       warn('[SETTINGS] Failed to load settings, using defaults:', settingsPath, error instanceof Error ? error.message : String(error));
       const defaults = this.defaultsForSettingsPath(settingsPath);
