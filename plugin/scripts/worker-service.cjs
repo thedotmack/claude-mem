@@ -835,13 +835,13 @@ ${d}`))){let m=l instanceof Error?l:new Error(String(l));return n?y.warn("OAUTH"
       UNION ALL
       SELECT summary.memory_session_id, summary.stamp, MAX(summary.discovery_tokens), NULL
       FROM old_summaries summary
-      -- Updating a summary moves its timestamp but keeps the highest token count
-      -- for that prompt. Earlier observations can already account for that count.
+      -- Updating a summary can move its timestamp while keeping the original token count.
+      -- Only an equal count for the same prompt suggests a shared legacy call.
       WHERE NOT EXISTS (
         SELECT 1 FROM observation_turns turn
         WHERE turn.memory_session_id = summary.memory_session_id
           AND turn.prompt_number = summary.prompt_number AND summary.prompt_number <> 0
-          AND turn.stamp < summary.stamp AND turn.tokens >= summary.discovery_tokens
+          AND turn.stamp < summary.stamp AND turn.tokens = summary.discovery_tokens
       )
       GROUP BY memory_session_id, stamp
     ),

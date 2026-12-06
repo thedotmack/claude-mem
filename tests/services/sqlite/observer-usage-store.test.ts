@@ -290,6 +290,48 @@ it('does not count a moved legacy summary twice when its prompt already accounts
   }
 });
 
+it.each([
+  {
+    name: 'has fewer tokens than an earlier turn for the same prompt',
+    observations: [{ prompt: 1, tokens: 100 }], summaryTokens: 30, expectedTokens: 130,
+  },
+  {
+    name: 'has more tokens than an earlier turn for the same prompt',
+    observations: [{ prompt: 1, tokens: 100 }], summaryTokens: 150, expectedTokens: 250,
+  },
+  {
+    name: 'matches the token count of an earlier turn with mixed prompt numbers',
+    observations: [{ prompt: 1, tokens: 60 }, { prompt: 2, tokens: 40 }], summaryTokens: 100, expectedTokens: 200,
+  },
+])('keeps a legacy summary that $name', async ({ observations, summaryTokens, expectedTokens }) => {
+  const { ensureObserverUsageSchema, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const store = new SessionStore(':memory:');
+  try {
+    const { db } = store;
+    db.run('DELETE FROM schema_versions WHERE version >= 79');
+    db.run('DROP TABLE observer_model_calls');
+    db.run('DROP TABLE observer_usage_legacy_daily');
+    const id = store.createSDKSession('separate-legacy-summary', 'fixture', 'Fixture');
+    store.ensureMemorySessionIdRegistered(id, 'separate-summary-memory');
+    for (const { prompt, tokens } of observations) {
+      store.storeObservation('separate-summary-memory', 'fixture', {
+        title: `Observation for prompt ${prompt}`, type: 'discovery', subtitle: null, narrative: 'Fixture narrative',
+        facts: [], concepts: [], files_read: [], files_modified: [],
+      }, prompt, tokens, now - 2 * hour, row.model, { skipTitleDedup: true });
+    }
+    store.storeSummary('separate-summary-memory', 'fixture', {
+      request: 'Fixture', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, 1, summaryTokens, now - hour);
+
+    ensureObserverUsageSchema(db, now);
+    const { windows } = readObserverUsageSummary(db, now);
+    expect(windows[7].legacy.discoveryTokens).toBe(expectedTokens);
+    expect(windows[30].legacy.discoveryTokens).toBe(expectedTokens);
+  } finally {
+    store.close();
+  }
+});
+
 it('prices exact served model IDs and applies Gemini Flash rates on the call date', async () => {
   const { insertObserverCallUsage, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
   const store = new SessionStore(':memory:');
