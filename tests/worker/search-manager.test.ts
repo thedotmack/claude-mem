@@ -77,7 +77,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 10,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), 100);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), Infinity);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       platformSource: 'cursor',
       project: 'search-project',
@@ -120,7 +120,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     expect(text.indexOf('### Jan 6')).toBeLessThan(text.indexOf('### Jan 4'));
   });
 
-  it('keeps vector search at its candidate batch, hydrates in the requested date order, and adds FTS matches selected by date', async () => {
+  it('hydrates semantic matches and adds FTS matches in the requested date order', async () => {
     const getObservationsByIds = mock(() => []);
     const getSessionSummariesByIds = mock(() => []);
     const getUserPromptsByIds = mock(() => []);
@@ -298,7 +298,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 10,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['summary'] }), 100);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['summary'] }), Infinity);
     expect(getSessionSummariesByIds).toHaveBeenCalledWith([session.id], {
       orderBy: 'relevance',
       project: 'search-project',
@@ -565,7 +565,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.search({ query: 'overlap', type: 'observations', project: 'pasteypal', format: 'json', limit: 10 });
     expect(getVectorScopeIds).toHaveBeenCalledWith('observation', expect.objectContaining({ projects: ['pasteypal', 'PasteyPal'] }));
 
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), 100);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), Infinity);
   });
 
   // Gate P2-5: a checkout's search covers every key it reads (its current key
@@ -587,7 +587,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.search({ query: 'overlap', type: 'observations', project: 'acme/api', projects: 'api,acme/api', format: 'json', limit: 10 });
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['acme/api', 'api']);
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), 100);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), Infinity);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       projects: ['acme/api', 'api', 'old-folder'],
     }));
@@ -616,7 +616,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await manager.searchObservations({ query: 'overlap', projects: ['api', 'acme/api'] });
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['api', 'acme/api']);
-    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), 100);
+    expect(searchByMeaning).toHaveBeenCalledWith('overlap', expect.objectContaining({ kinds: ['observation'] }), Infinity);
     expect(getObservationsByIds).toHaveBeenCalledWith([observation.id], expect.objectContaining({
       projects: ['api', 'acme/api', 'old-folder'],
     }));
@@ -730,8 +730,7 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     const telemetry = {};
     const result = await manager.search({ query: 'テスト', format: 'json', limit: 10 }, telemetry);
 
-    // Relevance order fuses the keyword leg, read to KEYWORD_LEG_CANDIDATES (#6539).
-    expect(searchObservations).toHaveBeenCalledWith('テスト', expect.objectContaining({ limit: 100, orderBy: 'relevance' }));
+    expect(searchObservations).toHaveBeenCalledWith('テスト', expect.objectContaining({ orderBy: 'relevance' }));
     expect(result.observations).toEqual([observation]);
     expect(result.prompts).toEqual([userPrompt]);
     expect(result.totalResults).toBe(2);

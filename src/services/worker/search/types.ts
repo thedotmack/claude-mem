@@ -7,8 +7,8 @@ export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSea
 export const SEARCH_CONSTANTS = {
   RECENCY_WINDOW_MS: 90 * 24 * 60 * 60 * 1000,
   DEFAULT_LIMIT: 20,
-  // Keyword (FTS5) rows a relevance search fuses with the vector leg, at least: the
-  // server's HYBRID_LEG_CANDIDATES. A deeper page reads to its end.
+  SEMANTIC_DATE_CANDIDATES: 100,
+  // Keyword candidate budget for progressive reads and the evaluation harness.
   KEYWORD_LEG_CANDIDATES: 100
 } as const;
 
@@ -98,7 +98,7 @@ export interface ExtendedSearchOptions extends SearchOptions {
    */
   ignoreDefaultRecencyWindow?: boolean;
   /**
-   * Give reciprocal rank fusion the full vector candidate window.
+   * Return the full semantic ranking for reciprocal rank fusion.
    */
   keepCandidateWindow?: boolean;
 }

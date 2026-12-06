@@ -8,7 +8,7 @@ import { insertTestVectors, sqliteVectorSearch } from '../../helpers/vector-sear
 import type { StrategySearchOptions } from '../../../src/services/worker/search/types.js';
 
 for (const filter of ['recency', 'dateRange', 'obsType', 'concepts', 'files'] as const) {
-  it('filters ' + filter + ' before a top-100 vector window and before hydration', async () => {
+  it('filters ' + filter + ' before vector ranking and hydration', async () => {
     const store = new SessionStore(':memory:');
     try {
       const sid = store.createSDKSession('content', 'project', 'prompt');
@@ -43,7 +43,7 @@ for (const filter of ['recency', 'dateRange', 'obsType', 'concepts', 'files'] as
       const next = await manager.getOrchestrator().search({ ...args, offset: 2 });
       expect(first.results.observations.map(row => row.id)).toEqual(wanted.slice(0, 2));
       expect(next.results.observations.map(row => row.id)).toEqual(wanted.slice(2));
-      expect(score.mock.calls.map(call => call[2])).toEqual([100, 100]);
+      for (const call of score.mock.calls) expect(call[1].allowedIds?.get('observation')).toEqual(new Set(wanted));
       for (const call of hydrate.mock.calls) expect(call[0]).toEqual(wanted);
     } finally {
       store.close();

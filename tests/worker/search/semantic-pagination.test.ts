@@ -8,6 +8,8 @@ import { MeaningSearchUnavailableError } from '../../../src/services/worker/sear
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
+import { CorpusBuilder } from '../../../src/services/worker/knowledge/CorpusBuilder.js';
+import type { CorpusStore } from '../../../src/services/worker/knowledge/CorpusStore.js';
 import { SearchRoutes } from '../../../src/services/worker/http/routes/SearchRoutes.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, type SearchCategory } from '../../../src/services/worker/search/types.js';
@@ -77,6 +79,41 @@ async function withSearchRoute(manager: SearchManager, check: (url: string) => P
 }
 
 describe('semantic memory pagination', () => {
+  it('date-orders the same semantic candidates across adjacent pages', async () => {
+    const ranking = [...Array.from({ length: 100 }, (_, index) => index + 2), 1];
+    const { manager, orchestrator } = fixture({ count: 101, ranking, observationsOnly: true });
+    const args = { query: 'SemanticOnly', project: 'auth-service', orderBy: 'date_desc', limit: 50 };
+    const expected = Array.from({ length: 100 }, (_, index) => index + 2);
+    const offsets = [0, 50];
+    const unified = await Promise.all(offsets.map(offset =>
+      manager().search({ ...args, type: 'observations', format: 'json', offset })));
+    const pipeline = await Promise.all(offsets.map(offset =>
+      orchestrator.search({ ...args, searchType: 'observations', offset })));
+    expect(unified.flatMap(page => page.observations.map((row: { id: number }) => row.id))).toEqual(expected);
+    expect(pipeline.flatMap(page => page.results.observations.map(row => row.id))).toEqual(expected);
+  });
+
+  it('retains the requested semantic budget for a single corpus build', async () => {
+    const { orchestrator } = fixture({ count: 110, observationsOnly: true });
+    const builder = new CorpusBuilder(store, orchestrator, {} as CorpusStore);
+    const corpus = await builder.build('fixture', '', { query: 'SemanticOnly', limit: 105 }, { writeFile: false });
+    expect(corpus.observations).toHaveLength(105);
+  });
+
+  it('keeps reciprocal-rank fusion stable when a deeper page reaches semantic rank 101', async () => {
+    const { manager, orchestrator } = fixture({ count: 101, observationsOnly: true });
+    store.db.run("UPDATE observations SET title = 'Exactmatch' WHERE id IN (1, 101)");
+    const args = { query: 'Exactmatch', project: 'auth-service', orderBy: 'relevance' };
+    const pages = [{ offset: 0, limit: 2 }, { offset: 2, limit: 50 }];
+    const expected = [1, 101, ...Array.from({ length: 50 }, (_, index) => index + 2)];
+    const unified = await Promise.all(pages.map(page =>
+      manager().search({ ...args, ...page, type: 'observations', format: 'json' })));
+    const pipeline = await Promise.all(pages.map(page =>
+      orchestrator.search({ ...args, ...page, searchType: 'observations' })));
+    expect(unified.flatMap(page => page.observations.map((row: { id: number }) => row.id))).toEqual(expected);
+    expect(pipeline.flatMap(page => page.results.observations.map(row => row.id))).toEqual(expected);
+  });
+
   for (const orderBy of ['relevance', 'date_asc', 'date_desc'] as const) {
     for (const ties of [false, true]) {
       it(`pages the observation-only HTTP endpoint in ${orderBy}, timestamp ties=${ties}`, async () => {

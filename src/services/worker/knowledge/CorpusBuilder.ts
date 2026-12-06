@@ -58,7 +58,7 @@ export class CorpusBuilder {
     // search applies to date-less semantic queries would shrink it on every rebuild.
     searchArgs.ignoreDefaultRecencyWindow = true;
 
-    const searchResult = await this.searchOrchestrator.search(searchArgs);
+    const searchResult = await this.searchOrchestrator.search(searchArgs, { unpaged: true });
 
     const observationIds = (searchResult.results.observations || []).map(
       (obs: { id: number }) => obs.id

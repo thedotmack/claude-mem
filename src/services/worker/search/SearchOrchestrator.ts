@@ -89,15 +89,15 @@ export class SearchOrchestrator {
     }
   }
 
-  async search(args: any): Promise<StrategySearchResult> {
+  async search(args: any, { unpaged = false } = {}): Promise<StrategySearchResult> {
     const options = this.normalizeParams(args);
     assertSearchHasQueryOrFilter(options);
 
-    return await this.executeWithFallback(options);
+    return await this.executeWithFallback(options, unpaged);
   }
 
   /** Shared semantic candidate selection; callers retain their own fallback/formatting. */
-  async searchVector(options: StrategySearchOptions): Promise<StrategySearchResult> {
+  async searchVector(options: StrategySearchOptions, { unpaged = false } = {}): Promise<StrategySearchResult> {
     if (!this.vectorSearch) throw new MeaningSearchUnavailableError('Search by meaning is off');
     const {
       query, searchType, obsType, concepts, files, project, projects, platformSource,
@@ -117,8 +117,14 @@ export class SearchOrchestrator {
       const ids = this.sessionSearch.getVectorScopeIds(kind, { ...sqlOptions, dateRange, ...observationFilters });
       if (ids) allowedIds.set(kind, ids);
     }
+    // Date ordering works within a fixed semantic shortlist. Sorting every
+    // indexed record by date would admit unrelated rows regardless of score.
+    // Corpus builds keep their existing one-shot budget.
+    const candidateCount = keepCandidateWindow ? Infinity
+      : orderBy === 'relevance' || unpaged ? vectorCandidateCount(offset, limit)
+        : SEARCH_CONSTANTS.SEMANTIC_DATE_CANDIDATES;
     const hits = query
-      ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, vectorCandidateCount(offset, limit))
+      ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, candidateCount)
       : [];
     const ids: Record<DocKind, number[]> = { observation: [], summary: [], prompt: [] };
     for (const hit of hits) {
@@ -146,7 +152,8 @@ export class SearchOrchestrator {
   }
 
   private async executeWithFallback(
-    options: NormalizedParams
+    options: NormalizedParams,
+    unpaged: boolean,
   ): Promise<StrategySearchResult> {
     // Both legs resolve the same one-hop project scope.
     const readKeys = projectReadKeysFor(this.sessionStore, options.project, options.projects);
@@ -167,7 +174,7 @@ export class SearchOrchestrator {
         vectorResult = await this.searchVector({
           ...candidateOptions,
           keepCandidateWindow: options.orderBy === 'relevance',
-        });
+        }, { unpaged });
       } catch (error) {
         if (!(error instanceof MeaningSearchUnavailableError)) throw error;
         logger.debug('SEARCH', 'Search by meaning unavailable for this query', { timedOut: error.timedOut });
@@ -197,17 +204,15 @@ export class SearchOrchestrator {
    * identifier the embedding ranks badly still reaches the page (#6539), and a
    * category the vector leg left empty takes the keyword order alone.
    *
-   * `vectorResult` holds the whole candidate window (`keepCandidateWindow`),
-   * and the keyword leg reads KEYWORD_LEG_CANDIDATES rows or to the page end
-   * (`options.limit`), whichever is more. So a row both legs rank just below a
-   * small page still reaches it, and the fused order does not change with the
-   * page. The keyword leg applies the row filters and an explicit date range.
+   * Fuse complete rankings before slicing pages. Even a low-ranked keyword
+   * match can change the order of the highest-ranked semantic matches.
+   * The keyword leg applies the row filters and an explicit date range.
    *
    * A typed search reads keyword matches of any age. Per-prompt injection
    * sets `keywordRecencyWindow`, so a row nobody
    * asked for keeps the semantic window. `keepSemanticWindow` is for a request
-   * that omitted its limit: a category keeps at least as many rows as the
-   * vector leg ranked for it.
+   * that omitted its limit: a category retains its usual semantic result
+   * budget when the vector leg has enough matches.
    */
   async fuseWithKeywordMatches(
     options: StrategySearchOptions,
@@ -219,17 +224,22 @@ export class SearchOrchestrator {
     const dateRange = keywordRecencyWindow && !options.dateRange
       && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
       ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
+    const semantic = vectorResult.results;
+    const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
+    const semanticRows = requested.some(category => semantic[category].length > 0);
     const keyword = await this.sqliteStrategy.search({
       ...options, dateRange, orderBy: 'relevance', offset: 0,
-      limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
+      // SQLite LIMIT -1 reads the whole leg when its ranks can affect fusion.
+      limit: semanticRows ? -1 : limit,
     });
 
-    const semantic = vectorResult.results;
     const fuse = <T extends { id: number; created_at_epoch: number }>(
       category: SearchCategory, semanticRows: T[], keywordRows: T[]
     ): T[] => isCategoryRequested(options.searchType, category)
       ? fuseByReciprocalRank([semanticRows, keywordRows])
-        .slice(0, keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit)
+        .slice(0, keepSemanticWindow
+          ? Math.max(limit, Math.min(semanticRows.length, vectorCandidateCount(0, limit)))
+          : limit)
       : semanticRows;
     const results: SearchResults = {
       observations: fuse('observations', semantic.observations, keyword.results.observations),
@@ -237,9 +247,7 @@ export class SearchOrchestrator {
       prompts: fuse('prompts', semantic.prompts, keyword.results.prompts),
     };
 
-    const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
     const keywordRows = requested.some(category => keyword.results[category].length > 0);
-    const semanticRows = requested.some(category => semantic[category].length > 0);
     return {
       results,
       usedVector: true,

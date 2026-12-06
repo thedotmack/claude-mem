@@ -159,7 +159,7 @@ it('drops distances above the cutoff before fusing keyword rows', async () => {
   expect(result.observations.map((row: { id: number }) => row.id)).toEqual([literal, best]);
 });
 
-it('uses max(100, 2 × (offset + limit)) and restricts candidates before ranking', async () => {
+it('restricts candidates before ranking independently of page size', async () => {
   const remote = save('Closer but out of scope', [aligned], { project: 'other', type: 'bugfix', files: ['a.ts'], concepts: ['cache'] });
   const wrongType = save('Wrong type', [aligned], { files: ['a.ts'], concepts: ['cache'] });
   const allowed = save('In scope', [orthogonal], { type: 'bugfix', files: ['a.ts'], concepts: ['cache'] });
@@ -169,7 +169,7 @@ it('uses max(100, 2 × (offset + limit)) and restricts candidates before ranking
   const result = await manager.search({ ...args, limit: 5 });
   await manager.search({ ...args, offset: '75', limit: '25' });
   expect(result.observations.map((row: { id: number }) => row.id)).toEqual([allowed]);
-  expect(score.mock.calls.map(call => call[2])).toEqual([100, 200]);
+  expect(score.mock.calls.map(call => call[2])).toEqual([Infinity, Infinity]);
   const scope = score.mock.calls[0][1].allowedIds?.get('observation');
   expect(scope).toEqual(new Set([allowed]));
   expect(scope?.has(remote) || scope?.has(wrongType)).toBe(false);
