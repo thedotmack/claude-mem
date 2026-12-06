@@ -5,7 +5,7 @@ import type { Settings } from '../types';
 import { openAICompatPresetOption } from '../constants/openai-compat-presets';
 import { formatCount } from '../utils/formatters';
 import { isClaudeMemObserverBaseUrl } from '../utils/observer-endpoint';
-import { outOfRange, settingOptionLabel } from '../utils/settings-form';
+import { settingOptionLabel } from '../utils/settings-form';
 import { InlineConfirm } from './InlineConfirm';
 import { LockIcon, WarningIcon } from './icons';
 
@@ -85,8 +85,9 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
   const canReset = !locked && (field.secret ? isDraftEdit : metadata.defaults[settingKey] !== undefined && value !== defaultValue);
   const numeric = field.kind === 'number' || field.kind === 'count';
   const configured = metadata.configuredSecretKeys.includes(settingKey);
-  const error = issue ? formatSettingIssue(issue, t)
-    : numeric && isDraftEdit && outOfRange(value, settingKey) ? t('Enter a number within the stated range.') : null;
+  const clearable = metadata.clearableSecretKeys?.includes(settingKey);
+  const remaining = metadata.remainingSecretKeys?.includes(settingKey);
+  const error = issue ? formatSettingIssue(issue, t) : null;
   const props = {
     id: settingKey, 'aria-describedby': `${settingKey}-help${error ? ` ${settingKey}-error` : ''}`,
     'aria-invalid': !!error || undefined,
@@ -110,8 +111,9 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
     }
     case 'count':
     case 'number':
-      control = <input {...props} type="number" inputMode={field.kind === 'count' ? 'numeric' : 'decimal'}
-        step={field.kind === 'count' ? 1 : 'any'} min={field.min} max={field.max} disabled={locked} value={value}
+      // Keep incomplete input such as "1e" in the draft so it can be checked.
+      control = <input {...props} type="text" className="settings-number-input" inputMode={field.kind === 'count' ? 'numeric' : 'decimal'}
+        disabled={locked} value={value}
         placeholder={field.allowEmpty ? (defaultValue || t('Default')) : undefined}
         onChange={event => onChange(event.target.value === '' && !field.allowEmpty ? defaultValue : event.target.value)} />;
       break;
@@ -125,7 +127,7 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
             {t(settingOptionLabel(settingKey, option, values))}
           </option>)}
         </select>
-        {field.allowCustom && <input type="text" aria-label={t('Custom model ID')} disabled={locked}
+        {field.allowCustom && <input {...props} id={`${settingKey}-custom`} type="text" aria-label={t('Custom model ID')} disabled={locked}
           value={custom ? selected : ''} placeholder={t('Custom model ID')} onChange={event => onChange(event.target.value)} />}
       </>;
       break;
@@ -135,14 +137,15 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
         <p className="field-help" {...(fileOnly || hostedKey ? props : {})} tabIndex={fileOnly || hostedKey ? -1 : undefined}>{t(configured ? 'Credential configured' : 'Credential unconfigured')}</p>
         {!fileOnly && !hostedKey && <input {...props} type="password" autoComplete="new-password" spellCheck={false} disabled={locked} value={value}
           placeholder={t('Enter a replacement key')} onChange={event => event.target.value ? onChange(event.target.value) : onReset()} />}
-        {!locked && configured && !confirmClear && <button ref={clearButton} type="button" className="mem-textbtn" onClick={() => {
+        {!locked && clearable && !confirmClear && <button ref={clearButton} type="button" className="mem-textbtn" onClick={() => {
           rememberFocus.current = true;
           setConfirmClear(true);
         }}>{t('Clear credential')}</button>}
-        {!locked && confirmClear && <InlineConfirm question={t('Clear this credential when you save?')} confirmLabel={t('Clear credential')}
+        {!locked && clearable && confirmClear && <InlineConfirm question={t('Clear the key in settings.json when you save?')} confirmLabel={t('Clear credential')}
           busyLabel={t('Clear credential')} busy={false} onConfirm={() => { onChange(''); setConfirmClear(false); }}
           onCancel={() => setConfirmClear(false)} />}
-        {isDraftEdit && !value && <p className="field-help">{t('Credential will be cleared on Save.')}</p>}
+        {isDraftEdit && !value && <p className="field-help">{t('The key in settings.json will be cleared on Save.')}</p>}
+        {!locked && remaining && <p className="field-help">{t('Keys from the environment or a key pool remain configured.')}</p>}
       </>;
       break;
     case 'readonly': {

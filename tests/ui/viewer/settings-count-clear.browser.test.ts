@@ -74,8 +74,7 @@ const COUNT_FIELDS = [
       await evaluate(showSection(section));
       await settle();
       await evaluate(`${input(label)}.focus()`);
-      // DOM select() does not reliably select a number input's text, so use
-      // the browser's own editing command, as a user's select-all would.
+      // Use the browser's select-all and Backspace so clearing fires real input events.
       await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, commands: ['selectAll'] });
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 });
       await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });

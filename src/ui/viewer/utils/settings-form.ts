@@ -1,5 +1,5 @@
 import { providersMappedBySource } from '../../../shared/provider-by-source';
-import { SETTINGS_GROUPS, SETTINGS_SCHEMA, SETTING_KEYS, type PresetId, type SettingKey, type SettingsGroup, type SettingsMetadata } from '../../../shared/settings-schema';
+import { isValidNumericSetting, SETTINGS_GROUPS, SETTINGS_SCHEMA, SETTING_KEYS, type PresetId, type SettingIssue, type SettingKey, type SettingsGroup, type SettingsMetadata } from '../../../shared/settings-schema';
 import type { Locale } from '../../i18n';
 import type { Settings } from '../types';
 import { claudeProviderOptionLabel } from './claude-auth-method';
@@ -74,13 +74,11 @@ export function changedSettingKeys(form: Settings, saved: Settings): SettingKey[
   }).sort();
 }
 
-export function outOfRange(value: string, key: SettingKey): boolean {
+export function numericSettingIssue(value: string, key: SettingKey): SettingIssue | undefined {
   const field = SETTINGS_SCHEMA[key];
-  if (field.kind !== 'count' && field.kind !== 'number') return false;
-  if (value === '') return !field.allowEmpty;
-  const number = Number(value);
-  return !Number.isFinite(number) || (field.kind === 'count' && !Number.isInteger(number))
-    || number < field.min || (field.max !== undefined && number > field.max);
+  if ((field.kind !== 'count' && field.kind !== 'number') || isValidNumericSetting(key, value)) return;
+  const { min, max } = field;
+  return { key, code: 'range', params: max === undefined ? { min } : { min, max } };
 }
 
 export type PresetChange = { key: SettingKey; before: string; after: string };

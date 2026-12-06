@@ -1,7 +1,7 @@
 import React, { useState, useId, useLayoutEffect, useRef } from 'react';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
-import { isSettingKey, SETTINGS_SCHEMA, SETTING_KEYS, PRESET_IDS, type PresetId, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
+import { isSettingKey, SETTINGS_SCHEMA, SETTING_KEYS, PRESET_IDS, type PresetId, type SettingIssue, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
 import type { SaveOutcome, SaveStatus } from '../hooks/useSettings';
 import { replaceAddress, type SettingsDraft } from '../hooks/useSettingsDraft';
 import type { Settings } from '../types';
@@ -13,7 +13,7 @@ import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { formatCount, formatShortTime } from '../utils/formatters';
-import { SETTINGS_SECTIONS, findSettingKeys, presetDiff, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
+import { SETTINGS_SECTIONS, findSettingKeys, numericSettingIssue, presetDiff, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
 import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 
@@ -247,19 +247,22 @@ export function SettingsPage({
   const showRestart = isLoaded && !isMetadataRefreshing && !!metadata?.restartPendingKeys.length && isLocalWorkerOrigin();
   const restartDisabled = isDirty || isSaving;
   const showFailure = !isSaving && saveStatus !== draft.setAsideFailure;
-  const issues = showFailure ? saveStatus.issues ?? [] : [];
+  const reportedIssues = showFailure ? saveStatus.issues ?? [] : [];
   const staleKeys = changedKeys.filter(key =>
-    metadata?.envOverriddenKeys.includes(key) || issues.some(issue => issue.key === key && issue.code === 'env-overridden'));
-  const issueByKey = new Map(issues.map(issue => [issue.key, issue]));
+    metadata?.envOverriddenKeys.includes(key) || reportedIssues.some(issue => issue.key === key && issue.code === 'env-overridden'));
+  const numericIssues = changedKeys.flatMap(key => numericSettingIssue(formState[key] ?? '', key) ?? []);
+  const staleIssues = staleKeys.map((key): SettingIssue => ({ key, code: 'env-overridden', params: {} }));
+  const saveBlocked = staleIssues.length > 0 || numericIssues.length > 0;
+  const issueByKey = new Map([
+    ...numericIssues, ...reportedIssues.filter(issue => issue.code !== 'env-overridden'), ...staleIssues,
+  ].map(issue => [issue.key, issue]));
   const fieldVisible = (key: SettingKey) => settingVisible(key, formState);
-  const hiddenIssues = issues.filter(({ key, code }) => {
-    if (code === 'env-overridden' && !staleKeys.some(stale => stale === key)) return false;
-    return !isSettingKey(key) || activeSection !== SETTINGS_SCHEMA[key].group || !fieldVisible(key);
-  });
+  const hiddenIssues = [...issueByKey.values()].filter(({ key }) =>
+    !isSettingKey(key) || activeSection !== SETTINGS_SCHEMA[key].group || !fieldVisible(key));
   const failureWords = showFailure ? SAVE_OUTCOME_WORDS[saveStatus.outcome]?.(t) ?? null : null;
 
   const handleSave = () => {
-    if (isLoaded && isDirty && !staleKeys.length) onSave(formState);
+    if (isLoaded && isDirty && !saveBlocked) onSave(formState);
   };
   const chooseCategory = (section: SettingsSection) => replaceAddress(settingsHash(section));
   const leaveByLink = (hash: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
@@ -269,16 +272,23 @@ export function SettingsPage({
   };
 
   const [query, setQuery] = useState('');
-  const [match, setMatch] = useState<SettingKey | null>(null);
+  const [selection, setSelection] = useState<{ key: SettingKey } | null>(null);
+  const focusedSelection = useRef<typeof selection>(null);
+  const match = selection?.key;
   const searchResults = findSettingKeys(query, locale, t);
   const mainRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => { mainRef.current?.scrollTo({ top: 0 }); }, [activeSection]);
   useLayoutEffect(() => {
-    if (!match || SETTINGS_SCHEMA[match].group !== activeSection) return;
+    if (!isLoaded || !selection || selection === focusedSelection.current || SETTINGS_SCHEMA[selection.key].group !== activeSection) return;
+    const match = selection.key;
     const control = document.getElementById(match);
-    const target = control?.matches(':disabled') ? control.closest<HTMLElement>('.form-field') : control;
-    (target ?? document.getElementById(`${match}-condition`))?.focus();
-  }, [match, activeSection]);
+    const field = control?.matches(':disabled') ? control.closest<HTMLElement>('.form-field') : control;
+    const target = field ?? document.getElementById(`${match}-condition`);
+    if (target) {
+      target.focus();
+      focusedSelection.current = selection;
+    }
+  }, [selection, activeSection, isLoaded]);
 
   const footerState = settingsFooterState({ isLoaded, loadError, isSaving, changedCount: changedKeys.length, savedAt });
   const footerWords = loadError === 'HTTP 404' && settingsLoaded
@@ -329,12 +339,12 @@ export function SettingsPage({
           <h1 className="mem-title" id={`${idPrefix}-title`} tabIndex={-1}>{t('Memory settings')}</h1>
           <label className="settings-search-label" htmlFor={`${idPrefix}-search`}>{t('Find a setting')}</label>
           <input id={`${idPrefix}-search`} className="mem-input settings-search-input" type="search"
-            value={query} onChange={event => { setQuery(event.target.value); setMatch(null); }} />
+            value={query} onChange={event => { setQuery(event.target.value); setSelection(null); }} />
           {query.trim() && <ul className="settings-search-results" aria-label={t('Matching settings')}>
             {!searchResults.length && <li>{t('No matching settings')}</li>}
             {searchResults.map(key => <li key={key}>
               <button type="button" className="mem-textbtn" data-setting-result={key} onClick={() => {
-                setMatch(key);
+                setSelection({ key });
                 chooseCategory(SETTINGS_SCHEMA[key].group);
               }}>{t(SETTINGS_SCHEMA[key].label)} <span>{t(SECTION_WORDS[SETTINGS_SCHEMA[key].group].title)}</span></button>
             </li>)}
@@ -357,7 +367,7 @@ export function SettingsPage({
                         onClick={event => {
                           if (!isPlainClick(event)) return;
                           event.preventDefault();
-                          setMatch(null);
+                          setSelection(null);
                           chooseCategory(section);
                         }}
                       >
@@ -373,7 +383,7 @@ export function SettingsPage({
             <div className="mem-formrow settings-category-select">
               <label htmlFor={categorySelectId}>{t('Settings category')}</label>
               <select id={categorySelectId} className="mem-select" value={activeSection}
-                onChange={event => { setMatch(null); chooseCategory(event.target.value as SettingsSection); }}>
+                onChange={event => { setSelection(null); chooseCategory(event.target.value as SettingsSection); }}>
                 {SETTINGS_SECTIONS.map(section => <option key={section} value={section}>{categoryLabel(section, imagesKeptHint, t)}</option>)}
               </select>
             </div>
@@ -454,7 +464,7 @@ export function SettingsPage({
               className="mem-btn mem-btn--primary save-btn"
               onClick={handleSave}
               disabled={isSaving || !isLoaded}
-              aria-disabled={!isDirty || staleKeys.length > 0 || undefined}
+              aria-disabled={!isDirty || saveBlocked || undefined}
               aria-describedby={footerLineId}
             >
               {isSaving ? t('Saving...') : t('Save settings')}
@@ -488,14 +498,7 @@ export function SettingsPage({
                 {failureWords && footerState !== 'saving' && (
                   <span className="error">
                     {failureWords}
-                    {hiddenIssues.length > 0 && <ul className="settings-issue-summary">
-                      {hiddenIssues.map(issue => <li key={`${issue.key}-${issue.code}`}>
-                        {formatSettingIssue(issue, t)}{' '}
-                        {issue.code === 'env-overridden' && isSettingKey(issue.key) && <button type="button" className="mem-textbtn"
-                          onClick={() => { if (isSettingKey(issue.key)) discardSetting(issue.key); }}>{t('Discard edit')}</button>}
-                      </li>)}
-                    </ul>}
-                    {saveStatus.reason && !issues.length && (
+                    {saveStatus.reason && !reportedIssues.length && (
                       <details className="settings-error-details">
                         <summary>{t('Details')}</summary>
                         <pre>{translateSettingsStatus(saveStatus.reason, t)}</pre>
@@ -503,6 +506,13 @@ export function SettingsPage({
                     )}
                   </span>
                 )}
+                {hiddenIssues.length > 0 && <ul className="settings-issue-summary error">
+                  {hiddenIssues.map(issue => <li key={issue.key}>
+                    {formatSettingIssue(issue, t)}{' '}
+                    {issue.code === 'env-overridden' && isSettingKey(issue.key) && <button type="button" className="mem-textbtn"
+                      onClick={() => { if (isSettingKey(issue.key)) discardSetting(issue.key); }}>{t('Discard edit')}</button>}
+                  </li>)}
+                </ul>}
               </div>
             </div>
           </div>

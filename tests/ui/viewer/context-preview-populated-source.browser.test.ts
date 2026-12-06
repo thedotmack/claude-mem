@@ -28,6 +28,7 @@ for (const source of ['codex', 'opencode']) {
         })();
       `);
     let report!: (value: unknown) => void;
+    let previewRequests = 0;
     const result = new Promise<unknown>(resolve => { report = resolve; });
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
       const url = new URL(request.url);
@@ -35,6 +36,7 @@ for (const source of ['codex', 'opencode']) {
       if (url.pathname === '/fixture.js') return scriptResponse(bundle);
       if (url.pathname === '/api/projects') return Response.json({ projects: ['project'], sources: [source], projectsBySource: { [source]: ['project'] } });
       if (url.pathname === '/api/context/preview') {
+        previewRequests++;
         await Bun.sleep(650);
         return new Response(`PREVIEW:${url.searchParams.get('platformSource')}:${url.searchParams.get('project')}`);
       }
@@ -46,6 +48,7 @@ for (const source of ['codex', 'opencode']) {
       chrome = launchChrome(server.url.href, { profilePrefix: 'cm-populated-preview-', extraFlags: UNTHROTTLED_TIMER_FLAGS });
       const value = await withTimeout(result, 30000, 'Browser timed out');
       expect(value).toEqual({ source, project: 'project', preview: `PREVIEW:${source}:project` });
+      expect(previewRequests).toBe(1);
     } finally {
       await chrome?.close(); server.stop(true);
     }

@@ -1826,11 +1826,11 @@
     .settings-page .form-field input:hover, .settings-page .form-field select:hover { border-color: var(--color-border-focus); }
     .settings-page .form-field--error input { border-color: var(--color-accent-error); }
     /* A number: its name and help at the start, the field at the end of the row (Codex's formrow). */
-    .settings-page .form-field:has(> input[type="number"]) { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 4px 20px; align-items: center; }
-    .settings-page .form-field:has(> input[type="number"]) > .form-field-label { grid-column: 1; grid-row: 1; }
-    .settings-page .form-field:has(> input[type="number"]) > input { grid-column: 2; grid-row: 1 / span 2; }
-    .settings-page .form-field:has(> input[type="number"]) > .field-help { grid-column: 1; grid-row: 2; }
-    .settings-page .form-field:has(> input[type="number"]) > .field-error { grid-column: 1 / -1; grid-row: 3; }
+    .settings-page .form-field:has(> .settings-number-input) { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 4px 20px; align-items: center; }
+    .settings-page .form-field:has(> .settings-number-input) > .form-field-label { grid-column: 1; grid-row: 1; }
+    .settings-page .settings-number-input { grid-column: 2; grid-row: 1 / span 2; }
+    .settings-page .form-field:has(> .settings-number-input) > .field-help { grid-column: 1; grid-row: 2; }
+    .settings-page .form-field:has(> .settings-number-input) > .field-error { grid-column: 1 / -1; grid-row: 3; }
     .settings-page .field-secret input { padding-right: 52px; }
     .settings-page .field-secret-toggle { width: 44px; height: 44px; border-radius: 0 8px 8px 0; }
     .settings-page .field-readonly input { padding-left: 38px; border-style: dashed; background: transparent; color: var(--color-text-secondary); font-family: var(--font-terminal); font-size: 14px; }
@@ -1895,7 +1895,7 @@
       .settings-preview-link-title { color: var(--color-text-primary); font-size: 16px; font-weight: 400; }
       .settings-preview-link .mem-textbtn { margin: 0 -5px 0 0; }
       .settings-category-heading p { font-size: 14px; }
-      .settings-page .form-field:has(> input[type="number"]) { grid-template-columns: minmax(0, 1fr) 100px; gap: 4px 12px; }
+      .settings-page .form-field:has(> .settings-number-input) { grid-template-columns: minmax(0, 1fr) 100px; gap: 4px 12px; }
       .settings-footer { margin-top: 20px; padding: 10px 0 12px; }
       .settings-footer .mem-footeracts { gap: 4px 12px; }
       .settings-page .settings-footer-state { flex-basis: 120px; }

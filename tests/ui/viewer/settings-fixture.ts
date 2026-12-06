@@ -101,6 +101,9 @@ export function serveSettingsFixture(options: {
       restartPendingKeys: [],
       configuredSecretKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret && typeof options.settings !== 'function'
         && Boolean(Object.getOwnPropertyDescriptor(options.settings, key)?.value)),
+      clearableSecretKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret && !SETTINGS_SCHEMA[key].fileOnly
+        && typeof options.settings !== 'function' && Boolean(Object.getOwnPropertyDescriptor(options.settings, key)?.value)),
+      remainingSecretKeys: [],
     });
     if (path === '/api/chroma/status') return Response.json({ status: 'disabled' });
     return new Response(html, { headers: { 'Content-Type': 'text/html' } });
@@ -128,4 +131,33 @@ export async function connectLoadedSettings(chrome: OwnedChrome, url: string, ti
     }
     return page;
   } catch (error) { page.close(); throw error; }
+}
+
+/** Own the server as soon as it is created, even if Chrome or CDP fails. */
+export async function withSettingsFixture(
+  { server, ready }: ReturnType<typeof serveSettingsFixture>,
+  profilePrefix: string,
+  run: (page: Awaited<ReturnType<typeof connectToPage>>) => Promise<void>,
+  {
+    launch = launchSettingsFixture,
+    connect = (chrome: OwnedChrome, url: string) => connectToPage(chrome, url + SETTINGS_START_HASH),
+  } = {},
+): Promise<void> {
+  let chrome: OwnedChrome | undefined;
+  let page: Awaited<ReturnType<typeof connectToPage>> | undefined;
+  try {
+    chrome = await launch(server.url.href, ready, profilePrefix);
+    page = await connect(chrome, server.url.href);
+    await run(page);
+  } finally {
+    try {
+      page?.close();
+    } finally {
+      try {
+        await chrome?.close();
+      } finally {
+        server.stop(true);
+      }
+    }
+  }
 }

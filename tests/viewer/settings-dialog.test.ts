@@ -14,7 +14,7 @@ import { settingsKo } from '../../src/ui/i18n/settings-ko';
 import { settingsFr } from '../../src/ui/i18n/settings-fr';
 import type { Settings } from '../../src/ui/viewer/types';
 import {
-  SETTINGS_FOOTER_STATES, changedSettingKeys, outOfRange, settingsFooterState,
+  SETTINGS_FOOTER_STATES, changedSettingKeys, numericSettingIssue, settingsFooterState,
 } from '../../src/ui/viewer/utils/settings-form';
 import { previewFacts } from '../../src/ui/viewer/utils/settings-preview';
 
@@ -99,13 +99,15 @@ describe('the settings footer', () => {
 
 describe('number fields', () => {
   it('refuse what the worker refuses: outside the range, not a number, or a fraction where only whole numbers go', () => {
-    expect(outOfRange('0', 'CLAUDE_MEM_CONTEXT_SESSION_COUNT')).toBe(false); // the owner's saved value
-    expect(outOfRange('51', 'CLAUDE_MEM_CONTEXT_SESSION_COUNT')).toBe(true);
-    expect(outOfRange('', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBe(true);
-    expect(outOfRange('7.5', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBe(true);
-    expect(outOfRange('1.5', 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS')).toBe(false);
-    expect(outOfRange('0.5', 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS')).toBe(true);
-    expect(outOfRange('0', 'CLAUDE_MEM_SEARCH_MAX_DISTANCE')).toBe(false);
+    expect(numericSettingIssue('0', 'CLAUDE_MEM_CONTEXT_SESSION_COUNT')).toBeUndefined(); // the owner's saved value
+    expect(numericSettingIssue('51', 'CLAUDE_MEM_CONTEXT_SESSION_COUNT')).toBeDefined();
+    expect(numericSettingIssue('', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBeDefined();
+    expect(numericSettingIssue('7.5', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBeDefined();
+    expect(numericSettingIssue('1e2', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBeDefined();
+    expect(numericSettingIssue('100', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBeUndefined();
+    expect(numericSettingIssue('1.5', 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS')).toBeUndefined();
+    expect(numericSettingIssue('0.5', 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS')).toBeDefined();
+    expect(numericSettingIssue('0', 'CLAUDE_MEM_SEARCH_MAX_DISTANCE')).toBeUndefined();
   });
 
   it('uses schema bounds to accept the same values in the form and on the worker', () => {

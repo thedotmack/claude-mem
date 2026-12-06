@@ -486,6 +486,8 @@ const previewOf = (project: string, rows: number) => [
 ].join('\n');
 
 (chromeExecutablePath ? it : it.skip)('names the source and project it previews, and never pairs a new choice with the old preview\'s counts', async () => {
+  let releaseAlpha!: () => void;
+  const alphaHeld = new Promise<void>(resolve => { releaseAlpha = resolve; });
   let releaseBeta!: () => void;
   const betaHeld = new Promise<void>(resolve => { releaseBeta = resolve; });
   const previewReads: string[] = [];
@@ -498,6 +500,7 @@ const previewOf = (project: string, rows: number) => [
       if (url.pathname !== '/api/context/preview') return undefined;
       const project = url.searchParams.get('project') ?? '';
       previewReads.push(`${url.searchParams.get('platformSource') ?? 'all'}:${project}`);
+      if (project === 'alpha') await alphaHeld;
       if (project === 'beta') await betaHeld;
       return new Response(previewOf(project, project === 'beta' ? 3 : 2));
     },
@@ -522,6 +525,7 @@ const previewOf = (project: string, rows: number) => [
       loading: document.querySelector('.context-preview-loading')?.textContent ?? null,
     })`);
     const waiting = await evaluate(`document.querySelector('.context-preview-size').textContent`);
+    releaseAlpha();
     await until(page, `/^2 observations · /.test(document.querySelector('.context-preview-size').textContent)`, 'The first preview');
     const pageWords = await evaluate(`({
       firstSource: ${selects}[0].options[0].textContent,
@@ -562,6 +566,7 @@ const previewOf = (project: string, rows: number) => [
     expect(arrived).toEqual({ name: 'Saved context preview: claude · beta', choice: ['claude', 'beta'], size: expect.stringMatching(/^3 observations · \d+ characters$/), loading: null });
     expect(allSources).toEqual({ name: 'Saved context preview: All sources · beta', choice: ['', 'beta'], size: expect.stringMatching(/^3 observations · \d+ characters$/), loading: null });
   } finally {
+    releaseAlpha();
     releaseBeta(); page?.close(); await chrome?.close(); server.stop(true);
   }
 }, 80000);

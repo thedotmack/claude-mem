@@ -114,7 +114,23 @@ export function useSettingsDraft(
   const onSettingsPages = isSettingsRoute(route);
   const focusAfterQuestionRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => { setValues(settings); }, [settings]);
+  const previousSettings = useRef(settings);
+  const previousSave = useRef(saveStatus);
+  useLayoutEffect(() => {
+    const previous = previousSettings.current;
+    const justSaved = saveStatus !== previousSave.current && saveStatus.outcome === 'saved';
+    previousSettings.current = settings;
+    previousSave.current = saveStatus;
+    if (justSaved) setValues(settings);
+    else if (settings !== previous) {
+      // A refreshed effective value updates the baseline. Edits still need
+      // an explicit discard before they give way to an environment override.
+      setValues(current => ({
+        ...settings,
+        ...Object.fromEntries(changedSettingKeys(current, previous).map(key => [key, current[key]])),
+      }));
+    }
+  }, [settings, saveStatus]);
 
   const changedKeys = useMemo(() => changedSettingKeys(values, settings), [values, settings]);
   const isDirty = changedKeys.length > 0;

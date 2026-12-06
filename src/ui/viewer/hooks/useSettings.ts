@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { Settings } from '../types';
-import { SETTINGS_SCHEMA, SETTING_KEYS, type SettingIssue, type SettingsMetadata } from '../../../shared/settings-schema';
+import { isSettingKey, SETTINGS_SCHEMA, SETTING_KEYS, type SettingIssue, type SettingsMetadata } from '../../../shared/settings-schema';
 import { API_ENDPOINTS } from '../constants/api';
 import { readSettingsSaveFailure } from '../utils/save-error';
 
@@ -109,9 +109,18 @@ function normalizeSettings(data: Record<string, unknown>): Settings {
     if (typeof value === 'string') return [[key, value]];
     if (typeof value === 'number' || typeof value === 'boolean') return [[key, String(value)]];
     if (key === 'CLAUDE_MEM_PROVIDER_BY_SOURCE' && value && typeof value === 'object') return [[key, JSON.stringify(value)]];
+    if (key === 'CLAUDE_MEM_OPENROUTER_MODEL' && Array.isArray(value)) {
+      return [[key, value.filter(model => typeof model === 'string').join(', ')]];
+    }
     return [];
   });
   return withoutSecretFields(Object.fromEntries(entries));
+}
+
+async function fetchSettings(signal: AbortSignal): Promise<Settings> {
+  const response = await fetch(API_ENDPOINTS.SETTINGS, { signal, cache: 'no-store' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return normalizeSettings(await response.json());
 }
 
 export function useSettings() {
@@ -128,14 +137,10 @@ export function useSettings() {
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch(API_ENDPOINTS.SETTINGS, { signal: controller.signal })
-      .then(async res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
+    fetchSettings(controller.signal)
       .then(data => {
         if (controller.signal.aborted) return;
-        setSettings(normalizeSettings(data));
+        setSettings(data);
         setIsLoaded(true);
       })
       .catch(error => {
@@ -151,8 +156,21 @@ export function useSettings() {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();
       })
-      .then((data: SettingsMetadata) => {
+      .then(async (data: SettingsMetadata) => {
         if (controller.signal.aborted) return;
+        const overrides = data.envOverriddenKeys.filter(key => isSettingKey(key) && !SETTINGS_SCHEMA[key].secret);
+        if (metadataAttempt > 0 && overrides.length) {
+          const effective = await fetchSettings(controller.signal);
+          if (controller.signal.aborted) return;
+          setSettings(previous => {
+            const next = { ...previous };
+            for (const key of overrides) {
+              if (effective[key] === undefined) delete next[key];
+              else next[key] = effective[key];
+            }
+            return next;
+          });
+        }
         setMetadata(data);
         setMetadataLoadError(null);
       })
