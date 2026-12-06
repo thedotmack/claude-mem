@@ -717,13 +717,13 @@ export class SessionSearch {
   ): string {
     switch (orderBy) {
       case 'relevance':
-        return hasFTS ? `ORDER BY ${ftsTable}.rank ASC` : `ORDER BY ${epoch} DESC`;
+        return hasFTS ? `ORDER BY ${ftsTable}.rank ASC, o.id DESC` : `ORDER BY ${epoch} DESC, o.id DESC`;
       case 'date_desc':
         return `ORDER BY ${epoch} DESC, o.id DESC`;
       case 'date_asc':
         return `ORDER BY ${epoch} ASC, o.id ASC`;
       default:
-        return `ORDER BY ${epoch} DESC`;
+        return `ORDER BY ${epoch} DESC, o.id DESC`;
     }
   }
 
@@ -911,7 +911,7 @@ export class SessionSearch {
         ? `ORDER BY ${epoch} ASC, s.id ASC`
         : orderBy === 'date_desc'
           ? `ORDER BY ${epoch} DESC, s.id DESC`
-          : 'ORDER BY session_summaries_fts.rank ASC';
+          : 'ORDER BY session_summaries_fts.rank ASC, s.id DESC';
 
       const sql = `
         SELECT s.*, s.discovery_tokens
@@ -1148,7 +1148,7 @@ export class SessionSearch {
       filterClause,
       SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
     ].filter(Boolean).join(' AND ');
-    const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
+    const orderClause = this.buildOrderClause(orderBy, false);
 
     const observationsSql = `
       SELECT o.*, o.discovery_tokens

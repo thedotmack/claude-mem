@@ -492,6 +492,33 @@ it('requires both viewer keyword terms and allows them in different columns', as
   expect(observations).toMatchObject([{ title: 'Deploy plan', narrative: 'Quota approved', matchedBy: 'keyword' }]);
 });
 
+it('pages all 50 same-timestamp observations when the trigram index becomes ready between pages', async () => {
+  const query = '東京都';
+  seed('tied', Array.from({ length: 50 }, (_, index) => [
+    'discovery', `${query} ${index + 1}`, oldest,
+  ]));
+  const expected = store.db.query<{ id: number }, []>(
+    "SELECT id FROM observations WHERE project = 'tied' ORDER BY id DESC",
+  ).all().map(row => row.id);
+  expect(expected).toHaveLength(50);
+
+  const base = `${url}?viewer=true&viewer_keyword_only=true&format=json&type=observations&query=${encodeURIComponent(query)}&limit=20`;
+  const page = async (offset: number) => {
+    const response = await fetch(`${base}&offset=${offset}`);
+    expect(response.status).toBe(200);
+    const { observations } = await response.json();
+    return observations.map((row: { id: number }) => row.id);
+  };
+
+  const first = await page(0);
+  await new SessionSearch(store.db).initializeMemorySubstringIndexes();
+  expect(indexedMemorySubstringClause(store.db, 'observations', 'o', query, true).clause)
+    .toContain('observation_substring_fts');
+  const second = await page(20);
+  const third = await page(40);
+  expect([...first, ...second, ...third]).toEqual(expected);
+});
+
 it('pages all saved kinds in date and id order after rejecting trigram decoys', async () => {
   // The decoys supply both sampled trigrams and pass LIKE '%ab_p%', but İ
   // folds to i + combining dot, so the full substring doesn't match.
