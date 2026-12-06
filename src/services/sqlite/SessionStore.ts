@@ -4297,7 +4297,7 @@ export class SessionStore {
    * publishing here could otherwise expose a prompt that later rolls back. */
   private promptCommitted(reason: string, sessionDbId: number | null, id: number): void {
     if (this.db.inTransaction) return;
-    this.onSearchDocumentSaved?.('prompt', id);
+    this.notifySearchDocumentSaved('prompt', id);
     const session = sessionDbId === null ? null : this.db.prepare('SELECT project FROM sdk_sessions WHERE id = ?')
       .get(sessionDbId) as { project: string } | null;
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
@@ -4425,8 +4425,10 @@ export class SessionStore {
   /** An explicit workspace import authorizes exactly the validated native turn for the connected account. */
   importWorkspaceSyncPrompt(prompt: Parameters<SessionStore['importTranscriptUserPrompt']>[0], account: string): number | null {
     if (!account.trim()) throw new Error('A connected Cloud Sync account is required');
-    return this.db.transaction(() => {
+    let inserted = false;
+    const savedId = this.db.transaction(() => {
       const result = this.importTranscriptUserPrompt(prompt);
+      inserted = result.reason === 'new';
       const id = result.promptRowId ?? result.hookRowId;
       if (id === undefined) return null;
       const row = this.db.prepare(`SELECT workspace_sync_account, origin_device_id FROM user_prompts
@@ -4444,6 +4446,8 @@ export class SessionStore {
       this.db.prepare("DELETE FROM sync_launch_exclusions WHERE kind = 'prompt' AND origin_local_id = ?").run(String(id));
       return id;
     }).immediate();
+    if (inserted && savedId !== null) this.notifySearchDocumentSaved('prompt', savedId);
+    return savedId;
   }
 
   /** Only the normal validated push acknowledgment stamps an approved, previously queued native row. */
@@ -4701,7 +4705,7 @@ export class SessionStore {
       timestampEpoch
     );
     const id = Number(result.lastInsertRowid);
-    if (!this.db.inTransaction) this.onSearchDocumentSaved?.('summary', id);
+    this.notifySearchDocumentSaved('summary', id);
     emitContextInvalidation({ projects: [project] }, 'storeSummary');
 
     return {
@@ -5058,9 +5062,19 @@ export class SessionStore {
 
   /** A caller wrapping the store in a transaction calls this after its outer commit. */
   notifySearchDocumentsSaved(observationIds: readonly number[], summaryId: number | null = null): void {
-    if (this.db.inTransaction || !this.onSearchDocumentSaved) return;
-    for (const id of observationIds) this.onSearchDocumentSaved('observation', id);
-    if (summaryId !== null) this.onSearchDocumentSaved('summary', summaryId);
+    for (const id of observationIds) this.notifySearchDocumentSaved('observation', id);
+    if (summaryId !== null) this.notifySearchDocumentSaved('summary', summaryId);
+  }
+
+  private notifySearchDocumentSaved(kind: DocKind, id: number): void {
+    if (this.db.inTransaction) return;
+    try {
+      this.onSearchDocumentSaved?.(kind, id);
+    } catch (error) {
+      // The row is already committed. Let the caller acknowledge the save.
+      logger.warn('SEARCH', 'Could not notify the search index of a committed document', { kind, id },
+        error instanceof Error ? error : undefined);
+    }
   }
 
   /**
@@ -5668,7 +5682,7 @@ export class SessionStore {
       typeof summary.merged_into_project === 'string' ? summary.merged_into_project : null
     );
     const id = Number(result.lastInsertRowid);
-    if (!this.db.inTransaction) this.onSearchDocumentSaved?.('summary', id);
+    this.notifySearchDocumentSaved('summary', id);
     emitContextInvalidation({ projects: importedRowProjects(summary) }, 'importSessionSummary');
 
     return { imported: true, id };
@@ -5803,7 +5817,7 @@ export class SessionStore {
       if (dedup.enabled) this.maintainDedupOnInsert(obs.project, id, saved.title, dedup);
       return id;
     })();
-    if (!this.db.inTransaction) this.onSearchDocumentSaved?.('observation', importedId);
+    this.notifySearchDocumentSaved('observation', importedId);
     emitContextInvalidation({ projects: importedRowProjects(obs) }, 'importObservation');
 
     return { imported: true, id: importedId };

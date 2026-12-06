@@ -64,6 +64,7 @@ let cloudNotifies: number;
 let confirmed: number;
 let confirmHook: () => void;
 let indexNotices: Array<{ kind: DocKind; id: number; inTransaction: boolean; links: number }>;
+let indexNotificationError: Error | undefined;
 
 beforeAll(async () => {
   const make = (color: typeof RED) => sharp({ create: { width: 320, height: 180, channels: 3, background: color } }).png().toBuffer();
@@ -77,10 +78,12 @@ beforeEach(() => {
   mkdirSync(join(dir, 'project'));
   db = new Database(':memory:');
   indexNotices = [];
+  indexNotificationError = undefined;
   sessions = new SessionStore(db, {
-    onSearchDocumentSaved: (kind, id) => indexNotices.push({
-      kind, id, inTransaction: db.inTransaction, links: count('SELECT COUNT(*) n FROM observation_media_links'),
-    }),
+    onSearchDocumentSaved: (kind, id) => {
+      if (indexNotificationError) throw indexNotificationError;
+      indexNotices.push({ kind, id, inTransaction: db.inTransaction, links: count('SELECT COUNT(*) n FROM observation_media_links') });
+    },
   });
   media = new MediaStore(db, join(dir, 'data'));
   queued = [];
@@ -436,6 +439,19 @@ describe('linkage and durable results', () => {
     expect(rows('SELECT CAST(sync_rev AS TEXT) AS rev FROM observations').map(row => row.rev)).toEqual(['1', '1']);
     // The stored assistant turn has labels only.
     expect(rows('SELECT metadata FROM observations').every(row => !String(row.metadata).includes('base64'))).toBe(true);
+  });
+
+  it('confirms committed observations and media even if the search notification throws', async () => {
+    await ingest('index-notification-failure', redPng, bluePng);
+    indexNotificationError = new Error('fixture indexing notification failed');
+    chatReplies.push(reply(fixtureText('observation-with-refs.xml')));
+
+    await runTurn(pending(queued[0]), directConfig());
+
+    expect(chatBodies).toHaveLength(1);
+    expect(count('SELECT COUNT(*) n FROM observations')).toBe(2);
+    expect(count('SELECT COUNT(*) n FROM observation_media_links')).toBe(3);
+    expect(confirmed).toBe(1);
   });
 
   it('notifies the index after a summary from an image turn commits', async () => {

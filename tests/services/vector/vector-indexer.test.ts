@@ -80,6 +80,23 @@ it('indexes an observation when its save commits and re-embeds a changed narrati
   expect(loadVectorMatrix(store.db, model).values).toEqual(Int8Array.of(0, 127));
 });
 
+it('indexes a newly committed workspace import after startup backfill has finished', async () => {
+  seedObservation('Existing note', 'Body');
+  const embeddings = fakeEmbeddings();
+  indexer = new VectorIndexer(store.db, embeddings, model, { debounceMs: 1 });
+  indexer.start();
+  await waitFor(() => indexer!.progress().indexed === 1 && !indexer!.progress().running);
+
+  const id = store.importWorkspaceSyncPrompt({
+    platformSource: 'claude-code', contentSessionId: 'content', project: 'project',
+    nativePromptId: 'turn', promptText: 'Imported workspace question', createdAtEpoch: Date.now(),
+    hookMatchWindowMs: 0, claimedHookRowIds: new Set(),
+  }, 'account');
+  expect(id).not.toBeNull();
+  await waitFor(() => indexer!.progress().indexed === 2 && !indexer!.progress().running);
+  expect(embeddings.seen).toContain('Imported workspace question');
+});
+
 it('embeds a legacy observation whose only searchable field is text', async () => {
   store.db.run(`
     INSERT INTO observations (memory_session_id, project, type, text, created_at, created_at_epoch)
