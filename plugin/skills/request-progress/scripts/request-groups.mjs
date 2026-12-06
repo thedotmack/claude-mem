@@ -1554,12 +1554,19 @@ var init_SettingsDefaultsManager = __esm({
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
+        const legacySearchOptOut = process.env.CLAUDE_MEM_CHROMA_ENABLED === "false";
+        const finalize2 = (settings2, hasSavedSearchSetting = false) => this.finalizeSettings(
+          applyEnvOverrides && legacySearchOptOut && !hasSavedSearchSetting ? { ...settings2, CLAUDE_MEM_SEARCH_BY_MEANING: "false" } : settings2,
+          applyEnvOverrides
+        );
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
           if (!existsSync7(settingsPath)) {
             if (!options.readOnly) {
               try {
-                writeJsonFileAtomic(settingsPath, defaults, { mode: 384 });
+                const seeded = { ...defaults };
+                if (legacySearchOptOut) delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+                writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
                 for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
                 markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
                 warn("[SETTINGS] Created settings file with defaults:", settingsPath);
@@ -1567,7 +1574,7 @@ var init_SettingsDefaultsManager = __esm({
                 warn("[SETTINGS] Failed to create settings file, using in-memory defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
               }
             }
-            return this.finalizeSettings(defaults, applyEnvOverrides);
+            return finalize2(defaults);
           }
           const settingsData = readFileSync5(settingsPath, "utf-8");
           const settings2 = parseJsonWithBom(settingsData);
@@ -1733,11 +1740,11 @@ var init_SettingsDefaultsManager = __esm({
               result[key] = coercePersistedSettingValue(flatSettings[key]);
             }
           }
-          return this.finalizeSettings(result, applyEnvOverrides);
+          return finalize2(result, flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING !== void 0);
         } catch (error62) {
           warn("[SETTINGS] Failed to load settings, using defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          return this.finalizeSettings(defaults, applyEnvOverrides);
+          return finalize2(defaults);
         }
       }
     };
