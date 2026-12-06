@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runChromaCleanup } from '../../src/npx-cli/commands/chroma-cleanup.js';
@@ -60,12 +60,15 @@ it('preserves the index when previewing even with --yes', async () => {
   expect(existsSync(indexDir)).toBe(true);
 });
 
-it('reclaims a writer lock left by an exited legacy worker', async () => {
+it('leaves a dead-owner writer lock in place for legacy workers that may reclaim it', async () => {
   const legacy = Bun.spawn([process.execPath, '-e', 'process.exit(0)']);
   expect(await legacy.exited).toBe(0);
-  writeFileSync(join(indexDir, '.claude-mem-chroma-writer.lock'), JSON.stringify({ pid: legacy.pid }));
-  await runChromaCleanup(dataDir, { yes: true, dryRun: false });
-  expect(existsSync(indexDir)).toBe(false);
+  const lock = join(indexDir, '.claude-mem-chroma-writer.lock');
+  const original = JSON.stringify({ pid: legacy.pid });
+  writeFileSync(lock, original);
+  await expect(runChromaCleanup(dataDir, { yes: true, dryRun: false })).rejects.toThrow('legacy Chroma writer lock is present');
+  expect(readFileSync(lock, 'utf8')).toBe(original);
+  expect(existsSync(join(indexDir, 'index', 'sample.bin'))).toBe(true);
   expect(existsSync(database)).toBe(true);
 });
 

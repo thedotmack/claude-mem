@@ -1,11 +1,9 @@
 import { lstat, mkdtemp, open, readdir, rename, rm } from 'node:fs/promises';
-import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { resolveDataDir } from '../../shared/data-dir.js';
-import { isPidAlive } from '../../supervisor/process-registry.js';
 import { readableBytes } from '../utils/format-bytes.js';
 
 async function indexBytes(directory: string): Promise<number> {
@@ -74,21 +72,12 @@ export async function runChromaCleanup(
   try {
     const lock = await open(lockPath, 'wx').catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
-      const blocked = new Error(`The legacy Chroma writer lock is present at ${lockPath}. Stop the old worker before removing its index.`);
-      // A legacy worker killed during an upgrade leaves the lock behind.
-      const before = lstatSync(lockPath);
-      if (!before.isFile()) throw blocked;
-      let pid: unknown;
-      try {
-        pid = JSON.parse(readFileSync(lockPath, 'utf8'))?.pid;
-      } catch (cause) {
-        throw new Error(blocked.message, { cause });
-      }
-      if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || isPidAlive(pid)) throw blocked;
-      const after = lstatSync(lockPath);
-      if (after.dev !== before.dev || after.ino !== before.ino || after.mtimeMs !== before.mtimeMs) throw blocked;
-      unlinkSync(lockPath);
-      return open(lockPath, 'wx');
+      // A legacy worker reclaims a dead owner's lock by path and could remove a
+      // replacement lock created here. Treat every existing lock as held.
+      throw Object.assign(new Error(
+        `The legacy Chroma writer lock is present at ${lockPath}. Stop the old worker and confirm no legacy worker is running before removing a leftover lock and retrying.`,
+        { cause: error },
+      ), { code: error.code });
     });
     claimed = true;
     try {
