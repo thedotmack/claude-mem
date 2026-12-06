@@ -971,7 +971,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SEARCH_BY_MEANING_MIGRATION, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1014,6 +1014,7 @@ var init_SettingsDefaultsManager = __esm({
     ];
     raisedDefaultFailuresReported = /* @__PURE__ */ new Set();
     SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
+    SEARCH_DISTANCE_MIGRATION = "search-cosine-distance-migrated-v1";
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
@@ -1543,16 +1544,16 @@ var init_SettingsDefaultsManager = __esm({
         const value = this.get(key);
         return parseInt(value, 10);
       }
+      static environmentOverride(key) {
+        if (process.env[key] !== void 0 || key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return process.env[key];
+        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        return legacyMeaning === "true" || legacyMeaning === "false" ? legacyMeaning : void 0;
+      }
       static applyEnvOverrides(settings2) {
         const result = { ...settings2 };
-        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
-        if (legacyMeaning === "true" || legacyMeaning === "false") {
-          result.CLAUDE_MEM_SEARCH_BY_MEANING = legacyMeaning;
-        }
         for (const key of Object.keys(this.DEFAULTS)) {
-          if (process.env[key] !== void 0) {
-            result[key] = process.env[key];
-          }
+          const override = this.environmentOverride(key);
+          if (override !== void 0) result[key] = override;
         }
         return result;
       }
@@ -1569,6 +1570,7 @@ var init_SettingsDefaultsManager = __esm({
                 writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
                 for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
                 markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
                 warn("[SETTINGS] Created settings file with defaults:", settingsPath);
               } catch (error62) {
                 warn("[SETTINGS] Failed to create settings file, using in-memory defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
@@ -1732,6 +1734,28 @@ var init_SettingsDefaultsManager = __esm({
               }
             } else if (!options.readOnly) {
               markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+            }
+          }
+          if (!existsSync7(migrationMarkerPath(settingsPath, SEARCH_DISTANCE_MIGRATION))) {
+            const legacy = flatSettings.CLAUDE_MEM_SEARCH_MAX_DISTANCE;
+            const hasCutoff = typeof legacy === "number" || typeof legacy === "string" && legacy.trim() !== "";
+            if (hasCutoff) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_MAX_DISTANCE: defaults.CLAUDE_MEM_SEARCH_MAX_DISTANCE };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(settingsPath, hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings, { mode: 384 });
+                  markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+                  warn("[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:", settingsPath);
+                } catch (error62) {
+                  warn(
+                    "[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:",
+                    settingsPath,
+                    error62 instanceof Error ? error62.message : String(error62)
+                  );
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
             }
           }
           const result = { ...defaults };
