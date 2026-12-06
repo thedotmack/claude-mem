@@ -22,7 +22,7 @@ export class EmbeddingHostError extends Error {
 }
 
 interface PendingEmbedding {
-  timer: ReturnType<typeof setTimeout>;
+  timer?: ReturnType<typeof setTimeout>;
   resolve(vectors: Vectors): void;
   reject(error: Error): void;
 }
@@ -35,6 +35,7 @@ export class EmbeddingService {
   private nextId = 0;
   private host: HostProcess | null = null;
   private starting: Promise<HostProcess> | null = null;
+  private cancelStart?: (error: Error) => void;
   private retiring: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private runtimeDir: string | undefined;
@@ -47,6 +48,7 @@ export class EmbeddingService {
     idleMs?: number;
     requestTimeoutMs?: number;
     spawnHost?: (receive: ReceiveReply) => HostProcess;
+    ensureRuntime?: typeof ensureVectorRuntime;
   }) {}
 
   state(): MeaningSearchState {
@@ -59,11 +61,12 @@ export class EmbeddingService {
     return this.failure?.error.message;
   }
 
-  private expireFailure(): void {
+  private expireFailure(): EmbeddingHostError | undefined {
     if (!this.disposed && this.failure && Date.now() - this.failure.at >= LOAD_RETRY_MS) {
       this.failure = undefined;
       this.setState('standby');
     }
+    return this.failure?.error;
   }
 
   onStateChange(listener: (state: MeaningSearchState) => void): () => void {
@@ -92,8 +95,8 @@ export class EmbeddingService {
 
   private async request(input: EmbeddingHostInput): Promise<Vectors> {
     if (this.disposed) throw new Error('Embedding service was disposed');
-    this.expireFailure();
-    if (this.failure) throw this.failure.error;
+    const failure = this.expireFailure();
+    if (failure) throw failure;
     if (this.activeRequests[input.type] >= REQUEST_LIMITS[input.type]) throw new Error('Search model is busy');
     this.activeRequests[input.type]++;
     clearTimeout(this.idleTimer);
@@ -102,12 +105,9 @@ export class EmbeddingService {
       if (this.host !== host) throw this.failure?.error ?? new Error('Embedding service was disposed');
       const request: EmbeddingHostRequest = { ...input, id: ++this.nextId };
       return await new Promise((resolve, reject) => {
-        // This covers host processing, including a cold model load. It outlives
-        // an individual search's shorter wait for a result.
-        const timer = setTimeout(() => this.fail(new Error('Embedding host exceeded its processing deadline')),
-          this.options.requestTimeoutMs ?? HOST_REQUEST_TIMEOUT_MS);
-        timer.unref();
-        this.pending.set(request.id, { timer, resolve, reject });
+        const pending = { resolve, reject };
+        this.pending.set(request.id, pending);
+        this.armProcessingDeadline(pending);
         try {
           host.send(request);
         } catch (error) {
@@ -121,9 +121,13 @@ export class EmbeddingService {
 
   private async getHost(): Promise<HostProcess> {
     if (this.host) return this.host;
-    this.starting ??= this.startHost().catch(error => {
-      throw this.fail(error);
-    }).finally(() => { this.starting = null; });
+    this.starting ??= new Promise<HostProcess>((resolve, reject) => {
+      this.cancelStart = reject;
+      void this.startHost().then(resolve, error => reject(this.fail(error)));
+    }).finally(() => {
+      this.cancelStart = undefined;
+      this.starting = null;
+    });
     return this.starting;
   }
 
@@ -140,7 +144,7 @@ export class EmbeddingService {
     } else {
       if (!this.runtimeDir) {
         this.setState('installing');
-        const runtime = await ensureVectorRuntime();
+        const runtime = await (this.options.ensureRuntime ?? ensureVectorRuntime)();
         if (!runtime.ok) throw new Error(runtime.reason);
         this.runtimeDir = runtime.dir;
       }
@@ -176,8 +180,16 @@ export class EmbeddingService {
 
   private receiveReply(reply: EmbeddingHostReply, host: HostProcess): void {
     if (this.host !== host) return;
+    if (reply.type === 'downloading') {
+      for (const pending of this.pending.values()) this.armProcessingDeadline(pending);
+      return;
+    }
     const pending = this.pending.get(reply.id);
     if (!pending) return;
+    if (reply.type === 'processing') {
+      this.armProcessingDeadline(pending);
+      return;
+    }
     if (reply.type === 'error') {
       this.fail(new Error(reply.message));
       return;
@@ -187,6 +199,15 @@ export class EmbeddingService {
     if (this.pending.size === 0) this.scheduleIdle();
     this.setState('ready');
     pending.resolve(reply.vectors);
+  }
+
+  private armProcessingDeadline(pending: PendingEmbedding): void {
+    // Bound time without progress. A large transfer or document batch can
+    // legitimately take much longer than any one download or inference step.
+    clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => this.fail(new Error('Embedding host exceeded its processing deadline')),
+      this.options.requestTimeoutMs ?? HOST_REQUEST_TIMEOUT_MS);
+    pending.timer.unref();
   }
 
   private async resolveHostEntry(runtimeDir: string): Promise<string> {
@@ -249,7 +270,9 @@ export class EmbeddingService {
 
   async dispose(): Promise<void> {
     this.disposed = true;
-    this.rejectPending(new Error('Embedding service was disposed'));
+    const error = new Error('Embedding service was disposed');
+    this.cancelStart?.(error);
+    this.rejectPending(error);
     if (this.currentState === 'ready') this.setState('standby');
     await this.retireHost();
   }

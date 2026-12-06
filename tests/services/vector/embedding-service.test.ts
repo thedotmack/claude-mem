@@ -7,9 +7,19 @@ import { meaningSearchNotice, type MeaningSearchState } from '../../../src/ui/me
 const FAKE_HOST = `
   process.on('message', ({ id, text, texts }) => {
     if (text === 'crash') process.exit(17);
+    process.send({ type: 'processing', id });
     if (text === 'hang' || texts?.[0] === 'hang') return;
     const vectors = texts ? texts.map(() => [Float32Array.of(1)]) : [Float32Array.of(Number(text))];
-    if (text === '1') setTimeout(() => process.send({ type: 'result', id, vectors }), 25);
+    if (texts?.[0] === 'long' || texts?.[0] === 'download') {
+      let steps = 0;
+      const interval = setInterval(() => {
+        process.send(texts[0] === 'download' ? { type: 'downloading' } : { type: 'processing', id });
+        if (++steps === 10) {
+          clearInterval(interval);
+          process.send({ type: 'result', id, vectors });
+        }
+      }, 25);
+    } else if (text === '1') setTimeout(() => process.send({ type: 'result', id, vectors }), 25);
     else process.send({ type: 'result', id, vectors });
   });
 `;
@@ -137,6 +147,32 @@ it('kills and reaps the host when the embedding service is disposed', async () =
   await embeddings.dispose();
   expect(await rejected).toEqual(new Error('Embedding service was disposed'));
   expect(host.exitCode !== null || host.signalCode !== null).toBe(true);
+});
+
+it.each(['long', 'download'])('allows progressing work to exceed one deadline in total (%s)', async input => {
+  const embeddings = setup({ requestTimeoutMs: 150 });
+  expect(await embeddings.embedDocuments([input])).toEqual([[Float32Array.of(1)]]);
+  expect(embeddings.state()).toBe('ready');
+});
+
+it('releases requests waiting for runtime installation during disposal', async () => {
+  const install = Promise.withResolvers<{ ok: true; dir: string }>();
+  const started = Promise.withResolvers<void>();
+  service = new EmbeddingService({
+    model: 'multilingual-e5-small',
+    ensureRuntime: () => {
+      started.resolve();
+      return install.promise;
+    },
+  });
+  const request = service.embedDocuments(['document']).catch(error => error);
+  await started.promise;
+  await service.dispose();
+  try {
+    expect(await request).toEqual(new Error('Embedding service was disposed'));
+  } finally {
+    install.resolve({ ok: true, dir: 'unused' });
+  }
 });
 
 it('the worker shutdown cascade terminates a registered host', async () => {

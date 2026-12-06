@@ -68,7 +68,7 @@ export class LocalEmbedder implements Embedder {
    * embedded — a worker that only reads never pays it. Concurrent callers
    * share one in-flight load rather than racing to initialise twice.
    */
-  private async ready(): Promise<{ tokenizer: any; model: any }> {
+  async ready(): Promise<{ tokenizer: any; model: any }> {
     if (this.extractor) return this.extractor;
     if (this.failed && Date.now() - this.failed.at < LOAD_RETRY_MS) throw this.failed.error;
     if (!this.loading) {
@@ -120,7 +120,7 @@ export class LocalEmbedder implements Embedder {
     return vectors;
   }
 
-  async embedDocument(text: string): Promise<Float32Array[]> {
+  async embedDocument(text: string, onProgress?: () => void): Promise<Float32Array[]> {
     if (!text.trim()) return [];
     const { tokenizer } = await this.ready();
     const prefix = this.model.passagePrefix;
@@ -146,6 +146,7 @@ export class LocalEmbedder implements Embedder {
         batch.push(prefix + (tokens.length <= chunkSize ? section : tokenizer.decode(tokens.slice(start, start + chunkSize))));
         if (batch.length === EMBED_CHUNK_SIZE) {
           vectors.push(...await this.encode(batch));
+          onProgress?.();
           batch = [];
           await new Promise<void>(resolve => setImmediate(resolve));
         }

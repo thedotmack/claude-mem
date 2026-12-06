@@ -13,6 +13,8 @@ export type EmbeddingHostRequest = EmbeddingHostInput & { id: number };
 
 export type EmbeddingHostReply =
   | { type: 'result'; id: number; vectors: Float32Array[] | Float32Array[][] }
+  | { type: 'processing'; id: number }
+  | { type: 'downloading' }
   | { type: 'error'; id: number; message: string };
 
 function isEmbeddingModel(name: string): name is EmbeddingModelName {
@@ -40,15 +42,18 @@ const embedder = new LocalEmbedder({ ...definition, dtype: WORKER_MODEL_FORMAT.d
     const transformers: typeof import('@huggingface/transformers') = await import(pathToFileURL(entry).href);
     await configureEmbeddingModelCache(transformers.env, modelsDir, {
       repo: definition.repo, revision, sha256, weights: WORKER_MODEL_FORMAT.weights,
+    }, () => {
+      if (process.connected) send({ type: 'downloading' });
     });
     return transformers;
   },
 });
 
-async function embedDocuments(texts: string[]): Promise<Float32Array[][]> {
+async function embedDocuments(texts: string[], onProgress: () => void): Promise<Float32Array[][]> {
   const documents: Float32Array[][] = [];
   for (const text of texts) {
-    documents.push(await embedder.embedDocument(text));
+    documents.push(await embedder.embedDocument(text, onProgress));
+    onProgress();
     // Let incoming queries run between documents of a backfill batch.
     await new Promise<void>(resolve => setImmediate(resolve));
   }
@@ -58,9 +63,14 @@ async function embedDocuments(texts: string[]): Promise<Float32Array[][]> {
 process.on('message', async (request: EmbeddingHostRequest) => {
   let reply: EmbeddingHostReply;
   try {
+    await embedder.ready();
+    const onProgress = () => {
+      if (process.connected) send({ type: 'processing', id: request.id });
+    };
+    onProgress();
     const vectors = request.type === 'embedQuery'
       ? await embedder.embed([request.text], 'query')
-      : await embedDocuments(request.texts);
+      : await embedDocuments(request.texts, onProgress);
     reply = { type: 'result', id: request.id, vectors };
   } catch (error) {
     reply = { type: 'error', id: request.id, message: error instanceof Error ? error.message : String(error) };

@@ -1754,7 +1754,6 @@ export class WorkerService implements WorkerRef {
         this.memoryFileWatcher?.stop();
         this.memoryFileWatcher = null;
 
-        await this.dbManager.stopMeaningSearch();
         await this.codexAgent.close();
         if (this.transcriptWatcher) {
           this.transcriptWatcher.stop();

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { bunVersionHonoursBunBeBun } from '../../launcher/bun-be-bun-support.js';
 import { ensurePrivateDir, resolveDataDir } from '../../shared/paths.js';
@@ -29,7 +29,8 @@ type RuntimeInstaller = (dir: string) => Promise<void>;
 const attempts = new Map<string, Promise<RuntimeResult>>();
 
 export function vectorRuntimeDir(): string {
-  return join(resolveDataDir(), 'runtime', 'vector');
+  // The original unversioned directory may contain an interrupted install.
+  return join(resolveDataDir(), 'runtime', 'vector-v1');
 }
 
 function vectorRuntimeInstalled(dir: string): boolean {
@@ -87,10 +88,21 @@ export function ensureVectorRuntime(options: {
   const attempt = Promise.resolve().then(async (): Promise<RuntimeResult> => {
     try {
       if (!vectorRuntimeInstalled(dir)) {
-        ensurePrivateDir(dir);
-        writeFileSync(join(dir, 'package.json'), JSON.stringify(RUNTIME_MANIFEST, null, 2));
-        await (options.install ?? installVectorRuntime)(dir);
-        if (!vectorRuntimeInstalled(dir)) throw new Error('Search runtime install is incomplete');
+        ensurePrivateDir(dirname(dir));
+        const staging = mkdtempSync(`${dir}.install-`);
+        try {
+          writeFileSync(join(staging, 'package.json'), JSON.stringify(RUNTIME_MANIFEST, null, 2));
+          await (options.install ?? installVectorRuntime)(staging);
+          if (!vectorRuntimeInstalled(staging)) throw new Error('Search runtime install is incomplete');
+          try {
+            renameSync(staging, dir);
+          } catch (error) {
+            // A second worker may have published a complete install first.
+            if (!vectorRuntimeInstalled(dir)) throw error;
+          }
+        } finally {
+          rmSync(staging, { recursive: true, force: true });
+        }
       }
       return { ok: true, dir };
     } catch (error) {

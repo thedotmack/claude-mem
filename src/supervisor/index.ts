@@ -57,6 +57,7 @@ class Supervisor {
     }
 
     this.started = true;
+    startHealthChecker();
   }
 
   configureSignalHandlers(shutdownHandler: () => Promise<void>): void {
