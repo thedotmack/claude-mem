@@ -60,6 +60,15 @@ it('preserves the index when previewing even with --yes', async () => {
   expect(existsSync(indexDir)).toBe(true);
 });
 
+it('reclaims a writer lock left by an exited legacy worker', async () => {
+  const legacy = Bun.spawn([process.execPath, '-e', 'process.exit(0)']);
+  expect(await legacy.exited).toBe(0);
+  writeFileSync(join(indexDir, '.claude-mem-chroma-writer.lock'), JSON.stringify({ pid: legacy.pid }));
+  await runChromaCleanup(dataDir, { yes: true, dryRun: false });
+  expect(existsSync(indexDir)).toBe(false);
+  expect(existsSync(database)).toBe(true);
+});
+
 it('refuses deletion when a legacy writer claims the index during confirmation', async () => {
   const lock = join(indexDir, '.claude-mem-chroma-writer.lock');
   await expect(runChromaCleanup(dataDir, { yes: false, dryRun: false }, async () => {
