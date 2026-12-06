@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { interpolate, useI18n } from '../../i18n';
 import { isSettingKey, SETTINGS_SCHEMA, type SettingIssue, type SettingIssueCode, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture';
+import { isWelcomeHintEnabled } from '../../../shared/welcome-hint-setting';
 import type { Settings } from '../types';
 import { openAICompatPresetOption } from '../constants/openai-compat-presets';
 import { formatCount } from '../utils/formatters';
@@ -64,8 +65,7 @@ function isSwitchOn(key: SettingKey, value: string): boolean {
     case 'CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED':
       return value !== 'false';
     case 'CLAUDE_MEM_WELCOME_HINT_ENABLED':
-      // The empty-project hint in SearchRoutes accepts uppercase too.
-      return value.toLowerCase() === 'true';
+      return isWelcomeHintEnabled(value);
     default:
       return value === 'true';
   }

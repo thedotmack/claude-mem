@@ -106,6 +106,17 @@ async function waitFor(page: DevToolsPage, expression: string) {
   }, { connect: connectLoadedSettings });
 }, 60_000);
 
+(chromeExecutablePath ? it : it.skip)('loads settings with a malformed welcome hint value and shows the switch off', async () => {
+  const hint = 'CLAUDE_MEM_WELCOME_HINT_ENABLED';
+  const fixture = serveSettingsFixture({
+    settings: { [hint]: { toString: null } },
+    post: () => Response.json({ success: true }),
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-malformed-switch-', async page => {
+    expect(await page.evaluate(`document.getElementById('${hint}').getAttribute('aria-checked')`)).toBe('false');
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
 (chromeExecutablePath ? it : it.skip)('explains hidden search matches and focuses named read-only credentials', async () => {
   const compatKey = 'CLAUDE_MEM_OPENAI_COMPAT_API_KEY';
   const reasoning = 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT';

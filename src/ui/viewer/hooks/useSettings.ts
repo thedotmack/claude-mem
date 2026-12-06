@@ -113,7 +113,7 @@ function normalizeSettings(data: Record<string, unknown>): Settings {
     if (typeof value === 'number' || typeof value === 'boolean') return [[key, String(value)]];
     if (isSettingKey(key) && SETTINGS_SCHEMA[key].kind === 'boolean') {
       // Keep a supplied value present even when settings.json contains a non-scalar value.
-      return [[key, key === 'CLAUDE_MEM_WELCOME_HINT_ENABLED' ? String(value ?? '') : '']];
+      return [[key, '']];
     }
     if (key === 'CLAUDE_MEM_PROVIDER_BY_SOURCE' && value && typeof value === 'object') return [[key, JSON.stringify(value)]];
     if (key === 'CLAUDE_MEM_OPENROUTER_MODEL' && Array.isArray(value)) {
