@@ -1,0 +1,178 @@
+import type { Database } from 'bun:sqlite';
+import { DOC_KINDS, type DocKind } from '../vector/doc-kind.js';
+import { quantizeInt8 } from '../vector/quantize.js';
+import {
+  SEARCH_DOCUMENT_FIELDS,
+  observationSearchText,
+  promptSearchText,
+  summarySearchText,
+  textHash,
+  type SearchDocumentFields,
+} from '../vector/search-documents.js';
+import { streamRows } from './stream-rows.js';
+
+const SEARCH_DOCUMENTS = {
+  observation: { table: 'observations', render: observationSearchText },
+  summary: { table: 'session_summaries', render: summarySearchText },
+  prompt: { table: 'user_prompts', render: promptSearchText },
+} satisfies { [Kind in DocKind]: { table: string; render: (row: SearchDocumentFields<Kind>) => string } };
+
+type DocumentRow = { id: number } & SearchDocumentFields<DocKind>;
+
+export interface SearchDocument {
+  kind: DocKind;
+  id: number;
+  text: string;
+  textHash: string;
+}
+
+export function createSearchVectorsSchema(db: Database): void {
+  db.run(`
+    CREATE TABLE IF NOT EXISTS search_vectors (
+      doc_kind TEXT NOT NULL CHECK (doc_kind IN (${DOC_KINDS.map(kind => `'${kind}'`).join(', ')})),
+      doc_id INTEGER NOT NULL,
+      chunk INTEGER NOT NULL,
+      model TEXT NOT NULL,
+      dims INTEGER NOT NULL,
+      scale REAL NOT NULL,
+      vector BLOB NOT NULL,
+      text_hash TEXT NOT NULL,
+      created_at_epoch INTEGER NOT NULL,
+      PRIMARY KEY (doc_kind, doc_id, chunk, model)
+    ) WITHOUT ROWID
+  `);
+  for (const kind of DOC_KINDS) {
+    const { table } = SEARCH_DOCUMENTS[kind];
+    const fields = ['id', ...SEARCH_DOCUMENT_FIELDS[kind]];
+    const deleteVectors = `DELETE FROM search_vectors WHERE doc_kind = '${kind}' AND doc_id = OLD.id;`;
+    db.run(`
+      CREATE TRIGGER IF NOT EXISTS search_vectors_${kind}_delete AFTER DELETE ON ${table}
+      BEGIN ${deleteVectors} END;
+      CREATE TRIGGER IF NOT EXISTS search_vectors_${kind}_update
+      AFTER UPDATE OF ${fields.join(', ')} ON ${table}
+      WHEN ${fields.map(field => `NEW.${field} IS NOT OLD.${field}`).join(' OR ')}
+      BEGIN ${deleteVectors} END;
+    `);
+  }
+}
+
+export function writeDocumentVectors(
+  db: Database, kind: DocKind, id: number, model: string, hash: string, chunks: Float32Array[],
+): void {
+  const dims = chunks[0]?.length ?? 0;
+  const vectors = chunks.map(chunk => {
+    if (dims === 0 || chunk.length !== dims) throw new Error('Inconsistent search vector dimensions');
+    const vector = quantizeInt8(chunk);
+    if (!Number.isFinite(vector.scale)) throw new Error('Invalid search vector');
+    return vector;
+  });
+  db.transaction(() => {
+    db.query('DELETE FROM search_vectors WHERE doc_kind = ? AND doc_id = ? AND model = ?').run(kind, id, model);
+    const insert = db.query(`
+      INSERT INTO search_vectors (doc_kind, doc_id, chunk, model, dims, scale, vector, text_hash, created_at_epoch)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const now = Date.now();
+    vectors.forEach(({ values, scale }, chunk) => insert.run(kind, id, chunk, model, dims, scale, values, hash, now));
+  })();
+}
+
+// Match String.trim() so SQL can skip blank rows before applying LIMIT or COUNT.
+const WHITESPACE = 'char(9,10,11,12,13,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288,65279)';
+
+function hasSearchText(kind: DocKind): string {
+  return SEARCH_DOCUMENT_FIELDS[kind].map(field => field === 'facts'
+    ? `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(d.facts)
+         THEN CASE WHEN json_type(d.facts) = 'array' THEN d.facts END END)
+         WHERE type = 'text' AND trim(value, ${WHITESPACE}) <> '')`
+    : `trim(d.${field}, ${WHITESPACE}) <> ''`,
+  ).join(' OR ');
+}
+
+const HAS_VECTOR = `EXISTS (SELECT 1 FROM search_vectors v WHERE v.doc_kind = ? AND v.doc_id = d.id AND v.model = ?)`;
+
+export function listDocumentsMissingVectors(db: Database, model: string, limit: number): SearchDocument[] {
+  const missing: SearchDocument[] = [];
+  for (const kind of DOC_KINDS) {
+    if (missing.length >= limit) break;
+    const { table, render } = SEARCH_DOCUMENTS[kind];
+    const rows = db.query<DocumentRow, [DocKind, string, number]>(`
+      SELECT id, ${SEARCH_DOCUMENT_FIELDS[kind].join(', ')} FROM ${table} d
+      WHERE NOT ${HAS_VECTOR} AND (${hasSearchText(kind)}) ORDER BY id LIMIT ?
+    `).all(kind, model, limit - missing.length);
+    for (const row of rows) {
+      const text = render(row);
+      missing.push({ kind, id: row.id, text, textHash: textHash(text) });
+    }
+  }
+  return missing;
+}
+
+export function countIndexed(db: Database, model: string): { indexed: number; total: number } {
+  return db.transaction(() => {
+    let indexed = 0;
+    let total = 0;
+    for (const kind of DOC_KINDS) {
+      const { table } = SEARCH_DOCUMENTS[kind];
+      const counts = db.query<{ indexed: number; total: number }, [DocKind, string]>(`
+        SELECT COALESCE(SUM(${HAS_VECTOR}), 0) AS indexed, COUNT(*) AS total
+        FROM ${table} d WHERE ${hasSearchText(kind)}
+      `).get(kind, model);
+      indexed += counts?.indexed ?? 0;
+      total += counts?.total ?? 0;
+    }
+    return { indexed, total };
+  })();
+}
+
+export interface VectorMatrix {
+  dims: number;
+  kinds: Uint8Array;
+  ids: Int32Array;
+  chunks: Uint8Array;
+  scales: Float32Array;
+  values: Int8Array;
+}
+
+interface VectorRow {
+  doc_id: number;
+  chunk: number;
+  dims: number;
+  scale: number;
+  vector: Uint8Array;
+}
+
+export function loadVectorMatrix(db: Database, model: string): VectorMatrix {
+  return db.transaction(() => {
+    const size = db.query<{ size: number; dims: number }, [string]>(`
+      SELECT COUNT(*) AS size, COALESCE(MAX(dims), 0) AS dims FROM search_vectors WHERE model = ?
+    `).get(model)!;
+    const { dims } = size;
+    const kinds = new Uint8Array(size.size);
+    const ids = new Int32Array(size.size);
+    const chunks = new Uint8Array(size.size);
+    const scales = new Float32Array(size.size);
+    const values = new Int8Array(size.size * dims);
+    const query = db.query<VectorRow, [DocKind, string]>(`
+      SELECT doc_id, chunk, dims, scale, vector FROM search_vectors
+      WHERE doc_kind = ? AND model = ? ORDER BY doc_id, chunk
+    `);
+    let index = 0;
+    for (const [kindIndex, kind] of DOC_KINDS.entries()) {
+      for (const row of streamRows(query, kind, model) as Iterable<VectorRow>) {
+        if (row.dims !== dims || row.vector.byteLength !== dims) throw new Error('Invalid stored search vector dimensions');
+        kinds[index] = kindIndex;
+        ids[index] = row.doc_id;
+        chunks[index] = row.chunk;
+        scales[index] = row.scale;
+        values.set(new Int8Array(row.vector.buffer, row.vector.byteOffset, dims), index * dims);
+        index++;
+      }
+    }
+    return { dims, kinds, ids, chunks, scales, values };
+  })();
+}
+
+export function deleteVectorsForOtherModels(db: Database, model: string): number {
+  return db.query('DELETE FROM search_vectors WHERE model <> ?').run(model).changes;
+}

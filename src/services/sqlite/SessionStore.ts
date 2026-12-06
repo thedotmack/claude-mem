@@ -74,6 +74,7 @@ import {
   type CanonicalMutation,
 } from '../sync/CanonicalContent.js';
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
+import { createSearchVectorsSchema } from './search-vectors.js';
 
 // A Telegram send normally completes in seconds. A five-minute lease absorbs
 // a slow request while allowing a later SessionEnd delivery to recover work
@@ -379,6 +380,15 @@ export class SessionStore {
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
     ensureMediaSchema(this.db);
+    this.ensureSearchVectors();
+  }
+
+  /** v79: per-document chunks for local search by meaning. */
+  private ensureSearchVectors(): void {
+    this.db.transaction(() => {
+      createSearchVectorsSchema(this.db);
+      this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(79, new Date().toISOString());
+    })();
   }
 
   /**
