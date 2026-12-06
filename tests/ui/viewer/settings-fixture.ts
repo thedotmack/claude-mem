@@ -31,7 +31,7 @@ export function compileSettingsFixture(script = "fetch('/ready');"): string {
     localStorage.setItem(starCountStorageKey('thedotmack', 'claude-mem'), JSON.stringify({ count: 1, readAt: Date.now() }));
     function Page({ route, state, draft }) {
       if (route.view === 'settings') {
-        return <SettingsPage section={route.section} settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError}
+        return <SettingsPage route={route} settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError}
           onRetryLoad={state.reload} onSave={state.saveSettings} isSaving={state.isSaving} saveStatus={state.saveStatus} draft={draft} onThemeChange={() => {}} />;
       }
       if (route.view === 'context-preview') {

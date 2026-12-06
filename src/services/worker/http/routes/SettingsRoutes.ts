@@ -327,6 +327,9 @@ export class SettingsRoutes extends BaseRouteHandler {
       'CLAUDE_MEM_PROVIDER',
       'CLAUDE_MEM_PROVIDER_BY_SOURCE',
       'CLAUDE_MEM_OBSERVER_ENABLED',
+      'CLAUDE_MEM_FIELD_CONDENSE_ENABLED',
+      'CLAUDE_MEM_SKIP_TOOLS',
+      'CLAUDE_MEM_EXCLUDED_PROJECTS',
       // The viewer's "Keep images" switch. Inference stays file/env only: it
       // sends images to a paid model and has no switch.
       'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED',
@@ -454,7 +457,7 @@ export class SettingsRoutes extends BaseRouteHandler {
       }
     }
 
-    for (const key of ['CLAUDE_MEM_CODEX_MODEL', 'CLAUDE_MEM_CODEX_REASONING_EFFORT'] as const) {
+    for (const key of ['CLAUDE_MEM_CODEX_MODEL', 'CLAUDE_MEM_CODEX_REASONING_EFFORT', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_EXCLUDED_PROJECTS'] as const) {
       if (settings[key] !== undefined && typeof settings[key] !== 'string') {
         return { valid: false, error: `${key} must be a string` };
       }
@@ -610,6 +613,7 @@ export class SettingsRoutes extends BaseRouteHandler {
       'CLAUDE_MEM_FILE_READ_GATE_ENABLED',
       'CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY',
       'CLAUDE_MEM_BACKUP_ENABLED',
+      'CLAUDE_MEM_FIELD_CONDENSE_ENABLED',
     ];
 
     for (const key of booleanSettings) {

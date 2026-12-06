@@ -3,6 +3,10 @@ import { interpolate, useI18n } from '../../i18n';
 import { OBSERVER_USAGE_MESSAGES, type ObserverUsageMessageKey, type ObserverUsageMessages } from '../../i18n/settings-usage.js';
 import { OBSERVER_USAGE_WINDOWS, type ObserverTokenCounts, type ObserverUsageWindow } from '../../../shared/observer-usage-types.js';
 import type { ObserverUsageView, useObserverUsage } from '../hooks/useObserverUsage.js';
+import { replaceAddress } from '../hooks/useSettingsDraft.js';
+import { isPlainClick } from '../utils/links.js';
+import { settingsHash } from '../utils/memory-route.js';
+import type { Settings } from '../types.js';
 
 const VIEW_WORDS: Record<ObserverUsageView, ObserverUsageMessageKey | null> = {
   loading: 'Loading observer usage…',
@@ -16,6 +20,52 @@ const TOKEN_WORDS: Record<keyof ObserverTokenCounts, ObserverUsageMessageKey> = 
   cacheReadTokens: 'Cache read tokens',
   outputTokens: 'Output tokens',
 };
+
+const SAVINGS_SETTINGS = [
+  {
+    setting: 'CLAUDE_MEM_PROVIDER',
+    label: 'AI provider and model',
+    detail: 'A model you run locally through an OpenAI-compatible endpoint such as LM Studio or Ollama has no per-request charge, but uses your hardware.',
+  },
+  {
+    setting: 'CLAUDE_MEM_FIELD_CONDENSE_ENABLED',
+    label: 'Summarize long tool outputs',
+    detail: 'For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.',
+  },
+  {
+    setting: 'CLAUDE_MEM_SKIP_TOOLS',
+    label: 'Tools excluded from recording',
+    detail: 'Skipping tools gives up observations from those tool calls.',
+  },
+  {
+    setting: 'CLAUDE_MEM_EXCLUDED_PROJECTS',
+    label: 'Projects excluded from recording',
+    detail: 'Excluding projects gives up new observations and session summaries for those projects.',
+  },
+] as const satisfies readonly { setting: keyof Settings; label: ObserverUsageMessageKey; detail: ObserverUsageMessageKey }[];
+
+function WaysToLowerSpend({ words }: { words: ObserverUsageMessages }): React.JSX.Element {
+  return (
+    <div className="observer-usage-savings">
+      <h4>{words['Ways to lower this']}</h4>
+      <ul>
+        {SAVINGS_SETTINGS.map(({ setting, label, detail }) => {
+          const href = settingsHash('provider', setting);
+          return (
+            <li key={setting}>
+              <a href={href} onClick={event => {
+                if (!isPlainClick(event)) return;
+                event.preventDefault();
+                replaceAddress(href);
+              }}>{words[label]}</a>
+              <p>{words[detail]}</p>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
 
 function Cost({ amount, partial, words, dollars }: {
   amount: number | null;
@@ -86,8 +136,11 @@ export function ObserverUsagePanel({ usage, compact }: {
   const { summary } = usage;
   const count = new Intl.NumberFormat(locale);
   const dollars = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' });
-  const hasEstimate = summary && OBSERVER_USAGE_WINDOWS.some(days =>
-    summary.windows[days].estimatedUsd !== null || summary.windows[days].legacy.estimatedUsd !== null);
+  const hasEstimate = summary && OBSERVER_USAGE_WINDOWS.some(days => {
+    const { calls, estimatedUsd, legacy } = summary.windows[days];
+    return (calls > 0 && estimatedUsd !== null) || (legacy.discoveryTokens > 0 && legacy.estimatedUsd !== null);
+  });
+  const usedAllowance = summary && OBSERVER_USAGE_WINDOWS.some(days => summary.windows[days].subscriptionCalls > 0);
 
   return (
     <section data-observer-usage={compact ? 'compact' : 'full'} aria-labelledby={headingId}>
@@ -102,6 +155,7 @@ export function ObserverUsagePanel({ usage, compact }: {
               <UsageWindow key={days} window={summary.windows[days]} compact={compact} words={words} count={count} dollars={dollars} />
             ))}
           </div>
+          {(hasEstimate || usedAllowance) && <WaysToLowerSpend words={words} />}
         </>
       )}
     </section>

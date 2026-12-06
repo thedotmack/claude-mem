@@ -81,6 +81,7 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
     for (const hash of ['#/settings/no-such-category', '#/settings/']) expect(correctedSettingsHash(hash)).toBe(settingsHash(SETTINGS_SECTIONS[0]));
     // A known category, settings with no category (My Work's link) and every other page read right as they are.
     for (const section of SETTINGS_SECTIONS) expect(correctedSettingsHash(settingsHash(section))).toBeNull();
+    expect(correctedSettingsHash(settingsHash('provider', 'CLAUDE_MEM_PROVIDER'))).toBeNull();
     for (const hash of [settingsHash(), timelineHash(), sessionsHash(), contextPreviewHash(), logsHash()]) expect(correctedSettingsHash(hash)).toBeNull();
   });
 
@@ -88,6 +89,7 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
     const routes: ViewRoute[] = [
       { view: 'timeline', find: null }, { view: 'timeline', find: 'a/b & c' }, { view: 'sessions' },
       { view: 'session', session: { platformSource: 'codex', contentSessionId: 'x y' } },
+      { view: 'settings', section: 'provider', setting: 'CLAUDE_MEM_PROVIDER' },
       ...SETTINGS_SECTIONS.map(section => ({ view: 'settings', section }) as const), { view: 'context-preview' }, { view: 'logs' },
     ];
     for (const route of routes) expect(parseViewRoute(routeHash(route))).toEqual(route);

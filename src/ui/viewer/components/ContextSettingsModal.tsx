@@ -2,6 +2,7 @@ import { OPENAI_COMPAT_REASONING_EFFORTS, QUOTA_FALLBACK_OPTIONS, type QuotaFall
 import React, { useState, useCallback, useId, useLayoutEffect, useRef } from 'react';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
+import { OBSERVER_USAGE_MESSAGES } from '../../i18n/settings-usage.js';
 import type { SaveOutcome, SaveStatus } from '../hooks/useSettings';
 import { replaceAddress, type SettingsDraft } from '../hooks/useSettingsDraft';
 import type { Settings } from '../types';
@@ -22,12 +23,11 @@ import {
   SETTINGS_SECTIONS, SETTING_RANGES, outOfRange, settingsFooterState,
   type RangedSetting, type SettingsFooterState, type SettingsSection,
 } from '../utils/settings-form';
-import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
+import { contextPreviewHash, settingsHash, timelineHash, type ViewRoute } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 
 interface SettingsPageProps {
-  /** The category shown, from the address (#/settings/<category>). */
-  section: SettingsSection;
+  route: Extract<ViewRoute, { view: 'settings' }>;
   /** The saved settings. The fields edit the draft (`draft.values`), held in App by useSettingsDraft. */
   settings: Settings;
   /** False until GET /api/settings succeeds; `settings` holds defaults until then. */
@@ -95,13 +95,15 @@ interface FieldControl {
 }
 
 /** A labelled field: the label above, the control, then why its value is refused (if it is) and its help, both in view. */
-function FormField({ label, help, error, children }: {
+function FormField({ setting, label, help, error, children }: {
+  setting?: keyof Settings;
   label: string;
   help?: React.ReactNode;
   error?: string | null;
   children: (control: FieldControl) => React.ReactNode;
 }) {
-  const id = useId();
+  const generatedId = useId();
+  const id = setting ?? generatedId;
   const helpId = help ? `${id}-help` : undefined;
   const errorId = error ? `${id}-error` : undefined;
   const describedBy = [errorId, helpId].filter(Boolean).join(' ') || undefined;
@@ -309,7 +311,7 @@ export function categoryLabel(section: SettingsSection, keepImages: boolean | nu
  * (useSettingsDraft), so the trip to the preview keeps them; the breadcrumb and Cancel ask it before leaving.
  */
 export function SettingsPage({
-  section: activeSection,
+  route,
   settings,
   isLoaded,
   loadError,
@@ -320,7 +322,9 @@ export function SettingsPage({
   draft,
   onThemeChange,
 }: SettingsPageProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const activeSection = route.section;
+  const usageWords = OBSERVER_USAGE_MESSAGES[locale];
   const idPrefix = useId();
   const observerUsage = useObserverUsage(showsObserverUsage(activeSection) ? activeSection : null);
   const formState = draft.values;
@@ -348,6 +352,13 @@ export function SettingsPage({
   // Another category opens at its heading: the page stays mounted between categories, scrolled where the last one was.
   const mainRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => { mainRef.current?.scrollTo({ top: 0 }); }, [activeSection]);
+  useLayoutEffect(() => {
+    if (!isLoaded || !route.setting) return;
+    const field = document.getElementById(route.setting);
+    if (!field || !mainRef.current?.contains(field) || !field.closest('.settings-category-panel:not([hidden]) fieldset')) return;
+    field.scrollIntoView({ block: 'center' });
+    field.focus({ preventScroll: true });
+  }, [route, isLoaded]);
 
   const footerState = settingsFooterState({ isLoaded, loadError, isSaving, changedCount: changedKeys.length, savedAt });
   const footerWords = FOOTER_WORDS[footerState](t, { changed: changedKeys.length, savedAt });
@@ -597,6 +608,7 @@ export function SettingsPage({
               </div>
 
               <FormField
+                setting="CLAUDE_MEM_PROVIDER"
                 label={t('AI Provider')}
                 help={t('Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint')}
               >
@@ -829,6 +841,35 @@ export function SettingsPage({
                 </>
               )}
 
+              <div className="toggle-group">
+                <ToggleSwitch
+                  id="CLAUDE_MEM_FIELD_CONDENSE_ENABLED"
+                  label={usageWords['Summarize long tool outputs']}
+                  description={usageWords['For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.']}
+                  checked={String(formState.CLAUDE_MEM_FIELD_CONDENSE_ENABLED ?? '').trim().toLowerCase() !== 'false'}
+                  onChange={checked => updateSetting('CLAUDE_MEM_FIELD_CONDENSE_ENABLED', String(checked))}
+                />
+              </div>
+              <FormField
+                setting="CLAUDE_MEM_SKIP_TOOLS"
+                label={usageWords['Tools excluded from recording']}
+                help={usageWords['Enter tool names separated by commas.']}
+              >
+                {control => (
+                  <input {...control} type="text" value={formState.CLAUDE_MEM_SKIP_TOOLS ?? ''}
+                    onChange={event => updateSetting('CLAUDE_MEM_SKIP_TOOLS', event.target.value)} />
+                )}
+              </FormField>
+              <FormField
+                setting="CLAUDE_MEM_EXCLUDED_PROJECTS"
+                label={usageWords['Projects excluded from recording']}
+                help={usageWords['Enter project path or folder name patterns separated by commas.']}
+              >
+                {control => (
+                  <input {...control} type="text" value={formState.CLAUDE_MEM_EXCLUDED_PROJECTS ?? ''}
+                    onChange={event => updateSetting('CLAUDE_MEM_EXCLUDED_PROJECTS', event.target.value)} />
+                )}
+              </FormField>
             </>)}
 
             {/* Moved out of the old Advanced section, which held the provider, the fallbacks and the context switches. */}

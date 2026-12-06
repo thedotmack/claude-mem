@@ -25,6 +25,8 @@ it('ships the usage route and both panels in the installed bundles', () => {
   expect(worker.includes('/api/observer/usage')).toBe(true);
   expect(viewer.includes('/api/observer/usage')).toBe(true);
   expect(viewer.includes('data-observer-usage')).toBe(true);
+  expect(viewer.includes('Ways to lower this')).toBe(true);
+  expect(html.includes('.observer-usage-savings')).toBe(true);
   for (const variant of ['compact', 'full']) expect(html.includes(`[data-observer-usage="${variant}"]`)).toBe(true);
   expect(/推定費用|\\u63a8\\u5b9a\\u8cbb\\u7528/i.test(viewer)).toBe(true);
 });

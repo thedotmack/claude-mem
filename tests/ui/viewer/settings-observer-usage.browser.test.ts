@@ -1,6 +1,11 @@
 import { expect, it } from 'bun:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import type { ObserverUsageSummary, ObserverUsageWindow } from '../../../src/shared/observer-usage-types.js';
 import { LANGUAGE_STORAGE_KEY } from '../../../src/ui/i18n/locale.js';
+import { ObserverUsagePanel } from '../../../src/ui/viewer/components/ObserverUsagePanel.js';
+import { parseViewRoute } from '../../../src/ui/viewer/utils/memory-route.js';
 import {
   chromeExecutablePath, connectToPage, failOnCiWithoutChrome, type DevToolsPage, type OwnedChrome,
 } from '../../helpers/chrome-devtools.js';
@@ -19,6 +24,36 @@ const summary: ObserverUsageSummary = {
   windows: { 7: short, 30: { ...short, days: 30, tokens: { ...short.tokens, inputTokens: 2000 } } },
 };
 const visibleUsage = '.settings-category-panel:not([hidden]) [data-observer-usage]';
+const savingsSettings = ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_FIELD_CONDENSE_ENABLED', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_EXCLUDED_PROJECTS'];
+
+it('renders links to settings defaults when a window has a current or legacy cost estimate or used allowance', () => {
+  const empty: ObserverUsageWindow = {
+    days: 30, calls: 0, incompleteCalls: 0, unpricedCalls: 0, subscriptionCalls: 0, estimatedUsd: null,
+    tokens: { inputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, outputTokens: 0 },
+    legacy: { discoveryTokens: 0, unpricedTokens: 0, estimatedUsd: null },
+  };
+  const render = (long: ObserverUsageWindow) => renderToStaticMarkup(createElement(ObserverUsagePanel, {
+    usage: { state: 'ready', summary: { ...summary, windows: { 7: { ...empty, days: 7 }, 30: long } }, reload: () => {} },
+    compact: true,
+  }));
+
+  expect(render(empty)).not.toContain('Ways to lower this');
+  expect(render({ ...empty, calls: 1, unpricedCalls: 1 })).not.toContain('Ways to lower this');
+  const defaults = SettingsDefaultsManager.getAllDefaults();
+  for (const window of [
+    { ...empty, calls: 1, estimatedUsd: 0 },
+    { ...empty, legacy: { discoveryTokens: 300, unpricedTokens: 0, estimatedUsd: 0.12 } },
+    { ...empty, calls: 1, unpricedCalls: 1, subscriptionCalls: 1 },
+  ]) {
+    const markup = render(window);
+    expect(markup).toContain('Ways to lower this');
+    const links = Array.from(markup.matchAll(/href="([^"]+)"/g), ([, hash]) => parseViewRoute(hash));
+    expect(links).toEqual(savingsSettings.map(setting => ({ view: 'settings', section: 'provider', setting })));
+    for (const link of links) {
+      expect(link.view === 'settings' && !!link.setting && Object.hasOwn(defaults, link.setting)).toBe(true);
+    }
+  }
+});
 
 async function waitFor(page: DevToolsPage, condition: string): Promise<void> {
   const end = Date.now() + 5000;
@@ -51,6 +86,7 @@ browserTest('shows measured and approximate usage separately in both settings se
     const panel = `document.querySelector(${JSON.stringify(visibleUsage)})`;
     await waitFor(page, `${panel}?.textContent.includes('読み込み中')`);
     expect(await page.evaluate(`${panel}.textContent`)).not.toContain('推定費用');
+    expect(await page.evaluate(`${panel}.textContent`)).not.toContain('費用を抑える方法');
     await page.evaluate(showSection('AI の提供元'));
     await waitFor(page, `${panel}?.dataset.observerUsage === 'full'`);
     release();
@@ -58,17 +94,50 @@ browserTest('shows measured and approximate usage separately in both settings se
     const full = await page.evaluate(`${panel}.textContent`) as string;
     for (const label of ['過去7日間', '過去30日間', '1,234', '2,234', '入力トークン', 'キャッシュ作成',
       'キャッシュ読み込み', '出力トークン', '推定費用', '一部の推定', '利用枠', '概算', '300', '$0.01未満', '$0.12',
-      '推定費用は API の定価で換算しています。']) {
+      '推定費用は API の定価で換算しています。', '費用を抑える方法', '長いツール出力の要約', '記録から除外するツール',
+      '記録から除外するプロジェクト']) {
       expect(full).toContain(label);
     }
     await page.evaluate(showSection('読み込み'));
     await waitFor(page, `${panel}?.dataset.observerUsage === 'compact' && !${panel}.querySelector('[role=status]')`);
     const compact = await page.evaluate(`${panel}.textContent`) as string;
-    for (const label of ['過去7日間', '過去30日間', '1,234', '2,234', '推定費用', '概算']) expect(compact).toContain(label);
+    for (const label of ['過去7日間', '過去30日間', '1,234', '2,234', '推定費用', '概算', '費用を抑える方法']) expect(compact).toContain(label);
     expect(compact).not.toContain('入力トークン');
     expect(requests).toBe(3);
   } finally {
     release();
+    page?.close();
+    await chrome?.close();
+    server.stop(true);
+  }
+}, 45000);
+
+browserTest('links allowance-only usage to existing editable settings', async () => {
+  const allowance = { ...short, estimatedUsd: null, legacy: { discoveryTokens: 0, unpricedTokens: 0, estimatedUsd: null } };
+  const { server, ready } = serveSettingsFixture({
+    settings: {},
+    post: () => Response.json({ success: true }),
+    route: request => {
+      if (new URL(request.url).pathname === '/api/observer/usage') {
+        return Response.json({ ...summary, windows: { 7: allowance, 30: { ...allowance, days: 30 } } });
+      }
+    },
+  });
+  let chrome: OwnedChrome | undefined;
+  let page: DevToolsPage | undefined;
+  try {
+    chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-usage-links-', ['--window-size=1280,900']);
+    page = await connectLoadedSettings(chrome, server.url.href);
+    const panel = `document.querySelector(${JSON.stringify(visibleUsage)})`;
+    await waitFor(page, `${panel}?.textContent.includes('Some calls used subscription allowance.')`);
+    const links = `${panel}.querySelectorAll('.observer-usage-savings li > a')`;
+    const targets = await page.evaluate(`Array.from(${links}, link => new URLSearchParams(link.hash.split('?')[1]).get('setting'))`) as string[];
+    expect(targets).toEqual(savingsSettings);
+    for (const [index, key] of targets.entries()) {
+      await page.evaluate(`${links}[${index}].click()`);
+      await waitFor(page, `document.activeElement.id === ${JSON.stringify(key)} && !document.activeElement.matches(':disabled')`);
+    }
+  } finally {
     page?.close();
     await chrome?.close();
     server.stop(true);
@@ -153,7 +222,8 @@ browserTest('handles missing rates or an older worker without blocking Save', as
       requests++;
       if (missingEndpoint) return new Response(null, { status: 404 });
       if (requests === 1) return new Response(null, { status: 503 });
-      const unknown = { ...short, estimatedUsd: null, unpricedCalls: short.calls };
+      const unknown = { ...short, estimatedUsd: null, subscriptionCalls: 0, unpricedCalls: short.calls,
+        legacy: { ...short.legacy, estimatedUsd: null } };
       return Response.json({ ...summary, windows: { 7: unknown, 30: { ...unknown, days: 30 } } });
     },
   });
@@ -167,6 +237,7 @@ browserTest('handles missing rates or an older worker without blocking Save', as
     await page.evaluate(`${panel}.querySelector('button').click()`);
     await waitFor(page, `${panel}?.textContent.includes('Unknown')`);
     expect(await page.evaluate(`${panel}.textContent`)).not.toContain('$0.00');
+    expect(await page.evaluate(`${panel}.textContent`)).not.toContain('Ways to lower this');
 
     missingEndpoint = true;
     await page.send('Page.reload', {});
