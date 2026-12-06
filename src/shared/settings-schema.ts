@@ -3,7 +3,7 @@ import { parseContextCountValue } from './context-count.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs } from '../services/worker/search/types.js';
 import {
   CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
-  QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type SelectableProvider,
+  CLAUDE_AUTH_METHODS, QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type ClaudeAuthMethod, type SelectableProvider,
 } from '../ui/provider-options.js';
 
 export const SETTINGS_GROUPS = ['start', 'next-session', 'record-and-summarize', 'search', 'privacy', 'backups', 'appearance', 'advanced'] as const;
@@ -29,7 +29,14 @@ export type SettingDefinition = SettingKind & {
   presets?: Readonly<Partial<Record<PresetId, string | 'default'>>>;
 };
 
+/**
+ * Floor for the CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW override. Prompt
+ * scaffolding alone is on the order of 1k tokens, so below this no budget
+ * produces a request that fits (PR #3516 review); a smaller override is a
+ * misconfiguration and is clamped up with a warning.
+ */
 export const MIN_CONTEXT_WINDOW_TOKENS = 8_192;
+/** Fewer cannot hold an observation or a summary; more is a typo. */
 export const OBSERVER_MAX_OUTPUT_TOKENS_BOUNDS = { min: 256, max: 1_000_000 } as const;
 
 const providers: Record<SelectableProvider, string> = {
@@ -38,6 +45,13 @@ const providers: Record<SelectableProvider, string> = {
   openrouter: 'OpenRouter / claude-mem observer',
   codex: 'Codex (uses your ChatGPT subscription)',
   'openai-compatible': 'OpenAI-compatible endpoint',
+};
+
+const claudeAuthLabels: Record<ClaudeAuthMethod, string> = {
+  subscription: 'subscription (Claude account login)',
+  'api-key': 'api-key (ANTHROPIC_API_KEY)',
+  gateway: 'gateway (custom endpoint + token)',
+  cli: 'cli (Claude Code credentials)',
 };
 
 const effortLabels: Record<typeof CODEX_REASONING_EFFORTS[number], string> = {
@@ -103,7 +117,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_MODEL: field('record-and-summarize', 'Claude Model',
     'Claude model used for generating observations', { kind: 'select', options: options({"haiku": "haiku (fastest)", "sonnet": "sonnet (balanced)", "opus": "opus (highest quality)"}), allowCustom: true }, { visibleFor: ['claude'] }),
   CLAUDE_MEM_CLAUDE_AUTH_METHOD: field('record-and-summarize', 'Claude Auth Method',
-    "Records which Claude credential this install uses: your Claude account login (subscription), an ANTHROPIC_API_KEY (api-key), a custom ANTHROPIC_BASE_URL endpoint (gateway), or Claude Code's own credentials (cli). The credential itself comes from ~/.claude-mem/.env: an ANTHROPIC_BASE_URL or ANTHROPIC_API_KEY there is used even when this says subscription. Shared with the Quota Fallback Claude option.", { kind: 'select', options: options({"subscription": "subscription (Claude account login)", "api-key": "api-key (ANTHROPIC_API_KEY)", "gateway": "gateway (custom endpoint + token)", "cli": "cli (Claude Code credentials)"}) }, { visibleFor: ['claude'] }),
+    "Records which Claude credential this install uses: your Claude account login (subscription), an ANTHROPIC_API_KEY (api-key), a custom ANTHROPIC_BASE_URL endpoint (gateway), or Claude Code's own credentials (cli). The credential itself comes from ~/.claude-mem/.env: an ANTHROPIC_BASE_URL or ANTHROPIC_API_KEY there is used even when this says subscription. Shared with the Quota Fallback Claude option.", { kind: 'select', options: CLAUDE_AUTH_METHODS.map(value => ({ value, label: claudeAuthLabels[value] })) }, { visibleFor: ['claude'] }),
   CLAUDE_MEM_CODEX_MODEL: field('record-and-summarize', 'Codex Model',
     'Optional model available through your Codex subscription; leave empty for the Codex default. Run codex login before starting the worker.', text, { visibleFor: ['codex'] }),
   CLAUDE_MEM_CODEX_REASONING_EFFORT: field('record-and-summarize', "Codex reasoning effort",
@@ -175,7 +189,7 @@ export const SETTINGS_SCHEMA = {
   CLAUDE_MEM_WORK_VIEW_COPY_MODEL: field('advanced', 'My Work summary model override',
     "Optional model id for generated card wording. Empty uses the selected provider's configured model.", { kind: 'text', maxLength: 200 }),
   CLAUDE_MEM_LOG_LEVEL: field('advanced', "Log level",
-    "Minimum severity written to the worker log.", { kind: 'select', options: options({"DEBUG": "DEBUG", "INFO": "INFO", "WARN": "WARN", "ERROR": "ERROR", "SILENT": "SILENT"}) }),
+    "Minimum severity written to the worker log.", { kind: 'select', options: options({"DEBUG": "DEBUG", "INFO": "INFO", "WARN": "WARN", "ERROR": "ERROR", "SILENT": "SILENT"}) }, restart),
   CLAUDE_MEM_WORKER_PORT: field('advanced', "Worker Port",
     "Port where the local worker listens.", readonly, operational),
   CLAUDE_MEM_DATA_DIR: field('advanced', "Data directory",

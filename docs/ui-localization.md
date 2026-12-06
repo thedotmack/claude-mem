@@ -36,7 +36,7 @@ Run `npm run typecheck` at the repository root, then `npm run build` and `npm te
 in `src/ui/my-work`. Additional checks run with:
 
 ```sh
-node --test tests/ui-i18n.test.ts tests/ui-mywork-interpolation.test.ts
+bun test tests/ui-i18n.test.ts tests/ui-mywork-interpolation.test.ts
 # Viewer tests import TSX; use Bun as in the existing viewer test suite:
 bun test tests/viewer/i18n-errors.test.ts
 ```

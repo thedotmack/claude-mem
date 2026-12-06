@@ -52,13 +52,6 @@ const FETCH_TIMEOUT_MS = 3_000;
 export const FALLBACK_CONTEXT_WINDOW_TOKENS = 131_072;
 
 /**
- * Floor for the CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW override. Prompt
- * scaffolding alone is on the order of 1k tokens, so below this no budget
- * produces a request that fits (PR #3516 review); a smaller override is a
- * misconfiguration and is clamped up with a warning.
- */
-
-/**
  * Gemini has no models catalogue. All five allowlisted models are Flash-family
  * with Google's documented 1M-token window. Keyed by the GeminiModel union so
  * an allowlist change breaks this map at compile time.
@@ -370,8 +363,6 @@ export function condenseInputMaxTokens(contextWindowTokens: number | undefined):
  * budget is not billed; a reply that hits it is reported (ResponseProcessor).
  */
 export const DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS = 4096;
-
-/** Fewer cannot hold an observation or a summary; more is a typo. */
 
 /**
  * The output-token cap every HTTP observer request sends (#3868): OpenRouter's

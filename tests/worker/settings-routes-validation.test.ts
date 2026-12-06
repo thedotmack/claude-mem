@@ -2,6 +2,25 @@
 
 import { describe, expect, it } from 'bun:test';
 import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
+import { SETTINGS_SCHEMA } from '../../src/shared/settings-schema.js';
+import { CLAUDE_AUTH_METHODS, SELECTABLE_PROVIDERS } from '../../src/ui/provider-options.js';
+
+it.each([
+  ['CLAUDE_MEM_PROVIDER', SELECTABLE_PROVIDERS],
+  ['CLAUDE_MEM_CLAUDE_AUTH_METHOD', CLAUDE_AUTH_METHODS],
+] as const)('lists the options of %s in validation errors', (key, values) => {
+  const schema = SETTINGS_SCHEMA[key];
+  expect(schema.kind).toBe('select');
+  if (schema.kind !== 'select') throw new Error('Expected a select setting');
+  expect(schema.options.map(option => option.value)).toEqual([...values]);
+  for (const value of values) expect(validateSettings({ [key]: value }).valid).toBe(true);
+  const result = validateSettings({ [key]: 'unlisted' });
+  expect(result).toMatchObject({
+    valid: false,
+    error: `${key} must be ${values.slice(0, -1).map(value => `"${value}"`).join(', ')}, or "${values.at(-1)}"`,
+    issues: [{ key, code: 'option', params: { options: values.join(', ') } }],
+  });
+});
 
 describe('SettingsRoutes observer capture validation', () => {
   it('accepts only explicit string booleans', () => {

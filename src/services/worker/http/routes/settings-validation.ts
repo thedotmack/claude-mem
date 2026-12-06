@@ -1,7 +1,7 @@
 import type { SettingsDefaults } from '../../../../shared/SettingsDefaultsManager.js';
 import { parseProviderBySource } from '../../../../shared/provider-by-source.js';
 import { isSettingKey, isValidNumericSetting, SETTINGS_SCHEMA, type SettingIssue, type SettingIssueCode, type SettingKey } from '../../../../shared/settings-schema.js';
-import { isCodexReasoningEffort, parseOpenAICompatReasoningEffort, parseOpenRouterReasoningEffort } from '../../../../ui/provider-options.js';
+import { CLAUDE_AUTH_METHODS, SELECTABLE_PROVIDERS, isCodexReasoningEffort, parseOpenAICompatReasoningEffort, parseOpenRouterReasoningEffort } from '../../../../ui/provider-options.js';
 import { CORPUS_AGENT_CHOICES } from '../../knowledge/CorpusAgent.js';
 import { parseOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { parseSearchMaxDistance, parseSearchRecencyWindowMs, SEARCH_CONSTANTS } from '../../search/types.js';
@@ -63,9 +63,10 @@ function validateLegacySetting(key: typeof legacyKeys[number], value: unknown): 
   }
 }
 
+const optionList = new Intl.ListFormat('en', { type: 'disjunction' });
 const legacyOptionErrors: Partial<Record<SettingKey, string>> = {
-  CLAUDE_MEM_PROVIDER: 'must be "claude", "gemini", "openrouter", "codex", or "openai-compatible"',
-  CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'must be "subscription", "api-key", "gateway", or "cli"',
+  CLAUDE_MEM_PROVIDER: `must be ${optionList.format(SELECTABLE_PROVIDERS.map(value => JSON.stringify(value)))}`,
+  CLAUDE_MEM_CLAUDE_AUTH_METHOD: `must be ${optionList.format(CLAUDE_AUTH_METHODS.map(value => JSON.stringify(value)))}`,
   CLAUDE_MEM_CONTEXT_FULL_FIELD: 'must be "narrative" or "facts"',
   CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: 'must be "subscription", "api-key", or empty (off, the default)',
   CLAUDE_MEM_OPENAI_COMPAT_REASONING: 'must be "off" (default) or "on"',

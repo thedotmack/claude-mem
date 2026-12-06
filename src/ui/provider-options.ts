@@ -1,6 +1,10 @@
 export const SELECTABLE_PROVIDERS = ['claude', 'gemini', 'openrouter', 'codex', 'openai-compatible'] as const;
 export type SelectableProvider = typeof SELECTABLE_PROVIDERS[number];
 
+/** Valid values of CLAUDE_MEM_CLAUDE_AUTH_METHOD. */
+export const CLAUDE_AUTH_METHODS = ['subscription', 'api-key', 'gateway', 'cli'] as const;
+export type ClaudeAuthMethod = (typeof CLAUDE_AUTH_METHODS)[number];
+
 export const QUOTA_FALLBACK_OFF = 'off';
 export const QUOTA_FALLBACK_OPTIONS = [QUOTA_FALLBACK_OFF, ...SELECTABLE_PROVIDERS] as const;
 

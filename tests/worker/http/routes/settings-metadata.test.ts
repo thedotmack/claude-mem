@@ -11,15 +11,16 @@ import { paths } from '../../../../src/shared/paths.js';
 const settingsFile = paths.settings();
 const credentialFile = `${settingsFile}.test-provider.env`;
 const key = 'CLAUDE_MEM_SEARCH_RECENCY_DAYS';
+const logLevel = 'CLAUDE_MEM_LOG_LEVEL';
 const credential = 'test-provider-credential';
 const geminiKey = 'CLAUDE_MEM_GEMINI_API_KEY';
 const openRouterKey = 'CLAUDE_MEM_OPENROUTER_API_KEY';
 const compatKey = 'CLAUDE_MEM_OPENAI_COMPAT_API_KEY';
 const isolatedEnvironment = [
-  key, geminiKey, openRouterKey, compatKey, 'CLAUDE_MEM_ENV_FILE', 'CLAUDE_MEM_PUBLIC_URL',
+  key, logLevel, geminiKey, openRouterKey, compatKey, 'CLAUDE_MEM_ENV_FILE', 'CLAUDE_MEM_PUBLIC_URL',
   'CLAUDE_MEM_GEMINI_API_KEYS', 'CLAUDE_MEM_OPENROUTER_API_KEYS', 'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
   'CLAUDE_MEM_OPENROUTER_BASE_URL', 'OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL',
-  'CLAUDE_MEM_OPENROUTER_MODEL', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT',
+  'CLAUDE_MEM_OPENROUTER_MODEL', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT', 'CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL',
   'CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW', 'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS',
 ];
 
@@ -110,6 +111,18 @@ describe('settings metadata and changes', () => {
       expect(JSON.stringify(metadata)).not.toContain(malformed.nested);
       expect((await post(url, { CLAUDE_MEM_CONTEXT_OBSERVATIONS: '37' })).status).toBe(200);
       expect(JSON.parse(readFileSync(settingsFile, 'utf-8'))[secretKey]).toEqual(malformed);
+    });
+  });
+
+  it('serves metadata when an inactive OpenAI-compatible provider has a non-string model override', async () => {
+    writeFileSync(settingsFile, JSON.stringify({
+      CLAUDE_MEM_PROVIDER: 'claude',
+      CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL: 5,
+    }));
+    await request()(async url => {
+      const response = await fetch(`${url}/metadata`);
+      expect(response.status).toBe(200);
+      expect((await response.json()).defaults.CLAUDE_MEM_PROVIDER).toBeDefined();
     });
   });
 
@@ -240,18 +253,21 @@ describe('settings metadata and changes', () => {
     });
   });
 
-  it('reports pending restart from the running settings', async () => {
+  it.each([
+    [key, '14', '90'],
+    [logLevel, 'DEBUG', 'INFO'],
+  ])('reports pending restart for %s from the running settings', async (setting, changed, original) => {
     writeFileSync(settingsFile, '{}');
     const read = () => SettingsDefaultsManager.loadFromFile(settingsFile, true, { readOnly: true });
     await request(read())(async url => {
       const pending = async () => (await (await fetch(`${url}/metadata`)).json()).restartPendingKeys;
       expect(await pending()).toEqual([]);
-      expect((await post(url, { [key]: '14' })).status).toBe(200);
-      expect(await pending()).toEqual([key]);
+      expect((await post(url, { [setting]: changed })).status).toBe(200);
+      expect(await pending()).toEqual([setting]);
       await request(read())(async fresh => {
         expect((await (await fetch(`${fresh}/metadata`)).json()).restartPendingKeys).toEqual([]);
       });
-      expect((await post(url, { [key]: '90' })).status).toBe(200);
+      expect((await post(url, { [setting]: original })).status).toBe(200);
       expect(await pending()).toEqual([]);
     });
   });
