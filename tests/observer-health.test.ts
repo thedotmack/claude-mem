@@ -704,7 +704,21 @@ describe('renderObserverHealthWarning', () => {
     expect(warning).toContain(workerRestartUrl());
     expect(warning).toContain('npx claude-mem restart');
     expect(warning).toContain('npx claude-mem doctor');
-    expect(warning.indexOf(workerRestartUrl())).toBeLessThan(warning.indexOf('npx claude-mem doctor'));
+    expect(warning.indexOf(workerRestartUrl()!)).toBeLessThan(warning.indexOf('npx claude-mem doctor'));
+  });
+
+  it('offers the local terminal command without a browser restart link for the published viewer', () => {
+    const previous = process.env.CLAUDE_MEM_PUBLIC_URL;
+    process.env.CLAUDE_MEM_PUBLIC_URL = 'https://viewer.example.test';
+    try {
+      const warning = renderObserverHealthWarning(unhealthyState());
+      expect(warning).toContain('npx claude-mem restart');
+      expect(warning).not.toContain('Click to restart');
+      expect(warning).not.toContain('/restart');
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_MEM_PUBLIC_URL;
+      else process.env.CLAUDE_MEM_PUBLIC_URL = previous;
+    }
   });
 
   it('points the restart link at the worker port, not a hardcoded one', () => {
@@ -714,7 +728,7 @@ describe('renderObserverHealthWarning', () => {
   it('leaves the restart to the user rather than telling the assistant to fire it', () => {
     const instruction = renderObserverHealthWarning(unhealthyState());
     const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
-    expect(assistantBlock).toContain('let them press it');
+    expect(assistantBlock).toContain('Let them press it');
     expect(assistantBlock).not.toContain('npx claude-mem restart');
   });
 

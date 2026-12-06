@@ -14,7 +14,10 @@ export function parseBearerToken(header: string): string | null {
 }
 
 export function isLocalhost(req: Request): boolean {
-  const clientIp = req.ip || req.socket.remoteAddress || '';
+  return isLoopbackAddress(req.ip || req.socket.remoteAddress);
+}
+
+function isLoopbackAddress(clientIp: string | undefined): boolean {
   return clientIp === '127.0.0.1'
     || clientIp === '::1'
     || clientIp === '::ffff:127.0.0.1'
@@ -101,4 +104,11 @@ export function hasForwardedClientHeaders(req: Request): boolean {
       || req.header('x-forwarded-host')
       || req.header('x-real-ip')
   );
+}
+
+// A loopback proxy that rewrites Host and omits forwarding headers looks
+// like a local client. Enable local API token mode when exposing the worker
+// through a proxy.
+export function isLocalAdminRequest(req: Request): boolean {
+  return isLoopbackAddress(req.socket?.remoteAddress) && hasLoopbackHostHeader(req) && !hasForwardedClientHeaders(req);
 }

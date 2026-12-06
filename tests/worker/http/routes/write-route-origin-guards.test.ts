@@ -591,17 +591,31 @@ describe('POST /api/mcp/toggle origin guard', () => {
     const handler = captureHandler(routes, 'post', '/api/mcp/toggle');
 
     const originless = createMockRes();
-    handler({ body: { enabled: false }, headers: {} } as unknown as Request, originless.res as Response);
+    const local = {
+      socket: { remoteAddress: '127.0.0.1' },
+      header: (name: string) => name === 'host' ? '127.0.0.1:37777' : undefined,
+    };
+    handler({ ...local, body: { enabled: false }, headers: { host: '127.0.0.1:37777' } } as unknown as Request, originless.res as Response);
     expect(toggleSpy).toHaveBeenCalledWith(false);
     expect(originless.statusSpy).not.toHaveBeenCalled();
 
     const samePort = createMockRes();
     handler({
+      ...local,
       body: { enabled: true },
       headers: { origin: 'http://localhost:37777', host: '127.0.0.1:37777' },
     } as unknown as Request, samePort.res as Response);
     expect(toggleSpy).toHaveBeenCalledWith(true);
     expect(samePort.statusSpy).not.toHaveBeenCalled();
+
+    toggleSpy.mockClear();
+    const remote = createMockRes();
+    handler({
+      ...local, ip: '127.0.0.1', socket: { remoteAddress: '192.0.2.10' },
+      body: { enabled: false }, headers: { host: '127.0.0.1:37777' },
+    } as unknown as Request, remote.res as Response);
+    expect(remote.statusSpy).toHaveBeenCalledWith(403);
+    expect(toggleSpy).not.toHaveBeenCalled();
   });
 });
 

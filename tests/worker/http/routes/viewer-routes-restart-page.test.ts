@@ -23,16 +23,19 @@ function captureHandler(route: string, routes?: ViewerRoutes): (req: Request, re
   return captured;
 }
 
-function renderRestartPage(): { html: string; headers: Record<string, string> } {
+function renderRestartPage(host = '127.0.0.1:37777'): { html: string; headers: Record<string, string>; status: number } {
   const headers: Record<string, string> = {};
   let html = '';
+  let status = 200;
   const res = {
+    status: (code: number) => { status = code; return res; },
     setHeader: (name: string, value: string) => { headers[name.toLowerCase()] = value; },
     send: (body: string) => { html = body; },
   } as unknown as Response;
 
-  captureHandler('/restart')({} as Request, res);
-  return { html, headers };
+  const req = { socket: { remoteAddress: '127.0.0.1' }, header: (name: string) => name === 'host' ? host : undefined };
+  captureHandler('/restart')(req as Request, res);
+  return { html, headers, status };
 }
 
 describe('GET /restart', () => {
@@ -41,6 +44,13 @@ describe('GET /restart', () => {
     expect(headers['content-type']).toContain('text/html');
     expect(html).toContain('<!doctype html>');
     expect(html).toContain('Restart the claude-mem memory worker');
+  });
+
+  it('shows the local terminal command instead of a restart button at the published host', () => {
+    const { html, status } = renderRestartPage('viewer.example.test');
+    expect(status).toBe(403);
+    expect(html).toContain('npx claude-mem restart');
+    expect(html).not.toContain('<button');
   });
 
   it('is self-contained, so a blocked CDN cannot leave a blank page', () => {
@@ -80,29 +90,30 @@ describe('GET /health', () => {
 describe('GET /restart with a local API token', () => {
   const TOKEN_KEY = 'claude-mem.local-api-token';
 
-  async function clickRestart(pageUrl: string, storedToken?: string) {
+  async function clickRestart(pageUrl: string, storedToken?: string, postStatus = 200) {
     const { html } = renderRestartPage();
     const script = html.slice(html.indexOf('<script>') + '<script>'.length, html.indexOf('</script>'));
     let onClick: (() => Promise<void>) | undefined;
-    const button = { disabled: false, addEventListener: (_type: string, handler: () => Promise<void>) => { onClick = handler; } };
+    const button = { disabled: false, hidden: true, addEventListener: (_type: string, handler: () => Promise<void>) => { onClick = handler; } };
     const status = { textContent: '' };
     const storage = new Map<string, string>(storedToken ? [[TOKEN_KEY, storedToken]] : []);
     let addressBar: string | undefined;
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const fakeWindow = {
       document: { getElementById: (id: string) => (id === 'go' ? button : status) },
-      location: { href: pageUrl },
+      location: new URL(pageUrl),
       sessionStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => { storage.set(key, value); } },
       history: { state: null, replaceState: (_state: unknown, _unused: string, url: string) => { addressBar = url; } },
       fetch: async (url: string, init: RequestInit) => {
         calls.push({ url, init });
-        return { ok: true, status: 200, json: async () => ({ pid: -1 }) };
+        const status = url === '/api/admin/restart' ? postStatus : 200;
+        return { ok: status === 200, status, json: async () => ({ pid: -1 }) };
       },
     };
     new Function(...Object.keys(fakeWindow), script)(...Object.values(fakeWindow));
     expect(calls).toEqual([]);
     await onClick!();
-    return { calls, addressBar, storage, status: status.textContent };
+    return { calls, addressBar, storage, button, status: status.textContent };
   }
 
   const tokenOf = (init: RequestInit) => (init.headers as Record<string, string> | undefined)?.['X-Claude-Mem-Token'];
@@ -126,5 +137,19 @@ describe('GET /restart with a local API token', () => {
     const run = await clickRestart('http://localhost:37777/restart');
     expect(run.calls).toHaveLength(3);
     for (const call of run.calls) expect(call.init.headers).toBeUndefined();
+  });
+
+  it('reports a refused POST without polling health', async () => {
+    const run = await clickRestart('http://localhost:37777/restart', undefined, 403);
+    expect(run.calls.map(call => call.url)).toEqual(['/api/admin/restart']);
+    expect(run.status).toContain('HTTP 403');
+    expect(run.button.disabled).toBe(false);
+  });
+
+  it('keeps restart hidden through a proxy that rewrites Host to loopback', async () => {
+    const run = await clickRestart('https://viewer.example.test/restart');
+    expect(run.button.hidden).toBe(true);
+    expect(run.status).toContain('npx claude-mem restart');
+    expect(run.calls).toEqual([]);
   });
 });

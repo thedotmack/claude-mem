@@ -16,6 +16,7 @@ import { formatCount, formatShortTime } from '../utils/formatters';
 import { SETTINGS_SECTIONS, findSettingKeys, numericSettingIssue, presetDiff, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
 import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
+import { isLoopbackHttpOrigin } from '../../../shared/viewer-url';
 
 interface SettingsPageProps {
   /** The category shown, from the address (#/settings/<category>). */
@@ -55,11 +56,6 @@ export const PRESET_WORDS: Record<PresetId, { title: string; help: string }> = {
   'lower-cost': { title: 'Lower cost', help: 'Pass fewer memories to the next session and cap HTTP replies at fewer tokens.' },
   thorough: { title: 'Thorough', help: 'Pass more memories to the next session and allow longer HTTP replies.' },
 };
-
-function isLocalWorkerOrigin(): boolean {
-  return ['http:', 'https:'].includes(window.location.protocol)
-    && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
-}
 
 interface FooterDetail { changed: number; savedAt: number | null }
 
@@ -244,7 +240,8 @@ export function SettingsPage({
   };
   const isLoaded = settingsLoaded && metadata !== null;
   const isDirty = changedKeys.length > 0;
-  const showRestart = isLoaded && !isMetadataRefreshing && !!metadata?.restartPendingKeys.length && isLocalWorkerOrigin();
+  const canEdit = isLoopbackHttpOrigin(window.location);
+  const showRestart = canEdit && isLoaded && !isMetadataRefreshing && !!metadata?.restartPendingKeys.length;
   const restartDisabled = isDirty || isSaving;
   const showFailure = !isSaving && saveStatus !== draft.setAsideFailure;
   const reportedIssues = showFailure ? saveStatus.issues ?? [] : [];
@@ -264,7 +261,7 @@ export function SettingsPage({
   const failureWords = showFailure ? SAVE_OUTCOME_WORDS[saveStatus.outcome]?.(t) ?? null : null;
 
   const handleSave = () => {
-    if (isLoaded && isDirty && !saveBlocked) onSave(formState);
+    if (canEdit && isLoaded && isDirty && !saveBlocked) onSave(formState);
   };
   const chooseCategory = (section: SettingsSection) => replaceAddress(settingsHash(section));
   const leaveByLink = (hash: string) => (event: React.MouseEvent<HTMLAnchorElement>) => {
@@ -400,7 +397,7 @@ export function SettingsPage({
 
           {activeSection === 'appearance' ? <div className="settings-column">
             {panel('appearance', <AppearanceSettings onThemeChange={onThemeChange} />)}
-          </div> : <fieldset className="settings-column" disabled={isSaving || !isLoaded}
+          </div> : <fieldset className="settings-column" disabled={isSaving || !isLoaded || !canEdit}
             style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
             {SETTINGS_SECTIONS.filter(section => section !== 'appearance').map(section => panel(section, <>
               {section === activeSection && section === 'start' && <>
@@ -465,7 +462,7 @@ export function SettingsPage({
               type="button"
               className="mem-btn mem-btn--primary save-btn"
               onClick={handleSave}
-              disabled={isSaving || !isLoaded}
+              disabled={isSaving || !isLoaded || !canEdit}
               aria-disabled={!isDirty || saveBlocked || undefined}
               aria-describedby={footerLineId}
             >
@@ -476,7 +473,8 @@ export function SettingsPage({
             {showRestart && <a className="mem-btn settings-restart" href={restartDisabled ? undefined : '/restart'}
               role={restartDisabled ? 'link' : undefined} aria-disabled={restartDisabled || undefined}>{t('Restart worker')}</a>}
             <div className="settings-footer-state" id={footerLineId}>
-              {(footerState === 'clean' || footerState === 'dirty') && (
+              {!canEdit && <p>{t('Open the viewer on the worker machine to change worker settings.')}</p>}
+              {canEdit && (footerState === 'clean' || footerState === 'dirty') && (
                 <p className={`settings-changes settings-changes--${footerState}`}>{footerWords}</p>
               )}
               <div className="save-status" role="status" aria-live="polite">

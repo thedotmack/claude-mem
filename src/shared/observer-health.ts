@@ -17,7 +17,6 @@ import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSyn
 import { dirname, join } from 'path';
 import { paths } from './paths.js';
 import { loadFromFileOnce } from './hook-settings.js';
-import { viewerBaseUrl } from './viewer-url.js';
 import { relayedLine, relayedLink } from './relayed-text.js';
 import { logger } from '../utils/logger.js';
 import { emitContextInvalidation } from './context-invalidation.js';
@@ -421,17 +420,12 @@ export function describeDuration(ms: number): string {
   return `about ${Math.round(hours / 24)} days`;
 }
 
-/**
- * Where the one-click restart lives: the same base the viewer is printed at, so
- * it stays reachable when the worker runs behind a port-forward
- * (`CLAUDE_MEM_PUBLIC_URL`). Read through hook-settings rather than
- * worker-utils: this module is imported by hooks as well as the worker, and
- * must not drag in the supervisor, telemetry and process-management tree just
- * to format a URL.
- */
-export function workerRestartUrl(): string {
+/** Browser restart is available at the worker's loopback address. */
+export function workerRestartUrl(): string | null {
   const settings = loadFromFileOnce();
-  return `${viewerBaseUrl(settings.CLAUDE_MEM_WORKER_PORT, settings.CLAUDE_MEM_PUBLIC_URL)}/restart`;
+  const publicUrl = process.env.CLAUDE_MEM_PUBLIC_URL ?? settings.CLAUDE_MEM_PUBLIC_URL;
+  if (typeof publicUrl === 'string' && publicUrl.trim()) return null;
+  return `http://localhost:${settings.CLAUDE_MEM_WORKER_PORT}/restart`;
 }
 
 /**
@@ -956,6 +950,7 @@ export function renderObserverHealthWarning(state: ObserverHealthState, nowMs: n
     ].join('\n');
   }
 
+  const restartUrl = workerRestartUrl();
   const lines = [
     "⚠️ Heads up: claude-mem can't save memories right now.",
     '',
@@ -965,9 +960,9 @@ export function renderObserverHealthWarning(state: ObserverHealthState, nowMs: n
     '',
     "Until it's fixed, nothing from this session — or any other — will be remembered.",
     '',
-    'Restarting the memory worker clears almost every outage. Do one of these:',
-    `  Click to restart:  ${workerRestartUrl()}`,
-    '  Or in a terminal:  npx claude-mem restart',
+    'Restarting the memory worker clears almost every outage.',
+    ...(restartUrl ? [`  Click to restart:  ${restartUrl}`] : []),
+    '  In a terminal on the worker machine:  npx claude-mem restart',
     '',
     'Still failing after the restart? Run: npx claude-mem doctor',
     // A classified error already says what to do; the generic settings.json
@@ -978,8 +973,9 @@ export function renderObserverHealthWarning(state: ObserverHealthState, nowMs: n
     ]),
     '',
     '(Assistant: tell the user about this outage at the very start of your first reply,',
-    'quoting the error above, and give them the restart link — let them press it rather',
-    'than restarting the worker yourself.)',
+    restartUrl
+      ? 'quoting the error above, and give them the restart link. Let them press it.)'
+      : 'quoting the error above, and give them the restart command. Let them run it.)',
   ];
   return lines.join('\n');
 }

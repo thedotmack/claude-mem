@@ -15,6 +15,8 @@ import { ensureSettingsDocument, updateSettingsDocument } from '../../../../shar
 import { SETTINGS_SCHEMA, SETTING_KEYS, isSettingKey, type SettingIssue, type SettingsMetadata } from '../../../../shared/settings-schema.js';
 import { emitContextInvalidation, noteUserSettingsSaved } from '../../../../shared/context-invalidation.js';
 import { isCmemGatewayUrl } from '../../../../shared/cmem-gateway.js';
+import { isLoopbackHttpOrigin } from '../../../../shared/viewer-url.js';
+import { isLocalAdminRequest } from '../../../../server/middleware/request-auth-helpers.js';
 import { isGeminiAvailable } from '../../GeminiProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
 import { resolveOpenRouterConfigFromSettings } from '../../OpenRouterProvider.js';
@@ -163,8 +165,7 @@ export function isForeignLoopbackBrowserWrite(req: Pick<Request, 'headers'>): bo
   } catch {
     return true;
   }
-  if (originUrl.protocol !== 'http:') return true;
-  if (!LOOPBACK_HOSTNAMES.has(originUrl.hostname)) return true;
+  if (!isLoopbackHttpOrigin(originUrl)) return true;
 
   const rawHost = req.headers?.host;
   if (Array.isArray(rawHost)) return true;
@@ -325,17 +326,19 @@ export class SettingsRoutes extends BaseRouteHandler {
     res.json(snapshotDependencyHealth());
   });
 
-  private handleUpdateSettings = this.wrapHandler((req: Request, res: Response): void => {
-    // Browser POSTs always send Origin. Reject cross-port loopback origins so
-    // another http://localhost:* page cannot write settings. Origin-less
-    // clients (hooks, CLI, curl) keep the existing loopback-trust model.
-    if (isForeignLoopbackBrowserWrite(req)) {
+  private canWriteSettings(req: Request, res: Response): boolean {
+    if (!isLocalAdminRequest(req) || isForeignBrowserRead(req)) {
       res.status(403).json({
         success: false,
-        error: 'Settings writes from a different localhost origin are not allowed'
+        error: 'Settings can only be changed from the local worker address'
       });
-      return;
+      return false;
     }
+    return true;
+  }
+
+  private handleUpdateSettings = this.wrapHandler((req: Request, res: Response): void => {
+    if (!this.canWriteSettings(req, res)) return;
 
     const settingsPath = paths.settings();
 
@@ -396,17 +399,7 @@ export class SettingsRoutes extends BaseRouteHandler {
   });
 
   private handleToggleMcp = this.wrapHandler((req: Request, res: Response): void => {
-    // The MCP toggle renames the plugin's .mcp.json, so it gets the same
-    // browser cross-port rejection as POST /api/settings: the viewer's own
-    // page keeps working, another localhost origin cannot flip the MCP server.
-    // Origin-less clients (hooks, CLI, curl) keep the loopback-trust model.
-    if (isForeignLoopbackBrowserWrite(req)) {
-      res.status(403).json({
-        success: false,
-        error: 'Settings writes from a different localhost origin are not allowed'
-      });
-      return;
-    }
+    if (!this.canWriteSettings(req, res)) return;
 
     const { enabled } = req.body as z.infer<typeof toggleMcpSchema>;
 

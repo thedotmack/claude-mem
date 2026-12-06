@@ -5,6 +5,8 @@ import { readFileSync, existsSync } from 'fs';
 import { logger } from '../../../../utils/logger.js';
 import { getPackageRoot } from '../../../../shared/paths.js';
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
+import { LOOPBACK_VIEWER_HOSTS } from '../../../../shared/viewer-url.js';
+import { isLocalAdminRequest } from '../../../../server/middleware/request-auth-helpers.js';
 import { SSEBroadcaster } from '../../SSEBroadcaster.js';
 import { DatabaseManager } from '../../DatabaseManager.js';
 import { SessionManager } from '../../SessionManager.js';
@@ -78,7 +80,7 @@ export function sendUiMissingPage(res: Response, uiName: string): void {
 <main>
   <h1>${uiName} files are missing</h1>
   <p>The claude-mem worker cannot find its UI files. This usually happens when claude-mem updates while the worker keeps running.</p>
-  <p><a href="/restart">Restart the worker</a> to load the current install. If the page stays missing, run <code>npx claude-mem doctor</code>.</p>
+  <p>Run <code>npx claude-mem restart</code> on the machine running the worker to load the current install. If the page stays missing, run <code>npx claude-mem doctor</code>.</p>
 </main>
 </body>
 </html>`);
@@ -123,12 +125,18 @@ const RESTART_PAGE_HTML = `<!doctype html>
 <main>
   <h1>Restart the claude-mem memory worker</h1>
   <p>The memory observer stopped saving. A restart clears almost every outage.</p>
-  <button id="go" type="button">Restart worker</button>
+  <button id="go" type="button" hidden>Restart worker</button>
   <div id="status" role="status" aria-live="polite"></div>
 </main>
 <script>
   const button = document.getElementById('go');
   const status = document.getElementById('status');
+
+  if (location.protocol !== 'http:' || !${JSON.stringify(LOOPBACK_VIEWER_HOSTS)}.includes(location.hostname)) {
+    status.textContent = 'Run npx claude-mem restart on the machine running the worker.';
+  } else {
+    button.hidden = false;
+  }
 
   const outgoingPid = ${process.pid};
 
@@ -192,11 +200,17 @@ const RESTART_PAGE_HTML = `<!doctype html>
   }
 
   button.addEventListener('click', async () => {
+    if (button.hidden) return;
     button.disabled = true;
     status.textContent = 'Restarting…';
     const deadlineMs = Date.now() + 60000;
     try {
-      await withRequestDeadline(deadlineMs, signal => fetch('/api/admin/restart', { method: 'POST', signal, ...authInit }));
+      const response = await withRequestDeadline(deadlineMs, signal => fetch('/api/admin/restart', { method: 'POST', signal, ...authInit }));
+      if (!response.ok) {
+        status.textContent = 'Restart request failed (HTTP ' + response.status + '). Run: npx claude-mem restart';
+        button.disabled = false;
+        return;
+      }
     } catch {
       // The worker often dies before the response lands — that is the restart
       // working, so fall through to the health poll either way.
@@ -301,6 +315,10 @@ export class ViewerRoutes extends BaseRouteHandler {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
     res.setHeader('X-Frame-Options', 'DENY');
+    if (!isLocalAdminRequest(req)) {
+      res.status(403).send('<p>Run <code>npx claude-mem restart</code> on the machine running the worker.</p>');
+      return;
+    }
     res.send(RESTART_PAGE_HTML);
   });
 

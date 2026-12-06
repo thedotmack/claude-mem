@@ -1,6 +1,5 @@
 /**
- * Base URL of the viewer as printed to users (live view, welcome hint, the
- * observer-health "Click to restart" link).
+ * Base URL of the viewer as printed to users (live view and welcome hint).
  *
  * `CLAUDE_MEM_PUBLIC_URL` (env first, then the settings value) is the
  * browser-reachable address when the worker runs in a remote sandbox behind a
@@ -12,4 +11,10 @@
 export function viewerBaseUrl(port: number | string, configuredPublicUrl: string | undefined): string {
   const publicUrl = (process.env.CLAUDE_MEM_PUBLIC_URL ?? configuredPublicUrl ?? '').trim();
   return publicUrl ? publicUrl.replace(/\/+$/, '') : `http://localhost:${port}`;
+}
+
+export const LOOPBACK_VIEWER_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
+
+export function isLoopbackHttpOrigin({ protocol, hostname }: Pick<URL, 'protocol' | 'hostname'>): boolean {
+  return protocol === 'http:' && LOOPBACK_VIEWER_HOSTS.includes(hostname);
 }

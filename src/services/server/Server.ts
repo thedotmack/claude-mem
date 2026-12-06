@@ -29,7 +29,7 @@ import type { ChromaCrashState } from '../sync/ChromaMcpManager.js';
 import { clearWindowsListenSocketInherit } from '../../shared/windows-listen-socket.js';
 import { TERMINAL_INIT_PHASES, type InitPhaseSource, type InitPhaseState } from './init-phase.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
-import { hasForwardedClientHeaders, hasLoopbackHostHeader } from '../../server/middleware/request-auth-helpers.js';
+import { isLocalAdminRequest } from '../../server/middleware/request-auth-helpers.js';
 
 /**
  * Keep-alive comment cadence on GET /api/ready. Clients treat 5 s of silence
@@ -611,11 +611,8 @@ export class Server {
       res.json({ content: [{ type: 'text', text: sectionText }] });
     });
 
-    this.app.post('/api/admin/restart', requireLocalhost, (req, res, next) => {
-      // The server runtime has no worker Host policy. Keep its restart route
-      // on loopback even when a reverse proxy connects from a local socket.
-      const untrustedHost = !this.options.originPolicy && req.headers.host && !hasLoopbackHostHeader(req);
-      if (untrustedHost || hasForwardedClientHeaders(req)) {
+    this.app.post('/api/admin/restart', (req, res, next) => {
+      if (!isLocalAdminRequest(req)) {
         res.status(403).json({ error: 'Forbidden', message: 'Restart requires a direct request to the local server' });
         return;
       }

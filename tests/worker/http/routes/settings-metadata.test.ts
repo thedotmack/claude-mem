@@ -26,7 +26,9 @@ const isolatedEnvironment = [
 function request(boot?: ReturnType<typeof SettingsDefaultsManager.getAllDefaults>, publicViewerUrl?: string) {
   const app = express();
   app.use(express.json());
-  new SettingsRoutes({} as never, () => boot, publicViewerUrl).setupRoutes(app);
+  const routes = new SettingsRoutes({} as never, () => boot, publicViewerUrl);
+  Object.assign(routes, { toggleMcp: () => { throw new Error('The fixture must not change MCP configuration'); } });
+  routes.setupRoutes(app);
   return async (run: (url: string) => Promise<void>) => {
     const server = app.listen(0, '127.0.0.1');
     try {
@@ -141,6 +143,29 @@ describe('settings metadata and changes', () => {
       expect((await metadata({ Referer: 'https://viewer.example.test/viewer.html', 'Sec-Fetch-Site': 'same-origin' })).status).toBe(200);
       expect((await metadata({ Host: lan, Referer: `http://${lan.replace('43100', '43101')}/viewer.html` })).status).toBe(403);
       expect((await metadata({ Referer: 'https://another.example.test/viewer.html', 'Sec-Fetch-Site': 'cross-site' })).status).toBe(403);
+    });
+  });
+
+  it('refuses settings and MCP writes at LAN and forwarded hosts, even without a browser origin', async () => {
+    writeFileSync(settingsFile, '{}');
+    await request(undefined, 'https://viewer.example.test')(async url => {
+      for (const [target, body] of [
+        [url, { [key]: '30' }],
+        [new URL('/api/mcp/toggle', url).href, { enabled: false }],
+      ] as const) {
+        for (const headers of [
+          { Host: '192.0.2.10:43100', Origin: 'http://192.0.2.10:43100' },
+          { Host: 'viewer.example.test' },
+          { Origin: 'https://viewer.example.test' },
+          { 'X-Forwarded-For': '192.0.2.10' },
+        ]) {
+          const response = await fetch(target, {
+            method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+          });
+          expect(response.status).toBe(403);
+        }
+      }
+      expect(readFileSync(settingsFile, 'utf-8')).toBe('{}');
     });
   });
 

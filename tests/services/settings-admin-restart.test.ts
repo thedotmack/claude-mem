@@ -1,6 +1,7 @@
 import { expect, it, mock, spyOn } from 'bun:test';
 import { Server } from '../../src/services/server/Server.js';
 import { LOCAL_API_TOKEN_HEADER } from '../../src/shared/local-api-token.js';
+import { buildWorkerOriginPolicy } from '../../src/services/worker/http/origin-policy.js';
 import { listenOnEphemeralPort } from '../helpers/ephemeral-port.js';
 
 for (const tokenRequired of [false, true]) {
@@ -49,3 +50,31 @@ for (const tokenRequired of [false, true]) {
     }
   });
 }
+
+it('refuses restart from the published worker origin even when the upstream socket is local', async () => {
+  const onRestart = mock(async () => {});
+  const publicUrl = 'https://viewer.example.test';
+  const server = new Server({
+    getInitializationComplete: () => true,
+    getMcpReady: () => true,
+    onShutdown: async () => {},
+    onRestart,
+    workerPath: '/test/worker-service.cjs',
+    getAiStatus: () => ({ provider: 'disabled', authMethod: 'api-key', lastInteraction: null }),
+    originPolicy: buildWorkerOriginPolicy({ CLAUDE_MEM_PUBLIC_URL: publicUrl }),
+  });
+  const port = await listenOnEphemeralPort(server);
+  try {
+    for (const headers of [
+      { Host: 'viewer.example.test' },
+      { Host: 'viewer.example.test', Origin: publicUrl, 'Sec-Fetch-Site': 'same-origin' },
+      { Origin: publicUrl, 'Sec-Fetch-Site': 'same-origin' },
+      { Forwarded: 'for=192.0.2.10' },
+    ]) {
+      expect((await fetch(`http://127.0.0.1:${port}/api/admin/restart`, { method: 'POST', headers })).status).toBe(403);
+    }
+    expect(onRestart).not.toHaveBeenCalled();
+  } finally {
+    await server.close();
+  }
+});

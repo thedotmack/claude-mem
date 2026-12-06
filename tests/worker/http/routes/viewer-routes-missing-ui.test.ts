@@ -44,7 +44,7 @@ describe('lazyUiHtml', () => {
 });
 
 describe('sendUiMissingPage', () => {
-  it('serves a 503 restart page instead of a 500', () => {
+  it('serves a 503 with the local terminal command and no restart link', () => {
     const headers: Record<string, string> = {};
     let status = 0;
     let html = '';
@@ -60,6 +60,7 @@ describe('sendUiMissingPage', () => {
     expect(headers['content-type']).toContain('text/html');
     expect(headers['cache-control']).toBe('no-store');
     expect(html).toContain('My Work files are missing');
-    expect(html).toContain('href="/restart"');
+    expect(html).toContain('npx claude-mem restart');
+    expect(html).not.toContain('href="/restart"');
   });
 });

@@ -1,6 +1,6 @@
 import { expect, it, mock } from 'bun:test';
-import { chromeExecutablePath, failOnCiWithoutChrome, type OwnedChrome } from '../../helpers/chrome-devtools';
-import { connectLoadedSettings, serveSettingsFixture, withSettingsFixture } from './settings-fixture';
+import { chromeExecutablePath, connectToPage, failOnCiWithoutChrome, type OwnedChrome } from '../../helpers/chrome-devtools';
+import { connectLoadedSettings, launchSettingsFixture, serveSettingsFixture, SETTINGS_START_HASH, withSettingsFixture } from './settings-fixture';
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the settings form.');
 
@@ -17,6 +17,35 @@ const metadata = {
   fileOnlyKeys: [], restartRequiredKeys: [locked], configuredSecretKeys: [key], restartPendingKeys: [],
   clearableSecretKeys: [], remainingSecretKeys: [key],
 };
+
+(chromeExecutablePath ? it : it.skip)('shows worker settings read-only at a non-loopback viewer address', async () => {
+  const post = mock(() => Response.json({ success: true }));
+  const fixture = serveSettingsFixture({
+    settings: { [count]: '37' }, post,
+    route: request => new URL(request.url).pathname === '/api/settings/metadata'
+      ? Response.json({ ...metadata, restartPendingKeys: [locked] }) : undefined,
+  });
+  const remoteUrl = fixture.server.url.href.replace('127.0.0.1', 'viewer.example.test');
+  await withSettingsFixture(fixture, 'claude-mem-settings-remote-', async ({ evaluate }) => {
+    const field = `document.getElementById('${count}')`;
+    const deadline = Date.now() + 5000;
+    while (!await evaluate(`${field}?.value === '37'`)) {
+      if (Date.now() > deadline) throw new Error('Read-only settings did not load');
+      await Bun.sleep(15);
+    }
+    expect(await evaluate(`${field}.matches(':disabled')`)).toBe(true);
+    expect(await evaluate('document.querySelector(".save-btn").disabled')).toBe(true);
+    expect(await evaluate('!!document.querySelector(".settings-restart")')).toBe(false);
+    expect(await evaluate('document.querySelector(".settings-footer-state").textContent')).toContain('Open the viewer on the worker machine');
+    await evaluate('document.querySelector(".save-btn").click()');
+    expect(post).not.toHaveBeenCalled();
+  }, {
+    launch: (_url, ready, prefix) => launchSettingsFixture(remoteUrl, ready, prefix, [
+      '--no-proxy-server', '--host-resolver-rules=MAP viewer.example.test 127.0.0.1',
+    ]),
+    connect: chrome => connectToPage(chrome, remoteUrl + SETTINGS_START_HASH),
+  });
+}, 60_000);
 
 it.each(['launch', 'connect'] as const)('releases the settings fixture after a %s failure', async stage => {
   const fixture = serveSettingsFixture({ settings: {}, post: () => Response.json({ success: true }) });
