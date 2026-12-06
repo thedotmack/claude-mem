@@ -17,11 +17,13 @@ Claude-mem uses an **MCP-based search architecture** that provides intelligent m
 3. **HTTP API Endpoints** - Fast search operations on the configured Worker Service port
 4. **Worker Service** - Express.js server with FTS5 full-text search
 5. **SQLite Database** - Persistent storage with FTS5 virtual tables
-6. **Local vector index** in the same SQLite database, with model inference in a worker thread
+6. **Local vector index** in the same SQLite database, with embeddings computed by a Bun child process
 
-The worker embeds stored observations, summaries and prompts in the background. It stores compact vectors in SQLite and combines vector and keyword ranks with reciprocal rank fusion. SQLite applies project and other filters to the current records. Triggers remove vectors when searchable text changes or a record is deleted, and indexing checks that the text is still current before saving a vector.
+The worker indexes stored observations, summaries, and prompts in the background. The Granite multilingual model uses q8 weights. Each record has up to four int8 chunk vectors in SQLite. A record ranks by the cosine similarity of its best chunk. SQLite applies project and other filters to the current records, and the worker combines vector and keyword ranks with reciprocal rank fusion.
 
-Keyword search remains available while the model or index is getting ready, and when semantic search is off or unavailable. `GET /api/search/status` reports the state and how many records are indexed.
+Triggers remove vectors when searchable text changes or a record is deleted. The indexer reads the current text again before saving a vector. The worker starts `embedding-host.cjs` on the first embedding call and supervises it as a child process. The host exits after five minutes without embedding calls and starts again when needed.
+
+Search waits up to 2.5 seconds for a query embedding. If the host is still loading, the worker returns keyword results with a state line and lets the load finish. `GET /api/search/status` reports the current state and the indexed record count. Switch off **Settings → Advanced → Search by meaning** for keyword search without model downloads or indexing. See the configuration guide for the setting and for removing the old vector cache with `cleanup --chroma`. [Search configuration](/configuration#search-by-meaning).
 
 **Token Efficiency**: an index row is ~50-100 tokens and a full record ~500-1,000, about a tenth the size. Filtering decides how many records get fetched, not their size, and the workflow's total cost also includes the timeline and the selected details. That is a per-record size ratio, not a measured recall or end-to-end saving ([#4138](https://github.com/thedotmack/claude-mem/issues/4138)).
 
@@ -68,15 +70,7 @@ const response = await fetch(url);
 
 ### 4. Worker Processing
 
-Worker service executes FTS5 query:
-
-```sql
-SELECT * FROM observations_fts
-WHERE observations_fts MATCH ?
-AND type = 'bugfix'
-ORDER BY rank
-LIMIT 10
-```
+The worker finds keyword matches with SQLite FTS5. Chinese and Japanese queries can use the ranked substring search. When search by meaning is ready, the worker also embeds the query, scores in-scope vectors, and fuses both result lists before applying the output limit.
 
 ### 5. Results Returned
 

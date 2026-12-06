@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDataDir } from '../../shared/paths.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
@@ -7,7 +7,7 @@ import { getSupervisor } from '../../supervisor/index.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
 import type { EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
 import type { EmbeddingModelName } from './models.js';
-import { ensureVectorRuntime } from './runtime.js';
+import { ensureVectorRuntime, isStandaloneVectorRuntime } from './runtime.js';
 
 type HostProcess = Pick<Bun.Subprocess, 'pid' | 'send' | 'kill' | 'exited'>;
 type ReceiveReply = (reply: EmbeddingHostReply, host: HostProcess) => void;
@@ -28,6 +28,7 @@ export class EmbeddingService {
   private retiring: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private runtimeDir: string | undefined;
+  private hostEntry: string | undefined;
   private failure: Error | undefined;
   private disposed = false;
 
@@ -111,10 +112,18 @@ export class EmbeddingService {
         if (!runtime.ok) throw new Error(runtime.reason);
         this.runtimeDir = runtime.dir;
       }
+      this.hostEntry ??= await this.resolveHostEntry(this.runtimeDir);
       if (this.disposed) throw new Error('Embedding service was disposed');
       this.setState('loading');
       supervisor.assertCanSpawn('embedding host');
-      host = this.spawnHost(this.runtimeDir, receive);
+      host = Bun.spawn([
+        process.execPath, this.hostEntry, this.options.model, this.runtimeDir, join(resolveDataDir(), 'models'),
+      ], {
+        cwd: this.runtimeDir,
+        env: sanitizeEnv(isStandaloneVectorRuntime() ? { ...process.env, BUN_BE_BUN: '1' } : process.env),
+        stdio: ['ignore', 'ignore', 'ignore'],
+        ipc: receive,
+      });
     }
     this.host = host;
     const id = `embedding-host:${host.pid}`;
@@ -146,17 +155,19 @@ export class EmbeddingService {
     pending.resolve(reply.vectors);
   }
 
-  private spawnHost(runtimeDir: string, receive: ReceiveReply): HostProcess {
+  private async resolveHostEntry(runtimeDir: string): Promise<string> {
+    if (isStandaloneVectorRuntime()) {
+      // Bun's CLI subprocess can't see the parent's embedded filesystem.
+      const embedded = Bun.file(join(dirname(Bun.main), 'embedding-host.js'));
+      const launcher = join(runtimeDir, 'embedding-host.js');
+      await Bun.write(launcher, await embedded.arrayBuffer());
+      return launcher;
+    }
     const entry = ['embedding-host.cjs', 'embedding-host.ts']
       .map(name => fileURLToPath(new URL(name, import.meta.url)))
       .find(existsSync);
     if (!entry) throw new Error('Embedding host bundle is missing');
-    return Bun.spawn([process.execPath, entry, this.options.model, runtimeDir, join(resolveDataDir(), 'models')], {
-      cwd: runtimeDir,
-      env: sanitizeEnv(),
-      stdio: ['ignore', 'ignore', 'ignore'],
-      ipc: receive,
-    });
+    return entry;
   }
 
   private scheduleIdle(): void {

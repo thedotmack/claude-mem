@@ -91,6 +91,15 @@ it('uses the best chunk per document and computes cosine distance', async () => 
   expect(hits[1].distance).toBeCloseTo(1, 6);
 });
 
+it('keeps the exact top candidates and ID tie order across the whole matrix', async () => {
+  const scores = [0.5, 1, 0.75, 1, 0.25, 0.5, 1, 0.75, 1, 0.5, 0.75, 1];
+  const rows = scores.map((score, i) => ({ id: save(`record ${i}`, [Float32Array.of(score, 0)]), score }));
+  const expected = rows.sort((a, b) => b.score - a.score || b.id - a.id).slice(0, 3);
+  const { vector } = search();
+  const hits = await vector.searchByMeaning('related', { kinds: ['observation'] }, 3);
+  expect(hits.map(hit => hit.id)).toEqual(expected.map(row => row.id));
+});
+
 it('drops distances above the cutoff before fusing keyword rows', async () => {
   const best = save('aligned record', [aligned]);
   save('unrelated record', [orthogonal]);

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { chunkDocument, fieldTexts, quantize, scoreInt8 } from '../../scripts/eval/lib/reference.js';
+import { fieldTexts } from '../../scripts/eval/lib/fragments.js';
+import { chunkDocument, quantize, scoreInt8 } from '../../scripts/eval/lib/reference.js';
 
 test('document chunks preserve source characters and use at most four prefixed inputs', () => {
   const chunks = chunkDocument('日本語🐈英語と追加の文章', text => [...`passage: ${text}`].length + 2, 14);

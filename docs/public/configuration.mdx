@@ -355,9 +355,15 @@ Use [LiteLLM Gateway](configuration/litellm-gateway) when you want `CLAUDE_MEM_P
 
 If an Anthropic-compatible gateway rejects the `thinking` parameter with a 400, the worker's observer drops the parameter for the rest of that session and retries the same batch, so nothing is lost while you change the setting. The server's provider doesn't retry; set `omit` for such a gateway.
 
+### Search by meaning
+
+**Settings → Advanced → Search by meaning** controls the local multilingual index. The worker installs the runtime and downloads the pinned model on first use, then indexes saved observations, session summaries, and prompts. The runtime and model files live under the worker data directory.
+
+The model runs in a child process that exits after five minutes without embedding calls. A query or indexing job starts it again as needed. Search waits up to 2.5 seconds for a query embedding. If the model is still loading at the deadline, the response contains keyword results and the current search state. Use `GET /api/search/status` to check the state and index progress.
+
 ### Upgrading from Chroma
 
-A saved `CLAUDE_MEM_CHROMA_ENABLED=false` migrates once to `CLAUDE_MEM_SEARCH_BY_MEANING=false` when the new setting has no explicit value. The worker keeps the old Chroma directory on disk. To see its size, run `npx claude-mem doctor`. To remove that directory, run `npx claude-mem cleanup --chroma` and confirm. Automated cleanup can confirm with `--yes`, or preview with `--dry-run`.
+A saved `CLAUDE_MEM_CHROMA_ENABLED=false` migrates once to `CLAUDE_MEM_SEARCH_BY_MEANING=false` when the new setting has no explicit value. The old Chroma directory can be removed once you upgrade. Run `npx claude-mem doctor` to see its size. Run `npx claude-mem cleanup --chroma` to remove that directory and confirm when prompted. Use `--dry-run` to preview or `--yes` to confirm in advance.
 
 ### System Configuration
 

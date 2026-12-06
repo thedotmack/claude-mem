@@ -78,13 +78,16 @@ export class VectorSearchStrategy implements VectorSearchSource {
   }
 
   async searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]> {
-    if (!query.trim() || k <= 0 || scope.kinds.length === 0) return [];
+    const limit = Math.trunc(k);
+    if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
     const vector = await this.embedWithinBudget(query);
     const matrix = this.options.cache.snapshot();
     if (matrix.ids.length === 0) return [];
     if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
 
     const hits: VectorSearchHit[] = [];
+    const sortHits = () => hits.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
+    let worstKept: VectorSearchHit | undefined;
     const kinds = new Set(scope.kinds);
     let i = 0;
     // Chunks for the same document are adjacent in the matrix.
@@ -102,9 +105,16 @@ export class VectorSearchStrategy implements VectorSearchSource {
         }
         i++;
       } while (i < matrix.ids.length && matrix.ids[i] === id && matrix.kinds[i] === kindIndex);
-      if (allowed) hits.push({ kind, id, similarity, distance: 1 - similarity });
+      if (!allowed) continue;
+      if (worstKept && (similarity < worstKept.similarity || (similarity === worstKept.similarity && id <= worstKept.id))) continue;
+      hits.push({ kind, id, similarity, distance: 1 - similarity });
+      // Score every document, but sort only the contenders for the top K.
+      if (hits.length === 2 * limit) {
+        sortHits();
+        hits.length = limit;
+        worstKept = hits[limit - 1];
+      }
     }
-    hits.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
-    return hits.slice(0, k);
+    return sortHits().slice(0, limit);
   }
 }

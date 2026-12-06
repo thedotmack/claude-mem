@@ -305,7 +305,7 @@ All six q8 arms passed. Both English pairs cleared baseline minus 0.01. Every ja
 
 ### Product arm
 
-The local worker uses Granite q8 with int8 vectors and up to four chunks per document. The weights use revision `536a9f241cb3f02a9c5995a1e708c784bd274859` and the Granite q8 SHA-256 above. The product arm indexes the corpus with the real background indexer and embedding host. It then calls `SearchManager.search` with a project filter, exercising `searchByMeaning` and the worker's keyword fusion. The run fails if a query has to use keyword search alone. The same query IDs, relevance labels, and bootstrap settings apply to all three columns.
+The local worker uses Granite q8 with int8 vectors, up to four chunks per document, and ONNX Runtime's default thread settings. The weights use revision `536a9f241cb3f02a9c5995a1e708c784bd274859` and the Granite q8 SHA-256 above. The product arm indexes the corpus with the background indexer and embedding host. It then calls `SearchManager.search` with a project filter, exercising `searchByMeaning` and the worker's keyword fusion. The run fails if a query has to use keyword search alone. The same query IDs, relevance labels, and bootstrap settings apply to all three columns.
 
 | Dataset and pair | Documents | Queries | Baseline nDCG@10 | Granite q8/int8 reference nDCG@10 | Product nDCG@10 | Product Recall@10 | Product MRR@10 | Product Δ nDCG [95% CI] |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
@@ -394,6 +394,27 @@ for dataset_pair in memsearch:en-en memsearch:ja-en memsearch:zh-en memsearch:zh
     --dataset "$dataset" --pair "$pair" --arm fused --model multilingual-e5-small --dtype q8
 done
 ```
+
+## Worker resource benchmark
+
+Run the benchmark from the repository root after building the plugin. It starts the bundled worker on loopback and creates a temporary data directory below the one supplied. Use a free port. Each document is a short synthetic maintenance observation with a unique record number and one of twelve topics.
+
+```sh
+CLAUDE_MEM_DATA_DIR=$(mktemp -d) CLAUDE_MEM_WORKER_PORT=38998 bun scripts/eval/search-resource-bench.ts
+```
+
+The benchmark installs the runtime and downloads the model before timing. Backfill starts with a freshly seeded database and includes worker startup, model load from disk, and indexing. DB growth is the database file's increase after SQLite checkpoints the WAL.
+
+For search timing, the benchmark starts a fresh worker over the indexed database and samples its RSS before the first embedding call. Cold latency includes starting the host and answering the first HTTP search. The benchmark then warms each topic once and times 100 more HTTP searches. Host RSS is the largest sample taken during backfill, cold load, and the warm queries. The original Chroma sidecar used 371 MB resident on this Mac at idle. The embedding host releases its process memory when it exits.
+
+Measured on an Apple M1 Max with 32 GiB of memory, macOS 27.2.1, and Bun 1.4.5. The runs used separate temporary databases, and other verification jobs shared the machine during the 100,000-document backfill.
+
+| Documents | Idle worker RSS (MiB) | Active host RSS (MiB) | Warm p50 (ms) | Warm p95 (ms) | Cold first search (ms) | Backfill (docs/s) | DB growth (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 135.3 | 719.0 | 13.2 | 17.3 | 988.8 (ready) | 275.6 | 5.59 |
+| 100,000 | 143.4 | 700.2 | 106.7 | 126.8 | 1,304.3 (ready) | 176.7 | 55.88 |
+
+The first full sort measured 235.9 ms at p95 for 100,000 documents. The released scoring loop still visits every in-scope vector and keeps a bounded set of candidates for sorting. The six product accuracy runs returned identical per-query scores after this change.
 
 ## Recency comparison
 
