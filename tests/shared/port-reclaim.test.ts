@@ -2,6 +2,7 @@ import { describe, it, expect } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DATA_DIR } from '../../src/shared/paths.js';
 import {
   parseNetstatListeningPids,
   parsePidLines,
@@ -41,6 +42,40 @@ describe('parseNetstatListeningPids', () => {
 const NOW_MS = Date.parse('2026-09-30T12:00:00.000Z');
 const WEDGED_WORKER_PID = 51000;
 const WEDGED_WORKER_TOKEN = 'Wed Sep 30 11:00:00 2026';
+
+describe('Windows legacy Chroma port ownership', () => {
+  const deadOwner = 2 ** 31 - 1;
+  const sidecar = {
+    pid: 51002, ppid: 51001, name: 'python.exe', startToken: '20260930110000.000000',
+    cmdline: `python.exe -m chroma_mcp --client-type persistent --data-dir "${join(DATA_DIR, 'chroma')}"`,
+  };
+
+  it('releases a dead owner’s inherited listener using legacy process identity', async () => {
+    const killed: number[] = [];
+    const remoteSidecar = {
+      ...sidecar, pid: 51006, ppid: deadOwner,
+      cmdline: 'python.exe -m chroma_mcp --client-type http --host localhost',
+    };
+    const result = await reclaimUnresponsiveWorkerPort(37777, {
+      isWin32: () => true,
+      readOwnedWorker: () => null,
+      listOwners: async () => killed.length ? [] : [deadOwner],
+      readTable: async () => [
+        sidecar,
+        { ...sidecar, pid: 51003, cmdline: sidecar.cmdline.replace(/chroma"$/, 'chroma-other"') },
+        { ...sidecar, pid: 51004, cmdline: sidecar.cmdline.replace('chroma_mcp', 'unrelated') },
+        { ...sidecar, pid: 51005, startToken: null },
+        remoteSidecar,
+      ],
+      killTree: async (pid, options) => {
+        expect(options).toEqual({ expectedStartToken: sidecar.startToken, signalMode: 'immediate' });
+        killed.push(pid);
+      },
+    });
+    expect(result).toEqual({ reclaimed: true, killedPids: [sidecar.pid] });
+    expect(killed).toEqual([sidecar.pid]);
+  });
+});
 
 interface WedgedOverrides {
   isWin32?: boolean;

@@ -2,18 +2,20 @@
  * Reclaim the worker port from a live, unresponsive worker owned by this install.
  * Before signalling, check the PID file, both health probes, the socket owner,
  * the heartbeat and the process identity.
+ * A dead Windows listener can also be left by a pre-upgrade Chroma sidecar.
  */
 import { execFile } from 'node:child_process';
 import { readdirSync, readFileSync, readlinkSync, promises as fsPromises } from 'node:fs';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { logger } from '../utils/logger.js';
 import { killProcessTree } from './kill-process-tree.js';
-import { type PidInfo } from '../supervisor/process-registry.js';
+import { isPidAlive, type PidInfo } from '../supervisor/process-registry.js';
 import { readOwnedWorkerPidInfo } from '../supervisor/index.js';
 import { waitForHealth } from '../services/infrastructure/HealthMonitor.js';
 import { captureProcessStartToken, isSameProcess, isSameProcessStartToken } from './process-identity.js';
 import { readWedgedWorkerUptimeSeconds } from './hook-constants.js';
-import { USER_SETTINGS_PATH, paths } from './paths.js';
+import { DATA_DIR, USER_SETTINGS_PATH, paths } from './paths.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 
 const execFileAsync = promisify(execFile);
@@ -516,7 +518,16 @@ async function readProcessIdentity(
   return { startToken, cmdline };
 }
 
-/** Check and reclaim a wedged worker within the launcher's remaining budget. */
+function isLegacyChromaSidecar(row: WindowsProcessRow): boolean {
+  if (!row.startToken || !row.cmdline || !/^(?:uvx?|python[\d.]*|chroma[-_]mcp)(?:\.exe)?$/i.test(row.name)
+    || !/\bchroma[-_]mcp\b/i.test(row.cmdline)) return false;
+  // The former local sidecar put its store path last in the command line.
+  const dataDir = /(?:^|\s)--data-dir\s+(?:"([^"]+)"|(\S+))\s*$/i.exec(row.cmdline);
+  const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return dataDir !== null && normalize(dataDir[1] ?? dataDir[2]) === normalize(join(DATA_DIR, 'chroma'));
+}
+
+/** Reclaim a proven worker listener within the launcher's remaining budget. */
 export async function reclaimUnresponsiveWorkerPort(
   port: number,
   deps: WorkerPortReclaimDeps = {}
@@ -562,7 +573,37 @@ export async function reclaimUnresponsiveWorkerPort(
     sleep: deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))),
     hasKillBudget: () => !lacksBudget(RECLAIM_KILL_BUDGET_MS),
   });
-  return wedged ?? { reclaimed: false, reason: 'no-owned-worker', killedPids: [] };
+  if (wedged !== null) return wedged;
+
+  const noOwnedWorker: WorkerPortReclaimResult = { reclaimed: false, reason: 'no-owned-worker', killedPids: [] };
+  if (!isWin32()) return noOwnedWorker;
+  const owners = await listOwners(port);
+  if (owners === null) return { reclaimed: false, reason: 'netstat-unreadable', killedPids: [] };
+  if (owners.length === 0 || owners.some(isPidAlive)) return noOwnedWorker;
+
+  // Windows can still report the dead PID while a legacy child holds the
+  // inherited socket. Require its start token and this install's store path.
+  const table = await readProcessTable(readCapMs());
+  const targets = table?.filter(isLegacyChromaSidecar);
+  if (!targets?.length || owners.some(isPidAlive)) return noOwnedWorker;
+
+  const killedPids: number[] = [];
+  for (const target of targets) {
+    if (lacksBudget(RECLAIM_KILL_BUDGET_MS)) return { reclaimed: false, reason: 'out-of-budget', killedPids };
+    try {
+      logger.warn('PROCESS', 'Reclaiming a legacy Chroma listener', { port, pid: target.pid });
+      await killTree(target.pid, { expectedStartToken: target.startToken, signalMode: 'immediate' });
+      killedPids.push(target.pid);
+    } catch (error) {
+      logger.error('PROCESS', 'Legacy Chroma listener reclaim failed', { port, pid: target.pid },
+        error instanceof Error ? error : undefined);
+      return { reclaimed: false, reason: 'kill-failed', killedPids };
+    }
+  }
+  const remaining = await listOwners(port);
+  return remaining?.length === 0
+    ? { reclaimed: true, killedPids }
+    : { reclaimed: false, reason: 'still-bound', killedPids };
 }
 
 export const WORKER_HEARTBEAT_INTERVAL_MS = 5_000;
