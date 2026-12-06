@@ -25,7 +25,7 @@ describe('buildHardenedSdkOptions thinking policy', () => {
     expect(opts.settings).toBeUndefined();
   });
 
-  it.each(['haiku', 'haiku[1m]', 'claude-haiku-5-5', 'claude-haiku-5-5[1M]'])('disables thinking in the CLI and on the wire for %s', model => {
+  it.each(['haiku', 'haiku[1m]', 'claude-haiku-5-5', 'claude-haiku-5-5[1M]', 'claude-haiku-5-5-20261001'])('disables thinking in the CLI and on the wire for %s', model => {
     const opts = build('Observer', model);
     expect(opts.model).toBe(model);
     expect(opts.settings).toBe(JSON.stringify({
@@ -47,6 +47,10 @@ describe('buildHardenedSdkOptions thinking policy', () => {
   it('recognizes a Haiku 5.5 override with a context suffix', () => {
     const env = { ANTHROPIC_DEFAULT_HAIKU_MODEL: 'claude-haiku-5-5[1m]' };
     expect(build('Observer', 'haiku', env).settings).toBeDefined();
+  });
+
+  it.each(['claude-haiku-5-5-preview', 'claude-haiku-5-5-2026', 'claude-haiku-5'])('leaves %s to the CLI', model => {
+    expect(build('Observer', model).settings).toBeUndefined();
   });
 
   it('lets the SDK handle thinking for a Haiku alias pinned to a custom model', () => {

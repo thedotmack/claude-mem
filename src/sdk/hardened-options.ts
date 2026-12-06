@@ -212,7 +212,8 @@ function shouldPinHaikuThinking(model: string, env: NodeJS.ProcessEnv): boolean 
   const haiku = requested === 'haiku'
     ? normalizeModelForThinking(env.ANTHROPIC_DEFAULT_HAIKU_MODEL ?? 'haiku')
     : requested;
-  return haiku === 'haiku' || haiku === 'claude-haiku-5-5';
+  // A dated Haiku 5.5 snapshot takes the same request shape as the alias.
+  return haiku === 'haiku' || /^claude-haiku-5-5(?:-\d{8})?$/.test(haiku);
 }
 
 /**
