@@ -92,6 +92,29 @@ describe('semantic date filtering against current SQLite rows', () => {
     for (const category of CATEGORIES) expect(result.results[category].map(row => row.id)).toEqual([2]);
   });
 
+  it.each(['explicit', 'default'] as const)('rechecks %s date bounds after embedding, before paging', async bound => {
+    const now = Date.now();
+    const { manager, vectors } = fixture(Array.from({ length: 3 }, () => ({ stored: now, indexed: now })));
+    const embedding = Promise.withResolvers<void>();
+    const rank = vectors.searchByMeaning;
+    vectors.searchByMeaning = async (...args) => {
+      await embedding.promise;
+      return rank(...args);
+    };
+    const pending = manager.getOrchestrator().searchVector({
+      query: QUERY, project: PROJECT, orderBy: 'relevance', offset: 1, limit: 1,
+      ...(bound === 'explicit' ? { dateRange: { start: now - DAY, end: now } } : {}),
+    });
+    for (const table of ['observations', 'session_summaries', 'user_prompts']) {
+      store.db.run(`UPDATE ${table} SET created_at_epoch = ? WHERE id = 1`, [
+        bound === 'explicit' ? now + 1 : now - 120 * DAY,
+      ]);
+    }
+    embedding.resolve();
+    const { results } = await pending;
+    for (const category of CATEGORIES) expect(results[category].map(row => row.id)).toEqual([3]);
+  });
+
   it('keeps disabled and explicitly unrestricted date windows', async () => {
     const now = Date.now();
     const old = now - 120 * DAY;

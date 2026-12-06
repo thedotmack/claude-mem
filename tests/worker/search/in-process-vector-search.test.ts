@@ -100,6 +100,35 @@ it('keeps the exact top candidates and ID tie order across the whole matrix', as
   expect(hits.map(hit => hit.id)).toEqual(expected.map(row => row.id));
 });
 
+it('pages each document kind even when prompts would take the entire global window', async () => {
+  save('Closer observation', [Float32Array.of(0.5, 0)]);
+  const observation = save('Next observation', [orthogonal]);
+  const session = store.createSDKSession('prompt-session', 'project', 'prompt');
+  store.ensureMemorySessionIdRegistered(session, 'prompt-memory');
+  store.db.transaction(() => {
+    for (let i = 1; i <= 102; i++) {
+      const id = store.saveUserPrompt('prompt-session', i, `Question ${i}`, session);
+      writeDocumentVectors(store.db, 'prompt', id, model, textHash(`Question ${i}`), [aligned]);
+    }
+  })();
+  function saveSummary(prompt: number, embedding: Float32Array): number {
+    const request = `Task ${prompt}`;
+    const { id } = store.storeSummary('prompt-memory', 'project', {
+      request, investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+    }, prompt, 0, time);
+    writeDocumentVectors(store.db, 'summary', id, model, textHash(request), [embedding]);
+    return id;
+  }
+  saveSummary(1, Float32Array.of(0.5, 0));
+  const summary = saveSummary(2, orthogonal);
+  const { manager } = search();
+
+  const result = await manager.search({ query: 'paraphrase', project: 'project', type: 'all', format: 'json', offset: 1, limit: 1 });
+  expect(result.observations.map((row: { id: number }) => row.id)).toEqual([observation]);
+  expect(result.sessions.map((row: { id: number }) => row.id)).toEqual([summary]);
+  expect(result.prompts.map((row: { prompt_number: number }) => row.prompt_number)).toEqual([101]);
+});
+
 it('drops distances above the cutoff before fusing keyword rows', async () => {
   const best = save('aligned record', [aligned]);
   save('unrelated record', [orthogonal]);

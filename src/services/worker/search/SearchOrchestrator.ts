@@ -18,6 +18,7 @@ import { projectReadKeysFor } from './project-where-filter.js';
 import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
+import { resolveDateBound } from '../../../shared/date-bounds.js';
 import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
 
 interface NormalizedParams extends StrategySearchOptions {
@@ -124,13 +125,20 @@ export class SearchOrchestrator {
       if (kinds.includes(hit.kind) && (allowedIds.get(hit.kind)?.has(hit.id) ?? true)
         && acceptsSemanticDistance(hit.distance, this.maxDistance)) ids[hit.kind].push(hit.id);
     }
+    const { start, end: dateEnd } = dateRange ?? {};
+    const startEpoch = start != null && start !== '' ? resolveDateBound(start, 'start') : undefined;
+    const endEpoch = dateEnd != null && dateEnd !== '' ? resolveDateBound(dateEnd, 'end') : undefined;
+    // Cloud Sync may change dates while the query embedding is in flight.
+    const acceptsDate = ({ created_at_epoch: epoch }: { created_at_epoch: number }) =>
+      (startEpoch === undefined || (epoch != null && epoch >= startEpoch))
+      && (endEpoch === undefined || (epoch != null && epoch <= endEpoch));
     const end = keepCandidateWindow ? undefined : offset + limit;
     return {
       results: {
         observations: ids.observation.length ? this.sessionStore
-          .getObservationsByIds(ids.observation, { ...sqlOptions, ...observationFilters }).slice(offset, end) : [],
-        sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(ids.summary, sqlOptions).slice(offset, end) : [],
-        prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, sqlOptions).slice(offset, end) : [],
+          .getObservationsByIds(ids.observation, { ...sqlOptions, ...observationFilters }).filter(acceptsDate).slice(offset, end) : [],
+        sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(ids.summary, sqlOptions).filter(acceptsDate).slice(offset, end) : [],
+        prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, sqlOptions).filter(acceptsDate).slice(offset, end) : [],
       },
       usedVector: true,
       strategy: 'vector',

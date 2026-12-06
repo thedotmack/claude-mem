@@ -19,6 +19,7 @@ export interface VectorSearchHit {
 }
 
 export interface VectorSearchSource {
+  /** Return up to k ranked hits for each requested kind. */
   searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]>;
   status(): MeaningSearchStatus;
 }
@@ -85,9 +86,11 @@ export class VectorSearchStrategy implements VectorSearchSource {
     if (matrix.ids.length === 0) return [];
     if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
 
-    const hits: VectorSearchHit[] = [];
-    const sortHits = () => hits.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
-    let worstKept: VectorSearchHit | undefined;
+    const byKind = DOC_KINDS.map(() => ({
+      hits: [] as VectorSearchHit[],
+      worstKept: undefined as VectorSearchHit | undefined,
+    }));
+    const compareHits = (a: VectorSearchHit, b: VectorSearchHit) => b.similarity - a.similarity || b.id - a.id;
     const kinds = new Set(scope.kinds);
     let i = 0;
     // Chunks for the same document are adjacent in the matrix.
@@ -106,15 +109,17 @@ export class VectorSearchStrategy implements VectorSearchSource {
         i++;
       } while (i < matrix.ids.length && matrix.ids[i] === id && matrix.kinds[i] === kindIndex);
       if (!allowed) continue;
+      const bucket = byKind[kindIndex];
+      const { hits, worstKept } = bucket;
       if (worstKept && (similarity < worstKept.similarity || (similarity === worstKept.similarity && id <= worstKept.id))) continue;
       hits.push({ kind, id, similarity, distance: 1 - similarity });
-      // Score every document, but sort only the contenders for the top K.
+      // Score every document, but sort only the contenders for the top K of its kind.
       if (hits.length === 2 * limit) {
-        sortHits();
+        hits.sort(compareHits);
         hits.length = limit;
-        worstKept = hits[limit - 1];
+        bucket.worstKept = hits[limit - 1];
       }
     }
-    return sortHits().slice(0, limit);
+    return byKind.flatMap(({ hits }) => hits.sort(compareHits).slice(0, limit));
   }
 }

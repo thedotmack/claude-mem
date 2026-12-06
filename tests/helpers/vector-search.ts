@@ -35,8 +35,13 @@ export function rankedHits(kind: DocKind, ids: number[], distance = (i: number) 
 export function fixedVectorSearch(hits: VectorSearchHit[] = []): VectorSearchSource {
   return {
     async searchByMeaning(_query, scope, k) {
-      return hits.filter(hit => scope.kinds.includes(hit.kind)
-        && (scope.allowedIds?.get(hit.kind)?.has(hit.id) ?? true)).slice(0, k);
+      const remaining = new Map(scope.kinds.map(kind => [kind, k]));
+      return hits.filter(({ kind, id }) => {
+        const slots = remaining.get(kind) ?? 0;
+        if (slots <= 0 || !(scope.allowedIds?.get(kind)?.has(id) ?? true)) return false;
+        remaining.set(kind, slots - 1);
+        return true;
+      });
     },
     status: () => ({ state: 'ready', model, indexed: 0, total: 0 }),
   };
