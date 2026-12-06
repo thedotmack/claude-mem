@@ -6,7 +6,8 @@ import { Feed, type FeedEmptyHint } from './components/Feed';
 import { CategoryFilter } from './components/CategoryFilter';
 import { ProjectPicker } from './components/ProjectPicker';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { SearchIcon } from './components/icons';
+import { MemorySearchDateFilter, MemorySearchInput, useMemorySearchKeys } from './components/MemorySearchControls';
+import { MemorySearchResults } from './components/MemorySearchResults';
 import { ViewTabs } from './components/ViewTabs';
 import { SessionList } from './components/SessionList';
 import { SessionDetailPage } from './components/SessionDetailPage';
@@ -22,11 +23,13 @@ import { useSessionCatalog } from './hooks/useSessionCatalog';
 import { useTheme } from './hooks/useTheme';
 import { useAppearance } from './hooks/useAppearance';
 import { useFeedDeletes } from './hooks/useFeedItemDelete';
+import { useMemorySearch, useMemorySearchCapability } from './hooks/useMemorySearch';
 import { Observation, Summary, UserPrompt, FeedItemType, type FeedItem } from './types';
 import { buildFeedItems, mergeAndDeduplicateByProject } from './utils/data';
 import { categoryOf, countByCategory, type Category } from './utils/category';
 import { matchesSearch } from './utils/feed-display';
 import { formatCount } from './utils/formatters';
+import { memorySearchUrl, type MemorySearchDates } from './utils/memory-search';
 import { removeLoadedRow } from './utils/feed-deletion';
 import {
   catalogEntryRef,
@@ -76,12 +79,15 @@ export function App() {
   // retries; a later successful refresh of the newest rows does not answer it (B2).
   const loadMoreErrorRef = useRef<string | null>(null);
   const [timelineKinds, setTimelineKinds] = useState<Set<Category>>(() => new Set());
-  // "Find in loaded memories" opens with the words of `#/?find=<words>` (My Work's Find work links here).
+  // The search box opens with the words of `#/?find=<words>` (My Work's Find work links here).
   const [timelineQuery, setTimelineQuery] = useState(() => {
     const opened = parseViewRoute(window.location.hash);
     return opened.view === 'timeline' ? opened.find ?? '' : '';
   });
   const timelineSearchRef = useRef<HTMLInputElement>(null);
+  const [searchDates, setSearchDates] = useState<MemorySearchDates>({ start: '', end: '' });
+  const supportsMemorySearch = useMemorySearchCapability();
+  const clearSearch = useCallback(() => setTimelineQuery(''), []);
   // "Show welcome card" in the bar's menu brought the panel back: it takes focus, so it is seen wherever the page was.
   const [welcomeFocus, setWelcomeFocus] = useState(false);
   const timelineGift = useTimelineGiftDismissal();
@@ -108,6 +114,11 @@ export function App() {
   const disposedRef = useRef(false);
   const [connectionWaitExpired, setConnectionWaitExpired] = useState(false);
   const [route, setRoute] = useState<ViewRoute>(() => parseViewRoute(window.location.hash));
+  const searchQuery = timelineQuery.trim();
+  const searchUrl = supportsMemorySearch && route.view === 'timeline' && searchQuery
+    ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates) : null;
+  const memorySearch = useMemorySearch(searchUrl);
+  useMemorySearchKeys(supportsMemorySearch && route.view === 'timeline', timelineQuery, timelineSearchRef, clearSearch);
   // The Sessions list keeps the last timeline/session scope, so switching back
   // does not reload pages that are still correct.
   const [feedScope, setFeedScope] = useState<FeedScope>(
@@ -341,6 +352,8 @@ export function App() {
 
   const timelineCounts = useMemo(() => countByCategory(feedItems), [feedItems]);
   const timelineFiltered = timelineKinds.size > 0 || timelineQuery.trim() !== '';
+  const loadedQuery = supportsMemorySearch ? '' : timelineQuery;
+  const loadedFiltered = timelineKinds.size > 0 || loadedQuery.trim() !== '';
   const plan = settings.CLAUDE_MEM_PRO_PLAN?.trim() || 'none';
   const showTimelineGift = route.view === 'timeline' && !currentFilter && !timelineFiltered
     && !timelineGift.dismissed && settingsLoaded && plan === 'none'
@@ -348,9 +361,9 @@ export function App() {
     && syncStatus.state === 'unconfigured';
   // The kinds and the search. The feed applies them after folding prompt repeats over the whole timeline (G2), so
   // "<n> times in a row" stays true under a search; the counts below are the memories that match.
-  const timelineMatches = useMemo(() => timelineFiltered
-    ? (item: FeedItem) => (timelineKinds.size === 0 || timelineKinds.has(categoryOf(item))) && matchesSearch(item, timelineQuery)
-    : undefined, [timelineKinds, timelineQuery, timelineFiltered]);
+  const timelineMatches = useMemo(() => loadedFiltered
+    ? (item: FeedItem) => (timelineKinds.size === 0 || timelineKinds.has(categoryOf(item))) && matchesSearch(item, loadedQuery)
+    : undefined, [timelineKinds, loadedQuery, loadedFiltered]);
   const timelineItems = useMemo(() => timelineMatches ? feedItems.filter(timelineMatches) : feedItems, [feedItems, timelineMatches]);
   const toggleTimelineKind = useCallback((kind: Category) => {
     setTimelineKinds(previous => {
@@ -359,7 +372,11 @@ export function App() {
       return next;
     });
   }, []);
-  const clearTimelineFilters = useCallback(() => { setTimelineKinds(new Set()); setTimelineQuery(''); }, []);
+  const clearTimelineFilters = useCallback(() => {
+    setTimelineKinds(new Set());
+    setTimelineQuery('');
+    setSearchDates({ start: '', end: '' });
+  }, []);
 
   const visibleSessions = useMemo(() => {
     return catalog.sessions
@@ -566,6 +583,10 @@ export function App() {
       {notices}
     </>
   );
+  const gift = showTimelineGift && <TimelineGift onDismiss={() => {
+    timelineGift.dismiss();
+    timelineSearchRef.current?.focus({ preventScroll: true });
+  }} />;
   const timelineHeader = (
     <>
       {tabs}
@@ -576,22 +597,10 @@ export function App() {
           timelineSearchRef.current?.focus({ preventScroll: true });
         }} />
       )}
-      {showTimelineGift && <TimelineGift onDismiss={() => {
-        timelineGift.dismiss();
-        timelineSearchRef.current?.focus({ preventScroll: true });
-      }} />}
+      {!supportsMemorySearch && gift}
       <div className="mem-toolbar">
-        <label className="mem-search">
-          <SearchIcon size={18} />
-          <span className="visually-hidden">{t('Find in loaded memories')}</span>
-          <input
-            ref={timelineSearchRef}
-            type="search"
-            value={timelineQuery}
-            onChange={event => setTimelineQuery(event.target.value)}
-            placeholder={t('Find in loaded memories')}
-          />
-        </label>
+        <MemorySearchInput supported={supportsMemorySearch} inputRef={timelineSearchRef} query={timelineQuery}
+          onChange={setTimelineQuery} onClear={clearSearch} />
         {projectPicker}
         <CategoryFilter
           categoryCounts={timelineCounts}
@@ -601,10 +610,13 @@ export function App() {
           filteredCount={timelineItems.length}
           totalCount={feedItems.length}
           totalIsPartial={hasMore}
+          wholeMemory={!!searchUrl}
         />
+        {supportsMemorySearch && <MemorySearchDateFilter dates={searchDates} onChange={setSearchDates} />}
       </div>
+      {supportsMemorySearch && gift}
       {/* Under a search or a type: how many loaded memories match, and that older ones are not looked at yet. */}
-      {timelineFiltered && (
+      {loadedFiltered && !searchUrl && (
         <p className="mem-meta mem-find-note" role="status">
           {interpolate(t('{count} of the {total} loaded memories match. Older memories are not searched until they load.'), {
             count: formatCount(timelineItems.length), total: formatCount(feedItems.length),
@@ -691,6 +703,9 @@ export function App() {
     content = (
       <Feed
         header={timelineHeader}
+        supportsSearch={supportsMemorySearch}
+        searchResults={memorySearch.page && <MemorySearchResults key={memorySearch.page.url} page={memorySearch.page} query={searchQuery}
+          onLoadMore={memorySearch.loadMore} />}
         items={feedItems}
         matches={timelineMatches}
         onLoadMore={handleLoadMore}
