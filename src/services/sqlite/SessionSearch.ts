@@ -830,24 +830,17 @@ export class SessionSearch {
         const match = SessionSearch.buildSubstringClause(query, observationSubstringColumns('o', true));
         const indexedMatch = this.observationSubstringIndex ? observationSubstringMatch(query) : undefined;
         const order = orderBy === 'relevance' ? 'ORDER BY hit.rank IS NULL, hit.rank, o.created_at_epoch DESC, o.id DESC' : orderClause;
-        const combinedSql = `
-          SELECT o.*, o.discovery_tokens
-          FROM observations o
-          LEFT JOIN (SELECT rowid, rank FROM observations_fts WHERE observations_fts MATCH ?) hit ON hit.rowid = o.id
-          WHERE (hit.rowid IS NOT NULL OR ${match.clause})
-          ${filterClause ? 'AND ' + filterClause : ''}
-          ${order}
-          LIMIT ? OFFSET ?
-        `;
-        // Drive both branches from their indexes. Verify substrings only for
-        // trigram candidates, then retain the FTS rank where both legs match.
-        const indexedSql = `
+        // Run FTS once, even when SQLite trigrams cannot represent the query.
+        const substringSource = indexedMatch
+          ? `${OBSERVATION_SUBSTRING_INDEX} substring CROSS JOIN observations o ON o.id = substring.rowid`
+          : 'observations o';
+        const candidatesSql = `
           WITH candidates AS (
             SELECT rowid, rank FROM observations_fts WHERE observations_fts MATCH ?
             UNION ALL
-            SELECT o.id, NULL FROM ${OBSERVATION_SUBSTRING_INDEX} substring
-            CROSS JOIN observations o ON o.id = substring.rowid
-            WHERE ${OBSERVATION_SUBSTRING_INDEX} MATCH ? AND ${match.clause}
+            SELECT o.id, NULL FROM ${substringSource}
+            WHERE ${indexedMatch ? `${OBSERVATION_SUBSTRING_INDEX} MATCH ? AND ` : ''}${match.clause}
+            ${filterClause ? 'AND ' + filterClause : ''}
           )
           SELECT o.*, o.discovery_tokens
           FROM (SELECT rowid, min(rank) AS rank FROM candidates GROUP BY rowid) hit
@@ -856,9 +849,8 @@ export class SessionSearch {
           ${order}
           LIMIT ? OFFSET ?
         `;
-        // SQLite trigrams cannot represent searches shorter than three code points.
-        const statement = this.db.prepare(indexedMatch ? indexedSql : combinedSql);
-        const bindings = [params[0], ...(indexedMatch ? [indexedMatch] : []), ...match.params, ...params.slice(1)];
+        const statement = this.db.prepare(candidatesSql);
+        const bindings = [params[0], ...(indexedMatch ? [indexedMatch] : []), ...match.params, ...params.slice(1), ...params.slice(1)];
         const rows = statement.all(...bindings, limit, offset) as ObservationSearchResult[];
         if (rows.length > 0 || (offset > 0 && statement.all(...bindings, 1, 0).length > 0)) return rows;
         return this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? [];

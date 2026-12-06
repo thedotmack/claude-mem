@@ -107,6 +107,40 @@ describe('search FTS query semantics', () => {
     }
   });
 
+  it('runs FTS independently of the short-term scan and pages the filtered union', () => {
+    seedObservation('short-text', 'Short FTS', 'go');
+    seedObservation('short-file', 'Short filename', 'path only');
+    seedObservation('short-excluded', 'Outside scope', 'go');
+    store.db.run("UPDATE observations SET files_read = '[\"src/gopher.ts\"]' WHERE title = 'Short filename'");
+    store.db.run("UPDATE observations SET project = 'other' WHERE title = 'Outside scope'");
+    const prepare = store.db.prepare.bind(store.db);
+    const ftsSteps: string[] = [];
+    const spy = spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
+      const statement = prepare(sql);
+      if (sql.includes('observations_fts MATCH')) {
+        const all = statement.all.bind(statement);
+        statement.all = (...args) => {
+          const steps = prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args) as { detail: string }[];
+          ftsSteps.push(...steps.map(step => step.detail).filter(detail => detail.includes('SCAN observations_fts')));
+          return all(...args);
+        };
+      }
+      return statement;
+    });
+    try {
+      const page = (offset: number) => search.searchObservations('go', {
+        includeObservationFiles: true, project: 'fts-project', limit: 1, offset,
+      }).map(row => row.title);
+      expect(page(0)).toEqual(['Short FTS']);
+      expect(page(1)).toEqual(['Short filename']);
+      expect(page(2)).toEqual([]);
+      expect(ftsSteps).toHaveLength(4);
+      expect(ftsSteps.every(step => !step.includes('LEFT-JOIN'))).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('matches multi-word session summary queries with token-level AND semantics', () => {
     const results = search.searchSessions('orphaned plugin version', { project: 'fts-project' });
     expect(results.map(result => result.request)).toEqual(['Trace orphaned plugin version mismatch during startup']);
