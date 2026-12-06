@@ -11,6 +11,7 @@ import { ChromaSyncState } from '../sync/ChromaSyncState.js';
 import { emitRemapProject, hasSyncLane } from '../sync/remap-outbox.js';
 import { paths } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { loadLegacyChromaSettings } from '../../shared/legacy-chroma-settings.js';
 import { openConfiguredSqliteDatabase } from '../sqlite/connection.js';
 
 const DEFAULT_DATA_DIR = paths.dataDir();
@@ -780,7 +781,7 @@ export async function adoptMergedWorktrees(opts: {
     adoptedAfter &&
     // Equal digests: every adopted row is one a full Chroma read already covered.
     adoptedAfter.digest !== verifiedDigest &&
-    SettingsDefaultsManager.loadFromFile(path.join(dataDirectory, 'settings.json')).CLAUDE_MEM_CHROMA_ENABLED !== 'false'
+    loadLegacyChromaSettings(path.join(dataDirectory, 'settings.json')).CLAUDE_MEM_CHROMA_ENABLED !== 'false'
   ) {
     // The rows adopted before this run are the verified set: only this run's
     // rows are new to Chroma. Otherwise some adopted row was never covered (a

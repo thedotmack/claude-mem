@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { resolveDataDir } from '../../shared/paths.js';
 import type { EmbeddingThreadData, EmbeddingThreadInput, EmbeddingThreadReply, EmbeddingThreadRequest } from './embedding-thread.js';
-import type { MeaningSearchState } from './meaning-search-state.js';
+import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
 import type { EmbeddingModelName } from './models.js';
 import { ensureVectorRuntime } from './runtime.js';
 

@@ -10,6 +10,9 @@ import { viewerFr } from '../../src/ui/i18n/viewer-fr';
 import { settingsZh } from '../../src/ui/i18n/settings-zh';
 import { settingsKo } from '../../src/ui/i18n/settings-ko';
 import { settingsFr } from '../../src/ui/i18n/settings-fr';
+import { settingsPtBr } from '../../src/ui/i18n/settings-pt-BR';
+import { settingsRu } from '../../src/ui/i18n/settings-ru';
+import { MEANING_SEARCH_STATE_WORDS } from '../../src/ui/meaning-search-state';
 import type { Settings } from '../../src/ui/viewer/types';
 import {
   SETTINGS_FOOTER_STATES, SETTING_RANGES, changedSettingKeys, outOfRange, settingsFooterState,
@@ -22,6 +25,19 @@ const ESC = '\x1b';
 const row = (id: number, title: string) => `  ${ESC}[2m#${id}${ESC}[0m  ${ESC}[2m5:21 PM${ESC}[0m  🔵  ${title} `;
 /** The note as the worker writes it (ContextBuilder.ts truncateTerminalPreview), from the one definition both share. */
 const NOTE = (shortening: PreviewShortening) => `${ESC}[0m\n\n${previewTruncationNote(shortening)}\n`;
+
+it('translates the search switch, its worker states and index progress in every settings catalog', () => {
+  const keys = [
+    'Search by meaning',
+    'Restart the worker after saving to apply this setting.',
+    '{indexed} of {total} records indexed',
+    'Search status could not be loaded',
+    ...Object.values(MEANING_SEARCH_STATE_WORDS),
+  ];
+  for (const catalog of [settingsZh, settingsKo, settingsFr, settingsPtBr, settingsRu]) {
+    for (const key of keys) expect(catalog[key]).toBeTruthy();
+  }
+});
 
 describe('the context preview size line and shortened note', () => {
   it('counts what the preview returned exactly: characters without ANSI codes and observation rows', () => {

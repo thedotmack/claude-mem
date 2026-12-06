@@ -6,7 +6,7 @@ import { AppError } from '../server/ErrorHandler.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
-import type { MeaningSearchStatus } from '../vector/meaning-search-state.js';
+import type { MeaningSearchStatus } from '../../ui/meaning-search-state.js';
 import type { VectorSearchSource } from './search/strategies/VectorSearchStrategy.js';
 import { FormattingService, singleLineTitle } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';

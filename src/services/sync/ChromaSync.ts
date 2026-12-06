@@ -15,7 +15,7 @@ import type { SessionStore as SessionStoreType } from '../sqlite/SessionStore.js
 import { logger } from '../../utils/logger.js';
 import { ChromaCorruptCollectionError, ChromaDeleteOutcomeUnknownError, ChromaUnavailableError } from '../worker/search/errors.js';
 import { parseBoundedNumber, resolveBoundedNumber } from '../../shared/bounded-setting.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { loadLegacyChromaSettings } from '../../shared/legacy-chroma-settings.js';
 import { USER_SETTINGS_PATH, paths } from '../../shared/paths.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import type * as SqliteFilesModule from '../sqlite/observations/files.js';
@@ -504,7 +504,7 @@ export class ChromaSync {
 
   /** Read once per backfill; an invalid value warns once until it changes. */
   private static readBackfillPauseRatio(): number {
-    const raw = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)[BACKFILL_PAUSE_RATIO_SETTING];
+    const raw = loadLegacyChromaSettings(USER_SETTINGS_PATH)[BACKFILL_PAUSE_RATIO_SETTING];
     if (raw === ChromaSync.lastWarnedPauseRatio && parseBoundedNumber(raw, BACKFILL_PAUSE_RATIO_BOUNDS) === null) {
       return DEFAULT_BACKFILL_PAUSE_RATIO;
     }
@@ -706,7 +706,7 @@ export class ChromaSync {
 
   private async createCollection(): Promise<void> {
     const chromaMcp = ChromaMcpManager.getInstance();
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const settings = loadLegacyChromaSettings(USER_SETTINGS_PATH);
     const embeddingFunction =
       settings.CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION || 'default';
     if (!CHROMA_MCP_EMBEDDING_FUNCTIONS.has(embeddingFunction)) {
@@ -836,7 +836,7 @@ export class ChromaSync {
         error: error instanceof Error ? error.message : String(error)
       });
     }
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const settings = loadLegacyChromaSettings(USER_SETTINGS_PATH);
     logger.error('CHROMA_SYNC', 'Chroma collection has a corrupt HNSW segment; dropping it and rebuilding from SQLite', {
       collection: this.collectionName,
       documentCount,

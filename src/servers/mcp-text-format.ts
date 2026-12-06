@@ -4,7 +4,7 @@ import { logger } from '../utils/logger.js';
 import { projectMemoryContent } from '../shared/progressive-search.js';
 import { retainTextHeadTail } from '../shared/text-truncation.js';
 import { isMemorySaveRefusalReason, type MemorySaveRefusalReason } from '../shared/memory-save-refusal.js';
-import { isMeaningSearchState, meaningSearchNotice } from '../services/vector/meaning-search-state.js';
+import { isMeaningSearchState, meaningSearchNotice } from '../ui/meaning-search-state.js';
 
 export type McpTextPurpose = 'save' | 'observation-add' | 'event' | 'search' | 'server-search' | 'server-timeline' | 'context' | 'job'
   | 'observations' | 'tool-uses' | 'corpus-list' | 'corpus-build' | 'corpus-prime' | 'corpus-query' | 'review-stack' | 'review-import';

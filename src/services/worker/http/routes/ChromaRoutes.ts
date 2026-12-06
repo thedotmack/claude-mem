@@ -3,7 +3,7 @@ import express, { Request, Response } from 'express';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { ChromaMcpManager } from '../../../sync/ChromaMcpManager.js';
 import { logger } from '../../../../utils/logger.js';
-import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
+import { loadLegacyChromaSettings } from '../../../../shared/legacy-chroma-settings.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 
 export class ChromaRoutes extends BaseRouteHandler {
@@ -12,8 +12,7 @@ export class ChromaRoutes extends BaseRouteHandler {
   }
 
   private handleGetStatus = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    const chromaEnabled = settings.CLAUDE_MEM_CHROMA_ENABLED !== 'false';
+    const chromaEnabled = loadLegacyChromaSettings(USER_SETTINGS_PATH).CLAUDE_MEM_CHROMA_ENABLED !== 'false';
 
     const deepRaw = req.query.deep;
     const deepEnabled =

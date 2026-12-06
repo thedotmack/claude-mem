@@ -44,7 +44,6 @@ const SECRET_SETTING_KEYS = new Set([
   'CLAUDE_MEM_OPENROUTER_API_KEYS',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEY',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
-  'CLAUDE_MEM_CHROMA_API_KEY',
   'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
   'CLAUDE_MEM_TELEGRAM_BOT_TOKEN',
   'CLAUDE_MEM_TELEGRAM_WRAPUP_ROUTES',
@@ -147,15 +146,14 @@ function withoutEnvironmentEchoes(posted: Record<string, unknown>, settingsPath:
 export const FILE_ONLY_SETTING_KEYS = new Set([
   'CLAUDE_CODE_PATH',
   'CLAUDE_MEM_CODEX_PATH',
-  'CLAUDE_MEM_CHROMA_UVX_PATH',
   'CLAUDE_MEM_DATA_DIR',
   'CLAUDE_MEM_WORKER_HOST',
   // The port is a bind-time setting: the running worker binds once at startup
   // and never rebinds. If a save over HTTP switched it, short-lived hook
   // processes would resolve the new port, find nothing listening, and
   // ensureWorkerAliveOnce() would spawn a SECOND worker on the same
-  // CLAUDE_MEM_DATA_DIR — two processes writing one SQLite database and
-  // Chroma index, while the open viewer still talks to the old port. Same
+  // CLAUDE_MEM_DATA_DIR — two processes writing one SQLite database
+  // while the open viewer still talks to the old port. Same
   // boundary as CLAUDE_MEM_WORKER_HOST: edit settings.json, restart the worker.
   'CLAUDE_MEM_WORKER_PORT',
   'CLAUDE_MEM_AUTO_UPDATE',
@@ -313,11 +311,10 @@ export class SettingsRoutes extends BaseRouteHandler {
     // trusts loopback — so any page that can reach this origin could set one
     // of these. Secrets stay off this list except the two provider keys the
     // viewer Settings UI must save (Gemini / OpenRouter); those are masked on
-    // GET and an unchanged mask is skipped on POST. Local API / Chroma /
+    // GET and an unchanged mask is skipped on POST. Local API /
     // Telegram / CloudSync / Redis tokens remain file/env only.
     //
-    // Executable spawn paths (CLAUDE_CODE_PATH, CLAUDE_MEM_CODEX_PATH,
-    // CLAUDE_MEM_CHROMA_UVX_PATH) are also
+    // Executable spawn paths (CLAUDE_CODE_PATH, CLAUDE_MEM_CODEX_PATH) are also
     // file/env only: each value is a binary the worker spawns, so it must not be
     // HTTP-writable.
     const settingKeys = [
@@ -327,6 +324,7 @@ export class SettingsRoutes extends BaseRouteHandler {
       'CLAUDE_MEM_PROVIDER',
       'CLAUDE_MEM_PROVIDER_BY_SOURCE',
       'CLAUDE_MEM_OBSERVER_ENABLED',
+      'CLAUDE_MEM_SEARCH_BY_MEANING',
       // The viewer's "Keep images" switch. Inference stays file/env only: it
       // sends images to a paid model and has no switch.
       'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED',
@@ -448,7 +446,7 @@ export class SettingsRoutes extends BaseRouteHandler {
   });
 
   private validateSettings(settings: any): { valid: boolean; error?: string } {
-    for (const key of ['CLAUDE_MEM_OBSERVER_ENABLED', 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED', 'CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS'] as const) {
+    for (const key of ['CLAUDE_MEM_OBSERVER_ENABLED', 'CLAUDE_MEM_MEDIA_CAPTURE_ENABLED', 'CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS', 'CLAUDE_MEM_SEARCH_BY_MEANING'] as const) {
       if (settings[key] !== undefined && !['true', 'false'].includes(settings[key])) {
         return { valid: false, error: `${key} must be "true" or "false"` };
       }

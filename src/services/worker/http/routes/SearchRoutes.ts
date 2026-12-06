@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
-import { meaningSearchNotice } from '../../../vector/meaning-search-state.js';
+import { meaningSearchNotice } from '../../../../ui/meaning-search-state.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';

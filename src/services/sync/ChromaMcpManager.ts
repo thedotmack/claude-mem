@@ -11,6 +11,7 @@ import { randomUUID } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { resolveBoundedNumber } from '../../shared/bounded-setting.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { loadLegacyChromaSettings } from '../../shared/legacy-chroma-settings.js';
 import { USER_SETTINGS_PATH, paths } from '../../shared/paths.js';
 import { getUvxBinDirs } from '../../shared/uvx-bin-dirs.js';
 import { killProcessTree, collectDescendantIdentities } from '../../shared/kill-process-tree.js';
@@ -397,7 +398,7 @@ export class ChromaMcpManager {
   private static prewarmReapTimeoutMs = CHROMA_PREWARM_REAP_TIMEOUT_MS;
 
   private constructor() {
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const settings = loadLegacyChromaSettings(USER_SETTINGS_PATH);
     const configuredLimit = Number.parseInt(settings.CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS, 10);
     this.maxPendingMutationCalls = Number.isInteger(configuredLimit) && configuredLimit > 0
       ? configuredLimit
@@ -798,14 +799,14 @@ export class ChromaMcpManager {
   }
 
   private getLocalPersistentChromaDataDir(): string | null {
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const settings = loadLegacyChromaSettings(USER_SETTINGS_PATH);
     const chromaMode = settings.CLAUDE_MEM_CHROMA_MODE || 'local';
     return chromaMode === 'remote' ? null : paths.chroma();
   }
 
   private buildCommandArgs(localChromaDataDir: string | null = this.getLocalPersistentChromaDataDir()): string[] {
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    const pythonVersion = process.env.CLAUDE_MEM_PYTHON_VERSION || settings.CLAUDE_MEM_PYTHON_VERSION || '3.13';
+    const settings = loadLegacyChromaSettings(USER_SETTINGS_PATH);
+    const pythonVersion = process.env.CLAUDE_MEM_PYTHON_VERSION || SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_PYTHON_VERSION || '3.13';
     // A UV_EXCLUDE_NEWER in the worker's environment reaches uvx and already
     // freezes the resolve; an explicit flag would override the user's cutoff.
     const excludeNewer = process.env.UV_EXCLUDE_NEWER?.trim()
@@ -1217,7 +1218,7 @@ export class ChromaMcpManager {
   }
 
   private static getChromaPrewarmTimeoutMs(): number {
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const settings = loadLegacyChromaSettings(USER_SETTINGS_PATH);
     const raw = process.env[CHROMA_PREWARM_TIMEOUT_SETTING] ?? settings[CHROMA_PREWARM_TIMEOUT_SETTING];
     return resolveBoundedNumber('CHROMA_MCP', CHROMA_PREWARM_TIMEOUT_SETTING, raw,
       CHROMA_PREWARM_TIMEOUT_BOUNDS, DEFAULT_CHROMA_PREWARM_TIMEOUT_MS);
@@ -2433,7 +2434,7 @@ export class ChromaMcpManager {
    * variable taking precedence (loadFromFile applies env overrides).
    */
   private static uvxPathSetting(): string {
-    return SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH).CLAUDE_MEM_CHROMA_UVX_PATH;
+    return loadLegacyChromaSettings(USER_SETTINGS_PATH).CLAUDE_MEM_CHROMA_UVX_PATH;
   }
 
   /**
@@ -2547,7 +2548,7 @@ export class ChromaMcpManager {
   }
 
   private static resolveMaxThreads(): number {
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const settings = loadLegacyChromaSettings(USER_SETTINGS_PATH);
     return resolveBoundedNumber(
       'CHROMA_MCP', CHROMA_MAX_THREADS_SETTING, settings[CHROMA_MAX_THREADS_SETTING],
       CHROMA_MAX_THREADS_BOUNDS, DEFAULT_CHROMA_MAX_THREADS);
@@ -2671,7 +2672,7 @@ export class ChromaMcpManager {
     if (platform === 'win32') {
       return { command, args };
     }
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    const settings = loadLegacyChromaSettings(USER_SETTINGS_PATH);
     const niceness = resolveBoundedNumber(
       'CHROMA_MCP', CHROMA_PROCESS_NICE_SETTING, settings[CHROMA_PROCESS_NICE_SETTING],
       CHROMA_PROCESS_NICE_BOUNDS, DEFAULT_CHROMA_PROCESS_NICE);

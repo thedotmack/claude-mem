@@ -2,7 +2,7 @@ import type { EmbeddingService } from '../../../vector/EmbeddingService.js';
 import type { VectorCache } from '../../../vector/VectorCache.js';
 import type { VectorIndexer } from '../../../vector/VectorIndexer.js';
 import { DOC_KINDS, type DocKind } from '../../../vector/doc-kind.js';
-import type { MeaningSearchStatus } from '../../../vector/meaning-search-state.js';
+import type { MeaningSearchStatus } from '../../../../ui/meaning-search-state.js';
 import { scoreQuantized } from '../../../vector/quantize.js';
 import { MeaningSearchUnavailableError } from '../errors.js';
 

@@ -6,7 +6,7 @@ import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { writeDocumentVectors } from '../../../src/services/sqlite/search-vectors.js';
 import { VectorCache } from '../../../src/services/vector/VectorCache.js';
-import type { MeaningSearchState } from '../../../src/services/vector/meaning-search-state.js';
+import type { MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
 import { textHash } from '../../../src/services/vector/search-documents.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { SearchManager } from '../../../src/services/worker/SearchManager.js';

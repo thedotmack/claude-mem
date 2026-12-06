@@ -51,12 +51,8 @@ const RETIRED_OPENROUTER_DEFAULT_MODELS: ReadonlySet<string> = new Set([
 
 /**
  * Every SettingsDefaults key is declared `string`, because that is how every
- * writer seeds it and how every gate reads it: the Chroma gates test
- * `CLAUDE_MEM_CHROMA_ENABLED !== 'false'`, not `!== false`. settings.json is
- * hand-editable JSON, though, so a user who writes `"CLAUDE_MEM_CHROMA_ENABLED":
- * false` (unquoted) puts the JSON boolean there, which is `!== 'false'` and
- * leaves chroma running with nothing reporting that the setting was ignored
- * (#4630).
+ * writer seeds it and how every gate reads it. settings.json is hand-editable,
+ * so a switch can also be written as an unquoted JSON boolean.
  *
  * Render a JSON boolean as the string the key declares so both spellings mean
  * the same thing to every consumer. Numbers are deliberately left alone: the
@@ -200,13 +196,13 @@ const CHANGED_SHIPPED_DEFAULTS: readonly ChangedShippedDefault[] = [
 // holds a value the move leaves alone: after a saved rewrite, or when there was
 // nothing to move. It is never written after a failed rewrite, so a read-only
 // settings.json keeps getting the new default in memory.
-function raisedDefaultMarkerPath(settingsPath: string, raised: ChangedShippedDefault): string {
-  return join(dirname(settingsPath), `.${basename(settingsPath)}.${raised.markerTag}`);
+function migrationMarkerPath(settingsPath: string, markerTag: string): string {
+  return join(dirname(settingsPath), `.${basename(settingsPath)}.${markerTag}`);
 }
 
-function markRaisedDefaultDone(settingsPath: string, raised: ChangedShippedDefault): void {
+function markSettingsMigrationDone(settingsPath: string, markerTag: string): void {
   try {
-    writeFileSync(raisedDefaultMarkerPath(settingsPath, raised), new Date().toISOString(), {
+    writeFileSync(migrationMarkerPath(settingsPath, markerTag), new Date().toISOString(), {
       encoding: 'utf-8',
       mode: 0o600,
     });
@@ -221,6 +217,7 @@ function markRaisedDefaultDone(settingsPath: string, raised: ChangedShippedDefau
 // load, and every observer request loads settings (retry.ts), so the failure is
 // said once.
 const raisedDefaultFailuresReported = new Set<string>();
+const SEARCH_BY_MEANING_MIGRATION = 'search-by-meaning-migrated-v1';
 
 function migratedCloudSyncHubUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -376,26 +373,9 @@ export interface SettingsDefaults {
   CLAUDE_MEM_TIER_SUMMARY_MODEL: string;
   CLAUDE_MEM_TIER_FAST_MODEL: string;        // #2289 — resolved by $TIER:fast in CLAUDE_MEM_MODEL
   CLAUDE_MEM_TIER_SMART_MODEL: string;       // #2289 — resolved by $TIER:smart in CLAUDE_MEM_MODEL
-  CLAUDE_MEM_CHROMA_ENABLED: string;   
-  CLAUDE_MEM_CHROMA_MODE: string;      
-  CLAUDE_MEM_CHROMA_HOST: string;
-  CLAUDE_MEM_CHROMA_PORT: string;
-  CLAUDE_MEM_CHROMA_SSL: string;
-  CLAUDE_MEM_CHROMA_API_KEY: string;
-  CLAUDE_MEM_CHROMA_TENANT: string;
-  CLAUDE_MEM_CHROMA_DATABASE: string;
-  CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: string;
-  CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: string;
-  CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: string;
-  CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: string; // bulk backfill sleeps write-time x ratio per row; 0 = off, 0-10
-  CLAUDE_MEM_CHROMA_PROCESS_NICE: string;         // niceness for chroma-mcp (non-Windows, needs `nice`); 0 = off, 0-19
-  CLAUDE_MEM_CHROMA_MAX_THREADS: string;          // opt-in thread & Linux CPU-affinity cap for chroma-mcp; 0 = off (default), max 8192
-  CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: string;        // uvx --exclude-newer cutoff for chroma-mcp; 'default' = this release's, '' = off
-  CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: string;  // chroma-mcp embedding function for new collections
   CLAUDE_MEM_SERVER_VECTOR_SEARCH: string;       // server search by meaning: 'auto', 'true' or 'false'
-  CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: string; // hosted server only (local Chroma uses CLAUDE_MEM_CHROMA_MAX_THREADS): CPU threads for embedding stored rows; '' = half, 0 = all
+  CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: string; // hosted server only: CPU threads for embedding stored rows; '' = half, 0 = all
   CLAUDE_MEM_EMBEDDING_MODEL: string;            // in-process embedding model for server search by meaning
-  CLAUDE_MEM_CHROMA_UVX_PATH: string;            // uvx binary (or its folder) to launch chroma-mcp with
   CLAUDE_MEM_SEARCH_RECENCY_DAYS: string;        // Implicit 90-day recency window on date-less semantic searches (#4770); 0 = no window
   CLAUDE_MEM_SEARCH_MAX_DISTANCE: string;
   CLAUDE_MEM_SEARCH_BY_MEANING: string;
@@ -737,28 +717,6 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_TIER_SUMMARY_MODEL: '',                // Empty = use default model for summaries
     CLAUDE_MEM_TIER_FAST_MODEL: 'haiku',              // #2289 — $TIER:fast resolves here (portable alias)
     CLAUDE_MEM_TIER_SMART_MODEL: 'sonnet',            // #2289 — $TIER:smart resolves here (portable alias)
-    CLAUDE_MEM_CHROMA_ENABLED: 'true',         // Set to 'false' to disable Chroma and use SQLite-only search
-    CLAUDE_MEM_CHROMA_MODE: 'local',           // 'local' uses persistent chroma-mcp via uvx, 'remote' connects to existing server
-    CLAUDE_MEM_CHROMA_HOST: '127.0.0.1',
-    CLAUDE_MEM_CHROMA_PORT: '8000',
-    CLAUDE_MEM_CHROMA_SSL: 'false',
-    CLAUDE_MEM_CHROMA_API_KEY: '',
-    CLAUDE_MEM_CHROMA_TENANT: 'default_tenant',
-    CLAUDE_MEM_CHROMA_DATABASE: 'default_database',
-    CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: '120000',
-    CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: '600000', // Chroma embedding/index writes can exceed the MCP SDK's 60s default
-    CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: '5000', // Bound burst imports without changing normal live indexing
-    CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: '1',     // Bulk backfill sleeps (row write time x ratio) after each row: 1 = at most ~50% duty, 0 = off, max 10. Live sync is never paced
-    CLAUDE_MEM_CHROMA_PROCESS_NICE: '10',            // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
-    CLAUDE_MEM_CHROMA_MAX_THREADS: '0',              // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
-    CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: 'default',      // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
-    // Embedding function used when creating the Chroma collection. 'default' is
-    // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
-    // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
-    // API-backed, need the vendor's API key in the environment, and send your
-    // memory text to that vendor. Any other value is rejected. Applies to new
-    // collections only — changing it requires re-indexing.
-    CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: 'default',
     // The server's search by meaning (pgvector): it embeds every observation
     // in process, existing rows in the background at startup. 'true'
     // turns it on and 'false' off. 'auto' turns it on for a new database and
@@ -769,10 +727,7 @@ export class SettingsDefaultsManager {
     // current model (search by meaning just turned on, or the model changed)
     // embeds them in the background, which can take hours on a large store.
     // That start caps the embedder at this many CPU threads until the next
-    // restart: empty is half the machine's threads, 0 is every thread. This
-    // applies to the hosted server only: local Chroma uses
-    // CLAUDE_MEM_CHROMA_MAX_THREADS, CLAUDE_MEM_CHROMA_PROCESS_NICE, and
-    // CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO.
+    // restart: empty is half the machine's threads, 0 is every thread.
     CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: '',
     // Embedding model the server's search by meaning uses: a key of
     // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
@@ -781,7 +736,6 @@ export class SettingsDefaultsManager {
     // every observation, and search by meaning covers only rows already
     // re-embedded until that finishes.
     CLAUDE_MEM_EMBEDDING_MODEL: 'all-MiniLM-L6-v2',
-    CLAUDE_MEM_CHROMA_UVX_PATH: '',            // Empty = search uv's install folders, then PATH (#4195)
     CLAUDE_MEM_SEARCH_RECENCY_DAYS: '90',      // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
     CLAUDE_MEM_SEARCH_MAX_DISTANCE: '',       // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
     CLAUDE_MEM_SEARCH_BY_MEANING: 'true',
@@ -1009,7 +963,8 @@ export class SettingsDefaultsManager {
           try {
             writeJsonFileAtomic(settingsPath, defaults, { mode: 0o600 });
             // A fresh file already holds the raised deadlines: nothing to move.
-            for (const raised of CHANGED_SHIPPED_DEFAULTS) markRaisedDefaultDone(settingsPath, raised);
+            for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
+            markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
             // stderr, never stdout: this fires on the first boot in a fresh data
             // dir, and CLI commands like `start` promise machine-readable JSON
             // on stdout to the hook framework.
@@ -1144,9 +1099,9 @@ export class SettingsDefaultsManager {
       }
 
       for (const raised of CHANGED_SHIPPED_DEFAULTS) {
-        if (existsSync(raisedDefaultMarkerPath(settingsPath, raised))) continue;
+        if (existsSync(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
         if (flatSettings[raised.key] !== raised.legacy) {
-          if (!options.readOnly) markRaisedDefaultDone(settingsPath, raised);
+          if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
           continue;
         }
         // A read-only load never writes, so a key that must be saved first
@@ -1165,7 +1120,7 @@ export class SettingsDefaultsManager {
               hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
               { mode: 0o600 },
             );
-            markRaisedDefaultDone(settingsPath, raised);
+            markSettingsMigrationDone(settingsPath, raised.markerTag);
             // stderr, never stdout — same JSON-on-stdout contract as above.
             warn(
               `[SETTINGS] Migrated ${raised.key} off the old ${raised.legacy}${raised.unit} default to ${this.DEFAULTS[raised.key]}${raised.unit}:`,
@@ -1191,18 +1146,35 @@ export class SettingsDefaultsManager {
         }
       }
 
+      if (!existsSync(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+        if (flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING === undefined &&
+            coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === 'false') {
+          flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: 'false' };
+          if (!options.readOnly) {
+            try {
+              writeJsonFileAtomic(
+                settingsPath,
+                hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                { mode: 0o600 },
+              );
+              markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+            } catch (error: unknown) {
+              // Keep keyword-only in memory and let the next writable load try again.
+              warn('[SETTINGS] Failed to save the keyword-only search setting:', settingsPath,
+                error instanceof Error ? error.message : String(error));
+            }
+          }
+        } else if (!options.readOnly) {
+          markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+        }
+      }
+
       const result: SettingsDefaults = { ...defaults };
       for (const key of Object.keys(defaults) as Array<keyof SettingsDefaults>) {
         if (flatSettings[key] !== undefined) {
           result[key] = coercePersistedSettingValue(flatSettings[key]) as string;
         }
       }
-      // Preserve the saved keyword-only choice until the settings migration
-      // can write it under the new key.
-      if (flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING === undefined && result.CLAUDE_MEM_CHROMA_ENABLED === 'false') {
-        result.CLAUDE_MEM_SEARCH_BY_MEANING = 'false';
-      }
-
       return this.finalizeSettings(result, applyEnvOverrides);
     } catch (error: unknown) {
       warn('[SETTINGS] Failed to load settings, using defaults:', settingsPath, error instanceof Error ? error.message : String(error));

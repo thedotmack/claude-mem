@@ -8,6 +8,7 @@ import { createMeaningSearchIndex, type MeaningSearchIndex } from '../vector/Vec
 import { CloudSync, isCloudSyncConfigured } from '../sync/CloudSync.js';
 import { BackupManager } from '../backup/BackupManager.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { loadLegacyChromaSettings } from '../../shared/legacy-chroma-settings.js';
 import { USER_SETTINGS_PATH, DB_PATH, DATA_DIR, ensurePrivateDir } from '../../shared/paths.js';
 import { MediaStore } from '../media/store.js';
 import { MediaCloudClient, MediaCloudReplicaResolver, MediaCloudSync, mediaCloudUploadsEnabled } from '../media/cloud.js';
@@ -107,7 +108,7 @@ export class DatabaseManager {
       this.mediaCloudSync.start();
     }
 
-    const chromaEnabled = settings.CLAUDE_MEM_CHROMA_ENABLED !== 'false';
+    const chromaEnabled = loadLegacyChromaSettings(USER_SETTINGS_PATH).CLAUDE_MEM_CHROMA_ENABLED !== 'false';
     if (chromaEnabled) {
       this.chromaSync = new ChromaSync('claude-mem');
     } else {

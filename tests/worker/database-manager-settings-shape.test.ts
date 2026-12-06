@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
+import * as workerThreads from 'node:worker_threads';
+import * as vectorRuntime from '../../src/services/vector/runtime.js';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
 import { DB_PATH, USER_SETTINGS_PATH } from '../../src/shared/paths.js';
-import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
+import { dirname, join } from 'path';
 
 /**
  * A settings.json the old viewer saved: claude-mem's keys live in the `env`
@@ -63,6 +65,33 @@ describe('DatabaseManager reads cloud sync from the settings claude-mem actually
     await manager.initialize();
     return new Database(DB_PATH, { readonly: true });
   }
+
+  it('starts keyword-only without a runtime install or an embedding thread after migrating the old setting', async () => {
+    const marker = join(dirname(USER_SETTINGS_PATH), '.settings.json.search-by-meaning-migrated-v1');
+    const priorMarker = existsSync(marker) ? readFileSync(marker) : null;
+    rmSync(marker, { force: true });
+    const priorOverride = process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    const install = spyOn(vectorRuntime, 'ensureVectorRuntime').mockResolvedValue({ ok: false, reason: 'test' });
+    const thread = spyOn(workerThreads, 'Worker');
+    try {
+      writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+      manager = new DatabaseManager();
+      await manager.initialize();
+      const meaningSearch = manager.getMeaningSearch();
+      meaningSearch?.indexer.start();
+      expect(JSON.parse(readFileSync(USER_SETTINGS_PATH, 'utf-8')).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+      expect(meaningSearch).toBeNull();
+      expect(install).not.toHaveBeenCalled();
+      expect(thread).not.toHaveBeenCalled();
+    } finally {
+      thread.mockRestore();
+      install.mockRestore();
+      if (priorMarker === null) rmSync(marker, { force: true });
+      else writeFileSync(marker, priorMarker, { mode: 0o600 });
+      if (priorOverride !== undefined) process.env.CLAUDE_MEM_SEARCH_BY_MEANING = priorOverride;
+    }
+  });
 
   it('keeps sync on, and the queued outbox, when an old viewer left masked root copies', async () => {
     writeOldViewerSettings();
@@ -137,40 +166,5 @@ describe('DatabaseManager reads cloud sync from the settings claude-mem actually
     const { n } = reopened.prepare('SELECT COUNT(*) AS n FROM tool_uses').get() as { n: number };
     reopened.close();
     expect(n).toBe(0);
-  });
-});
-
-describe('Chroma pacing settings in the settings file claude-mem uses', () => {
-  let savedSettings: string | null = null;
-
-  beforeEach(() => {
-    savedSettings = existsSync(USER_SETTINGS_PATH) ? readFileSync(USER_SETTINGS_PATH, 'utf-8') : null;
-  });
-
-  afterEach(() => {
-    if (savedSettings === null) rmSync(USER_SETTINGS_PATH, { force: true });
-    else writeFileSync(USER_SETTINGS_PATH, savedSettings, 'utf-8');
-  });
-
-  it('reads all three keys from the env block of a wrapped settings document', () => {
-    writeFileSync(USER_SETTINGS_PATH, JSON.stringify({
-      env: {
-        CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: '3',
-        CLAUDE_MEM_CHROMA_PROCESS_NICE: '5',
-        CLAUDE_MEM_CHROMA_MAX_THREADS: '4',
-      },
-    }), 'utf-8');
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    expect(settings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO).toBe('3');
-    expect(settings.CLAUDE_MEM_CHROMA_PROCESS_NICE).toBe('5');
-    expect(settings.CLAUDE_MEM_CHROMA_MAX_THREADS).toBe('4');
-  });
-
-  it('falls back to the defaults when a settings file omits all three keys', () => {
-    writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }), 'utf-8');
-    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    expect(settings.CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO).toBe('1');
-    expect(settings.CLAUDE_MEM_CHROMA_PROCESS_NICE).toBe('10');
-    expect(settings.CLAUDE_MEM_CHROMA_MAX_THREADS).toBe('0');
   });
 });
