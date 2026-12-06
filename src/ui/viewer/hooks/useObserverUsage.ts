@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react';
 import type { ObserverUsageSummary } from '../../../shared/observer-usage-types.js';
 import { API_ENDPOINTS } from '../constants/api.js';
+import type { SettingsSection } from '../utils/settings-form.js';
 
 export const OBSERVER_USAGE_VIEWS = ['loading', 'ready', 'unavailable'] as const;
 export type ObserverUsageView = typeof OBSERVER_USAGE_VIEWS[number];
 
-export function useObserverUsage(enabled: boolean): {
+export function useObserverUsage(section: SettingsSection | null): {
   state: ObserverUsageView;
   summary: ObserverUsageSummary | null;
   reload: () => void;
 } {
-  const [hasOpened, setHasOpened] = useState(enabled);
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ state: ObserverUsageView; summary: ObserverUsageSummary | null }>({
     state: 'loading',
@@ -18,11 +18,7 @@ export function useObserverUsage(enabled: boolean): {
   });
 
   useEffect(() => {
-    if (enabled) setHasOpened(true);
-  }, [enabled]);
-
-  useEffect(() => {
-    if (!hasOpened) return;
+    if (section === null) return;
     const controller = new AbortController();
     setResult(current => ({ ...current, state: 'loading' }));
 
@@ -38,7 +34,7 @@ export function useObserverUsage(enabled: boolean): {
         if (!controller.signal.aborted) setResult(current => ({ ...current, state: 'unavailable' }));
       });
     return () => controller.abort();
-  }, [hasOpened, attempt]);
+  }, [section, attempt]);
 
   return { ...result, reload: () => setAttempt(current => current + 1) };
 }

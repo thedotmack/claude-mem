@@ -58,6 +58,10 @@ export const SECTION_WORDS: Record<SettingsSection, { title: (t: Translate) => s
   advanced: { title: t => t('Advanced'), description: t => t('My Work summaries, the Claude Code path and the worker port') },
 };
 
+function showsObserverUsage(section: SettingsSection): boolean {
+  return section === 'loading' || section === 'provider';
+}
+
 interface FooterDetail { changed: number; savedAt: number | null }
 
 /**
@@ -318,7 +322,7 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const { t } = useI18n();
   const idPrefix = useId();
-  const observerUsage = useObserverUsage(activeSection === 'loading' || activeSection === 'provider');
+  const observerUsage = useObserverUsage(showsObserverUsage(activeSection) ? activeSection : null);
   const formState = draft.values;
   const { updateSetting, toggleBoolean, changedKeys, savedAt } = draft;
   // From the saved settings, not the form: the field stays editable while a
@@ -371,7 +375,13 @@ export function SettingsPage({
         <h2 className="mem-panel-title" id={`${idPrefix}-heading-${section}`}>{SECTION_WORDS[section].title(t)}</h2>
         <p>{SECTION_WORDS[section].description(t)}</p>
       </div>
-      {children}
+      {showsObserverUsage(section) && (
+        <ObserverUsagePanel usage={observerUsage} compact={section === 'loading'} />
+      )}
+      {/* Before the initial load the form holds defaults; saving them would overwrite settings.json. */}
+      <fieldset className="settings-fields" disabled={isSaving || !isLoaded}>
+        {children}
+      </fieldset>
     </section>
   );
 
@@ -430,11 +440,8 @@ export function SettingsPage({
             </section>
           </div>
 
-          {/* Before the initial load the form holds defaults; saving them would overwrite settings.json. */}
-          <fieldset className="settings-column" disabled={isSaving || !isLoaded}
-            style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+          <div className="settings-column">
             {panel('loading', <>
-              <ObserverUsagePanel usage={observerUsage} compact />
               <NumberField
                 label={t('Observations')}
                 help={t('Number of recent observations to include in context ({min}-{max})')}
@@ -579,7 +586,6 @@ export function SettingsPage({
             </>)}
 
             {panel('provider', <>
-              <ObserverUsagePanel usage={observerUsage} compact={false} />
               <div className="toggle-group">
                 <ToggleSwitch
                   id="observer-enabled"
@@ -945,7 +951,7 @@ export function SettingsPage({
                 )}
               </FormField>
             </>)}
-          </fieldset>
+          </div>
         </div>
 
         {/* Stays in view at the foot of the window however long the category is, as the dialog's footer did. */}

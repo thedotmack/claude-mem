@@ -115,6 +115,7 @@ const appBundle = () => compileBrowserFixture(`
     } }), { headers: { 'Content-Type': 'text/event-stream' } });
     if (url.pathname === '/api/settings' && request.method === 'GET') return Response.json({ CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_CONTEXT_OBSERVATIONS: '40' });
     if (url.pathname === '/api/settings') return new Response('Saving is not part of this check', { status: 405 });
+    if (url.pathname === '/api/observer/usage') return new Response(null, { status: 404 });
     if (url.pathname === '/api/sessions') return Response.json({ sessions: [], hasMore: false });
     return Response.json({ items: [], hasMore: false, projects: [] });
   } });
@@ -143,7 +144,7 @@ const appBundle = () => compileBrowserFixture(`
       question: document.querySelector('.inline-confirm-question')?.textContent ?? null, welcome: !!document.querySelector('.mem-welcome'),
       welcomeFocused: document.activeElement === document.querySelector('.mem-welcome') })`);
     const observations = `[...document.querySelectorAll('.form-field')].find(field => field.querySelector('.form-field-label')?.textContent === 'Observations').querySelector('input')`;
-    await until(`!!document.querySelector('fieldset.settings-column:not(:disabled)') && ${observations}.value === '40'`, 'Settings load');
+    await until(`!!document.querySelector('fieldset.settings-fields:not(:disabled)') && ${observations}.value === '40'`, 'Settings load');
     await evaluate(`(() => { const input = ${observations};
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '41');
       input.dispatchEvent(new Event('input', { bubbles: true })); })()`);

@@ -107,7 +107,7 @@ export async function connectLoadedSettings(chrome: OwnedChrome, url: string, ti
   try {
     const deadline = Date.now() + timeoutMs;
     // The settings fieldset stays disabled until GET /api/settings succeeds (the category links never are).
-    while (!await page.evaluate('!!document.querySelector("fieldset.settings-column:not(:disabled)")')) {
+    while (!await page.evaluate('!!document.querySelector("fieldset.settings-fields:not(:disabled)")')) {
       if (Date.now() > deadline) throw new Error('Settings did not load');
       await Bun.sleep(10);
     }

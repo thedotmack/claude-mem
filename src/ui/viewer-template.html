@@ -1787,16 +1787,18 @@
     .settings-categories a[aria-current="page"] .settings-category-hint { color: inherit; }
     .settings-category-select { display: none; }
     .settings-category-select label { color: var(--color-text-primary); }
-    .settings-column { grid-column: 2; }
+    .settings-column { grid-column: 2; min-width: 0; }
 
     /* One category: its heading, then a form row per field, a line between each. */
     .settings-category-panel { display: flex; flex-direction: column; }
     .settings-category-panel[hidden] { display: none; }
     .settings-category-heading { margin-bottom: 6px; }
     .settings-category-heading p { margin: 6px 0 0; color: var(--color-text-secondary); font-size: 15px; line-height: 1.5; }
-    .settings-category-panel > :not(.settings-category-heading) { padding: 15px 0; border-top: 1px solid var(--color-border-secondary); }
-    .settings-category-panel > .settings-category-heading + * { border-top: 0; }
-    .settings-category-panel > :last-child { padding-bottom: 0; }
+    .settings-fields { display: flex; flex-direction: column; border: 0; margin: 0; padding: 0; min-width: 0; }
+    .settings-category-panel > [data-observer-usage], .settings-fields > * { padding: 15px 0; }
+    .settings-fields > * { border-top: 1px solid var(--color-border-secondary); }
+    .settings-category-heading + .settings-fields > :first-child { border-top: 0; }
+    .settings-fields > :last-child { padding-bottom: 0; }
     [data-observer-usage] { display: grid; gap: 8px; color: var(--color-text-secondary); font-size: 14px; line-height: 1.45; }
     [data-observer-usage] :is(h3, h4, h5, p, dl, dd) { margin: 0; }
     [data-observer-usage] h3 { color: var(--color-text-primary); font-size: 16px; font-weight: 600; }
