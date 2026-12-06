@@ -4800,6 +4800,15 @@ var init_env_sanitizer = __esm({
   }
 });
 
+// src/shared/observed-billing.ts
+var init_observed_billing = __esm({
+  "src/shared/observed-billing.ts"() {
+    "use strict";
+    init_logger();
+    init_atomic_json();
+  }
+});
+
 // src/shared/oauth-token.ts
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -4854,6 +4863,7 @@ var init_EnvManager = __esm({
     init_paths();
     init_atomic_json();
     init_SettingsDefaultsManager();
+    init_observed_billing();
     init_oauth_token();
     CREDENTIAL_KEYS = [
       "ANTHROPIC_API_KEY",
