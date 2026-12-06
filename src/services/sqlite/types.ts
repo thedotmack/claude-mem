@@ -70,6 +70,7 @@ export interface SearchOptions extends SearchFilters {
 }
 
 export type SearchRankRow = Pick<ObservationRow, 'id' | 'created_at_epoch'>;
+export type RankProjection = { projection?: 'rank' };
 
 export interface ObservationSearchResult extends ObservationRow {
   rank?: number; 

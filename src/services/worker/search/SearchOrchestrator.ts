@@ -1,7 +1,7 @@
 import { SessionSearch } from '../../sqlite/SessionSearch.js';
 import { SessionStore } from '../../sqlite/SessionStore.js';
 import type { DocKind } from '../../vector/doc-kind.js';
-import { DEFAULT_SEMANTIC_PAGE_END, semanticPageCandidateCount, type VectorSearchSource } from './strategies/VectorSearchStrategy.js';
+import { DEFAULT_SEMANTIC_PAGE_END, semanticPageCandidateCount, type VectorSearchHit, type VectorSearchSource } from './strategies/VectorSearchStrategy.js';
 import { SQLiteSearchStrategy } from './strategies/SQLiteSearchStrategy.js';
 import { HybridSearchStrategy } from './strategies/HybridSearchStrategy.js';
 
@@ -26,6 +26,34 @@ interface NormalizedParams extends StrategySearchOptions {
   concepts?: string[];
   files?: string[];
   obsType?: string[];
+}
+
+type RankedVectorResult = StrategySearchResult<RankedSearchResults> & {
+  omittedLimitCounts?: Record<DocKind, number>;
+};
+
+const OMITTED_LIMIT_MAX_CANDIDATES = 1600;
+
+/** Apply Chroma's shared 100..1600 window to the local ranked documents. */
+function omittedLimitCounts(hits: VectorSearchHit[], results: RankedSearchResults, kinds: DocKind[]): Record<DocKind, number> {
+  const counts = { observation: 0, summary: 0, prompt: 0 };
+  const seen = { ...counts };
+  const prefix = hits.filter(({ kind }) => ++seen[kind] <= OMITTED_LIMIT_MAX_CANDIDATES)
+    .sort((a, b) => b.similarity - a.similarity || b.id - a.id);
+  const accepted = {
+    observation: new Set(results.observations.slice(0, OMITTED_LIMIT_MAX_CANDIDATES).map(row => row.id)),
+    summary: new Set(results.sessions.slice(0, OMITTED_LIMIT_MAX_CANDIDATES).map(row => row.id)),
+    prompt: new Set(results.prompts.slice(0, OMITTED_LIMIT_MAX_CANDIDATES).map(row => row.id)),
+  };
+  let start = 0;
+  for (let window = DEFAULT_SEMANTIC_PAGE_END; window <= OMITTED_LIMIT_MAX_CANDIDATES; window *= 2) {
+    for (; start < Math.min(window, prefix.length); start++) {
+      const { kind, id } = prefix[start];
+      if (accepted[kind].has(id)) counts[kind]++;
+    }
+    if (start === prefix.length || kinds.every(kind => counts[kind] >= DEFAULT_SEMANTIC_PAGE_END)) break;
+  }
+  return counts;
 }
 
 function copyCategory<K extends SearchCategory>(
@@ -99,11 +127,11 @@ export class SearchOrchestrator {
 
   /** Shared semantic candidate selection; callers retain their own fallback/formatting. */
   async searchVector(options: StrategySearchOptions, settings?: { unpaged?: boolean }): Promise<StrategySearchResult>;
-  async searchVector(options: StrategySearchOptions, settings: { projection: 'rank'; unpaged?: boolean }): Promise<StrategySearchResult<RankedSearchResults>>;
+  async searchVector(options: StrategySearchOptions, settings: { projection: 'rank'; unpaged?: boolean; keepSemanticWindow?: boolean }): Promise<RankedVectorResult>;
   async searchVector(
     options: StrategySearchOptions,
-    { unpaged = false, projection }: { unpaged?: boolean; projection?: 'rank' } = {},
-  ): Promise<StrategySearchResult<RankedSearchResults>> {
+    { unpaged = false, projection, keepSemanticWindow = false }: { unpaged?: boolean; projection?: 'rank'; keepSemanticWindow?: boolean } = {},
+  ): Promise<RankedVectorResult> {
     if (!this.vectorSearch) throw new MeaningSearchUnavailableError('Search by meaning is off');
     const {
       query, searchType, obsType, concepts, files, project, projects, platformSource,
@@ -124,8 +152,10 @@ export class SearchOrchestrator {
       if (ids) allowedIds.set(kind, ids);
     }
     // Select by similarity before applying date order or reciprocal rank fusion.
-    const usePageWindow = projection === 'rank' || (!unpaged && orderBy !== 'relevance');
-    const candidateCount = usePageWindow ? semanticPageCandidateCount(offset + limit) : vectorCandidateCount(offset, limit);
+    const pageEnd = offset + limit;
+    const candidateCount = projection === 'rank'
+      ? semanticPageCandidateCount(Math.max(DEFAULT_SEMANTIC_PAGE_END, pageEnd))
+      : !unpaged && orderBy !== 'relevance' ? semanticPageCandidateCount(pageEnd) : vectorCandidateCount(offset, limit);
     const hits = query
       ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, candidateCount)
       : [];
@@ -141,7 +171,7 @@ export class SearchOrchestrator {
     const acceptsDate = ({ created_at_epoch: epoch }: { created_at_epoch: number }) =>
       (startEpoch === undefined || (epoch != null && epoch >= startEpoch))
       && (endEpoch === undefined || (epoch != null && epoch <= endEpoch));
-    const end = projection === 'rank' ? undefined : offset + limit;
+    const end = projection === 'rank' ? undefined : pageEnd;
     const hydration = {
       ...sqlOptions,
       ...(projection && { projection }),
@@ -149,17 +179,19 @@ export class SearchOrchestrator {
       // SQLite orders and filters before reading the page's content.
       ...(end !== undefined && Number.isSafeInteger(end) && end > 0 && { limit: end }),
     };
+    const results: RankedSearchResults = {
+      observations: ids.observation.length ? this.sessionStore
+        .getObservationsByIds(ids.observation, { ...hydration, ...observationFilters }).filter(acceptsDate).slice(offset, end) : [],
+      sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(
+        ids.summary, { ...hydration, ...(files?.length && { files }) },
+      ).filter(acceptsDate).slice(offset, end) : [],
+      prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, hydration).filter(acceptsDate).slice(offset, end) : [],
+    };
     return {
-      results: {
-        observations: ids.observation.length ? this.sessionStore
-          .getObservationsByIds(ids.observation, { ...hydration, ...observationFilters }).filter(acceptsDate).slice(offset, end) : [],
-        sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(
-          ids.summary, { ...hydration, ...(files?.length && { files }) },
-        ).filter(acceptsDate).slice(offset, end) : [],
-        prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, hydration).filter(acceptsDate).slice(offset, end) : [],
-      },
+      results,
       usedVector: true,
       strategy: 'vector',
+      ...(keepSemanticWindow && { omittedLimitCounts: omittedLimitCounts(hits, results, kinds) }),
     };
   }
 
@@ -214,10 +246,10 @@ export class SearchOrchestrator {
   ): Promise<StrategySearchResult> {
     const offset = Number(options.offset ?? 0);
     const pageEnd = offset + Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
-    const { results: semantic } = await this.searchVector({
+    const { results: semantic, omittedLimitCounts: windowCounts } = await this.searchVector({
       ...options, projects: originalProjects, orderBy: 'relevance', offset: 0,
-      limit: keepSemanticWindow ? DEFAULT_SEMANTIC_PAGE_END : pageEnd,
-    }, { projection: 'rank' });
+      limit: pageEnd,
+    }, { projection: 'rank', keepSemanticWindow });
     // Typed search keeps all-history keyword matches. Prompt injection uses
     // the same implicit recency window for both legs.
     const dateRange = keywordRecencyWindow && !options.dateRange
@@ -228,8 +260,16 @@ export class SearchOrchestrator {
       limit: Math.max(SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES, pageEnd),
     });
     const pageIds = (category: SearchCategory): number[] => {
-      const end = keepSemanticWindow ? Math.max(pageEnd, semantic[category].length) : pageEnd;
-      return fuseByReciprocalRank([semantic[category], keyword[category]]).slice(offset, end).map(row => row.id);
+      const ranks = semantic[category];
+      const windowSize = windowCounts?.[SEARCH_CATEGORY_KIND[category]] ?? ranks.length;
+      const end = windowCounts ? Math.max(pageEnd, windowSize) : pageEnd;
+      const window = windowSize < ranks.length ? ranks.slice(0, windowSize) : ranks;
+      let page = fuseByReciprocalRank([window, keyword[category]]).slice(offset, end);
+      // A deep offset can exhaust Chroma's window even with more local matches.
+      if (offset > 0 && page.length === 0 && windowSize < ranks.length) {
+        page = fuseByReciprocalRank([ranks, keyword[category]]).slice(offset, end);
+      }
+      return page.map(row => row.id);
     };
     const observations = pageIds('observations');
     const sessions = pageIds('sessions');

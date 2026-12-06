@@ -175,14 +175,14 @@ describe('semantic memory pagination', () => {
         query: 'Authentication', project: 'auth-service', searchType: 'observations', orderBy: 'relevance', limit: 20,
       });
       expect(page.results.observations).toHaveLength(20);
-      expect(semantic).toHaveBeenCalledWith('Authentication', expect.anything(), 400);
+      expect(semantic).toHaveBeenCalledWith('Authentication', expect.anything(), 2000);
       expect(keyword.mock.calls[0]?.[1]).toMatchObject({ limit: 100 });
       expect(keyword.mock.results[0]?.value[0]).toEqual({ id: expect.any(Number), created_at_epoch: expect.any(Number) });
       const beyond = await orchestrator.search({
         query: 'Authentication', searchType: 'observations', orderBy: 'relevance', offset: 125, limit: 5,
       });
       expect(beyond.results.observations).toHaveLength(5);
-      expect(semantic.mock.calls.map(call => call[2])).toEqual([400, 2000]);
+      expect(semantic.mock.calls.map(call => call[2])).toEqual([2000, 2000]);
       expect(keyword.mock.calls.map(call => call[1]?.limit)).toEqual([100, 130]);
       const rankReads = hydrate.mock.results.filter((_, i) => hydrate.mock.calls[i][1]?.projection === 'rank');
       expect(rankReads[1].value[0]).toEqual({ id: expect.any(Number), created_at_epoch: expect.any(Number) });
@@ -264,7 +264,7 @@ describe('semantic memory pagination', () => {
     const { manager, orchestrator } = fixture({ count: 101, observationsOnly: true });
     store.db.run("UPDATE observations SET title = 'Exactmatch' WHERE id IN (1, 101)");
     const args = { query: 'Exactmatch', project: 'auth-service', orderBy: 'relevance' };
-    const pages = [{ offset: 0, limit: 6 }, { offset: 6, limit: 46 }];
+    const pages = [{ offset: 0, limit: 2 }, { offset: 2, limit: 50 }];
     const expected = [1, 101, ...Array.from({ length: 50 }, (_, index) => index + 2)];
     const unified = await Promise.all(pages.map(page =>
       manager().search({ ...args, ...page, type: 'observations', format: 'json' })));
@@ -272,6 +272,114 @@ describe('semantic memory pagination', () => {
       orchestrator.search({ ...args, ...page, searchType: 'observations' })));
     expect(unified.flatMap(page => page.observations.map((row: { id: number }) => row.id))).toEqual(expected);
     expect(pipeline.flatMap(page => page.results.observations.map(row => row.id))).toEqual(expected);
+  });
+
+  it('strips the internal projection from filter-only exports', async () => {
+    const { manager } = fixture({ count: 1 });
+    await withSearchRoute(manager(), async url => {
+      const query = new URLSearchParams({ project: 'auth-service', format: 'export', projection: 'rank' });
+      const response = await fetch(`${url}?${query}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        observations: [{ id: 1, project: 'auth-service', narrative: 'Token renewal preserves active sessions' }],
+        sessions: [{ id: 1, project: 'auth-service', request: 'Authentication task 1' }],
+        prompts: [{ id: 1, project: 'auth-service', prompt_text: 'Authentication question 1' }],
+      });
+    });
+  });
+
+  for (const type of ['observations', 'all'] as const) {
+    it(`keeps the Chroma window for ${type} when limit is omitted`, async () => {
+      const { manager } = fixture({ count: 200 });
+      const hydrations = {
+        observations: spyOn(store, 'getObservationsByIds'),
+        sessions: spyOn(store, 'getSessionSummariesByIds'),
+        prompts: spyOn(store, 'getUserPromptsByIds'),
+      };
+      try {
+        const result = await manager().search({ query: 'SemanticOnly', project: 'auth-service', type, format: 'json' });
+        // One category fills the initial 100 slots. Three equally ranked categories
+        // fill their first 100 each in the fourth hundred of the shared window.
+        const counts = type === 'observations' ? [100, 0, 0] : [134, 133, 133];
+        for (const [index, category] of SEARCH_CATEGORIES.entries()) {
+          const ids = Array.from({ length: counts[index] }, (_, i) => i + 1);
+          expect(result[category].map((row: { id: number }) => row.id)).toEqual(ids);
+          expect(hydrations[category].mock.calls.filter(([, options]) => options?.projection !== 'rank')
+            .map(([ids]) => ids)).toEqual(ids.length ? [ids] : []);
+        }
+      } finally {
+        for (const hydration of Object.values(hydrations)) hydration.mockRestore();
+      }
+    });
+  }
+
+  it('stops a first page without a limit at the shared Chroma cap', async () => {
+    const { manager, vectors } = fixture({ count: 1601, observationsOnly: true });
+    const ranked = Array.from({ length: 1601 }, (_, index) => index + 1);
+    vectors.searchByMeaning = fixedVectorSearch([
+      ...rankedHits('observation', ranked), ...rankedHits('summary', [1], () => 20),
+    ]).searchByMeaning;
+    const result = await manager().search({ query: 'SemanticOnly', project: 'auth-service', format: 'json' });
+    expect(result.observations.map((row: { id: number }) => row.id)).toEqual(ranked.slice(0, 1600));
+    expect(result.sessions).toEqual([]);
+    expect(result.prompts).toEqual([]);
+  });
+
+  it('returns only the requested deep rows when limit is omitted', async () => {
+    const { manager } = fixture({ count: 2025, observationsOnly: true });
+    store.db.run("UPDATE observations SET title = 'Authentication', concepts = '[]', files_read = '[]'");
+    const hydrate = spyOn(store, 'getObservationsByIds');
+    try {
+      const args = { type: 'observations', project: 'auth-service', format: 'json', offset: 2000 };
+      const ids = Array.from({ length: 20 }, (_, i) => 2001 + i);
+      // The legacy search can reach this offset through its keyword leg. A
+      // semantic-only result needs the enlarged vector window to reach it.
+      for (const query of ['Authentication', 'SemanticOnly']) {
+        const result = await manager().search({ ...args, query });
+        expect(result.observations.map((row: { id: number }) => row.id)).toEqual(ids);
+      }
+      expect(hydrate.mock.calls.filter(([, options]) => options?.projection !== 'rank').map(([ids]) => ids))
+        .toEqual([ids, ids]);
+    } finally {
+      hydrate.mockRestore();
+    }
+  });
+
+  it('reads only rank columns in keyword search and ID lookup for all categories', () => {
+    fixture({ count: 3 });
+    for (const [table, column] of [
+      ['observations', 'title'], ['session_summaries', 'request'], ['user_prompts', 'prompt_text'],
+    ]) {
+      store.db.run(`UPDATE ${table} SET ${column} = 'payload解析 retry重試 limit制限' WHERE id IN (1, 2)`);
+    }
+    const sqlite = new SessionSearch(store.db);
+    const options = { project: 'auth-service', orderBy: 'date_asc' } as const;
+    const rankOptions = { ...options, projection: 'rank' } as const;
+    const rankRows = (rows: Array<{ id: number; created_at_epoch: number }>) =>
+      rows.map(({ id, created_at_epoch }) => ({ id, created_at_epoch }));
+    const cases = [
+      { query: 'Authentication', ids: [3] }, // FTS for observations and sessions
+      { query: 'payload retry limit', ids: [2, 1] }, // substring fallback
+      { query: 'Authentication dashboard migration', ids: [3] }, // FTS any-term fallback
+    ];
+    for (const search of [sqlite.searchObservations.bind(sqlite), sqlite.searchSessions.bind(sqlite)]) {
+      for (const { query, ids } of cases) {
+        const full = search(query, options);
+        expect(full.map(row => row.id)).toEqual(ids);
+        expect(search(query, rankOptions)).toEqual(rankRows(full));
+      }
+    }
+    const prompts = sqlite.searchUserPrompts('payload retry limit', options);
+    expect(prompts.map(row => row.id)).toEqual([2, 1]);
+    expect(sqlite.searchUserPrompts('payload retry limit', rankOptions)).toEqual(rankRows(prompts));
+
+    for (const getByIds of [store.getObservationsByIds.bind(store), store.getSessionSummariesByIds.bind(store), store.getUserPromptsByIds.bind(store)]) {
+      const ids = [3, 2, 1, 999];
+      const byIdOrder = { project: 'auth-service', orderBy: 'relevance', limit: 2 } as const;
+      const full = getByIds(ids, byIdOrder);
+      expect(full.map(row => row.id)).toEqual([3, 2]);
+      expect(getByIds(ids, { ...byIdOrder, projection: 'rank' })).toEqual(rankRows(full));
+    }
   });
 
   for (const orderBy of ['relevance', 'date_asc', 'date_desc'] as const) {

@@ -1,3 +1,9 @@
+import type { RankProjection } from './types.js';
+
+export function rankColumns(projection: RankProjection['projection'], alias: string, fullColumns: string): string {
+  return projection === 'rank' ? `${alias}.id, ${alias}.created_at_epoch` : fullColumns;
+}
+
 /**
  * Code-point ranges of the scripts FTS5's unicode61 tokenizer cannot segment: Thai and Lao,
  * Myanmar, Khmer, Hiragana/Katakana, Bopomofo and Hangul compatibility jamo, the CJK

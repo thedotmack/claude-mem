@@ -1,5 +1,5 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
-import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildSubstringClause, buildFTSMatchQuery } from './search-query.js';
+import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildSubstringClause, buildFTSMatchQuery, rankColumns } from './search-query.js';
 import { Database, type Statement } from 'bun:sqlite';
 import { TableNameRow } from '../../types/database.js';
 import { DATA_DIR, DB_PATH, ensurePrivateDir } from '../../shared/paths.js';
@@ -11,6 +11,7 @@ import {
   UserPromptSearchResult,
   SearchOptions,
   SearchRankRow,
+  RankProjection,
   SearchFilters,
   DateRange,
   ObservationRow
@@ -30,7 +31,6 @@ import type { DocKind } from '../vector/doc-kind.js';
 
 type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
 type ObservationSearchOptions = Omit<SearchOptions, 'type'> & Pick<VectorScopeFilters, 'type'>;
-type RankProjection = { projection?: 'rank' };
 type ObservationFileEvidence = { id: number; files_read?: string | null; files_modified?: string | null };
 
 function compactScopeIds(rows: Iterable<{ id: number }>): { has(id: number): boolean } {
@@ -790,7 +790,7 @@ export class SessionSearch {
     orderBy: SearchOptions['orderBy'],
     limit: number,
     offset: number,
-    projection: 'rank' | undefined,
+    projection: RankProjection['projection'],
   ): SearchRankRow[] {
     const match = SessionSearch.buildSubstringClause(query, [
       'o.title', 'o.subtitle', 'o.narrative', 'o.text', 'o.facts', 'o.concepts',
@@ -800,7 +800,7 @@ export class SessionSearch {
     const order = this.substringOrder(query, 'o', orderBy, { title: 3, subtitle: 2, narrative: 1, facts: 1, text: 0.5 });
 
     const sql = `
-      SELECT ${projection === 'rank' ? 'o.id, o.created_at_epoch' : 'o.*, o.discovery_tokens'}
+      SELECT ${rankColumns(projection, 'o', 'o.*, o.discovery_tokens')}
       FROM observations o
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
@@ -817,7 +817,7 @@ export class SessionSearch {
     orderBy: SearchOptions['orderBy'],
     limit: number,
     offset: number,
-    projection: 'rank' | undefined,
+    projection: RankProjection['projection'],
   ): SearchRankRow[] {
     const match = SessionSearch.buildSubstringClause(query, [
       's.request', 's.investigated', 's.learned', 's.completed', 's.next_steps', 's.notes',
@@ -832,7 +832,7 @@ export class SessionSearch {
     });
 
     const sql = `
-      SELECT ${projection === 'rank' ? 's.id, s.created_at_epoch' : 's.*, s.discovery_tokens'}
+      SELECT ${rankColumns(projection, 's', 's.*, s.discovery_tokens')}
       FROM session_summaries s
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
@@ -860,7 +860,7 @@ export class SessionSearch {
       const orderClause = this.buildOrderClause(orderBy, false);
 
       const sql = `
-        SELECT ${projection === 'rank' ? 'o.id, o.created_at_epoch' : 'o.*, o.discovery_tokens'}
+        SELECT ${rankColumns(projection, 'o', 'o.*, o.discovery_tokens')}
         FROM observations o
         WHERE ${filterClause}
         ${orderClause}
@@ -880,7 +880,7 @@ export class SessionSearch {
       const orderClause = this.buildOrderClause(orderBy, true, 'observations_fts');
 
       const sql = `
-        SELECT ${projection === 'rank' ? 'o.id, o.created_at_epoch' : 'o.*, o.discovery_tokens'}
+        SELECT ${rankColumns(projection, 'o', 'o.*, o.discovery_tokens')}
         FROM observations o
         JOIN observations_fts ON observations_fts.rowid = o.id
         WHERE observations_fts MATCH ?
@@ -938,7 +938,7 @@ export class SessionSearch {
         : 'ORDER BY s.created_at_epoch DESC, s.id DESC';
 
       const sql = `
-        SELECT ${projection === 'rank' ? 's.id, s.created_at_epoch' : 's.*, s.discovery_tokens'}
+        SELECT ${rankColumns(projection, 's', 's.*, s.discovery_tokens')}
         FROM session_summaries s
         WHERE ${filterClause}
         ${orderClause}
@@ -966,7 +966,7 @@ export class SessionSearch {
           : 'ORDER BY session_summaries_fts.rank ASC';
 
       const sql = `
-        SELECT ${projection === 'rank' ? 's.id, s.created_at_epoch' : 's.*, s.discovery_tokens'}
+        SELECT ${rankColumns(projection, 's', 's.*, s.discovery_tokens')}
         FROM session_summaries s
         JOIN session_summaries_fts ON session_summaries_fts.rowid = s.id
         WHERE session_summaries_fts MATCH ?
@@ -1304,8 +1304,8 @@ export class SessionSearch {
   searchUserPrompts(query: string | undefined, options: SearchOptions & RankProjection = {}): SearchRankRow[] {
     const params: any[] = [];
     const { limit = 20, offset = 0, orderBy = 'relevance', projection, ...filters } = options;
-    const columns = projection === 'rank' ? 'up.id, up.created_at_epoch' : `up.*, s.project, s.memory_session_id,
-          COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source`;
+    const columns = rankColumns(projection, 'up', `up.*, s.project, s.memory_session_id,
+          COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source`);
     const baseConditions = this.promptFilterConditions(filters, params);
 
     if (!query) {
