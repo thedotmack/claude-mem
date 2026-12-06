@@ -67,9 +67,10 @@ function WaysToLowerSpend({ words }: { words: ObserverUsageMessages }): React.JS
   );
 }
 
-function Cost({ amount, partial, words, dollars }: {
+function Cost({ amount, partial, includesSubscription, words, dollars }: {
   amount: number | null;
   partial: boolean;
+  includesSubscription?: boolean;
   words: ObserverUsageMessages;
   dollars: Intl.NumberFormat;
 }): React.JSX.Element {
@@ -83,7 +84,9 @@ function Cost({ amount, partial, words, dollars }: {
   }
   return (
     <div className="observer-usage-cost">
-      <dt>{words['Estimated cost']}</dt>
+      <dt>{words[includesSubscription && amount !== null
+        ? 'Estimated cost (API list-price equivalent)'
+        : 'Estimated cost']}</dt>
       <dd>{value}{partial && amount !== null && <small>{words['Partial estimate']}</small>}</dd>
     </div>
   );
@@ -105,7 +108,8 @@ function UsageWindow({ window, compact, words, count, dollars }: {
       <p className="observer-usage-total">{tokenCount(total)}</p>
       {calls > 0
         ? <dl>
-            <Cost amount={estimatedUsd} partial={unpricedCalls > 0} words={words} dollars={dollars} />
+            <Cost amount={estimatedUsd} partial={unpricedCalls > 0} includesSubscription={subscriptionCalls > 0}
+              words={words} dollars={dollars} />
             {!compact && (Object.keys(TOKEN_WORDS) as Array<keyof ObserverTokenCounts>).map(bucket => (
               <div key={bucket}><dt>{words[TOKEN_WORDS[bucket]]}</dt><dd>{count.format(tokens[bucket])}</dd></div>
             ))}

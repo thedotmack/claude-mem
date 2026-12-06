@@ -31,7 +31,7 @@ export function useObserverUsage(section: SettingsSection | null): {
         if (!controller.signal.aborted) setResult({ state: 'ready', summary });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setResult(current => ({ ...current, state: 'unavailable' }));
+        if (!controller.signal.aborted) setResult({ state: 'unavailable', summary: null });
       });
     return () => controller.abort();
   }, [section, attempt]);

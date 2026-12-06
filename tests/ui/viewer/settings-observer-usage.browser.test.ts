@@ -55,6 +55,17 @@ it('renders links to settings defaults when a window has a current or legacy cos
   }
 });
 
+it('labels a subscription estimate as the API list-price equivalent', () => {
+  const apiOnly = { ...short, days: 30 as const, subscriptionCalls: 0, estimatedUsd: 0.42 };
+  const markup = renderToStaticMarkup(createElement(ObserverUsagePanel, {
+    usage: { state: 'ready', summary: { ...summary, windows: { 7: { ...short, estimatedUsd: 0.42 }, 30: apiOnly } },
+      reload: () => {} },
+    compact: true,
+  }));
+  expect(markup).toContain('<dt>Estimated cost (API list-price equivalent)</dt><dd>$0.42');
+  expect(markup).toContain('<dt>Estimated cost</dt><dd>$0.42');
+});
+
 async function waitFor(page: DevToolsPage, condition: string): Promise<void> {
   const end = Date.now() + 5000;
   while (!await page.evaluate(condition)) {
@@ -93,7 +104,7 @@ browserTest('shows measured and approximate usage separately in both settings se
     await waitFor(page, `${panel}?.textContent.includes('1,234')`);
     const full = await page.evaluate(`${panel}.textContent`) as string;
     for (const label of ['過去7日間', '過去30日間', '1,234', '2,234', '入力トークン', 'キャッシュ作成',
-      'キャッシュ読み込み', '出力トークン', '推定費用', '一部の推定', '利用枠', '概算', '300', '$0.01未満', '$0.12',
+      'キャッシュ読み込み', '出力トークン', '推定費用（API の定価換算）', '一部の推定', '利用枠', '概算', '300', '$0.01未満', '$0.12',
       '推定費用は API の定価で換算しています。', '費用を抑える方法', '長いツール出力の要約', '記録から除外するツール',
       '記録から除外するプロジェクト']) {
       expect(full).toContain(label);
@@ -151,7 +162,9 @@ browserTest('refreshes measured usage on re-entry and on a direct switch between
     post: () => Response.json({ success: true }),
     route: request => {
       if (new URL(request.url).pathname !== '/api/observer/usage') return;
-      const window = { ...short, tokens: { ...short.tokens, inputTokens: 1000 * ++requests } };
+      requests++;
+      if (requests === 3) return new Response(null, { status: 503 });
+      const window = { ...short, tokens: { ...short.tokens, inputTokens: 1000 * requests } };
       return Response.json({ ...summary, windows: { 7: window, 30: { ...window, days: 30 } } });
     },
   });
@@ -169,8 +182,13 @@ browserTest('refreshes measured usage on re-entry and on a direct switch between
     await page.evaluate(showSection('Loading'));
     await waitFor(page, `${total}?.textContent.includes('2,234')`);
     await page.evaluate(showSection('AI provider'));
-    await waitFor(page, `${total}?.textContent.includes('3,234')`);
+    const panel = `document.querySelector(${JSON.stringify(visibleUsage)})`;
+    await waitFor(page, `${panel}?.textContent.includes('Observer usage is unavailable.')`);
+    expect(await page.evaluate(`!!${total}`)).toBe(false);
     expect(requests).toBe(3);
+    await page.evaluate(`${panel}.querySelector('button').click()`);
+    await waitFor(page, `${total}?.textContent.includes('4,234')`);
+    expect(requests).toBe(4);
   } finally {
     page?.close();
     await chrome?.close();
