@@ -4,7 +4,7 @@ import {
   deleteVectorsForOtherModels,
   listDocumentsMissingVectors,
   readSearchDocument,
-  searchVectorDatabaseVersion,
+  searchIndexRevisions,
   writeDocumentVectors,
   type SearchDocument,
 } from '../sqlite/search-vectors.js';
@@ -18,7 +18,7 @@ export class VectorIndexer {
   private active: Promise<void> | undefined;
   private stopped = false;
   private failure: string | undefined;
-  private counts: { version: string; indexed: number; total: number } | undefined;
+  private counts: { documents: number; vectors: number; indexed: number; total: number } | undefined;
   private readonly batchSize: number;
   private readonly debounceMs: number;
 
@@ -46,11 +46,15 @@ export class VectorIndexer {
   }
 
   progress(): { indexed: number; total: number; running: boolean } {
-    const version = searchVectorDatabaseVersion(this.db);
-    if (this.counts?.version !== version) {
-      this.counts = { ...countIndexed(this.db, this.model), version };
+    const revisions = searchIndexRevisions(this.db);
+    const documentsChanged = this.counts?.documents !== revisions.documents;
+    if (documentsChanged || this.counts?.vectors !== revisions.vectors) {
+      this.counts = { ...countIndexed(this.db, this.model), ...revisions };
     }
     const { indexed, total } = this.counts;
+    // CLI imports commit through a different connection. Observe their
+    // committed text on demand, using the same scheduler as in-process writes.
+    if (indexed < total) this.noteDocumentsChanged();
     return { indexed, total, running: this.active !== undefined };
   }
 

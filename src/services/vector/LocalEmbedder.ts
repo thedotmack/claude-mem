@@ -25,8 +25,6 @@ const EMBED_CHUNK_SIZE = 4;
  */
 const MAX_TEXT_CHARS = 32 * 1024;
 
-const MAX_DOCUMENT_CHUNKS = 4;
-
 type Transformers = Pick<typeof import('@huggingface/transformers'), 'AutoModel' | 'AutoTokenizer'>;
 
 /** How long a failed model load fails every call before the next attempt. */
@@ -42,6 +40,7 @@ export const LOAD_RETRY_MS = 5 * 60_000;
  */
 export class LocalEmbedder implements Embedder {
   readonly modelId: string;
+  readonly encodingIdentity: string;
   readonly dims: number;
 
   private extractor: { tokenizer: any; model: any } | null = null;
@@ -63,6 +62,7 @@ export class LocalEmbedder implements Embedder {
     // elsewhere produces different vectors for long texts.
     this.modelId = `${model.repo}/${model.dtype}/${model.pooling}/l2/${model.maxTokens}`;
     this.dims = model.dims;
+    this.encodingIdentity = JSON.stringify([this.modelId, model.dims, model.queryPrefix, model.passagePrefix, options.revision]);
   }
 
   /**
@@ -126,16 +126,35 @@ export class LocalEmbedder implements Embedder {
     if (!text.trim()) return [];
     const { tokenizer } = await this.ready();
     const prefix = this.model.passagePrefix;
-    const tokens: number[] = tokenizer.encode(text, { add_special_tokens: false });
     const chunkSize = this.model.maxTokens - tokenizer.encode(prefix).length;
     if (chunkSize < 1) throw new Error('Search document prefix exceeds the embedding model token limit');
-    if (tokens.length <= chunkSize) return this.encode([prefix + text]);
 
-    const chunks: string[] = [];
-    for (let start = 0; start < tokens.length && chunks.length < MAX_DOCUMENT_CHUNKS; start += chunkSize) {
-      chunks.push(prefix + tokenizer.decode(tokens.slice(start, start + chunkSize)));
+    const vectors: Float32Array[] = [];
+    let batch: string[] = [];
+    for (let offset = 0; offset < text.length;) {
+      let end = Math.min(offset + MAX_TEXT_CHARS, text.length);
+      if (end < text.length) {
+        // Avoid splitting a word near the boundary, or a UTF-16 surrogate pair
+        // in an unbroken run of text.
+        const boundary = text.slice(end - 1024, end).search(/\s\S*$/u);
+        if (boundary !== -1) end = end - 1024 + boundary + 1;
+        else if (/[\uD800-\uDBFF]/u.test(text[end - 1])) end--;
+      }
+      const section = text.slice(offset, end);
+      offset = end;
+      if (!section.trim()) continue;
+      const tokens: number[] = tokenizer.encode(section, { add_special_tokens: false });
+      for (let start = 0; start < Math.max(1, tokens.length); start += chunkSize) {
+        batch.push(prefix + (tokens.length <= chunkSize ? section : tokenizer.decode(tokens.slice(start, start + chunkSize))));
+        if (batch.length === EMBED_CHUNK_SIZE) {
+          vectors.push(...await this.encode(batch));
+          batch = [];
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+      }
     }
-    return this.encode(chunks);
+    if (batch.length) vectors.push(...await this.encode(batch));
+    return vectors;
   }
 
   /**

@@ -82,6 +82,7 @@ export class VectorSearchStrategy implements VectorSearchSource {
   async searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]> {
     const limit = Math.trunc(k);
     if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
+    this.options.indexer.progress();
     const vector = await this.embedWithinBudget(query);
     let matrix: ReturnType<VectorCache['snapshot']>;
     try {

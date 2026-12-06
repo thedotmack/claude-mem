@@ -1,16 +1,16 @@
 import type { Database } from 'bun:sqlite';
-import { loadVectorMatrix, searchVectorDatabaseVersion, type VectorMatrix } from '../sqlite/search-vectors.js';
+import { loadVectorMatrix, searchIndexRevisions, type VectorMatrix } from '../sqlite/search-vectors.js';
 import { DOC_KINDS, type DocKind } from './doc-kind.js';
 import { quantizeInt8 } from './quantize.js';
 
 export class VectorCache {
   private current: VectorMatrix | undefined;
-  private version: string | undefined;
+  private version: number | undefined;
 
   constructor(private readonly db: Database, private readonly model: string) {}
 
   load(): void {
-    const version = searchVectorDatabaseVersion(this.db);
+    const version = searchIndexRevisions(this.db).vectors;
     // The vector triggers also fire for writers outside DatabaseManager, such
     // as a sync reprojection or an administrative delete.
     if (!this.current || version !== this.version) {
@@ -38,7 +38,7 @@ export class VectorCache {
     const size = retained + chunks.length;
     const next: VectorMatrix = {
       dims, kinds: new Uint8Array(size), ids: new Float64Array(size),
-      chunks: new Uint8Array(size), scales: new Float32Array(size), values: new Int8Array(size * dims),
+      chunks: new Uint32Array(size), scales: new Float32Array(size), values: new Int8Array(size * dims),
     };
     const before = offset < 0 ? previous.ids.length : offset;
     const after = end < 0 ? previous.ids.length : end;

@@ -29,11 +29,12 @@ describe('LocalEmbedder forward passes', () => {
 
 describe('LocalEmbedder document chunks', () => {
   function fakeEmbedder() {
-    const tokens = Array.from({ length: 3000 }, (_, id) => `token${id}`);
+    const tokens = Array.from({ length: 7000 }, (_, id) => `token${id}`);
     const ids = new Map(tokens.map((token, id) => [token, id + 1]));
     ids.set('passage:', 3001);
     const tokenizer = {
       encode: (text: string, options?: { add_special_tokens?: boolean }) => {
+        expect(text.length).toBeLessThanOrEqual(32 * 1024);
         const encoded = text.trim().split(/\s+/).filter(Boolean).map(token => ids.get(token)!);
         return options?.add_special_tokens === false ? encoded : [0, ...encoded, 3002];
       },
@@ -56,11 +57,13 @@ describe('LocalEmbedder document chunks', () => {
     return { embedder, tokens, tokenizer };
   }
 
-  it('splits 3,000 tokens into four inputs with room for prefixes and special tokens', async () => {
+  it('embeds past four chunks without tokenizing the entire input at once', async () => {
     const { embedder, tokens, tokenizer } = fakeEmbedder();
-    expect(await embedder.embedDocument(tokens.join(' '))).toHaveLength(4);
-    expect(embedder.inputs.map(text => tokenizer.encode(text).length)).toEqual([512, 512, 512, 512]);
+    const output = await embedder.embedDocument(tokens.join(' '));
+    expect(output.length).toBeGreaterThan(4);
+    expect(embedder.inputs.every(text => tokenizer.encode(text).length <= 512)).toBe(true);
     expect(embedder.inputs[1].startsWith('passage: token509 ')).toBe(true);
+    expect(embedder.inputs.flatMap(text => text.slice('passage: '.length).trim().split(/\s+/))).toEqual(tokens);
   });
 
   it('uses one chunk for a ten-token document and none for blank text', async () => {

@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, it } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { VectorCache } from '../../../src/services/vector/VectorCache.js';
 import {
   countIndexed,
   deleteVectorsForOtherModels,
@@ -43,12 +48,51 @@ it('replaces all chunks for the document and model', () => {
   const id = observation('Title', null);
   writeDocumentVectors(store.db, 'observation', id, 'm1', textHash('Title'), [unitX, unitY]);
   writeDocumentVectors(store.db, 'observation', id, 'm2', textHash('Title'), [unitY]);
-  expect(loadVectorMatrix(store.db, 'm1').chunks).toEqual(Uint8Array.of(0, 1));
+  expect(loadVectorMatrix(store.db, 'm1').chunks).toEqual(Uint32Array.of(0, 1));
 
   writeDocumentVectors(store.db, 'observation', id, 'm1', textHash('Title'), [unitY]);
-  expect(loadVectorMatrix(store.db, 'm1').chunks).toEqual(Uint8Array.of(0));
+  expect(loadVectorMatrix(store.db, 'm1').chunks).toEqual(Uint32Array.of(0));
   expect(loadVectorMatrix(store.db, 'm1').values).toEqual(Int8Array.of(0, -127));
-  expect(loadVectorMatrix(store.db, 'm2').chunks).toEqual(Uint8Array.of(0));
+  expect(loadVectorMatrix(store.db, 'm2').chunks).toEqual(Uint32Array.of(0));
+});
+
+it('reindexes documents that reached the old four-chunk limit once', () => {
+  const short = observation('Short title', null);
+  const long = observation('Long title', null);
+  writeDocumentVectors(store.db, 'observation', short, 'm', 'short', [unitX]);
+  writeDocumentVectors(store.db, 'observation', long, 'm', 'long', Array(4).fill(unitY));
+  store.db.run('DELETE FROM schema_versions WHERE version = 80');
+
+  store = new SessionStore(store.db);
+  expect(loadVectorMatrix(store.db, 'm').ids).toEqual(Float64Array.of(short));
+  writeDocumentVectors(store.db, 'observation', long, 'm', 'long', Array(257).fill(unitY));
+  store = new SessionStore(store.db);
+  expect(loadVectorMatrix(store.db, 'm').chunks.at(-1)).toBe(256);
+});
+
+it('keeps the cached matrix across unrelated commits and reloads it after an external vector change', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'search-vector-cache-'));
+  const dbPath = join(dir, 'test.db');
+  const reader = new SessionStore(dbPath);
+  const writer = new Database(dbPath);
+  try {
+    const cache = new VectorCache(reader.db, 'm');
+    const empty = cache.snapshot();
+    reader.createSDKSession('local', 'project', 'Local session');
+    writer.run("UPDATE sdk_sessions SET user_prompt = 'External update'");
+    expect(cache.snapshot()).toBe(empty);
+    writeDocumentVectors(writer, 'observation', 42, 'm', 'new', [unitX]);
+    const loaded = cache.snapshot();
+    expect(loaded.ids).toEqual(Float64Array.of(42));
+    reader.db.run("UPDATE sdk_sessions SET user_prompt = 'Another update'");
+    expect(cache.snapshot()).toBe(loaded);
+    writer.run('DELETE FROM search_vectors');
+    expect(cache.snapshot().ids).toHaveLength(0);
+  } finally {
+    writer.close();
+    reader.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 it('deletes the vectors for a deleted observation without touching other kinds with the same ID', () => {

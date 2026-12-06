@@ -1,7 +1,7 @@
 // Phase 2 verification (plan 2026-07-17): migration v41 + the SyncApply
 // apply path, using SessionStore over an in-memory database.
 
-import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
+import { describe, it, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -153,6 +153,20 @@ describe('SyncApply', () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  it('announces committed search document changes without scanning on work-state or session-title changes', () => {
+    const notify = mock(() => expect(db.inTransaction).toBe(false));
+    const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
+    expect(apply.applyOps([
+      op(1, 'work_state', '1', { project: 'proj-x', list_name: 'tasks',
+        fields: '{"title":"Remote task"}', created_at_epoch: REMOTE_EPOCH }),
+      op(2, 'mutation', 'title', { op: 'set_title', target: { memory_session_id: 'mem-1' },
+        fields: { custom_title: 'New session title' } }),
+    ]).applied).toBe(2);
+    expect(notify).not.toHaveBeenCalled();
+    expect(apply.applyOps([op(3, 'observation', '11', obsBody())]).applied).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(1);
   });
 
   // ---------------------------------------------------------------------------

@@ -41,6 +41,20 @@ export function createSearchVectorsSchema(db: Database): void {
       PRIMARY KEY (doc_kind, doc_id, chunk, model)
     ) WITHOUT ROWID
   `);
+  db.run(`
+    CREATE TABLE IF NOT EXISTS search_index_revisions (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      documents INTEGER NOT NULL,
+      vectors INTEGER NOT NULL
+    );
+    INSERT OR IGNORE INTO search_index_revisions VALUES (1, 0, 0);
+  `);
+  for (const action of ['INSERT', 'UPDATE', 'DELETE']) {
+    db.run(`
+      CREATE TRIGGER IF NOT EXISTS search_index_vectors_${action} AFTER ${action} ON search_vectors
+      BEGIN UPDATE search_index_revisions SET vectors = vectors + 1 WHERE id = 1; END
+    `);
+  }
   // Replace the original v79 trigger and invalidate only embeddings that
   // could have missed the legacy text column.
   const oldObservationTrigger = db.query(`
@@ -58,13 +72,23 @@ export function createSearchVectorsSchema(db: Database): void {
     const { table } = SEARCH_DOCUMENTS[kind];
     const fields = ['id', ...SEARCH_DOCUMENT_FIELDS[kind]];
     const deleteVectors = `DELETE FROM search_vectors WHERE doc_kind = '${kind}' AND doc_id = OLD.id;`;
+    const bumpDocuments = 'UPDATE search_index_revisions SET documents = documents + 1 WHERE id = 1;';
+    const changedText = fields.map(field => `NEW.${field} IS NOT OLD.${field}`).join(' OR ');
     db.run(`
       CREATE TRIGGER IF NOT EXISTS search_vectors_${kind}_delete AFTER DELETE ON ${table}
       BEGIN ${deleteVectors} END;
       CREATE TRIGGER IF NOT EXISTS search_vectors_${kind}_update
       AFTER UPDATE OF ${fields.join(', ')} ON ${table}
-      WHEN ${fields.map(field => `NEW.${field} IS NOT OLD.${field}`).join(' OR ')}
+      WHEN ${changedText}
       BEGIN ${deleteVectors} END;
+      CREATE TRIGGER IF NOT EXISTS search_index_${kind}_insert AFTER INSERT ON ${table}
+      BEGIN ${bumpDocuments} END;
+      CREATE TRIGGER IF NOT EXISTS search_index_${kind}_delete AFTER DELETE ON ${table}
+      BEGIN ${bumpDocuments} END;
+      CREATE TRIGGER IF NOT EXISTS search_index_${kind}_update
+      AFTER UPDATE OF ${fields.join(', ')} ON ${table}
+      WHEN ${changedText}
+      BEGIN ${bumpDocuments} END;
     `);
   }
 }
@@ -160,17 +184,16 @@ export interface VectorMatrix {
   dims: number;
   kinds: Uint8Array;
   ids: Float64Array;
-  chunks: Uint8Array;
+  chunks: Uint32Array;
   scales: Float32Array;
   values: Int8Array;
 }
 
-/** Read local writes and other connections' commits with one SQLite statement. */
-export function searchVectorDatabaseVersion(db: Database): string {
-  const version = db.query<{ writes: number; external: number }, []>(`
-    SELECT total_changes() AS writes, (SELECT data_version FROM pragma_data_version) AS external
-  `).get()!;
-  return `${version.writes}:${version.external}`;
+/** Visible across connections only when the source write commits. */
+export function searchIndexRevisions(db: Database): { documents: number; vectors: number } {
+  return db.query<{ documents: number; vectors: number }, []>(
+    'SELECT documents, vectors FROM search_index_revisions WHERE id = 1',
+  ).get()!;
 }
 
 interface VectorRow {
@@ -189,7 +212,7 @@ export function loadVectorMatrix(db: Database, model: string): VectorMatrix {
     const { dims } = size;
     const kinds = new Uint8Array(size.size);
     const ids = new Float64Array(size.size);
-    const chunks = new Uint8Array(size.size);
+    const chunks = new Uint32Array(size.size);
     const scales = new Float32Array(size.size);
     const values = new Int8Array(size.size * dims);
     const query = db.query<VectorRow, [DocKind, string]>(`

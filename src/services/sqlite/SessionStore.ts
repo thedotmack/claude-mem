@@ -391,7 +391,14 @@ export class SessionStore {
   private ensureSearchVectors(): void {
     this.db.transaction(() => {
       createSearchVectorsSchema(this.db);
-      this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(79, new Date().toISOString());
+      const stamp = this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)');
+      const now = new Date().toISOString();
+      stamp.run(79, now);
+      if (stamp.run(80, now).changes) {
+        // An index with four chunks may have omitted the rest of the document.
+        this.db.run(`DELETE FROM search_vectors WHERE (doc_kind, doc_id, model) IN
+          (SELECT doc_kind, doc_id, model FROM search_vectors WHERE chunk = 3)`);
+      }
     })();
   }
 

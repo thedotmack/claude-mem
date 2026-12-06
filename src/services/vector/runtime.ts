@@ -94,6 +94,9 @@ export function ensureVectorRuntime(options: {
       }
       return { ok: true, dir };
     } catch (error) {
+      // A new service can explicitly ask for another installation attempt.
+      // Callers sharing this attempt still all receive its original failure.
+      attempts.delete(dir);
       return { ok: false, reason: error instanceof Error ? error.message : String(error) };
     }
   });

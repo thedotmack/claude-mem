@@ -36,10 +36,12 @@ it('shares installation across calls and reuses an existing complete install', a
   expect(installs).toBe(1);
 });
 
-it('reports a failed installation and never retries in the same worker', async () => {
+it('shares a failed installation and permits a later explicit request without retrying in the background', async () => {
   let attempts = 0;
-  const install = async () => { attempts++; throw new Error('offline'); };
-  expect(await ensureVectorRuntime({ dir, install })).toEqual({ ok: false, reason: expect.stringContaining('offline') });
-  expect(await ensureVectorRuntime({ dir, install })).toEqual({ ok: false, reason: expect.stringContaining('offline') });
+  const install = async () => { throw new Error(`offline attempt ${++attempts}`); };
+  const first = ensureVectorRuntime({ dir, install });
+  expect(ensureVectorRuntime({ dir, install })).toBe(first);
+  expect(await first).toEqual({ ok: false, reason: 'offline attempt 1' });
   expect(attempts).toBe(1);
+  expect(await ensureVectorRuntime({ dir, install })).toEqual({ ok: false, reason: 'offline attempt 2' });
 });
