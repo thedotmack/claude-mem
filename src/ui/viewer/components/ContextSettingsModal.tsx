@@ -10,6 +10,8 @@ import { AppearanceSettings } from './AppearanceSettings';
 import { APPEARANCE_WORDS as APPEARANCE_WORDS_SETTINGS } from '../../theme-appearance';
 import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon, EyeIcon, EyeOffIcon, LockIcon, WarningIcon } from './icons';
+import { ObserverUsagePanel } from './ObserverUsagePanel.js';
+import { useObserverUsage } from '../hooks/useObserverUsage.js';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { DEFAULT_SETTINGS } from '../constants/settings';
 import { isClaudeMemObserverBaseUrl } from '../utils/observer-endpoint';
@@ -316,6 +318,7 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const { t } = useI18n();
   const idPrefix = useId();
+  const observerUsage = useObserverUsage(activeSection === 'loading' || activeSection === 'provider');
   const formState = draft.values;
   const { updateSetting, toggleBoolean, changedKeys, savedAt } = draft;
   // From the saved settings, not the form: the field stays editable while a
@@ -431,6 +434,7 @@ export function SettingsPage({
           <fieldset className="settings-column" disabled={isSaving || !isLoaded}
             style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
             {panel('loading', <>
+              <ObserverUsagePanel usage={observerUsage} compact />
               <NumberField
                 label={t('Observations')}
                 help={t('Number of recent observations to include in context ({min}-{max})')}
@@ -575,6 +579,7 @@ export function SettingsPage({
             </>)}
 
             {panel('provider', <>
+              <ObserverUsagePanel usage={observerUsage} compact={false} />
               <div className="toggle-group">
                 <ToggleSwitch
                   id="observer-enabled"

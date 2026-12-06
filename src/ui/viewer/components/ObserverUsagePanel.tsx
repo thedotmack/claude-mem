@@ -1,0 +1,106 @@
+import React, { useId } from 'react';
+import { interpolate, useI18n } from '../../i18n';
+import { OBSERVER_USAGE_MESSAGES, type ObserverUsageMessageKey, type ObserverUsageMessages } from '../../i18n/settings-usage.js';
+import { OBSERVER_USAGE_WINDOWS, type ObserverTokenCounts, type ObserverUsageWindow } from '../../../shared/observer-usage-types.js';
+import type { ObserverUsageView, useObserverUsage } from '../hooks/useObserverUsage.js';
+
+const VIEW_WORDS: Record<ObserverUsageView, ObserverUsageMessageKey | null> = {
+  loading: 'Loading observer usage…',
+  ready: null,
+  unavailable: 'Observer usage is unavailable.',
+};
+
+const TOKEN_WORDS: Record<keyof ObserverTokenCounts, ObserverUsageMessageKey> = {
+  inputTokens: 'Input tokens',
+  cacheCreationTokens: 'Cache creation tokens',
+  cacheReadTokens: 'Cache read tokens',
+  outputTokens: 'Output tokens',
+};
+
+function Cost({ amount, partial, words, dollars }: {
+  amount: number | null;
+  partial: boolean;
+  words: ObserverUsageMessages;
+  dollars: Intl.NumberFormat;
+}): React.JSX.Element {
+  const value = amount === null
+    ? words.Unknown
+    : amount > 0 && amount < 0.01
+      ? interpolate(words['Less than {amount}'], { amount: dollars.format(0.01) })
+      : dollars.format(amount);
+  return (
+    <div className="observer-usage-cost">
+      <dt>{words['Estimated cost']}</dt>
+      <dd>{value}{partial && amount !== null && <small>{words['Partial estimate']}</small>}</dd>
+    </div>
+  );
+}
+
+function UsageWindow({ window, compact, words, count, dollars }: {
+  window: ObserverUsageWindow;
+  compact: boolean;
+  words: ObserverUsageMessages;
+  count: Intl.NumberFormat;
+  dollars: Intl.NumberFormat;
+}): React.JSX.Element {
+  const tokenCount = (tokens: number) => interpolate(words['{count} tokens'], { count: count.format(tokens) });
+  const { tokens, calls, incompleteCalls, unpricedCalls, subscriptionCalls, estimatedUsd, legacy } = window;
+  const total = tokens.inputTokens + tokens.cacheCreationTokens + tokens.cacheReadTokens + tokens.outputTokens;
+  return (
+    <div className="observer-usage-window">
+      <h4>{interpolate(words['Last {days} days'], { days: count.format(window.days) })}</h4>
+      <p className="observer-usage-total">{tokenCount(total)}</p>
+      {calls > 0
+        ? <dl>
+            <Cost amount={estimatedUsd} partial={unpricedCalls > 0} words={words} dollars={dollars} />
+            {!compact && (Object.keys(TOKEN_WORDS) as Array<keyof ObserverTokenCounts>).map(bucket => (
+              <div key={bucket}><dt>{words[TOKEN_WORDS[bucket]]}</dt><dd>{count.format(tokens[bucket])}</dd></div>
+            ))}
+            {unpricedCalls > 0 && <div><dt>{words['Calls without an estimate']}</dt><dd>{count.format(unpricedCalls)}</dd></div>}
+          </dl>
+        : <p>{words['No observer usage in this period.']}</p>}
+      {subscriptionCalls > 0 && <p>{words['Some calls used subscription allowance.']}</p>}
+      {incompleteCalls > 0 && <p>{words['Some calls have incomplete usage.']} ({count.format(incompleteCalls)})</p>}
+      {legacy.discoveryTokens > 0 && (
+        <div className="observer-usage-legacy">
+          <h5>{words['Approximate usage before the upgrade']}</h5>
+          <p>{tokenCount(legacy.discoveryTokens)}</p>
+          <dl><Cost amount={legacy.estimatedUsd} partial={legacy.unpricedTokens > 0} words={words} dollars={dollars} /></dl>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ObserverUsagePanel({ usage, compact }: {
+  usage: ReturnType<typeof useObserverUsage>;
+  compact: boolean;
+}): React.JSX.Element {
+  const { locale } = useI18n();
+  const headingId = useId();
+  const words = OBSERVER_USAGE_MESSAGES[locale];
+  const status = VIEW_WORDS[usage.state];
+  const { summary } = usage;
+  const count = new Intl.NumberFormat(locale);
+  const dollars = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' });
+  const hasEstimate = summary && OBSERVER_USAGE_WINDOWS.some(days =>
+    summary.windows[days].estimatedUsd !== null || summary.windows[days].legacy.estimatedUsd !== null);
+
+  return (
+    <section data-observer-usage={compact ? 'compact' : 'full'} aria-labelledby={headingId}>
+      <h3 id={headingId}>{words['Observer usage']}</h3>
+      {status && <p role="status">{words[status]}</p>}
+      {usage.state === 'unavailable' && <button type="button" className="mem-btn" onClick={usage.reload}>{words.Retry}</button>}
+      {summary && (
+        <>
+          {hasEstimate && <p>{words['Estimates use API list prices.']}</p>}
+          <div className="observer-usage-windows">
+            {OBSERVER_USAGE_WINDOWS.map(days => (
+              <UsageWindow key={days} window={summary.windows[days]} compact={compact} words={words} count={count} dollars={dollars} />
+            ))}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}

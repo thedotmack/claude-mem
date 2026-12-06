@@ -298,6 +298,18 @@ Thresholds are fractions from 0 to 1 (`0.93` = 93%). A value outside that range,
 | `CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET` | `0.92` | Weekly Sonnet window |
 | `CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE` | `0.95` | Overage, while it is in use |
 
+### Observer usage and estimated cost
+
+Open **Memory settings** to see usage above the **Loading** fields. **AI provider** also shows the split between fresh input, cache creation, cache reads, and output. The 7-day and 30-day windows cover today and the preceding 6 or 29 calendar days in UTC, through the time the panel loads.
+
+The local worker records token counts when a provider replies. One reply can save both a record and a summary, and it counts once. A reply can also use tokens without saving anything. Missing or incomplete reports and calls without an estimate are identified separately. The panel shows an unknown amount when it cannot price any of the recorded calls. A partial estimate covers the calls it can price.
+
+Estimated amounts use standard API list rates for known model IDs and token categories. The provider determines what you actually pay, including discounts, free tiers and gateway rates. Calls authenticated with a subscription use that plan’s allowance and remain subject to its limits. Any estimated dollar amount shown for those calls is the API list-price equivalent.
+
+Usage before the upgrade is shown separately as an approximation. The worker takes a one-time snapshot of recent `discovery_tokens` when it upgrades the database. Older totals can omit cache reads and collapse distinct turns, and summaries can repeat the totals recorded on their observations. Where a model can be identified and priced, the approximation uses a 70% input and 30% output split.
+
+The usage data stays in local SQLite as counts, timestamps and identifiers. The Settings endpoint returns aggregates. The usage ledger contains no prompts or replies, is excluded from sync and telemetry, and cannot cause a model call.
+
 ### Observer Budget Settings
 
 These apply to every observer provider. The observer's conversation runs in generations. When one fills its budget, claude-mem retires it and starts a fresh one, briefed with the session's own observations. The budget is the smaller of `CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS` and half the observer model's context window (about 4 characters per token). Each tool call's parameters and outcome are capped at a tenth of the window, 16,000 characters at most.
