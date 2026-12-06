@@ -25,6 +25,10 @@ const EMBED_CHUNK_SIZE = 4;
  */
 const MAX_TEXT_CHARS = 32 * 1024;
 
+const MAX_DOCUMENT_CHUNKS = 4;
+
+type Transformers = Pick<typeof import('@huggingface/transformers'), 'AutoModel' | 'AutoTokenizer'>;
+
 /** How long a failed model load fails every call before the next attempt. */
 export const LOAD_RETRY_MS = 5 * 60_000;
 
@@ -54,6 +58,7 @@ export class LocalEmbedder implements Embedder {
   constructor(
     private readonly model: EmbeddingModel = DEFAULT_EMBEDDING_MODEL,
     readonly threads?: number,
+    private readonly options: { loadTransformers?: () => Promise<Transformers>; revision?: string } = {},
   ) {
     // The token limit is part of the identity: the same model truncated
     // elsewhere produces different vectors for long texts.
@@ -71,11 +76,13 @@ export class LocalEmbedder implements Embedder {
     if (this.failed && Date.now() - this.failed.at < LOAD_RETRY_MS) throw this.failed.error;
     if (!this.loading) {
       this.loading = (async () => {
-        const { AutoModel, AutoTokenizer } = await import('@huggingface/transformers');
+        const { AutoModel, AutoTokenizer } = await (this.options.loadTransformers?.() ?? import('@huggingface/transformers'));
+        const revision = this.options.revision ? { revision: this.options.revision } : {};
         this.extractor = {
-          tokenizer: await AutoTokenizer.from_pretrained(this.model.repo),
+          tokenizer: await AutoTokenizer.from_pretrained(this.model.repo, revision),
           model: await AutoModel.from_pretrained(this.model.repo, {
             dtype: this.model.dtype,
+            ...revision,
             ...(this.threads ? { session_options: { intraOpNumThreads: this.threads } } : {}),
           }),
         };
@@ -116,6 +123,22 @@ export class LocalEmbedder implements Embedder {
     return vectors;
   }
 
+  async embedDocument(text: string): Promise<Float32Array[]> {
+    if (!text.trim()) return [];
+    const { tokenizer } = await this.ready();
+    const prefix = this.model.passagePrefix;
+    const tokens: number[] = tokenizer.encode(text, { add_special_tokens: false });
+    if (tokens.length === 0) return [];
+    const chunkSize = this.model.maxTokens - tokenizer.encode(prefix).length;
+    if (tokens.length <= chunkSize) return this.encode([prefix + text]);
+
+    const chunks: string[] = [];
+    for (let start = 0; start < tokens.length && chunks.length < MAX_DOCUMENT_CHUNKS; start += chunkSize) {
+      chunks.push(prefix + tokenizer.decode(tokens.slice(start, start + chunkSize)));
+    }
+    return this.encode(chunks);
+  }
+
   /**
    * The tokenizer and model are called directly, not through the
    * feature-extraction pipeline, which truncates at the tokenizer's
@@ -133,8 +156,8 @@ export class LocalEmbedder implements Embedder {
     const [rows, width] = inputs.input_ids.dims as number[];
     const ids = inputs.input_ids.data as BigInt64Array;
     const mask = inputs.attention_mask.data as BigInt64Array;
-    const sep = BigInt(tokenizer.sep_token_id);
-    if (width === maxTokens) {
+    if (width === maxTokens && tokenizer.sep_token_id != null) {
+      const sep = BigInt(tokenizer.sep_token_id);
       for (let r = 0; r < rows; r++) {
         const last = r * width + maxTokens - 1;
         if (mask[last] === 1n && ids[last] !== sep) ids[last] = sep;

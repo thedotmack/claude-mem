@@ -18,7 +18,7 @@
 export interface EmbeddingModel {
   /** Hugging Face repository transformers.js loads. */
   repo: string;
-  dtype: 'fp32';
+  dtype: 'fp32' | 'q8';
   /** mean: the average over real tokens; cls: the first token's vector. */
   pooling: 'mean' | 'cls';
   /** Vector length; sizes the server's vector(n) column. */
@@ -78,6 +78,28 @@ export const EMBEDDING_MODELS = {
     passagePrefix: '',
   },
 } satisfies Record<string, EmbeddingModel>;
+
+export type EmbeddingModelName = keyof typeof EMBEDDING_MODELS;
+
+/** Hugging Face revisions and LFS SHA-256 digests for onnx/model_quantized.onnx. */
+export const WORKER_MODEL_WEIGHTS: Record<EmbeddingModelName, { revision: string; sha256: string }> = {
+  'all-MiniLM-L6-v2': {
+    revision: '751bff37182d3f1213fa05d7196b954e230abad9',
+    sha256: 'afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1',
+  },
+  'paraphrase-multilingual-MiniLM-L12-v2': {
+    revision: '2c4055b12046f11709e9df2c122e59ffbdc2f900',
+    sha256: '66fc00f5f29afcaff34092e1bdd20008ca3918265a82fb9695a551e510cc4ebc',
+  },
+  'multilingual-e5-small': {
+    revision: '761b726dd34fb83930e26aab4e9ac3899aa1fa78',
+    sha256: 'f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193',
+  },
+  'granite-embedding-97m-multilingual-r2': {
+    revision: '536a9f241cb3f02a9c5995a1e708c784bd274859',
+    sha256: '704c1ebca5fbb7cd83ced41827658ac4c9990c64f7f2874d22b78044e5022e22',
+  },
+};
 
 export const DEFAULT_EMBEDDING_MODEL: EmbeddingModel = EMBEDDING_MODELS['all-MiniLM-L6-v2'];
 
