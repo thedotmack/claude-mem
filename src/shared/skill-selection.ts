@@ -93,7 +93,7 @@ function checkInstalledRoot(pluginRoot: string): void {
     path = join(path, component);
     directory(path);
   }
-  if (realpathSync(root) !== realpathSync(join(realpathSync(config), inside))) {
+  if (realpathSync.native(root) !== realpathSync.native(join(realpathSync.native(config), inside))) {
     throw new Error('Installed plugin directory resolves outside its configured location');
   }
   directory(join(root, '.claude-plugin'));
