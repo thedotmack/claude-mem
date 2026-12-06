@@ -546,6 +546,7 @@ export class SearchManager {
     let fusedWithKeywords = false;
     let chromaFailureReason: { message: string; isConnectionError: boolean } | null = null;
     let semanticMatches: SearchResults | undefined;
+    let semanticBudgetReached = false;
 
     // `type` historically doubles as a document-category selector
     // ('observations' | 'sessions' | 'prompts'). But it is documented in the
@@ -571,13 +572,14 @@ export class SearchManager {
     const searchPrompts = isCategoryRequested(category, 'prompts');
     const keywordOnly = viewer && args.viewer_keyword_only === 'true';
     const recordId = viewer && typeof query === 'string' ? /^#(\d+)$/u.exec(query.trim()) : null;
+    const textSearch = Boolean(query && !recordId);
     // A copied card ID is an exact lookup within the selected kinds and scope.
     delete options.recordId;
     delete options.includeObservationFiles;
     if (recordId) options.recordId = Number(recordId[1]);
     if (viewer) options.includeObservationFiles = true;
 
-    if (!query || recordId) {
+    if (!textSearch) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
       const obsOptions = { ...options, type: effectiveObsType, concepts, files };
       if (searchObservations) {
@@ -637,7 +639,10 @@ export class SearchManager {
       // A SQLite refill failure must escape, just as in SearchOrchestrator;
       // retrying it as a Chroma failure can silently discard semantic matches.
       if (chromaResult) {
-        if (viewer) semanticMatches = chromaResult.results;
+        if (viewer) {
+          semanticMatches = chromaResult.results;
+          semanticBudgetReached = chromaResult.semanticBudgetReached === true;
+        }
         // Same policies as the orchestrator pipeline. Relevance order fuses Chroma's rows
         // with the keyword rows, as the server's hybrid search does. Date order refills
         // every requested category Chroma left empty, then unions keyword matches by date below.
@@ -683,7 +688,7 @@ export class SearchManager {
       }
     }
     // Read the same keyword categories when Chroma is absent or its query failed.
-    if (query && !recordId && (!this.chromaSync || chromaFailed || keywordOnly)) {
+    if (textSearch && (!this.chromaSync || chromaFailed || keywordOnly)) {
       if (!this.chromaSync) {
         logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
       }
@@ -723,7 +728,7 @@ export class SearchManager {
     if (telemetryOut) {
       let searchStrategy: SearchTelemetryEnvelope['search_strategy'];
       let fallbackReason: SearchTelemetryEnvelope['fallback_reason'];
-      if (!query || recordId) {
+      if (!textSearch) {
         // PATH 1: filter-only SQLite (no query text; Chroma never consulted)
         searchStrategy = 'filter_only';
         fallbackReason = 'none';
@@ -757,12 +762,17 @@ export class SearchManager {
     }
 
     if (format === 'json' || format === 'export') {
+      let meaningSearch: MeaningSearchState | undefined;
+      if (viewer && textSearch) {
+        if (!this.chromaSync || chromaFailed || keywordOnly) meaningSearch = 'unavailable';
+        else if (semanticBudgetReached) meaningSearch = 'limited';
+      }
       return {
-        observations: viewer ? (query ? viewerMatches(observations, semanticMatches?.observations) : observations)
+        observations: viewer ? (textSearch ? viewerMatches(observations, semanticMatches?.observations) : observations)
           .map(row => withObservationMedia(row, false)) : observations,
-        sessions: viewer && query ? viewerMatches(sessions, semanticMatches?.sessions) : sessions,
-        prompts: viewer && query ? viewerMatches(prompts, semanticMatches?.prompts) : prompts,
-        ...(viewer && (chromaFailed || keywordOnly) && { meaningSearch: 'unavailable' satisfies MeaningSearchState }),
+        sessions: viewer && textSearch ? viewerMatches(sessions, semanticMatches?.sessions) : sessions,
+        prompts: viewer && textSearch ? viewerMatches(prompts, semanticMatches?.prompts) : prompts,
+        ...(meaningSearch && { meaningSearch }),
         totalResults,
         query: query || ''
       };

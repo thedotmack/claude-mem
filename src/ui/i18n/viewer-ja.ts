@@ -163,6 +163,7 @@ export const viewerJa: Record<string, string> = {
   'Keyword match': '語で一致',
   'Meaning match': '意味で一致',
   'Search by meaning is unavailable': '「意味で探す」を利用できません',
+  'Some matches by meaning may be missing': '「意味で探す」の一致結果が一部表示されない場合があります',
   'Find in loaded memories': '読み込み済みの記憶を検索',
   'Project filter: {project}': 'プロジェクトで絞り込み：{project}',
   'Show all projects': 'すべてのプロジェクトを表示',

@@ -52,7 +52,7 @@ export function useMemorySearch(url: string | null) {
         request.keywordOnly ? `${request.url}&viewer_keyword_only=true` : request.url, offset, signal,
       );
       let result = await fetchPage(offset);
-      if (result.meaningSearch && !request.keywordOnly && !request.controller.signal.aborted) {
+      if (result.meaningSearch === 'unavailable' && !request.keywordOnly && !request.controller.signal.aborted) {
         // Keyword-only offsets do not correspond to a previous hybrid page.
         request.keywordOnly = true;
         if (offset > 0) {

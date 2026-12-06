@@ -163,6 +163,7 @@ export const viewerPtBr: Record<string, string> = {
   'Keyword match': 'Correspondência por palavra-chave',
   'Meaning match': 'Correspondência por significado',
   'Search by meaning is unavailable': 'A busca por significado está indisponível',
+  'Some matches by meaning may be missing': 'Alguns resultados da busca por significado podem não aparecer',
   'Find in loaded memories': 'Buscar nas memórias carregadas',
   'Project filter: {project}': 'Filtro de projeto: {project}',
   'Show all projects': 'Mostrar todos os projetos',

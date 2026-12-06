@@ -270,7 +270,8 @@ export class SearchRoutes extends BaseRouteHandler {
         : typeof args.obs_type === 'string' ? args.obs_type.split(',').map((type: string) => type.trim()) : [];
       args.obs_type = [...selected.filter(type => typeof type === 'string' && type.length > 0), ...other];
       if (!args.obs_type.length) {
-        const types = typeof args.type === 'string' ? args.type.split(',') : [];
+        const types = (Array.isArray(args.type) ? args.type : [args.type])
+          .flatMap((value: unknown) => typeof value === 'string' ? value.split(',').map(type => type.trim()).filter(Boolean) : []);
         const remaining = SEARCH_CATEGORIES.filter(type => type !== 'observations' && (!types.length || types.includes('all') || types.includes(type)));
         if (!remaining.length) {
           res.json({ observations: [], sessions: [], prompts: [], query: args.query || '', totalResults: 0 });

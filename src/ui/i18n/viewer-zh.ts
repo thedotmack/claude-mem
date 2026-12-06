@@ -165,6 +165,7 @@ export const viewerZh: Record<string, string> = {
   'Keyword match': '关键词匹配',
   'Meaning match': '语义匹配',
   'Search by meaning is unavailable': '语义搜索不可用',
+  'Some matches by meaning may be missing': '部分语义匹配结果可能未显示',
   'Find in loaded memories': '在已加载的记忆中查找',
   'Project filter: {project}': '项目筛选：{project}',
   'Show all projects': '显示所有项目',

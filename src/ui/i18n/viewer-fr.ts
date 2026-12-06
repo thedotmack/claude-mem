@@ -163,6 +163,7 @@ export const viewerFr: Record<string, string> = {
   'Keyword match': 'Correspondance par mot-clé',
   'Meaning match': 'Correspondance par le sens',
   'Search by meaning is unavailable': 'La recherche par le sens est indisponible',
+  'Some matches by meaning may be missing': 'Certains résultats de la recherche par le sens peuvent manquer',
   'Find in loaded memories': 'Chercher dans les mémoires chargées',
   'Project filter: {project}': 'Filtre de projet : {project}',
   'Show all projects': 'Afficher tous les projets',

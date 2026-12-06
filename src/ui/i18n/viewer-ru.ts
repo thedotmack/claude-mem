@@ -165,6 +165,7 @@ export const viewerRu: Record<string, string> = {
   'Keyword match': 'Совпадение по словам',
   'Meaning match': 'Совпадение по смыслу',
   'Search by meaning is unavailable': 'Поиск по смыслу недоступен',
+  'Some matches by meaning may be missing': 'Некоторые результаты поиска по смыслу могут отсутствовать',
   'Find in loaded memories': 'Найти в загруженной памяти',
   'Project filter: {project}': 'Фильтр по проекту: {project}',
   'Show all projects': 'Показать все проекты',

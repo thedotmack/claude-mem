@@ -160,8 +160,12 @@ export class ChromaSearchStrategy {
       const enoughResults = (!options.searchObservations || results.observations.length >= requiredResults)
         && (!options.searchSessions || results.sessions.length >= requiredResults)
         && (!options.searchPrompts || results.prompts.length >= requiredResults);
-      if (options.fixedCandidateWindow || enoughResults || progress.exhausted
-        || (progress.exhausted === undefined && chromaResults.ids.length < candidateLimit)) break;
+      const exhausted = progress.exhausted ?? chromaResults.ids.length < candidateLimit;
+      if (options.fixedCandidateWindow) {
+        budgetReached = !exhausted;
+        break;
+      }
+      if (enoughResults || exhausted) break;
       if (candidateLimit >= maxCandidates) {
         budgetReached = true;
         break;

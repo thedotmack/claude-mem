@@ -18,7 +18,7 @@ let server: Server;
 let url: string;
 
 function manager(chroma: Pick<ChromaSync, 'queryChroma'> | null = null) {
-  return new SearchManager(new SessionSearch(store.db), store, chroma as ChromaSync | null,
+  return new SearchManager(new SessionSearch(store.db, { viewerSearch: true }), store, chroma as ChromaSync | null,
     new FormattingService(), new TimelineService());
 }
 
@@ -86,6 +86,7 @@ it('filters saved rows by date without a search term', async () => {
   const result = await (await fetch(`${url}?viewer=true&format=json&project=alpha&dateEnd=2024-01-01`)).json();
   expect(result.observations.map((row: { title: string }) => row.title)).toEqual(['Custom newest', 'Custom oldest']);
   expect(result.observations[0].matchedBy).toBeUndefined();
+  expect(result.meaningSearch).toBeUndefined();
   expect(result.sessions).toHaveLength(1);
   expect(result.prompts).toEqual([]);
 });
@@ -97,14 +98,50 @@ it('keeps repeated observation types when Other is selected', async () => {
   expect(result.observations.map((row: { type: string }) => row.type).sort()).toEqual(['bespoke', 'bugfix', 'feature']);
 });
 
+it('keeps repeated document categories when Other has no observation types to search', async () => {
+  store.db.query("UPDATE observations SET type = 'discovery'").run();
+  const result = await (await fetch(`${url}?query=needle&viewer=true&format=json&type=observations&type=sessions&obs_other=true`)).json();
+  expect(result.observations).toEqual([]);
+  expect(result.sessions).toHaveLength(2);
+  expect(result.prompts).toEqual([]);
+});
+
 it('looks up copied IDs exactly across each selected kind within the project', async () => {
   const id = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Known'").get()!.id;
   const result = await (await fetch(`${url}?query=%23${id}&viewer=true&format=json&project=alpha`)).json();
   expect(result.observations).toMatchObject([{ id, title: 'Known' }]);
   expect(result.sessions).toMatchObject([{ id, project: 'alpha' }]);
   expect(result.prompts).toMatchObject([{ id, project: 'alpha' }]);
+  for (const row of [...result.observations, ...result.sessions, ...result.prompts]) {
+    expect(row.matchedBy).toBeUndefined();
+  }
+  expect(result.meaningSearch).toBeUndefined();
   const other = await (await fetch(`${url}?query=%23${id}&viewer=true&format=json&project=beta&type=observations`)).json();
   expect(other.observations).toEqual([]);
+});
+
+it('reports a capped semantic window even when filters leave no visible candidate', async () => {
+  const id = store.db.query<{ id: number }, []>("SELECT id FROM observations WHERE title = 'Known'").get()!.id;
+  const limits: number[] = [];
+  const search = manager({ async queryChroma(_query, limit, _where, progress) {
+    limits.push(limit);
+    if (progress) progress.exhausted = false;
+    return { ids: [id], distances: [0.1], metadatas: [{ sqlite_id: id, doc_type: 'observation' }] };
+  } });
+  const result = await search.search({
+    query: 'no-text-hit', format: 'json', type: 'observations', dateEnd: oldest, offset: 1600, limit: 21,
+  }, undefined, { viewer: true });
+  expect(result.observations).toEqual([]);
+  expect(result.meaningSearch).toBeDefined();
+  expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[1]);
+  expect(limits).toEqual([1600]);
+});
+
+it('reports that meaning search is unavailable when Chroma is absent', async () => {
+  const response = await fetch(`${url}?query=needle&project=alpha&format=json&viewer=true&limit=1`);
+  const result = await response.json();
+  expect(result.observations).toHaveLength(1);
+  expect(result.meaningSearch).toBe(MEANING_SEARCH_STATES[0]);
 });
 
 it('includes observation file matches alongside indexed text matches', async () => {
@@ -144,6 +181,7 @@ it('keeps one relevance order across pages when date filters force semantic wide
   const args = { query: 'needle', format: 'json', type: 'observations', project: 'ranked', dateStart: oldest };
   const options = { viewer: true };
   const all = await search.search({ ...args, limit: ids.length }, undefined, options);
+  expect(all.meaningSearch).toBeUndefined();
   const pages: number[] = [];
   for (let offset = 0; ; offset += 20) {
     const { observations } = await search.search({ ...args, limit: 21, offset }, undefined, options);

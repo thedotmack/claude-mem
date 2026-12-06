@@ -163,6 +163,7 @@ export const viewerKo: Record<string, string> = {
   'Keyword match': '키워드 일치',
   'Meaning match': '의미 일치',
   'Search by meaning is unavailable': '의미 검색을 사용할 수 없습니다',
+  'Some matches by meaning may be missing': '의미가 일치하는 결과가 일부 누락될 수 있습니다',
   'Find in loaded memories': '불러온 메모리에서 찾기',
   'Project filter: {project}': '프로젝트 필터: {project}',
   'Show all projects': '모든 프로젝트 보기',
