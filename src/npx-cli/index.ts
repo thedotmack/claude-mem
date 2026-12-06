@@ -215,6 +215,11 @@ async function main(): Promise<void> {
 async function runCommand(): Promise<void> {
   // `uninstall --help` must show help, not run the uninstall.
   if (HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
+    if (command === 'devin' && args[1]?.toLowerCase() === 'connect') {
+      const { DEVIN_CONNECT_HELP } = await import('./commands/devin-connect.js');
+      console.log(DEVIN_CONNECT_HELP);
+      return;
+    }
     printHelp();
     return;
   }
