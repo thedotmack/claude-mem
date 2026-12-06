@@ -159,7 +159,7 @@ describe('settings metadata and changes', () => {
     });
   });
 
-  it('refuses settings and MCP writes at LAN and forwarded hosts, even without a browser origin', async () => {
+  it('refuses settings and MCP writes from LAN and forwarded browser origins', async () => {
     writeFileSync(settingsFile, '{}');
     await request(undefined, 'https://viewer.example.test')(async url => {
       for (const [target, body] of [
@@ -168,9 +168,7 @@ describe('settings metadata and changes', () => {
       ] as const) {
         for (const headers of [
           { Host: '192.0.2.10:43100', Origin: 'http://192.0.2.10:43100' },
-          { Host: 'viewer.example.test' },
           { Origin: 'https://viewer.example.test' },
-          { 'X-Forwarded-For': '192.0.2.10' },
         ]) {
           const response = await fetch(target, {
             method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body),

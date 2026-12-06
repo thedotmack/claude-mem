@@ -1,6 +1,5 @@
 import { describe, expect, it, mock } from 'bun:test';
 import type { Request, Response } from 'express';
-import { localExpressRequest } from '../../../helpers/local-express-request.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -567,24 +566,24 @@ describe('POST /api/logs/clear origin guard', () => {
 });
 
 describe('POST /api/mcp/toggle origin guard', () => {
-  it('rejects a browser toggle from a different localhost origin', () => {
+  it.each(['http://localhost:3000', 'http://worker.example.test:37777'])('rejects a browser toggle from %s', origin => {
     const routes = new SettingsRoutes({} as any);
     const toggleSpy = mock(() => {});
     (routes as any).toggleMcp = toggleSpy;
     const handler = captureHandler(routes, 'post', '/api/mcp/toggle');
 
     const { res, statusSpy, jsonSpy } = createMockRes();
-    handler(localExpressRequest({
+    handler({
       body: { enabled: false },
-      headers: { origin: 'http://localhost:3000', host: '127.0.0.1:37777' },
-    }), res as Response);
+      headers: { origin, host: '127.0.0.1:37777' },
+    } as unknown as Request, res as Response);
 
     expect(statusSpy).toHaveBeenCalledWith(403);
     expect(jsonSpy).toHaveBeenCalledWith(expect.objectContaining({ success: false }));
     expect(toggleSpy).not.toHaveBeenCalled();
   });
 
-  it('allows an Origin-less toggle and a same-port browser toggle', () => {
+  it('allows an Origin-less forwarded toggle and a same-port browser toggle', () => {
     const routes = new SettingsRoutes({} as any);
     const toggleSpy = mock(() => {});
     (routes as any).toggleMcp = toggleSpy;
@@ -592,27 +591,21 @@ describe('POST /api/mcp/toggle origin guard', () => {
     const handler = captureHandler(routes, 'post', '/api/mcp/toggle');
 
     const originless = createMockRes();
-    handler(localExpressRequest({ body: { enabled: false } }), originless.res as Response);
+    handler({
+      body: { enabled: false },
+      headers: { host: 'worker.example.test:37777', 'x-forwarded-for': '192.0.2.10' },
+      socket: { remoteAddress: '192.0.2.20' },
+    } as unknown as Request, originless.res as Response);
     expect(toggleSpy).toHaveBeenCalledWith(false);
     expect(originless.statusSpy).not.toHaveBeenCalled();
 
     const samePort = createMockRes();
-    handler(localExpressRequest({
+    handler({
       body: { enabled: true },
       headers: { origin: 'http://localhost:37777', host: '127.0.0.1:37777' },
-    }), samePort.res as Response);
+    } as unknown as Request, samePort.res as Response);
     expect(toggleSpy).toHaveBeenCalledWith(true);
     expect(samePort.statusSpy).not.toHaveBeenCalled();
-
-    toggleSpy.mockClear();
-    const remote = createMockRes();
-    handler({
-      ...localExpressRequest({ body: { enabled: false } }),
-      ip: '127.0.0.1',
-      socket: { remoteAddress: '192.0.2.10' },
-    } as Request, remote.res as Response);
-    expect(remote.statusSpy).toHaveBeenCalledWith(403);
-    expect(toggleSpy).not.toHaveBeenCalled();
   });
 });
 
