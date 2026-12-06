@@ -252,7 +252,7 @@ export function SettingsPage({
   const loadError = settingsLoadError ?? (metadata === null ? metadataLoadError : null);
   const isDirty = changedKeys.length > 0;
   const canEdit = isLoopbackHttpOrigin(window.location);
-  const showRestart = canEdit && isLoaded && !isMetadataRefreshing && !metadataLoadError && !!metadata?.restartPendingKeys.length;
+  const showRestart = isLoaded && !isMetadataRefreshing && !metadataLoadError && !!metadata?.restartPendingKeys.length;
   const restartDisabled = isDirty || isSaving;
   const showFailure = !isSaving && saveStatus !== draft.setAsideFailure;
   const reportedIssues = showFailure ? saveStatus.issues ?? [] : [];

@@ -42,7 +42,7 @@ async function waitFor(page: DevToolsPage, expression: string) {
     await waitFor(page, `${field}?.value === '37' && !!document.querySelector(".settings-category-hint")`);
     expect(await evaluate(`${field}.matches(':disabled')`)).toBe(true);
     expect(await evaluate('document.querySelector(".save-btn").disabled')).toBe(true);
-    expect(await evaluate('!!document.querySelector(".settings-restart")')).toBe(false);
+    expect(await evaluate('document.querySelector(".settings-restart")?.getAttribute("href") ?? null')).toBe('/restart');
     expect(await evaluate('document.querySelector(".settings-footer-state").textContent')).toContain('Open the viewer on the worker machine');
     await evaluate('document.querySelector(".save-btn").click()');
     expect(post).not.toHaveBeenCalled();
