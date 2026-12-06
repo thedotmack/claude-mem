@@ -337,6 +337,11 @@ export class SessionSearch {
   ): string {
     const conditions: string[] = [];
 
+    if (filters.recordId !== undefined) {
+      conditions.push(`${tableAlias}.id = ?`);
+      params.push(filters.recordId);
+    }
+
     const projects = scopedProjects(filters);
     if (projects.length > 0) {
       // #3641 — match the OR disjunction used by every other read path
@@ -708,16 +713,26 @@ export class SessionSearch {
     }
   }
 
+  private observationSubstring(query: string, includeFiles: boolean) {
+    const columns = ['o.title', 'o.subtitle', 'o.narrative', 'o.text', 'o.facts', 'o.concepts'];
+    if (includeFiles) {
+      // Stored JSON escapes Windows path separators. Compare the spelling shown on the card.
+      for (const column of ['o.files_read', 'o.files_modified']) {
+        columns.push(`replace(${column}, char(92) || char(92), char(92))`);
+      }
+    }
+    return SessionSearch.buildSubstringClause(query, columns);
+  }
+
   private searchObservationsBySubstring(
     query: string,
     filters: SearchFilters,
     orderBy: SearchOptions['orderBy'],
     limit: number,
-    offset: number
+    offset: number,
+    includeFiles = false,
   ): ObservationSearchResult[] {
-    const match = SessionSearch.buildSubstringClause(query, [
-      'o.title', 'o.subtitle', 'o.narrative', 'o.text', 'o.facts', 'o.concepts',
-    ]);
+    const match = this.observationSubstring(query, includeFiles);
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
 
@@ -766,7 +781,7 @@ export class SessionSearch {
 
   searchObservations(query: string | undefined, options: SearchOptions = {}): ObservationSearchResult[] {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'relevance', ...filters } = options;
+    const { limit = 50, offset = 0, orderBy = 'relevance', includeObservationFiles = false, ...filters } = options;
 
     if (!query) {
       const filterClause = this.buildFilterClause(filters, params, 'o');
@@ -791,7 +806,7 @@ export class SessionSearch {
     }
 
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query)) {
-      return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
+      return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, includeObservationFiles);
     }
 
     if (this._fts5Available || this.canReadFtsIndex('observations_fts')) {
@@ -809,6 +824,24 @@ export class SessionSearch {
       `;
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
+
+      if (includeObservationFiles) {
+        // Include matches from visible filenames even when the FTS index finds other records.
+        const match = this.observationSubstring(query, true);
+        const combinedSql = `
+          SELECT o.*, o.discovery_tokens
+          FROM observations o
+          LEFT JOIN (SELECT rowid, rank FROM observations_fts WHERE observations_fts MATCH ?) hit ON hit.rowid = o.id
+          WHERE (hit.rowid IS NOT NULL OR ${match.clause})
+          ${filterClause ? 'AND ' + filterClause : ''}
+          ${orderBy === 'relevance' ? 'ORDER BY hit.rowid IS NULL, hit.rank, o.created_at_epoch DESC, o.id DESC' : orderClause}
+          LIMIT ? OFFSET ?
+        `;
+        const bindings = [params[0], ...match.params, ...params.slice(1)];
+        const rows = this.db.prepare(combinedSql).all(...bindings, limit, offset) as ObservationSearchResult[];
+        if (rows.length > 0 || (offset > 0 && this.db.prepare(combinedSql).all(...bindings, 1, 0).length > 0)) return rows;
+        return this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? [];
+      }
 
       let rows: ObservationSearchResult[];
       try {
@@ -832,7 +865,7 @@ export class SessionSearch {
       return this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? substringRows;
     }
 
-    return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
+    return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, includeObservationFiles);
   }
 
   searchSessions(query: string | undefined, options: SearchOptions = {}): SessionSummarySearchResult[] {
@@ -1173,6 +1206,10 @@ export class SessionSearch {
     const { limit = 20, offset = 0, orderBy = 'relevance', ...filters } = options;
 
     const baseConditions: string[] = [];
+    if (filters.recordId !== undefined) {
+      baseConditions.push('up.id = ?');
+      params.push(filters.recordId);
+    }
     const projects = scopedProjects(filters);
     if (projects.length > 0) {
       const scope = projectScopeSql('s', projects, { includeMerged: false });

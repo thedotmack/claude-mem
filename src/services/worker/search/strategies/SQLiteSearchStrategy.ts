@@ -21,6 +21,7 @@ export class SQLiteSearchStrategy {
       obsType,
       concepts,
       files,
+      includeObservationFiles,
       limit = SEARCH_CONSTANTS.DEFAULT_LIMIT,
       offset = 0,
       project,
@@ -47,7 +48,7 @@ export class SQLiteSearchStrategy {
       hasProject: !!project
     });
 
-    const obsOptions = searchObservations ? { ...baseOptions, type: obsType, concepts, files } : null;
+    const obsOptions = searchObservations ? { ...baseOptions, type: obsType, concepts, files, includeObservationFiles } : null;
 
     try {
       return this.executeSqliteSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);

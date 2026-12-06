@@ -31,6 +31,7 @@ import { ResultFormatter } from './search/ResultFormatter.js';
 import { ChromaUnavailableError } from './search/errors.js';
 import { buildProjectWhereFilter, projectReadKeysFor } from './search/project-where-filter.js';
 import { scopeRowIdsFor } from './search/scope-row-ids.js';
+import { withObservationMedia } from '../media/feed.js';
 
 /**
  * Ceiling for `depth_before` / `depth_after` on the timeline route. Every unit
@@ -567,8 +568,12 @@ export class SearchManager {
     const searchObservations = isCategoryRequested(category, 'observations');
     const searchSessions = isCategoryRequested(category, 'sessions');
     const searchPrompts = isCategoryRequested(category, 'prompts');
+    const recordId = viewer && typeof query === 'string' ? /^#(\d+)$/u.exec(query.trim()) : null;
+    // A copied card ID is an exact lookup within the selected kinds and scope.
+    options.recordId = recordId ? Number(recordId[1]) : undefined;
+    options.includeObservationFiles = viewer;
 
-    if (!query) {
+    if (!query || recordId) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
       const obsOptions = { ...options, type: effectiveObsType, concepts, files };
       if (searchObservations) {
@@ -672,7 +677,7 @@ export class SearchManager {
       }
     }
     // Read the same keyword categories when Chroma is absent or its query failed.
-    if (query && (!this.chromaSync || chromaFailed)) {
+    if (query && !recordId && (!this.chromaSync || chromaFailed)) {
       if (!this.chromaSync) {
         logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
       }
@@ -712,7 +717,7 @@ export class SearchManager {
     if (telemetryOut) {
       let searchStrategy: SearchTelemetryEnvelope['search_strategy'];
       let fallbackReason: SearchTelemetryEnvelope['fallback_reason'];
-      if (!query) {
+      if (!query || recordId) {
         // PATH 1: filter-only SQLite (no query text; Chroma never consulted)
         searchStrategy = 'filter_only';
         fallbackReason = 'none';
@@ -747,7 +752,7 @@ export class SearchManager {
 
     if (format === 'json' || format === 'export') {
       return {
-        observations: viewer ? viewerMatches(observations, semanticMatches?.observations) : observations,
+        observations: viewer ? viewerMatches(observations, semanticMatches?.observations).map(row => withObservationMedia(row, false)) : observations,
         sessions: viewer ? viewerMatches(sessions, semanticMatches?.sessions) : sessions,
         prompts: viewer ? viewerMatches(prompts, semanticMatches?.prompts) : prompts,
         totalResults,

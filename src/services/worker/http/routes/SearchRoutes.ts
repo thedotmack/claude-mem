@@ -266,8 +266,9 @@ export class SearchRoutes extends BaseRouteHandler {
       // Other covers custom types, including types whose records have never been loaded by the viewer.
       const other = (this.searchManager.getSessionStore().db.query('SELECT DISTINCT type FROM observations').all() as { type: string }[])
         .map(row => row.type).filter(type => !KNOWN_OBSERVATION_TYPES.has(type));
-      const selected = typeof args.obs_type === 'string' ? args.obs_type.split(',').map((type: string) => type.trim()).filter(Boolean) : [];
-      args.obs_type = [...selected, ...other];
+      const selected: unknown[] = Array.isArray(args.obs_type) ? args.obs_type
+        : typeof args.obs_type === 'string' ? args.obs_type.split(',').map((type: string) => type.trim()) : [];
+      args.obs_type = [...selected.filter(type => typeof type === 'string' && type.length > 0), ...other];
       if (!args.obs_type.length) {
         const types = typeof args.type === 'string' ? args.type.split(',') : [];
         const remaining = SEARCH_CATEGORIES.filter(type => type !== 'observations' && (!types.length || types.includes('all') || types.includes(type)));
