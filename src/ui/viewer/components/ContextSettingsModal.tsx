@@ -1,7 +1,7 @@
 import React, { useState, useId, useLayoutEffect, useRef } from 'react';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
-import { isSettingKey, SETTINGS_SCHEMA, SETTING_KEYS, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
+import { isSettingKey, SETTINGS_SCHEMA, SETTING_KEYS, PRESET_IDS, type PresetId, type SettingKey, type SettingsMetadata } from '../../../shared/settings-schema';
 import type { SaveOutcome, SaveStatus } from '../hooks/useSettings';
 import { replaceAddress, type SettingsDraft } from '../hooks/useSettingsDraft';
 import type { Settings } from '../types';
@@ -13,7 +13,7 @@ import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { formatCount, formatShortTime } from '../utils/formatters';
-import { SETTINGS_SECTIONS, findSettingKeys, settingVisible, settingsFooterState, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
+import { SETTINGS_SECTIONS, findSettingKeys, presetDiff, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
 import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 
@@ -23,6 +23,7 @@ interface SettingsPageProps {
   /** The saved settings. The fields edit the draft (`draft.values`), held in App by useSettingsDraft. */
   settings: Settings;
   metadata: SettingsMetadata | null;
+  isMetadataRefreshing: boolean;
   isLoaded: boolean;
   /** Why the initial GET failed, as the network or the worker said it ("HTTP 500"), or null. */
   loadError: string | null;
@@ -48,6 +49,17 @@ export const SECTION_WORDS: Record<SettingsSection, { title: string; help: strin
   appearance: { title: 'Appearance and language', help: 'These preferences apply in this browser.' },
   advanced: { title: 'Advanced', help: 'Set worker logging and My Work summaries.' },
 };
+
+export const PRESET_WORDS: Record<PresetId, { title: string; help: string }> = {
+  standard: { title: 'Standard', help: 'Use the worker defaults for the next session limits and the HTTP reply cap.' },
+  'lower-cost': { title: 'Lower cost', help: 'Pass fewer memories to the next session and cap HTTP replies at fewer tokens.' },
+  thorough: { title: 'Thorough', help: 'Pass more memories to the next session and allow longer HTTP replies.' },
+};
+
+function isLocalWorkerOrigin(): boolean {
+  return ['http:', 'https:'].includes(window.location.protocol)
+    && ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname);
+}
 
 interface FooterDetail { changed: number; savedAt: number | null }
 
@@ -186,15 +198,47 @@ function savedModel(settings: Settings): string | undefined {
 }
 
 export function SettingsPage({
-  section: activeSection, settings, metadata, isLoaded: settingsLoaded, loadError,
+  section: activeSection, settings, metadata, isMetadataRefreshing, isLoaded: settingsLoaded, loadError,
   onRetryLoad, onSave, isSaving, saveStatus, draft, onThemeChange,
 }: SettingsPageProps) {
   const { t, locale } = useI18n();
   const idPrefix = useId();
   const formState = draft.values;
-  const { updateSetting, discardSetting, changedKeys, savedAt } = draft;
+  const { updateSetting, applySettingsPatch, discardSetting, changedKeys, savedAt } = draft;
+  const [preview, setPreview] = useState<{ id: PresetId; changes: PresetChange[] } | null>(null);
+  const presetFocus = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    if (activeSection !== 'start' && preview) setPreview(null);
+    if (!preview && presetFocus.current) {
+      presetFocus.current.focus();
+      presetFocus.current = null;
+    }
+  }, [activeSection, preview]);
+
+  const previewPreset = (id: PresetId, button: HTMLElement) => {
+    if (!metadata) return;
+    presetFocus.current = button;
+    setPreview({ id, changes: presetDiff(id, formState, metadata) });
+  };
+
+  const confirmPreset = () => {
+    if (!preview || !metadata || isMetadataRefreshing || isSaving) return;
+    const latest = presetDiff(preview.id, formState, metadata);
+    const stillMatches = latest.length === preview.changes.length && latest.every((change, index) => {
+      const shown = preview.changes[index];
+      return change.key === shown.key && change.before === shown.before && change.after === shown.after;
+    });
+    if (!stillMatches) {
+      setPreview({ id: preview.id, changes: latest });
+      return;
+    }
+    applySettingsPatch(Object.fromEntries(latest.map(({ key, after }) => [key, after])));
+    setPreview(null);
+  };
   const isLoaded = settingsLoaded && metadata !== null;
   const isDirty = changedKeys.length > 0;
+  const showRestart = isLoaded && !isMetadataRefreshing && !!metadata?.restartPendingKeys.length && isLocalWorkerOrigin();
+  const restartDisabled = isDirty || isSaving;
   const showFailure = !isSaving && saveStatus !== draft.setAsideFailure;
   const issues = showFailure ? saveStatus.issues ?? [] : [];
   const staleKeys = changedKeys.filter(key =>
@@ -346,6 +390,29 @@ export function SettingsPage({
                   <dt>{t('Sessions')}</dt><dd>{formatCount(Number(settings.CLAUDE_MEM_CONTEXT_SESSION_COUNT ?? 0))}</dd>
                 </dl>}
                 <SettingsSearchStatus compact />
+                {metadata && <section className="settings-presets" aria-label={t('Presets')}>
+                  <h3>{t('Presets')}</h3>
+                  <ul>{PRESET_IDS.map(id => <li key={id}>
+                    <div><strong>{t(PRESET_WORDS[id].title)}</strong><p>{t(PRESET_WORDS[id].help)}</p></div>
+                    <button type="button" className="mem-btn" data-settings-preset={id}
+                      onClick={event => previewPreset(id, event.currentTarget)}>{t('Preview preset')}</button>
+                  </li>)}</ul>
+                  {preview && <div className="settings-preset-preview" aria-label={t(PRESET_WORDS[preview.id].title)}>
+                    <h4>{t(PRESET_WORDS[preview.id].title)}</h4>
+                    {preview.changes.length ? <>
+                      <ul className="settings-preset-diff">{preview.changes.map(({ key, before, after }) => (
+                        <li key={key}><span>{t(SETTINGS_SCHEMA[key].label)}</span>{' '}
+                          {before && Number.isFinite(Number(before)) ? formatCount(Number(before)) : t('Default')} → {formatCount(Number(after))}</li>
+                      ))}</ul>
+                      <InlineConfirm question={t('Apply these changes to the draft? Save to send them to the worker.')}
+                        confirmLabel={t('Apply to draft')} busyLabel={t('Apply to draft')} busy={isMetadataRefreshing}
+                        onConfirm={confirmPreset} onCancel={() => setPreview(null)} />
+                    </> : <>
+                      <p role="status">{t('Already matches this preset.')}</p>
+                      <button type="button" className="mem-btn" onClick={() => setPreview(null)}>{t('Dismiss')}</button>
+                    </>}
+                  </div>}
+                </section>}
               </>}
               {section === 'search' && section === activeSection && <SettingsSearchStatus compact={false} />}
               {match && section === activeSection && SETTINGS_SCHEMA[match].group === section && !fieldVisible(match) && (
@@ -385,6 +452,8 @@ export function SettingsPage({
             </button>
             {/* Leaving asks first when changes would be lost (useSettingsDraft). */}
             <a className="mem-textbtn settings-cancel" href={timelineHash()} onClick={leaveByLink(timelineHash())}>{t('Cancel')}</a>
+            {showRestart && <a className="mem-btn settings-restart" href={restartDisabled ? undefined : '/restart'}
+              role={restartDisabled ? 'link' : undefined} aria-disabled={restartDisabled || undefined}>{t('Restart worker')}</a>}
             <div className="settings-footer-state" id={footerLineId}>
               {(footerState === 'clean' || footerState === 'dirty') && (
                 <p className={`settings-changes settings-changes--${footerState}`}>{footerWords}</p>

@@ -100,6 +100,7 @@ describe('GET /restart with a local API token', () => {
       },
     };
     new Function(...Object.keys(fakeWindow), script)(...Object.values(fakeWindow));
+    expect(calls).toEqual([]);
     await onClick!();
     return { calls, addressBar, storage, status: status.textContent };
   }

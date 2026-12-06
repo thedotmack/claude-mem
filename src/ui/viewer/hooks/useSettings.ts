@@ -120,6 +120,7 @@ export function useSettings() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [metadata, setMetadata] = useState<SettingsMetadata | null>(null);
+  const [isMetadataRefreshing, setIsMetadataRefreshing] = useState(true);
   const [metadataLoadError, setMetadataLoadError] = useState<string | null>(null);
   const [metadataAttempt, setMetadataAttempt] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
@@ -157,12 +158,14 @@ export function useSettings() {
       })
       .catch(error => {
         if (!controller.signal.aborted) setMetadataLoadError(error instanceof Error ? error.message : String(error));
-      });
+      })
+      .finally(() => { if (!controller.signal.aborted) setIsMetadataRefreshing(false); });
     return () => controller.abort();
   }, [metadataAttempt]);
 
   const reloadMetadata = useCallback(() => {
     setMetadataLoadError(null);
+    setIsMetadataRefreshing(true);
     setMetadataAttempt(attempt => attempt + 1);
   }, []);
 
@@ -176,7 +179,7 @@ export function useSettings() {
 
   return {
     settings, isLoaded, loadError, reload,
-    metadata, isMetadataLoaded: metadata !== null && metadataLoadError === null, metadataLoadError,
+    metadata, isMetadataRefreshing, isMetadataLoaded: metadata !== null && metadataLoadError === null, metadataLoadError,
     saveSettings: (newSettings: Settings) => saveSettings(newSettings, {
       fetchImpl: fetch.bind(globalThis) as typeof fetch,
       setSettings,

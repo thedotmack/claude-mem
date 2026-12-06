@@ -12,6 +12,7 @@ import {
   createLocalApiTokenGuard,
   createWorkerHostGuard,
   requireLocalhost,
+  requireSameOriginLocalAdminWrite,
   type LocalApiTokenOptions,
   type WorkerOriginPolicy,
 } from '../worker/http/middleware.js';
@@ -609,7 +610,7 @@ export class Server {
       res.json({ content: [{ type: 'text', text: sectionText }] });
     });
 
-    this.app.post('/api/admin/restart', requireLocalhost, async (_req: Request, res: Response) => {
+    this.app.post('/api/admin/restart', requireLocalhost, requireSameOriginLocalAdminWrite, async (_req: Request, res: Response) => {
       const isWindowsManaged = process.platform === 'win32' &&
         process.env.CLAUDE_MEM_MANAGED === 'true' &&
         process.send;

@@ -1805,6 +1805,11 @@
     .settings-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; }
     .settings-summary dd { margin: 0; overflow-wrap: anywhere; }
     .settings-search-status { margin-block: .5rem 1rem; }
+    .settings-presets > ul { list-style: none; padding: 0; }
+    .settings-presets > ul > li { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin: 12px 0; }
+    .settings-presets li p { margin: 4px 0 0; }
+    .settings-preset-preview { padding: 12px; border: 1px solid var(--color-border-secondary); border-radius: 8px; }
+    .settings-restart[aria-disabled="true"] { opacity: .5; cursor: default; }
     .settings-category-panel { display: flex; flex-direction: column; }
     .settings-category-panel[hidden] { display: none; }
     .settings-category-heading { margin-bottom: 6px; }

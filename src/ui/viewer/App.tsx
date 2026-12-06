@@ -143,7 +143,7 @@ export function App() {
     onDataChanged: queueDataRefresh,
   });
   const {
-    settings, saveSettings, isSaving, saveStatus, metadata, isMetadataLoaded, metadataLoadError,
+    settings, saveSettings, isSaving, saveStatus, metadata, isMetadataRefreshing, isMetadataLoaded, metadataLoadError,
     isLoaded: settingsLoaded, loadError: settingsLoadError, reload: reloadSettings,
   } = useSettings();
   // The settings draft and its save state, above the settings and preview pages so the trip between them keeps both.
@@ -668,6 +668,7 @@ export function App() {
         isLoaded={settingsLoaded}
         loadError={settingsLoadError ?? metadataLoadError}
         metadata={isMetadataLoaded ? metadata : null}
+        isMetadataRefreshing={isMetadataRefreshing}
         onRetryLoad={reloadSettings}
         onSave={saveSettings}
         isSaving={isSaving}

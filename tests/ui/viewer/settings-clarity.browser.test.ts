@@ -157,3 +157,124 @@ const metadata = {
     server.stop(true);
   }
 }, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('previews a preset without editing then saves only confirmed unlocked fields', async () => {
+  const posts: unknown[] = [];
+  const sessions = 'CLAUDE_MEM_CONTEXT_SESSION_COUNT';
+  const output = 'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS';
+  const { server, ready } = serveSettingsFixture({
+    settings: { [count]: '50', [sessions]: '10', [output]: '4096', CLAUDE_MEM_PROVIDER: 'gemini' },
+    route: request => new URL(request.url).pathname === '/api/settings/metadata' ? Response.json({
+      ...metadata, defaults: { ...metadata.defaults, [sessions]: '10', [output]: '4096' }, envOverriddenKeys: [count],
+    }) : undefined,
+    post: async request => { posts.push(await request.json()); return Response.json({ success: true }); },
+  });
+  const chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-settings-preset-');
+  const page = await connectToPage(chrome, server.url.href + SETTINGS_START_HASH);
+  const { evaluate, settle } = page;
+  try {
+    await settle();
+    await evaluate('document.getElementById("CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY").click()');
+    await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/start"]\').click()');
+    await settle();
+    const preview = () => evaluate('document.querySelector(\'[data-settings-preset="lower-cost"]\').click()');
+    await preview();
+    await settle();
+    const rows = await evaluate('Array.from(document.querySelectorAll(".settings-preset-diff li"), li => li.textContent)');
+    expect(rows).toEqual(['Sessions 10 → 5', 'Observer output cap 4,096 → 3,072']);
+    expect(await evaluate('document.querySelector(".settings-changes").textContent')).toBe('1 unsaved change');
+    await evaluate('document.querySelector(".inline-confirm-cancel").click()');
+    await settle();
+    expect(await evaluate('document.querySelector(".settings-changes").textContent')).toBe('1 unsaved change');
+    await preview();
+    await settle();
+    await evaluate('document.querySelector(".inline-confirm-danger").click()');
+    await settle();
+    expect(posts).toEqual([]);
+    expect(await evaluate('document.querySelector(".settings-changes").textContent')).toBe('3 unsaved changes');
+    await evaluate('document.querySelector(".save-btn").click()');
+    await settle();
+    expect(posts).toEqual([{ [sessions]: '5', [output]: '3072', CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY: 'false' }]);
+  } finally {
+    page.close();
+    await chrome.close();
+    server.stop(true);
+  }
+}, 60_000);
+
+(chromeExecutablePath ? it : it.skip)('offers restart only after a saved effective startup change', async () => {
+  let pending = false;
+  let restartPageReads = 0;
+  let restartWrites = 0;
+  let writes = 0;
+  const { server, ready } = serveSettingsFixture({
+    settings: () => Response.json({ [count]: '7', [locked]: pending ? '30' : '90' }),
+    route: request => {
+      const url = new URL(request.url);
+      if (url.pathname === '/api/settings/metadata') return Response.json({
+        ...metadata, envOverriddenKeys: [], restartPendingKeys: pending ? [locked] : [],
+      });
+      if (url.pathname === '/restart') { restartPageReads++; return new Response('inert restart page'); }
+      if (url.pathname === '/api/admin/restart') { restartWrites++; return Response.json({ success: true }); }
+    },
+    post: async request => {
+      const changes = await request.json();
+      writes++;
+      if (writes === 2) return Response.json({ error: 'Owned refusal' }, { status: 400 });
+      if (locked in changes) pending = changes[locked] === '30';
+      return Response.json({ success: true });
+    },
+  });
+  const chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-settings-restart-');
+  const page = await connectToPage(chrome, server.url.href + SETTINGS_START_HASH);
+  const { evaluate, settle } = page;
+  const wait = async (expression: string) => {
+    const deadline = Date.now() + 5000;
+    while (!await evaluate(expression)) {
+      if (Date.now() > deadline) throw new Error(`Timed out: ${expression}`);
+      await Bun.sleep(10);
+    }
+  };
+  const edit = (key: string, value: string) => evaluate(`
+    { const field = document.getElementById(${JSON.stringify(key)});
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, ${JSON.stringify(value)});
+      field.dispatchEvent(new Event('input', { bubbles: true })); }
+  `);
+  const save = () => evaluate('document.querySelector(".save-btn").click()');
+  const link = 'document.querySelector(\'.settings-footer .settings-restart\')';
+  try {
+    await wait('!document.querySelector(".save-btn").disabled');
+    expect(await evaluate(`!!${link}`)).toBe(false);
+    await edit(count, '8');
+    await save();
+    await wait('!!document.querySelector(".save-status .success")');
+    expect(await evaluate(`!!${link}`)).toBe(false);
+    await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/search"]\').click()');
+    await settle();
+    await edit(locked, '30');
+    await save();
+    await wait('!!document.querySelector(".save-status .error")');
+    expect(await evaluate(`!!${link}`)).toBe(false);
+    await save();
+    await wait(`!!${link}`);
+    expect(restartPageReads).toBe(0);
+    await page.send('Page.reload');
+    await wait(`!!${link}`);
+    await edit(locked, '90');
+    await settle();
+    expect(await evaluate(`${link}.getAttribute('aria-disabled')`)).toBe('true');
+    await save();
+    await wait(`!${link} && !!document.querySelector(".save-status .success")`);
+    await edit(locked, '30');
+    await save();
+    await wait(`!!${link}`);
+    await evaluate(`${link}.click()`);
+    await wait('location.pathname === "/restart"');
+    expect(restartPageReads).toBe(1);
+    expect(restartWrites).toBe(0);
+  } finally {
+    page.close();
+    await chrome.close();
+    server.stop(true);
+  }
+}, 60_000);

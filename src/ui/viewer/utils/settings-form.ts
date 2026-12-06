@@ -1,4 +1,5 @@
-import { SETTINGS_GROUPS, SETTINGS_SCHEMA, SETTING_KEYS, type SettingKey, type SettingsGroup } from '../../../shared/settings-schema';
+import { providersMappedBySource } from '../../../shared/provider-by-source';
+import { SETTINGS_GROUPS, SETTINGS_SCHEMA, SETTING_KEYS, type PresetId, type SettingKey, type SettingsGroup, type SettingsMetadata } from '../../../shared/settings-schema';
 import type { Locale } from '../../i18n';
 import type { Settings } from '../types';
 import { isClaudeMemObserverBaseUrl } from './observer-endpoint';
@@ -25,6 +26,10 @@ export function settingVisible(key: SettingKey, draft: Settings): boolean {
   if (key === 'CLAUDE_MEM_QUOTA_FALLBACK_MODEL') return fallback === 'claude';
   if (key === 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT' && isClaudeMemObserverBaseUrl(draft.CLAUDE_MEM_OPENROUTER_BASE_URL)) return false;
   if (!visibleFor) return true;
+  if (key === 'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS') {
+    const selected = [primary, fallback, ...providersMappedBySource(draft.CLAUDE_MEM_PROVIDER_BY_SOURCE)];
+    return visibleFor.some(provider => selected.includes(provider));
+  }
   if ((key === 'CLAUDE_MEM_CODEX_MODEL' || key === 'CLAUDE_MEM_CODEX_REASONING_EFFORT') && fallback === 'codex') return true;
   return visibleFor.some(provider => provider === primary);
 }
@@ -70,4 +75,20 @@ export function outOfRange(value: string, key: SettingKey): boolean {
   const number = Number(value);
   return !Number.isFinite(number) || (field.kind === 'count' && !Number.isInteger(number))
     || number < field.min || (field.max !== undefined && number > field.max);
+}
+
+export type PresetChange = { key: SettingKey; before: string; after: string };
+
+export function presetDiff(id: PresetId, draft: Settings, metadata: SettingsMetadata): PresetChange[] {
+  return SETTING_KEYS.flatMap(key => {
+    const field = SETTINGS_SCHEMA[key];
+    const value = field.presets?.[id];
+    if (value === undefined || field.fileOnly || field.secret || metadata.fileOnlyKeys.includes(key)
+      || metadata.envOverriddenKeys.includes(key) || !settingVisible(key, draft)) return [];
+    const after = value === 'default' ? metadata.defaults[key] : value;
+    const before = draft[key] || metadata.defaults[key] || '';
+    if (after === undefined || before === after) return [];
+    if (before && (field.kind === 'count' || field.kind === 'number') && Number(before) === Number(after)) return [];
+    return [{ key, before, after }];
+  });
 }

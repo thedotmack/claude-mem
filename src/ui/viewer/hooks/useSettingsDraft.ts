@@ -30,6 +30,7 @@ export interface SettingsDraft {
   /** The values the fields show and Save posts. */
   values: Settings;
   updateSetting: (key: keyof Settings, value: string) => void;
+  applySettingsPatch: (patch: Partial<Record<SettingKey, string>>) => void;
   discardSetting: (key: SettingKey) => void;
   /** The settings the draft changed and did not save yet (changedSettingKeys). */
   changedKeys: SettingKey[];
@@ -203,6 +204,10 @@ export function useSettingsDraft(
     setValues(previous => ({ ...previous, [key]: value }));
   }, []);
 
+  const applySettingsPatch = useCallback((patch: Partial<Record<SettingKey, string>>) => {
+    setValues(previous => ({ ...previous, ...patch }));
+  }, []);
+
   const discardSetting = useCallback((key: SettingKey) => {
     setValues(previous => {
       const next = { ...previous };
@@ -241,7 +246,7 @@ export function useSettingsDraft(
   }, [leaveQuestion]);
 
   return {
-    values, updateSetting, discardSetting, changedKeys, savedAt, setAsideFailure, lastSection,
+    values, updateSetting, applySettingsPatch, discardSetting, changedKeys, savedAt, setAsideFailure, lastSection,
     leaveQuestion, requestLeave, discardAndLeave, keepEditing,
   };
 }

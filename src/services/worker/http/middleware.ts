@@ -224,6 +224,29 @@ export function requireLocalhost(req: Request, res: Response, next: NextFunction
   next();
 }
 
+/** Restart accepts CLI requests and browser requests from the exact serving origin. */
+export function requireSameOriginLocalAdminWrite(req: Request, res: Response, next: NextFunction): void {
+  const { origin, referer, host, 'sec-fetch-site': site } = req.headers;
+  if (origin === undefined && referer === undefined && site === undefined) {
+    next();
+    return;
+  }
+  if (host && (site === undefined || site === 'same-origin')) {
+    try {
+      const own = new URL(`${req.protocol}://${host}`).origin;
+      const sameOrigin = origin === undefined || origin === own;
+      const sameReferer = referer === undefined || new URL(referer).origin === own;
+      if (sameOrigin && sameReferer) {
+        next();
+        return;
+      }
+    } catch {
+      // A malformed browser origin or referrer is a foreign request.
+    }
+  }
+  res.status(403).json({ error: 'Forbidden', message: 'Restart requires a same-origin request' });
+}
+
 // The query parameter exists because EventSource and <img> cannot set request
 // headers. A repeated `?token=` arrives as an array and is not a valid request.
 function readQueryToken(req: Request): string | null {

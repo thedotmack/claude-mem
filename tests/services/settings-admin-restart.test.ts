@@ -1,0 +1,46 @@
+import { expect, it, mock, spyOn } from 'bun:test';
+import { Server } from '../../src/services/server/Server.js';
+import { LOCAL_API_TOKEN_HEADER } from '../../src/shared/local-api-token.js';
+import { listenOnEphemeralPort } from '../helpers/ephemeral-port.js';
+
+for (const tokenRequired of [false, true]) {
+  it(`rejects foreign browser restart and preserves CLI and same-origin confirmation (token required: ${tokenRequired})`, async () => {
+    const onRestart = mock(async () => {});
+    const token = 'fixture-restart-token';
+    const server = new Server({
+      getInitializationComplete: () => true,
+      getMcpReady: () => true,
+      onShutdown: async () => {},
+      onRestart,
+      workerPath: '/test/worker-service.cjs',
+      getAiStatus: () => ({ provider: 'disabled', authMethod: 'api-key', lastInteraction: null }),
+      ...(tokenRequired ? { localApiToken: { getToken: () => token } } : {}),
+    });
+    const port = await listenOnEphemeralPort(server);
+    const origin = `http://127.0.0.1:${port}`;
+    const headers = tokenRequired ? { [LOCAL_API_TOKEN_HEADER]: token } : {};
+    const post = (browser: Record<string, string> = {}, auth = headers) =>
+      fetch(`${origin}/api/admin/restart`, { method: 'POST', headers: { ...auth, ...browser } });
+    const exit = spyOn(process, 'exit').mockImplementation(() => undefined as never);
+    try {
+      for (const browser of [
+        { Origin: 'http://127.0.0.1:1' },
+        { Origin: origin.replace('127.0.0.1', 'localhost') },
+        { Origin: origin.replace('http:', 'https:') },
+        { Origin: 'null' },
+        { 'Sec-Fetch-Site': 'same-site' },
+        { Referer: 'http://127.0.0.1:1/other' },
+      ]) {
+        expect((await post(browser)).status).toBe(403);
+      }
+      expect(onRestart).toHaveBeenCalledTimes(0);
+      if (tokenRequired) expect((await post({ Origin: origin }, {})).status).toBe(401);
+      expect((await post()).status).toBe(200);
+      expect((await post({ Origin: origin, Referer: `${origin}/restart`, 'Sec-Fetch-Site': 'same-origin' })).status).toBe(200);
+      expect(onRestart).toHaveBeenCalledTimes(2);
+    } finally {
+      exit.mockRestore();
+      await server.close();
+    }
+  });
+}

@@ -34,7 +34,7 @@ export function compileSettingsFixture(script = "fetch('/ready');"): string {
     function Page({ route, state, draft }) {
       if (route.view === 'settings') {
         return <SettingsPage section={route.section} settings={state.settings} isLoaded={state.isLoaded} loadError={state.loadError ?? state.metadataLoadError}
-          metadata={state.isMetadataLoaded ? state.metadata : null} onRetryLoad={state.reload} onSave={state.saveSettings} isSaving={state.isSaving} saveStatus={state.saveStatus} draft={draft} onThemeChange={() => {}} />;
+          metadata={state.isMetadataLoaded ? state.metadata : null} isMetadataRefreshing={state.isMetadataRefreshing} onRetryLoad={state.reload} onSave={state.saveSettings} isSaving={state.isSaving} saveStatus={state.saveStatus} draft={draft} onThemeChange={() => {}} />;
       }
       if (route.view === 'context-preview') {
         return <ContextPreviewPage settings={state.settings} draft={draft} onShowInTimeline={project => window.timelineProjects.push(project)} />;
