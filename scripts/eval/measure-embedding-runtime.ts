@@ -4,7 +4,8 @@ import { parseArgs } from 'node:util';
 import { EMBEDDING_MODELS } from '../../src/services/vector/models.js';
 import { loadMemsearch } from './datasets/memsearch.js';
 import { sampleWithSeed } from './lib/random.js';
-import { chunkDocument, DOCUMENT_UNITS, documentText, fieldTexts, REFERENCE_MODELS, WEIGHT_DTYPES } from './lib/reference.js';
+import { fieldTexts } from './lib/fragments.js';
+import { chunkDocument, DOCUMENT_UNITS, documentText, REFERENCE_MODELS, WEIGHT_DTYPES } from './lib/reference.js';
 
 const { values } = parseArgs({
   options: {

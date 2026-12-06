@@ -2,6 +2,7 @@ import { LocalEmbedder } from '../../../src/services/vector/LocalEmbedder.js';
 import { EMBEDDING_MODELS, type EmbeddingModel } from '../../../src/services/vector/models.js';
 import type { EvalContext, EvalDocument, EvalQuery } from './arm.js';
 import { dot, embedAll, useEvalModelCache } from './embedding.js';
+import { fieldTexts } from './fragments.js';
 
 export const REFERENCE_MODELS = ['multilingual-e5-small', 'granite-embedding-97m-multilingual-r2'] as const;
 export type ReferenceModel = typeof REFERENCE_MODELS[number];
@@ -15,16 +16,6 @@ type Fields = Pick<EvalDocument, 'title' | 'subtitle' | 'narrative' | 'facts'>;
 
 export function documentText(doc: Fields): string {
   return [doc.title, doc.subtitle, doc.narrative, ...(doc.facts ?? [])].filter(Boolean).join('\n');
-}
-
-export function fieldTexts(doc: Fields & { text?: string | null }): string[] {
-  // Mirror ChromaSync.formatObservationDocs. Titles and subtitles are metadata
-  // when there is a narrative, raw text, or at least one fact.
-  const fragments = [doc.narrative, doc.text].filter((text): text is string => !!text);
-  fragments.push(...(doc.facts ?? []));
-  if (fragments.length) return fragments;
-  const heading = [doc.title.trim(), doc.subtitle?.trim()].filter(Boolean).join('\n');
-  return heading ? [heading] : [];
 }
 
 export function chunkDocument(text: string, tokenCount: (text: string) => number, maxTokens: number): string[] {

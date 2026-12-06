@@ -4,17 +4,19 @@ import { SEARCH_CONSTANTS } from '../../../src/services/worker/search/types.js';
 import { fuseByReciprocalRank, RRF_K } from '../../../src/shared/reciprocal-rank-fusion.js';
 import type { EvalArm, EvalContext, EvalQuery } from './arm.js';
 import { dot, embedAll } from './embedding.js';
+import { fieldTexts } from './fragments.js';
+
+export const BASELINE_VECTOR_CANDIDATES = 100;
 
 export async function prepareBaselineLegs(context: EvalContext) {
   const { docs, queries, idByKey, cacheDir } = context;
   const embedder = new LocalEmbedder(EMBEDDING_MODELS['all-MiniLM-L6-v2']);
-  // These datasets store only narrative and title, with no text, facts or
-  // subtitle. ChromaSync indexes the narrative or falls back to the title.
-  const { vectors: docVectors } = await embedAll(embedder, docs.map(doc => doc.narrative || doc.title.trim()), cacheDir, 'passage');
+  const texts = docs.flatMap(doc => fieldTexts(doc).map(text => ({ doc, text })));
+  const { vectors: docVectors } = await embedAll(embedder, texts.map(({ text }) => text), cacheDir, 'passage');
   const { vectors: queryVectors } = await embedAll(embedder, queries.map(query => query.text), cacheDir, 'query');
   const vectorByQuery = new Map(queries.map((query, i) => [query.key, queryVectors[i]]));
   const docsByProject = new Map<string, Array<{ id: number; created_at_epoch: number; vector: Float32Array }>>();
-  docs.forEach((doc, i) => {
+  texts.forEach(({ doc }, i) => {
     const rows = docsByProject.get(doc.project) ?? [];
     rows.push({ id: idByKey.get(doc.key)!, created_at_epoch: doc.createdAt, vector: docVectors[i] });
     docsByProject.set(doc.project, rows);
@@ -24,16 +26,27 @@ export async function prepareBaselineLegs(context: EvalContext) {
     keyword: keywordLeg(context),
     vector(query: EvalQuery) {
       const queryVector = vectorByQuery.get(query.key)!;
-      return (docsByProject.get(query.project) ?? [])
+      const fragments = (docsByProject.get(query.project) ?? [])
         .map(({ vector, ...row }) => ({ ...row, score: dot(vector, queryVector) }))
         .sort((left, right) => right.score - left.score);
+      return {
+        count: fragments.length,
+        candidates(limit: number) {
+          // The old query capped raw fragments, then kept the best hit for each row.
+          const rows = new Map<number, RankedRow>();
+          for (const row of fragments.slice(0, limit)) {
+            if (!rows.has(row.id)) rows.set(row.id, row);
+          }
+          return [...rows.values()];
+        },
+      };
     },
   };
 }
 
 export const baseline: EvalArm = async context => {
   const legs = await prepareBaselineLegs(context);
-  return query => fuseLegs(legs.vector(query), legs.keyword(query));
+  return query => fuseLegs(legs.vector(query).candidates(BASELINE_VECTOR_CANDIDATES), legs.keyword(query));
 };
 
 interface RankedRow {
@@ -48,6 +61,6 @@ export function keywordLeg({ search }: EvalContext) {
 }
 
 export function fuseLegs(vector: RankedRow[], keyword: RankedRow[]): number[] {
-  return fuseByReciprocalRank([vector.slice(0, SEARCH_CONSTANTS.CHROMA_BATCH_SIZE), keyword], RRF_K)
+  return fuseByReciprocalRank([vector.slice(0, BASELINE_VECTOR_CANDIDATES), keyword], RRF_K)
     .map(row => row.id);
 }

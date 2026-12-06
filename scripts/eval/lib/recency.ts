@@ -2,7 +2,7 @@ import { SEARCH_CONSTANTS } from '../../../src/services/worker/search/types.js';
 import { RRF_K, fuseByReciprocalRank } from '../../../src/shared/reciprocal-rank-fusion.js';
 import { ndcgAt, recallAt, mrrAt } from '../metrics.js';
 import type { EvalContext } from './arm.js';
-import { prepareBaselineLegs } from './baseline.js';
+import { BASELINE_VECTOR_CANDIDATES, prepareBaselineLegs } from './baseline.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PAGE = SEARCH_CONSTANTS.DEFAULT_LIMIT;
@@ -27,15 +27,15 @@ export async function runRecencyComparison(dataset: string, context: EvalContext
   queries.forEach(query => {
     const now = nowOf.get(query.project)!;
     const byRelevance = legs.vector(query);
-    const vector = byRelevance.slice(0, SEARCH_CONSTANTS.CHROMA_BATCH_SIZE);
+    const vector = byRelevance.candidates(BASELINE_VECTOR_CANDIDATES);
     // ChromaSearchStrategy: drop rows older than the window, and widen the
     // candidate window until a page survives, at most 1600 rows.
     const windowStart = now - SEARCH_CONSTANTS.RECENCY_WINDOW_MS;
-    let candidates: number = SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
-    let windowed = byRelevance.slice(0, candidates).filter(row => row.created_at_epoch >= windowStart);
-    while (windowed.length < PAGE && candidates < byRelevance.length && candidates < 1600) {
+    let candidates: number = BASELINE_VECTOR_CANDIDATES;
+    let windowed = vector.filter(row => row.created_at_epoch >= windowStart);
+    while (windowed.length < PAGE && candidates < byRelevance.count && candidates < 1600) {
       candidates = Math.min(candidates * 2, 1600);
-      windowed = byRelevance.slice(0, candidates).filter(row => row.created_at_epoch >= windowStart);
+      windowed = byRelevance.candidates(candidates).filter(row => row.created_at_epoch >= windowStart);
     }
     const t0 = performance.now();
     const keyword = legs.keyword(query);
