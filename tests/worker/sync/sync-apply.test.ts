@@ -13,6 +13,7 @@ import { CloudSync } from '../../../src/services/sync/CloudSync.js';
 import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
 import type { CanonicalHubChange, CanonicalWireOp } from '../../../src/services/sync/CanonicalContent.js';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
+import { onContextInvalidation } from '../../../src/shared/context-invalidation.js';
 import { _resetRedactionConfigCache } from '../../../src/utils/redaction.js';
 
 const ISO = '2026-07-09T00:00:00.000Z';
@@ -176,6 +177,49 @@ describe('SyncApply', () => {
     expect(apply.applyOps(batch)).toMatchObject({ applied: 1, cursor: '1' });
     expect(db.query('SELECT synced_at FROM observations').get()).toMatchObject({ synced_at: expect.anything() });
     expect(apply.applyOps(batch)).toMatchObject({ applied: 0, skippedCursor: 1, cursor: '1' });
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies the local search index after the commit even when a context listener throws', () => {
+    const notify = mock(() => {
+      expect(db.inTransaction).toBe(false);
+      expect(count('observations')).toBe(1);
+    });
+    const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
+    const unsubscribe = onContextInvalidation(() => { throw new Error('fixture context listener failed'); });
+    try {
+      expect(() => apply.applyOps([op(1, 'observation', '11', obsBody())])).toThrow('fixture context listener failed');
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(apply.getCursor()).toBe('1');
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('indexes a recovered observation but skips recovery of a work-state row', () => {
+    const notify = mock(() => {});
+    const apply = new SyncApply(db, { deviceId: SELF, onSearchDocumentsChanged: notify });
+    // Force a retryable constraint while leaving the production retry path in charge.
+    db.run(`
+      CREATE TRIGGER fixture_block_task BEFORE INSERT ON work_state_entries
+      BEGIN SELECT RAISE(ABORT, 'fixture blocked task'); END;
+      CREATE TRIGGER fixture_block_observation BEFORE INSERT ON observations
+      BEGIN SELECT RAISE(ABORT, 'fixture blocked observation'); END;
+    `);
+    const canonical = (seq: number, kind: SyncOp['kind'], body: Record<string, unknown>): SyncOp => ({
+      ...op(seq, kind, String(seq), body),
+      entity_id: `${kind}:${seq}`, entity_rev: '1', operation_sha256: `sha-${seq}`,
+    });
+    const task = { project: 'proj-x', list_name: 'tasks', fields: '{"title":"Task"}', created_at_epoch: REMOTE_EPOCH };
+    expect(apply.applyOps([canonical(1, 'work_state', task), canonical(2, 'observation', obsBody())]).quarantined).toBe(2);
+    const page = (seq: number) => op(seq, 'work_state', 'echo', task, { device: SELF });
+    db.run('DROP TRIGGER fixture_block_task');
+    apply.applyOps([page(3)]);
+    expect(count('work_state_entries')).toBe(1);
+    expect(notify).not.toHaveBeenCalled();
+    db.run('DROP TRIGGER fixture_block_observation');
+    apply.applyOps([page(4)]);
+    expect(count('observations')).toBe(1);
     expect(notify).toHaveBeenCalledTimes(1);
   });
 

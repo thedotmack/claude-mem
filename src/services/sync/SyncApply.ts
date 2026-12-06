@@ -173,6 +173,7 @@ import type { Database } from 'bun:sqlite';
 import { logger } from '../../utils/logger.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource } from '../../shared/platform-source.js';
 import { replaceObservationFileIndex } from '../sqlite/observations/files.js';
+import { DOC_KINDS } from '../vector/doc-kind.js';
 import {
   assertCanonicalDecimal,
   compareCanonicalDecimals,
@@ -645,7 +646,7 @@ export class SyncApply {
 
       // A recovered row may replace a revision that was served while its
       // update was blocked. Stale recoveries have not changed stored content.
-      if (this.retrySetAside(recovered)) removedOrRemapped = true;
+      if (this.retrySetAside(recovered, changedKinds)) removedOrRemapped = true;
 
       // Cursor advance IN THE SAME TRANSACTION as the rows (crash-safe
       // exactly-once): a crash before COMMIT leaves both unmoved.
@@ -670,6 +671,15 @@ export class SyncApply {
     // was writing, ignoring busy_timeout. A large first pull met that on
     // page after page and backed off for minutes each time (Phase 8 staging).
     tx.immediate();
+    if (DOC_KINDS.some(kind => changedKinds.has(kind))) {
+      try {
+        this.onSearchDocumentsChanged?.();
+      } catch (error) {
+        // The cursor and rows already committed. Report the local notification
+        // failure independently so the pull still acknowledges this batch.
+        logger.error('SEARCH', 'Could not notify the local index after cloud sync', {}, error instanceof Error ? error : new Error(String(error)));
+      }
+    }
     if (discardedMalformedCatchUp) {
       logger.warn('CLOUD_SYNC', 'Discarded malformed restore catch-up marker; own-device ops are skipped as echoes again', {
         key: RESTORE_CATCH_UP_KEY,
@@ -696,15 +706,6 @@ export class SyncApply {
       logger.info('SYNC_APPLY', 'Applied a previously set-aside op on retry', entry);
     }
 
-    if (changedKinds.has('observation') || changedKinds.has('summary') || changedKinds.has('prompt') || recovered.length > 0) {
-      try {
-        this.onSearchDocumentsChanged?.();
-      } catch (error) {
-        // The cursor and rows already committed. Report the local notification
-        // failure independently so the pull still acknowledges this batch.
-        logger.error('SEARCH', 'Could not notify the local index after cloud sync', {}, error instanceof Error ? error : new Error(String(error)));
-      }
-    }
     return result;
   }
 
@@ -742,7 +743,7 @@ export class SyncApply {
    * ledger makes a late retry safe (stale once a newer revision applied). A
    * retry that still fails stays set aside and never fails the batch.
    */
-  private retrySetAside(recovered: Array<Record<string, unknown>>): boolean {
+  private retrySetAside(recovered: Array<Record<string, unknown>>, changedKinds: Set<string>): boolean {
     let applied = false;
     // Keep only identities while waiting for each retry. Constraint failures
     // can accumulate across many pull pages, so loading every raw_body here
@@ -798,7 +799,10 @@ export class SyncApply {
         }
         if ('unapplicable' in attempt) continue;
         this.db.prepare('DELETE FROM sync_pull_quarantine WHERE id = ?').run(row.id);
-        if (attempt.outcome === 'applied') applied = true;
+        if (attempt.outcome === 'applied') {
+          applied = true;
+          changedKinds.add(op.kind);
+        }
         recovered.push(redactSyncDiagnostic({ seq: row.seq, entityId: row.entity_id, outcome: attempt.outcome }));
       }
     } finally {
