@@ -56,6 +56,11 @@ function startOfWindow(nowMs: number, days: ObserverUsageDays): number {
   return (Math.floor(nowMs / DAY_MS) - (days - 1)) * DAY_MS;
 }
 
+export function pruneExpiredObserverCallUsage(db: Database, nowMs: number): void {
+  const [, longest] = OBSERVER_USAGE_WINDOWS;
+  db.query('DELETE FROM observer_model_calls WHERE ended_at_epoch < ?').run(startOfWindow(nowMs, longest));
+}
+
 function utcDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
 }
@@ -142,7 +147,8 @@ function summarizeWindow(db: Database, nowMs: number, cutoverMs: number, days: O
       SUM(cache_read_tokens) AS cacheReadTokens, SUM(output_tokens) AS outputTokens
     FROM observer_model_calls
     WHERE ended_at_epoch >= ? AND ended_at_epoch <= ?
-    GROUP BY provider, model, billing, reported, cache_creation_tokens > 0, cache_read_tokens > 0, ended_at_epoch < ?
+    GROUP BY provider, model, billing, reported, cache_creation_tokens > 0, cache_read_tokens > 0,
+      cache_creation_1h_tokens IS NULL, ended_at_epoch < ?
   `).all(start, nowMs, GEMINI_36_STANDARD_RATE_START_MS);
 
   for (const { provider, model, billing, calls: count, reported, endedAtMs, cacheCreation1hTokens, ...tokens } of calls) {

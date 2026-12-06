@@ -1,4 +1,4 @@
-import { expect, it } from 'bun:test';
+import { expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 
@@ -69,7 +69,7 @@ it('prices known buckets and never prices unknown or incomplete usage as zero', 
   const store = new SessionStore(':memory:');
   const subscription = { ...row, billing: 'subscription' as const, tokens: {
     inputTokens: 1e6, cacheCreationTokens: 1e6, cacheReadTokens: 1e6, outputTokens: 1e6,
-  } };
+  }, cacheCreation1hTokens: 0 };
   try {
     expect(readObserverUsageSummary(store.db, now).windows[7]).toMatchObject({ calls: 0, estimatedUsd: null });
     expect(estimateObserverCallUsd(subscription)).toBe(7.35);
@@ -87,6 +87,55 @@ it('prices known buckets and never prices unknown or incomplete usage as zero', 
     expect(window).toMatchObject({ calls: 6, incompleteCalls: 1, unpricedCalls: 4, subscriptionCalls: 1 });
     expect(window.estimatedUsd).toBeCloseTo(7.35001265, 9);
   } finally {
+    store.close();
+  }
+});
+
+it('keeps cache writes with an unknown lifetime out of the estimate even beside known writes', async () => {
+  const { insertObserverCallUsage, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const store = new SessionStore(':memory:');
+  try {
+    const tokens = { inputTokens: 0, cacheCreationTokens: 1e6, cacheReadTokens: 0, outputTokens: 0 };
+    insertObserverCallUsage(store.db, { ...row, tokens, callId: 'unknown-lifetime' });
+    insertObserverCallUsage(store.db, { ...row, tokens, callId: 'five-minutes', cacheCreation1hTokens: 0 });
+    insertObserverCallUsage(store.db, { ...row, tokens, callId: 'one-hour', cacheCreation1hTokens: 1e6 });
+    expect(readObserverUsageSummary(store.db, now).windows[7]).toMatchObject({
+      calls: 3, incompleteCalls: 0, unpricedCalls: 1, tokens: { cacheCreationTokens: 3e6 }, estimatedUsd: 3.25,
+    });
+  } finally {
+    store.close();
+  }
+});
+
+it('prunes observer usage outside the longest UTC window on the daily maintenance sweep', async () => {
+  const { insertObserverCallUsage } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const { WorkerService } = await import('../../../src/services/worker-service.js');
+  const store = new SessionStore(':memory:');
+  const worker = Object.assign(Object.create(WorkerService.prototype), {
+    dbManager: { getSessionStore: () => store },
+  }) as { startDailyRetention(): void; stopDailyRetention(): void };
+  const start = Date.UTC(2026, 10, 7);
+  insertObserverCallUsage(store.db, { ...row, callId: 'expired', endedAtMs: start - 1 });
+  insertObserverCallUsage(store.db, { ...row, callId: 'boundary', endedAtMs: start });
+  insertObserverCallUsage(store.db, { ...row, callId: 'current' });
+  const clock = spyOn(Date, 'now').mockReturnValue(now);
+  const timeout = spyOn(globalThis, 'setTimeout');
+  const interval = spyOn(globalThis, 'setInterval');
+  try {
+    worker.startDailyRetention();
+    (timeout.mock.calls[0][0] as () => void)();
+    const receipts = () => store.db.query('SELECT call_id FROM observer_model_calls ORDER BY call_id').all();
+    expect(receipts()).toEqual([{ call_id: 'boundary' }, { call_id: 'current' }]);
+
+    clock.mockReturnValue(now + 24 * hour);
+    (interval.mock.calls[0][0] as () => void)();
+    expect(receipts()).toEqual([{ call_id: 'current' }]);
+  } finally {
+    clearTimeout(timeout.mock.results[0]?.value);
+    worker.stopDailyRetention();
+    timeout.mockRestore();
+    interval.mockRestore();
+    clock.mockRestore();
     store.close();
   }
 });

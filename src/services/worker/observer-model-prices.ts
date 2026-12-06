@@ -47,7 +47,8 @@ export function estimateObserverCallUsd(
   const price = exactPrice(row.provider, row.model, row.endedAtMs);
   if (!price) return null;
   const { inputTokens, cacheCreationTokens, cacheReadTokens, outputTokens } = row.tokens;
-  if ((cacheCreationTokens > 0 && price.cacheCreation === null) || (cacheReadTokens > 0 && price.cacheRead === null)) {
+  if ((cacheCreationTokens > 0 && (price.cacheCreation === null || row.cacheCreation1hTokens === undefined)) ||
+      (cacheReadTokens > 0 && price.cacheRead === null)) {
     return null;
   }
   const cacheCreation1hTokens = row.cacheCreation1hTokens ?? 0;
