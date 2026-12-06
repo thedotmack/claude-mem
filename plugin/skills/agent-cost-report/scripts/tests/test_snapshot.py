@@ -65,7 +65,12 @@ class Backup(unittest.TestCase):
             snapshot.snapshot(os.path.join(self.tmp, "out3"), live=os.path.join(self.tmp, "nope.db"))
 
     def test_relative_database_path(self):
-        snap = snapshot.snapshot(os.path.join(self.tmp, "out-relative"), live=os.path.relpath(self.live))
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            snap = snapshot.snapshot(os.path.join(self.tmp, "out-relative"), live=os.path.join("live", "claude-mem.db"))
+        finally:
+            os.chdir(cwd)
         with closing(snapshot.open_snapshot(snap)) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM sdk_sessions").fetchone()[0], 3)
 
