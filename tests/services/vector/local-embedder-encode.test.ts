@@ -2,14 +2,20 @@ import { describe, expect, it } from 'bun:test';
 import { LocalEmbedder } from '../../../src/services/vector/LocalEmbedder.js';
 import { DEFAULT_EMBEDDING_MODEL } from '../../../src/services/vector/models.js';
 
-// The integration lane explicitly opts into a download. Unit tests use fakes.
+// Runs the real tokenizer and model (all-MiniLM-L6-v2, about 90 MB, fetched
+// on first use). Without them, say offline, these tests skip, except under
+// CLAUDE_MEM_TEST_PGVECTOR=1 (the integration CI step), where a model that cannot
+// load fails them instead of letting them pass untested.
 const requireModel = process.env.CLAUDE_MEM_TEST_PGVECTOR === '1';
 const embedder = new LocalEmbedder(DEFAULT_EMBEDDING_MODEL);
-const probe = requireModel ? await embedder.embed(['probe']).then(() => null, (error: unknown) => error) : null;
+const probe = await embedder.embed(['probe']).then(() => null, (error: unknown) => error);
+if (probe && !requireModel) {
+  console.warn('embedding model unavailable; LocalEmbedder encode not tested:', probe instanceof Error ? probe.message : probe);
+}
 
 const dot = (a: Float32Array, b: Float32Array) => a.reduce((sum, x, i) => sum + x * b[i]!, 0);
 
-describe.skipIf(!requireModel)('LocalEmbedder encode', () => {
+describe.skipIf(probe !== null && !requireModel)('LocalEmbedder encode', () => {
   const long = Array.from({ length: 400 }, (_, i) => `word${i}`).join(' ');
 
   it('loads the model', () => {
