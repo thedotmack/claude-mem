@@ -311,12 +311,14 @@ The local worker uses Granite q8 with int8 vectors, full-document chunking, and 
 
 | Dataset and pair | Documents | Queries | Baseline nDCG@10 | Granite q8/int8 reference nDCG@10 | Product nDCG@10 | Product Recall@10 | Product MRR@10 | Product Δ nDCG [95% CI] |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Memsearch en-en | 955 | 600 | 0.6553 | 0.6851 | 0.6914 | 0.8502 | 0.6542 | +0.0361 [+0.0172, +0.0547] |
+| Memsearch en-en | 955 | 600 | 0.6553 | 0.6851 | 0.6911 | 0.8485 | 0.6538 | +0.0358 [+0.0170, +0.0542] |
 | Memsearch ja-en | 955 | 600 | 0.1512 | 0.4213 | 0.4305 | 0.6219 | 0.3824 | +0.2793 [+0.2495, +0.3125] |
 | Memsearch zh-en | 955 | 600 | 0.1501 | 0.5024 | 0.5055 | 0.6887 | 0.4632 | +0.3554 [+0.3249, +0.3869] |
 | Memsearch zh-zh | 955 | 600 | 0.1488 | 0.5941 | 0.6001 | 0.7678 | 0.5639 | +0.4513 [+0.4206, +0.4832] |
-| Memsearch ja-ja | 200 | 115 | 0.2157 | 0.6752 | 0.6872 | 0.9000 | 0.6223 | +0.4715 [+0.3937, +0.5472] |
-| LOCOMO en-en | 5,882 | 1,535 | 0.3989 | 0.4281 | 0.4277 | 0.5738 | 0.4036 | +0.0288 [+0.0150, +0.0425] |
+| Memsearch ja-ja | 200 | 115 | 0.2031 | 0.6752 | 0.6709 | 0.8739 | 0.6084 | +0.4679 [+0.3911, +0.5436] |
+| LOCOMO en-en | 5,882 | 1,535 | 0.3989 | 0.4281 | 0.4292 | 0.5781 | 0.4042 | +0.0303 [+0.0167, +0.0437] |
+
+The baseline and product columns were rerun on the final branch on 2026-12-07; the reference column comes from the earlier run. In the rerun the ja-ja baseline moved from 0.2157 to 0.2031. The evaluation now embeds every chunk of a long document instead of the first four, and ja-ja has the longest documents.
 
 In a keyword-only follow-up on the same labeled zh-zh and ja-ja queries, scored substring search returned no relevant hits in the top 10. A temporary FTS5 trigram table reached nDCG@10 of 0.6274 for zh-zh and 0.6997 for ja-ja. The probe ORed the distinct three-character windows of each run of letters or digits and ranked title, subtitle, narrative, and facts with BM25 weights of 3, 2, 1, and 1. This warrants testing trigram search with fusion and measuring its index size before adding it to the worker.
 
@@ -409,12 +411,12 @@ The benchmark installs the runtime and downloads the model before timing. Backfi
 
 For search timing, the benchmark starts a fresh worker over the indexed database and samples its RSS before the first embedding call. Cold latency includes starting the host and answering the first HTTP search. The benchmark then warms each topic once and times 100 more HTTP searches. Host RSS is the largest sample taken during backfill, cold load, and the warm queries. The original Chroma sidecar used 371 MB resident on this Mac at idle. On a long-running install it held between 726 and 812 MB in three samples taken between 18 and 20 hours of uptime. The embedding host releases its process memory when it exits.
 
-Measured on an Apple M1 Max with 32 GiB of memory, macOS 27.2.1, and Bun 1.4.5. The runs used separate temporary databases, and other verification jobs shared the machine during the 100,000-document backfill.
+Measured on an Apple M1 Max with 32 GiB of memory, macOS 27.2.1, and Bun 1.4.5. The runs used separate temporary databases. The table was rerun on the final branch on 2026-12-07.
 
 | Documents | Idle worker RSS (MiB) | Active host RSS (MiB) | Warm p50 (ms) | Warm p95 (ms) | Cold first search (ms) | Backfill (docs/s) | DB growth (MiB) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10,000 | 135.3 | 719.0 | 13.2 | 17.3 | 988.8 (ready) | 275.6 | 5.59 |
-| 100,000 | 143.4 | 700.2 | 106.7 | 126.8 | 1,304.3 (ready) | 176.7 | 55.88 |
+| 10,000 | 136.3 | 727.7 | 17.7 | 23.0 | 874.5 (ready) | 267.6 | 5.59 |
+| 100,000 | 143.7 | 717.8 | 126.3 | 131.4 | 1,263.8 (ready) | 268.8 | 55.88 |
 
 The first full sort measured 235.9 ms at p95 for 100,000 documents. The released scoring loop still visits every in-scope vector and keeps a bounded set of candidates for sorting. The six product accuracy runs returned identical per-query scores after this change.
 
