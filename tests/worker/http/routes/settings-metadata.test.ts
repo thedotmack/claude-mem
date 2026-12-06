@@ -275,6 +275,7 @@ describe('settings metadata and changes', () => {
     await request(boot)(async url => {
       for (const [value, pending] of [
         ['info', []], ['', []], ['unknown', []], ['warn', [logLevel]],
+        ['0', []], ['1', []], ['2', []], ['3', []], ['4', []],
       ] as const) {
         writeFileSync(settingsFile, JSON.stringify({ [logLevel]: value }));
         const response = await fetch(`${url}/metadata`);

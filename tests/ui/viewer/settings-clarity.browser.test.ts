@@ -177,19 +177,36 @@ async function waitFor(page: DevToolsPage, expression: string) {
   }, { connect: connectLoadedSettings });
 }, 60_000);
 
-(chromeExecutablePath ? it : it.skip)('shows the effective backup defaults for blank saved values', async () => {
+(chromeExecutablePath ? it : it.skip)('shows backup defaults as placeholders and keeps blank saved values editable', async () => {
   const interval = 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS';
   const retention = 'CLAUDE_MEM_BACKUP_RETAIN_COUNT';
-  const post = mock(() => Response.json({ success: true }));
+  const posts: unknown[] = [];
+  const post = async (request: Request) => {
+    posts.push(await request.json());
+    return Response.json({ success: true });
+  };
   const fixture = serveSettingsFixture({ settings: { [interval]: '', [retention]: '' }, post });
   await withSettingsFixture(fixture, 'claude-mem-settings-backup-defaults-', async page => {
-    await page.evaluate('document.querySelector(\'.settings-categories a[href="#/settings/backups"]\').click()');
+    const { evaluate, send } = page;
+    const save = 'document.querySelector(".save-btn")';
+    await evaluate('document.querySelector(\'.settings-categories a[href="#/settings/backups"]\').click()');
     await waitFor(page, `!!document.getElementById('${interval}')`);
-    expect(await page.evaluate(`['${interval}', '${retention}'].map(id => document.getElementById(id).value)`))
-      .toEqual(['24', '7']);
-    expect(await page.evaluate('document.querySelector(".save-btn").getAttribute("aria-disabled")')).toBe('true');
-    await page.evaluate('document.querySelector(".save-btn").click()');
-    expect(post).not.toHaveBeenCalled();
+    expect(await evaluate(`${save}.getAttribute('aria-disabled')`)).toBe('true');
+    for (const [key, fallback, replacement] of [[interval, '24', '6'], [retention, '7', '3']]) {
+      const input = `document.getElementById('${key}')`;
+      expect(await evaluate(`[${input}.value, ${input}.placeholder]`)).toEqual(['', fallback]);
+      await evaluate(`${input}.focus()`);
+      await send('Input.insertText', { text: '9' });
+      await evaluate(`${input}.select()`);
+      await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+      expect(await evaluate(`${input}.value`)).toBe('');
+      await send('Input.insertText', { text: replacement });
+      expect(await evaluate(`${input}.value`)).toBe(replacement);
+    }
+    await evaluate(`${save}.click()`);
+    await waitFor(page, '!!document.querySelector(".save-status .success")');
+    expect(posts).toEqual([{ [interval]: '6', [retention]: '3' }]);
   }, { connect: connectLoadedSettings });
 }, 60_000);
 

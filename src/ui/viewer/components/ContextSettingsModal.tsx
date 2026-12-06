@@ -317,9 +317,7 @@ export function SettingsPage({
     const isDraftEdit = changedKeys.includes(key);
     const useDefault = definition.kind === 'boolean'
       || ((definition.kind === 'count' || definition.kind === 'number') && !definition.allowEmpty);
-    // An empty saved backup value uses the worker's default. Keep empty drafts editable.
-    const useDefaultForEmpty = definition.kind === 'boolean' || (definition.group === 'backups' && !isDraftEdit);
-    const current = useDefaultForEmpty ? formState[key] || undefined : formState[key];
+    const current = definition.kind === 'boolean' ? formState[key] || undefined : formState[key];
     const value = current ?? (useDefault ? metadata.defaults[key] ?? '' : '');
     return <SettingsField key={key} settingKey={key} value={value} metadata={metadata} values={formState}
       issue={isDraftEdit ? issueByKey.get(key) : undefined}

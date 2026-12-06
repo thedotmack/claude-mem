@@ -508,7 +508,8 @@ import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSyn
 import { dirname as dirname3, join as join6 } from "path";
 function parseLogLevel(value) {
   const name = (value || "INFO").toString().toUpperCase();
-  return LogLevel[name] ?? 1 /* INFO */;
+  const level = LogLevel[name];
+  return typeof level === "number" ? level : 1 /* INFO */;
 }
 function escapeLineBreaks(value) {
   return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");

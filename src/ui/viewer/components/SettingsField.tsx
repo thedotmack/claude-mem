@@ -84,8 +84,11 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
   const locked = env || fileOnly || hostedKey;
   const stale = env && isDraftEdit;
   const defaultValue = metadata.defaults[settingKey] ?? '';
-  const canReset = !locked && (field.secret ? isDraftEdit : metadata.defaults[settingKey] !== undefined && value !== defaultValue);
   const numeric = field.kind === 'number' || field.kind === 'count';
+  // A blank saved backup setting already uses the worker's default.
+  const usesBackupDefault = numeric && field.group === 'backups' && !isDraftEdit && value === '';
+  const canReset = !locked && (field.secret ? isDraftEdit
+    : !usesBackupDefault && metadata.defaults[settingKey] !== undefined && value !== defaultValue);
   const configured = metadata.configuredSecretKeys.includes(settingKey);
   const clearable = metadata.clearableSecretKeys?.includes(settingKey);
   const remaining = metadata.remainingSecretKeys?.includes(settingKey);
@@ -118,7 +121,7 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
       // Keep incomplete input such as "1e" in the draft so it can be checked.
       control = <input {...props} type="text" className="settings-number-input" inputMode={field.kind === 'count' ? 'numeric' : 'decimal'}
         disabled={locked} value={value}
-        placeholder={field.allowEmpty ? (defaultValue || t('Default')) : undefined}
+        placeholder={field.allowEmpty || usesBackupDefault ? (defaultValue || t('Default')) : undefined}
         onChange={event => onChange(event.target.value)} />;
       break;
     case 'select': {

@@ -16,7 +16,8 @@ export enum LogLevel {
 
 export function parseLogLevel(value: unknown): LogLevel {
   const name = (value || 'INFO').toString().toUpperCase();
-  return LogLevel[name as keyof typeof LogLevel] ?? LogLevel.INFO;
+  const level = LogLevel[name as keyof typeof LogLevel];
+  return typeof level === 'number' ? level : LogLevel.INFO;
 }
 
 export type Component =
