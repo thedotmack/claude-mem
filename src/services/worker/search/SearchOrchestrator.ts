@@ -38,12 +38,17 @@ const OMITTED_LIMIT_MAX_CANDIDATES = 1600;
 function omittedLimitCounts(hits: VectorSearchHit[], results: RankedSearchResults, kinds: DocKind[]): Record<DocKind, number> {
   const counts = { observation: 0, summary: 0, prompt: 0 };
   const seen = { ...counts };
-  const prefix = hits.filter(({ kind }) => ++seen[kind] <= OMITTED_LIMIT_MAX_CANDIDATES)
-    .sort((a, b) => b.similarity - a.similarity || b.id - a.id);
+  const prefix: VectorSearchHit[] = [];
+  for (const hit of hits) {
+    seen[hit.kind]++;
+    if (seen[hit.kind] <= OMITTED_LIMIT_MAX_CANDIDATES) prefix.push(hit);
+  }
+  prefix.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
+  // Results keep hit order, so every id in prefix is within each list's first 1600 rows.
   const accepted = {
-    observation: new Set(results.observations.slice(0, OMITTED_LIMIT_MAX_CANDIDATES).map(row => row.id)),
-    summary: new Set(results.sessions.slice(0, OMITTED_LIMIT_MAX_CANDIDATES).map(row => row.id)),
-    prompt: new Set(results.prompts.slice(0, OMITTED_LIMIT_MAX_CANDIDATES).map(row => row.id)),
+    observation: new Set(results.observations.map(row => row.id)),
+    summary: new Set(results.sessions.map(row => row.id)),
+    prompt: new Set(results.prompts.map(row => row.id)),
   };
   let start = 0;
   for (let window = DEFAULT_SEMANTIC_PAGE_END; window <= OMITTED_LIMIT_MAX_CANDIDATES; window *= 2) {
@@ -153,9 +158,14 @@ export class SearchOrchestrator {
     }
     // Select by similarity before applying date order or reciprocal rank fusion.
     const pageEnd = offset + limit;
-    const candidateCount = projection === 'rank'
-      ? semanticPageCandidateCount(Math.max(DEFAULT_SEMANTIC_PAGE_END, pageEnd))
-      : !unpaged && orderBy !== 'relevance' ? semanticPageCandidateCount(pageEnd) : vectorCandidateCount(offset, limit);
+    let candidateCount: number;
+    if (projection === 'rank') {
+      candidateCount = semanticPageCandidateCount(Math.max(DEFAULT_SEMANTIC_PAGE_END, pageEnd));
+    } else if (!unpaged && orderBy !== 'relevance') {
+      candidateCount = semanticPageCandidateCount(pageEnd);
+    } else {
+      candidateCount = vectorCandidateCount(offset, limit);
+    }
     const hits = query
       ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, candidateCount)
       : [];
