@@ -115,8 +115,29 @@ function managerWithObserverCandidates() {
   } });
 }
 
+it('returns only matching observations for a viewer search by observation type alone', async () => {
+  seed('gamma', [['bugfix', 'Fixed a bug', oldest + 1000]]);
+  seed(OBSERVER_SESSIONS_PROJECT, [['bugfix', 'Observer bugfix', oldest + 2000]]);
+  const response = await fetch(`${url}?viewer=true&format=json&obs_type=bugfix`);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result.observations).toMatchObject([{ project: 'gamma', type: 'bugfix', title: 'Fixed a bug' }]);
+  expect(result.sessions).toEqual([]);
+  expect(result.prompts).toEqual([]);
+  expect(result.totalResults).toBe(1);
+});
+
+it('returns summaries and prompts for a viewer search by project alone', async () => {
+  seedLegacyObserverRows();
+  const response = await fetch(`${url}?viewer=true&format=json&project=alpha`);
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  expect(result.sessions).toMatchObject([{ project: 'alpha' }]);
+  expect(result.prompts).toMatchObject([{ project: 'alpha' }]);
+});
+
 for (const [path, filters] of [
-  ['filter-only', `dateStart=${oldest}`],
+  ['date range only', `dateStart=${oldest}&dateEnd=${oldest + 86400000}`],
   ['substring', 'query=東京'],
   ['FTS union', 'query=needle'],
 ]) {

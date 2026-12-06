@@ -347,19 +347,14 @@ export class SessionSearch {
   private buildFilterClause(
     filters: SearchFilters,
     params: any[],
-    tableAlias: string = 'o'
+    tableAlias: string = 'o',
+    requireCriterion = false
   ): string {
     const conditions: string[] = [];
 
     if (filters.recordId !== undefined) {
       conditions.push(`${tableAlias}.id = ?`);
       params.push(filters.recordId);
-    }
-
-    const scope = searchProjectScopeSql(tableAlias, filters, { includeMerged: true });
-    if (scope) {
-      conditions.push(scope.sql);
-      params.push(...scope.params);
     }
 
     // Source-scoping (#2389): when a platformSource is supplied, restrict to
@@ -435,7 +430,17 @@ export class SessionSearch {
       }
     }
 
-    return conditions.length > 0 ? conditions.join(' AND ') : '';
+    // An explicit project is a criterion. The viewer's default exclusion only narrows a search.
+    const scope = searchProjectScopeSql(tableAlias, {
+      ...filters,
+      viewerSearch: filters.viewerSearch && (!requireCriterion || conditions.length > 0),
+    }, { includeMerged: true });
+    if (scope) {
+      conditions.push(scope.sql);
+      params.push(...scope.params);
+    }
+
+    return conditions.join(' AND ');
   }
 
   /**
@@ -785,7 +790,7 @@ export class SessionSearch {
     const epoch = viewerSearch ? asMs('o.created_at_epoch') : undefined;
 
     if (!query) {
-      const filterClause = this.buildFilterClause(filters, params, 'o');
+      const filterClause = this.buildFilterClause(filters, params, 'o', true);
       if (!filterClause) {
         // No query text and no filters: nothing to match, so return an empty
         // result set rather than treating a benign empty search as an error.
@@ -869,7 +874,7 @@ export class SessionSearch {
       const filterOptions = { ...filters };
       delete filterOptions.type;
       delete filterOptions.concepts;
-      const filterClause = this.buildFilterClause(filterOptions, params, 's');
+      const filterClause = this.buildFilterClause(filterOptions, params, 's', true);
       if (!filterClause) {
         // No query text and no filters: nothing to match, so return an empty
         // result set rather than treating a benign empty search as an error.
@@ -1261,12 +1266,6 @@ export class SessionSearch {
       baseConditions.push('up.id = ?');
       params.push(filters.recordId);
     }
-    const scope = searchProjectScopeSql('s', options, { includeMerged: false });
-    if (scope) {
-      baseConditions.push(scope.sql);
-      params.push(...scope.params);
-    }
-
     if (filters.platformSource) {
       baseConditions.push(`COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`);
       params.push(normalizePlatformSource(filters.platformSource));
@@ -1282,6 +1281,15 @@ export class SessionSearch {
         baseConditions.push(`${epoch} <= ?`);
         params.push(resolveDateBound(end, 'end'));
       }
+    }
+
+    const scope = searchProjectScopeSql('s', {
+      ...filters,
+      viewerSearch: viewerSearch && (Boolean(query) || baseConditions.length > 0),
+    }, { includeMerged: false });
+    if (scope) {
+      baseConditions.push(scope.sql);
+      params.push(...scope.params);
     }
 
     const source = 'user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id';
