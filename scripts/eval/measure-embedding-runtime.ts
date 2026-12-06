@@ -56,28 +56,30 @@ const { AutoModel, AutoTokenizer, FeatureExtractionPipeline, env } = await impor
 const afterImport = memory();
 env.cacheDir = join(cacheDir, 'models');
 const tokenizer = await AutoTokenizer.from_pretrained(model.repo);
-const passageTokens = (text: string) => tokenizer.encode(model.passagePrefix + text).length;
-const passages = documents.flatMap(doc => unit === 'field' ? fieldTexts(doc) : chunkDocument(
-  documentText(doc), passageTokens, model.maxTokens,
-)).map(text => model.passagePrefix + text);
-if (documents.length !== 100 || questions.length !== 200) throw new Error('Incomplete benchmark sample');
-assertTokenBudget(questions, text => tokenizer.encode(text), model.maxTokens, 'Query');
-assertTokenBudget(passages, text => tokenizer.encode(text), model.maxTokens, 'Passage');
-
 const sessionModel = await AutoModel.from_pretrained(model.repo, { dtype, device: 'cpu', session_options: sessionOptions });
 const extractor = new FeatureExtractionPipeline({ task: 'feature-extraction', tokenizer, model: sessionModel });
 const afterLoad = memory();
-
 const pooling = { pooling: model.pooling, normalize: true } as const;
-async function embedPassages() {
-  for (let start = 0; start < passages.length; start += 4) {
-    (await extractor(passages.slice(start, start + 4), pooling)).dispose();
-  }
-}
 
+let passageCount: number;
 let afterDocuments: ReturnType<typeof memory>;
 let timing: { documentsPerSecond: number; queryMsP50: number; queryMsP95: number; queryDigest: string } | undefined;
 try {
+  const passageTokens = (text: string) => tokenizer.encode(model.passagePrefix + text).length;
+  const passages = documents.flatMap(doc => unit === 'field' ? fieldTexts(doc) : chunkDocument(
+    documentText(doc), passageTokens, model.maxTokens,
+  )).map(text => model.passagePrefix + text);
+  passageCount = passages.length;
+  if (documents.length !== 100 || questions.length !== 200) throw new Error('Incomplete benchmark sample');
+  assertTokenBudget(questions, text => tokenizer.encode(text), model.maxTokens, 'Query');
+  assertTokenBudget(passages, text => tokenizer.encode(text), model.maxTokens, 'Passage');
+
+  async function embedPassages() {
+    for (let start = 0; start < passages.length; start += 4) {
+      (await extractor(passages.slice(start, start + 4), pooling)).dispose();
+    }
+  }
+
   await embedPassages();
   afterDocuments = memory();
   if (values.timing) {
@@ -107,7 +109,7 @@ try {
 const afterDispose = memory();
 
 console.log(JSON.stringify({
-  model: name, dtype, unit, sessionOptions, documents: documents.length, passages: passages.length,
+  model: name, dtype, unit, sessionOptions, documents: documents.length, passages: passageCount,
   queries: values.timing ? questions.length : 0,
   memory: { beforeImport, afterImport, afterLoad, afterDocuments, afterDispose },
   timing,
