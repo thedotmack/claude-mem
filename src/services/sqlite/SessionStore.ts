@@ -18,7 +18,7 @@ import {
   AdvisorCallRecord,
   LatestPromptResult
 } from '../../types/database.js';
-import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
+import type { ObservationSearchResult, SessionSummarySearchResult, SearchRankRow, RankProjection } from './types.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, hasStorableTitle, type ObservationDetails } from './observations/store.js';
 import { parseFileList, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
@@ -74,6 +74,51 @@ import {
   type CanonicalMutation,
 } from '../sync/CanonicalContent.js';
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
+import { rankColumns } from './search-query.js';
+import { createSearchVectorsSchema } from './search-vectors.js';
+import type { DocKind } from '../vector/doc-kind.js';
+
+type ObservationByIdsOptions = ByIdsOptions & { type?: string | string[]; concepts?: string | string[]; files?: string | string[] };
+type SummaryByIdsOptions = ByIdsOptions & { files?: string | string[] };
+
+interface ByIdsOptions {
+  orderBy?: 'date_desc' | 'date_asc' | 'relevance';
+  limit?: number;
+  project?: string;
+  projects?: string[];
+  platformSource?: string;
+  createdAt?: { start?: number; end?: number };
+}
+
+function appendCreatedAtBounds(
+  column: string, bounds: ByIdsOptions['createdAt'], conditions: string[], params: SQLQueryBindings[],
+): void {
+  if (bounds?.start !== undefined) {
+    conditions.push(`${column} >= ?`);
+    params.push(bounds.start);
+  }
+  if (bounds?.end !== undefined) {
+    conditions.push(`${column} <= ?`);
+    params.push(bounds.end);
+  }
+}
+
+function appendFileFilters(
+  readColumn: string, changedColumn: string, files: string | string[] | undefined,
+  conditions: string[], params: SQLQueryBindings[],
+): void {
+  if (!files) return;
+  const paths = typeof files === 'string' ? [files] : files;
+  if (paths.length === 0) return;
+  const match = (column: string) =>
+    `EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(${column}) THEN CASE WHEN json_type(${column}) = 'array' THEN ${column} ELSE '[]' END ELSE '[]' END) WHERE type = 'text' AND replace(value, '\\', '/') LIKE ? ESCAPE '\\')`;
+  const predicate = `(${match(readColumn)} OR ${match(changedColumn)})`;
+  conditions.push(`(${paths.map(() => predicate).join(' OR ')})`);
+  for (const file of paths) {
+    const literal = file.replace(/\\/g, '/').replace(/[\\%_]/g, '\\$&');
+    params.push(`%${literal}%`, `%${literal}%`);
+  }
+}
 
 // A Telegram send normally completes in seconds. A five-minute lease absorbs
 // a slow request while allowing a later SessionEnd delivery to recover work
@@ -196,6 +241,7 @@ export interface SessionStoreOptions {
    * the flag.
    */
   syncOpsEnabled?: boolean;
+  onSearchDocumentSaved?: (kind: DocKind, id: number) => void;
 }
 
 interface SdkSessionDetailRow {
@@ -284,6 +330,7 @@ export function splitTurnDiscoveryTokens(turnTokens: number, rowCount: number): 
 export class SessionStore {
   public db: Database;
   private readonly syncOpsEnabled: boolean;
+  private readonly onSearchDocumentSaved?: SessionStoreOptions['onSearchDocumentSaved'];
   /** See cachedStatement. Keyed by SQL text; only fixed SQL ever goes in. */
   private readonly statementCache = new Map<string, Statement>();
   /** This device's sync id; native work-state rows fold as its writes (setLocalSyncDeviceId). */
@@ -291,6 +338,7 @@ export class SessionStore {
 
   constructor(dbPathOrDb: string | Database = DB_PATH, options: SessionStoreOptions = {}) {
     this.syncOpsEnabled = options.syncOpsEnabled ?? true;
+    this.onSearchDocumentSaved = options.onSearchDocumentSaved;
     if (dbPathOrDb instanceof Database) {
       this.db = dbPathOrDb;
     } else {
@@ -379,6 +427,22 @@ export class SessionStore {
     this.ensurePrivatePromptTurnsTable();
     this.ensureHistoryReplayProjects();
     ensureMediaSchema(this.db);
+    this.ensureSearchVectors();
+  }
+
+  /** v79: per-document chunks for local search by meaning. */
+  private ensureSearchVectors(): void {
+    this.db.transaction(() => {
+      createSearchVectorsSchema(this.db);
+      const stamp = this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)');
+      const now = new Date().toISOString();
+      stamp.run(79, now);
+      if (stamp.run(80, now).changes) {
+        // An index with four chunks may have omitted the rest of the document.
+        this.db.run(`DELETE FROM search_vectors WHERE (doc_kind, doc_id, model) IN
+          (SELECT doc_kind, doc_id, model FROM search_vectors WHERE chunk = 3)`);
+      }
+    })();
   }
 
   /**
@@ -441,7 +505,7 @@ export class SessionStore {
   /**
    * v77: the numbering anchor for a fully-private turn. A turn whose whole
    * prompt is private saves no `user_prompts` row — every reader of that
-   * table would see it (Cloud Sync's prompt drain, the Chroma backfill,
+   * table would see it (Cloud Sync's prompt drain, local search indexing,
    * /api/prompts, search, My Work) — so without an anchor a tool use during
    * the private turn resolves to the previous public prompt, whose text the
    * privacy validator then reads, and the private turn's tool output reaches
@@ -3313,7 +3377,7 @@ export class SessionStore {
   /**
    * Every stored key a read of `projects` has to match: their stored spellings
    * (#3531) and the projects merged into them, one hop (gate P2-4). Search
-   * hands these to Chroma, which compares metadata exactly, and to SQLite.
+   * uses these keys when filtering SQLite rows.
    */
   getProjectReadKeys(projects: string[]): string[] {
     return projectReadKeys(this.db, projects);
@@ -3657,13 +3721,12 @@ export class SessionStore {
     return countToolUsesRows(this.db, filters);
   }
 
-  getObservationsByIds(
-    ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[] } = {}
-  ): ObservationSearchResult[] {
+  getObservationsByIds(ids: number[], options?: ObservationByIdsOptions & { projection?: undefined }): ObservationSearchResult[];
+  getObservationsByIds(ids: number[], options: ObservationByIdsOptions & RankProjection): SearchRankRow[];
+  getObservationsByIds(ids: number[], options: ObservationByIdsOptions & RankProjection = {}): SearchRankRow[] {
     if (ids.length === 0) return [];
 
-    const { orderBy = 'date_desc', platformSource, type, concepts, files } = options;
+    const { orderBy = 'date_desc', platformSource, projection, type, concepts, files } = options;
     const limit = positiveIntegerRowLimit(options.limit);
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
@@ -3710,23 +3773,8 @@ export class SessionStore {
       }
     }
 
-    if (files) {
-      const filesList = Array.isArray(files) ? files : [files];
-      // Imported non-array file metadata is absent evidence, as in SessionSearch.
-      const fileArrayJson = (column: string): string =>
-        `CASE WHEN json_valid(${column}) THEN CASE WHEN json_type(${column}) = 'array' THEN ${column} ELSE '[]' END ELSE '[]' END`;
-      const fileConditions = filesList.map(() => {
-        return `(EXISTS (SELECT 1 FROM json_each(${fileArrayJson('o.files_read')}) WHERE type = 'text' AND replace(value, '\\', '/') LIKE ? ESCAPE '\\') OR EXISTS (SELECT 1 FROM json_each(${fileArrayJson('o.files_modified')}) WHERE type = 'text' AND replace(value, '\\', '/') LIKE ? ESCAPE '\\'))`;
-      });
-      if (fileConditions.length > 0) {
-        filesList.forEach(file => {
-          // Match SQLite search's separator normalization and literal LIKE escaping.
-          const literal = file.replace(/\\/g, '/').replace(/[\\%_]/g, '\\$&');
-          params.push(`%${literal}%`, `%${literal}%`);
-        });
-        additionalConditions.push(`(${fileConditions.join(' OR ')})`);
-      }
-    }
+    appendFileFilters('o.files_read', 'o.files_modified', files, additionalConditions, params);
+    appendCreatedAtBounds('o.created_at_epoch', options.createdAt, additionalConditions, params);
 
     const whereClause = additionalConditions.length > 0
       ? `WHERE o.id IN (SELECT value FROM json_each(?)) AND ${additionalConditions.join(' AND ')}`
@@ -3734,7 +3782,7 @@ export class SessionStore {
     if (limitClause) params.push(limit);
 
     const stmt = this.db.prepare(`
-      SELECT o.*
+      SELECT ${rankColumns(projection, 'o', 'o.*')}
       FROM observations o
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
       ${whereClause}
@@ -3742,11 +3790,11 @@ export class SessionStore {
       ${limitClause}
     `);
 
-    const rows = stmt.all(...params) as ObservationSearchResult[];
+    const rows = stmt.all(...params) as SearchRankRow[];
     if (!preserveIdOrder) return rows;
 
     const rowMap = new Map(rows.map(r => [r.id, r]));
-    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is ObservationSearchResult => !!r);
+    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is SearchRankRow => !!r);
     return limit ? ordered.slice(0, limit) : ordered;
   }
 
@@ -4281,8 +4329,9 @@ export class SessionStore {
   /** Notify only at an owned commit boundary. A caller already inside a
    * transaction must announce its whole committed operation after it returns;
    * publishing here could otherwise expose a prompt that later rolls back. */
-  private promptCommitted(reason: string, sessionDbId: number | null): void {
+  private promptCommitted(reason: string, sessionDbId: number | null, id: number): void {
     if (this.db.inTransaction) return;
+    this.notifySearchDocumentSaved('prompt', id);
     const session = sessionDbId === null ? null : this.db.prepare('SELECT project FROM sdk_sessions WHERE id = ?')
       .get(sessionDbId) as { project: string } | null;
     emitContextInvalidation(session ? { projects: [session.project] } : 'all', reason, 'additive', { kinds: ['prompt'] });
@@ -4301,8 +4350,9 @@ export class SessionStore {
     `);
 
     const result = stmt.run(resolvedSessionDbId, contentSessionId, promptNumber, storedPromptText, now.toISOString(), nowEpoch, nativePromptId ?? null, nativePromptHash ?? null);
-    this.promptCommitted('saveUserPrompt', resolvedSessionDbId);
-    return result.lastInsertRowid as number;
+    const id = Number(result.lastInsertRowid);
+    this.promptCommitted('saveUserPrompt', resolvedSessionDbId, id);
+    return id;
   }
 
   /** The native key claims one prompt atomically, including across worker restarts.
@@ -4333,7 +4383,7 @@ export class SessionStore {
       const id = this.saveUserPrompt(contentSessionId, promptNumber, text, sessionDbId, nativePromptId, promptHash, options.createdAtEpoch);
       return { id, promptNumber, duplicate: false };
     }).immediate();
-    if (!result.duplicate) this.promptCommitted('saveNativeUserPrompt', sessionDbId);
+    if (!result.duplicate) this.promptCommitted('saveNativeUserPrompt', sessionDbId, result.id);
     return result;
   }
 
@@ -4409,8 +4459,10 @@ export class SessionStore {
   /** An explicit workspace import authorizes exactly the validated native turn for the connected account. */
   importWorkspaceSyncPrompt(prompt: Parameters<SessionStore['importTranscriptUserPrompt']>[0], account: string): number | null {
     if (!account.trim()) throw new Error('A connected Cloud Sync account is required');
-    return this.db.transaction(() => {
+    let inserted = false;
+    const savedId = this.db.transaction(() => {
       const result = this.importTranscriptUserPrompt(prompt);
+      inserted = result.reason === 'new';
       const id = result.promptRowId ?? result.hookRowId;
       if (id === undefined) return null;
       const row = this.db.prepare(`SELECT workspace_sync_account, origin_device_id FROM user_prompts
@@ -4428,6 +4480,8 @@ export class SessionStore {
       this.db.prepare("DELETE FROM sync_launch_exclusions WHERE kind = 'prompt' AND origin_local_id = ?").run(String(id));
       return id;
     }).immediate();
+    if (inserted && savedId !== null) this.notifySearchDocumentSaved('prompt', savedId);
+    return savedId;
   }
 
   /** Only the normal validated push acknowledgment stamps an approved, previously queued native row. */
@@ -4684,10 +4738,12 @@ export class SessionStore {
       timestampIso,
       timestampEpoch
     );
+    const id = Number(result.lastInsertRowid);
+    this.notifySearchDocumentSaved('summary', id);
     emitContextInvalidation({ projects: [project] }, 'storeSummary');
 
     return {
-      id: Number(result.lastInsertRowid),
+      id,
       createdAtEpoch: timestampEpoch
     };
   }
@@ -5031,10 +5087,28 @@ export class SessionStore {
     // Identity reads and their writes share the writer lock, avoiding a stale
     // read snapshot if another connection commits before our first insert.
     const stored = storeTx.immediate();
+    this.notifySearchDocumentsSaved(stored.observationIds, stored.summaryId);
     // A later stop replaces the same prompt's summary, including clearing
     // completed next steps. Do not serve that previous text while rendering.
     emitContextInvalidation({ projects: [project] }, 'storeObservations', stored.summaryUpdated ? 'removal' : 'additive');
     return stored;
+  }
+
+  /** A caller wrapping the store in a transaction calls this after its outer commit. */
+  notifySearchDocumentsSaved(observationIds: readonly number[], summaryId: number | null = null): void {
+    for (const id of observationIds) this.notifySearchDocumentSaved('observation', id);
+    if (summaryId !== null) this.notifySearchDocumentSaved('summary', summaryId);
+  }
+
+  private notifySearchDocumentSaved(kind: DocKind, id: number): void {
+    if (this.db.inTransaction) return;
+    try {
+      this.onSearchDocumentSaved?.(kind, id);
+    } catch (error) {
+      // The row is already committed. Let the caller acknowledge the save.
+      logger.warn('SEARCH', 'Could not notify the search index of a committed document', { kind, id },
+        error instanceof Error ? error : undefined);
+    }
   }
 
   /**
@@ -5074,13 +5148,12 @@ export class SessionStore {
     if (projects.size > 0) emitContextInvalidation({ projects: [...projects] }, 'updateDiscoveryTokens');
   }
 
-  getSessionSummariesByIds(
-    ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string } = {}
-  ): SessionSummarySearchResult[] {
+  getSessionSummariesByIds(ids: number[], options?: SummaryByIdsOptions & { projection?: undefined }): SessionSummarySearchResult[];
+  getSessionSummariesByIds(ids: number[], options: SummaryByIdsOptions & RankProjection): SearchRankRow[];
+  getSessionSummariesByIds(ids: number[], options: SummaryByIdsOptions & RankProjection = {}): SearchRankRow[] {
     if (ids.length === 0) return [];
 
-    const { orderBy = 'date_desc', platformSource } = options;
+    const { orderBy = 'date_desc', platformSource, projection } = options;
     const limit = positiveIntegerRowLimit(options.limit);
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
@@ -5101,13 +5174,15 @@ export class SessionStore {
       params.push(normalizePlatformSource(platformSource));
     }
 
+    appendFileFilters('ss.files_read', 'ss.files_edited', options.files, additionalConditions, params);
+    appendCreatedAtBounds('ss.created_at_epoch', options.createdAt, additionalConditions, params);
     const additionalFilter = additionalConditions.length > 0
       ? `AND ${additionalConditions.join(' AND ')}`
       : '';
     if (limitClause) params.push(limit);
 
     const stmt = this.db.prepare(`
-      SELECT ss.*
+      SELECT ${rankColumns(projection, 'ss', 'ss.*')}
       FROM session_summaries ss
       LEFT JOIN sdk_sessions s ON s.memory_session_id = ss.memory_session_id
       WHERE ss.id IN (SELECT value FROM json_each(?)) ${additionalFilter}
@@ -5115,21 +5190,20 @@ export class SessionStore {
       ${limitClause}
     `);
 
-    const rows = stmt.all(...params) as SessionSummarySearchResult[];
+    const rows = stmt.all(...params) as SearchRankRow[];
     if (!preserveIdOrder) return rows;
 
     const rowMap = new Map(rows.map(r => [r.id, r]));
-    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is SessionSummarySearchResult => !!r);
+    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is SearchRankRow => !!r);
     return limit ? ordered.slice(0, limit) : ordered;
   }
 
-  getUserPromptsByIds(
-    ids: number[],
-    options: { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; project?: string; projects?: string[]; platformSource?: string } = {}
-  ): UserPromptRecord[] {
+  getUserPromptsByIds(ids: number[], options?: ByIdsOptions & { projection?: undefined }): UserPromptRecord[];
+  getUserPromptsByIds(ids: number[], options: ByIdsOptions & RankProjection): SearchRankRow[];
+  getUserPromptsByIds(ids: number[], options: ByIdsOptions & RankProjection = {}): SearchRankRow[] {
     if (ids.length === 0) return [];
 
-    const { orderBy = 'date_desc', platformSource } = options;
+    const { orderBy = 'date_desc', platformSource, projection } = options;
     const limit = positiveIntegerRowLimit(options.limit);
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
@@ -5150,17 +5224,15 @@ export class SessionStore {
       params.push(normalizePlatformSource(platformSource));
     }
 
+    appendCreatedAtBounds('up.created_at_epoch', options.createdAt, additionalConditions, params);
     const additionalFilter = additionalConditions.length > 0
       ? `AND ${additionalConditions.join(' AND ')}`
       : '';
     if (limitClause) params.push(limit);
 
     const stmt = this.db.prepare(`
-      SELECT
-        up.*,
-        s.project,
-        s.memory_session_id,
-        COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source
+      SELECT ${rankColumns(projection, 'up', `up.*, s.project, s.memory_session_id,
+        COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source`)}
       FROM user_prompts up
       JOIN sdk_sessions s ON up.session_db_id = s.id
       WHERE up.id IN (SELECT value FROM json_each(?)) ${additionalFilter}
@@ -5168,63 +5240,12 @@ export class SessionStore {
       ${limitClause}
     `);
 
-    const rows = stmt.all(...params) as UserPromptRecord[];
+    const rows = stmt.all(...params) as SearchRankRow[];
     if (!preserveIdOrder) return rows;
 
     const rowMap = new Map(rows.map(r => [r.id, r]));
-    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is UserPromptRecord => !!r);
+    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is SearchRankRow => !!r);
     return limit ? ordered.slice(0, limit) : ordered;
-  }
-
-  /**
-   * The ids of every row a semantic search with this scope can return, for
-   * ChromaSync's narrowed filtered fallback (#5091). Each category uses the
-   * joins, project scope and platform clause of its get*ByIds hydration, so no
-   * row the hydration would keep is missing. Chroma's `sqlite_id` repeats
-   * across doc types, so the categories share one list. Null when more than
-   * `maxIds` rows match.
-   */
-  getSearchScopeRowIds(
-    categories: { observations: boolean; sessions: boolean; prompts: boolean },
-    options: { project?: string; projects?: string[]; platformSource?: string },
-    maxIds: number
-  ): number[] | null {
-    const projects = scopedProjects(options);
-    const platformSource = options.platformSource ? normalizePlatformSource(options.platformSource) : undefined;
-    const sources = [
-      categories.observations && { alias: 'o', includeMerged: true,
-        from: 'SELECT o.id FROM observations o LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id' },
-      categories.sessions && { alias: 'ss', includeMerged: true,
-        from: 'SELECT ss.id FROM session_summaries ss LEFT JOIN sdk_sessions s ON s.memory_session_id = ss.memory_session_id' },
-      categories.prompts && { alias: 's', includeMerged: false,
-        from: 'SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id' },
-    ].filter((source): source is { alias: string; includeMerged: boolean; from: string } => !!source);
-
-    const ids = new Set<number>();
-    for (const source of sources) {
-      const conditions: string[] = [];
-      const params: Array<string | number> = [];
-      if (projects.length > 0) {
-        const scope = projectScopeSql(source.alias, projects, { includeMerged: source.includeMerged });
-        conditions.push(scope.sql);
-        params.push(...scope.params);
-      }
-      if (platformSource) {
-        conditions.push(`COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`);
-        params.push(platformSource);
-      }
-      const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
-      const statement = this.db.prepare(`${source.from} ${where} LIMIT ?`);
-      let rows: Array<{ id: number }>;
-      try {
-        rows = statement.all(...params, maxIds + 1) as Array<{ id: number }>;
-      } finally {
-        statement.finalize();
-      }
-      for (const row of rows) ids.add(row.id);
-      if (ids.size > maxIds) return null;
-    }
-    return [...ids];
   }
 
   getTimelineAroundTimestamp(
@@ -5692,9 +5713,11 @@ export class SessionStore {
       summary.created_at_epoch,
       typeof summary.merged_into_project === 'string' ? summary.merged_into_project : null
     );
+    const id = Number(result.lastInsertRowid);
+    this.notifySearchDocumentSaved('summary', id);
     emitContextInvalidation({ projects: importedRowProjects(summary) }, 'importSessionSummary');
 
-    return { imported: true, id: result.lastInsertRowid as number };
+    return { imported: true, id };
   }
 
   importObservation(obs: {
@@ -5826,6 +5849,7 @@ export class SessionStore {
       if (dedup.enabled) this.maintainDedupOnInsert(obs.project, id, saved.title, dedup);
       return id;
     })();
+    this.notifySearchDocumentSaved('observation', importedId);
     emitContextInvalidation({ projects: importedRowProjects(obs) }, 'importObservation');
 
     return { imported: true, id: importedId };
@@ -5926,7 +5950,8 @@ export class SessionStore {
       prompt.native_prompt_hash ?? null
     );
 
-    this.promptCommitted('importUserPrompt', sessionDbId);
-    return { imported: true, id: result.lastInsertRowid as number };
+    const id = Number(result.lastInsertRowid);
+    this.promptCommitted('importUserPrompt', sessionDbId, id);
+    return { imported: true, id };
   }
 }

@@ -1,5 +1,6 @@
 import type { Embedder } from './types.js';
-import { DEFAULT_EMBEDDING_MODEL, type EmbeddingModel } from './models.js';
+import { DEFAULT_EMBEDDING_MODEL, LOAD_RETRY_MS, type EmbeddingModel } from './models.js';
+export { LOAD_RETRY_MS } from './models.js';
 
 /**
  * Documents per forward pass.
@@ -25,20 +26,19 @@ const EMBED_CHUNK_SIZE = 4;
  */
 const MAX_TEXT_CHARS = 32 * 1024;
 
-/** How long a failed model load fails every call before the next attempt. */
-export const LOAD_RETRY_MS = 5 * 60_000;
+type Transformers = Pick<typeof import('@huggingface/transformers'), 'AutoModel' | 'AutoTokenizer'>;
 
 /**
  * all-MiniLM-L6-v2, or another model from models.ts, via transformers.js,
  * in-process. all-MiniLM-L6-v2 is the model and dimensionality of Chroma's
- * default embedding function, which the worker's search uses, so with it the
- * server's vectors match the worker's.
+ * default embedding function. The server still uses it by default.
  *
  * onnxruntime-node is pinned below 1.24 for Intel Macs; see the plugin
  * `overrides` in scripts/build-hooks.js.
  */
 export class LocalEmbedder implements Embedder {
   readonly modelId: string;
+  readonly encodingIdentity: string;
   readonly dims: number;
 
   private extractor: { tokenizer: any; model: any } | null = null;
@@ -54,11 +54,13 @@ export class LocalEmbedder implements Embedder {
   constructor(
     private readonly model: EmbeddingModel = DEFAULT_EMBEDDING_MODEL,
     readonly threads?: number,
+    private readonly options: { loadTransformers?: () => Promise<Transformers>; revision?: string } = {},
   ) {
     // The token limit is part of the identity: the same model truncated
     // elsewhere produces different vectors for long texts.
     this.modelId = `${model.repo}/${model.dtype}/${model.pooling}/l2/${model.maxTokens}`;
     this.dims = model.dims;
+    this.encodingIdentity = JSON.stringify([this.modelId, model.dims, model.queryPrefix, model.passagePrefix, options.revision]);
   }
 
   /**
@@ -66,16 +68,18 @@ export class LocalEmbedder implements Embedder {
    * embedded — a worker that only reads never pays it. Concurrent callers
    * share one in-flight load rather than racing to initialise twice.
    */
-  private async ready(): Promise<{ tokenizer: any; model: any }> {
+  async ready(): Promise<{ tokenizer: any; model: any }> {
     if (this.extractor) return this.extractor;
     if (this.failed && Date.now() - this.failed.at < LOAD_RETRY_MS) throw this.failed.error;
     if (!this.loading) {
       this.loading = (async () => {
-        const { AutoModel, AutoTokenizer } = await import('@huggingface/transformers');
+        const { AutoModel, AutoTokenizer } = await (this.options.loadTransformers?.() ?? import('@huggingface/transformers'));
+        const revision = this.options.revision ? { revision: this.options.revision } : {};
         this.extractor = {
-          tokenizer: await AutoTokenizer.from_pretrained(this.model.repo),
+          tokenizer: await AutoTokenizer.from_pretrained(this.model.repo, revision),
           model: await AutoModel.from_pretrained(this.model.repo, {
             dtype: this.model.dtype,
+            ...revision,
             ...(this.threads ? { session_options: { intraOpNumThreads: this.threads } } : {}),
           }),
         };
@@ -116,6 +120,42 @@ export class LocalEmbedder implements Embedder {
     return vectors;
   }
 
+  async embedDocument(text: string, onProgress?: () => void): Promise<Float32Array[]> {
+    if (!text.trim()) return [];
+    const { tokenizer } = await this.ready();
+    const prefix = this.model.passagePrefix;
+    const chunkSize = this.model.maxTokens - tokenizer.encode(prefix).length;
+    if (chunkSize < 1) throw new Error('Search document prefix exceeds the embedding model token limit');
+
+    const vectors: Float32Array[] = [];
+    let batch: string[] = [];
+    for (let offset = 0; offset < text.length;) {
+      let end = Math.min(offset + MAX_TEXT_CHARS, text.length);
+      if (end < text.length) {
+        // Avoid splitting a word near the boundary, or a UTF-16 surrogate pair
+        // in an unbroken run of text.
+        const boundary = text.slice(end - 1024, end).search(/\s\S*$/u);
+        if (boundary !== -1) end = end - 1024 + boundary + 1;
+        else if (/[\uD800-\uDBFF]/u.test(text[end - 1])) end--;
+      }
+      const section = text.slice(offset, end);
+      offset = end;
+      if (!section.trim()) continue;
+      const tokens: number[] = tokenizer.encode(section, { add_special_tokens: false });
+      for (let start = 0; start < Math.max(1, tokens.length); start += chunkSize) {
+        batch.push(prefix + (tokens.length <= chunkSize ? section : tokenizer.decode(tokens.slice(start, start + chunkSize))));
+        if (batch.length === EMBED_CHUNK_SIZE) {
+          vectors.push(...await this.encode(batch));
+          onProgress?.();
+          batch = [];
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+      }
+    }
+    if (batch.length) vectors.push(...await this.encode(batch));
+    return vectors;
+  }
+
   /**
    * The tokenizer and model are called directly, not through the
    * feature-extraction pipeline, which truncates at the tokenizer's
@@ -133,8 +173,8 @@ export class LocalEmbedder implements Embedder {
     const [rows, width] = inputs.input_ids.dims as number[];
     const ids = inputs.input_ids.data as BigInt64Array;
     const mask = inputs.attention_mask.data as BigInt64Array;
-    const sep = BigInt(tokenizer.sep_token_id);
-    if (width === maxTokens) {
+    if (width === maxTokens && tokenizer.sep_token_id != null) {
+      const sep = BigInt(tokenizer.sep_token_id);
       for (let r = 0; r < rows; r++) {
         const last = r * width + maxTokens - 1;
         if (mask[last] === 1n && ids[last] !== sep) ids[last] = sep;

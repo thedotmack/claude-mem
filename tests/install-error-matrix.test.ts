@@ -38,13 +38,6 @@ describe('error taxonomy', () => {
     expect(cat.severity).toBe(ErrorSeverity.ABORT);
   });
 
-  it('classifies a missing uv error as ABORT (uv-missing-after-install)', () => {
-    const cat = classifyError(new Error('uv installed but version probe failed.'), {
-      component: 'uv-install',
-      phase: 'setup-runtime',
-    });
-    expect(cat.id).toBe('uv-missing-after-install');
-  });
 
   it('classifies ERESOLVE stderr as tree-sitter-eresolve ABORT', () => {
     const cat = classifyError(new Error('npm error code ERESOLVE\nWhile resolving: x'), {
@@ -348,7 +341,6 @@ describe('failure remediation', () => {
   });
 
   it.each([
-    ['uv-install', 'setup-runtime', 'uv binary not found after auto-install attempt', 'uv'],
     ['bun-install', 'setup-runtime', 'Bun executable not found after auto-install attempt', 'Bun'],
     ['marketplace-npm-install', 'marketplace-deps', 'npm error code ERESOLVE\nWhile resolving: tree-sitter', 'ERESOLVE'],
   ])('%s reports actionable remediation', (component, phase, message, expected) => {

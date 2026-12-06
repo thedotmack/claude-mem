@@ -77,7 +77,7 @@ mock.module('../../src/shared/kill-process-tree.js', () => ({
 }));
 mock.module('../../src/shared/port-reclaim.js', () => ({
   ...realPortReclaimSnapshot,
-  reclaimGhostListeningPort: () => Promise.resolve({ reclaimed: false, reason: 'not-supported', killedPids: [] }),
+  reclaimUnresponsiveWorkerPort: () => Promise.resolve({ reclaimed: false, reason: 'no-owned-worker', killedPids: [] }),
 }));
 mock.module('../../src/shared/worker-spawn-gate.js', () => ({
   ...realSpawnGateSnapshot,

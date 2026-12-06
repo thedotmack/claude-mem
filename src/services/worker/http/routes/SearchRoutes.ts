@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import path from 'path';
 import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
+import { meaningSearchResultNotice } from '../../../../ui/meaning-search-state.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
@@ -12,7 +13,7 @@ import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
-import { groupByDate } from '../../../../shared/timeline-formatting.js';
+import { createTimelineDateFormatters } from '../../../../shared/timeline-formatting.js';
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
   SEMANTIC_CONTEXT_MIN_QUERY_CHARS,
@@ -205,7 +206,14 @@ export class SearchRoutes extends BaseRouteHandler {
     return store.getWorkStateEntries(projects);
   }
 
+  getMeaningSearchStatus() {
+    return this.searchManager.getMeaningSearchStatus();
+  }
+
   setupRoutes(app: express.Application): void {
+    app.get('/api/search/status', this.wrapHandler(async (_req: Request, res: Response) => {
+      res.json(this.getMeaningSearchStatus());
+    }));
     // One telemetry site for every /api/search* endpoint (unified + dedicated
     // variants), so search adoption is not undercounted. Properties are the
     // endpoint name (OUR route segment, bounded to a known enum), outcome, and
@@ -219,7 +227,7 @@ export class SearchRoutes extends BaseRouteHandler {
       const endpoint = KNOWN_SEARCH_ENDPOINTS.has(segment) ? segment : 'other';
       res.once('finish', () => {
         // res.locals.searchTelemetry is the retrieval-quality envelope
-        // (result_count, search_strategy, chroma_available, fallback_reason)
+        // (result_count, search_strategy, vector_available, fallback_reason)
         // populated by SearchManager.search() and stashed by the handler —
         // counts/booleans/enums only, never response-body introspection.
         captureEvent('search_performed', {
@@ -259,7 +267,16 @@ export class SearchRoutes extends BaseRouteHandler {
     const searchTelemetry: SearchTelemetryEnvelope = {};
     res.locals.searchTelemetry = searchTelemetry;
     const result = await this.searchManager.search(this.searchArgsFromRequest(req), searchTelemetry);
-    res.json(result);
+    const { state, indexed, total } = this.searchManager.getMeaningSearchStatus();
+    const meaningSearch = { state, indexed, total };
+    const reason = searchTelemetry.fallback_reason;
+    const keywordFallback = reason === 'vector_timeout' || reason === 'vector_unavailable' || reason === 'vector_zero_results';
+    const notice = meaningSearchResultNotice(meaningSearch, keywordFallback);
+    const [first, ...remaining] = result.content ?? [];
+    const content = notice && first?.type === 'text'
+      ? [{ ...first, text: `${notice}\n${first.text}` }, ...remaining]
+      : result.content;
+    res.json({ ...result, content, meaningSearch, ...(keywordFallback && { keywordFallback }) });
   });
 
   private handleDumbSearch = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -294,14 +311,15 @@ export class SearchRoutes extends BaseRouteHandler {
         ? rawFilePath.split(',')[0].trim()
         : rawFilePath;
 
-    const { observations, sessions } = await orchestrator.findByFile(filePath, query);
+    const { observations, sessions, usedVector, keywordFallback } = await orchestrator.findByFile(filePath, query);
     const totalResults = observations.length + sessions.length;
 
     if (totalResults === 0) {
       res.json({
+        ...(keywordFallback && { keywordFallback }),
         content: [{
           type: 'text' as const,
-          text: `No results found for file "${filePath}"`
+          text: `${keywordFallback ? 'This search used file matching.\n' : ''}No results found for file "${filePath}"`
         }]
       });
       return;
@@ -327,29 +345,35 @@ export class SearchRoutes extends BaseRouteHandler {
       }))
     ];
 
-    const order = query.orderBy === 'date_asc' ? 'asc' : 'desc';
-    combined.sort((a, b) => order === 'asc' ? a.epoch - b.epoch : b.epoch - a.epoch);
-    const resultsByDate = groupByDate(combined, item => item.created_at, { order });
+    if (!usedVector) {
+      const direction = query.orderBy === 'date_asc' ? 1 : -1;
+      combined.sort((a, b) => direction * (a.epoch - b.epoch));
+    }
 
     const lines: string[] = [];
+    if (keywordFallback) lines.push('This search used file matching.');
     lines.push(`Found ${totalResults} result(s) for file "${filePath}"`);
     lines.push('');
 
-    for (const [day, dayResults] of resultsByDate) {
-      lines.push(`### ${day}`);
-      lines.push('');
-      lines.push(formatter.formatTableHeader());
-      for (const result of dayResults) {
-        if (result.type === 'observation') {
-          lines.push(formatter.formatObservationIndex(result.data as ObservationSearchResult, 0));
-        } else {
-          lines.push(formatter.formatSessionIndex(result.data as SessionSummarySearchResult, 0));
-        }
+    const { formatDate } = createTimelineDateFormatters();
+    let previousDay: string | undefined;
+    for (const result of combined) {
+      const day = formatDate(result.created_at);
+      if (day !== previousDay) {
+        if (previousDay !== undefined) lines.push('');
+        lines.push(`### ${day}`, '', formatter.formatTableHeader());
+        previousDay = day;
       }
-      lines.push('');
+      if (result.type === 'observation') {
+        lines.push(formatter.formatObservationIndex(result.data as ObservationSearchResult, 0));
+      } else {
+        lines.push(formatter.formatSessionIndex(result.data as SessionSummarySearchResult, 0));
+      }
     }
+    lines.push('');
 
     res.json({
+      ...(keywordFallback && { keywordFallback }),
       content: [{
         type: 'text' as const,
         text: lines.join('\n')
@@ -716,7 +740,7 @@ export class SearchRoutes extends BaseRouteHandler {
       }, undefined, { recencyWindow: true });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
-      logger.error('HTTP', 'Semantic context query failed', { query, project, platformSource }, normalizedError);
+      logger.error('HTTP', 'Semantic context query failed', { project, platformSource }, normalizedError);
       res.json({ context: '', count: 0 });
       return;
     }
@@ -768,6 +792,7 @@ export class SearchRoutes extends BaseRouteHandler {
    */
   private searchArgsFromRequest(req: Request): Record<string, any> {
     const searchArgs: Record<string, any> = { ...(req.query as Record<string, any>) };
+    delete searchArgs.projection;
     SearchRoutes.assertValidDateBounds(searchArgs);
     const platformSource = this.getOptionalPlatformSourceFromRequest(req);
     if (platformSource) {
@@ -785,8 +810,7 @@ export class SearchRoutes extends BaseRouteHandler {
 
   /**
    * Reject an unparseable date bound up front. Left alone it reaches the search
-   * strategies, where it matches nothing on the SQLite path and filters nothing
-   * on the Chroma path, and the strategies' own error handling would swallow it.
+   * strategies, where it looks like a search with no matches.
    */
   private static assertValidDateBounds(searchArgs: Record<string, any>): void {
     for (const [keys, boundary] of [

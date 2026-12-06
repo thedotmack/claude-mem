@@ -1,4 +1,6 @@
-export const settingsFr: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsFr: Record<string, string> & MeaningSearchTranslations = {
   'never': 'Jamais',
   'Loading backup status...': 'Chargement de l’état des sauvegardes…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Les sauvegardes ne sont pas actives. Activez les instantanés automatiques, enregistrez les paramètres, puis redémarrez le processus en arrière-plan.',
@@ -29,6 +31,16 @@ export const settingsFr: Record<string, string> = {
   'Status': 'État',
   'Restore from a snapshot:': 'Restaurer depuis un instantané :',
   'Advanced': 'Avancé',
+  'Search by meaning': 'Recherche par le sens',
+  'Restart the worker after saving to apply this setting.': 'Redémarrez le service en arrière-plan après avoir enregistré ce réglage.',
+  '{indexed} of {total} records indexed': '{indexed} entrées indexées sur {total}',
+  'Search status could not be loaded': 'Impossible de charger l’état de la recherche',
+  'Search by meaning is off': 'La recherche par le sens est désactivée',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'La recherche par le sens démarre à la demande',
+  'Installing the search model runtime': 'Installation de l’environnement d’exécution du modèle de recherche',
+  'Search by meaning is getting ready': 'Préparation de la recherche par le sens',
+  'Search by meaning is ready': 'La recherche par le sens est prête',
+  'Search by meaning is unavailable': 'La recherche par le sens est indisponible',
   'AI provider and model selection': 'Choix du fournisseur d’IA et du modèle',
   'AI Provider': 'Fournisseur d’IA',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': 'Choisissez le fournisseur qui génère les observations : Claude (via Agent SDK), Gemini (via l’API REST), OpenRouter (également utilisé par l’observateur claude-mem), Codex (avec votre abonnement ChatGPT) ou tout point de terminaison compatible avec OpenAI',

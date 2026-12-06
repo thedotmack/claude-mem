@@ -143,7 +143,6 @@ export const viewerRu: Record<string, string> = {
   'Parser': 'Парсер',
   'System': 'Система',
   'Session': 'Сессия',
-  'Chroma': 'Chroma',
   'Other': 'Другое',
   'Select none': 'Снять все',
   'Select all': 'Выбрать все',

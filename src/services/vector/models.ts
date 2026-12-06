@@ -2,8 +2,8 @@
  * Embedding models, and what each one fixes about the stores that hold its
  * vectors.
  *
- * all-MiniLM-L6-v2 is the default because it is what Chroma used, so moving
- * off Chroma changes no ranking. It is English-only: its 30k-entry vocabulary
+ * The server defaults to all-MiniLM-L6-v2, the historical Chroma model.
+ * It is English-only: its 30k-entry vocabulary
  * reduces Chinese, Japanese and Korean text to single characters or [UNK],
  * which is where the CJK recall gap measured in #3422 comes from (plan-25,
  * #3982). This table exists so other models, multilingual ones especially,
@@ -12,13 +12,14 @@
  * choice: the server's Postgres column is declared vector(dims), so the
  * schema reads it from here (see applyVectorSchema).
  *
- * CLAUDE_MEM_EMBEDDING_MODEL names the entry in use; the other three entries
- * are the multilingual candidates measured in rich-murphey/claude-mem-search-eval.
+ * CLAUDE_MEM_EMBEDDING_MODEL selects the server entry. The local worker uses
+ * the separate model and weights below.
  */
 export interface EmbeddingModel {
   /** Hugging Face repository transformers.js loads. */
   repo: string;
-  dtype: 'fp32';
+  /** Weight precision for this use of the model. */
+  dtype: 'fp32' | 'q8';
   /** mean: the average over real tokens; cls: the first token's vector. */
   pooling: 'mean' | 'cls';
   /** Vector length; sizes the server's vector(n) column. */
@@ -79,6 +80,34 @@ export const EMBEDDING_MODELS = {
   },
 } satisfies Record<string, EmbeddingModel>;
 
+export type EmbeddingModelName = keyof typeof EMBEDDING_MODELS;
+
+export const WORKER_DEFAULT_EMBEDDING_MODEL: EmbeddingModelName = 'granite-embedding-97m-multilingual-r2';
+export const WORKER_MODEL_FORMAT = {
+  dtype: 'q8',
+  weights: 'onnx/model_quantized.onnx',
+} as const;
+
+/** Hugging Face revisions and LFS SHA-256 digests for onnx/model_quantized.onnx. */
+export const WORKER_MODEL_WEIGHTS: Record<EmbeddingModelName, { revision: string; sha256: string }> = {
+  'all-MiniLM-L6-v2': {
+    revision: '751bff37182d3f1213fa05d7196b954e230abad9',
+    sha256: 'afdb6f1a0e45b715d0bb9b11772f032c399babd23bfc31fed1c170afc848bdb1',
+  },
+  'paraphrase-multilingual-MiniLM-L12-v2': {
+    revision: '2c4055b12046f11709e9df2c122e59ffbdc2f900',
+    sha256: '66fc00f5f29afcaff34092e1bdd20008ca3918265a82fb9695a551e510cc4ebc',
+  },
+  'multilingual-e5-small': {
+    revision: '761b726dd34fb83930e26aab4e9ac3899aa1fa78',
+    sha256: 'f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193',
+  },
+  'granite-embedding-97m-multilingual-r2': {
+    revision: '536a9f241cb3f02a9c5995a1e708c784bd274859',
+    sha256: '704c1ebca5fbb7cd83ced41827658ac4c9990c64f7f2874d22b78044e5022e22',
+  },
+};
+
 export const DEFAULT_EMBEDDING_MODEL: EmbeddingModel = EMBEDDING_MODELS['all-MiniLM-L6-v2'];
 
 /** The model a CLAUDE_MEM_EMBEDDING_MODEL value names; an unknown name is an error. */
@@ -92,3 +121,5 @@ export function resolveEmbeddingModel(name: string): EmbeddingModel {
   }
   return model;
 }
+/** A failed model load can be attempted again on demand after this interval. */
+export const LOAD_RETRY_MS = 5 * 60_000;

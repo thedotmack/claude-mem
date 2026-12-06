@@ -9,26 +9,16 @@
 // A composite key whose worktree is gone is orphaned by definition, so adoption
 // folds it into the parent regardless of merge status. Leaving it unreachable
 // forever is strictly worse than adopting work from an abandoned branch.
-import { afterAll, afterEach, beforeAll, describe, expect, it, mock } from 'bun:test';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import * as realChromaMcpManager from '../../../src/services/sync/ChromaMcpManager.js';
 
-const realChromaMcpManagerSnapshot = { ...realChromaMcpManager };
 
-mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ChromaMcpManager: {
-    getInstance: () => ({
-      callTool: async () => ({})
-    })
-  }
-}));
 
 import { adoptMergedWorktrees, adoptMergedWorktreesForAllKnownRepos } from '../../../src/services/infrastructure/WorktreeAdoption.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
-import { ChromaSyncState } from '../../../src/services/sync/ChromaSyncState.js';
 import { getProjectContext } from '../../../src/utils/project-name.js';
 
 let tempRoot: string | undefined;
@@ -46,8 +36,6 @@ beforeAll(() => {
 
 afterEach(() => {
   // The verified digest is keyed by project name; do not let it reach another test.
-  ChromaSyncState.resetCacheForTests();
-  rmSync(path.join(process.env.CLAUDE_MEM_DATA_DIR!, 'chroma-sync-state.json'), { recursive: true, force: true });
   if (tempRoot) {
     try { rmSync(tempRoot, { recursive: true, force: true }); } catch {}
   }
@@ -56,7 +44,6 @@ afterEach(() => {
 
 afterAll(() => {
   if (repoTemplate) rmSync(repoTemplate, { recursive: true, force: true });
-  mock.module('../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpManagerSnapshot);
 });
 
 function git(cwd: string, ...args: string[]): void {
@@ -219,45 +206,6 @@ describe('orphaned worktree adoption (#2864)', () => {
       }
     }, 30_000);
   }
-
-  // The Chroma patch runs after the SQL commits and can fail on its own (the
-  // data dir allows a single writer, so a CLI run loses to the live worker).
-  // selectObsForPatch matches `merged_into_project IS NULL OR = parent`
-  // precisely so a later run can re-patch. Orphan detection has to admit
-  // already-adopted keys too, or the retry it promises never happens and the
-  // vector metadata stays stale forever.
-  it('still collects Chroma targets for an already-adopted orphan', async () => {
-    tempRoot = mkdtempSync(path.join(tmpdir(), 'claude-mem-2864-orphan-'));
-    const mainRepo = path.join(tempRoot, 'parent-repo');
-    const worktree = path.join(tempRoot, 'retry-wt');
-    const dataDirectory = path.join(tempRoot, 'data');
-    mkdirSync(dataDirectory, { recursive: true });
-    initRepo(mainRepo);
-
-    git(mainRepo, 'worktree', 'add', '-b', 'retry', worktree);
-    const dbPath = path.join(dataDirectory, 'claude-mem.db');
-    const store = new SessionStore(dbPath);
-    seedSession(store, 'content-retry', 'parent-repo/retry-wt', 'memory-retry');
-    seedObservation(store, 'memory-retry', 'parent-repo/retry-wt');
-    store.close();
-
-    git(mainRepo, 'worktree', 'remove', '--force', worktree);
-    git(mainRepo, 'worktree', 'prune');
-
-    const first = await adoptMergedWorktrees({ repoPath: mainRepo, dataDirectory });
-    expect(first.adoptedObservations).toBe(1);
-    expect(first.chromaUpdates).toBe(1);
-    expect(first.orphanedWorktrees).toEqual(['parent-repo/retry-wt']);
-
-    const second = await adoptMergedWorktrees({ repoPath: mainRepo, dataDirectory });
-    // SQL is a no-op the second time — no double counting, no spurious revs.
-    expect(second.adoptedObservations).toBe(0);
-    // ...but the row is still offered to Chroma so a failed patch can recover.
-    expect(second.chromaUpdates).toBe(1);
-    // Reporting stays a changelog of what this run folded in, not a running
-    // tally of everything ever adopted.
-    expect(second.orphanedWorktrees).toEqual([]);
-  }, 30_000);
 
   it('adopts an orphan even when its branch was never merged', async () => {
     tempRoot = mkdtempSync(path.join(tmpdir(), 'claude-mem-2864-orphan-'));

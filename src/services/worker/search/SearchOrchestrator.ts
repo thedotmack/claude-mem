@@ -1,8 +1,7 @@
 import { SessionSearch } from '../../sqlite/SessionSearch.js';
 import { SessionStore } from '../../sqlite/SessionStore.js';
-import { ChromaSync } from '../../sync/ChromaSync.js';
-
-import { ChromaSearchStrategy } from './strategies/ChromaSearchStrategy.js';
+import type { DocKind } from '../../vector/doc-kind.js';
+import { DEFAULT_SEMANTIC_PAGE_END, semanticPageCandidateCount, type VectorSearchHit, type VectorSearchSource } from './strategies/VectorSearchStrategy.js';
 import { SQLiteSearchStrategy } from './strategies/SQLiteSearchStrategy.js';
 import { HybridSearchStrategy } from './strategies/HybridSearchStrategy.js';
 
@@ -10,21 +9,56 @@ import type {
   StrategySearchOptions,
   StrategySearchResult,
   ObservationSearchResult,
+  RankedSearchResults,
   SearchResults,
   SearchCategory
 } from './types.js';
-import { SEARCH_CATEGORIES, SEARCH_CONSTANTS, isCategoryRequested } from './types.js';
-import { ChromaUnavailableError } from './errors.js';
+import { SEARCH_CATEGORIES, SEARCH_CATEGORY_KIND, SEARCH_CONSTANTS, acceptsSemanticDistance, isCategoryRequested, vectorCandidateCount } from './types.js';
+import { MeaningSearchUnavailableError } from './errors.js';
 import { projectReadKeysFor } from './project-where-filter.js';
 import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
+import { resolveDateBound } from '../../../shared/date-bounds.js';
 import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
 
 interface NormalizedParams extends StrategySearchOptions {
   concepts?: string[];
   files?: string[];
   obsType?: string[];
+}
+
+type RankedVectorResult = StrategySearchResult<RankedSearchResults> & {
+  omittedLimitCounts?: Record<DocKind, number>;
+};
+
+const OMITTED_LIMIT_MAX_CANDIDATES = 1600;
+
+/** Apply Chroma's shared 100..1600 window to the local ranked documents. */
+function omittedLimitCounts(hits: VectorSearchHit[], results: RankedSearchResults, kinds: DocKind[]): Record<DocKind, number> {
+  const counts = { observation: 0, summary: 0, prompt: 0 };
+  const seen = { ...counts };
+  const prefix: VectorSearchHit[] = [];
+  for (const hit of hits) {
+    seen[hit.kind]++;
+    if (seen[hit.kind] <= OMITTED_LIMIT_MAX_CANDIDATES) prefix.push(hit);
+  }
+  prefix.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
+  // Results keep hit order, so every id in prefix is within each list's first 1600 rows.
+  const accepted = {
+    observation: new Set(results.observations.map(row => row.id)),
+    summary: new Set(results.sessions.map(row => row.id)),
+    prompt: new Set(results.prompts.map(row => row.id)),
+  };
+  let start = 0;
+  for (let window = DEFAULT_SEMANTIC_PAGE_END; window <= OMITTED_LIMIT_MAX_CANDIDATES; window *= 2) {
+    for (; start < Math.min(window, prefix.length); start++) {
+      const { kind, id } = prefix[start];
+      if (accepted[kind].has(id)) counts[kind]++;
+    }
+    if (start === prefix.length || kinds.every(kind => counts[kind] >= DEFAULT_SEMANTIC_PAGE_END)) break;
+  }
+  return counts;
 }
 
 function copyCategory<K extends SearchCategory>(
@@ -68,49 +102,114 @@ export function assertSearchHasQueryOrFilter(input: SearchRequestInput): void {
 }
 
 export class SearchOrchestrator {
-  private chromaStrategy: ChromaSearchStrategy | null = null;
   private sqliteStrategy: SQLiteSearchStrategy;
   private hybridStrategy: HybridSearchStrategy | null = null;
 
   constructor(
     private sessionSearch: SessionSearch,
     private sessionStore: SessionStore,
-    private chromaSync: ChromaSync | null,
+    private vectorSearch: VectorSearchSource | null,
     /**
      * Implicit window, in milliseconds, that date-less semantic searches
-     * apply (CLAUDE_MEM_SEARCH_RECENCY_DAYS); 0 disables it. Forwarded to the
-     * Chroma strategy; corpus builds bypass it per request via
-     * `ignoreDefaultRecencyWindow`.
+     * apply (CLAUDE_MEM_SEARCH_RECENCY_DAYS). Corpus builds bypass it per request.
      */
     private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
-    maxDistance: number = Infinity
+    private maxDistance: number = Infinity
   ) {
     this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch);
 
-    if (chromaSync) {
-      this.chromaStrategy = new ChromaSearchStrategy(chromaSync, sessionStore, defaultRecencyWindowMs, maxDistance);
-      this.hybridStrategy = new HybridSearchStrategy(chromaSync, sessionStore, sessionSearch);
+    if (vectorSearch) {
+      this.hybridStrategy = new HybridSearchStrategy(vectorSearch, sessionStore, sessionSearch, maxDistance);
     }
   }
 
-  async search(args: any): Promise<StrategySearchResult> {
+  async search(args: any, { unpaged = false } = {}): Promise<StrategySearchResult> {
     const options = this.normalizeParams(args);
     assertSearchHasQueryOrFilter(options);
 
-    return await this.executeWithFallback(options);
+    return await this.executeWithFallback(options, unpaged);
   }
 
   /** Shared semantic candidate selection; callers retain their own fallback/formatting. */
-  async searchChroma(options: StrategySearchOptions): Promise<StrategySearchResult> {
-    if (!this.chromaStrategy) throw new Error('Chroma is not configured');
-    return await this.chromaStrategy.search(options);
+  async searchVector(options: StrategySearchOptions, settings?: { unpaged?: boolean }): Promise<StrategySearchResult>;
+  async searchVector(options: StrategySearchOptions, settings: { projection: 'rank'; unpaged?: boolean; keepSemanticWindow?: boolean }): Promise<RankedVectorResult>;
+  async searchVector(
+    options: StrategySearchOptions,
+    { unpaged = false, projection, keepSemanticWindow = false }: { unpaged?: boolean; projection?: 'rank'; keepSemanticWindow?: boolean } = {},
+  ): Promise<RankedVectorResult> {
+    if (!this.vectorSearch) throw new MeaningSearchUnavailableError('Search by meaning is off');
+    const {
+      query, searchType, obsType, concepts, files, project, projects, platformSource,
+      orderBy = 'date_desc', ignoreDefaultRecencyWindow,
+    } = options;
+    const offset = Number(options.offset ?? 0);
+    const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
+    const dateRange = options.dateRange ?? (!ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
+      ? { start: Date.now() - this.defaultRecencyWindowMs } : undefined);
+    const sqlOptions = { project, projects: readKeys, platformSource, orderBy };
+    const observationFilters = { type: obsType, concepts, files };
+    const kinds = SEARCH_CATEGORIES.filter(category => isCategoryRequested(searchType, category))
+      .map(category => SEARCH_CATEGORY_KIND[category]);
+    const allowedIds = new Map<DocKind, { has(id: number): boolean }>();
+    for (const kind of kinds) {
+      const ids = this.sessionSearch.getVectorScopeIds(kind, { ...sqlOptions, dateRange, ...observationFilters });
+      if (ids) allowedIds.set(kind, ids);
+    }
+    // Select by similarity before applying date order or reciprocal rank fusion.
+    const pageEnd = offset + limit;
+    let candidateCount: number;
+    if (projection === 'rank') {
+      candidateCount = semanticPageCandidateCount(Math.max(DEFAULT_SEMANTIC_PAGE_END, pageEnd));
+    } else if (!unpaged && orderBy !== 'relevance') {
+      candidateCount = semanticPageCandidateCount(pageEnd);
+    } else {
+      candidateCount = vectorCandidateCount(offset, limit);
+    }
+    const hits = query
+      ? await this.vectorSearch.searchByMeaning(query, { kinds, allowedIds }, candidateCount)
+      : [];
+    const ids: Record<DocKind, number[]> = { observation: [], summary: [], prompt: [] };
+    for (const hit of hits) {
+      if (kinds.includes(hit.kind) && (allowedIds.get(hit.kind)?.has(hit.id) ?? true)
+        && acceptsSemanticDistance(hit.distance, this.maxDistance)) ids[hit.kind].push(hit.id);
+    }
+    const { start, end: dateEnd } = dateRange ?? {};
+    const startEpoch = start != null && start !== '' ? resolveDateBound(start, 'start') : undefined;
+    const endEpoch = dateEnd != null && dateEnd !== '' ? resolveDateBound(dateEnd, 'end') : undefined;
+    // Cloud Sync may change dates while the query embedding is in flight.
+    const acceptsDate = ({ created_at_epoch: epoch }: { created_at_epoch: number }) =>
+      (startEpoch === undefined || (epoch != null && epoch >= startEpoch))
+      && (endEpoch === undefined || (epoch != null && epoch <= endEpoch));
+    const end = projection === 'rank' ? undefined : pageEnd;
+    const hydration = {
+      ...sqlOptions,
+      ...(projection && { projection }),
+      ...(startEpoch !== undefined || endEpoch !== undefined ? { createdAt: { start: startEpoch, end: endEpoch } } : {}),
+      // SQLite orders and filters before reading the page's content.
+      ...(end !== undefined && Number.isSafeInteger(end) && end > 0 && { limit: end }),
+    };
+    const results: RankedSearchResults = {
+      observations: ids.observation.length ? this.sessionStore
+        .getObservationsByIds(ids.observation, { ...hydration, ...observationFilters }).filter(acceptsDate).slice(offset, end) : [],
+      sessions: ids.summary.length ? this.sessionStore.getSessionSummariesByIds(
+        ids.summary, { ...hydration, ...(files?.length && { files }) },
+      ).filter(acceptsDate).slice(offset, end) : [],
+      prompts: ids.prompt.length ? this.sessionStore.getUserPromptsByIds(ids.prompt, hydration).filter(acceptsDate).slice(offset, end) : [],
+    };
+    return {
+      results,
+      usedVector: true,
+      strategy: 'vector',
+      ...(keepSemanticWindow && { omittedLimitCounts: omittedLimitCounts(hits, results, kinds) }),
+    };
   }
 
   private async executeWithFallback(
-    options: NormalizedParams
+    options: NormalizedParams,
+    unpaged: boolean,
   ): Promise<StrategySearchResult> {
-    // Resolve the same one-hop project scope as semantic search. Keep the
-    // original options for Chroma, which performs its own single expansion.
+    // Both legs resolve the same one-hop project scope.
     const readKeys = projectReadKeysFor(this.sessionStore, options.project, options.projects);
     const sqliteOptions = { ...options, projects: readKeys.length > 0 ? readKeys : undefined };
     if (!options.query) {
@@ -118,30 +217,25 @@ export class SearchOrchestrator {
       return await this.sqliteStrategy.search(sqliteOptions);
     }
 
-    if (this.chromaStrategy) {
-      logger.debug('SEARCH', 'Orchestrator: Using Chroma semantic search', {});
+    if (this.vectorSearch) {
       // Supplement genuinely empty categories before paging; an exhausted
       // semantic page must not switch to a different keyword result set.
       const offset = Number(options.offset ?? 0);
       const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
       const candidateOptions = { ...options, offset: 0, limit: offset + limit };
-      let chromaResult: StrategySearchResult;
+      let vectorResult: StrategySearchResult;
       try {
-        chromaResult = await this.searchChroma({
-          ...candidateOptions,
-          keepCandidateWindow: options.orderBy === 'relevance',
-        });
+        if (options.orderBy === 'relevance') {
+          return await this.searchRelevance({ ...sqliteOptions, limit, offset }, { originalProjects: options.projects });
+        }
+        vectorResult = await this.searchVector(candidateOptions, { unpaged });
       } catch (error) {
-        const errorObj = error instanceof Error ? error : new Error(String(error));
-        throw new ChromaUnavailableError(
-          `Chroma query failed: ${errorObj.message}`,
-          errorObj
-        );
+        if (unpaged || !(error instanceof MeaningSearchUnavailableError)) throw error;
+        logger.debug('SEARCH', 'Search by meaning unavailable for this query', { timedOut: error.timedOut });
+        return { ...await this.sqliteStrategy.search(sqliteOptions), keywordFallback: true };
       }
       const pageOptions = { ...sqliteOptions, offset: 0, limit: offset + limit };
-      const supplemented = options.orderBy === 'relevance'
-        ? await this.fuseWithKeywordMatches(pageOptions, chromaResult)
-        : await this.supplementEmptyCategories(pageOptions, chromaResult);
+      const supplemented = await this.supplementEmptyCategories(pageOptions, vectorResult);
       return {
         ...supplemented,
         results: {
@@ -152,148 +246,97 @@ export class SearchOrchestrator {
       };
     }
 
-    // No Chroma strategy: Chroma is turned off (CLAUDE_MEM_CHROMA_ENABLED=false).
-    // Answer from SQLite/FTS5, as SearchManager.search() does without Chroma,
-    // instead of an empty result that reads as "no matches" (#4284). Knowledge
-    // corpus builds with a query filter reach this path.
-    logger.debug('SEARCH', 'Orchestrator: Chroma not configured, falling back to SQLite', {});
     return await this.sqliteStrategy.search(sqliteOptions);
   }
 
-  /**
-   * Relevance order: rank each requested category by reciprocal rank fusion of
-   * Chroma's rows and the keyword (FTS5) rows, as the server's hybrid search
-   * does. A keyword match counts whether or not Chroma ranked it, so an exact
-   * identifier the embedding ranks badly still reaches the page (#6539), and a
-   * category Chroma left empty takes the keyword order alone.
-   *
-   * `chromaResult` holds Chroma's whole candidate window (`keepCandidateWindow`),
-   * and the keyword leg reads KEYWORD_LEG_CANDIDATES rows or to the page end
-   * (`options.limit`), whichever is more. So a row both legs rank just below a
-   * small page still reaches it, and the fused order does not change with the
-   * page. The keyword leg applies the row filters and an explicit date range.
-   *
-   * A typed search reads keyword matches of any age, as the no-Chroma path
-   * does. Per-prompt injection sets `keywordRecencyWindow`, so a row nobody
-   * asked for keeps the semantic window. `keepSemanticWindow` is for a request
-   * that omitted its limit: a category keeps at least as many rows as Chroma
-   * ranked for it, which such a request has always received.
-   */
-  async fuseWithKeywordMatches(
+  async searchRelevance(
     options: StrategySearchOptions,
-    chromaResult: StrategySearchResult,
-    { keywordRecencyWindow = false, keepSemanticWindow = false }:
-      { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean } = {}
+    { originalProjects, keywordRecencyWindow = false, keepSemanticWindow = false }:
+      { originalProjects?: string[]; keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean },
   ): Promise<StrategySearchResult> {
-    const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const offset = Number(options.offset ?? 0);
+    const pageEnd = offset + Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const { results: semantic, omittedLimitCounts: windowCounts } = await this.searchVector({
+      ...options, projects: originalProjects, orderBy: 'relevance', offset: 0,
+      limit: pageEnd,
+    }, { projection: 'rank', keepSemanticWindow });
+    // Typed search keeps all-history keyword matches. Prompt injection uses
+    // the same implicit recency window for both legs.
     const dateRange = keywordRecencyWindow && !options.dateRange
       && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
       ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
-    const keyword = await this.sqliteStrategy.search({
+    const keyword = this.sqliteStrategy.searchRanks({
       ...options, dateRange, orderBy: 'relevance', offset: 0,
-      limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
+      limit: Math.max(SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES, pageEnd),
     });
-
-    const semantic = chromaResult.results;
-    const fuse = <T extends { id: number; created_at_epoch: number }>(
-      category: SearchCategory, semanticRows: T[], keywordRows: T[]
-    ): T[] => isCategoryRequested(options.searchType, category)
-      ? fuseByReciprocalRank([semanticRows, keywordRows])
-        .slice(0, keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit)
-      : semanticRows;
-    const results: SearchResults = {
-      observations: fuse('observations', semantic.observations, keyword.results.observations),
-      sessions: fuse('sessions', semantic.sessions, keyword.results.sessions),
-      prompts: fuse('prompts', semantic.prompts, keyword.results.prompts),
+    const pageIds = (category: SearchCategory): number[] => {
+      const ranks = semantic[category];
+      const windowSize = windowCounts?.[SEARCH_CATEGORY_KIND[category]] ?? ranks.length;
+      const end = windowCounts ? Math.max(pageEnd, windowSize) : pageEnd;
+      const window = windowSize < ranks.length ? ranks.slice(0, windowSize) : ranks;
+      let page = fuseByReciprocalRank([window, keyword[category]]).slice(offset, end);
+      // A deep offset can exhaust Chroma's window even with more local matches.
+      if (offset > 0 && page.length === 0 && windowSize < ranks.length) {
+        page = fuseByReciprocalRank([ranks, keyword[category]]).slice(offset, end);
+      }
+      return page.map(row => row.id);
     };
-
-    const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
-    const keywordRows = requested.some(category => keyword.results[category].length > 0);
-    const semanticRows = requested.some(category => semantic[category].length > 0);
+    const observations = pageIds('observations');
+    const sessions = pageIds('sessions');
+    const prompts = pageIds('prompts');
+    const { project, projects, platformSource } = options;
+    const scope = { project, projects, platformSource, orderBy: 'relevance' as const };
+    const keywordRows = SEARCH_CATEGORIES.some(category => keyword[category].length > 0);
+    const semanticRows = SEARCH_CATEGORIES.some(category => semantic[category].length > 0);
     return {
-      results,
-      usedChroma: true,
-      strategy: !keywordRows ? 'chroma' : !semanticRows ? 'sqlite' : 'hybrid',
+      results: {
+        observations: observations.length ? this.sessionStore.getObservationsByIds(observations, scope) : [],
+        sessions: sessions.length ? this.sessionStore.getSessionSummariesByIds(sessions, scope) : [],
+        prompts: prompts.length ? this.sessionStore.getUserPromptsByIds(prompts, scope) : [],
+      },
+      usedVector: true,
+      strategy: !semanticRows ? 'sqlite' : !keywordRows ? 'vector' : 'hybrid',
     };
   }
 
   /**
-   * Date order: the Chroma-empty fallback policy, shared by this pipeline and SearchManager.search().
-   * Chroma answers with a single top-N query across every document type, so a requested
-   * category can come back empty even though SQLite would find rows: for a CJK query the
-   * prompts crowd out the observations, and a date window or an obs_type filter can drop
-   * every hit. When every requested category is empty, fall back to SQLite entirely;
-   * otherwise refill each empty category from SQLite and keep Chroma's results for the rest.
-   * No recency window is applied on the SQLite side: an exact keyword hit older than 90 days
-   * is the row this exists to surface, and the no-Chroma path applies none either.
-   * At the semantic work cap, also fill partial pages without dropping their
-   * semantic rows. These additions honor the active date window and row filters.
+   * Date order: refill empty vector categories with keyword matches.
+   * Preserve the existing all-history keyword fallback.
    */
   async supplementEmptyCategories(
     options: StrategySearchOptions,
-    chromaResult: StrategySearchResult
+    vectorResult: StrategySearchResult
   ): Promise<StrategySearchResult> {
     const requestedCategories = SEARCH_CATEGORIES
       .filter(category => isCategoryRequested(options.searchType, category));
-    const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
     const emptyCategories = requestedCategories
-      .filter(category => chromaResult.results[category].length === 0);
-    const refillCategories = requestedCategories.filter(category =>
-      chromaResult.results[category].length === 0
-      || (chromaResult.semanticBudgetReached && chromaResult.results[category].length < limit));
-
-    if (refillCategories.length === 0) {
-      return chromaResult;
-    }
+      .filter(category => vectorResult.results[category].length === 0);
+    if (emptyCategories.length === 0) return vectorResult;
 
     if (emptyCategories.length === requestedCategories.length) {
-      logger.debug('SEARCH', 'Orchestrator: Chroma returned zero matches for every requested category; falling back to SQLite', {});
-      return await this.sqliteStrategy.search(options);
+      return { ...await this.sqliteStrategy.search(options), keywordFallback: true };
     }
 
-    logger.debug('SEARCH', 'Orchestrator: Supplementing semantic categories from SQLite', {
-      categories: refillCategories.join(',')
-    });
-
-    const mergedResults: SearchResults = { ...chromaResult.results };
+    const mergedResults: SearchResults = { ...vectorResult.results };
     let supplemented = false;
-    for (const category of refillCategories) {
-      const semanticRows = chromaResult.results[category];
-      // Empty categories keep the existing all-history fallback. A partial
-      // page at the work cap must retain its active semantic date window.
-      const dateRange = semanticRows.length > 0 && !options.dateRange
-        && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
-        ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
-      const sqliteResult = await this.sqliteStrategy.search({ ...options, dateRange, searchType: category });
+    for (const category of emptyCategories) {
+      const sqliteResult = await this.sqliteStrategy.search({ ...options, searchType: category });
       if (sqliteResult.results[category].length > 0) {
-        if (semanticRows.length === 0) {
-          copyCategory(mergedResults, sqliteResult.results, category);
-        } else {
-          const seen = new Set(semanticRows.map(row => row.id));
-          const rows = [...semanticRows, ...sqliteResult.results[category].filter(row => {
-            if (seen.has(row.id)) return false;
-            seen.add(row.id);
-            return true;
-          })];
-          if (options.orderBy === 'date_asc' || options.orderBy === 'date_desc') rows.sort((a, b) => options.orderBy === 'date_asc'
-            ? a.created_at_epoch - b.created_at_epoch || a.id - b.id
-            : b.created_at_epoch - a.created_at_epoch || b.id - a.id);
-          // Each category owns a separate SQLite ID space.
-          copyCategory(mergedResults, { ...mergedResults, [category]: rows.slice(0, limit) }, category);
-        }
+        copyCategory(mergedResults, sqliteResult.results, category);
         supplemented = true;
       }
     }
 
     return supplemented
-      ? { results: mergedResults, usedChroma: true, strategy: 'hybrid' }
-      : chromaResult;
+      ? { results: mergedResults, usedVector: true, strategy: 'hybrid' }
+      : vectorResult;
   }
 
   async findByFile(filePath: string, args: any): Promise<{
     observations: ObservationSearchResult[];
     sessions: any[];
-    usedChroma: boolean;
+    usedVector: boolean;
+    keywordFallback?: boolean;
   }> {
     const options = this.normalizeParams(args);
 
@@ -301,14 +344,13 @@ export class SearchOrchestrator {
       return await this.hybridStrategy.findByFile(filePath, options);
     }
 
-    // The keys the hybrid strategy scopes its file lookup by, so turning
-    // Chroma off never changes which projects a file search reads.
+    // Both strategies resolve the same project aliases for file lookups.
     const readKeys = projectReadKeysFor(this.sessionStore, options.project, options.projects);
     const results = this.sqliteStrategy.findByFile(filePath, {
       ...options,
       projects: readKeys.length > 0 ? readKeys : undefined,
     });
-    return { ...results, usedChroma: false };
+    return { ...results, usedVector: false };
   }
 
   private normalizeParams(args: any): NormalizedParams {

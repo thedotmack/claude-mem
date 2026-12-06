@@ -1,10 +1,8 @@
 import path from 'path';
 import { existsSync } from 'fs';
 import { logger } from '../../utils/logger.js';
-import { ChromaSync, type MergedIntoProjectTarget } from '../sync/ChromaSync.js';
 import { emitRemapProject, hasSyncLane } from '../sync/remap-outbox.js';
 import { resolveDbPath } from '../../shared/paths.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { workerHttpRequest } from '../../shared/worker-utils.js';
 import { isConnectionRefusedError } from '../../shared/connection-errors.js';
 import { openConfiguredSqliteDatabase } from '../sqlite/connection.js';
@@ -14,8 +12,6 @@ export interface ProjectMergeResult {
   into: string;
   mergedObservations: number;
   mergedSummaries: number;
-  chromaUpdates: number;
-  chromaFailed: number;
   dryRun: boolean;
 }
 
@@ -31,8 +27,6 @@ class DryRunRollback extends Error {}
  * same way worktree adoption folds a worktree into its repository. On a synced
  * database the stamp goes through emitRemapProject, so a remap_project op is
  * queued in the same transaction and cloud sync converges on every device.
- * Chroma metadata is patched afterwards so semantic search follows; a failed
- * patch is retried by running the command again.
  *
  * Rows already merged somewhere else are left alone. Any SQL error rolls the
  * whole merge back and propagates.
@@ -60,8 +54,6 @@ export async function mergeProjectInto(opts: {
     into,
     mergedObservations: 0,
     mergedSummaries: 0,
-    chromaUpdates: 0,
-    chromaFailed: 0,
     dryRun,
   };
 
@@ -72,17 +64,8 @@ export async function mergeProjectInto(opts: {
     throw new Error(`No claude-mem database at ${dbPath}`);
   }
 
-  const chromaTargets: MergedIntoProjectTarget[] = [];
   const db = openConfiguredSqliteDatabase(dbPath);
   try {
-    // Already-merged rows stay eligible for the Chroma patch so a run whose
-    // patch failed after the SQL commit can be retried; the UPDATE itself only
-    // touches rows that are not merged anywhere yet.
-    const patchable = (table: 'observations' | 'session_summaries') => db.prepare(
-      `SELECT id FROM ${table}
-        WHERE project = ? AND (merged_into_project IS NULL OR merged_into_project = ?)`
-    ).all(from, into) as Array<{ id: number }>;
-
     const merge = db.transaction(() => {
       if (hasSyncLane(db)) {
         const remap = emitRemapProject(
@@ -102,8 +85,6 @@ export async function mergeProjectInto(opts: {
           'UPDATE session_summaries SET merged_into_project = ? WHERE project = ? AND merged_into_project IS NULL'
         ).run(into, from).changes;
       }
-      for (const row of patchable('observations')) chromaTargets.push({ docType: 'observation', sqliteId: row.id });
-      for (const row of patchable('session_summaries')) chromaTargets.push({ docType: 'session_summary', sqliteId: row.id });
       if (dryRun) throw new DryRunRollback();
     });
 
@@ -116,36 +97,16 @@ export async function mergeProjectInto(opts: {
     db.close();
   }
 
-  if (
-    !dryRun &&
-    chromaTargets.length > 0 &&
-    SettingsDefaultsManager.loadFromFile(path.join(path.dirname(dbPath), 'settings.json')).CLAUDE_MEM_CHROMA_ENABLED !== 'false'
-  ) {
-    try {
-      await new ChromaSync('claude-mem').updateMergedIntoProject(chromaTargets, into);
-      result.chromaUpdates = chromaTargets.length;
-    } catch (error) {
-      result.chromaFailed = chromaTargets.length;
-      logger.warn('SYSTEM', 'Project merge committed; Chroma metadata patch failed (run the command again to retry)', {
-        from,
-        into,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
   logger.info('SYSTEM', 'Project merge finished', { ...result });
   return result;
 }
 
-/** A large merge plus its Chroma patch can take a while; the CLI waits for it. */
+/** A large merge can take a while; the CLI waits for it. */
 const WORKER_MERGE_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
- * `claude-mem project merge` from the CLI. The running worker holds the Chroma
- * writer lock, so a merge run in this process could update SQLite but never
- * Chroma: with a worker up, the merge runs inside it (POST /api/projects/merge).
- * This process runs it only when the connection is refused, or when the
+ * Route the merge to the running worker so it can invalidate the context cache.
+ * This process runs it directly only when the connection is refused, or when the
  * worker is an older one without that route. Any other
  * worker failure is raised rather than retried here, so a merge never runs
  * twice against two writers (gate P2-4).

@@ -20,7 +20,6 @@ import { getInstalledPluginPath } from '../../services/integrations/OpenCodeInst
 import { clearPortCache, formatHostForUrl, workerAuthHeaders } from '../../shared/worker-utils.js';
 import {
   ensureBun,
-  ensureUv,
   installPluginDependencies,
   provisionTreeSitterCli,
   writeInstallMarker,
@@ -1172,13 +1171,12 @@ function writeMarketplaceInstallMarkers(
   marketplaceDir: string,
   version: string,
   bunVersion: string,
-  uvVersion: string,
 ): void {
-  writeInstallMarker(marketplaceDir, version, bunVersion, uvVersion);
+  writeInstallMarker(marketplaceDir, version, bunVersion);
   // Hooks execute from marketplace/plugin, and Codex caches only that nested
   // directory. Keep the runtime marker beside the package.json the hook reads
   // so SessionStart does not report a completed install as missing.
-  writeInstallMarker(join(marketplaceDir, 'plugin'), version, bunVersion, uvVersion);
+  writeInstallMarker(join(marketplaceDir, 'plugin'), version, bunVersion);
 }
 
 /**
@@ -3446,7 +3444,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // Captured by the runtime-setup task below; reported on install_completed
   // so funnel dropoff can be sliced by toolchain versions.
   let installedBunVersion: string | undefined;
-  let installedUvVersion: string | undefined;
 
   if (isInteractive) {
     if (!options.update) await playBanner();
@@ -3593,10 +3590,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         task: async (message) => {
           message('Checking Bun…');
           const { version: bunVersion } = await ensureBun(summary);
-          message('Checking uv…');
-          const { version: uvVersion } = await ensureUv(summary);
           installedBunVersion = bunVersion;
-          installedUvVersion = uvVersion;
           const cacheDir = pluginCacheDirectory(version);
           if (!isInstallCurrent(cacheDir, version)) {
             const { bunPath } = await ensureBun();
@@ -3606,7 +3600,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
             } finally {
               stopHeartbeat();
             }
-            writeInstallMarker(cacheDir, version, bunVersion, uvVersion);
+            writeInstallMarker(cacheDir, version, bunVersion);
           }
           // Installs run with lifecycle scripts suppressed, so tree-sitter-cli's
           // own download never ran (#2910). This runs before the sign-in/trial
@@ -3619,10 +3613,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
           } finally {
             stopTreeSitterHeartbeat();
           }
-          writeInstallMarker(join(marketplaceDirectory(), 'plugin'), version, bunVersion, uvVersion);
+          writeInstallMarker(join(marketplaceDirectory(), 'plugin'), version, bunVersion);
           message('Placing the claude-mem hook launcher on PATH…');
           const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);
-          return `Runtime ready (Bun ${bunVersion}, uv ${uvVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
+          return `Runtime ready (Bun ${bunVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
         },
       },
     ];
@@ -3675,7 +3669,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               marketplaceDirectory(),
               version,
               installedBunVersion ?? 'unknown',
-              installedUvVersion ?? 'unknown',
             );
           } finally {
             stopHeartbeat();
@@ -4216,7 +4209,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     interactive: isInteractive,
     install_method: detectInstallMethod(),
     bun_version: installedBunVersion,
-    uv_version: installedUvVersion,
     claude_code_version: detectClaudeCodeVersion(),
   });
 }
@@ -4248,7 +4240,6 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
   const cacheDir = pluginCacheDirectory(version);
   const marketplaceDir = marketplaceDirectory();
   let bunVersion = 'unknown';
-  let uvVersion = 'unknown';
 
   if (isInteractive) {
     p.intro(styleText(['bgCyan', 'black'], ' claude-mem repair '));
@@ -4264,9 +4255,6 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         message('Checking Bun…');
         const bun = await ensureBun(summary);
         bunVersion = bun.version;
-        message('Checking uv…');
-        const uv = await ensureUv(summary);
-        uvVersion = uv.version;
         // Repair must regenerate the cache if it was wiped (e.g. user ran
         // `rm -rf ~/.claude/plugins/cache`). Without this, bun install would
         // fail immediately with no package.json to install against.
@@ -4280,10 +4268,10 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         await installPluginDependencies(cacheDir, bunPath);
         message('Provisioning the tree-sitter CLI…');
         await provisionTreeSitterCli(cacheDir, ErrorSeverity.ABORT, summary);
-        writeInstallMarker(cacheDir, version, bunVersion, uvVersion);
+        writeInstallMarker(cacheDir, version, bunVersion);
         message('Placing the claude-mem hook launcher on PATH…');
         const launcherStatus = placeHookLauncherOnPath(cacheDir, summary);
-        return `Runtime ready (Bun ${bunVersion}, uv ${uvVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
+        return `Runtime ready (Bun ${bunVersion}) ${styleText('green', 'OK')}\n  ${launcherStatus}`;
       },
     },
     {
@@ -4295,7 +4283,7 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
         const stopHeartbeat = startHeartbeat(message, 'Running npm install…');
         try {
           await runNpmInstallInMarketplace(summary);
-          writeMarketplaceInstallMarkers(marketplaceDir, version, bunVersion, uvVersion);
+          writeMarketplaceInstallMarkers(marketplaceDir, version, bunVersion);
         } finally {
           stopHeartbeat();
         }

@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 import { describe, it, expect, mock } from 'bun:test';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
 
@@ -25,19 +26,15 @@ describe('SearchManager Chroma date window', () => {
     created_at_epoch: noonOnJan1,
   };
 
-  it('keeps a Chroma hit from later in the day named by a date-only end bound', async () => {
+  it('keeps a vector hit from later in the day named by a date-only end bound', async () => {
     const searchObservations = mock(() => []);
     const getObservationsByIds = mock(() => [observation]);
-    const queryChroma = mock(() => Promise.resolve({
-      ids: [observation.id],
-      distances: [0.1],
-      metadatas: [{ sqlite_id: observation.id, doc_type: 'observation', project: 'date-project', created_at_epoch: noonOnJan1 }],
-    }));
+    const vectors = fixedVectorSearch(rankedHits('observation', [observation.id]));
 
     const manager = new SearchManager(
-      { searchObservations, searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
+      { getVectorScopeIds: () => new Set([observation.id]), searchObservations, searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
       { getObservationsByIds, getSessionSummariesByIds: mock(() => []), getUserPromptsByIds: mock(() => []) } as any,
-      { queryChroma } as any,
+      vectors,
       {} as any,
       {} as any,
     );

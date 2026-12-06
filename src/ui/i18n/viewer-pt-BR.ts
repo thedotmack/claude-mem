@@ -141,7 +141,6 @@ export const viewerPtBr: Record<string, string> = {
   'Parser': 'Analisador',
   'System': 'Sistema',
   'Session': 'Sessão',
-  'Chroma': 'Chroma',
   'Other': 'Outros',
   'Select none': 'Desmarcar tudo',
   'Select all': 'Selecionar tudo',

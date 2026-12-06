@@ -31,7 +31,6 @@ export const COMPONENT_WORDS: Record<LogComponent, (t: Translate) => string> = {
   SYSTEM: t => t('System'),
   HTTP: t => t('HTTP'),
   SESSION: t => t('Session'),
-  CHROMA: t => t('Chroma'),
   OTHER: t => t('Other'),
 };
 /** The severity control's words (Codex D20: All levels, Warnings, Errors). */

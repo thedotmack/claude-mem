@@ -1,3 +1,5 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
+import { MeaningSearchUnavailableError } from '../../src/services/worker/search/errors.js';
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
@@ -95,20 +97,47 @@ describe('raw-tool search is an explicit deeper tier', () => {
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it('surfaces a SQLite failure in the Chroma-empty supplement instead of probing raw evidence', async () => {
+  it('returns a typed error for a failed regular keyword search instead of zero matches', async () => {
     spyOn(search, 'searchObservations').mockImplementation(() => { throw new Error('fixture read failure'); });
-    manager = new SearchManager(search, store, { queryChroma: async () => ({ ids: [], distances: [], metadatas: [] }) } as any,
+    await expect(manager.search({ ...args, deep: false })).rejects.toMatchObject({ code: 'KEYWORD_SEARCH_FAILED' });
+  });
+
+  it('reports a summary read failure without misclassifying empty observations', async () => {
+    spyOn(search, 'searchSessions').mockImplementation(() => { throw new Error('fixture summary failure'); });
+    const result = await manager.search(args);
+    expect(result.keywordFailures).toEqual([{ category: 'sessions', message: expect.stringContaining('fixture summary failure') }]);
+    expect(result.deep.status).toBe('ok');
+    expect(result.toolUses.map((row: { id: number }) => row.id)).toEqual([rawId]);
+  });
+
+  it('surfaces a SQLite failure in the empty vector supplement instead of probing raw evidence', async () => {
+    spyOn(search, 'searchObservations').mockImplementation(() => { throw new Error('fixture read failure'); });
+    manager = new SearchManager(search, store, fixedVectorSearch(),
       new FormattingService(), {} as any);
     const probe = spyOn(search, 'searchToolUses');
     await expect(manager.search(args)).rejects.toThrow('fixture read failure');
     expect(probe).not.toHaveBeenCalled();
   });
 
-  it('does not treat a Chroma failure followed by empty keyword results as cleanly empty', async () => {
-    manager = new SearchManager(search, store, { queryChroma: async () => { throw new Error('fixture Chroma unavailable'); } } as any,
-      new FormattingService(), {} as any);
+  it.each([false, true])('uses raw evidence after a successful empty keyword search (vector timed out: %s)', async timedOut => {
+    const vectors = fixedVectorSearch();
+    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('fixture model unavailable', timedOut); };
+    manager = new SearchManager(search, store, vectors, new FormattingService(), {} as any, undefined, null,
+      { search: async (text, options) => search.searchToolUses(text, options) });
+    const result = await manager.search(args);
+    expect(result.deep.status).toBe('ok');
+    expect(result.toolUses.map((row: { id: number }) => row.id)).toEqual([rawId]);
+  });
+
+  it('reports observations found when keywords match after a model timeout', async () => {
+    const id = observation(query);
+    const vectors = fixedVectorSearch();
+    vectors.searchByMeaning = async () => { throw new MeaningSearchUnavailableError('fixture model deadline', true); };
+    manager = new SearchManager(search, store, vectors, new FormattingService(), {} as any);
     const probe = spyOn(search, 'searchToolUses');
-    expect((await manager.search(args)).deep.status).toBe('observation_error');
+    const result = await manager.search(args);
+    expect(result.observations.map((row: { id: number }) => row.id)).toEqual([id]);
+    expect(result.deep.status).toBe('observations_found');
     expect(probe).not.toHaveBeenCalled();
   });
 

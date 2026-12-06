@@ -1,5 +1,5 @@
 import { configureToolUseIndex, configureToolUseIndexAsync, searchToolUses, emptyDeepResult, toolUseIndexStatus, type ToolUseIndexStatus, type DeepSearchResult } from './tool-use-search.js';
-import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildSubstringClause, buildFTSMatchQuery } from './search-query.js';
+import { UNSEGMENTED_SCRIPT, MAX_SUBSTRING_TERMS, buildSubstringClause, buildFTSMatchQuery, rankColumns } from './search-query.js';
 import { Database, type Statement } from 'bun:sqlite';
 import { TableNameRow } from '../../types/database.js';
 import { DATA_DIR, DB_PATH, ensurePrivateDir } from '../../shared/paths.js';
@@ -10,6 +10,8 @@ import {
   SessionSummarySearchResult,
   UserPromptSearchResult,
   SearchOptions,
+  SearchRankRow,
+  RankProjection,
   SearchFilters,
   DateRange,
   ObservationRow
@@ -24,7 +26,37 @@ import {
   SchemaNewerThanBinaryError,
 } from './connection.js';
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
-import { pageMatchingRows } from './stream-rows.js';
+import { pageMatchingRows, streamRows } from './stream-rows.js';
+import type { DocKind } from '../vector/doc-kind.js';
+
+type VectorScopeFilters = Omit<SearchFilters, 'type'> & { type?: string | string[] };
+type ObservationSearchOptions = Omit<SearchOptions, 'type'> & Pick<VectorScopeFilters, 'type'>;
+type ObservationFileEvidence = { id: number; files_read?: string | null; files_modified?: string | null };
+
+function compactScopeIds(rows: Iterable<{ id: number }>): { has(id: number): boolean } {
+  let ids = new Float64Array(256);
+  let count = 0;
+  for (const { id } of rows) {
+    if (count === ids.length) {
+      const expanded = new Float64Array(count * 2);
+      expanded.set(ids);
+      ids = expanded;
+    }
+    ids[count++] = id;
+  }
+  return {
+    has(id) {
+      let first = 0;
+      let last = count;
+      while (first < last) {
+        const middle = Math.floor((first + last) / 2);
+        if (ids[middle] < id) first = middle + 1;
+        else last = middle;
+      }
+      return first < count && ids[first] === id;
+    },
+  };
+}
 
 /**
  * The sync triggers each external-content index depends on. SQLite drops a
@@ -181,7 +213,7 @@ export class SessionSearch {
     }
 
     if (!this.isFts5Available()) {
-      logger.warn('DB', 'FTS5 not available on this platform — skipping FTS table creation (search uses ChromaDB)');
+      logger.warn('DB', 'FTS5 not available on this platform — skipping FTS table creation (keyword search uses LIKE)');
       return;
     }
 
@@ -226,7 +258,7 @@ export class SessionSearch {
         throw error;
       }
       this._fts5Available = false;
-      logger.warn('DB', 'FTS5 table creation failed — search will use ChromaDB and LIKE queries', {}, error instanceof Error ? error : undefined);
+      logger.warn('DB', 'FTS5 table creation failed — keyword search will use LIKE queries', {}, error instanceof Error ? error : undefined);
     }
   }
 
@@ -331,7 +363,7 @@ export class SessionSearch {
   }
 
   private buildFilterClause(
-    filters: SearchFilters,
+    filters: VectorScopeFilters,
     params: any[],
     tableAlias: string = 'o'
   ): string {
@@ -708,29 +740,75 @@ export class SessionSearch {
     }
   }
 
+  /** Filter vector candidates using the same canonical row predicates as SQLite search. */
+  getVectorScopeIds(kind: DocKind, filters: VectorScopeFilters): { has(id: number): boolean } | undefined {
+    const params: any[] = [];
+    const readScope = (sql: string) => compactScopeIds(
+      streamRows(this.db.query(sql), ...params) as Iterable<{ id: number }>,
+    );
+    if (kind === 'prompt') {
+      const conditions = this.promptFilterConditions(filters, params);
+      if (conditions.length === 0) return undefined;
+      return readScope(`
+        SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON up.session_db_id = s.id
+        WHERE ${conditions.join(' AND ')} ORDER BY up.id
+      `);
+    }
+
+    const scoped = kind === 'summary' ? { ...filters, type: undefined, concepts: undefined } : filters;
+    const alias = kind === 'summary' ? 's' : 'o';
+    const where = this.buildFilterClause(scoped, params, alias);
+    if (!where) return undefined;
+    const table = kind === 'summary' ? 'session_summaries' : 'observations';
+    return readScope(`SELECT ${alias}.id FROM ${table} ${alias} WHERE ${where} ORDER BY ${alias}.id`);
+  }
+
+  private substringOrder(
+    query: string,
+    alias: 'o' | 's',
+    orderBy: SearchOptions['orderBy'],
+    weights: Record<string, number>,
+  ): { sql: string; params: string[] } {
+    if (orderBy !== 'relevance' || !SessionSearch.UNSEGMENTED_SCRIPT.test(query)) {
+      if (alias === 'o') return { sql: this.buildOrderClause(orderBy, false), params: [] };
+      const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
+      return { sql: `ORDER BY ${alias}.created_at_epoch ${direction}, ${alias}.id ${direction}`, params: [] };
+    }
+    const terms = SessionSearch.buildSubstringClause(query, [`${alias}.id`]).params;
+    const score = Object.entries(weights).map(([column, weight]) =>
+      `${weight} * COALESCE(${alias}.${column} LIKE term.value ESCAPE '\\', 0)`,
+    ).join(' + ');
+    return {
+      sql: `ORDER BY (SELECT SUM(${score}) FROM json_each(?) term) DESC, ${alias}.created_at_epoch DESC, ${alias}.id DESC`,
+      params: [JSON.stringify(terms)],
+    };
+  }
+
   private searchObservationsBySubstring(
     query: string,
-    filters: SearchFilters,
+    filters: VectorScopeFilters,
     orderBy: SearchOptions['orderBy'],
     limit: number,
-    offset: number
-  ): ObservationSearchResult[] {
+    offset: number,
+    projection: RankProjection['projection'],
+  ): SearchRankRow[] {
     const match = SessionSearch.buildSubstringClause(query, [
       'o.title', 'o.subtitle', 'o.narrative', 'o.text', 'o.facts', 'o.concepts',
     ]);
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filters, filterParams, 'o');
+    const order = this.substringOrder(query, 'o', orderBy, { title: 3, subtitle: 2, narrative: 1, facts: 1, text: 0.5 });
 
     const sql = `
-      SELECT o.*, o.discovery_tokens
+      SELECT ${rankColumns(projection, 'o', 'o.*, o.discovery_tokens')}
       FROM observations o
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
-      ${this.buildOrderClause(orderBy, false)}
+      ${order.sql}
       LIMIT ? OFFSET ?
     `;
 
-    return this.db.prepare(sql).all(...match.params, ...filterParams, limit, offset) as ObservationSearchResult[];
+    return this.db.prepare(sql).all(...match.params, ...filterParams, ...order.params, limit, offset) as SearchRankRow[];
   }
 
   private searchSessionsBySubstring(
@@ -738,8 +816,9 @@ export class SessionSearch {
     filters: SearchFilters,
     orderBy: SearchOptions['orderBy'],
     limit: number,
-    offset: number
-  ): SessionSummarySearchResult[] {
+    offset: number,
+    projection: RankProjection['projection'],
+  ): SearchRankRow[] {
     const match = SessionSearch.buildSubstringClause(query, [
       's.request', 's.investigated', 's.learned', 's.completed', 's.next_steps', 's.notes',
     ]);
@@ -748,25 +827,27 @@ export class SessionSearch {
     delete filterOptions.concepts;
     const filterParams: any[] = [];
     const filterClause = this.buildFilterClause(filterOptions, filterParams, 's');
-    const orderClause = orderBy === 'date_asc'
-      ? 'ORDER BY s.created_at_epoch ASC, s.id ASC'
-      : 'ORDER BY s.created_at_epoch DESC, s.id DESC';
+    const order = this.substringOrder(query, 's', orderBy, {
+      request: 3, learned: 2, completed: 2, investigated: 1, next_steps: 1, notes: 1,
+    });
 
     const sql = `
-      SELECT s.*, s.discovery_tokens
+      SELECT ${rankColumns(projection, 's', 's.*, s.discovery_tokens')}
       FROM session_summaries s
       WHERE ${match.clause}
       ${filterClause ? 'AND ' + filterClause : ''}
-      ${orderClause}
+      ${order.sql}
       LIMIT ? OFFSET ?
     `;
 
-    return this.db.prepare(sql).all(...match.params, ...filterParams, limit, offset) as SessionSummarySearchResult[];
+    return this.db.prepare(sql).all(...match.params, ...filterParams, ...order.params, limit, offset) as SearchRankRow[];
   }
 
-  searchObservations(query: string | undefined, options: SearchOptions = {}): ObservationSearchResult[] {
+  searchObservations(query: string | undefined, options?: ObservationSearchOptions & { projection?: undefined }): ObservationSearchResult[];
+  searchObservations(query: string | undefined, options: ObservationSearchOptions & RankProjection): SearchRankRow[];
+  searchObservations(query: string | undefined, options: ObservationSearchOptions & RankProjection = {}): SearchRankRow[] {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'relevance', ...filters } = options;
+    const { limit = 50, offset = 0, orderBy = 'relevance', projection, ...filters } = options;
 
     if (!query) {
       const filterClause = this.buildFilterClause(filters, params, 'o');
@@ -779,7 +860,7 @@ export class SessionSearch {
       const orderClause = this.buildOrderClause(orderBy, false);
 
       const sql = `
-        SELECT o.*, o.discovery_tokens
+        SELECT ${rankColumns(projection, 'o', 'o.*, o.discovery_tokens')}
         FROM observations o
         WHERE ${filterClause}
         ${orderClause}
@@ -787,11 +868,11 @@ export class SessionSearch {
       `;
 
       params.push(limit, offset);
-      return this.db.prepare(sql).all(...params) as ObservationSearchResult[];
+      return this.db.prepare(sql).all(...params) as SearchRankRow[];
     }
 
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query)) {
-      return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
+      return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, projection);
     }
 
     if (this._fts5Available || this.canReadFtsIndex('observations_fts')) {
@@ -799,7 +880,7 @@ export class SessionSearch {
       const orderClause = this.buildOrderClause(orderBy, true, 'observations_fts');
 
       const sql = `
-        SELECT o.*, o.discovery_tokens
+        SELECT ${rankColumns(projection, 'o', 'o.*, o.discovery_tokens')}
         FROM observations o
         JOIN observations_fts ON observations_fts.rowid = o.id
         WHERE observations_fts MATCH ?
@@ -810,9 +891,9 @@ export class SessionSearch {
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
-      let rows: ObservationSearchResult[];
+      let rows: SearchRankRow[];
       try {
-        rows = this.db.prepare(sql).all(...params, limit, offset) as ObservationSearchResult[];
+        rows = this.db.prepare(sql).all(...params, limit, offset) as SearchRankRow[];
       } catch (error) {
         logger.warn('DB', 'FTS5 observation search failed', {}, error instanceof Error ? error : undefined);
         throw error;
@@ -824,20 +905,22 @@ export class SessionSearch {
       // No FTS match at all. unicode61 folds a Latin run glued to ideographs (`payload优先使用LLM`)
       // into one token that no FTS term can reach, so answer by substring, the same way queries in
       // unsegmented scripts are answered. A query FTS already answers is never widened.
-      const substringRows = this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
-      if (substringRows.length > 0 || (offset > 0 && this.searchObservationsBySubstring(query, filters, orderBy, 1, 0).length > 0)) {
+      const substringRows = this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, projection);
+      if (substringRows.length > 0 || (offset > 0 && this.searchObservationsBySubstring(query, filters, orderBy, 1, 0, projection).length > 0)) {
         return substringRows;
       }
       // No row holds every term, as a token or as a substring: widen to any term, ranked by bm25.
-      return this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? substringRows;
+      return this.searchFtsAnyTerm<SearchRankRow>(sql, query, params, limit, offset, 'observations_fts') ?? substringRows;
     }
 
-    return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
+    return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset, projection);
   }
 
-  searchSessions(query: string | undefined, options: SearchOptions = {}): SessionSummarySearchResult[] {
+  searchSessions(query: string | undefined, options?: SearchOptions & { projection?: undefined }): SessionSummarySearchResult[];
+  searchSessions(query: string | undefined, options: SearchOptions & RankProjection): SearchRankRow[];
+  searchSessions(query: string | undefined, options: SearchOptions & RankProjection = {}): SearchRankRow[] {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'relevance', ...filters } = options;
+    const { limit = 50, offset = 0, orderBy = 'relevance', projection, ...filters } = options;
 
     if (!query) {
       const filterOptions = { ...filters };
@@ -855,7 +938,7 @@ export class SessionSearch {
         : 'ORDER BY s.created_at_epoch DESC, s.id DESC';
 
       const sql = `
-        SELECT s.*, s.discovery_tokens
+        SELECT ${rankColumns(projection, 's', 's.*, s.discovery_tokens')}
         FROM session_summaries s
         WHERE ${filterClause}
         ${orderClause}
@@ -863,11 +946,11 @@ export class SessionSearch {
       `;
 
       params.push(limit, offset);
-      return this.db.prepare(sql).all(...params) as SessionSummarySearchResult[];
+      return this.db.prepare(sql).all(...params) as SearchRankRow[];
     }
 
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query)) {
-      return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset);
+      return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset, projection);
     }
 
     if (this._fts5Available || this.canReadFtsIndex('session_summaries_fts')) {
@@ -883,7 +966,7 @@ export class SessionSearch {
           : 'ORDER BY session_summaries_fts.rank ASC';
 
       const sql = `
-        SELECT s.*, s.discovery_tokens
+        SELECT ${rankColumns(projection, 's', 's.*, s.discovery_tokens')}
         FROM session_summaries s
         JOIN session_summaries_fts ON session_summaries_fts.rowid = s.id
         WHERE session_summaries_fts MATCH ?
@@ -894,9 +977,9 @@ export class SessionSearch {
 
       params.unshift(SessionSearch.buildFTSMatchQuery(query));
 
-      let rows: SessionSummarySearchResult[];
+      let rows: SearchRankRow[];
       try {
-        rows = this.db.prepare(sql).all(...params, limit, offset) as SessionSummarySearchResult[];
+        rows = this.db.prepare(sql).all(...params, limit, offset) as SearchRankRow[];
       } catch (error) {
         logger.warn('DB', 'FTS5 session search failed', {}, error instanceof Error ? error : undefined);
         throw error;
@@ -905,14 +988,14 @@ export class SessionSearch {
         return rows;
       }
       // No FTS match at all: answer by substring, then widen to any term (see searchObservations).
-      const substringRows = this.searchSessionsBySubstring(query, filters, orderBy, limit, offset);
-      if (substringRows.length > 0 || (offset > 0 && this.searchSessionsBySubstring(query, filters, orderBy, 1, 0).length > 0)) {
+      const substringRows = this.searchSessionsBySubstring(query, filters, orderBy, limit, offset, projection);
+      if (substringRows.length > 0 || (offset > 0 && this.searchSessionsBySubstring(query, filters, orderBy, 1, 0, projection).length > 0)) {
         return substringRows;
       }
-      return this.searchFtsAnyTerm<SessionSummarySearchResult>(sql, query, params, limit, offset, 'session_summaries_fts') ?? substringRows;
+      return this.searchFtsAnyTerm<SearchRankRow>(sql, query, params, limit, offset, 'session_summaries_fts') ?? substringRows;
     }
 
-    return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset);
+    return this.searchSessionsBySubstring(query, filters, orderBy, limit, offset, projection);
   }
 
   /**
@@ -961,8 +1044,8 @@ export class SessionSearch {
     return this.db.prepare(sql).all(...params) as ObservationSearchResult[];
   }
 
-  private hasDirectChildFile(obs: ObservationSearchResult, folderPath: string): boolean {
-    const checkFiles = (filesJson: string | null): boolean => {
+  private hasDirectChildFile(obs: ObservationFileEvidence, folderPath: string): boolean {
+    const checkFiles = (filesJson: string | null | undefined): boolean => {
       if (!filesJson) return false;
       try {
         const files = JSON.parse(filesJson);
@@ -1042,19 +1125,12 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
-  findByFile(filePath: string, options: SearchOptions = {}): {
-    observations: ObservationSearchResult[];
-    sessions: SessionSummarySearchResult[];
-  } {
+  private fileObservationQuery(filePath: string, options: SearchOptions, columns: string) {
     const params: any[] = [];
-    const { limit = 50, offset = 0, orderBy = 'date_desc', isFolder = false, ...filters } = options;
+    const { orderBy = 'date_desc', isFolder = false, ...filters } = options;
     // filePath is the file filter; a caller's own `files` filter is not added on top.
     delete filters.files;
 
-    // Folder matching removes nested descendants, so a folder query pages the
-    // matching rows (pageMatchingRows), not a guessed multiple of the broader
-    // SQL candidates.
-    const paginationSql = isFolder ? '' : 'LIMIT ? OFFSET ?';
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
 
     const filterClause = this.buildFilterClause(filters, params, 'o');
@@ -1065,17 +1141,41 @@ export class SessionSearch {
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
 
-    const observationsSql = `
-      SELECT o.*, o.discovery_tokens
+    const sql = `
+      SELECT ${columns}
       FROM observations o
       WHERE ${whereClause}
       ${orderClause}
-      ${paginationSql}
     `;
+    return { sql, params };
+  }
 
+  /** Date-ordered IDs for file ranking, with exact folder matching. */
+  findFileObservationIds(filePath: string, options: SearchOptions): Set<number> {
+    const { isFolder } = options;
+    const columns = isFolder ? 'o.id, o.files_read, o.files_modified' : 'o.id';
+    const { sql, params } = this.fileObservationQuery(filePath, options, columns);
+    const statement = this.db.prepare(sql);
+    try {
+      const ids = new Set<number>();
+      for (const row of streamRows(statement, ...params) as Iterable<ObservationFileEvidence>) {
+        if (!isFolder || this.hasDirectChildFile(row, filePath)) ids.add(row.id);
+      }
+      return ids;
+    } finally {
+      statement.finalize();
+    }
+  }
+
+  findByFile(filePath: string, options: SearchOptions = {}): {
+    observations: ObservationSearchResult[];
+    sessions: SessionSummarySearchResult[];
+  } {
+    const { limit = 50, offset = 0, isFolder } = options;
+    const { sql, params } = this.fileObservationQuery(filePath, options, 'o.*');
     if (!isFolder) params.push(limit, offset);
-
-    const observationStatement = this.db.prepare(observationsSql);
+    // Folder matching removes nested descendants before counting the page.
+    const observationStatement = this.db.prepare(isFolder ? sql : `${sql} LIMIT ? OFFSET ?`);
     const observations = isFolder
       ? pageMatchingRows<ObservationSearchResult>(
           observationStatement,
@@ -1085,29 +1185,34 @@ export class SessionSearch {
         )
       : observationStatement.all(...params) as ObservationSearchResult[];
 
+    return { observations, sessions: this.findFileSessions(filePath, options) };
+  }
+
+  findFileSessions(filePath: string, options: SearchOptions): SessionSummarySearchResult[] {
+    const { limit = 50, offset = 0, orderBy, isFolder = false } = options;
     const sessionParams: any[] = [];
-    const sessionFilters = { ...filters };
-    delete sessionFilters.type; 
+    const paginationSql = isFolder ? '' : 'LIMIT ? OFFSET ?';
+    const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
 
     const baseConditions: string[] = [];
     // Gate P2-16 — summaries merged into the project (an adopted worktree's)
     // count, as they do for observations above and on every other read path.
-    const sessionProjects = scopedProjects(sessionFilters);
+    const sessionProjects = scopedProjects(options);
     if (sessionProjects.length > 0) {
       const scope = projectScopeSql('s', sessionProjects, { includeMerged: true });
       baseConditions.push(scope.sql);
       sessionParams.push(...scope.params);
     }
 
-    if (sessionFilters.platformSource) {
+    if (options.platformSource) {
       baseConditions.push(
         `COALESCE(NULLIF((SELECT s2.platform_source FROM sdk_sessions s2 WHERE s2.memory_session_id = s.memory_session_id), ''), '${DEFAULT_PLATFORM_SOURCE}') = ?`
       );
-      sessionParams.push(normalizePlatformSource(sessionFilters.platformSource));
+      sessionParams.push(normalizePlatformSource(options.platformSource));
     }
 
-    if (sessionFilters.dateRange) {
-      const { start, end } = sessionFilters.dateRange;
+    if (options.dateRange) {
+      const { start, end } = options.dateRange;
       if (start != null && start !== '') {
         baseConditions.push('s.created_at_epoch >= ?');
         sessionParams.push(resolveDateBound(start, 'start'));
@@ -1132,7 +1237,7 @@ export class SessionSearch {
     if (!isFolder) sessionParams.push(limit, offset);
 
     const sessionStatement = this.db.prepare(sessionsSql);
-    const sessions = isFolder
+    return isFolder
       ? pageMatchingRows<SessionSummarySearchResult>(
           sessionStatement,
           sessionParams,
@@ -1140,8 +1245,6 @@ export class SessionSearch {
           { limit, offset },
         )
       : sessionStatement.all(...sessionParams) as SessionSummarySearchResult[];
-
-    return { observations, sessions };
   }
 
   findByType(
@@ -1168,10 +1271,7 @@ export class SessionSearch {
     return this.db.prepare(sql).all(...params) as ObservationSearchResult[];
   }
 
-  searchUserPrompts(query: string | undefined, options: SearchOptions = {}): UserPromptSearchResult[] {
-    const params: any[] = [];
-    const { limit = 20, offset = 0, orderBy = 'relevance', ...filters } = options;
-
+  private promptFilterConditions(filters: VectorScopeFilters, params: any[]): string[] {
     const baseConditions: string[] = [];
     const projects = scopedProjects(filters);
     if (projects.length > 0) {
@@ -1196,6 +1296,17 @@ export class SessionSearch {
         params.push(resolveDateBound(end, 'end'));
       }
     }
+    return baseConditions;
+  }
+
+  searchUserPrompts(query: string | undefined, options?: SearchOptions & { projection?: undefined }): UserPromptSearchResult[];
+  searchUserPrompts(query: string | undefined, options: SearchOptions & RankProjection): SearchRankRow[];
+  searchUserPrompts(query: string | undefined, options: SearchOptions & RankProjection = {}): SearchRankRow[] {
+    const params: any[] = [];
+    const { limit = 20, offset = 0, orderBy = 'relevance', projection, ...filters } = options;
+    const columns = rankColumns(projection, 'up', `up.*, s.project, s.memory_session_id,
+          COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source`);
+    const baseConditions = this.promptFilterConditions(filters, params);
 
     if (!query) {
       if (baseConditions.length === 0) {
@@ -1210,11 +1321,7 @@ export class SessionSearch {
         : 'ORDER BY up.created_at_epoch DESC, up.id DESC';
 
       const sql = `
-        SELECT
-          up.*,
-          s.project,
-          s.memory_session_id,
-          COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source
+        SELECT ${columns}
         FROM user_prompts up
         JOIN sdk_sessions s ON up.session_db_id = s.id
         ${whereClause}
@@ -1223,7 +1330,7 @@ export class SessionSearch {
       `;
 
       params.push(limit, offset);
-      return this.db.prepare(sql).all(...params) as UserPromptSearchResult[];
+      return this.db.prepare(sql).all(...params) as SearchRankRow[];
     }
 
     // Every term must appear, in any order, as in observation and summary search.
@@ -1237,11 +1344,7 @@ export class SessionSearch {
       : 'ORDER BY up.created_at_epoch DESC, up.id DESC';
 
     const sql = `
-      SELECT
-        up.*,
-        s.project,
-        s.memory_session_id,
-        COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source
+      SELECT ${columns}
       FROM user_prompts up
       JOIN sdk_sessions s ON up.session_db_id = s.id
       ${whereClause}
@@ -1250,7 +1353,7 @@ export class SessionSearch {
     `;
 
     params.push(limit, offset);
-    return this.db.prepare(sql).all(...params) as UserPromptSearchResult[];
+    return this.db.prepare(sql).all(...params) as SearchRankRow[];
   }
 
   close(): void {

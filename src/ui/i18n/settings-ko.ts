@@ -1,4 +1,6 @@
-export const settingsKo: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsKo: Record<string, string> & MeaningSearchTranslations = {
   'never': '없음',
   'Loading backup status...': '백업 상태를 불러오는 중…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': '백업이 실행되고 있지 않습니다. 자동 스냅샷을 켜고 저장한 다음 워커를 재시작하세요.',
@@ -29,6 +31,16 @@ export const settingsKo: Record<string, string> = {
   'Status': '상태',
   'Restore from a snapshot:': '스냅샷에서 복원:',
   'Advanced': '고급',
+  'Search by meaning': '의미로 검색',
+  'Restart the worker after saving to apply this setting.': '이 설정을 적용하려면 저장한 후 워커를 다시 시작하세요.',
+  '{indexed} of {total} records indexed': '전체 {total}개 기록 중 {indexed}개 색인 완료',
+  'Search status could not be loaded': '검색 상태를 불러올 수 없습니다',
+  'Search by meaning is off': '의미 검색이 꺼져 있습니다',
+  [MEANING_SEARCH_STATE_WORDS.standby]: '의미 검색은 필요할 때 시작됩니다',
+  'Installing the search model runtime': '검색 모델 실행 환경을 설치하는 중입니다',
+  'Search by meaning is getting ready': '의미 검색을 준비하는 중입니다',
+  'Search by meaning is ready': '의미 검색을 사용할 수 있습니다',
+  'Search by meaning is unavailable': '의미 검색을 사용할 수 없습니다',
   'AI provider and model selection': 'AI 제공업체 및 모델 선택',
   'AI Provider': 'AI 제공업체',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': '관찰을 생성할 제공업체를 선택하세요: Claude (Agent SDK 사용), Gemini (REST API 사용), OpenRouter (claude-mem 옵저버에서도 사용), Codex (ChatGPT 구독 사용) 또는 모든 OpenAI 호환 엔드포인트',

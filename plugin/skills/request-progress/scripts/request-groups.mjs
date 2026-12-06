@@ -58,7 +58,7 @@ var init_hook_constants = __esm({
       HOOK_READINESS_WAIT: 1e4,
       // Per-hook wait for an already-starting worker to finish DB/search init
       POST_SPAWN_WAIT: 15e3,
-      // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
+      // Wait for daemon to start after spawn
       READINESS_WAIT: 3e4,
       // Wait for DB + search init after spawn (typically <5s)
       PORT_IN_USE_WAIT: 3e3,
@@ -491,7 +491,6 @@ var init_paths = __esm({
       // boot before it opens the database, and the outcome of the last one.
       pendingRestore: () => join5(DATA_DIR, "backups", "restore-pending.json"),
       lastRestore: () => join5(DATA_DIR, "backups", "last-restore.json"),
-      chroma: () => join5(DATA_DIR, "chroma"),
       combinedCerts: () => join5(DATA_DIR, "combined_certs.pem"),
       transcriptsConfig: () => join5(DATA_DIR, "transcript-watch.json"),
       transcriptsState: () => join5(DATA_DIR, "transcript-watch-state.json"),
@@ -946,12 +945,12 @@ function hasRetiredOpenRouterDefault(flatSettings) {
   const baseUrl = typeof flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL === "string" ? flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim() : "";
   return baseUrl === "" || isOpenRouterApiUrl(baseUrl);
 }
-function raisedDefaultMarkerPath(settingsPath, raised) {
-  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${raised.markerTag}`);
+function migrationMarkerPath(settingsPath, markerTag) {
+  return join8(dirname4(settingsPath), `.${basename3(settingsPath)}.${markerTag}`);
 }
-function markRaisedDefaultDone(settingsPath, raised) {
+function markSettingsMigrationDone(settingsPath, markerTag) {
   try {
-    writeFileSync(raisedDefaultMarkerPath(settingsPath, raised), (/* @__PURE__ */ new Date()).toISOString(), {
+    writeFileSync(migrationMarkerPath(settingsPath, markerTag), (/* @__PURE__ */ new Date()).toISOString(), {
       encoding: "utf-8",
       mode: 384
     });
@@ -972,7 +971,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, settingsMigrationFailuresReported, SEARCH_BY_MEANING_MIGRATION, SEARCH_DISTANCE_MIGRATION, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1013,7 +1012,9 @@ var init_SettingsDefaultsManager = __esm({
       // memory, like the deadlines.
       { key: "CLAUDE_MEM_OBSERVER_MAX_CONVERSATION_CHARS", legacy: "400000", markerTag: "observer-max-conversation-chars-v1", unit: " chars", applyOnlyWhenSaved: false }
     ];
-    raisedDefaultFailuresReported = /* @__PURE__ */ new Set();
+    settingsMigrationFailuresReported = /* @__PURE__ */ new Set();
+    SEARCH_BY_MEANING_MIGRATION = "search-by-meaning-migrated-v1";
+    SEARCH_DISTANCE_MIGRATION = "search-cosine-distance-migrated-v1";
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
@@ -1163,7 +1164,6 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_QUOTA_THRESHOLD_OVERAGE: "0.95",
         CLAUDE_MEM_DATA_DIR: join8(homedir6(), ".claude-mem"),
         CLAUDE_MEM_LOG_LEVEL: "INFO",
-        CLAUDE_MEM_PYTHON_VERSION: "3.13",
         CLAUDE_CODE_PATH: "",
         // Empty means auto-detect via 'which claude'
         CLAUDE_MEM_CLAUDE_CONFIG_DIR: "",
@@ -1264,36 +1264,6 @@ var init_SettingsDefaultsManager = __esm({
         // #2289 — $TIER:fast resolves here (portable alias)
         CLAUDE_MEM_TIER_SMART_MODEL: "sonnet",
         // #2289 — $TIER:smart resolves here (portable alias)
-        CLAUDE_MEM_CHROMA_ENABLED: "true",
-        // Set to 'false' to disable Chroma and use SQLite-only search
-        CLAUDE_MEM_CHROMA_MODE: "local",
-        // 'local' uses persistent chroma-mcp via uvx, 'remote' connects to existing server
-        CLAUDE_MEM_CHROMA_HOST: "127.0.0.1",
-        CLAUDE_MEM_CHROMA_PORT: "8000",
-        CLAUDE_MEM_CHROMA_SSL: "false",
-        CLAUDE_MEM_CHROMA_API_KEY: "",
-        CLAUDE_MEM_CHROMA_TENANT: "default_tenant",
-        CLAUDE_MEM_CHROMA_DATABASE: "default_database",
-        CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: "120000",
-        CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: "600000",
-        // Chroma embedding/index writes can exceed the MCP SDK's 60s default
-        CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: "5000",
-        // Bound burst imports without changing normal live indexing
-        CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO: "1",
-        // Bulk backfill sleeps (row write time x ratio) after each row: 1 = at most ~50% duty, 0 = off, max 10. Live sync is never paced
-        CLAUDE_MEM_CHROMA_PROCESS_NICE: "10",
-        // chroma-mcp starts as `nice -n N uvx ...` where `nice` exists (not Windows). 0 = off, max 19
-        CLAUDE_MEM_CHROMA_MAX_THREADS: "0",
-        // Opt-in cap on chroma-mcp's embedding threads and Linux CPU affinity (`taskset`). 0 = off: 39f110260 removed an always-on cap that slowed backfill. 2 suits machines where chroma-mcp pins cores (#6365)
-        CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: "default",
-        // uvx --exclude-newer cutoff that freezes chroma-mcp's resolve (#3610). Not a date: this file seeds every default, and a seeded date would never follow a release's bump. '' = off (mirrors without PEP 700 upload times); or a YYYY-MM-DD date / RFC 3339 timestamp
-        // Embedding function used when creating the Chroma collection. 'default' is
-        // the local all-MiniLM-L6-v2 (English-tuned). The pinned chroma-mcp also
-        // accepts 'openai', 'cohere', 'jina', 'voyageai' and 'roboflow'; those are
-        // API-backed, need the vendor's API key in the environment, and send your
-        // memory text to that vendor. Any other value is rejected. Applies to new
-        // collections only — changing it requires re-indexing.
-        CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: "default",
         // The server's search by meaning (pgvector): it embeds every observation
         // in process, existing rows in the background at startup. 'true'
         // turns it on and 'false' off. 'auto' turns it on for a new database and
@@ -1304,24 +1274,20 @@ var init_SettingsDefaultsManager = __esm({
         // current model (search by meaning just turned on, or the model changed)
         // embeds them in the background, which can take hours on a large store.
         // That start caps the embedder at this many CPU threads until the next
-        // restart: empty is half the machine's threads, 0 is every thread. This
-        // applies to the hosted server only: local Chroma uses
-        // CLAUDE_MEM_CHROMA_MAX_THREADS, CLAUDE_MEM_CHROMA_PROCESS_NICE, and
-        // CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO.
+        // restart: empty is half the machine's threads, 0 is every thread.
         CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: "",
         // Embedding model the server's search by meaning uses: a key of
         // EMBEDDING_MODELS in src/services/vector/models.ts, which lists them and
-        // their vector widths. 'all-MiniLM-L6-v2' is Chroma's default
+        // their vector widths. 'all-MiniLM-L6-v2' is the English default
         // (English-tuned). Any other value is rejected. Changing it re-embeds
         // every observation, and search by meaning covers only rows already
         // re-embedded until that finishes.
         CLAUDE_MEM_EMBEDDING_MODEL: "all-MiniLM-L6-v2",
-        CLAUDE_MEM_CHROMA_UVX_PATH: "",
-        // Empty = search uv's install folders, then PATH (#4195)
         CLAUDE_MEM_SEARCH_RECENCY_DAYS: "90",
         // Per-prompt injection, date-ordered search and the timeline only rank matches from the last N days (#4770); relevance-ordered search reads any age. 0 = no window (every match eligible); an explicit dateStart/dateEnd always wins. Restart the worker after changing it
         CLAUDE_MEM_SEARCH_MAX_DISTANCE: "",
         // Empty disables the semantic cutoff; keyword matches are unaffected. Restart after changing it.
+        CLAUDE_MEM_SEARCH_BY_MEANING: "true",
         // Worker-native cloud sync: credentials come from cmem.ai → Connect.
         CLAUDE_MEM_CLOUD_SYNC_TOKEN: "",
         CLAUDE_MEM_CLOUD_SYNC_USER_ID: "",
@@ -1578,30 +1544,39 @@ var init_SettingsDefaultsManager = __esm({
         const value = this.get(key);
         return parseInt(value, 10);
       }
+      static environmentOverride(key) {
+        if (process.env[key] !== void 0 || key !== "CLAUDE_MEM_SEARCH_BY_MEANING") return process.env[key];
+        const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        return legacyMeaning === "true" || legacyMeaning === "false" ? legacyMeaning : void 0;
+      }
       static applyEnvOverrides(settings2) {
         const result = { ...settings2 };
         for (const key of Object.keys(this.DEFAULTS)) {
-          if (process.env[key] !== void 0) {
-            result[key] = process.env[key];
-          }
+          const override = this.environmentOverride(key);
+          if (override !== void 0) result[key] = override;
         }
         return result;
       }
       static loadFromFile(settingsPath, applyEnvOverrides = true, options = {}) {
         const warn = options.warn ?? console.warn;
+        const finalize2 = (settings2) => this.finalizeSettings(settings2, applyEnvOverrides);
         try {
           const defaults = this.defaultsForSettingsPath(settingsPath);
           if (!existsSync7(settingsPath)) {
             if (!options.readOnly) {
               try {
-                writeJsonFileAtomic(settingsPath, defaults, { mode: 384 });
-                for (const raised of CHANGED_SHIPPED_DEFAULTS) markRaisedDefaultDone(settingsPath, raised);
+                const seeded = { ...defaults };
+                delete seeded.CLAUDE_MEM_SEARCH_BY_MEANING;
+                writeJsonFileAtomic(settingsPath, seeded, { mode: 384 });
+                for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
+                markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
                 warn("[SETTINGS] Created settings file with defaults:", settingsPath);
               } catch (error62) {
                 warn("[SETTINGS] Failed to create settings file, using in-memory defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
               }
             }
-            return this.finalizeSettings(defaults, applyEnvOverrides);
+            return finalize2(defaults);
           }
           const settingsData = readFileSync5(settingsPath, "utf-8");
           const settings2 = parseJsonWithBom(settingsData);
@@ -1701,9 +1676,9 @@ var init_SettingsDefaultsManager = __esm({
             }
           }
           for (const raised of CHANGED_SHIPPED_DEFAULTS) {
-            if (existsSync7(raisedDefaultMarkerPath(settingsPath, raised))) continue;
+            if (existsSync7(migrationMarkerPath(settingsPath, raised.markerTag))) continue;
             if (flatSettings[raised.key] !== raised.legacy) {
-              if (!options.readOnly) markRaisedDefaultDone(settingsPath, raised);
+              if (!options.readOnly) markSettingsMigrationDone(settingsPath, raised.markerTag);
               continue;
             }
             if (options.readOnly && raised.applyOnlyWhenSaved) continue;
@@ -1719,7 +1694,7 @@ var init_SettingsDefaultsManager = __esm({
                   hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
                   { mode: 384 }
                 );
-                markRaisedDefaultDone(settingsPath, raised);
+                markSettingsMigrationDone(settingsPath, raised.markerTag);
                 warn(
                   `[SETTINGS] Migrated ${raised.key} off the old ${raised.legacy}${raised.unit} default to ${this.DEFAULTS[raised.key]}${raised.unit}:`,
                   settingsPath
@@ -1727,8 +1702,8 @@ var init_SettingsDefaultsManager = __esm({
               } catch (error62) {
                 if (raised.applyOnlyWhenSaved) flatSettings = beforeMove;
                 const reported = `${raised.key}\0${settingsPath}`;
-                if (!raisedDefaultFailuresReported.has(reported)) {
-                  raisedDefaultFailuresReported.add(reported);
+                if (!settingsMigrationFailuresReported.has(reported)) {
+                  settingsMigrationFailuresReported.add(reported);
                   warn(
                     raised.applyOnlyWhenSaved ? `[SETTINGS] Failed to migrate ${raised.key}; keeping the saved ${raised.legacy} (reported once per process):` : `[SETTINGS] Failed to migrate ${raised.key}; using the new default in memory (reported once per process):`,
                     settingsPath,
@@ -1738,17 +1713,66 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
+          if (!existsSync7(migrationMarkerPath(settingsPath, SEARCH_BY_MEANING_MIGRATION))) {
+            if (flatSettings.CLAUDE_MEM_SEARCH_BY_MEANING === void 0 && coercePersistedSettingValue(flatSettings.CLAUDE_MEM_CHROMA_ENABLED) === "false") {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_BY_MEANING: "false" };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(
+                    settingsPath,
+                    hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings,
+                    { mode: 384 }
+                  );
+                  markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+                } catch (error62) {
+                  warn(
+                    "[SETTINGS] Failed to save the keyword-only search setting:",
+                    settingsPath,
+                    error62 instanceof Error ? error62.message : String(error62)
+                  );
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+            }
+          }
+          if (!existsSync7(migrationMarkerPath(settingsPath, SEARCH_DISTANCE_MIGRATION))) {
+            const legacy = flatSettings.CLAUDE_MEM_SEARCH_MAX_DISTANCE;
+            const hasCutoff = typeof legacy === "number" || typeof legacy === "string" && legacy.trim() !== "";
+            if (hasCutoff) {
+              flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_MAX_DISTANCE: defaults.CLAUDE_MEM_SEARCH_MAX_DISTANCE };
+              if (!options.readOnly) {
+                try {
+                  writeJsonFileAtomic(settingsPath, hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings, { mode: 384 });
+                  markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+                  warn("[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:", settingsPath);
+                } catch (error62) {
+                  const reported = `${SEARCH_DISTANCE_MIGRATION}\0${settingsPath}`;
+                  if (!settingsMigrationFailuresReported.has(reported)) {
+                    settingsMigrationFailuresReported.add(reported);
+                    warn(
+                      "[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:",
+                      settingsPath,
+                      error62 instanceof Error ? error62.message : String(error62)
+                    );
+                  }
+                }
+              }
+            } else if (!options.readOnly) {
+              markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+            }
+          }
           const result = { ...defaults };
           for (const key of Object.keys(defaults)) {
             if (flatSettings[key] !== void 0) {
               result[key] = coercePersistedSettingValue(flatSettings[key]);
             }
           }
-          return this.finalizeSettings(result, applyEnvOverrides);
+          return finalize2(result);
         } catch (error62) {
           warn("[SETTINGS] Failed to load settings, using defaults:", settingsPath, error62 instanceof Error ? error62.message : String(error62));
           const defaults = this.defaultsForSettingsPath(settingsPath);
-          return this.finalizeSettings(defaults, applyEnvOverrides);
+          return finalize2(defaults);
         }
       }
     };

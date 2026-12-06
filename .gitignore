@@ -1,4 +1,6 @@
 datasets/
+# The eval's dataset loaders are source code.
+!/scripts/eval/datasets/
 node_modules
 dist/
 /dsh/lib/
@@ -79,3 +81,7 @@ tests/**/.generated/
 
 # bun test --coverage output
 coverage/
+
+# Downloaded data, embeddings and local reports from the search eval.
+/scripts/eval/.cache/
+/scripts/eval/results/

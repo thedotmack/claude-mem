@@ -20,7 +20,7 @@ export const MAX_FACT_PARTS = 64;
 /**
  * The texts embedded for one observation row, one vector each.
  *
- * Mirrors ChromaSync.formatObservationDocs / formatSummaryDocs, so the part
+ * Follows the historical Chroma field mapping, so the part
  * names equal the Chroma document id suffixes and vectors carried over from a
  * Chroma collection line up: narrative, text (legacy rows only), fact_<n>, and
  * title when none of those exist; for summaries one part per summary field.
@@ -43,7 +43,7 @@ export function observationEmbeddingParts(
   } else {
     add('narrative', metadata.narrative);
     add('text', toJsonObject(metadata.legacy).text);
-    // Blank facts are dropped before numbering, as ChromaSync numbers its
+    // Blank facts are dropped before numbering, as the previous index numbered its
     // fact documents, so part names match the Chroma ids.
     // At most MAX_FACT_PARTS, so one memory cannot ask for unbounded model work.
     const facts = (Array.isArray(metadata.facts) ? metadata.facts : [])

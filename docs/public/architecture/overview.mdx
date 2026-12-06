@@ -11,7 +11,7 @@ Claude-Mem operates as a Claude Code plugin with the following core components:
 
 1. **Plugin Hooks** - Lifecycle events (lifecycle hooks for SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFailure, Stop and SessionEnd, plus a Setup version-check), each run as a shell-free `claude-mem hook claude-code <event>` command
 2. **Worker Service** - Express HTTP API on a per-user port; processes observations via the Claude Agent SDK (or Gemini / OpenRouter)
-3. **Database Layer** - SQLite + FTS5 (and optional Chroma for semantic search)
+3. **Database Layer** - SQLite with FTS5 and an optional local vector index
 4. **Search Tools** - HTTP API + the `mem-search` skill / MCP server for progressive disclosure search
 5. **Viewer UI** - React-based real-time memory stream served by the worker
 
@@ -22,7 +22,7 @@ Claude-Mem operates as a Claude Code plugin with the following core components:
 | **Language**           | TypeScript (ES2022, ESNext modules)       |
 | **Runtime**            | Node.js 20+ and Bun ≥ 1.0                 |
 | **Database**           | SQLite 3 with bun:sqlite driver           |
-| **Vector Store**       | Chroma (optional, for semantic search)    |
+| **Vector Store**       | SQLite (optional, for semantic search)    |
 | **HTTP Server**        | Express.js 5                              |
 | **Real-time**          | Server-Sent Events (SSE)                  |
 | **UI Framework**       | React + TypeScript                        |
@@ -109,7 +109,7 @@ claude-mem/
 │   ├── sdk/                    # Claude Agent SDK integration
 │   ├── services/
 │   │   ├── worker-service.ts   # Express HTTP + SSE service (worker entry point)
-│   │   ├── sync/ChromaSync.ts  # Optional Chroma vector index
+│   │   ├── vector/VectorIndexer.ts  # Optional local vector index
 │   │   └── sqlite/             # SQLite + FTS5 storage layer
 │   ├── ui/viewer/              # React + TypeScript web viewer
 │   ├── shared/                 # Shared utilities (paths, settings defaults)
@@ -152,7 +152,7 @@ The plugin registers lifecycle hooks plus a Setup-phase `version-check.js`. Each
 - **Stop** → `hook claude-code summarize` (summary generation)
 - **SessionEnd** → `hook claude-code session-end`
 
-The runtime install (Bun, uv, `bun install`, and compiling the launcher into `~/.local/bin` or `%LOCALAPPDATA%\claude-mem\bin`) is performed by `npx claude-mem install` / `npx claude-mem update` with a visible installer spinner. For plugin-marketplace installs, the startup self-heal places the launcher, and the Setup hook (on `claude --init` / `--maintenance`) runs `bun install` when the plugin's dependencies are missing.
+The runtime install (Bun, `bun install`, and compiling the launcher into `~/.local/bin` or `%LOCALAPPDATA%\claude-mem\bin`) is performed by `npx claude-mem install` / `npx claude-mem update` with a visible installer spinner. For plugin-marketplace installs, the startup self-heal places the launcher, and the Setup hook (on `claude --init` / `--maintenance`) runs `bun install` when the plugin's dependencies are missing.
 
 See [Plugin Hooks](/architecture/hooks) for detailed hook documentation.
 

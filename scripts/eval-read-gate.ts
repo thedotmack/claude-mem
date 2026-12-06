@@ -560,8 +560,8 @@ export function armSettings(arm: Pick<EvalArm, 'port' | 'gateEnabled' | 'dataDir
     // your own transcripts and start a Claude Code agent run on your account
     // about ten seconds after boot. No eval needs it.
     CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH: 'false',
-    // Search falls back to SQLite, and no chroma-mcp process starts per arm.
-    CLAUDE_MEM_CHROMA_ENABLED: 'false',
+    // Each arm measures keyword search with semantic indexing disabled.
+    CLAUDE_MEM_SEARCH_BY_MEANING: 'false',
     CLAUDE_MEM_LOG_LEVEL: 'DEBUG',
     // The default lives under the real HOME; a missing file keeps the arm's
     // worker from ingesting transcripts you watch day to day.

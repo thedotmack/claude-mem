@@ -43,7 +43,7 @@ graph TB
 
         AGENT -->|Event-Driven| CLAUDE[Claude Agent SDK]
         CLAUDE --> SQLITE[(SQLite + FTS5)]
-        CLAUDE --> CHROMA[(Chroma Vectors)]
+        CLAUDE --> VECTORS[(SQLite Search Vectors)]
     end
 
     style EXT fill:#e1f5ff
@@ -167,7 +167,7 @@ graph TB
     H --> I["Call Claude API<br/>(compress observation)"]
     I --> J["Parse XML response"]
     J --> K["Save to SQLite<br/>(sdk_sessions table)"]
-    K --> L["Sync to Chroma<br/>(vector embeddings)"]
+    K --> L["Index saved records<br/>(local embeddings)"]
 
     style F fill:#90EE90,stroke:#2d6b2d,stroke-width:3px
     style L fill:#87CEEB,stroke:#2d5f8d,stroke-width:3px
@@ -444,7 +444,7 @@ sequenceDiagram
     participant SaveHook as save-hook.js
     participant Worker as Worker Service
     participant Agent as SDK Agent
-    participant DB as SQLite + Chroma
+    participant DB as SQLite
 
     Claude->>IDE: Uses tool: Read("/src/auth.ts")
     IDE->>SaveHook: PostToolUse hook triggered<br/>{ session_id, tool_name, tool_input, tool_response }
@@ -470,7 +470,7 @@ sequenceDiagram
         Worker->>Agent: Queue observation for processing
         Agent->>Agent: Call Claude SDK to compress<br/>observation into structured format
         Agent->>DB: Save compressed observation<br/>to sdk_sessions table
-        Agent->>DB: Sync to Chroma vector DB
+        Agent->>DB: Index the saved record
     end
 
     Note over SaveHook,DB: Total sync time: ~2ms<br/>AI processing: 1-3s (async)
@@ -525,7 +525,7 @@ Timeout: 2000ms
 4. Strips memory tags from `tool_input` and `tool_response`
 5. Queues observation for SDK agent processing
 6. SDK agent calls Claude to compress into structured observation
-7. Stores observation in database and syncs to Chroma
+7. Stores the observation in SQLite and schedules local indexing
 
 **Output**:
 ```json
@@ -572,7 +572,7 @@ sequenceDiagram
     Agent->>Agent: Call Claude SDK with prompt:<br/>"Summarize: request, investigated, learned, completed, next_steps"
     Agent->>Agent: Parse XML response
     Agent->>DB: INSERT INTO session_summaries<br/>{ session_id, request, investigated, learned, completed, next_steps }
-    Agent->>DB: Sync to Chroma (for semantic search)
+    Agent->>DB: Index the saved record for search by meaning
 
     Note over SummaryHook,DB: Total sync time: ~2ms<br/>AI summarization: 2-5s (async)
 ```

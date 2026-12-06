@@ -24,14 +24,9 @@ describe('response metadata uses the registered memory identity', () => {
         mode.loadMode('code');
         const store = new SessionStore(':memory:');
         cleanup.push(() => store.close());
-        const synced: Array<{ id: number; memorySessionId: string }> = [];
-        const chroma = {
-          async syncObservation(id: number, memorySessionId: string) { synced.push({ id, memorySessionId }); },
-          async syncSummary(id: number, memorySessionId: string) { synced.push({ id, memorySessionId }); },
-        };
         const dbManager = {
           getSessionById: (id: number) => store.getSessionById(id),
-          getSessionStore: () => store, getChromaSync: () => chroma, getCloudSync: () => null,
+          getSessionStore: () => store, getCloudSync: () => null,
         } as unknown as DatabaseManager;
         const manager = new SessionManager(dbManager);
         const sid = store.createSDKSession('registered-content', 'registered-project', 'Capture a second turn');
@@ -57,7 +52,6 @@ describe('response metadata uses the registered memory identity', () => {
           session, dbManager, manager, { sseBroadcaster: { broadcast: event => events.push(event) } }, 10, null, 'SDK');
         const stored = kind === 'observation' ? store.getObservationById(result!.observationIds[0])!
           : store.db.query('SELECT id, memory_session_id FROM session_summaries WHERE id = ?').get(result!.summaryId!) as { id: number; memory_session_id: string };
-        expect(synced).toEqual([{ id: stored.id, memorySessionId: stored.memory_session_id }]);
         if (kind === 'observation') {
           const receipt = store.getToolUsesByIds([receiptId!])[0];
           expect(receipt.observation_id).toBe(stored.id);

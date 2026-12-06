@@ -1,21 +1,12 @@
 // plan-20 step 2 — `claude-mem project merge <from> <into>` folds one project's
 // memory into another without rewriting any row, and the fold travels to every
 // device through cloud sync as a remap_project op.
-import { afterAll, afterEach, describe, expect, it, mock } from 'bun:test';
+import { afterAll, afterEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
-import * as realChromaMcpManager from '../../../src/services/sync/ChromaMcpManager.js';
 
-const realChromaMcpManagerSnapshot = { ...realChromaMcpManager };
 
-mock.module('../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ChromaMcpManager: {
-    getInstance: () => ({
-      callTool: async () => ({})
-    })
-  }
-}));
 
 import { mergeProjectInto } from '../../../src/services/infrastructure/ProjectMerge.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
@@ -28,7 +19,6 @@ afterEach(() => {
 });
 
 afterAll(() => {
-  mock.module('../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpManagerSnapshot);
 });
 
 function seed(store: SessionStore, memoryId: string, project: string): number {

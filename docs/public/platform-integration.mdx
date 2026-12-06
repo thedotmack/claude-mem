@@ -52,7 +52,6 @@ CLAUDE_MEM_MODEL=claude-haiku-4-5-20251001  # Default Claude model for observati
 CLAUDE_MEM_CONTEXT_OBSERVATIONS=50          # Observations injected at SessionStart
 CLAUDE_MEM_WORKER_PORT=                     # Optional override; default = 37700 + (uid % 100)
 CLAUDE_MEM_DATA_DIR=                        # Optional override for the data directory
-CLAUDE_MEM_PYTHON_VERSION=3.13              # Python version for chroma-mcp
 ```
 
 ### Build Commands (Local Development)
@@ -97,7 +96,7 @@ Platform Hook/Extension
   → HTTP Request to Worker (`${WORKER_BASE_URL}` — per-user, default 37700+uid%100)
     → Route Handler (SessionRoutes/DataRoutes/SearchRoutes/etc.)
       → Domain Service (SessionManager/SearchManager/DatabaseManager)
-        → Database (SQLite3 + Chroma vector DB)
+        → Database (SQLite with keyword and vector indexes)
           → SSE Broadcast (real-time UI updates)
 ```
 
@@ -111,7 +110,7 @@ Platform Hook/Extension
     Event-driven session lifecycle, message queues
   </Card>
   <Card title="SearchManager" icon="magnifying-glass">
-    Search orchestration (FTS5 + Chroma)
+    Search orchestration (FTS5 + local vectors)
   </Card>
   <Card title="SSEBroadcaster" icon="broadcast-tower">
     Server-Sent Events for real-time updates
@@ -408,6 +407,10 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
 
 <ParamField query="limit" type="number" default={20}>
   Number of results
+</ParamField>
+
+<ParamField query="orderBy" type="string" default="relevance">
+  Use `date_asc` or `date_desc` to sort query matches chronologically. Meaning search selects the nearest candidates for the query before sorting by date. The candidate count is 20 times the page end, capped at 2,000 unless the page end itself exceeds 2,000.
 </ParamField>
 
 <ParamField query="project" type="string">

@@ -2,7 +2,7 @@ import { logger } from '../../utils/logger.js';
 
 /**
  * Parse a stored observation `facts` or `concepts` column into the list
- * Chroma indexes. Columns outside the JSON-array contract (#3423: CJK text
+ * search and corpus indexes. Columns outside the JSON-array contract (#3423: CJK text
  * stored as a plain string) become one entry instead of being dropped.
  * Backfill and the replica forward both parse through here, so a revised row
  * gets the same fragments backfill indexed.
@@ -22,7 +22,7 @@ export function parseStringListField(
   try {
     const parsed = JSON.parse(rawValue);
     if (!Array.isArray(parsed)) {
-      logger.warn('CHROMA_SYNC', 'Expected JSON array in observation list field, using plain string fallback', {
+      logger.warn('DB', 'Expected JSON array in observation list field, using plain string fallback', {
         fieldName,
         rowId,
         parsedType: typeof parsed,
@@ -34,7 +34,7 @@ export function parseStringListField(
     }
     return parsed.filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
   } catch (error) {
-    logger.warn('CHROMA_SYNC', 'Malformed observation list field, using plain string fallback', {
+    logger.warn('DB', 'Malformed observation list field, using plain string fallback', {
       fieldName,
       rowId,
       errorName: error instanceof Error ? error.name : 'NonError',

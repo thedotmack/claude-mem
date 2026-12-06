@@ -45,7 +45,10 @@ import { productionAutoUpdateSwitchReaders } from '../../services/auto-update/au
 import { InvalidWorkerUrlError } from '../../shared/worker-url.js';
 import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
-import { getBunVersion, getUvVersion, isInstallCurrent } from '../install/setup-runtime.js';
+import { inspectLegacyChroma } from './chroma-cleanup.js';
+import { readableBytes } from '../utils/format-bytes.js';
+import { isMeaningSearchState, meaningSearchNotice, type MeaningSearchStatus } from '../../ui/meaning-search-state.js';
+import { getBunVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
 import { getCredential } from '../../shared/EnvManager.js';
 import { buildKeyPool } from '../../shared/api-key-pool.js';
@@ -56,7 +59,6 @@ import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sit
 import { checkTreeSitterCliLoadable, resolveTreeSitterBinPathFor, TREE_SITTER_CLI_PATH_WORKAROUND } from '../../services/smart-file-read/tree-sitter-bin-path.js';
 import { DB_FILENAME, resolveDataDir } from '../../shared/paths.js';
 import { paths } from '../../shared/paths.js';
-import { findOrphanedChromaRoots, readProcessTablePosix } from '../../supervisor/orphan-chroma-sweep.js';
 import { isPidAlive } from '../../supervisor/process-registry.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
@@ -102,36 +104,12 @@ export interface CheckResult {
   required: boolean;
 }
 
-/** The worker's `health.chroma` block from /api/admin/doctor. */
-interface ChromaCrashState {
-  count: number;
-  lastExit: {
-    timestamp: string;
-    code: number | null;
-    signal: string | null;
-  } | null;
-  chromaMcpVersion: string;
-  dependencyOverrides: string[];
-  /** uvx prewarm circuit breaker (#4108); absent from older workers. */
-  prewarm?: {
-    consecutiveFailures: number;
-    state: 'ok' | 'paused' | 'stopped';
-  };
-  /** A collection dropped as corrupt and rebuilt from SQLite (#3202); absent from older workers. */
-  collectionDrop?: {
-    collection: string;
-    droppedAt: string;
-    documentCount: number | null;
-    error: string;
-  } | null;
-}
-
-function probeVersion(bin: 'bun' | 'uv'): string | null {
+function probeBunVersion(): string | null {
   try {
-    return bin === 'bun' ? getBunVersion() : getUvVersion();
+    return getBunVersion();
   } catch (error) {
     const err = error instanceof Error ? error : new Error(String(error));
-    console.warn(`[doctor] Failed to probe \`${bin} --version\`:`, err);
+    console.warn(`[doctor] Failed to probe \`bun --version\`:`, err);
     return null;
   }
 }
@@ -167,47 +145,12 @@ async function probeWorkerHealth(workerUrl: string): Promise<{
   return { status: 'warn', detail: `reachable but unhealthy (HTTP ${res.status}) at ${workerUrl}`, workerUrl };
 }
 
-function isChromaCrashState(value: unknown): value is ChromaCrashState {
-  if (!value || typeof value !== 'object') return false;
-  const state = value as Partial<ChromaCrashState>;
-  return typeof state.count === 'number' && Number.isInteger(state.count) && state.count >= 0 && Array.isArray(state.dependencyOverrides)
-    && typeof state.chromaMcpVersion === 'string'
-    && (state.lastExit === null || (typeof state.lastExit === 'object' && state.lastExit !== null
-      && typeof state.lastExit.timestamp === 'string'
-      && (typeof state.lastExit.code === 'number' || state.lastExit.code === null)
-      && (typeof state.lastExit.signal === 'string' || state.lastExit.signal === null)))
-    && (state.prewarm === undefined || (typeof state.prewarm === 'object' && state.prewarm !== null
-      && typeof state.prewarm.consecutiveFailures === 'number'
-      && ['ok', 'paused', 'stopped'].includes(state.prewarm.state)))
-    && (state.collectionDrop === undefined || state.collectionDrop === null
-      || (typeof state.collectionDrop === 'object'
-        && typeof state.collectionDrop.collection === 'string'
-        && typeof state.collectionDrop.droppedAt === 'string'
-        && (typeof state.collectionDrop.documentCount === 'number' || state.collectionDrop.documentCount === null)));
-}
-
-/**
- * The direct child is uvx, not python, so a crash in chroma-mcp (e.g. a
- * SIGSEGV in the engine) usually reaches the worker as uvx's exit code; a
- * signal only shows when uvx itself was killed.
- */
-function describeChromaExit(lastExit: NonNullable<ChromaCrashState['lastExit']>): string {
-  return lastExit.signal ? `signal ${lastExit.signal}` : `exit code ${lastExit.code ?? 'unknown'}`;
-}
-
 /** The `health` block of the worker's loopback-only /api/admin/doctor. */
 export interface WorkerDoctorHealth {
-  chroma?: unknown;
+  meaningSearch?: Partial<MeaningSearchStatus>;
   dependencies?: WorkerDependencyHealthPayload;
 }
 
-/**
- * One read of /api/admin/doctor. `npx doctor` reads two blocks from it (Chroma
- * and dependency health), so it fetches once here and hands the same payload to
- * both helpers below, instead of paying the 3 s timeout twice when the worker
- * answers /api/health but stalls on /api/admin/doctor. (A stopped worker never
- * gets here: probeWorkerHealth fails first and the doctor skips both blocks.)
- */
 export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<WorkerDoctorHealth | null> {
   try {
     const response = await fetch(`${workerUrl}/api/admin/doctor`, withWorkerAuth({
@@ -222,58 +165,6 @@ export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<Worker
     // Diagnostics are optional and must not change worker health status.
     return null;
   }
-}
-
-/**
- * Warn rows from the `health.chroma` block. These are optional: a missing or
- * malformed payload yields no rows and never changes the worker's own status.
- */
-export function chromaChecksFromDoctorHealth(health: WorkerDoctorHealth | null): CheckResult[] {
-  try {
-    const chroma = health?.chroma;
-    return isChromaCrashState(chroma) ? chromaDiagnosticChecks(chroma) : [];
-  } catch {
-    // Diagnostics are optional and must not change worker health status.
-    return [];
-  }
-}
-
-/** Chroma warn rows, reading /api/admin/doctor in one request when called alone. */
-export async function probeChromaDiagnostics(workerUrl: string): Promise<CheckResult[]> {
-  return chromaChecksFromDoctorHealth(await fetchWorkerDoctorHealth(workerUrl));
-}
-
-/** Warn rows for the worker's Chroma child exits and prewarm breaker, if any. */
-function chromaDiagnosticChecks(chroma: ChromaCrashState): CheckResult[] {
-  const checks: CheckResult[] = [];
-  if (chroma.count > 0 && chroma.lastExit) {
-    checks.push({
-      name: 'Chroma child exits',
-      status: 'warn',
-      detail: `${chroma.count} unexpected exit(s) since the worker started, last by ${describeChromaExit(chroma.lastExit)} at ${chroma.lastExit.timestamp}; chroma-mcp ${chroma.chromaMcpVersion}; overrides: ${chroma.dependencyOverrides.join(', ')}`,
-      required: false,
-    });
-  }
-  if (chroma.prewarm && chroma.prewarm.state !== 'ok') {
-    checks.push({
-      name: 'Chroma prewarm',
-      status: 'warn',
-      detail: chroma.prewarm.state === 'stopped'
-        ? `stopped after ${chroma.prewarm.consecutiveFailures} consecutive uvx failures — fix uv or free disk space, then run \`npx claude-mem restart\``
-        : `paused after ${chroma.prewarm.consecutiveFailures} consecutive uvx failures; retrying with a growing cooldown`,
-      required: false,
-    });
-  }
-  if (chroma.collectionDrop) {
-    const drop = chroma.collectionDrop;
-    checks.push({
-      name: 'Chroma collection',
-      status: 'warn',
-      detail: `${drop.collection} had a corrupt HNSW segment and was dropped at ${drop.droppedAt} (${drop.documentCount ?? 'unknown'} documents); it is being rebuilt from SQLite, so semantic search results are incomplete until that finishes`,
-      required: false,
-    });
-  }
-  return checks;
 }
 
 export interface WorkerDependencyStatusPayload {
@@ -307,8 +198,7 @@ export function dependencyChecksFromDoctorHealth(
     }
     return workerDependencyChecks(deps.statuses, codexDetected, codexOnPath, codexPath);
   } catch {
-    // Diagnostics are optional and must not change worker health status. A
-    // malformed dependencies block must not hide the Chroma rows either.
+    // Diagnostics are optional and must not change worker health status.
     return [];
   }
 }
@@ -334,10 +224,10 @@ export async function workerDoctorHealthChecks(
   codexDetected: boolean = false,
   codexOnPath: boolean = false,
   codexPath?: string | null,
-): Promise<{ chroma: CheckResult[]; dependencies: CheckResult[] }> {
+): Promise<{ search: CheckResult[]; dependencies: CheckResult[] }> {
   const health = await fetchWorkerDoctorHealth(workerUrl);
   return {
-    chroma: chromaChecksFromDoctorHealth(health),
+    search: meaningSearchChecks(health?.meaningSearch),
     dependencies: dependencyChecksFromDoctorHealth(health, codexDetected, codexOnPath, codexPath),
   };
 }
@@ -366,44 +256,6 @@ export function workerDependencyChecks(
       required: false,
     };
   });
-}
-
-async function probeChromaCensus(): Promise<CheckResult> {
-  const name = 'Chroma processes';
-  if (IS_WINDOWS) {
-    return { name, status: 'ok', detail: 'not checked on Windows', required: false };
-  }
-  let registered = 0;
-  try {
-    const registryPath = paths.supervisorRegistry();
-    if (existsSync(registryPath)) {
-      const raw = JSON.parse(readFileSync(registryPath, 'utf-8')) as { processes?: Record<string, { type?: string }> };
-      registered = Object.values(raw.processes ?? {}).filter((p) => p.type === 'chroma').length;
-    }
-  } catch {
-    // unreadable registry: report from the process table alone
-  }
-  try {
-    const rows = await readProcessTablePosix();
-    const { roots, orphans } = findOrphanedChromaRoots(rows, { isAlive: isPidAlive, selfPid: process.pid });
-    const detail = `${roots.length} live chroma-mcp tree(s), ${registered} registered, ${orphans.length} orphaned`;
-    if (orphans.length > 0) {
-      return {
-        name,
-        status: 'warn',
-        detail: `${detail} — orphans are reaped at the next worker start (claude-mem worker restart)`,
-        required: false,
-      };
-    }
-    return { name, status: 'ok', detail, required: false };
-  } catch (error) {
-    return {
-      name,
-      status: 'warn',
-      detail: `could not read the process table: ${error instanceof Error ? error.message : String(error)}`,
-      required: false,
-    };
-  }
 }
 
 const MISSING_DEPENDENCIES_SHOWN = 5;
@@ -1211,13 +1063,6 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
 export const DATABASE_WAL_STEADY_STATE_BYTES = 4 * 1024 * 1024;
 const DATABASE_WAL_WARN_BYTES = 64 * DATABASE_WAL_STEADY_STATE_BYTES;
 
-function readableBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
-}
-
 /**
  * The database file and its WAL sidecars. Reads metadata only: the worker may
  * hold the database open and doctor must never mutate or lock it. A WAL past
@@ -1326,26 +1171,45 @@ export function settingsFileCheck(settingsPath: string, settings: CloudSyncSetti
   return { name, status: sync.refused ? 'warn' : 'ok', detail: `valid JSON · ${sync.text}`, required: false };
 }
 
+export async function legacyChromaCheck(dataDir: string): Promise<CheckResult | null> {
+  const name = 'Legacy Chroma index';
+  try {
+    const index = await inspectLegacyChroma(dataDir);
+    if (!index) return null;
+    return {
+      name, status: 'warn', required: false,
+      detail: `${index.size} at ${index.directory}. To remove it, run \`npx claude-mem cleanup --chroma\``,
+    };
+  } catch (error) {
+    return { name, status: 'warn', required: false, detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function meaningSearchChecks(status: Partial<MeaningSearchStatus> | undefined): CheckResult[] {
+  if (!isMeaningSearchState(status?.state) || typeof status.indexed !== 'number' || typeof status.total !== 'number') return [];
+  const { state, indexed, total, reason } = status;
+  const notice = meaningSearchNotice({ state, indexed, total });
+  return [{
+    name: 'Search by meaning',
+    status: state === 'unavailable' ? 'warn' : 'ok',
+    detail: state === 'unavailable' && typeof reason === 'string' && reason ? `${notice} ${reason}` : notice,
+    required: false,
+  }];
+}
+
 export async function runDoctorCommand(): Promise<void> {
   const checks: CheckResult[] = [];
   const dataDir = resolveDataDir();
 
   // 1. Bun (required — hooks run on Bun).
-  const bunVersion = probeVersion('bun');
+  const bunVersion = probeBunVersion();
   checks.push(bunRuntimeCheck(bunVersion));
-
-  // 2. uv (warn-only — only needed for vector search).
-  const uvVersion = probeVersion('uv');
-  checks.push({
-    name: 'uv (vector search)',
-    status: uvVersion ? 'ok' : 'warn',
-    detail: uvVersion ? uvVersion : 'not found — vector/semantic search disabled until installed',
-    required: false,
-  });
 
   // 3. The local database and its WAL sidecars. Informational: the worker owns
   // the file, and a large WAL is a checkpoint that has not run, not corruption.
   checks.push(databaseFileCheck(join(dataDir, DB_FILENAME)));
+  const legacyIndex = await legacyChromaCheck(dataDir);
+  if (legacyIndex) checks.push(legacyIndex);
 
   // 3. Plugin installed: the root the worker spawns from (the shared
   // resolveWorkerScript() oracle — cache, marketplace, or dev checkout), with
@@ -1471,7 +1335,7 @@ export async function runDoctorCommand(): Promise<void> {
 
   let workerStatus: CheckStatus = 'fail';
   let workerDetail = '';
-  let chromaChecks: CheckResult[] = [];
+  let searchChecks: CheckResult[] = [];
   let dependencyChecks: CheckResult[] = [];
   try {
     const workerUrl = getWorkerBaseUrl({ readOnly: true });
@@ -1482,7 +1346,7 @@ export async function runDoctorCommand(): Promise<void> {
     // One read of /api/admin/doctor feeds both blocks, so a worker that answers
     // /api/health but stalls on /api/admin/doctor costs one 3 s timeout, not two.
     const doctorChecks = await workerDoctorHealthChecks(worker.workerUrl, codexAvailable, codexOnPath, codexPath);
-    chromaChecks = doctorChecks.chroma;
+    searchChecks = doctorChecks.search;
     dependencyChecks = doctorChecks.dependencies;
   } catch (error: unknown) {
     if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) workerDetail = error.message;
@@ -1494,7 +1358,7 @@ export async function runDoctorCommand(): Promise<void> {
     detail: workerDetail,
     required: false, // worker can be intentionally stopped; don't hard-fail
   });
-  checks.push(...chromaChecks);
+  checks.push(...searchChecks);
   checks.push(...dependencyChecks);
 
   // 5b. Observer provider and CLI reachability (#5359).
@@ -1624,11 +1488,6 @@ export async function runDoctorCommand(): Promise<void> {
 
   const icon = (s: CheckStatus): string =>
     s === 'ok' ? styleText('green', '✓') : s === 'warn' ? styleText('yellow', '!') : styleText('red', '✗');
-
-  // Chroma process census (#3905): live chroma-mcp trees against supervisor registry rows.
-  // Anything other than one tree per row is the orphan leak. Read-only: the registry file is
-  // parsed directly rather than through ProcessRegistry, whose initialize() prunes and persists.
-  checks.push(await probeChromaCensus());
 
   console.log(styleText('bold', '\nclaude-mem doctor\n'));
   // A detail of several lines (the Auto-update row) continues under its first line.

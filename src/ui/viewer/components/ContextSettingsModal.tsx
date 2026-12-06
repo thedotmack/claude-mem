@@ -1,5 +1,6 @@
 import { OPENAI_COMPAT_REASONING_EFFORTS, QUOTA_FALLBACK_OPTIONS, type QuotaFallbackOption } from '../../provider-options.js';
-import React, { useState, useCallback, useId, useLayoutEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useId, useLayoutEffect, useRef } from 'react';
+import { isMeaningSearchState, MEANING_SEARCH_STATE_WORDS, type MeaningSearchStatus } from '../../meaning-search-state';
 import { useI18n, interpolate, getLocale } from '../../i18n';
 import { translateSettingsStatus } from '../../i18n/errors';
 import type { SaveOutcome, SaveStatus } from '../hooks/useSettings';
@@ -12,6 +13,7 @@ import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon, EyeIcon, EyeOffIcon, LockIcon, WarningIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { DEFAULT_SETTINGS } from '../constants/settings';
+import { API_ENDPOINTS } from '../constants/api';
 import { isClaudeMemObserverBaseUrl } from '../utils/observer-endpoint';
 import { claudeProviderOptionLabel } from '../utils/claude-auth-method';
 import { OPENAI_COMPAT_PRESET_OPTIONS, openAICompatPresetOption } from '../constants/openai-compat-presets';
@@ -169,7 +171,52 @@ function ReadOnlyInput({ control, value, placeholder }: { control: FieldControl;
   );
 }
 
-/** An on/off setting: the switch says On or Off in words beside its track, not by colour and position only. */
+function MeaningSearchStatusLine() {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<MeaningSearchStatus | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refresh() {
+      try {
+        const response = await fetch(API_ENDPOINTS.SEARCH_STATUS, { signal: controller.signal });
+        if (!response.ok) throw new Error('Search status request failed');
+        const next: MeaningSearchStatus = await response.json();
+        if (!isMeaningSearchState(next.state)) throw new Error('Invalid search state');
+        if (controller.signal.aborted) return;
+        setStatus(next);
+        setFailed(false);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(refresh, 2000);
+      }
+    }
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, []);
+
+  return (
+    <p className="toggle-description" role="status">
+      {failed && t('Search status could not be loaded')}
+      {!failed && !status && t('Loading')}
+      {!failed && status && <>
+        {t(MEANING_SEARCH_STATE_WORDS[status.state])}
+        {status.state !== 'off' && status.total > 0 && <> · {interpolate(t('{indexed} of {total} records indexed'), {
+          indexed: formatCount(status.indexed),
+          total: formatCount(status.total),
+        })}</>}
+      </>}
+    </p>
+  );
+}
+
+/** An on/off setting: the switch says On or Off in words beside its track. */
 function ToggleSwitch({ id, label, description, checked, onChange }: {
   id: string;
   label: string;
@@ -888,6 +935,14 @@ export function SettingsPage({
             </>)}
 
             {panel('advanced', <>
+              <ToggleSwitch
+                id={`${idPrefix}-search-by-meaning`}
+                label={t('Search by meaning')}
+                description={t('Restart the worker after saving to apply this setting.')}
+                checked={formState.CLAUDE_MEM_SEARCH_BY_MEANING !== 'false'}
+                onChange={() => toggleBoolean('CLAUDE_MEM_SEARCH_BY_MEANING')}
+              />
+              {activeSection === 'advanced' && <MeaningSearchStatusLine />}
               <FormField
                 label={t('My Work summary provider')}
                 help={t('Generated card wording uses this endpoint. Empty uses OpenRouter only when it is the primary observer provider; any other endpoint, or a fallback key, is not used unless you select its provider here. Explicit provider selection may incur that provider\'s usual charges.')}

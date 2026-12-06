@@ -1,4 +1,6 @@
-export const settingsRu: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsRu: Record<string, string> & MeaningSearchTranslations = {
   'never': 'никогда',
   'Loading backup status...': 'Загрузка статуса резервной копии…',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Резервное копирование не запущено. Включите автоматические снапшоты, сохраните и перезапустите воркер.',
@@ -29,6 +31,16 @@ export const settingsRu: Record<string, string> = {
   'Status': 'Статус',
   'Restore from a snapshot:': 'Восстановить из снапшота:',
   'Advanced': 'Дополнительно',
+  'Search by meaning': 'Поиск по смыслу',
+  'Restart the worker after saving to apply this setting.': 'После сохранения перезапустите воркер, чтобы применить эту настройку.',
+  '{indexed} of {total} records indexed': 'Проиндексировано записей: {indexed} из {total}',
+  'Search status could not be loaded': 'Не удалось загрузить состояние поиска',
+  'Search by meaning is off': 'Поиск по смыслу выключен',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'Поиск по смыслу запускается по запросу',
+  'Installing the search model runtime': 'Устанавливается среда выполнения модели поиска',
+  'Search by meaning is getting ready': 'Поиск по смыслу готовится к работе',
+  'Search by meaning is ready': 'Поиск по смыслу готов к работе',
+  'Search by meaning is unavailable': 'Поиск по смыслу недоступен',
   'AI provider and model selection': 'Выбор AI-провайдера и модели',
   'AI Provider': 'AI-провайдер',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': 'Выберите провайдера, который генерирует наблюдения: Claude (через Agent SDK), Gemini (через REST API), OpenRouter (его же использует наблюдатель claude-mem), Codex (ваша подписка ChatGPT) или любой OpenAI-совместимый эндпоинт',

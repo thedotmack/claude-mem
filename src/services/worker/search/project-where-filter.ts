@@ -17,20 +17,3 @@ export function projectReadKeysFor(
   const requested = scopedProjects({ projects: [...(typeof project === 'string' ? [project] : []), ...parseProjectList(projects)] });
   return requested.length > 0 ? sessionStore.getProjectReadKeys(requested) : [];
 }
-
-/**
- * Chroma where-filter for a set of read keys (see projectReadKeysFor): the
- * row's own key or the project it was merged into. Chroma compares metadata
- * exactly, so the keys already list every stored spelling (#3531). Every
- * Chroma search path scopes projects through this one filter, so semantic
- * results never disagree with the SQLite rows they are hydrated from.
- */
-export function buildProjectWhereFilter(readKeys: string[]): Record<string, unknown> {
-  const match = readKeys.length === 1 ? readKeys[0] : { $in: readKeys };
-  return {
-    $or: [
-      { project: match },
-      { merged_into_project: match }
-    ]
-  };
-}

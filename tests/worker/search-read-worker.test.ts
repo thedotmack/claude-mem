@@ -1,3 +1,4 @@
+import { fixedVectorSearch, rankedHits } from '../helpers/vector-search.js';
 import { describe, expect, it, mock } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { spawn } from 'node:child_process';
@@ -143,7 +144,7 @@ describe('SearchManager keyword-read delegation', () => {
     expect(result.observations).toEqual([sentinel]);
   });
 
-  it('propagates a later context-reader failure for an export and keeps ordinary search best effort', async () => {
+  it('propagates a later context-reader failure for an export and labels partial ordinary results', async () => {
     const manager = managerWith({
       searchObservations: async () => [sentinel],
       searchSessions: async () => { throw new Error('context reader unavailable'); },
@@ -152,9 +153,10 @@ describe('SearchManager keyword-read delegation', () => {
     await expect(manager.search({ query: 'needle', format: 'export' })).rejects.toThrow('context reader unavailable');
     const regular = await manager.search({ query: 'needle', format: 'json' });
     expect(regular.observations).toEqual([sentinel]);
+    expect(regular.keywordFailures).toEqual([{ category: 'sessions', message: expect.stringContaining('context reader unavailable') }]);
   });
 
-  it('resolves with empty results when the read worker rejects, matching the inline failure catch', async () => {
+  it('reports a typed search error for both a rejected worker read and an inline read failure', async () => {
     const rejectingReader = {
       searchObservations: async () => { throw new Error('Context reader queue is full'); },
       searchSessions: async () => [],
@@ -166,13 +168,12 @@ describe('SearchManager keyword-read delegation', () => {
       searchUserPrompts: () => [],
     };
 
-    const viaWorker = await managerWith(rejectingReader, { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) })
-      .search({ query: 'zen garden', format: 'json' });
-    const viaInline = await managerWith(null, throwingInline).search({ query: 'zen garden', format: 'json' });
-
-    expect(viaWorker.totalResults).toBe(0);
-    expect(viaWorker.observations).toEqual([]);
-    expect(viaInline.totalResults).toBe(0);
+    const viaWorker = managerWith(rejectingReader, { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) });
+    const viaInline = managerWith(null, throwingInline);
+    for (const manager of [viaWorker, viaInline]) {
+      await expect(manager.search({ query: 'zen garden', format: 'json' }))
+        .rejects.toMatchObject({ code: 'KEYWORD_SEARCH_FAILED' });
+    }
   });
 
   it('propagates read-worker rejections from the date-ordered merge like inline throws', async () => {
@@ -182,12 +183,7 @@ describe('SearchManager keyword-read delegation', () => {
       files_read: '[]', files_modified: '[]', prompt_number: 1, discovery_tokens: 0,
       created_at: new Date().toISOString(), created_at_epoch: Date.now(),
     };
-    const chromaSync = {
-      queryChroma: mock(() => Promise.resolve({
-        ids: [observation.id], distances: [0.1],
-        metadatas: [{ sqlite_id: observation.id, doc_type: 'observation', project: 'searchproj', created_at_epoch: observation.created_at_epoch }],
-      })),
-    };
+    const vectors = fixedVectorSearch(rankedHits('observation', [observation.id]));
     const sessionStore = {
       getProjectReadKeys: (projects: string[]) => projects,
       getObservationsByIds: mock(() => [observation]),
@@ -200,9 +196,9 @@ describe('SearchManager keyword-read delegation', () => {
       searchUserPrompts: async () => [],
     };
     const manager = new SearchManager(
-      { searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
+      { getVectorScopeIds: () => undefined, searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []) } as any,
       sessionStore as any,
-      chromaSync as any,
+      vectors,
       {} as any, {} as any, undefined, rejectingReader,
     );
 

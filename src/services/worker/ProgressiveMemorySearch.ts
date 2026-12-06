@@ -33,7 +33,7 @@ export class ProgressiveMemorySearch {
         // Hydrate the backend's whole first candidate window, not just `limit`
         // rows: the title rerank below must see a weaker-ranked exact match
         // before the index is cut to `limit` (#4865).
-        const candidateLimit = Math.max(limit, SEARCH_CONSTANTS.CHROMA_BATCH_SIZE);
+        const candidateLimit = Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES);
         const result = await this.searchManager.search({ query, project, projects, limit: candidateLimit, format: 'json' });
         const terms = [...new Set(query.normalize('NFC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])];
         const categories: Array<[MemoryIndexRow['kind'], StoredRow[]]> = [

@@ -1,4 +1,6 @@
-export const settingsPtBr: Record<string, string> = {
+import { MEANING_SEARCH_STATE_WORDS, type MeaningSearchTranslations } from '../meaning-search-state';
+
+export const settingsPtBr: Record<string, string> & MeaningSearchTranslations = {
   'never': 'nunca',
   'Loading backup status...': 'Carregando o status do backup...',
   'Backups are not running. Turn on automatic snapshots, save, and restart the worker.': 'Os backups estão desativados. Ative as cópias automáticas, salve e reinicie o worker.',
@@ -29,6 +31,16 @@ export const settingsPtBr: Record<string, string> = {
   'Status': 'Status',
   'Restore from a snapshot:': 'Restaurar a partir de uma cópia:',
   'Advanced': 'Avançado',
+  'Search by meaning': 'Busca por significado',
+  'Restart the worker after saving to apply this setting.': 'Após salvar, reinicie o worker para aplicar esta configuração.',
+  '{indexed} of {total} records indexed': '{indexed} de {total} registros indexados',
+  'Search status could not be loaded': 'Não foi possível carregar o status da busca',
+  'Search by meaning is off': 'A busca por significado está desativada',
+  [MEANING_SEARCH_STATE_WORDS.standby]: 'A busca por significado inicia sob demanda',
+  'Installing the search model runtime': 'Instalando o ambiente de execução do modelo de busca',
+  'Search by meaning is getting ready': 'Preparando a busca por significado',
+  'Search by meaning is ready': 'A busca por significado está pronta',
+  'Search by meaning is unavailable': 'A busca por significado está indisponível',
   'AI provider and model selection': 'Seleção do provedor de IA e do modelo',
   'AI Provider': 'Provedor de IA',
   'Choose the provider that generates observations: Claude (via Agent SDK), Gemini (via REST API), OpenRouter (also used by the claude-mem observer), Codex (your ChatGPT subscription), or any OpenAI-compatible endpoint': 'Escolha o provedor que gera as observações: Claude (via Agent SDK), Gemini (via API REST), OpenRouter (também usado pelo observador do claude-mem), Codex (com sua assinatura do ChatGPT) ou qualquer endpoint compatível com OpenAI',

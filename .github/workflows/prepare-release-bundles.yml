@@ -67,8 +67,8 @@ jobs:
             claude-mem-{cursor,grok-bot}/.cursor-plugin/plugin.json openclaw/openclaw.plugin.json dsh/package.json
             plugin/.{claude,codex,devin,qoder}-plugin/plugin.json plugin/package.json plugin/bun.lock
             plugin/server-runtime/package.json
-            plugin/scripts/{worker-service,hook-service,mcp-server,server-service,transcript-watcher}.cjs{,.map}
-            plugin/scripts/{claude-mem-launcher,ensure-launcher,context-generator,context-read-worker,work-view-read-worker}.cjs{,.map}
+            plugin/scripts/{worker-service,worker-dependencies,hook-service,mcp-server,server-service,transcript-watcher}.cjs{,.map}
+            plugin/scripts/{claude-mem-launcher,ensure-launcher,context-generator,context-read-worker,work-view-read-worker,embedding-host}.cjs{,.map}
             plugin/sqlite/{SessionStore,observations/files}.js{,.map} plugin/hooks/hooks-module.js
             plugin/ui/{viewer-bundle.js,viewer.html} 'plugin/ui/work-view/**' 'plugin/ui/assets/fonts/*' 'plugin/ui/icon-thick-*.svg'
             plugin/skills/how-it-works/onboarding-explainer.md plugin/skills/request-progress/scripts/request-groups.mjs

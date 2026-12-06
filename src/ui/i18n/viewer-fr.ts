@@ -141,7 +141,6 @@ export const viewerFr: Record<string, string> = {
   'Parser': 'Analyseur',
   'System': 'Système',
   'Session': 'Session',
-  'Chroma': 'Chroma',
   'Other': 'Autres',
   'Select none': 'Tout désélectionner',
   'Select all': 'Tout sélectionner',

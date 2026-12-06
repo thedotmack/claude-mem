@@ -1,0 +1,161 @@
+import type { EmbeddingService } from '../../../vector/EmbeddingService.js';
+import type { VectorCache } from '../../../vector/VectorCache.js';
+import type { VectorIndexer } from '../../../vector/VectorIndexer.js';
+import { DOC_KINDS, type DocKind } from '../../../vector/doc-kind.js';
+import type { MeaningSearchStatus } from '../../../../ui/meaning-search-state.js';
+import { scoreQuantized } from '../../../vector/quantize.js';
+import { logger } from '../../../../utils/logger.js';
+import { MeaningSearchUnavailableError } from '../errors.js';
+
+const CHROMA_OVERFETCH_FACTOR = 20;
+const CHROMA_OVERFETCH_CAP = 2000;
+export const DEFAULT_SEMANTIC_PAGE_END = 100;
+
+/** Keep the Chroma over-fetch budget, including requests larger than the cap. */
+export function semanticPageCandidateCount(pageEnd: number): number {
+  return Math.max(pageEnd, Math.min(pageEnd * CHROMA_OVERFETCH_FACTOR, CHROMA_OVERFETCH_CAP));
+}
+
+export interface VectorSearchScope {
+  kinds: readonly DocKind[];
+  allowedIds?: ReadonlyMap<DocKind, { has(id: number): boolean }>;
+}
+
+export interface VectorSearchHit {
+  kind: DocKind;
+  id: number;
+  similarity: number;
+  distance: number;
+}
+
+export interface VectorSearchSource {
+  /** Return up to k ranked hits for each requested kind. */
+  searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]>;
+  status(): MeaningSearchStatus;
+}
+
+export class VectorSearchStrategy implements VectorSearchSource {
+  private coldQuery: Promise<Float32Array> | undefined;
+
+  constructor(private readonly options: {
+    cache: VectorCache;
+    model: string;
+    embeddings: Pick<EmbeddingService, 'embedQuery' | 'state' | 'onStateChange' | 'unavailableReason'>;
+    indexer: Pick<VectorIndexer, 'progress' | 'observeChanges' | 'unavailableReason'>;
+    timeoutMs?: number;
+  }) {
+    options.embeddings.onStateChange(state => {
+      if (state !== 'ready') options.cache.drop();
+    });
+  }
+
+  status(): MeaningSearchStatus {
+    const { embeddings, indexer, model } = this.options;
+    let progress: ReturnType<VectorIndexer['progress']>;
+    try {
+      progress = this.readIndex(() => indexer.progress());
+    } catch (error) {
+      if (!(error instanceof MeaningSearchUnavailableError)) throw error;
+      return { state: 'unavailable', indexed: 0, total: 0, model, reason: error.message };
+    }
+    const { indexed, total } = progress;
+    const reason = embeddings.unavailableReason() ?? indexer.unavailableReason();
+    const embeddingState = embeddings.state();
+    const state = reason ? 'unavailable' : embeddingState === 'ready' && indexed < total ? 'loading' : embeddingState;
+    return { state, indexed, total, model, ...(reason && { reason }) };
+  }
+
+  private async embedWithinBudget(query: string): Promise<Float32Array> {
+    const { embeddings } = this.options;
+    const state = embeddings.state();
+    if (state === 'unavailable') {
+      throw new MeaningSearchUnavailableError(embeddings.unavailableReason() ?? 'Search model unavailable');
+    }
+    if (state !== 'ready' && this.coldQuery) {
+      throw new MeaningSearchUnavailableError('The search model is still loading');
+    }
+    const pending = embeddings.embedQuery(query).catch((error: unknown) => {
+      throw new MeaningSearchUnavailableError(error instanceof Error ? error.message : String(error));
+    });
+    if (state !== 'ready') {
+      this.coldQuery = pending;
+      void pending.then(
+        () => { this.coldQuery = undefined; },
+        () => { this.coldQuery = undefined; },
+      );
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([pending, new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new MeaningSearchUnavailableError('Search model exceeded the query deadline', true)),
+          this.options.timeoutMs ?? 2_500);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async searchByMeaning(query: string, scope: VectorSearchScope, k: number): Promise<VectorSearchHit[]> {
+    const limit = Math.trunc(k);
+    if (!query.trim() || !(limit > 0) || scope.kinds.length === 0) return [];
+    this.readIndex(() => this.options.indexer.observeChanges());
+    this.assertIndexAvailable();
+    const vector = await this.embedWithinBudget(query);
+    this.assertIndexAvailable();
+    const matrices = this.readIndex(() => this.options.cache.snapshot());
+
+    const byKind = DOC_KINDS.map(() => ({
+      hits: [] as VectorSearchHit[],
+      worstKept: undefined as VectorSearchHit | undefined,
+    }));
+    const compareHits = (a: VectorSearchHit, b: VectorSearchHit) => b.similarity - a.similarity || b.id - a.id;
+    const kinds = new Set(scope.kinds);
+    for (const matrix of matrices) {
+      if (vector.length !== matrix.dims) throw new MeaningSearchUnavailableError('Search model dimensions do not match the index');
+      let i = 0;
+      // Chunks for the same document are adjacent in the matrix.
+      while (i < matrix.ids.length) {
+        const id = matrix.ids[i];
+        const kindIndex = matrix.kinds[i];
+        const kind = DOC_KINDS[kindIndex];
+        const allowedIds = scope.allowedIds?.get(kind);
+        const allowed = kinds.has(kind) && (allowedIds === undefined || allowedIds.has(id));
+        let similarity = -Infinity;
+        do {
+          if (allowed) {
+            const score = scoreQuantized(vector, matrix.values, i * matrix.dims, matrix.dims, matrix.scales[i]);
+            similarity = Math.max(similarity, score);
+          }
+          i++;
+        } while (i < matrix.ids.length && matrix.ids[i] === id && matrix.kinds[i] === kindIndex);
+        if (!allowed) continue;
+        const bucket = byKind[kindIndex];
+        const { hits, worstKept } = bucket;
+        if (worstKept && (similarity < worstKept.similarity || (similarity === worstKept.similarity && id <= worstKept.id))) continue;
+        hits.push({ kind, id, similarity, distance: 1 - similarity });
+        // Score every document, but sort only the contenders for the top K of its kind.
+        if (hits.length === 2 * limit) {
+          hits.sort(compareHits);
+          hits.length = limit;
+          bucket.worstKept = hits[limit - 1];
+        }
+      }
+    }
+    return byKind.flatMap(({ hits }) => hits.sort(compareHits).slice(0, limit));
+  }
+
+  private assertIndexAvailable(): void {
+    const reason = this.options.indexer.unavailableReason();
+    if (reason) throw new MeaningSearchUnavailableError(reason);
+  }
+
+  private readIndex<T>(read: () => T): T {
+    try {
+      return read();
+    } catch (error) {
+      const cause = error instanceof Error ? error : new Error(String(error));
+      logger.warn('SEARCH', 'Could not read the search vector index', {}, cause);
+      throw new MeaningSearchUnavailableError(`Could not read the search vector index: ${cause.message}`);
+    }
+  }
+}

@@ -140,15 +140,15 @@ Settings in Server beta are environment variables and the API key surface in
 | `POST /api/corpus/:name/query`      | _(none yet)_                   | _(none)_ | unsupported   |
 | `POST /api/corpus/:name/reprime`    | _(none yet)_                   | _(none)_ | unsupported   |
 
-Corpora are a Chroma-backed worker feature. The Server beta storage layer is
+Corpora are a worker feature. The Server beta storage layer is
 Postgres-only. Migration of the corpus subsystem to Server beta is out of
 scope for Phase 9.
 
-## Chroma vector status
+## Local semantic search status
 
 | Legacy path                | Native server-beta replacement | Adapter | Status      |
 | -------------------------- | ------------------------------ | ------- | ----------- |
-| `GET /api/chroma/status`   | _(none — server-beta is Postgres-only)_ | _(none)_ | unsupported |
+| `GET /api/search/status`   | _(none — server-beta is Postgres-only)_ | _(none)_ | unsupported |
 
 ## Anti-pattern guards (referenced in Phase 9)
 

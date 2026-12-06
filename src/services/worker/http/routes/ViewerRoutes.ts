@@ -95,7 +95,7 @@ export function sendUiMissingPage(res: Response, uiName: string): void {
  *   worker keeps answering through the whole graceful-shutdown window, far
  *   longer than the first poll, so "healthy" alone confirms the corpse.
  * - /api/readiness ok. A bound port is not a ready worker; the successor opens
- *   the database, bootstraps chroma and connects MCP after it starts listening.
+ *   the database, connects MCP after it starts listening.
  */
 const RESTART_PAGE_HTML = `<!doctype html>
 <html lang="en">
@@ -171,7 +171,7 @@ const RESTART_PAGE_HTML = `<!doctype html>
       if (typeof body.pid === 'number' && body.pid === outgoingPid) return false;
   
       // Binding the port is not being ready to observe: the successor opens the
-      // database, bootstraps chroma and connects MCP after it starts listening,
+      // database, connects MCP after it starts listening,
       // and readiness stays 503 through all of it. This is the same signal the
       // CLI restart path verifies. 404 means a worker too old to expose it.
       const readiness = await fetch('/api/readiness', { cache: 'no-store', signal, ...authInit });

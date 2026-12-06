@@ -141,32 +141,9 @@ work tracked in [issue #4068](https://github.com/thedotmack/claude-mem/issues/40
    npm run worker:restart
    ```
 
-### Chroma/Python Dependency Issues (v5.0.0+)
+### Search by meaning is unavailable
 
-**Symptoms**: Installation fails with chromadb or Python-related errors.
-
-**Solutions**:
-
-1. Verify Python 3.8+ is installed:
-   ```bash
-   python --version
-   # or
-   python3 --version
-   ```
-
-2. Install chromadb manually:
-   ```bash
-   cd ~/.claude/plugins/marketplaces/thedotmack
-   npm install chromadb
-   ```
-
-3. Windows-specific: Ensure Python is in PATH:
-   ```bash
-   where python
-   # Should show Python installation path
-   ```
-
-4. If Chroma continues to fail, hybrid search will gracefully degrade to SQLite FTS5 only
+The worker can still answer keyword searches. Check the search state and index progress in **Settings → Advanced → Search by meaning**, or run `npx claude-mem doctor` for details about a runtime or model load failure.
 
 ### Turning off tool-hook capture (PreToolUse / PostToolUse)
 

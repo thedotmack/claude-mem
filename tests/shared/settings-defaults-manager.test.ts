@@ -52,7 +52,7 @@ describe('SettingsDefaultsManager', () => {
     // env for their duration and restore after — robust to whichever
     // CLAUDE_MEM_* vars the host happens to export.
     savedDefaultKeyEnv = {};
-    for (const key of Object.keys(SettingsDefaultsManager.getAllDefaults())) {
+    for (const key of [...Object.keys(SettingsDefaultsManager.getAllDefaults()), 'CLAUDE_MEM_CHROMA_ENABLED']) {
       savedDefaultKeyEnv[key] = process.env[key];
       delete process.env[key];
     }
@@ -97,6 +97,131 @@ describe('SettingsDefaultsManager', () => {
   });
 
   describe('loadFromFile', () => {
+    it('warns and clears the legacy distance once, then keeps the new cosine cutoff', () => {
+      writeFileSync(settingsPath, JSON.stringify({ theme: 'dark', env: { CLAUDE_MEM_SEARCH_MAX_DISTANCE: 0.4 } }));
+      const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+      expect(first.value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('');
+      expect(first.warnings.join(' ')).toContain('Set it again using cosine distance');
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual({
+        theme: 'dark', env: { CLAUDE_MEM_SEARCH_MAX_DISTANCE: '' },
+      });
+      writeFileSync(settingsPath, JSON.stringify({ theme: 'dark', env: { CLAUDE_MEM_SEARCH_MAX_DISTANCE: '0' } }));
+      const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+      expect(second.value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('0');
+      expect(second.warnings).toEqual([]);
+    });
+    it('warns once when the distance migration cannot be saved and clears the cutoff on every load', () => {
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      const storeDir = join(tempDir, 'read-only-store');
+      mkdirSync(storeDir);
+      const storedSettings = join(storeDir, 'settings.json');
+      const raw = JSON.stringify({ CLAUDE_MEM_SEARCH_MAX_DISTANCE: '0.4' });
+      writeFileSync(storedSettings, raw);
+      symlinkSync(storedSettings, settingsPath);
+      chmodSync(storeDir, 0o555);
+      try {
+        const loads = [1, 2, 3].map(() => captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath)));
+        for (const { value } of loads) expect(value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('');
+        const failures = loads.flatMap(load => load.warnings).filter(line => line.includes('Could not save the cosine-distance migration'));
+        expect(failures).toHaveLength(1);
+        expect(readFileSync(storedSettings, 'utf8')).toBe(raw);
+      } finally {
+        chmodSync(storeDir, 0o755);
+      }
+    });
+
+    it('honors an explicit distance environment override when migrating the saved cutoff', () => {
+      writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_SEARCH_MAX_DISTANCE: '0.4' }));
+      process.env.CLAUDE_MEM_SEARCH_MAX_DISTANCE = '0.8';
+      const { value } = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+      expect(value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('0.8');
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8')).CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('');
+    });
+
+    describe('search by meaning migration', () => {
+      const marker = '.settings.json.search-by-meaning-migrated-v1';
+
+      it('saves the keyword-only choice once and keeps a wrapped document intact', () => {
+        const env = { CLAUDE_MEM_CHROMA_ENABLED: 'false', CLAUDE_MEM_CHROMA_PORT: '8001' };
+        writeFileSync(settingsPath, JSON.stringify({ theme: 'dark', env }));
+
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+        expect(existsSync(join(tempDir, marker))).toBe(true);
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual({
+          theme: 'dark', env: { ...env, CLAUDE_MEM_SEARCH_BY_MEANING: 'false' },
+        });
+
+        writeFileSync(settingsPath, JSON.stringify(env));
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+      });
+
+      it.each([{}, { CLAUDE_MEM_CHROMA_ENABLED: 'true', CLAUDE_MEM_CHROMA_PORT: '8001' }])(
+        'defaults to enabled with legacy settings %j', settings => {
+          writeFileSync(settingsPath, JSON.stringify(settings));
+          const result = SettingsDefaultsManager.loadFromFile(settingsPath);
+          expect(result.CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+          expect(result).not.toHaveProperty('CLAUDE_MEM_CHROMA_PORT');
+        },
+      );
+
+      it('preserves an explicit opt-in', () => {
+        const settings = { CLAUDE_MEM_CHROMA_ENABLED: 'false', CLAUDE_MEM_SEARCH_BY_MEANING: 'true' };
+        writeFileSync(settingsPath, JSON.stringify(settings));
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual(settings);
+      });
+
+      it('honors the legacy environment opt-out without persisting it', () => {
+        const settings = JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'true' });
+        writeFileSync(settingsPath, settings);
+        process.env.CLAUDE_MEM_CHROMA_ENABLED = 'false';
+
+        const load = (applyEnv = true) => SettingsDefaultsManager.loadFromFile(settingsPath, applyEnv).CLAUDE_MEM_SEARCH_BY_MEANING;
+        expect(load()).toBe('false');
+        expect(load()).toBe('false'); // The migration marker does not stop the env fallback.
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(settings);
+        expect(load(false)).toBe('true');
+
+        process.env.CLAUDE_MEM_SEARCH_BY_MEANING = 'true';
+        expect(load()).toBe('true');
+        delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+        writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: 'true' }));
+        expect(load()).toBe('false');
+
+        rmSync(settingsPath);
+        expect(load()).toBe('false');
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).not.toHaveProperty('CLAUDE_MEM_SEARCH_BY_MEANING');
+        expect(load()).toBe('false');
+        delete process.env.CLAUDE_MEM_CHROMA_ENABLED;
+        expect(load()).toBe('true');
+      });
+
+      it('leaves the search default implicit so a later legacy environment opt-out takes effect', () => {
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+        expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).not.toHaveProperty('CLAUDE_MEM_SEARCH_BY_MEANING');
+        process.env.CLAUDE_MEM_CHROMA_ENABLED = 'false';
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+      });
+
+      it('honors a legacy environment opt-in over a migrated file opt-out', () => {
+        writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: 'false' }));
+        process.env.CLAUDE_MEM_CHROMA_ENABLED = 'true';
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath, false).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+        process.env.CLAUDE_MEM_SEARCH_BY_MEANING = 'false';
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+      });
+
+      it('honors a keyword-only choice on read-only loads without writing a marker', () => {
+        const settings = { CLAUDE_MEM_CHROMA_ENABLED: false };
+        writeFileSync(settingsPath, JSON.stringify(settings));
+        expect(SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true })
+          .CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+        expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual(settings);
+        expect(existsSync(join(tempDir, marker))).toBe(false);
+      });
+    });
+
     describe('file does not exist', () => {
       it('should create file with defaults when file does not exist', () => {
         expect(existsSync(settingsPath)).toBe(false);
@@ -104,7 +229,9 @@ describe('SettingsDefaultsManager', () => {
         const result = SettingsDefaultsManager.loadFromFile(settingsPath);
 
         expect(existsSync(settingsPath)).toBe(true);
-        expect(result).toEqual(JSON.parse(readFileSync(settingsPath, 'utf-8')));
+        const { CLAUDE_MEM_SEARCH_BY_MEANING, ...persistedDefaults } = result;
+        expect(CLAUDE_MEM_SEARCH_BY_MEANING).toBe('true');
+        expect(persistedDefaults).toEqual(JSON.parse(readFileSync(settingsPath, 'utf-8')));
         expect(result.CLAUDE_MEM_WORKER_PORT).toBe(String(getDefaultWorkerPort(tempDir)));
       });
 
@@ -198,15 +325,15 @@ describe('SettingsDefaultsManager', () => {
       // arrive as that same text (#4630).
       describe('JSON primitives in settings.json', () => {
         it('should read an unquoted boolean false as "false"', () => {
-          writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: false }));
+          writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: false }));
 
           const result = SettingsDefaultsManager.loadFromFile(settingsPath);
 
-          expect(result.CLAUDE_MEM_CHROMA_ENABLED).toBe('false');
+          expect(result.CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
         });
 
         it('should leave the file untouched so the user keeps their own spelling', () => {
-          writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_CHROMA_ENABLED: false }, null, 2));
+          writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_SEARCH_BY_MEANING: false }, null, 2));
           const originalContent = readFileSync(settingsPath, 'utf-8');
 
           SettingsDefaultsManager.loadFromFile(settingsPath);
@@ -223,11 +350,11 @@ describe('SettingsDefaultsManager', () => {
         });
 
         it('should coerce a boolean nested under the legacy env wrapper', () => {
-          writeFileSync(settingsPath, JSON.stringify({ env: { CLAUDE_MEM_CHROMA_ENABLED: false } }));
+          writeFileSync(settingsPath, JSON.stringify({ env: { CLAUDE_MEM_SEARCH_BY_MEANING: false } }));
 
           const result = SettingsDefaultsManager.loadFromFile(settingsPath);
 
-          expect(result.CLAUDE_MEM_CHROMA_ENABLED).toBe('false');
+          expect(result.CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
         });
       });
     });
@@ -1371,67 +1498,7 @@ describe('SettingsDefaultsManager', () => {
     });
   });
 
-  describe('CLAUDE_MEM_CHROMA_UVX_PATH (#4195)', () => {
-    // `pip install uv` puts uvx.exe in a Python Scripts folder that is not one
-    // of uv's own install dirs, so on Windows the setting is the way to pick it.
-    const fileUvx = 'C:\\Users\\Jane Doe\\AppData\\Local\\Programs\\Python\\Python313\\Scripts\\uvx.exe';
-    const envUvx = 'D:\\Tools\\uv\\uvx.exe';
-    let originalUvxEnv: string | undefined;
 
-    beforeEach(() => {
-      originalUvxEnv = process.env.CLAUDE_MEM_CHROMA_UVX_PATH;
-      delete process.env.CLAUDE_MEM_CHROMA_UVX_PATH;
-    });
-
-    afterEach(() => {
-      if (originalUvxEnv === undefined) {
-        delete process.env.CLAUDE_MEM_CHROMA_UVX_PATH;
-      } else {
-        process.env.CLAUDE_MEM_CHROMA_UVX_PATH = originalUvxEnv;
-      }
-    });
-
-    it('defaults to empty, so uv\'s usual install folders are searched', () => {
-      expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_UVX_PATH).toBe('');
-    });
-
-    it('reads the path from settings.json, spaces included', () => {
-      writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_CHROMA_UVX_PATH: fileUvx }));
-
-      expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_CHROMA_UVX_PATH).toBe(fileUvx);
-    });
-
-    it('lets the environment variable override settings.json', () => {
-      writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_CHROMA_UVX_PATH: fileUvx }));
-      process.env.CLAUDE_MEM_CHROMA_UVX_PATH = envUvx;
-
-      expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_CHROMA_UVX_PATH).toBe(envUvx);
-    });
-  });
-});
-
-describe('Chroma resource-pacing defaults', () => {
-  it('paces bulk backfill at a 1:1 duty cycle by default', () => {
-    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_BACKFILL_PAUSE_RATIO).toBe('1');
-  });
-
-  it('starts chroma-mcp at niceness 10 by default', () => {
-    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_PROCESS_NICE).toBe('10');
-  });
-
-  it('leaves the chroma-mcp thread cap off by default (#6365, 39f110260)', () => {
-    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_MAX_THREADS).toBe('0');
-  });
-
-  it('seeds the --exclude-newer sentinel, not a date, so the release cutoff keeps moving (#3610)', () => {
-    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_EXCLUDE_NEWER).toBe('default');
-  });
-});
-
-describe('Chroma embedding function default', () => {
-  it('keeps chroma-mcp\'s own default so existing installs are unchanged', () => {
-    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION).toBe('default');
-  });
 });
 
 describe('embedding model default', () => {

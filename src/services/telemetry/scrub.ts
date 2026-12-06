@@ -53,7 +53,6 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // (flag | default | persisted | prompt) on install_completed.
   'provider_source',
   'bun_version',
-  'uv_version',
   'claude_code_version',
   // Installer CMEM Pro offer exposure — a fixed trial-length integer plus
   // closed experiment/surface/source enums. Never user or account data.
@@ -102,11 +101,10 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'obs_count_30d',
   'days_since_last_obs',
   // search_performed retrieval quality — result_count is an integer,
-  // chroma_available a boolean, fallback_reason one of OUR enum values
-  // (none | chroma_connection | chroma_error | chroma_not_initialized | chroma_zero_results).
+  // vector_available a boolean and fallback_reason from SEARCH_FALLBACK_REASONS.
   // Never the query, never an error message.
   'result_count',
-  'chroma_available',
+  'vector_available',
   'fallback_reason',
   // session_compressed trust signals — booleans, counters, and our own
   // closed enums (invalid_output_class: xml | idle | prose, where 'xml' means
