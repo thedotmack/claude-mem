@@ -203,13 +203,15 @@ function MeaningSearchStatusLine() {
 
   return (
     <p className="toggle-description" role="status">
-      {failed ? t('Search status could not be loaded') : status ? <>
+      {failed && t('Search status could not be loaded')}
+      {!failed && !status && t('Loading')}
+      {!failed && status && <>
         {t(MEANING_SEARCH_STATE_WORDS[status.state])}
         {status.state !== 'off' && status.total > 0 && <> · {interpolate(t('{indexed} of {total} records indexed'), {
           indexed: formatCount(status.indexed),
           total: formatCount(status.total),
         })}</>}
-      </> : t('Loading')}
+      </>}
     </p>
   );
 }

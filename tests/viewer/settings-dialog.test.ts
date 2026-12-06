@@ -39,6 +39,20 @@ it('translates the search switch, its worker states and index progress in every 
   }
 });
 
+it('renders meaning search status without nested conditional expressions', () => {
+  const file = 'src/ui/viewer/components/ContextSettingsModal.tsx';
+  const source = ts.createSourceFile(file, readFileSync(join(REPO, file), 'utf8'), ts.ScriptTarget.Latest, true);
+  const statusLine = source.statements.find(node =>
+    ts.isFunctionDeclaration(node) && node.name?.text === 'MeaningSearchStatusLine');
+  expect(statusLine).toBeDefined();
+  function check(node: ts.Node, insideConditional = false): void {
+    const isConditional = ts.isConditionalExpression(node);
+    if (isConditional) expect(insideConditional).toBe(false);
+    ts.forEachChild(node, child => { check(child, insideConditional || isConditional); });
+  }
+  check(statusLine!);
+});
+
 describe('the context preview size line and shortened note', () => {
   it('counts what the preview returned exactly: characters without ANSI codes and observation rows', () => {
     const content = [
