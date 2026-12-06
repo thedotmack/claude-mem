@@ -1,8 +1,40 @@
 # Search ranking eval
 
-`search-fusion-eval.ts` measures how the worker's relevance search ranks observations. It does not run in CI. Run it again before a change to search ranking, such as a different `RRF_K` or a distance cutoff for Chroma.
+`search-fusion-eval.ts` measures the worker's observation search on public datasets. It runs locally and uses an in-memory SQLite database.
 
-## What it compares
+## Run the baseline
+
+Run the baseline from the repository root.
+
+```sh
+for pair in en-en ja-en zh-en zh-zh ja-ja; do
+  CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/search-fusion-eval.ts --dataset memsearch --pair "$pair" --arm baseline
+done
+CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/search-fusion-eval.ts --dataset locomo --pair en-en --arm baseline
+```
+
+- [Memsearch](https://huggingface.co/datasets/zc277584121/memsearch-memory-retrieval) (MIT) has 955 developer-memory chunks and 2,172 queries per language. The runner downloads the pinned English and Chinese data to `scripts/eval/.cache/` as needed. All chunks share one search scope. The five pairs start with the same seeded 600 English query IDs. The Japanese corpus contains 200 translated chunks, so `ja-ja` scores the 115 sampled queries whose entire evidence set is in that corpus. See the [Japanese fixtures](fixtures/README.md) for the sampling and translation details.
+- [LOCOMO](https://github.com/snap-research/locomo) uses one project per conversation, one observation per turn, and questions from categories 1–4. The runner can read `locomo10.json` from a folder argument or download it to `.cache/`. Its [download URL](https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json) points to the upstream JSON.
+- `--dataset prs --arm baseline <folder>` uses the merged-PR identifier benchmark described below. `prs` and `locomo` support `en-en` only.
+
+The baseline uses the real `SessionSearch.searchObservations` keyword ranking (FTS5 unicode61 AND, with the current CJK substring fallback). `LocalEmbedder` with all-MiniLM-L6-v2 scores the observation fragments the way Chroma indexes them. In these datasets the fragment is the narrative, or the title for a title-only observation. Normalized dot-product scores give the same ordering as L2 distance. The runner fuses the top 100 from each leg using the product's `fuseByReciprocalRank` with `RRF_K = 60` and no recency window.
+
+The first run downloads the model and computes the embeddings. The runner reuses vectors from `.cache/` keyed by model, role, and input texts. It prints a Markdown table and writes the aggregates and per-query scores to `scripts/eval/results/<dataset>-<pair>-<arm>.json`. Both directories are git-ignored.
+
+Each arm prepares against the same seeded `EvalContext` and returns a ranker that accepts a query and yields ordered SQLite observation IDs. Register a new arm in the runner's `arms` object. For a paired comparison, align the per-query scores by `queryId` within the same dataset and pair, then pass candidate and baseline scores to `pairedBootstrapCI` in that order for the 95% interval of the difference.
+
+## Baseline results (2026-12-06)
+
+| Dataset | Pair | Arm | Documents | Queries | nDCG@10 | Recall@10 | MRR@10 |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| memsearch | en-en | baseline | 955 | 600 | 0.655 | 0.813 | 0.622 |
+| memsearch | ja-en | baseline | 955 | 600 | 0.151 | 0.256 | 0.127 |
+| memsearch | zh-en | baseline | 955 | 600 | 0.150 | 0.251 | 0.127 |
+| memsearch | zh-zh | baseline | 955 | 600 | 0.149 | 0.241 | 0.126 |
+| memsearch | ja-ja | baseline | 200 | 115 | 0.216 | 0.348 | 0.176 |
+| locomo | en-en | baseline | 5,882 | 1,535 | 0.399 | 0.557 | 0.373 |
+
+## Recency comparison
 
 - **Keyword leg:** the real `SessionSearch.searchObservations` over FTS5, read to `KEYWORD_LEG_CANDIDATES` rows, with no date window.
 - **Vector leg:** `LocalEmbedder` with all-MiniLM-L6-v2. Its vectors match Chroma's default embedding. Each observation is embedded the way `ChromaSync` indexes it, and ranks by its nearest document.
@@ -14,7 +46,7 @@
 - **recency list:** "no window", plus a third ranked list: the fused rows, newest first.
 - **rrf k=5:** "no window" with a smaller k, for comparison.
 
-## Data
+### Input files
 
 Put both files in one folder:
 
@@ -27,14 +59,14 @@ Put both files in one folder:
 
   Each pull request becomes one observation. A query is a code identifier in backticks that at most five pull requests contain, and those pull requests are the relevant rows. 600 identifiers are sampled with a fixed seed.
 
-## Run
+### Run the recency comparison
 
 ```
 CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/search-fusion-eval.ts prs <folder>
 CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/search-fusion-eval.ts locomo <folder>
 ```
 
-The first run downloads the model and embeds every document, which takes a few minutes. It caches the vectors in `<folder>/*.f32`.
+These commands run all the historical recency policies on the supplied data. They share the embedding cache in `scripts/eval/.cache/`.
 
 ## Results (2026-12-04): recency window on the vector leg
 

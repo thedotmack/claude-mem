@@ -1,0 +1,66 @@
+import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+
+export interface EvalDocument {
+  key: string;
+  project: string;
+  title: string;
+  narrative: string | null;
+  createdAt: number;
+}
+
+export interface EvalQuery {
+  key: string;
+  project: string;
+  text: string;
+  relevant: string[];
+  group: string;
+}
+
+export interface EvalDataset {
+  docs: EvalDocument[];
+  queries: EvalQuery[];
+}
+
+export interface EvalContext extends EvalDataset {
+  store: SessionStore;
+  search: SessionSearch;
+  idByKey: ReadonlyMap<string, number>;
+  docById: ReadonlyMap<number, EvalDocument>;
+  cacheDir: string;
+}
+
+export type RankQuery = (query: EvalQuery) => number[] | Promise<number[]>;
+
+/** Prepare an arm once on the shared SQLite corpus. Return observation IDs in rank order. */
+export type EvalArm = (context: EvalContext) => Promise<RankQuery>;
+
+export function openEvalContext(dataset: EvalDataset, cacheDir: string): EvalContext {
+  const store = new SessionStore(':memory:');
+  try {
+    const search = new SessionSearch(store.db);
+    const idByKey = new Map<string, number>();
+    const docById = new Map<number, EvalDocument>();
+    const sessions = new Map<string, string>();
+    dataset.docs.forEach((doc, index) => {
+      let session = sessions.get(doc.project);
+      if (session === undefined) {
+        const dbId = store.createSDKSession(`content-${doc.project}`, doc.project, 'eval');
+        session = `memory-${doc.project}`;
+        store.ensureMemorySessionIdRegistered(dbId, session);
+        sessions.set(doc.project, session);
+      }
+      if (idByKey.has(doc.key)) throw new Error(`Duplicate document key: ${doc.key}`);
+      const { id } = store.storeObservation(session, doc.project, {
+        type: 'discovery', title: doc.title, subtitle: null, facts: [], narrative: doc.narrative,
+        concepts: [], files_read: [], files_modified: [],
+      }, index + 1, 0, doc.createdAt, undefined, { skipTitleDedup: true });
+      idByKey.set(doc.key, id);
+      docById.set(id, doc);
+    });
+    return { ...dataset, store, search, idByKey, docById, cacheDir };
+  } catch (error) {
+    store.close();
+    throw error;
+  }
+}
