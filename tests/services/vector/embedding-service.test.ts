@@ -1,86 +1,99 @@
 import { afterEach, expect, it } from 'bun:test';
-import { EventEmitter, once } from 'node:events';
 import { EmbeddingService } from '../../../src/services/vector/EmbeddingService.js';
-import type { EmbeddingThreadRequest } from '../../../src/services/vector/embedding-thread.js';
+import { getSupervisor } from '../../../src/supervisor/index.js';
+import type { MeaningSearchState } from '../../../src/ui/meaning-search-state.js';
 
-class FakeThread extends EventEmitter {
-  readonly requests: EmbeddingThreadRequest[] = [];
-  terminated = false;
-
-  postMessage(request: EmbeddingThreadRequest): void {
-    this.requests.push(request);
-    this.emit('request');
-  }
-
-  async terminate(): Promise<number> {
-    this.terminated = true;
-    this.emit('exit', 0);
-    return 0;
-  }
-}
+const FAKE_HOST = `
+  process.on('message', ({ id, text, texts }) => {
+    if (text === 'crash') process.exit(17);
+    if (text === 'hang') return;
+    const vectors = texts ? texts.map(() => [Float32Array.of(1)]) : [Float32Array.of(Number(text))];
+    if (text === '1') setTimeout(() => process.send({ type: 'result', id, vectors }), 25);
+    else process.send({ type: 'result', id, vectors });
+  });
+`;
 
 let service: EmbeddingService | undefined;
-afterEach(async () => { await service?.dispose(); });
-
-function setup(spawnThread: () => FakeThread, idleMs?: number): EmbeddingService {
-  return service = new EmbeddingService({ model: 'multilingual-e5-small', spawnThread, idleMs });
-}
-
-it('resolves concurrent requests by ID, even with out-of-order responses', async () => {
-  const thread = new FakeThread();
-  const embeddings = setup(() => thread);
-  const first = embeddings.embedQuery('one');
-  const second = embeddings.embedQuery('two');
-  while (thread.requests.length < 2) await once(thread, 'request');
-  thread.emit('message', { type: 'result', id: thread.requests[1].id, vectors: [Float32Array.of(2)] });
-  thread.emit('message', { type: 'result', id: thread.requests[0].id, vectors: [Float32Array.of(1)] });
-  expect(await Promise.all([first, second])).toEqual([Float32Array.of(1), Float32Array.of(2)]);
+const hosts: Bun.Subprocess[] = [];
+afterEach(async () => {
+  await service?.dispose();
+  for (const host of hosts.splice(0)) {
+    host.kill();
+    await host.exited;
+  }
 });
 
-it('retires the loaded thread when idle and loads again on the next call', async () => {
-  const firstThread = new FakeThread();
-  const secondThread = new FakeThread();
-  const embeddings = setup(() => firstThread.terminated ? secondThread : firstThread, 50);
-  const states: string[] = [];
+function setup(idleMs?: number): EmbeddingService {
+  return service = new EmbeddingService({
+    model: 'multilingual-e5-small',
+    idleMs,
+    spawnHost: ipc => {
+      const child = Bun.spawn([process.execPath, '-e', FAKE_HOST], { ipc, stdio: ['ignore', 'ignore', 'inherit'] });
+      hosts.push(child);
+      return child;
+    },
+  });
+}
+
+it('resolves concurrent requests by ID across IPC', async () => {
+  const embeddings = setup();
+  expect(hosts).toHaveLength(0);
+  const first = embeddings.embedQuery('1');
+  const second = embeddings.embedQuery('2');
+  expect(await Promise.all([first, second])).toEqual([Float32Array.of(1), Float32Array.of(2)]);
+  expect(await embeddings.embedDocuments(['document'])).toEqual([[Float32Array.of(1)]]);
+  expect(hosts).toHaveLength(1);
+});
+
+it('exits when idle, unregisters its PID, and starts a new host on demand', async () => {
+  const embeddings = setup(50);
+  const states: MeaningSearchState[] = [];
   const unsubscribe = embeddings.onStateChange(state => states.push(state));
-  const request = embeddings.embedQuery('one');
-  await once(firstThread, 'request');
-  firstThread.emit('message', { type: 'result', id: firstThread.requests[0].id, vectors: [Float32Array.of(1)] });
-  await request;
+  await embeddings.embedQuery('1');
   expect(embeddings.state()).toBe('ready');
-  await once(firstThread, 'exit');
+  const [first] = hosts;
+  const registry = getSupervisor().getRegistry();
+  expect(registry.getAll()).toContainEqual(expect.objectContaining({ pid: first.pid, type: 'embedding-host' }));
+  await first.exited;
+  expect(registry.getAll().some(record => record.pid === first.pid)).toBe(false);
   expect(embeddings.state()).toBe('loading');
 
-  const next = embeddings.embedQuery('two');
-  await once(secondThread, 'request');
-  secondThread.emit('message', { type: 'result', id: secondThread.requests[0].id, vectors: [Float32Array.of(2)] });
-  expect(await next).toEqual(Float32Array.of(2));
+  expect(await embeddings.embedQuery('2')).toEqual(Float32Array.of(2));
+  expect(hosts).toHaveLength(2);
+  expect(hosts[1].pid).not.toBe(first.pid);
   expect(states).toEqual(['ready', 'loading', 'ready']);
   unsubscribe();
 });
 
-it('rejects in-flight and future calls after a thread error', async () => {
-  const thread = new FakeThread();
-  let spawns = 0;
-  const embeddings = setup(() => { spawns++; return thread; });
-  const request = embeddings.embedQuery('one');
-  const rejection = request.catch((error: Error) => error);
-  await once(thread, 'request');
-  thread.emit('error', new Error('model unavailable'));
-  expect(await rejection).toEqual(new Error('model unavailable'));
-  expect(embeddings.state()).toBe('unavailable');
-  await expect(embeddings.embedQuery('two')).rejects.toThrow('model unavailable');
-  expect(spawns).toBe(1);
-  expect(thread.terminated).toBe(true);
+it('rejects all pending calls on a crash and reports unavailable once', async () => {
+  const embeddings = setup();
+  const states: MeaningSearchState[] = [];
+  embeddings.onStateChange(state => states.push(state));
+  const results = await Promise.allSettled([embeddings.embedQuery('hang'), embeddings.embedQuery('crash')]);
+  expect(results).toEqual(Array(2).fill({ status: 'rejected', reason: new Error('Embedding host exited with code 17') }));
+  expect(embeddings.unavailableReason()).toBe('Embedding host exited with code 17');
+  await expect(embeddings.embedQuery('2')).rejects.toThrow('Embedding host exited with code 17');
+  expect(states).toEqual(['unavailable']);
+  expect(hosts).toHaveLength(1);
 });
 
-it('waits for termination before disposal completes and rejects work in flight', async () => {
-  const thread = new FakeThread();
-  const embeddings = setup(() => thread);
-  const request = embeddings.embedDocuments(['one']);
-  const rejection = request.catch((error: Error) => error);
-  await once(thread, 'request');
+it('kills and reaps the host when the embedding service is disposed', async () => {
+  const embeddings = setup();
+  await embeddings.embedQuery('2');
+  const [host] = hosts;
+  const rejected = embeddings.embedQuery('hang').catch((error: Error) => error);
   await embeddings.dispose();
-  expect(await rejection).toEqual(new Error('Embedding service was disposed'));
-  expect(thread.terminated).toBe(true);
+  expect(await rejected).toEqual(new Error('Embedding service was disposed'));
+  expect(host.exitCode !== null || host.signalCode !== null).toBe(true);
+});
+
+it('the worker shutdown cascade terminates a registered host', async () => {
+  const embeddings = setup();
+  await embeddings.embedQuery('2');
+  const [host] = hosts;
+  const supervisor = getSupervisor();
+  await supervisor.stop();
+  await host.exited;
+  expect(supervisor.getRegistry().getAll().some(record => record.pid === host.pid)).toBe(false);
+  expect(() => process.kill(host.pid, 0)).toThrow();
 });

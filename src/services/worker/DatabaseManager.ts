@@ -219,7 +219,7 @@ export class DatabaseManager {
     try {
       await search.embeddings.dispose();
     } catch (error) {
-      logger.error('SEARCH', 'Could not terminate the embedding thread', {}, error as Error);
+      logger.error('SEARCH', 'Could not terminate the embedding host', {}, error as Error);
     } finally {
       await stopped;
     }

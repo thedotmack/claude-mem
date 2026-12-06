@@ -1,30 +1,34 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { parentPort, workerData } from 'node:worker_threads';
 import { LocalEmbedder } from './LocalEmbedder.js';
 import { configureEmbeddingModelCache } from './embedding-model-cache.js';
 import { EMBEDDING_MODELS, WORKER_MODEL_WEIGHTS, type EmbeddingModelName } from './models.js';
 
-export type EmbeddingThreadInput =
+export type EmbeddingHostInput =
   | { type: 'embedQuery'; text: string }
   | { type: 'embedDocuments'; texts: string[] };
 
-export type EmbeddingThreadRequest = EmbeddingThreadInput & { id: number };
+export type EmbeddingHostRequest = EmbeddingHostInput & { id: number };
 
-export type EmbeddingThreadReply =
+export type EmbeddingHostReply =
   | { type: 'result'; id: number; vectors: Float32Array[] | Float32Array[][] }
   | { type: 'error'; id: number; message: string };
 
-export interface EmbeddingThreadData {
-  model: EmbeddingModelName;
-  runtimeDir: string;
-  modelsDir: string;
+function isEmbeddingModel(name: string): name is EmbeddingModelName {
+  return Object.hasOwn(EMBEDDING_MODELS, name);
 }
 
-const port = parentPort;
-if (!port) throw new Error('The embedding entry point requires a worker thread');
-const { model, runtimeDir, modelsDir }: EmbeddingThreadData = workerData;
+const [model, runtimeDir, modelsDir] = process.argv.slice(2);
+const send = process.send?.bind(process);
+if (!send || !model || !isEmbeddingModel(model) || !runtimeDir || !modelsDir) {
+  throw new Error('The embedding host requires a model, runtime, cache, and IPC channel');
+}
+
+// The worker normally stops the child through the supervisor. Also leave if
+// the worker dies abruptly and the OS closes the IPC channel.
+process.on('disconnect', () => { process.kill(process.pid, 'SIGTERM'); });
+
 const definition = EMBEDDING_MODELS[model];
 const { revision, sha256 } = WORKER_MODEL_WEIGHTS[model];
 
@@ -51,20 +55,15 @@ async function embedDocuments(texts: string[]): Promise<Float32Array[][]> {
   return documents;
 }
 
-port.on('message', async (request: EmbeddingThreadRequest) => {
+process.on('message', async (request: EmbeddingHostRequest) => {
+  let reply: EmbeddingHostReply;
   try {
     const vectors = request.type === 'embedQuery'
       ? await embedder.embed([request.text], 'query')
       : await embedDocuments(request.texts);
-    const reply: EmbeddingThreadReply = { type: 'result', id: request.id, vectors };
-    const buffers = vectors.flat().map(vector => vector.buffer).filter(buffer => buffer instanceof ArrayBuffer);
-    port.postMessage(reply, buffers);
+    reply = { type: 'result', id: request.id, vectors };
   } catch (error) {
-    const reply: EmbeddingThreadReply = {
-      type: 'error',
-      id: request.id,
-      message: error instanceof Error ? error.message : String(error),
-    };
-    port.postMessage(reply);
+    reply = { type: 'error', id: request.id, message: error instanceof Error ? error.message : String(error) };
   }
+  if (process.connected) send(reply);
 });

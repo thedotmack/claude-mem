@@ -1,21 +1,17 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
 import { resolveDataDir } from '../../shared/paths.js';
-import type { EmbeddingThreadData, EmbeddingThreadInput, EmbeddingThreadReply, EmbeddingThreadRequest } from './embedding-thread.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { getSupervisor } from '../../supervisor/index.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
+import type { EmbeddingHostInput, EmbeddingHostReply, EmbeddingHostRequest } from './embedding-host.js';
 import type { EmbeddingModelName } from './models.js';
 import { ensureVectorRuntime } from './runtime.js';
 
-interface EmbeddingThread {
-  on(event: 'message', listener: (reply: EmbeddingThreadReply) => void): void;
-  on(event: 'error', listener: (error: Error) => void): void;
-  on(event: 'exit', listener: (code: number) => void): void;
-  postMessage(request: EmbeddingThreadRequest): void;
-  terminate(): Promise<number>;
-}
-
-type Vectors = Extract<EmbeddingThreadReply, { type: 'result' }>['vectors'];
+type HostProcess = Pick<Bun.Subprocess, 'pid' | 'send' | 'kill' | 'exited'>;
+type ReceiveReply = (reply: EmbeddingHostReply, host: HostProcess) => void;
+type Vectors = Extract<EmbeddingHostReply, { type: 'result' }>['vectors'];
 
 interface PendingEmbedding {
   resolve(vectors: Vectors): void;
@@ -27,8 +23,8 @@ export class EmbeddingService {
   private readonly listeners = new Set<(state: MeaningSearchState) => void>();
   private readonly pending = new Map<number, PendingEmbedding>();
   private nextId = 0;
-  private thread: EmbeddingThread | null = null;
-  private starting: Promise<EmbeddingThread> | null = null;
+  private host: HostProcess | null = null;
+  private starting: Promise<HostProcess> | null = null;
   private retiring: Promise<void> | undefined;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private runtimeDir: string | undefined;
@@ -38,7 +34,7 @@ export class EmbeddingService {
   constructor(private readonly options: {
     model: EmbeddingModelName;
     idleMs?: number;
-    spawnThread?: () => EmbeddingThread;
+    spawnHost?: (receive: ReceiveReply) => HostProcess;
   }) {}
 
   state(): MeaningSearchState {
@@ -73,89 +69,116 @@ export class EmbeddingService {
     return result;
   }
 
-  private async request(input: EmbeddingThreadInput): Promise<Vectors> {
+  private async request(input: EmbeddingHostInput): Promise<Vectors> {
     clearTimeout(this.idleTimer);
-    const thread = await this.getThread();
-    if (this.thread !== thread) throw this.failure ?? new Error('Embedding service was disposed');
-    const id = ++this.nextId;
+    const host = await this.getHost();
+    if (this.host !== host) throw this.failure ?? new Error('Embedding service was disposed');
+    const request: EmbeddingHostRequest = { ...input, id: ++this.nextId };
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(request.id, { resolve, reject });
       try {
-        thread.postMessage({ ...input, id });
+        host.send(request);
       } catch (error) {
         this.fail(error instanceof Error ? error : new Error(String(error)));
       }
     });
   }
 
-  private async getThread(): Promise<EmbeddingThread> {
+  private async getHost(): Promise<HostProcess> {
     if (this.disposed) throw new Error('Embedding service was disposed');
     if (this.failure) throw this.failure;
-    if (this.thread) return this.thread;
-    this.starting ??= this.startThread().catch(error => {
-      if (!this.disposed) this.fail(error instanceof Error ? error : new Error(String(error)));
+    if (this.host) return this.host;
+    this.starting ??= this.startHost().catch(error => {
+      this.fail(error instanceof Error ? error : new Error(String(error)));
       throw error;
     }).finally(() => { this.starting = null; });
     return this.starting;
   }
 
-  private async startThread(): Promise<EmbeddingThread> {
+  private async startHost(): Promise<HostProcess> {
     await this.retiring;
-    if (!this.options.spawnThread && !this.runtimeDir) {
-      this.setState('installing');
-      const runtime = await ensureVectorRuntime();
-      if (!runtime.ok) throw new Error(runtime.reason);
-      this.runtimeDir = runtime.dir;
-    }
     if (this.disposed) throw new Error('Embedding service was disposed');
-    this.setState('loading');
-    const thread: EmbeddingThread = this.options.spawnThread?.() ?? this.spawnThread(this.runtimeDir!);
-    this.thread = thread;
-    thread.on('message', reply => {
-      if (this.thread !== thread) return;
-      const pending = this.pending.get(reply.id);
-      if (!pending) return;
-      if (reply.type === 'error') {
-        this.fail(new Error(reply.message));
-        return;
+    const supervisor = getSupervisor();
+    const receive: ReceiveReply = (reply, host) => this.receiveReply(reply, host);
+    let host: HostProcess;
+    if (this.options.spawnHost) {
+      supervisor.assertCanSpawn('embedding host');
+      host = this.options.spawnHost(receive);
+    } else {
+      if (!this.runtimeDir) {
+        this.setState('installing');
+        const runtime = await ensureVectorRuntime();
+        if (!runtime.ok) throw new Error(runtime.reason);
+        this.runtimeDir = runtime.dir;
       }
-      this.pending.delete(reply.id);
-      this.setState('ready');
-      pending.resolve(reply.vectors);
-      if (this.pending.size === 0) this.scheduleIdle();
-    });
-    thread.on('error', error => {
-      if (this.thread === thread) this.fail(error);
-    });
-    thread.on('exit', code => {
-      if (this.thread === thread) this.fail(new Error(`Embedding thread exited with code ${code}`));
-    });
-    return thread;
+      if (this.disposed) throw new Error('Embedding service was disposed');
+      this.setState('loading');
+      supervisor.assertCanSpawn('embedding host');
+      host = this.spawnHost(this.runtimeDir, receive);
+    }
+    this.host = host;
+    const id = `embedding-host:${host.pid}`;
+    const exited = (error: Error) => {
+      supervisor.unregisterProcess(id, host.pid);
+      if (this.host !== host) return;
+      this.host = null;
+      this.fail(error);
+    };
+    void host.exited.then(
+      code => exited(new Error(`Embedding host exited with code ${code}`)),
+      error => exited(error instanceof Error ? error : new Error(String(error))),
+    );
+    supervisor.registerProcess(id, { pid: host.pid, type: 'embedding-host', startedAt: new Date().toISOString() });
+    return host;
   }
 
-  private spawnThread(runtimeDir: string): Worker {
-    const candidates = ['embedding-thread.ts', 'embedding-thread.cjs'].map(name => new URL(name, import.meta.url));
-    const entry = candidates.find(candidate => existsSync(candidate)) ?? new URL('./embedding-thread.js', import.meta.url);
-    const workerData: EmbeddingThreadData = {
-      model: this.options.model, runtimeDir, modelsDir: join(resolveDataDir(), 'models'),
-    };
-    return new Worker(entry, { workerData });
+  private receiveReply(reply: EmbeddingHostReply, host: HostProcess): void {
+    if (this.host !== host) return;
+    const pending = this.pending.get(reply.id);
+    if (!pending) return;
+    if (reply.type === 'error') {
+      this.fail(new Error(reply.message));
+      return;
+    }
+    this.pending.delete(reply.id);
+    if (this.pending.size === 0) this.scheduleIdle();
+    this.setState('ready');
+    pending.resolve(reply.vectors);
+  }
+
+  private spawnHost(runtimeDir: string, receive: ReceiveReply): HostProcess {
+    const entry = ['embedding-host.cjs', 'embedding-host.ts']
+      .map(name => fileURLToPath(new URL(name, import.meta.url)))
+      .find(existsSync);
+    if (!entry) throw new Error('Embedding host bundle is missing');
+    return Bun.spawn([process.execPath, entry, this.options.model, runtimeDir, join(resolveDataDir(), 'models')], {
+      cwd: runtimeDir,
+      env: sanitizeEnv(),
+      stdio: ['ignore', 'ignore', 'ignore'],
+      ipc: receive,
+    });
   }
 
   private scheduleIdle(): void {
     this.idleTimer = setTimeout(() => {
       if (this.pending.size > 0) return;
+      const retired = this.retireHost();
       this.setState('loading');
-      void this.retireThread().catch(error => this.fail(error));
-    }, this.options.idleMs ?? 600_000);
+      void retired.catch(error => this.fail(error));
+    }, this.options.idleMs ?? 300_000);
     this.idleTimer.unref();
   }
 
-  private retireThread(): Promise<void> {
+  private retireHost(): Promise<void> {
     clearTimeout(this.idleTimer);
-    const thread = this.thread;
-    this.thread = null;
-    if (thread) this.retiring = thread.terminate().then(() => {});
+    const host = this.host;
+    this.host = null;
+    if (host) {
+      this.retiring = (async () => {
+        host.kill();
+        await host.exited;
+      })();
+    }
     return this.retiring ?? Promise.resolve();
   }
 
@@ -165,19 +188,19 @@ export class EmbeddingService {
   }
 
   private fail(error: Error): void {
+    if (this.failure || this.disposed) return;
     this.failure = error;
     this.rejectPending(error);
-    this.setState('unavailable');
-    void this.retireThread().catch(() => {
-      // The original failure is already visible. dispose() still observes
-      // the termination failure through the same promise.
+    void this.retireHost().catch(() => {
+      // The supervisor still tracks a child if termination failed.
     });
+    this.setState('unavailable');
   }
 
   async dispose(): Promise<void> {
     this.disposed = true;
     this.rejectPending(new Error('Embedding service was disposed'));
     if (this.currentState === 'ready') this.setState('loading');
-    await this.retireThread();
+    await this.retireHost();
   }
 }

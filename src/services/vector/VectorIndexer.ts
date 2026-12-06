@@ -83,7 +83,7 @@ export class VectorIndexer {
       const batch = listDocumentsMissingVectors(this.db, this.model, this.batchSize, after);
       if (batch.length === 0) {
         // Recheck earlier IDs once at the end of the pass. A write could have
-        // changed a document while the thread was embedding later rows.
+        // changed a document while the host was embedding later rows.
         if (after) {
           after = undefined;
           continue;
