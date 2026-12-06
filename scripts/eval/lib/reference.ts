@@ -24,7 +24,7 @@ export function chunkDocument(text: string, tokenCount: (text: string) => number
   if (tokenCount(text) <= maxTokens) return [text];
 
   const characters = Array.from(text);
-  for (let start = 0; start < characters.length && chunks.length < 4;) {
+  for (let start = 0; start < characters.length;) {
     let best = start;
     let low = start + 1;
     let high = characters.length;

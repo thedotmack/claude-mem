@@ -1,6 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { MeaningSearchStatus } from '../../src/ui/meaning-search-state.js';
+import { requireWarmSemanticSample } from './lib/resource-sample.js';
 
 const baseDir = process.env.CLAUDE_MEM_DATA_DIR;
 if (!baseDir) throw new Error('Set CLAUDE_MEM_DATA_DIR=$(mktemp -d) before running the benchmark');
@@ -160,11 +161,12 @@ async function waitForIndex(documents: number, sample?: () => void): Promise<voi
   throw new Error(`Timed out waiting for the index of ${documents} documents`);
 }
 
-async function search(query: string): Promise<{ ms: number; status: MeaningSearchStatus['state'] }> {
+async function search(query: string, { warm = false } = {}): Promise<{ ms: number; status: MeaningSearchStatus['state']; keywordFallback?: boolean }> {
   const params = new URLSearchParams({ query, project, type: 'observations', format: 'json', limit: '10' });
   const started = performance.now();
-  const reply = await json<{ meaningSearch: MeaningSearchStatus }>(`/api/search?${params}`);
-  return { ms: performance.now() - started, status: reply.meaningSearch.state };
+  const reply = await json<{ meaningSearch: MeaningSearchStatus; keywordFallback?: boolean }>(`/api/search?${params}`);
+  if (warm) requireWarmSemanticSample(reply);
+  return { ms: performance.now() - started, status: reply.meaningSearch.state, keywordFallback: reply.keywordFallback };
 }
 
 async function benchmark(documents: number): Promise<void> {
@@ -193,13 +195,12 @@ async function benchmark(documents: number): Promise<void> {
     for (const topic of topics) await search(topic);
     const latencies: number[] = [];
     for (let i = 0; i < 100; i++) {
-      const result = await search(topics[i % topics.length]);
-      if (result.status !== 'ready') throw new Error(`Warm search reported ${result.status}`);
+      const result = await search(topics[i % topics.length], { warm: true });
       latencies.push(result.ms);
       if (i % 10 === 9) sampleHost();
     }
     latencies.sort((a, b) => a - b);
-    console.log(`| ${documents} | ${idleRss.toFixed(1)} | ${activeRss.toFixed(1)} | ${latencies[49].toFixed(1)} | ${latencies[94].toFixed(1)} | ${cold.ms.toFixed(1)} (${cold.status}) | ${(documents / backfillSeconds).toFixed(1)} | ${growthMiB.toFixed(2)} |`);
+    console.log(`| ${documents} | ${idleRss.toFixed(1)} | ${activeRss.toFixed(1)} | ${latencies[49].toFixed(1)} | ${latencies[94].toFixed(1)} | ${cold.ms.toFixed(1)} (${cold.status}${cold.keywordFallback ? ', keyword matching' : ''}) | ${(documents / backfillSeconds).toFixed(1)} | ${growthMiB.toFixed(2)} |`);
   });
 }
 

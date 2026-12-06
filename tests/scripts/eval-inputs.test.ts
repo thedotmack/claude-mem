@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadMemsearch } from '../../scripts/eval/datasets/memsearch.js';
 import japanese from '../../scripts/eval/fixtures/memsearch-ja-docs.json';
+import { downloadIfMissing } from '../../scripts/eval/lib/files.js';
+import { requireWarmSemanticSample } from '../../scripts/eval/lib/resource-sample.js';
 
 const EVAL = join(import.meta.dir, '../../scripts/eval');
 let dir: string;
@@ -21,6 +23,39 @@ test('the PR evaluator requires an explicit export directory', () => {
   const result = evalPrs();
   expect(result.exitCode).not.toBe(0);
   expect(result.stderr.toString()).toContain('Pass the folder containing prs.json');
+});
+
+test('an explicit LOCOMO directory must contain its own input', () => {
+  const result = Bun.spawnSync([process.execPath, join(EVAL, 'search-fusion-eval.ts'), 'locomo', dir, '--arm', 'baseline'], {
+    env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir }, stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain(join(dir, 'locomo10.json'));
+  expect(result.stdout.toString()).not.toContain('nDCG');
+});
+
+test('verifies the pinned dataset digest before using downloads or cached input', async () => {
+  const file = join(dir, 'locomo10.json');
+  const digest = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+  const fetch = spyOn(globalThis, 'fetch').mockResolvedValue(new Response('bad'));
+  const download = () => downloadIfMissing(file, 'https://example.invalid/locomo10.json', digest);
+  try {
+    await expect(download()).rejects.toThrow('SHA-256 verification failed');
+    expect(existsSync(file)).toBe(false);
+    writeFileSync(file, 'bad');
+    await expect(download()).rejects.toThrow('SHA-256 verification failed');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    writeFileSync(file, 'abc');
+    await expect(download()).resolves.toBeUndefined();
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test('rejects a warm keyword-only sample even if the index reports ready', () => {
+  expect(() => requireWarmSemanticSample({ meaningSearch: { state: 'ready' }, keywordFallback: true }))
+    .toThrow('Warm search used keyword matching');
+  expect(() => requireWarmSemanticSample({ meaningSearch: { state: 'ready' } })).not.toThrow();
 });
 
 test('the recency comparison rejects PR exports without identifiers before loading models', () => {
@@ -58,9 +93,10 @@ test.each([0, 7])('the resource benchmark preserves a port collision without a r
   });
   try {
     const script = join(dir, 'scripts/eval/search-resource-bench.ts');
-    mkdirSync(join(dir, 'scripts/eval'), { recursive: true });
+    mkdirSync(join(dir, 'scripts/eval/lib'), { recursive: true });
     mkdirSync(join(dir, 'plugin/scripts'), { recursive: true });
     copyFileSync(join(EVAL, 'search-resource-bench.ts'), script);
+    copyFileSync(join(EVAL, 'lib/resource-sample.ts'), join(dir, 'scripts/eval/lib/resource-sample.ts'));
     writeFileSync(join(dir, 'plugin/scripts/worker-service.cjs'), `
       exports.WorkerService = class {
         async start() {

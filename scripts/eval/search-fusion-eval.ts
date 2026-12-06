@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { loadLocomo, loadPrs } from './datasets/legacy.js';
@@ -12,7 +13,9 @@ import { mrrAt, ndcgAt, pairedBootstrapCI, recallAt } from './metrics.js';
 
 const CACHE_DIR = join(import.meta.dir, '.cache');
 const RESULTS_DIR = join(import.meta.dir, 'results');
-const LOCOMO_URL = 'https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json';
+const LOCOMO_REVISION = '3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376';
+const LOCOMO_SHA256 = '79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4';
+const LOCOMO_URL = `https://raw.githubusercontent.com/snap-research/locomo/${LOCOMO_REVISION}/data/locomo10.json`;
 const DATASETS = ['memsearch', 'locomo', 'prs'] as const;
 
 interface QueryScore {
@@ -107,10 +110,14 @@ async function main() {
 
   // The SQLite modules resolve the product data directory when imported.
   const { openEvalContext } = await import('./lib/arm.js');
-  let dataDir = folder ? resolve(folder) : CACHE_DIR;
-  if (dataset === 'locomo' && !await Bun.file(join(dataDir, 'locomo10.json')).exists()) {
-    dataDir = CACHE_DIR;
-    await downloadIfMissing(join(dataDir, 'locomo10.json'), LOCOMO_URL);
+  const dataDir = folder ? resolve(folder) : dataset === 'locomo' ? join(CACHE_DIR, LOCOMO_REVISION) : CACHE_DIR;
+  let locomoSource: { sha256: string; revision?: string } | undefined;
+  if (dataset === 'locomo') {
+    const file = join(dataDir, 'locomo10.json');
+    if (!folder) await downloadIfMissing(file, LOCOMO_URL, LOCOMO_SHA256);
+    const sha256 = createHash('sha256').update(await Bun.file(file).bytes()).digest('hex');
+    locomoSource = { sha256, ...(!folder && { revision: LOCOMO_REVISION }) };
+    console.error('LOCOMO input:', JSON.stringify(locomoSource));
   }
   const data = dataset === 'memsearch' ? await loadMemsearch(CACHE_DIR, pair)
     : dataset === 'locomo' ? loadLocomo(dataDir) : loadPrs(dataDir);
@@ -145,6 +152,7 @@ async function main() {
       );
       const result = {
         dataset, pair, arm: name, documents: data.docs.length, queries: queries.length, ...scores,
+        ...(locomoSource && { locomoSource }),
         ...(delta && { deltaNdcg10: delta }),
         ...(Object.keys(modelProfile).length && { modelProfile }),
       };

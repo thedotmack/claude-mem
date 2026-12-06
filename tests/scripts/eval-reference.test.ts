@@ -6,10 +6,10 @@ import { assertTokenBudget, embeddingCacheKey } from '../../scripts/eval/lib/emb
 import { LocalEmbedder } from '../../src/services/vector/LocalEmbedder.js';
 import { EMBEDDING_MODELS } from '../../src/services/vector/models.js';
 
-test('document chunks preserve source characters and use at most four prefixed inputs', () => {
+test('document chunks preserve source characters beyond four prefixed inputs', () => {
   const chunks = chunkDocument('日本語🐈英語と追加の文章', text => [...`passage: ${text}`].length + 2, 14);
   expect(chunks).toEqual(['日本語', '🐈英語', 'と追加', 'の文章']);
-  expect(chunkDocument('abcdefghijklm', text => text.length, 3)).toEqual(['abc', 'def', 'ghi', 'jkl']);
+  expect(chunkDocument('abcdefghijklm', text => text.length, 3)).toEqual(['abc', 'def', 'ghi', 'jkl', 'm']);
 });
 
 test('field fragments follow Chroma narrative, text, facts, and title fallback', () => {

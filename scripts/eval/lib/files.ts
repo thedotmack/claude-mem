@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
@@ -13,9 +13,20 @@ export async function writeAtomically(file: string, data: string | Uint8Array): 
   }
 }
 
-export async function downloadIfMissing(file: string, url: string): Promise<void> {
-  if (await Bun.file(file).exists()) return;
+export async function downloadIfMissing(file: string, url: string, sha256?: string): Promise<void> {
+  const verify = (data: Uint8Array) => {
+    if (sha256 && createHash('sha256').update(data).digest('hex') !== sha256) {
+      throw new Error(`SHA-256 verification failed for ${file}`);
+    }
+  };
+  const cached = Bun.file(file);
+  if (await cached.exists()) {
+    if (sha256) verify(new Uint8Array(await cached.arrayBuffer()));
+    return;
+  }
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Download failed: ${url} (HTTP ${response.status})`);
-  await writeAtomically(file, new Uint8Array(await response.arrayBuffer()));
+  const data = new Uint8Array(await response.arrayBuffer());
+  verify(data);
+  await writeAtomically(file, data);
 }
