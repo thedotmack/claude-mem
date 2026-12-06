@@ -196,6 +196,7 @@ describe('Server', () => {
     it('should return degraded health when BullMQ Redis health is errored', async () => {
       server = new Server({
         ...mockOptions,
+        memorySearch: true,
         getQueueHealth: () => ({
           engine: 'bullmq',
           redis: {
@@ -215,6 +216,7 @@ describe('Server', () => {
 
       expect(response.status).toBe(503);
       expect(body.status).toBe('degraded');
+      expect(body.capabilities).toEqual({ memorySearch: true });
       expect(body.queue.engine).toBe('bullmq');
       // A prober sees that Redis is why the answer is 503, but not the queue
       // backend's address, key namespace or error text; the loopback-only

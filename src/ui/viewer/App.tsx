@@ -86,7 +86,7 @@ export function App() {
   });
   const timelineSearchRef = useRef<HTMLInputElement>(null);
   const [searchDates, setSearchDates] = useState<MemorySearchDates>({ start: '', end: '' });
-  const supportsMemorySearch = useMemorySearchCapability();
+  const healthSupportsMemorySearch = useMemorySearchCapability();
   const clearSearch = useCallback(() => setTimelineQuery(''), []);
   // "Show welcome card" in the bar's menu brought the panel back: it takes focus, so it is seen wherever the page was.
   const [welcomeFocus, setWelcomeFocus] = useState(false);
@@ -115,10 +115,6 @@ export function App() {
   const [connectionWaitExpired, setConnectionWaitExpired] = useState(false);
   const [route, setRoute] = useState<ViewRoute>(() => parseViewRoute(window.location.hash));
   const searchQuery = timelineQuery.trim();
-  const searchUrl = supportsMemorySearch && route.view === 'timeline'
-    ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates) : null;
-  const memorySearch = useMemorySearch(searchUrl);
-  useMemorySearchKeys(supportsMemorySearch && route.view === 'timeline', timelineQuery, timelineSearchRef, clearSearch);
   // The Sessions list keeps the last timeline/session scope, so switching back
   // does not reload pages that are still correct.
   const [feedScope, setFeedScope] = useState<FeedScope>(
@@ -144,7 +140,7 @@ export function App() {
 
   const catalog = useSessionCatalog();
   const { observations, summaries, prompts, projects, isProcessing, isConnected, syncStatus, removeLiveItem, removeLiveSession,
-    captureLiveVersion, clearLiveThrough, refreshProjects } = useSSE({
+    captureLiveVersion, clearLiveThrough, refreshProjects, streamSupportsMemorySearch } = useSSE({
     onItemDeleted: removeDeletedItem,
     onSessionDeleted: removeDeletedSession,
     onLiveItem: item => {
@@ -153,6 +149,11 @@ export function App() {
     },
     onDataChanged: queueDataRefresh,
   });
+  const supportsMemorySearch = healthSupportsMemorySearch || streamSupportsMemorySearch;
+  const searchUrl = supportsMemorySearch && route.view === 'timeline'
+    ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates) : null;
+  const memorySearch = useMemorySearch(searchUrl);
+  useMemorySearchKeys(supportsMemorySearch && route.view === 'timeline', timelineQuery, timelineSearchRef, clearSearch);
   const {
     settings, saveSettings, isSaving, saveStatus,
     isLoaded: settingsLoaded, loadError: settingsLoadError, reload: reloadSettings,
@@ -186,11 +187,12 @@ export function App() {
   }
 
   function queueDataRefresh(change: MemoryChange): void {
+    if (change.kinds && !change.kinds.some(kind => ['observation', 'summary', 'prompt', 'mutation'].includes(kind))) return;
+    memorySearch.invalidate();
     // The initial baseline starts after stream admission. If HTTP already
     // started via the outage fallback, this first connection must catch up.
     if (!initialReadStartedRef.current) return;
     if (resyncPausedRef.current) return;
-    if (change.kinds && !change.kinds.some(kind => ['observation', 'summary', 'prompt', 'mutation'].includes(kind))) return;
     // These three lists share one displayed visit/generation. Cancelling an
     // older read must also refresh its siblings, even if only one kind changed.
     const kinds = ['observation', 'summary', 'prompt'] as const;

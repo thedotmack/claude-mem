@@ -5,6 +5,7 @@ import { readFileSync, existsSync } from 'fs';
 import { logger } from '../../../../utils/logger.js';
 import { getPackageRoot } from '../../../../shared/paths.js';
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
+import { MEMORY_SEARCH_CAPABILITY } from '../../../../ui/memory-search-contract.js';
 import { SSEBroadcaster } from '../../SSEBroadcaster.js';
 import { DatabaseManager } from '../../DatabaseManager.js';
 import { SessionManager } from '../../SessionManager.js';
@@ -333,6 +334,7 @@ export class ViewerRoutes extends BaseRouteHandler {
     }
     this.sseBroadcaster.sendToClient(res, {
       type: 'initial_load',
+      capabilities: MEMORY_SEARCH_CAPABILITY,
       sync,
       projects: projectCatalog.projects,
       sources: projectCatalog.sources,

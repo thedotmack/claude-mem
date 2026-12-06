@@ -123,6 +123,7 @@ export interface StreamEvent {
   type: 'initial_load' | 'new_observation' | 'new_summary' | 'new_prompt' | 'processing_status' | 'item_deleted' | 'session_deleted' | 'sync_status' | 'data_changed';
   /** Missing fields mean every memory kind/project may have changed. */
   kinds?: string[];
+  capabilities?: typeof import('../memory-search-contract').MEMORY_SEARCH_CAPABILITY;
   sync?: import('./utils/sync-presentation').SyncStatusForDisplay;
   observations?: Observation[];
   summaries?: Summary[];

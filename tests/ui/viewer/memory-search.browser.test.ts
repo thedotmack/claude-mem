@@ -53,19 +53,33 @@ async function press(page: DevToolsPage, key: string) {
   await page.send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
 }
 
-async function withViewer(supported: boolean, width: number,
-  check: (page: DevToolsPage, requests: URLSearchParams[]) => Promise<void>) {
+async function withViewer(supported: boolean | 'degraded' | 'stream', width: number,
+  check: (page: DevToolsPage, requests: URLSearchParams[], updateMemory: () => void) => Promise<void>) {
   const requests: URLSearchParams[] = [];
   const deleted = new Set<string>();
+  const encoder = new TextEncoder();
+  let stream: ReadableStreamDefaultController;
+  let memoryUpdated = false;
+  const send = (frame: object) => stream.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`));
+  const updateMemory = () => {
+    memoryUpdated = true;
+    send({ type: 'data_changed', kinds: ['observation'] });
+    send({ type: 'data_changed', kinds: ['observation'] });
+  };
   let errorAttempts = 0;
   const script = bundle();
   const server = Bun.serve({ hostname: '127.0.0.1', port: 0, idleTimeout: 0, async fetch(request) {
     const { pathname, searchParams } = new URL(request.url);
     if (pathname === '/') return htmlResponse(readViewerTemplateHtml());
     if (pathname === '/viewer-bundle.js') return scriptResponse(script);
-    if (pathname === '/api/health') return Response.json(supported ? { capabilities: { memorySearch: true } } : { runtime: 'server' });
+    if (pathname === '/api/health') {
+      if (supported === 'stream') return new Response(null, { status: 502 });
+      return Response.json(supported ? { capabilities: { memorySearch: true } } : { runtime: 'server' },
+        { status: supported === 'degraded' ? 503 : 200 });
+    }
     if (pathname === '/stream') return new Response(new ReadableStream({ start(controller) {
-      controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'initial_load', projects: [project] })}\n\n`));
+      stream = controller;
+      send({ type: 'initial_load', projects: [project], ...(supported === 'stream' && { capabilities: { memorySearch: true } }) });
     } }), { headers: { 'Content-Type': 'text/event-stream' } });
     if (pathname === '/api/observations') return Response.json({ items: [observation(1, 'Loaded timeline row')], hasMore: false });
     if (pathname === '/api/summaries' || pathname === '/api/prompts') return Response.json({ items: [], hasMore: false });
@@ -77,6 +91,10 @@ async function withViewer(supported: boolean, width: number,
     if (pathname === '/api/search') {
       requests.push(searchParams);
       const query = searchParams.get('query');
+      if (query === 'limited') {
+        return Response.json({ ...empty, observations: Array.from({ length: 21 }, (_, index) => observation(index + 10, `Limited ${index + 1}`)),
+          meaningSearch: MEANING_SEARCH_STATES[1] });
+      }
       if (query === 'older') {
         await Bun.sleep(800);
         return Response.json({ ...empty, observations: [observation(2, 'Stale response')] });
@@ -104,7 +122,8 @@ async function withViewer(supported: boolean, width: number,
         id: 10, project, request: 'Filtered needle summary', created_at_epoch: now, matchedBy: 'keyword',
       }] });
       return Response.json({
-        observations: [...Array.from({ length: 21 }, (_, i) => observation(i + 10, `Old record ${i + 1}`)), observation(99, 'Needle last page')]
+        observations: [...(memoryUpdated ? [observation(100, 'New needle'), observation(10, 'Updated record 1')] : [observation(10, 'Old record 1')]),
+          ...Array.from({ length: 20 }, (_, i) => observation(i + 11, `Old record ${i + 2}`)), observation(99, 'Needle last page')]
           .filter(row => !deleted.has(`/api/observation/${row.id}`)).slice(offset, offset + limit),
         sessions: offset || deleted.has('/api/summary/10') ? [] : [{ id: 10, project, request: 'Old needle summary', created_at_epoch: now, matchedBy: 'keyword' }],
         prompts: offset ? [] : [{ id: 10, project, prompt_text: 'Needle prompt', created_at_epoch: now, matchedBy: 'meaning' }],
@@ -121,7 +140,7 @@ async function withViewer(supported: boolean, width: number,
     await page.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     if (width < 500) await page.send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
     await until(page, 'document.querySelector(".mem-record .mem-row-title")?.textContent === "Loaded timeline row"', 'the loaded timeline');
-    await check(page, requests);
+    await check(page, requests, updateMemory);
   } finally {
     page?.close();
     await chrome.close();
@@ -130,6 +149,44 @@ async function withViewer(supported: boolean, width: number,
 }
 
 const browserIt = chromeExecutablePath ? it : it.skip;
+
+for (const [evidence, title] of [
+  ['degraded', 'uses the advertised search capability during degraded queue health'],
+  ['stream', 'uses stream capability evidence after a failed health request'],
+] as const) {
+  browserIt(title, async () => {
+    await withViewer(evidence, 1440, async page => {
+      await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    });
+  }, 15_000);
+}
+
+browserIt('reloads the first search page once when the saved memory stream changes', async () => {
+  await withViewer(true, 1440, async (page, requests, updateMemory) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'needle' });
+    await until(page, `${titles}.includes("Old record 1")`, 'the first result');
+    await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more').click()`);
+    await until(page, `${titles}.includes("Needle last page")`, 'the second page');
+    updateMemory();
+    await until(page, `${titles}.includes("New needle") && ${titles}.includes("Updated record 1")`, 'the updated results');
+    expect(await page.evaluate(`${titles}.includes("Needle last page")`)).toBe(false);
+    expect(requests.map(request => request.get('offset'))).toEqual(['0', '20', '0']);
+  });
+}, 15_000);
+
+browserIt('shows limited meaning coverage without switching to keyword pagination', async () => {
+  await withViewer(true, 1440, async (page, requests) => {
+    await until(page, `${field}?.placeholder === "Search memory"`, 'the worker search label');
+    await page.evaluate(`${field}.focus()`);
+    await page.send('Input.insertText', { text: 'limited' });
+    await until(page, `${results}?.querySelector('.mem-meaning-search')?.textContent === "Some matches by meaning may be missing"`, 'the coverage notice');
+    await page.evaluate(`Array.from(${results}.querySelectorAll('button')).find(button => button.textContent === 'Load more').click()`);
+    await until(page, `!${results}.querySelector('[aria-busy=true]')`, 'the next page');
+    expect(requests.map(request => [request.get('offset'), request.get('viewer_keyword_only')])).toEqual([['0', null], ['20', null]]);
+  });
+}, 15_000);
 
 browserIt('waits for the semantic deadline and displays the keyword fallback', async () => {
   await withViewer(true, 1440, async page => {
