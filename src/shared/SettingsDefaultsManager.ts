@@ -218,6 +218,7 @@ function markSettingsMigrationDone(settingsPath: string, markerTag: string): voi
 // said once.
 const raisedDefaultFailuresReported = new Set<string>();
 const SEARCH_BY_MEANING_MIGRATION = 'search-by-meaning-migrated-v1';
+const SEARCH_DISTANCE_MIGRATION = 'search-cosine-distance-migrated-v1';
 
 function migratedCloudSyncHubUrl(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -938,16 +939,17 @@ export class SettingsDefaultsManager {
     return parseInt(value, 10);
   }
 
+  static environmentOverride(key: string): string | undefined {
+    if (process.env[key] !== undefined || key !== 'CLAUDE_MEM_SEARCH_BY_MEANING') return process.env[key];
+    const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+    return legacyMeaning === 'true' || legacyMeaning === 'false' ? legacyMeaning : undefined;
+  }
+
   private static applyEnvOverrides(settings: SettingsDefaults): SettingsDefaults {
     const result = { ...settings };
-    const legacyMeaning = process.env.CLAUDE_MEM_CHROMA_ENABLED;
-    if (legacyMeaning === 'true' || legacyMeaning === 'false') {
-      result.CLAUDE_MEM_SEARCH_BY_MEANING = legacyMeaning;
-    }
     for (const key of Object.keys(this.DEFAULTS) as Array<keyof SettingsDefaults>) {
-      if (process.env[key] !== undefined) {
-        result[key] = process.env[key]!;
-      }
+      const override = this.environmentOverride(key);
+      if (override !== undefined) result[key] = override;
     }
     return result;
   }
@@ -971,6 +973,7 @@ export class SettingsDefaultsManager {
             // A fresh file already holds the raised deadlines: nothing to move.
             for (const raised of CHANGED_SHIPPED_DEFAULTS) markSettingsMigrationDone(settingsPath, raised.markerTag);
             markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+            markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
             // stderr, never stdout: this fires on the first boot in a fresh data
             // dir, and CLI commands like `start` promise machine-readable JSON
             // on stdout to the hook framework.
@@ -1172,6 +1175,26 @@ export class SettingsDefaultsManager {
           }
         } else if (!options.readOnly) {
           markSettingsMigrationDone(settingsPath, SEARCH_BY_MEANING_MIGRATION);
+        }
+      }
+
+      if (!existsSync(migrationMarkerPath(settingsPath, SEARCH_DISTANCE_MIGRATION))) {
+        const legacy = flatSettings.CLAUDE_MEM_SEARCH_MAX_DISTANCE;
+        const hasCutoff = typeof legacy === 'number' || (typeof legacy === 'string' && legacy.trim() !== '');
+        if (hasCutoff) {
+          flatSettings = { ...flatSettings, CLAUDE_MEM_SEARCH_MAX_DISTANCE: defaults.CLAUDE_MEM_SEARCH_MAX_DISTANCE };
+          if (!options.readOnly) {
+            try {
+              writeJsonFileAtomic(settingsPath, hasPeerRootKeys ? { ...writableRoot, env: flatSettings } : flatSettings, { mode: 0o600 });
+              markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
+              warn('[SETTINGS] Reset the Chroma CLAUDE_MEM_SEARCH_MAX_DISTANCE cutoff. Set it again using cosine distance:', settingsPath);
+            } catch (error) {
+              warn('[SETTINGS] Could not save the cosine-distance migration. The old Chroma cutoff is disabled in memory:', settingsPath,
+                error instanceof Error ? error.message : String(error));
+            }
+          }
+        } else if (!options.readOnly) {
+          markSettingsMigrationDone(settingsPath, SEARCH_DISTANCE_MIGRATION);
         }
       }
 

@@ -108,6 +108,25 @@ describe('a viewer save is judged on what it changes', () => {
     }
   });
 
+  it('does not persist a search setting echoed from the legacy environment override', () => {
+    writeFileSync(settingsPath, '{}');
+    const previous = process.env.CLAUDE_MEM_CHROMA_ENABLED;
+    const current = process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    delete process.env.CLAUDE_MEM_SEARCH_BY_MEANING;
+    process.env.CLAUDE_MEM_CHROMA_ENABLED = 'false';
+    try {
+      const routes = handlers();
+      const shown = call(routes['GET /api/settings']).payload;
+      expect(shown.CLAUDE_MEM_SEARCH_BY_MEANING).toBe('false');
+      expect(call(routes['POST /api/settings'], { ...shown, CLAUDE_MEM_CONTEXT_OBSERVATIONS: '60' }).status()).toBe(200);
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).not.toHaveProperty('CLAUDE_MEM_SEARCH_BY_MEANING');
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_MEM_CHROMA_ENABLED;
+      else process.env.CLAUDE_MEM_CHROMA_ENABLED = previous;
+      if (current !== undefined) process.env.CLAUDE_MEM_SEARCH_BY_MEANING = current;
+    }
+  });
+
   it('shows "Keep images" on by default and persists turning it off from the viewer', () => {
     writeFileSync(settingsPath, JSON.stringify({}));
     const routes = handlers();

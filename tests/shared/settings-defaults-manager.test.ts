@@ -97,6 +97,19 @@ describe('SettingsDefaultsManager', () => {
   });
 
   describe('loadFromFile', () => {
+    it('warns and clears the legacy distance once, then keeps the new cosine cutoff', () => {
+      writeFileSync(settingsPath, JSON.stringify({ theme: 'dark', env: { CLAUDE_MEM_SEARCH_MAX_DISTANCE: 0.4 } }));
+      const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+      expect(first.value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('');
+      expect(first.warnings.join(' ')).toContain('Set it again using cosine distance');
+      expect(JSON.parse(readFileSync(settingsPath, 'utf8'))).toEqual({
+        theme: 'dark', env: { CLAUDE_MEM_SEARCH_MAX_DISTANCE: '' },
+      });
+      writeFileSync(settingsPath, JSON.stringify({ theme: 'dark', env: { CLAUDE_MEM_SEARCH_MAX_DISTANCE: '0' } }));
+      const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+      expect(second.value.CLAUDE_MEM_SEARCH_MAX_DISTANCE).toBe('0');
+      expect(second.warnings).toEqual([]);
+    });
     describe('search by meaning migration', () => {
       const marker = '.settings.json.search-by-meaning-migrated-v1';
 

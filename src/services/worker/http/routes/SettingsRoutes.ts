@@ -121,7 +121,7 @@ function withoutEnvironmentEchoes(posted: Record<string, unknown>, settingsPath:
   const shown = redactSecretSettings(SettingsDefaultsManager.loadFromFile(settingsPath)) as unknown as Record<string, unknown>;
   return Object.fromEntries(
     Object.entries(posted).filter(([key, value]) =>
-      process.env[key] === undefined || JSON.stringify(value) !== JSON.stringify(shown[key])),
+      SettingsDefaultsManager.environmentOverride(key) === undefined || JSON.stringify(value) !== JSON.stringify(shown[key])),
   );
 }
 
