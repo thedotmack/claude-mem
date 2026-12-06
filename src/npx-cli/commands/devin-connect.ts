@@ -16,7 +16,7 @@ async function secret(label: string, configured: string | undefined, interactive
   if (!interactive) throw new Error(label + ' is required via a secret environment variable in non-interactive mode.');
   const result = await p.password({
     message: label,
-    validate: value => value.trim().startsWith(prefix) ? undefined : 'Expected a key beginning with ' + prefix,
+    validate: value => value?.trim().startsWith(prefix) ? undefined : 'Expected a key beginning with ' + prefix,
   });
   return p.isCancel(result) ? undefined : result.trim();
 }
