@@ -109,6 +109,15 @@ it('freezes the legacy cohort and deduplicates a same-turn summary', async () =>
     add('Second observation', then, 100, row.model);
     summary(then, 100);
     summary(then - hour, 25);
+    const replicaId = store.createSDKSession('synced-legacy', 'fixture', 'Fixture');
+    store.ensureMemorySessionIdRegistered(replicaId, 'synced-memory');
+    db.run(`INSERT INTO observations (memory_session_id, project, title, type, created_at, created_at_epoch,
+      generated_by_model, discovery_tokens, origin_device_id) VALUES
+      ('synced-memory', 'fixture', 'Synced', 'discovery', ?, ?, ?, 800, 'other-device')`,
+      [new Date(then).toISOString(), then, row.model]);
+    db.run(`INSERT INTO session_summaries (memory_session_id, project, created_at, created_at_epoch,
+      discovery_tokens, origin_device_id) VALUES ('synced-memory', 'fixture', ?, ?, 900, 'other-device')`,
+      [new Date(then - hour).toISOString(), (then - hour) / 1000]);
     add('At cutover', now, 999, row.model);
     add('Before the cohort', now - 31 * 24 * hour, 999, row.model);
 

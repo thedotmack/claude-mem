@@ -68,14 +68,16 @@ export function snapshotLegacyObserverUsage(db: Database, cutoverMs: number): vo
       SELECT memory_session_id, generated_by_model AS model, discovery_tokens,
         CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
       FROM observations
-      WHERE (created_at_epoch >= $start AND created_at_epoch < $cutover AND created_at_epoch >= $millis)
-         OR (created_at_epoch >= $start / 1000.0 AND created_at_epoch < $cutover / 1000.0 AND created_at_epoch < $millis)
+      WHERE origin_device_id IS NULL AND (
+        (created_at_epoch >= $start AND created_at_epoch < $cutover AND created_at_epoch >= $millis)
+        OR (created_at_epoch >= $start / 1000.0 AND created_at_epoch < $cutover / 1000.0 AND created_at_epoch < $millis)
+      )
     ),
     old_summaries AS (
       SELECT memory_session_id, discovery_tokens,
         CASE WHEN created_at_epoch < $millis THEN created_at_epoch * 1000 ELSE created_at_epoch END AS stamp
       FROM session_summaries
-      WHERE discovery_tokens > 0 AND (
+      WHERE origin_device_id IS NULL AND discovery_tokens > 0 AND (
         (created_at_epoch >= $start AND created_at_epoch < $cutover AND created_at_epoch >= $millis)
         OR (created_at_epoch >= $start / 1000.0 AND created_at_epoch < $cutover / 1000.0 AND created_at_epoch < $millis)
       )
