@@ -1001,8 +1001,8 @@ describe('redactSensitive custom patterns', () => {
         expect(redactSensitive(`field ${i} here`, config).counts.ok).toBe(1);
       }
       const messages = warn.mock.calls.map(call => call[1]);
-      expect(messages.filter(m => m === 'custom pattern skipped: invalid regex')).toHaveLength(1);
-      expect(messages.filter(m => m === 'custom pattern skipped: missing name')).toHaveLength(1);
+      expect(messages.filter(m => m === 'custom pattern "broken" is not a valid regex, so nothing is being redacted for it')).toHaveLength(1);
+      expect(messages.filter(m => m === 'custom pattern has no name, so nothing is being redacted for it')).toHaveLength(1);
     } finally {
       warn.mockRestore();
       _resetRedactionConfigCache();

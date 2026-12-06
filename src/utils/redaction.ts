@@ -329,7 +329,7 @@ function compileCustomPattern(name: string, source: string): RegExp | null {
     compiled = new RegExp(source, 'g');
   } catch (error) {
     warnCustomPatternOnce(`invalid\0${source}`, () =>
-      logger.warn('REDACT', 'custom pattern skipped: invalid regex', { name },
+      logger.warn('REDACT', `custom pattern "${name}" is not a valid regex, so nothing is being redacted for it`, { name },
         error instanceof Error ? error : new Error(String(error))));
   }
   if (customPatternCache.size >= MAX_CACHED_CUSTOM_PATTERNS) customPatternCache.clear();
@@ -357,7 +357,7 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
   for (const cp of config.customPatterns ?? []) {
     if (!cp.name || cp.name.length === 0) {
       warnCustomPatternOnce(`nameless\0${cp.regex}`, () =>
-        logger.warn('REDACT', 'custom pattern skipped: missing name', undefined, { pattern: cp }));
+        logger.warn('REDACT', 'custom pattern has no name, so nothing is being redacted for it', undefined, { pattern: cp }));
       continue;
     }
     const regex = compileCustomPattern(cp.name, cp.regex);
