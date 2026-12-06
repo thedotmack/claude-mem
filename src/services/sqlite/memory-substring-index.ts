@@ -32,7 +32,7 @@ function decodedStringList(field: string): string {
   // SQLite can accept a JSON prefix followed by a literal NUL and more text.
   // Blank entries the card drops are kept: query terms never contain
   // whitespace, so they cannot change a match, and trimming each entry made
-  // unindexed searches about 1.4x slower.
+  // decoding these lists 1.2-1.5x slower on the unindexed path.
   return `CASE WHEN json_valid(${field}) AND instr(${field}, char(0)) = 0 THEN
     CASE WHEN json_type(${field}) IN ('array', 'text') THEN coalesce((
       SELECT group_concat(value, ' ') FROM json_each(${field}) WHERE type = 'text'
