@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -27,6 +27,8 @@ import { codexAdapter } from '../../../src/cli/adapters/codex.js';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 import { logger } from '../../../src/utils/logger.js';
 import { resolveDeliverablesDir } from '../../../src/shared/deliverables.js';
+import { deliverableRoots } from '../../../src/cli/deliverables-capture.js';
+import { outsideTempDir } from '../../helpers/hermetic.js';
 import { spooledEntries, useTempHookSpoolDataDir } from '../../helpers/temp-hook-spool.js';
 import type { SpooledDeliverablesPayload } from '../../../src/shared/hook-spool.js';
 
@@ -35,6 +37,7 @@ let tempSpool: ReturnType<typeof useTempHookSpoolDataDir>;
 let repo: string;
 let outside: string;
 let transcriptPath: string;
+let elsewhereDir: string | undefined;
 const savedEnabled = process.env.CLAUDE_MEM_DELIVERABLES_ENABLED;
 
 const user = (content: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
@@ -113,6 +116,8 @@ afterEach(() => {
   tempSpool.restore();
   rmSync(repo, { recursive: true, force: true });
   rmSync(outside, { recursive: true, force: true });
+  if (elsewhereDir) rmSync(elsewhereDir, { recursive: true, force: true });
+  elsewhereDir = undefined;
   if (savedEnabled === undefined) delete process.env.CLAUDE_MEM_DELIVERABLES_ENABLED;
   else process.env.CLAUDE_MEM_DELIVERABLES_ENABLED = savedEnabled;
 });
@@ -313,8 +318,13 @@ describe('Stop hook deliverables capture', () => {
 
   it('copies a declared file only from the checkout or the temp folders, never through a symlink that leads elsewhere', async () => {
     makeTurn();
-    // This repository's own package.json: a readable file outside the test checkout and outside the temp folders.
-    const elsewhere = join(import.meta.dir, '..', '..', '..', 'package.json');
+    // A readable file outside the checkout and the temp folders: the roots come
+    // from the production function, minus the checkout, so this test cannot drift
+    // from the containment rule it proves.
+    const roots = deliverableRoots(repo).filter(root => root !== realpathSync(repo));
+    elsewhereDir = outsideTempDir('claude-mem-deliverables-elsewhere', roots);
+    const elsewhere = join(elsewhereDir, 'package.json');
+    writeFileSync(elsewhere, '{"name":"outside-the-roots"}\n');
     expect(existsSync(elsewhere)).toBe(true);
     let symlinked = false;
     try { symlinkSync(elsewhere, join(repo, '.scratch', 'leak.md')); symlinked = true; } catch { /* no symlinks on this host */ }
