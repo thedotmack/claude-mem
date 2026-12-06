@@ -77,6 +77,35 @@ async function waitFor(page: DevToolsPage, expression: string) {
   }, { connect: connectLoadedSettings });
 }, 60_000);
 
+(chromeExecutablePath ? it : it.skip)('shows empty, absent, and noncanonical switches according to their runtime predicates', async () => {
+  const switches = [
+    ['CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY', 'next-session', 'False', 'true'],
+    ['CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED', 'next-session', 'False', 'true'],
+    ['CLAUDE_MEM_FILE_READ_GATE_ENABLED', 'next-session', '', 'true'],
+    ['CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY', 'next-session', undefined, 'true'],
+    ['CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT', 'next-session', null, 'false'],
+    ['CLAUDE_MEM_WELCOME_HINT_ENABLED', 'next-session', 'TRUE', 'true'],
+    ['CLAUDE_MEM_OBSERVER_ENABLED', 'record-and-summarize', '', 'true'],
+    ['CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED', 'record-and-summarize', 'False', 'true'],
+    ['CLAUDE_MEM_MEDIA_CAPTURE_ENABLED', 'privacy', '', 'false'],
+  ] as const;
+  const fixture = serveSettingsFixture({
+    settings: () => Response.json({
+      ...Object.fromEntries(switches.map(([key, , value]) => [key, value])),
+      CLAUDE_MEM_PROVIDER: 'gemini',
+    }),
+    post: () => Response.json({ success: true }),
+  });
+  await withSettingsFixture(fixture, 'claude-mem-settings-empty-switches-', async page => {
+    for (const [key, section, , checked] of switches) {
+      await page.evaluate(`document.querySelector('.settings-categories a[href="#/settings/${section}"]').click()`);
+      const field = `document.getElementById('${key}')`;
+      await waitFor(page, `${field} && !${field}.closest('section').hidden`);
+      expect({ key, checked: await page.evaluate(`${field}.getAttribute('aria-checked')`) }).toEqual({ key, checked });
+    }
+  }, { connect: connectLoadedSettings });
+}, 60_000);
+
 (chromeExecutablePath ? it : it.skip)('explains hidden search matches and focuses named read-only credentials', async () => {
   const compatKey = 'CLAUDE_MEM_OPENAI_COMPAT_API_KEY';
   const reasoning = 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT';

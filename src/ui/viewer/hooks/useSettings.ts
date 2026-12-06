@@ -111,6 +111,10 @@ function normalizeSettings(data: Record<string, unknown>): Settings {
   const entries = Object.entries(data).flatMap(([key, value]) => {
     if (typeof value === 'string') return [[key, value]];
     if (typeof value === 'number' || typeof value === 'boolean') return [[key, String(value)]];
+    if (isSettingKey(key) && SETTINGS_SCHEMA[key].kind === 'boolean') {
+      // Keep a supplied value present even when settings.json contains a non-scalar value.
+      return [[key, key === 'CLAUDE_MEM_WELCOME_HINT_ENABLED' ? String(value ?? '') : '']];
+    }
     if (key === 'CLAUDE_MEM_PROVIDER_BY_SOURCE' && value && typeof value === 'object') return [[key, JSON.stringify(value)]];
     if (key === 'CLAUDE_MEM_OPENROUTER_MODEL' && Array.isArray(value)) {
       return [[key, value.filter(model => typeof model === 'string').join(', ')]];

@@ -54,6 +54,23 @@ function publicEndpoint(raw: string): string {
   }
 }
 
+function isSwitchOn(key: SettingKey, value: string): boolean {
+  switch (key) {
+    case 'CLAUDE_MEM_OBSERVER_ENABLED':
+      return isObserverCaptureEnabled({ CLAUDE_MEM_OBSERVER_ENABLED: value });
+    case 'CLAUDE_MEM_FILE_READ_GATE_ENABLED':
+    case 'CLAUDE_MEM_CONTEXT_MAIN_AGENT_ONLY':
+    case 'CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED':
+    case 'CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED':
+      return value !== 'false';
+    case 'CLAUDE_MEM_WELCOME_HINT_ENABLED':
+      // The empty-project hint in SearchRoutes accepts uppercase too.
+      return value.toLowerCase() === 'true';
+    default:
+      return value === 'true';
+  }
+}
+
 export function SettingsField({ settingKey, value, metadata, issue, onChange, onReset, values = {}, isDraftEdit = false }: {
   settingKey: SettingKey;
   value: string;
@@ -106,9 +123,7 @@ export function SettingsField({ settingKey, value, metadata, issue, onChange, on
   let control: React.ReactNode;
   switch (field.kind) {
     case 'boolean': {
-      const checked = settingKey === 'CLAUDE_MEM_OBSERVER_ENABLED' ? isObserverCaptureEnabled({ CLAUDE_MEM_OBSERVER_ENABLED: value })
-        : settingKey === 'CLAUDE_MEM_FILE_READ_GATE_ENABLED' ? value !== 'false'
-        : (value || defaultValue) === 'true';
+      const checked = isSwitchOn(settingKey, value);
       control = <button {...props} type="button" role="switch" aria-checked={checked} aria-labelledby={`${settingKey}-label`}
         disabled={locked} className={`toggle-switch${checked ? ' on' : ''}`} onClick={() => onChange(checked ? 'false' : 'true')}>
         <span className="toggle-track" aria-hidden="true"><span className="toggle-knob" /></span>

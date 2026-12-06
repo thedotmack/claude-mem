@@ -306,7 +306,9 @@ export function SettingsPage({
     : FOOTER_WORDS[footerState](t, { changed: changedKeys.length, savedAt });
   const footerLineId = `${idPrefix}-footer-line`;
   const categorySelectId = `${idPrefix}-category`;
-  const imagesKeptHint = settingsLoaded ? formState.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED === 'true' : null;
+  const imagesKeptHint = settingsLoaded
+    ? (formState.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED ?? metadata?.defaults.CLAUDE_MEM_MEDIA_CAPTURE_ENABLED) === 'true'
+    : null;
   const providerDefault = metadata?.defaults.CLAUDE_MEM_PROVIDER || 'claude';
   const modelKey = modelSettingKey(settings.CLAUDE_MEM_PROVIDER || providerDefault);
   const previewPresetLabel = t('Preview preset');
@@ -317,8 +319,7 @@ export function SettingsPage({
     const isDraftEdit = changedKeys.includes(key);
     const useDefault = definition.kind === 'boolean'
       || ((definition.kind === 'count' || definition.kind === 'number') && !definition.allowEmpty);
-    const current = definition.kind === 'boolean' ? formState[key] || undefined : formState[key];
-    const value = current ?? (useDefault ? metadata.defaults[key] ?? '' : '');
+    const value = formState[key] ?? (useDefault ? metadata.defaults[key] ?? '' : '');
     return <SettingsField key={key} settingKey={key} value={value} metadata={metadata} values={formState}
       issue={isDraftEdit ? issueByKey.get(key) : undefined}
       isDraftEdit={isDraftEdit} onChange={next => updateSetting(key, next)}
