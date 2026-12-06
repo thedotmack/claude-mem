@@ -9,12 +9,14 @@ let dataDir: string;
 let indexDir: string;
 let database: string;
 let marker: string;
+let writerLock: string;
 
 beforeEach(() => {
   dataDir = mkdtempSync(join(tmpdir(), 'chroma-cleanup-test-'));
   indexDir = join(dataDir, 'chroma');
   database = join(dataDir, 'claude-mem.db');
   marker = join(dataDir, 'chroma-sync-state.json');
+  writerLock = join(indexDir, '.claude-mem-chroma-writer.lock');
   mkdirSync(join(indexDir, 'index'), { recursive: true });
   writeFileSync(join(indexDir, 'index', 'sample.bin'), 'x'.repeat(123));
   writeFileSync(database, 'keep');
@@ -60,26 +62,89 @@ it('preserves the index when previewing even with --yes', async () => {
   expect(existsSync(indexDir)).toBe(true);
 });
 
-it('leaves a dead-owner writer lock in place for legacy workers that may reclaim it', async () => {
+async function exitedWorkerPid(): Promise<number> {
   const legacy = Bun.spawn([process.execPath, '-e', 'process.exit(0)']);
   expect(await legacy.exited).toBe(0);
-  const lock = join(indexDir, '.claude-mem-chroma-writer.lock');
-  const original = JSON.stringify({ pid: legacy.pid });
-  writeFileSync(lock, original);
-  await expect(runChromaCleanup(dataDir, { yes: true, dryRun: false })).rejects.toThrow('legacy Chroma writer lock is present');
-  expect(readFileSync(lock, 'utf8')).toBe(original);
+  return legacy.pid;
+}
+
+it.each([false, true])('removes a dead worker’s lock after approval (explicit --yes: %s)', async yes => {
+  const pid = await exitedWorkerPid();
+  const original = JSON.stringify({ pid });
+  writeFileSync(writerLock, original);
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    let asked = false;
+    await runChromaCleanup(dataDir, { yes, dryRun: false }, async () => {
+      asked = true;
+      expect(log.mock.calls.flat().join(' ')).toContain(`leftover lock from a stopped worker (pid ${pid}) will be removed`);
+      expect(readFileSync(writerLock, 'utf8')).toBe(original);
+      return true;
+    });
+    expect(asked).toBe(!yes);
+    expect(log.mock.calls.flat().join(' ')).toContain(`leftover lock from a stopped worker (pid ${pid}) will be removed`);
+    expect(existsSync(writerLock)).toBe(false);
+    expect(existsSync(indexDir)).toBe(false);
+    expect(existsSync(database)).toBe(true);
+    expect(existsSync(marker)).toBe(true);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it('reports a dead worker’s lock without removing it during a dry run', async () => {
+  const pid = await exitedWorkerPid();
+  const original = JSON.stringify({ pid });
+  writeFileSync(writerLock, original);
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  try {
+    await runChromaCleanup(dataDir, { yes: true, dryRun: true });
+    expect(log.mock.calls.flat().join(' ')).toContain(`leftover lock from a stopped worker (pid ${pid}) would be removed`);
+    expect(readFileSync(writerLock, 'utf8')).toBe(original);
+    expect(existsSync(join(indexDir, 'index', 'sample.bin'))).toBe(true);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+it('refuses to remove an index locked by a live worker', async () => {
+  const original = JSON.stringify({ pid: process.pid });
+  writeFileSync(writerLock, original);
+  await expect(runChromaCleanup(dataDir, { yes: true, dryRun: false })).rejects.toThrow(
+    `Stop the old worker (pid ${process.pid})`,
+  );
+  expect(readFileSync(writerLock, 'utf8')).toBe(original);
   expect(existsSync(join(indexDir, 'index', 'sample.bin'))).toBe(true);
-  expect(existsSync(database)).toBe(true);
+});
+
+it.each(['not JSON', '{"pid":0}', '{"pid":4294967296}'])('refuses a malformed writer lock (%s)', async original => {
+  writeFileSync(writerLock, original);
+  await expect(runChromaCleanup(dataDir, { yes: true, dryRun: false })).rejects.toThrow(
+    'Malformed legacy Chroma writer lock',
+  );
+  expect(readFileSync(writerLock, 'utf8')).toBe(original);
+  expect(existsSync(join(indexDir, 'index', 'sample.bin'))).toBe(true);
 });
 
 it('refuses deletion when a legacy writer claims the index during confirmation', async () => {
-  const lock = join(indexDir, '.claude-mem-chroma-writer.lock');
   await expect(runChromaCleanup(dataDir, { yes: false, dryRun: false }, async () => {
-    writeFileSync(lock, JSON.stringify({ pid: process.pid, ownerId: 'legacy-worker', dataDir: indexDir,
+    writeFileSync(writerLock, JSON.stringify({ pid: process.pid, ownerId: 'legacy-worker', dataDir: indexDir,
       acquiredAt: new Date().toISOString() }));
     return true;
   })).rejects.toThrow('legacy Chroma writer lock is present');
-  expect(existsSync(lock)).toBe(true);
+  expect(existsSync(writerLock)).toBe(true);
+  expect(existsSync(join(indexDir, 'index', 'sample.bin'))).toBe(true);
+});
+
+it('preserves a live writer lock that replaces a dead worker’s lock during confirmation', async () => {
+  writeFileSync(writerLock, JSON.stringify({ pid: await exitedWorkerPid() }));
+  const replacement = JSON.stringify({ pid: process.pid });
+  await expect(runChromaCleanup(dataDir, { yes: false, dryRun: false }, async () => {
+    rmSync(writerLock);
+    writeFileSync(writerLock, replacement);
+    return true;
+  })).rejects.toThrow(/lock changed|Stop the old worker/);
+  expect(readFileSync(writerLock, 'utf8')).toBe(replacement);
   expect(existsSync(join(indexDir, 'index', 'sample.bin'))).toBe(true);
 });
 

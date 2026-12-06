@@ -1,4 +1,5 @@
 import { lstat, mkdtemp, open, readdir, rename, rm } from 'node:fs/promises';
+import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
@@ -42,6 +43,36 @@ async function confirmRemoval(): Promise<boolean> {
   }
 }
 
+function inspectWriterLock(lockPath: string) {
+  const stat = lstatSync(lockPath, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const malformed = `Malformed legacy Chroma writer lock at ${lockPath}. Expected a regular file with a valid PID.`;
+  if (!stat.isFile()) throw new Error(malformed);
+  const contents = readFileSync(lockPath, 'utf8');
+  let pid: unknown;
+  try {
+    pid = JSON.parse(contents)?.pid;
+  } catch (cause) {
+    throw new Error(malformed, { cause });
+  }
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid > 2_147_483_647) {
+    throw new Error(malformed);
+  }
+  assertWriterStopped(lockPath, pid);
+  return { pid, stat };
+}
+
+function assertWriterStopped(lockPath: string, pid: number): void {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return;
+    if (code !== 'EPERM') throw error;
+  }
+  throw new Error(`The legacy Chroma writer lock is present at ${lockPath}. Stop the old worker (pid ${pid}) before removing its index.`);
+}
+
 export async function runChromaCleanup(
   dataDir: string,
   options: { yes: boolean; dryRun: boolean },
@@ -53,6 +84,11 @@ export async function runChromaCleanup(
     return;
   }
   console.log(`Legacy Chroma index: ${index.directory} (${index.size})`);
+  const lockPath = join(index.directory, '.claude-mem-chroma-writer.lock');
+  const leftover = inspectWriterLock(lockPath);
+  if (leftover) {
+    console.log(`A leftover lock from a stopped worker (pid ${leftover.pid}) ${options.dryRun ? 'would' : 'will'} be removed.`);
+  }
   if (options.dryRun) return;
   if (!options.yes && !(await confirm())) {
     console.log('Legacy search index kept.');
@@ -66,16 +102,24 @@ export async function runChromaCleanup(
   // Claim the same exclusive file the old worker uses. Keep it inside the
   // directory until the atomic move detaches the index from the writer's path.
   const quarantine = await mkdtemp(join(dataDir, '.chroma-cleanup-'));
-  const lockPath = join(index.directory, '.claude-mem-chroma-writer.lock');
   let claimed = false;
   let detached = false;
   try {
+    if (leftover) {
+      assertWriterStopped(lockPath, leftover.pid);
+      const before = leftover.stat;
+      const now = lstatSync(lockPath, { throwIfNoEntry: false });
+      if (!now || now.dev !== before.dev || now.ino !== before.ino
+          || now.mtimeMs !== before.mtimeMs || now.ctimeMs !== before.ctimeMs) {
+        throw new Error('The legacy Chroma writer lock changed during confirmation.');
+      }
+      // A Chroma-era worker starting during post-upgrade cleanup can read the stale lock and unlink its replacement.
+      unlinkSync(lockPath);
+    }
     const lock = await open(lockPath, 'wx').catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'EEXIST') throw error;
-      // A legacy worker reclaims a dead owner's lock by path and could remove a
-      // replacement lock created here. Treat every existing lock as held.
       throw Object.assign(new Error(
-        `The legacy Chroma writer lock is present at ${lockPath}. Stop the old worker and confirm no legacy worker is running before removing a leftover lock and retrying.`,
+        `The legacy Chroma writer lock is present at ${lockPath}. Stop the old worker before removing its index.`,
         { cause: error },
       ), { code: error.code });
     });
