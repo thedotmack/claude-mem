@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runChromaCleanup } from '../../src/npx-cli/commands/chroma-cleanup.js';
@@ -60,6 +61,22 @@ it.each([false, true])('deletes only the old index after approval (explicit --ye
 it('preserves the index when previewing even with --yes', async () => {
   await runChromaCleanup(dataDir, { yes: true, dryRun: true });
   expect(existsSync(indexDir)).toBe(true);
+});
+
+it('treats a writer lock that vanishes after lstat as absent', async () => {
+  writeFileSync(writerLock, JSON.stringify({ pid: process.pid }));
+  const readFile = fs.readFileSync;
+  const read = spyOn(fs, 'readFileSync').mockImplementation(((...args: Parameters<typeof fs.readFileSync>) => {
+    if (args[0] === writerLock) fs.unlinkSync(writerLock);
+    return readFile(...args);
+  }) as typeof fs.readFileSync);
+  try {
+    await expect(runChromaCleanup(dataDir, { yes: true, dryRun: true })).resolves.toBeUndefined();
+    expect(existsSync(writerLock)).toBe(false);
+    expect(existsSync(indexDir)).toBe(true);
+  } finally {
+    read.mockRestore();
+  }
 });
 
 async function exitedWorkerPid(): Promise<number> {

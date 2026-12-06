@@ -18,7 +18,7 @@ import {
   AdvisorCallRecord,
   LatestPromptResult
 } from '../../types/database.js';
-import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
+import type { ObservationSearchResult, SessionSummarySearchResult, SearchRankRow } from './types.js';
 import { computeObservationContentHash, computeLegacyObservationContentHash, computeObservationDetailsHash, hasStorableTitle, type ObservationDetails } from './observations/store.js';
 import { parseFileList, replaceObservationFileIndex } from './observations/files.js';
 import { seedReinforcement, reinforceObservation } from '../reinforcement/persist.js';
@@ -76,6 +76,10 @@ import {
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
 import { createSearchVectorsSchema } from './search-vectors.js';
 import type { DocKind } from '../vector/doc-kind.js';
+
+type RankProjection = { projection?: 'rank' };
+type ObservationByIdsOptions = ByIdsOptions & { type?: string | string[]; concepts?: string | string[]; files?: string | string[] };
+type SummaryByIdsOptions = ByIdsOptions & { files?: string | string[] };
 
 interface ByIdsOptions {
   orderBy?: 'date_desc' | 'date_asc' | 'relevance';
@@ -3717,13 +3721,12 @@ export class SessionStore {
     return countToolUsesRows(this.db, filters);
   }
 
-  getObservationsByIds(
-    ids: number[],
-    options: ByIdsOptions & { type?: string | string[]; concepts?: string | string[]; files?: string | string[] } = {}
-  ): ObservationSearchResult[] {
+  getObservationsByIds(ids: number[], options?: ObservationByIdsOptions & { projection?: undefined }): ObservationSearchResult[];
+  getObservationsByIds(ids: number[], options: ObservationByIdsOptions & RankProjection): SearchRankRow[];
+  getObservationsByIds(ids: number[], options: ObservationByIdsOptions & RankProjection = {}): SearchRankRow[] {
     if (ids.length === 0) return [];
 
-    const { orderBy = 'date_desc', platformSource, type, concepts, files } = options;
+    const { orderBy = 'date_desc', platformSource, projection, type, concepts, files } = options;
     const limit = positiveIntegerRowLimit(options.limit);
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
@@ -3779,7 +3782,7 @@ export class SessionStore {
     if (limitClause) params.push(limit);
 
     const stmt = this.db.prepare(`
-      SELECT o.*
+      SELECT ${projection === 'rank' ? 'o.id, o.created_at_epoch' : 'o.*'}
       FROM observations o
       LEFT JOIN sdk_sessions s ON s.memory_session_id = o.memory_session_id
       ${whereClause}
@@ -3787,11 +3790,11 @@ export class SessionStore {
       ${limitClause}
     `);
 
-    const rows = stmt.all(...params) as ObservationSearchResult[];
+    const rows = stmt.all(...params) as SearchRankRow[];
     if (!preserveIdOrder) return rows;
 
     const rowMap = new Map(rows.map(r => [r.id, r]));
-    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is ObservationSearchResult => !!r);
+    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is SearchRankRow => !!r);
     return limit ? ordered.slice(0, limit) : ordered;
   }
 
@@ -5145,13 +5148,12 @@ export class SessionStore {
     if (projects.size > 0) emitContextInvalidation({ projects: [...projects] }, 'updateDiscoveryTokens');
   }
 
-  getSessionSummariesByIds(
-    ids: number[],
-    options: ByIdsOptions & { files?: string | string[] } = {}
-  ): SessionSummarySearchResult[] {
+  getSessionSummariesByIds(ids: number[], options?: SummaryByIdsOptions & { projection?: undefined }): SessionSummarySearchResult[];
+  getSessionSummariesByIds(ids: number[], options: SummaryByIdsOptions & RankProjection): SearchRankRow[];
+  getSessionSummariesByIds(ids: number[], options: SummaryByIdsOptions & RankProjection = {}): SearchRankRow[] {
     if (ids.length === 0) return [];
 
-    const { orderBy = 'date_desc', platformSource } = options;
+    const { orderBy = 'date_desc', platformSource, projection } = options;
     const limit = positiveIntegerRowLimit(options.limit);
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
@@ -5180,7 +5182,7 @@ export class SessionStore {
     if (limitClause) params.push(limit);
 
     const stmt = this.db.prepare(`
-      SELECT ss.*
+      SELECT ${projection === 'rank' ? 'ss.id, ss.created_at_epoch' : 'ss.*'}
       FROM session_summaries ss
       LEFT JOIN sdk_sessions s ON s.memory_session_id = ss.memory_session_id
       WHERE ss.id IN (SELECT value FROM json_each(?)) ${additionalFilter}
@@ -5188,21 +5190,20 @@ export class SessionStore {
       ${limitClause}
     `);
 
-    const rows = stmt.all(...params) as SessionSummarySearchResult[];
+    const rows = stmt.all(...params) as SearchRankRow[];
     if (!preserveIdOrder) return rows;
 
     const rowMap = new Map(rows.map(r => [r.id, r]));
-    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is SessionSummarySearchResult => !!r);
+    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is SearchRankRow => !!r);
     return limit ? ordered.slice(0, limit) : ordered;
   }
 
-  getUserPromptsByIds(
-    ids: number[],
-    options: ByIdsOptions = {}
-  ): UserPromptRecord[] {
+  getUserPromptsByIds(ids: number[], options?: ByIdsOptions & { projection?: undefined }): UserPromptRecord[];
+  getUserPromptsByIds(ids: number[], options: ByIdsOptions & RankProjection): SearchRankRow[];
+  getUserPromptsByIds(ids: number[], options: ByIdsOptions & RankProjection = {}): SearchRankRow[] {
     if (ids.length === 0) return [];
 
-    const { orderBy = 'date_desc', platformSource } = options;
+    const { orderBy = 'date_desc', platformSource, projection } = options;
     const limit = positiveIntegerRowLimit(options.limit);
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
@@ -5230,11 +5231,8 @@ export class SessionStore {
     if (limitClause) params.push(limit);
 
     const stmt = this.db.prepare(`
-      SELECT
-        up.*,
-        s.project,
-        s.memory_session_id,
-        COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source
+      SELECT ${projection === 'rank' ? 'up.id, up.created_at_epoch' : `up.*, s.project, s.memory_session_id,
+        COALESCE(NULLIF(s.platform_source, ''), '${DEFAULT_PLATFORM_SOURCE}') as platform_source`}
       FROM user_prompts up
       JOIN sdk_sessions s ON up.session_db_id = s.id
       WHERE up.id IN (SELECT value FROM json_each(?)) ${additionalFilter}
@@ -5242,11 +5240,11 @@ export class SessionStore {
       ${limitClause}
     `);
 
-    const rows = stmt.all(...params) as UserPromptRecord[];
+    const rows = stmt.all(...params) as SearchRankRow[];
     if (!preserveIdOrder) return rows;
 
     const rowMap = new Map(rows.map(r => [r.id, r]));
-    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is UserPromptRecord => !!r);
+    const ordered = ids.map(id => rowMap.get(id)).filter((r): r is SearchRankRow => !!r);
     return limit ? ordered.slice(0, limit) : ordered;
   }
 

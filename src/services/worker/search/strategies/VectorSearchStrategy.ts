@@ -7,6 +7,15 @@ import { scoreQuantized } from '../../../vector/quantize.js';
 import { logger } from '../../../../utils/logger.js';
 import { MeaningSearchUnavailableError } from '../errors.js';
 
+const CHROMA_OVERFETCH_FACTOR = 20;
+const CHROMA_OVERFETCH_CAP = 2000;
+export const DEFAULT_SEMANTIC_PAGE_END = 100;
+
+/** Keep the Chroma over-fetch budget, including requests larger than the cap. */
+export function semanticPageCandidateCount(pageEnd: number): number {
+  return Math.max(pageEnd, Math.min(pageEnd * CHROMA_OVERFETCH_FACTOR, CHROMA_OVERFETCH_CAP));
+}
+
 export interface VectorSearchScope {
   kinds: readonly DocKind[];
   allowedIds?: ReadonlyMap<DocKind, { has(id: number): boolean }>;

@@ -410,7 +410,7 @@ GET /api/search?query=authentication&type=observations&format=index&limit=20
 </ParamField>
 
 <ParamField query="orderBy" type="string" default="relevance">
-  Use `date_asc` or `date_desc` to sort query matches chronologically. Meaning search selects up to 128 ranked candidates per result type for the first 128 results and expands the candidate window for deeper pages.
+  Use `date_asc` or `date_desc` to sort query matches chronologically. Meaning search selects the nearest candidates for the query before sorting by date. The candidate count is 20 times the page end, capped at 2,000 unless the page end itself exceeds 2,000.
 </ParamField>
 
 <ParamField query="project" type="string">

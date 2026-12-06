@@ -79,7 +79,7 @@ describe('SearchOrchestrator vector search zero fallback', () => {
       limit: 5,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('legacy docs', expect.objectContaining({ kinds: ['observation'] }), 128);
+    expect(searchByMeaning).toHaveBeenCalledWith('legacy docs', expect.objectContaining({ kinds: ['observation'] }), 100);
     expect(searchObservations).toHaveBeenCalledWith('legacy docs', expect.objectContaining({
       project: 'orchestrator-project',
       platformSource: 'cursor',

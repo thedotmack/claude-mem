@@ -1,5 +1,5 @@
 
-import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult, SearchOptions, DateRange } from '../../sqlite/types.js';
+import type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult, SearchOptions, DateRange, SearchRankRow } from '../../sqlite/types.js';
 import type { DocKind } from '../../vector/doc-kind.js';
 
 export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSearchResult, SearchOptions, DateRange };
@@ -7,8 +7,7 @@ export type { ObservationSearchResult, SessionSummarySearchResult, UserPromptSea
 export const SEARCH_CONSTANTS = {
   RECENCY_WINDOW_MS: 90 * 24 * 60 * 60 * 1000,
   DEFAULT_LIMIT: 20,
-  MIN_RANKED_CANDIDATES: 128,
-  // Keyword candidate budget for progressive reads and the evaluation harness.
+  // Minimum keyword window for reciprocal rank fusion.
   KEYWORD_LEG_CANDIDATES: 100
 } as const;
 
@@ -85,6 +84,8 @@ export interface SearchResults {
   prompts: UserPromptSearchResult[];
 }
 
+export type RankedSearchResults = Record<SearchCategory, SearchRankRow[]>;
+
 export interface ExtendedSearchOptions extends SearchOptions {
   searchType?: SearchSelection;
   obsType?: string | string[];
@@ -97,10 +98,6 @@ export interface ExtendedSearchOptions extends SearchOptions {
    * lose everything older than 90 days each time it is rebuilt.
    */
   ignoreDefaultRecencyWindow?: boolean;
-  /**
-   * Keep the entire bounded semantic shortlist for reciprocal rank fusion.
-   */
-  forFusion?: boolean;
 }
 
 export type SearchStrategyHint = 'vector' | 'sqlite' | 'hybrid' | 'auto';
@@ -110,8 +107,8 @@ export interface StrategySearchOptions extends ExtendedSearchOptions {
   strategyHint?: SearchStrategyHint;
 }
 
-export interface StrategySearchResult {
-  results: SearchResults;
+export interface StrategySearchResult<Results extends RankedSearchResults = SearchResults> {
+  results: Results;
   usedVector: boolean;
   strategy: SearchStrategyHint;
   keywordFallback?: boolean;

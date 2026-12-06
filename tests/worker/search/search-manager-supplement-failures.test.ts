@@ -31,7 +31,7 @@ function fixture(options: {
     searchUserPrompts: () => [],
   } as any, {
     getObservationsByIds: () => [observation],
-    getSessionSummariesByIds: () => [],
+    getSessionSummariesByIds: (ids: number[]) => options.sessions?.filter(row => ids.includes(row.id)) ?? [],
     getUserPromptsByIds: () => [],
     getProjectReadKeys: (projects: string[]) => projects,
   } as any, {

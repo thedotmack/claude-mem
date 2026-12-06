@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
+import { Database } from 'bun:sqlite';
 import { bunVersionHonoursBunBeBun } from '../../launcher/bun-be-bun-support.js';
 import { ensurePrivateDir, resolveDataDir } from '../../shared/paths.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
@@ -30,7 +31,18 @@ const attempts = new Map<string, Promise<RuntimeResult>>();
 
 export function vectorRuntimeDir(): string {
   // The original unversioned directory may contain an interrupted install.
+  // Bump this directory version when the pinned runtime dependencies change.
   return join(resolveDataDir(), 'runtime', 'vector-v1');
+}
+
+function publishVectorRuntime(dir: string, staging: string, displaced: string): void {
+  // Keep the lock file so every process locks the same inode. SQLite releases
+  // its lock on close or process exit. Installation runs outside this lock.
+  using lock = new Database(`${dir}.publish.lock`);
+  lock.exec('PRAGMA busy_timeout = 5000; BEGIN EXCLUSIVE');
+  if (vectorRuntimeInstalled(dir)) return;
+  if (lstatSync(dir, { throwIfNoEntry: false })) renameSync(dir, displaced);
+  renameSync(staging, dir);
 }
 
 function vectorRuntimeInstalled(dir: string): boolean {
@@ -89,23 +101,16 @@ export function ensureVectorRuntime(options: {
     try {
       if (!vectorRuntimeInstalled(dir)) {
         ensurePrivateDir(dirname(dir));
-        const staging = mkdtempSync(`${dir}.install-`);
+        const workspace = mkdtempSync(`${dir}.install-`);
         try {
+          const staging = join(workspace, 'runtime');
+          mkdirSync(staging);
           writeFileSync(join(staging, 'package.json'), JSON.stringify(RUNTIME_MANIFEST, null, 2));
           await (options.install ?? installVectorRuntime)(staging);
           if (!vectorRuntimeInstalled(staging)) throw new Error('Search runtime install is incomplete');
-          try {
-            // An incomplete destination would otherwise block the rename permanently.
-            if (existsSync(dir) && !vectorRuntimeInstalled(dir)) {
-              rmSync(dir, { recursive: true, force: true });
-            }
-            renameSync(staging, dir);
-          } catch (error) {
-            // A second worker may have published a complete install first.
-            if (!vectorRuntimeInstalled(dir)) throw error;
-          }
+          publishVectorRuntime(dir, staging, join(workspace, 'displaced'));
         } finally {
-          rmSync(staging, { recursive: true, force: true });
+          rmSync(workspace, { recursive: true, force: true });
         }
       }
       return { ok: true, dir };

@@ -154,7 +154,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
       limit: 5,
     });
 
-    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), 128);
+    expect(searchByMeaning).toHaveBeenCalledWith('trading', expect.objectContaining({ kinds: ['observation', 'summary', 'prompt'] }), 100);
     expect(getObservationsByIds).toHaveBeenCalledWith([11], expect.objectContaining({ orderBy: 'date_asc' }));
     expect(getSessionSummariesByIds).toHaveBeenCalledWith([22], expect.objectContaining({ orderBy: 'date_asc' }));
     expect(getUserPromptsByIds).toHaveBeenCalledWith([33], expect.objectContaining({ orderBy: 'date_asc' }));
@@ -243,7 +243,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
     await makeManager(searchHydrate).searchObservations({ query: 'exact phrase', limit: 1 });
     expect(searchHydrate).toHaveBeenCalledWith(
       [olderExactMatch, newerVagueMatch],
-      expect.objectContaining({ orderBy: 'relevance' })
+      expect.objectContaining({ orderBy: 'relevance', projection: 'rank' })
     );
 
     const timelineHydrate = mock(() => []);
@@ -431,6 +431,11 @@ describe('SearchManager platform-scoped vector search hydration', () => {
         searchSessions,
         searchUserPrompts,
       },
+      store: {
+        getObservationsByIds: mock(() => [observation]),
+        getSessionSummariesByIds: mock(() => [session]),
+        getUserPromptsByIds: mock(() => [prompt]),
+      },
       vectors: { searchByMeaning },
     });
     const telemetry = {};
@@ -486,6 +491,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
         searchSessions,
         searchUserPrompts,
       },
+      store: { getObservationsByIds: mock(() => [observation]) },
       vectors: { searchByMeaning },
     });
     const telemetry = {};
@@ -532,6 +538,7 @@ describe('SearchManager platform-scoped vector search hydration', () => {
         searchSessions,
         searchUserPrompts,
       },
+      store: { getObservationsByIds: mock(() => [observation]) },
       vectors: { searchByMeaning },
     });
 
@@ -719,7 +726,7 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
         searchSessions,
         searchUserPrompts,
       },
-      store: { getUserPromptsByIds },
+      store: { getUserPromptsByIds, getObservationsByIds: mock(() => [observation]) },
       vectors: { searchByMeaning: rankPrompt(userPrompt.id) },
     });
 

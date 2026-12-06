@@ -6,7 +6,7 @@ import {
   isCategoryRequested,
   ObservationSearchResult,
   SessionSummarySearchResult,
-  UserPromptSearchResult
+  RankedSearchResults
 } from '../types.js';
 import { SessionSearch } from '../../../sqlite/SessionSearch.js';
 import { logger } from '../../../../utils/logger.js';
@@ -15,6 +15,16 @@ export class SQLiteSearchStrategy {
   constructor(private sessionSearch: SessionSearch) {}
 
   async search(options: StrategySearchOptions): Promise<StrategySearchResult> {
+    return this.read(options);
+  }
+
+  searchRanks(options: StrategySearchOptions): RankedSearchResults {
+    return this.read(options, 'rank').results;
+  }
+
+  private read(options: StrategySearchOptions): StrategySearchResult;
+  private read(options: StrategySearchOptions, projection: 'rank'): StrategySearchResult<RankedSearchResults>;
+  private read(options: StrategySearchOptions, projection?: 'rank'): StrategySearchResult<RankedSearchResults> {
     const {
       query,
       searchType = 'all',
@@ -34,11 +44,7 @@ export class SQLiteSearchStrategy {
     const searchSessions = isCategoryRequested(searchType, 'sessions');
     const searchPrompts = isCategoryRequested(searchType, 'prompts');
 
-    let observations: ObservationSearchResult[] = [];
-    let sessions: SessionSummarySearchResult[] = [];
-    let prompts: UserPromptSearchResult[] = [];
-
-    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files };
+    const baseOptions = { limit, offset, orderBy, project, projects, platformSource, dateRange, files, ...(projection && { projection }) };
 
     logger.debug('SEARCH', 'SQLiteSearchStrategy: SQLite query', {
       searchType,
@@ -47,43 +53,23 @@ export class SQLiteSearchStrategy {
       hasProject: !!project
     });
 
-    const obsOptions = searchObservations ? { ...baseOptions, type: obsType, concepts, files } : null;
-
     try {
-      return this.executeSqliteSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);
+      return {
+        results: {
+          observations: searchObservations ? this.sessionSearch.searchObservations(
+            query, { ...baseOptions, type: obsType, concepts },
+          ) : [],
+          sessions: searchSessions ? this.sessionSearch.searchSessions(query, baseOptions) : [],
+          prompts: searchPrompts ? this.sessionSearch.searchUserPrompts(query, baseOptions) : [],
+        },
+        usedVector: false,
+        strategy: 'sqlite',
+      };
     } catch (error) {
       const errorObj = error instanceof Error ? error : new Error(String(error));
       logger.error('WORKER', 'SQLiteSearchStrategy: Search failed', {}, errorObj);
       throw errorObj;
     }
-  }
-
-  private executeSqliteSearch(
-    query: string | undefined,
-    obsOptions: Record<string, any> | null,
-    searchSessions: boolean,
-    searchPrompts: boolean,
-    baseOptions: Record<string, any>
-  ): StrategySearchResult {
-    let observations: ObservationSearchResult[] = [];
-    let sessions: SessionSummarySearchResult[] = [];
-    let prompts: UserPromptSearchResult[] = [];
-
-    if (obsOptions) {
-      observations = this.sessionSearch.searchObservations(query, obsOptions);
-    }
-    if (searchSessions) {
-      sessions = this.sessionSearch.searchSessions(query, baseOptions);
-    }
-    if (searchPrompts) {
-      prompts = this.sessionSearch.searchUserPrompts(query, baseOptions);
-    }
-
-    return {
-      results: { observations, sessions, prompts },
-      usedVector: false,
-      strategy: 'sqlite'
-    };
   }
 
   findByFile(filePath: string, options: StrategySearchOptions): {

@@ -500,29 +500,27 @@ export class SearchManager {
       };
       let vectorResult: StrategySearchResult | undefined;
       try {
-        vectorResult = await this.orchestrator.searchVector({
-          ...searchOptions,
-          // Expand the caller's scope only once per strategy.
-          projects: normalized.projects,
-          forFusion: !dateOrdered,
-          ignoreDefaultRecencyWindow: !dateOrdered && !recencyWindow,
-        });
+        vectorResult = dateOrdered
+          ? await this.orchestrator.searchVector({ ...searchOptions, projects: normalized.projects })
+          : await this.orchestrator.searchRelevance({
+            ...searchOptions, offset, limit, ignoreDefaultRecencyWindow: !recencyWindow,
+          }, {
+            originalProjects: normalized.projects,
+            keywordRecencyWindow: recencyWindow,
+            keepSemanticWindow: limit === undefined,
+          });
       } catch (error) {
         if (!(error instanceof MeaningSearchUnavailableError)) throw error;
         fallbackReason = error.timedOut ? 'vector_timeout' : 'vector_unavailable';
         logger.debug('SEARCH', 'Search by meaning unavailable for this query', { timedOut: error.timedOut });
       }
 
-      // Keep SQLite failures outside of the vector failure handler. Losing the
-      // keyword leg must not silently turn a hybrid result into a partial one.
+      // Only MeaningSearchUnavailableError triggers keyword fallback.
       if (vectorResult) {
         vectorUsed = true;
         const supplemented = dateOrdered
           ? await this.orchestrator.supplementEmptyCategories(searchOptions, vectorResult)
-          : await this.orchestrator.fuseWithKeywordMatches(searchOptions, vectorResult, {
-            keywordRecencyWindow: recencyWindow,
-            keepSemanticWindow: limit === undefined,
-          });
+          : vectorResult;
         ({ observations, sessions, prompts } = supplemented.results);
         strategy = supplemented.strategy === 'sqlite' ? 'fts' : supplemented.strategy === 'hybrid' ? 'hybrid' : 'vector';
         if (strategy === 'fts' || (dateOrdered && strategy === 'hybrid')) fallbackReason = 'vector_zero_results';
@@ -533,11 +531,11 @@ export class SearchManager {
             { ...candidateOptions, type: effectiveObsType, concepts, files },
             { ...candidateOptions, files }, { searchObservations, searchSessions, searchPrompts },
           ));
+          const end = offset + (limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+          observations = observations.slice(offset, end);
+          sessions = sessions.slice(offset, end);
+          prompts = prompts.slice(offset, end);
         }
-        const end = limit === undefined ? undefined : offset + limit;
-        observations = observations.slice(offset, end);
-        sessions = sessions.slice(offset, end);
-        prompts = prompts.slice(offset, end);
       }
     }
 

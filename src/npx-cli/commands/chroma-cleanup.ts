@@ -48,7 +48,13 @@ function inspectWriterLock(lockPath: string) {
   if (!stat) return null;
   const malformed = `Malformed legacy Chroma writer lock at ${lockPath}. Expected a regular file with a valid PID.`;
   if (!stat.isFile()) throw new Error(malformed);
-  const contents = readFileSync(lockPath, 'utf8');
+  let contents: string;
+  try {
+    contents = readFileSync(lockPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
   let pid: unknown;
   try {
     pid = JSON.parse(contents)?.pid;

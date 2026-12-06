@@ -69,6 +69,8 @@ export interface SearchOptions extends SearchFilters {
   isFolder?: boolean;
 }
 
+export type SearchRankRow = Pick<ObservationRow, 'id' | 'created_at_epoch'>;
+
 export interface ObservationSearchResult extends ObservationRow {
   rank?: number; 
   score?: number; 

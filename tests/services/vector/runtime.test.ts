@@ -78,6 +78,46 @@ it('keeps a complete runtime published by another installer during staging', asy
   expect(existsSync(join(dir, 'other-installer'))).toBe(true);
 });
 
+it('keeps the runtime from the process that already holds the publication lock', async () => {
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'package.json'), '{}');
+  const winner = join(root, 'winner');
+  mkdirSync(winner);
+  writeFileSync(join(winner, 'package.json'), JSON.stringify({
+    dependencies: { '@huggingface/transformers': lock.packages['node_modules/@huggingface/transformers'].version, 'onnxruntime-node': '1.23.2' },
+  }));
+  installTopLevelPackages(winner);
+  writeFileSync(join(winner, 'other-installer'), '');
+  const ready = join(root, 'staging-ready');
+  const publisher = Bun.spawn([process.execPath, '-e', `
+    import { Database } from 'bun:sqlite';
+    import { existsSync, renameSync } from 'node:fs';
+    const [dir, winner, ready] = process.argv.slice(1);
+    using lock = new Database(dir + '.publish.lock');
+    lock.exec('BEGIN EXCLUSIVE');
+    console.log('locked');
+    while (!existsSync(ready)) await Bun.sleep(5);
+    await Bun.sleep(100);
+    renameSync(dir, winner + '.old');
+    renameSync(winner, dir);
+  `, dir, winner, ready], { stdout: 'pipe', stderr: 'inherit' });
+  try {
+    const reader = publisher.stdout.getReader();
+    const { value } = await reader.read();
+    reader.releaseLock();
+    expect(new TextDecoder().decode(value).trim()).toBe('locked');
+    expect(await ensureVectorRuntime({ dir, install: async staging => {
+      installTopLevelPackages(staging);
+      writeFileSync(ready, '');
+    } })).toEqual({ ok: true, dir });
+    expect(await publisher.exited).toBe(0);
+    expect(existsSync(join(dir, 'other-installer'))).toBe(true);
+  } finally {
+    publisher.kill();
+    await publisher.exited;
+  }
+});
+
 it('shares a failed installation and permits a later explicit request without retrying in the background', async () => {
   let attempts = 0;
   const install = async () => { throw new Error(`offline attempt ${++attempts}`); };
