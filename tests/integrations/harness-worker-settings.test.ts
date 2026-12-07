@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHarnessWorkerClient, resolveHarnessContextTimeoutMs, resolveHarnessWorkerUrl } from '../../src/integrations/harness-worker.js';
+import { createHarnessWorkerClient, readHarnessBooleanSetting, resolveHarnessContextTimeoutMs, resolveHarnessWorkerUrl } from '../../src/integrations/harness-worker.js';
 import { HOOK_TIMEOUTS, getTimeout } from '../../src/shared/hook-constants.js';
 import { getDefaultWorkerPort } from '../../src/shared/install-port.js';
 
@@ -79,6 +79,26 @@ it('uses that budget for the context request instead of the 5 s cap', async () =
     expect(await client.context(new URLSearchParams({ cwd: dir }))).toBe('memory');
   } finally {
     globalThis.fetch = realFetch;
+    if (before === undefined) delete process.env[key]; else process.env[key] = before;
+  }
+});
+
+it('reads boolean harness settings with env override over settings.json and default fallback', () => {
+  const key = 'CLAUDE_MEM_PI_TOOL_HINT_ENABLED';
+  const before = process.env[key];
+  delete process.env[key];
+  try {
+    expect(readHarnessBooleanSetting(key, false)).toBe(false);
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ [key]: 'true' }));
+    expect(readHarnessBooleanSetting(key, false)).toBe(true);
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ [key]: true }));
+    expect(readHarnessBooleanSetting(key, false)).toBe(true);
+    process.env[key] = 'false';
+    expect(readHarnessBooleanSetting(key, false)).toBe(false);
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ [key]: 'false' }));
+    process.env[key] = 'true';
+    expect(readHarnessBooleanSetting(key, false)).toBe(true);
+  } finally {
     if (before === undefined) delete process.env[key]; else process.env[key] = before;
   }
 });
