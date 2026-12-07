@@ -27,7 +27,7 @@ import { iterateByteStream, readSseEvents } from '../../shared/sse-reader.js';
 import { fetchStreamWithIdleTimeout } from '../../shared/worker-utils.js';
 import { isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
-import { ClassifiedProviderError, MAX_ERROR_BODY_BYTES } from './provider-errors.js';
+import { ClassifiedProviderError, MAX_ERROR_BODY_BYTES, paidSendOutcomeOf } from './provider-errors.js';
 import { MAX_LLM_TIMEOUT_MS, parseTimeoutMs } from './retry.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
@@ -152,6 +152,8 @@ export interface ChatCompletionRequest {
    * never resent that way; its refusal reaches `classify` instead.
    */
   allowMaxCompletionTokensRetry?: boolean;
+  /** A billed exchange that ended before it could return a completion. */
+  onBilledFailure?: (usage?: Record<string, unknown>, model?: string) => void;
   /** The provider's classifier, for HTTP errors, network errors and in-stream error objects. */
   classify: (input: ChatCompletionClassifyInput) => ClassifiedProviderError;
 }
@@ -292,6 +294,12 @@ async function readBodyText(chunks: AsyncIterable<Uint8Array>, maxBytes: number)
  * endpoint refuses those. Both refusals are 400s: refused before work, free.
  */
 export async function sendChatCompletion(request: ChatCompletionRequest): Promise<ChatCompletionExchange> {
+  function classifyHttpError(input: ChatCompletionClassifyInput): ClassifiedProviderError {
+    const error = request.classify(input);
+    if (paidSendOutcomeOf(error) === 'output_failure') request.onBilledFailure?.();
+    return error;
+  }
+
   const { max_tokens: _ignoredCap, ...bodyWithoutCap } = request.body;
   const bodies = [
     { ...bodyWithoutCap, max_tokens: request.maxOutputTokens },
@@ -313,10 +321,11 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
     try {
       bodyText = await readBodyText(opened.chunks, opened.ok ? Number.POSITIVE_INFINITY : MAX_ERROR_BODY_BYTES);
     } catch (readError: unknown) {
+      // A successful non-streaming response already establishes the billed
+      // call, even if cancellation stops us reading its usage.
+      if (opened.ok) request.onBilledFailure?.();
       if (request.signal.aborted) throw readError;
-      if (!opened.ok) throw request.classify({ status: opened.status, bodyText: '', headers: opened.headers, cause: asError(readError) });
-      // The response arrived, so the work ran and was billed; only reading its
-      // body failed. Never resent.
+      if (!opened.ok) throw classifyHttpError({ status: opened.status, bodyText: '', headers: opened.headers, cause: asError(readError) });
       throw outputFailure(`${request.label} response body could not be read: ${asError(readError).message}`, readError);
     }
 
@@ -331,7 +340,7 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
     if (!isLastBody && isMaxCompletionTokensCompatibilityError(opened.status, bodyText)) continue;
 
     if (!opened.ok) {
-      throw request.classify({
+      throw classifyHttpError({
         status: opened.status,
         bodyText,
         headers: opened.headers,
@@ -343,9 +352,11 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
     try {
       parsed = JSON.parse(bodyText);
     } catch (parseError: unknown) {
+      request.onBilledFailure?.();
       throw outputFailure(`${request.label} response body could not be read: ${asError(parseError).message}`, parseError);
     }
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      request.onBilledFailure?.();
       throw outputFailure(`${request.label} response body is not a JSON object`, new Error(bodyText.substring(0, 300)));
     }
     return { status: opened.status, headers: opened.headers, body: parsed as Record<string, unknown>, streamed: false };
@@ -398,6 +409,10 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
       }
       if (chunk === null || typeof chunk !== 'object') continue;
 
+      if (id === undefined && typeof chunk.id === 'string' && chunk.id) id = chunk.id;
+      if (model === undefined && typeof chunk.model === 'string' && chunk.model) model = chunk.model;
+      if (chunk.usage && typeof chunk.usage === 'object') usage = chunk.usage as Record<string, unknown>;
+
       if (chunk.error) {
         const errorCode = chunk.error.code;
         const errorMessage = chunk.error.message;
@@ -416,10 +431,6 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
           ...(classified.requestId ? { requestId: classified.requestId } : {}),
         });
       }
-
-      if (id === undefined && typeof chunk.id === 'string' && chunk.id) id = chunk.id;
-      if (model === undefined && typeof chunk.model === 'string' && chunk.model) model = chunk.model;
-      if (chunk.usage && typeof chunk.usage === 'object') usage = chunk.usage as Record<string, unknown>;
 
       const choices = Array.isArray(chunk.choices) ? chunk.choices : [];
       for (const [position, choice] of choices.entries()) {
@@ -442,6 +453,9 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
       }
     }
   } catch (streamError: unknown) {
+    if (outputStarted || usage || paidSendOutcomeOf(streamError) === 'output_failure') {
+      request.onBilledFailure?.(usage, model);
+    }
     if (streamError instanceof ClassifiedProviderError) throw streamError;
     if (request.signal.aborted) throw streamError;
     throw transportFailure(streamError, outputStarted, opened, request);
@@ -450,6 +464,7 @@ async function assembleStream(opened: OpenedExchange, request: ChatCompletionReq
   // A server that closes without `[DONE]` but after a finish_reason finished
   // its reply; one that closes before either broke off.
   if (!sawDone && finishReason === undefined) {
+    if (outputStarted || usage) request.onBilledFailure?.(usage, model);
     throw transportFailure(new Error('stream ended before the reply finished'), outputStarted, opened, request);
   }
 

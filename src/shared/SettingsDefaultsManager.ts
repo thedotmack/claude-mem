@@ -292,6 +292,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OPENROUTER_APP_NAME: string;
   CLAUDE_MEM_OPENROUTER_EXTRA_BODY: string;
   CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: string;
+  CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: string;
   CLAUDE_MEM_OPENAI_COMPAT_PRESET: string;
   CLAUDE_MEM_OPENAI_COMPAT_API_KEY: string;
   CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: string;
@@ -306,10 +307,18 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: string;
   CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: string;
   CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: string;
+  // Opt-in pre-work failover for openai-compatible (file/env only; '' = off).
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: string;
   // Quota fallback. Both empty (the default) = off: dispatch is unchanged.
   CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: string;
   CLAUDE_MEM_QUOTA_FALLBACK_MODEL: string;
   CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: string;
+  CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: string;
   // Quota guard: per-window utilization (0–1) at which a subscription observer stops (#4230).
   CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: string;
   CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY: string;
@@ -653,6 +662,7 @@ export class SettingsDefaultsManager {
     // Settings file or env only (never the HTTP settings API); never sent to the cmem gateway.
     CLAUDE_MEM_OPENROUTER_EXTRA_BODY: '',
     CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: '',  // none | minimal | low | medium | high. Empty disables reasoning on openrouter.ai and the cmem gateway. A set effort is openrouter.ai only.
+    CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per OpenRouter observer prompt (1-32); opt-in.
     CLAUDE_MEM_OPENAI_COMPAT_PRESET: '',  // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
     CLAUDE_MEM_OPENAI_COMPAT_API_KEY: '',  // Key for the openai-compatible provider. Never shares the OpenRouter key or its attribution headers.
     CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: '',  // Optional extra keys (newline/comma separated) for the openai-compatible provider.
@@ -667,10 +677,17 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_OPENAI_COMPAT_REASONING: '',  // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
     CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: '',
     CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: '1', // Queued same-context events per observer prompt (1-32); opt-in.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: '', // Opt-in ordered same-endpoint fallback models (comma/newline separated); file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET: '', // Opt-in secondary openai-compatible preset; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: '', // Opt-in secondary openai-compatible base URL; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: '', // Opt-in secondary openai-compatible model id; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: '', // Opt-in secondary openai-compatible API key; never inherits primary key; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: '', // Opt-in secondary openai-compatible API key pool; file/env only.
     CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'claude',  // 'claude' (the Anthropic plan; '' means this too) | 'codex' (the local Codex CLI's ChatGPT login) | 'gemini' | 'openrouter' | 'openai-compatible' | 'off': where observer work goes while the selected provider cannot serve (spent allowance, rate limit or over capacity past its retries, outage, repeated unusable replies). Claude is used only when a Claude login or key exists; Codex only when a ChatGPT login exists. Values: QUOTA_FALLBACK_OPTIONS in src/ui/provider-options.ts
     CLAUDE_MEM_QUOTA_FALLBACK_MODEL: '',     // Claude model for a Claude fallback run; '' = CLAUDE_MEM_MODEL and tier routing. Ignored for other fallbacks (only ClaudeProvider reads modelOverride)
     CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: '', // '' (off) | 'subscription' | 'api-key': the Claude credential to run on while the primary one is held for quota. 'subscription': the Claude Code login, for a spent ANTHROPIC_API_KEY. 'api-key': ANTHROPIC_FALLBACK_API_KEY from .env, for a login that is spent or paused by the quota guard. Tried before CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER
-    CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: '0.95',          // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it
+    CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: 'false', // Opt-in: when Claude's current rate-limit event confirms extra usage, the subscription observer skips the included windows (five-hour, weekly); the overage window's threshold and refusal still apply
+    CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: '0.95',          // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it, unless CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE is on and Claude confirms extra usage
     CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY: '0.93',
     CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: '0.93',
     CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: '0.92',
@@ -942,7 +959,7 @@ export class SettingsDefaultsManager {
     return { ...this.DEFAULTS };
   }
 
-  private static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
+  static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
     const defaults = { ...this.DEFAULTS };
     const dataDir = dirname(settingsPath);
     const workerPort = String(getDefaultWorkerPort(dataDir));

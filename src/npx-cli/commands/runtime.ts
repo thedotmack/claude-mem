@@ -340,3 +340,7 @@ export function runTranscriptWatchCommand(): void {
 export function runMemoryIngestCommand(extraArgs: string[] = []): void {
   spawnBunWorkerCommand('memory', ['ingest', '--cwd', process.cwd(), ...extraArgs]);
 }
+
+export function runObserverGapsCommand(extraArgs: string[] = []): void {
+  spawnBunWorkerCommand('observer', ['gaps', ...extraArgs]);
+}

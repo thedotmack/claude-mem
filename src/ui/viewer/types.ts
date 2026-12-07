@@ -1,4 +1,4 @@
-import type { OpenAICompatReasoningEffort } from '../provider-options.js';
+import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 
 export interface Observation {
   id: number;
@@ -123,6 +123,7 @@ export interface StreamEvent {
   type: 'initial_load' | 'new_observation' | 'new_summary' | 'new_prompt' | 'processing_status' | 'item_deleted' | 'session_deleted' | 'sync_status' | 'data_changed';
   /** Missing fields mean every memory kind/project may have changed. */
   kinds?: string[];
+  capabilities?: typeof import('../memory-search-contract').MEMORY_SEARCH_CAPABILITY;
   sync?: import('./utils/sync-presentation').SyncStatusForDisplay;
   observations?: Observation[];
   summaries?: Summary[];
@@ -145,65 +146,4 @@ export interface ProjectCatalog {
   projectsBySource: Record<string, string[]>;
 }
 
-export interface Settings {
-  CLAUDE_MEM_MODEL: string;
-  CLAUDE_MEM_CONTEXT_OBSERVATIONS: string;
-  CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES?: string;
-  CLAUDE_MEM_WORKER_PORT: string;
-  CLAUDE_MEM_WORKER_HOST: string;
-
-  CLAUDE_MEM_PROVIDER?: string;
-  CLAUDE_MEM_OBSERVER_ENABLED?: string;
-  CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS?: string;
-  CLAUDE_MEM_MEDIA_CAPTURE_ENABLED?: string;
-  CLAUDE_MEM_CLAUDE_AUTH_METHOD?: string;
-  CLAUDE_MEM_CODEX_MODEL?: string;
-  CLAUDE_MEM_GEMINI_API_KEY?: string;
-  CLAUDE_MEM_GEMINI_API_KEYS?: string;
-  CLAUDE_MEM_GEMINI_MODEL?: string;  
-  CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED?: string;  
-  CLAUDE_MEM_OPENROUTER_API_KEY?: string;
-  CLAUDE_MEM_OPENROUTER_API_KEYS?: string;
-  CLAUDE_MEM_OPENROUTER_BASE_URL?: string;
-  CLAUDE_MEM_OPENROUTER_MODEL?: string;
-  CLAUDE_MEM_OPENROUTER_SITE_URL?: string;
-  CLAUDE_MEM_OPENROUTER_APP_NAME?: string;
-  CLAUDE_MEM_OPENROUTER_REASONING_EFFORT?: string;
-  CLAUDE_MEM_OPENAI_COMPAT_PRESET?: string;
-  CLAUDE_MEM_OPENAI_COMPAT_API_KEY?: string;
-  CLAUDE_MEM_OPENAI_COMPAT_API_KEYS?: string;
-  CLAUDE_MEM_OPENAI_COMPAT_BASE_URL?: string;
-  CLAUDE_MEM_OPENAI_COMPAT_MODEL?: string;
-  CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL?: string;
-  CLAUDE_MEM_OPENAI_COMPAT_REASONING?: string;
-  CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT?: '' | OpenAICompatReasoningEffort;
-  CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER?: string;
-  CLAUDE_MEM_QUOTA_FALLBACK_MODEL?: string;
-  CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD?: string;
-  CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER?: string;
-  CLAUDE_MEM_WORK_VIEW_COPY_MODEL?: string;
-  CLAUDE_MEM_WORK_VIEW_AGENT?: string;
-
-  CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS?: string;
-  CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS?: string;
-
-  CLAUDE_MEM_CONTEXT_FULL_COUNT?: string;
-  CLAUDE_MEM_CONTEXT_FULL_FIELD?: string;
-  CLAUDE_MEM_CONTEXT_SESSION_COUNT?: string;
-
-  CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY?: string;
-  CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE?: string;
-  CLAUDE_MEM_FILE_READ_GATE_ENABLED?: string;
-
-  /** File/env only — shown read-only. Not written via POST /api/settings. */
-  CLAUDE_CODE_PATH?: string;
-  /** Written by `npx claude-mem teambrain join`; read-only here. Set once this install is in a team. */
-  CLAUDE_MEM_TEAMBRAIN_URL?: string;
-  /** Read-only here. Older Cloud Sync installs may have a hub URL and no plan label. */
-  CLAUDE_MEM_PRO_PLAN?: string;
-  CLAUDE_MEM_CLOUD_SYNC_HUB_URL?: string;
-
-  CLAUDE_MEM_BACKUP_ENABLED?: string;
-  CLAUDE_MEM_BACKUP_INTERVAL_HOURS?: string;
-  CLAUDE_MEM_BACKUP_RETAIN_COUNT?: string;
-}
+export type Settings = Partial<Record<keyof SettingsDefaults, string>>;

@@ -864,7 +864,7 @@ var init_api_agent_limits = __esm({
   }
 });
 
-// src/shared/openrouter-base-url.ts
+// src/shared/chat-completions-url.ts
 function isHttpUrl(value) {
   try {
     return HTTP_URL_PROTOCOLS.has(new URL(value).protocol);
@@ -872,18 +872,24 @@ function isHttpUrl(value) {
     return false;
   }
 }
-function warnUnusableBaseUrl(value) {
-  if (lastWarnedBaseUrl === value) return;
-  lastWarnedBaseUrl = value;
-  logger.warn("SDK", "CLAUDE_MEM_OPENROUTER_BASE_URL is not an http(s) URL; requests to it will fail until it is fixed", { baseUrl: value });
+function warnUnusableBaseUrl(value, settingName) {
+  if (lastWarnedBaseUrlBySetting.get(settingName) === value) return;
+  if (!lastWarnedBaseUrlBySetting.has(settingName) && lastWarnedBaseUrlBySetting.size >= MAX_WARNED_SETTINGS) {
+    const oldestKey = lastWarnedBaseUrlBySetting.keys().next().value;
+    if (oldestKey !== void 0) {
+      lastWarnedBaseUrlBySetting.delete(oldestKey);
+    }
+  }
+  lastWarnedBaseUrlBySetting.set(settingName, value);
+  logger.warn("SDK", `${settingName} is not an http(s) URL; requests to it will fail until it is fixed`, { baseUrl: value });
 }
-function resolveOpenRouterChatCompletionsUrl(baseUrl) {
+function resolveChatCompletionsUrl(baseUrl, options) {
   const trimmed = (baseUrl ?? "").trim();
   if (!trimmed) {
-    return DEFAULT_OPENROUTER_API_URL;
+    return options?.defaultUrl ?? "";
   }
   if (!isHttpUrl(trimmed)) {
-    warnUnusableBaseUrl(trimmed);
+    warnUnusableBaseUrl(trimmed, options?.settingName || "Base URL");
     const normalized = trimmed.replace(TRAILING_SLASHES, "");
     return normalized.toLowerCase().endsWith(CHAT_COMPLETIONS_PATH) ? normalized : `${normalized}${CHAT_COMPLETIONS_PATH}`;
   }
@@ -892,6 +898,26 @@ function resolveOpenRouterChatCompletionsUrl(baseUrl) {
   url3.pathname = path4.toLowerCase().endsWith(CHAT_COMPLETIONS_PATH) ? path4 : `${path4}${CHAT_COMPLETIONS_PATH}`;
   return url3.href;
 }
+var CHAT_COMPLETIONS_PATH, HTTP_URL_PROTOCOLS, TRAILING_SLASHES, MAX_WARNED_SETTINGS, lastWarnedBaseUrlBySetting;
+var init_chat_completions_url = __esm({
+  "src/shared/chat-completions-url.ts"() {
+    "use strict";
+    init_logger();
+    CHAT_COMPLETIONS_PATH = "/chat/completions";
+    HTTP_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
+    TRAILING_SLASHES = /\/+$/;
+    MAX_WARNED_SETTINGS = 16;
+    lastWarnedBaseUrlBySetting = /* @__PURE__ */ new Map();
+  }
+});
+
+// src/shared/openrouter-base-url.ts
+function resolveOpenRouterChatCompletionsUrl(baseUrl) {
+  return resolveChatCompletionsUrl(baseUrl, {
+    defaultUrl: DEFAULT_OPENROUTER_API_URL,
+    settingName: "CLAUDE_MEM_OPENROUTER_BASE_URL"
+  });
+}
 function isOpenRouterApiUrl(apiUrl) {
   try {
     return new URL(apiUrl).hostname.toLowerCase() === "openrouter.ai";
@@ -899,16 +925,12 @@ function isOpenRouterApiUrl(apiUrl) {
     return false;
   }
 }
-var DEFAULT_OPENROUTER_API_URL, CHAT_COMPLETIONS_PATH, HTTP_URL_PROTOCOLS, TRAILING_SLASHES, lastWarnedBaseUrl;
+var DEFAULT_OPENROUTER_API_URL;
 var init_openrouter_base_url = __esm({
   "src/shared/openrouter-base-url.ts"() {
     "use strict";
-    init_logger();
+    init_chat_completions_url();
     DEFAULT_OPENROUTER_API_URL = "https://openrouter.ai/api/v1/chat/completions";
-    CHAT_COMPLETIONS_PATH = "/chat/completions";
-    HTTP_URL_PROTOCOLS = /* @__PURE__ */ new Set(["http:", "https:"]);
-    TRAILING_SLASHES = /\/+$/;
-    lastWarnedBaseUrl = null;
   }
 });
 
@@ -1147,6 +1169,7 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: "",
         CLAUDE_MEM_OPENAI_COMPAT_REASONING: "",
         // off | on. Empty = off: every openai-compatible request sends reasoning:{enabled:false}. "on" leaves reasoning to the endpoint.
+        CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: "",
         CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: "1",
         // Queued same-context events per observer prompt (1-32); opt-in.
         CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: "claude",
@@ -1192,6 +1215,8 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' = no work-state section at SessionStart and no work_state_* MCP tools, for hosts that track work their own way
         CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: "false",
         // opt-in grouped writes: only 'true' adds the `items` form to work_state_write
+        CLAUDE_MEM_ENRICH_ALL_TOOLS: "false",
+        // opt-in: only 'true' extends error enrichment to third-party OpenCode tools
         CLAUDE_MEM_AUTO_CLEAR_ENABLED: "false",
         // Claude Code mod (src/mods/auto-clear, in plugin/hooks/hooks-module.js): at CLAUDE_MEM_AUTO_CLEAR_PERCENT of the context window, Claude saves its work state, then /clear runs and a continuation prompt built from that save is sent ("continue" when the save left its blanks out). Off unless set to 'true'. Needs work state on
         CLAUDE_MEM_AUTO_CLEAR_PERCENT: "40",
@@ -1200,6 +1225,8 @@ var init_SettingsDefaultsManager = __esm({
         // 'false' = never block a full-file Read; the file's observation timeline is still added as context
         CLAUDE_MEM_LINE_ANCHORS_ENABLED: "false",
         // #4943, opt-in: the worker records line anchors in observation metadata and the file-context timeline shows where that code is now (@L123) or "(code changed since)". Only 'true' turns it on
+        CLAUDE_MEM_PI_TOOL_HINT_ENABLED: "false",
+        // opt-in: inject a bounded allowlisted one-shot <claude-mem-tool-hint> block into Pi's next turn after a rejected tool validation error
         CLAUDE_MEM_FOLDER_CLAUDEMD_ENABLED: "false",
         CLAUDE_MEM_FOLDER_USE_LOCAL_MD: "false",
         // When true, writes to CLAUDE.local.md instead of CLAUDE.md
@@ -1294,6 +1321,12 @@ var init_SettingsDefaultsManager = __esm({
         // memory text to that vendor. Any other value is rejected. Applies to new
         // collections only — changing it requires re-indexing.
         CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: "default",
+        // How observation facts enter the vector index. 'separate' keeps the
+        // historical one-document-per-fact shape; 'joined' embeds one document for
+        // all of a row's facts; 'off' leaves them out and indexes the narrative and
+        // other fields. Changing it rebuilds the collection from SQLite once, at
+        // the next worker start, so the old documents go away (#6818).
+        CLAUDE_MEM_CHROMA_FACT_MODE: "separate",
         // The server's search by meaning (pgvector): it embeds every observation
         // in process, existing rows in the background at startup. 'true'
         // turns it on and 'false' off. 'auto' turns it on for a new database and
@@ -1771,6 +1804,28 @@ function matchAfterEscapedWhitespace(pattern) {
   const source = pattern.regex.source.replace(/(^|\||\(\?:)\\b/g, `$1${ESCAPED_WHITESPACE_OR_WORD_BOUNDARY}`);
   return { ...pattern, regex: new RegExp(source, pattern.regex.flags) };
 }
+function warnCustomPatternOnce(key, warn) {
+  if (warnedCustomPatterns.has(key)) return;
+  warnedCustomPatterns.add(key);
+  warn();
+}
+function compileCustomPattern(name, source) {
+  const cached2 = customPatternCache.get(source);
+  if (cached2 !== void 0) return cached2;
+  let compiled = null;
+  try {
+    compiled = new RegExp(source, "g");
+  } catch (error62) {
+    warnCustomPatternOnce(`invalid\0${source}`, () => logger.warn(
+      "REDACT",
+      `custom pattern "${name}" is not a valid regex, so nothing is being redacted for it`,
+      { name },
+      error62 instanceof Error ? error62 : new Error(String(error62))
+    ));
+  }
+  customPatternCache.set(source, compiled);
+  return compiled;
+}
 function redactSensitive(input2, config2) {
   if (!config2.enabled || input2.length === 0) {
     return { redacted: input2, counts: {}, oversize: false };
@@ -1787,14 +1842,11 @@ function redactSensitive(input2, config2) {
   const compiledCustom = [];
   for (const cp of config2.customPatterns ?? []) {
     if (!cp.name || cp.name.length === 0) {
-      logger.warn("REDACT", "custom pattern skipped: missing name", void 0, { pattern: cp });
+      warnCustomPatternOnce(`nameless\0${cp.regex}`, () => logger.warn("REDACT", "custom pattern has no name, so nothing is being redacted for it", void 0, { pattern: cp }));
       continue;
     }
-    try {
-      compiledCustom.push({ name: cp.name, regex: new RegExp(cp.regex, "g") });
-    } catch (error62) {
-      logger.warn("REDACT", "custom pattern skipped: invalid regex", { name: cp.name }, error62 instanceof Error ? error62 : new Error(String(error62)));
-    }
+    const regex = compileCustomPattern(cp.name, cp.regex);
+    if (regex) compiledCustom.push({ name: cp.name, regex });
   }
   const allPatterns = [
     ...compiledCustom,
@@ -1815,23 +1867,26 @@ function redactSensitive(input2, config2) {
   return { redacted: working, counts, oversize: false };
 }
 function safeParseCustomPatterns(raw) {
-  if (!raw || raw.trim() === "") return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      logger.warn("REDACT", "CLAUDE_MEM_REDACT_CUSTOM_PATTERNS is not a JSON array, ignoring");
+  let parsed = raw;
+  if (typeof raw === "string") {
+    if (raw.trim() === "") return [];
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error62) {
+      logger.warn(
+        "REDACT",
+        "failed to parse CLAUDE_MEM_REDACT_CUSTOM_PATTERNS as JSON",
+        void 0,
+        error62 instanceof Error ? error62 : new Error(String(error62))
+      );
       return [];
     }
-    return parsed.filter((p) => p && typeof p.name === "string" && typeof p.regex === "string");
-  } catch (error62) {
-    logger.warn(
-      "REDACT",
-      "failed to parse CLAUDE_MEM_REDACT_CUSTOM_PATTERNS as JSON",
-      void 0,
-      error62 instanceof Error ? error62 : new Error(String(error62))
-    );
+  }
+  if (!Array.isArray(parsed)) {
+    logger.warn("REDACT", "CLAUDE_MEM_REDACT_CUSTOM_PATTERNS is not a JSON array, ignoring");
     return [];
   }
+  return parsed.filter((p) => p && typeof p.name === "string" && typeof p.regex === "string");
 }
 function loadRedactionConfig(settings2) {
   return {
@@ -1942,7 +1997,7 @@ function redactJsonStrings(value, config2 = getRedactionConfig()) {
   };
   return walk(value);
 }
-var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
+var GENERIC_VALUE_CLASS, GENERIC_VALUE, OPTIONAL_QUOTE, BOUNDED_SPACE, BARE_TOKEN_KEY, ESCAPED_QUOTE, STRING_EDGE, ASSIGNMENT_START, LINE_START, LINE_END, GENERIC_TOKEN_REGEX, ESCAPED_WHITESPACE_OR_WORD_BOUNDARY, COOKIE_VALUE_CHAR, BUILTIN_REDACTION_PATTERNS, GENERIC_REDACTION_PATTERNS, MAX_INPUT_CHARS, OVERSIZE_MARKER, customPatternCache, warnedCustomPatterns, cachedConfig, cacheStamp, CACHE_TTL_MS, lastLoadedConfig, warnedUnreadableSettings, BUILTINS_ONLY, REDACTION_REQUESTED_IN_RAW, GENERIC_PASSWORD_KEY, GENERIC_TOKEN_KEY, WHOLE_GENERIC_VALUE, AUTHORIZATION_KEY, KEYED_BEARER_VALUE, KEYED_BASIC_VALUE, AWS_SESSION_TOKEN_KEY, WHOLE_AWS_SESSION_TOKEN_VALUE, AWS_SECRET_KEY_KEY, WHOLE_AWS_SECRET_KEY_VALUE, COOKIE_KEY;
 var init_redaction = __esm({
   "src/utils/redaction.ts"() {
     "use strict";
@@ -2146,6 +2201,8 @@ var init_redaction = __esm({
     ];
     MAX_INPUT_CHARS = 1024 * 1024;
     OVERSIZE_MARKER = "<redacted type='oversize'/>";
+    customPatternCache = /* @__PURE__ */ new Map();
+    warnedCustomPatterns = /* @__PURE__ */ new Set();
     cachedConfig = null;
     cacheStamp = 0;
     CACHE_TTL_MS = 5e3;
@@ -3058,7 +3115,7 @@ function globToRegex(pattern) {
   expanded = expanded.replace(/\\/g, "/");
   let regex = expanded.replace(/[.+^${}()|[\]\\]/g, "\\$&");
   regex = regex.replace(/(^|\/)\*\*(?=\/)/g, "$1<<<GLOBSTAR_DIR>>>").replace(/\*\*/g, "<<<GLOBSTAR>>>").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]").replace(/<<<GLOBSTAR>>>/g, ".*").replace(/<<<GLOBSTAR_DIR>>>\//g, "(?:.*/)?");
-  return new RegExp(`^${regex}$`, "s");
+  return new RegExp(`^${regex}$`, "su");
 }
 function matchesGlobPattern(rawPattern, normalizedPath, pathBasename) {
   const pattern = rawPattern.replace(/[\\/]+$/, "") || rawPattern;
@@ -4928,6 +4985,34 @@ var init_cmem_gateway = __esm({
   }
 });
 
+// src/shared/openrouter-endpoint.ts
+function trimmedString(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+function isPersistedCmemTupleLocked(persistedBaseUrl, env = process.env) {
+  return isCmemGatewayUrl(trimmedString(persistedBaseUrl)) && !Object.prototype.hasOwnProperty.call(env, "CLAUDE_MEM_OPENROUTER_BASE_URL");
+}
+function resolveEffectiveOpenRouterBaseUrl(persistedBaseUrl, configuredBaseUrl, env = process.env) {
+  if (isPersistedCmemTupleLocked(persistedBaseUrl, env)) {
+    return trimmedString(persistedBaseUrl);
+  }
+  const configured = trimmedString(configuredBaseUrl);
+  if (configured) {
+    return configured;
+  }
+  if (Object.prototype.hasOwnProperty.call(env, "CLAUDE_MEM_OPENROUTER_BASE_URL")) {
+    return "";
+  }
+  return trimmedString(env.OPENROUTER_BASE_URL);
+}
+var init_openrouter_endpoint = __esm({
+  "src/shared/openrouter-endpoint.ts"() {
+    "use strict";
+    init_cmem_gateway();
+    init_openrouter_base_url();
+  }
+});
+
 // src/services/work-view/request-judge.mjs
 var request_judge_exports = {};
 __export(request_judge_exports, {
@@ -5040,10 +5125,10 @@ function jevClient({ url: url3, apiKey, model = null, fetchImpl = fetch }) {
     }
   };
 }
-function jevClientFromSettings(settings2, { credential = (name) => getCredential(name), fetchImpl } = {}) {
+function jevClientFromSettings(settings2, { credential = (name) => getCredential(name), fetchImpl, persistedBaseUrl, env } = {}) {
   if (settings2?.CLAUDE_MEM_PROVIDER !== "openrouter") return null;
   const apiKey = String(settings2.CLAUDE_MEM_OPENROUTER_API_KEY ?? "").trim() || credential("OPENROUTER_API_KEY") || "";
-  const base = String(settings2.CLAUDE_MEM_OPENROUTER_BASE_URL ?? "").trim();
+  const base = resolveEffectiveOpenRouterBaseUrl(persistedBaseUrl ?? "", settings2.CLAUDE_MEM_OPENROUTER_BASE_URL, env);
   if (isCmemGatewayUrl(base)) {
     const url3 = `${base.replace(/\/+$/, "")}/decisions`;
     return apiKey && isKeyAllowedForEndpoint(url3, apiKey) ? jevClient({ url: url3, apiKey, fetchImpl }) : null;
@@ -5054,7 +5139,10 @@ function jevClientFromSettings(settings2, { credential = (name) => getCredential
   return key ? jevClient({ url: OPENROUTER_DECISIONS_URL, apiKey: key, model: JEV_MODEL, fetchImpl }) : null;
 }
 function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
-  const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
+  const client = jevClientFromSettings(
+    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
+    { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL }
+  );
   return client ? jevJudge(client) : null;
 }
 async function judgeConversation(conversation2, openRequests, judge) {
@@ -5213,6 +5301,7 @@ var init_request_judge = __esm({
     init_EnvManager();
     init_cmem_gateway();
     init_openrouter_base_url();
+    init_openrouter_endpoint();
     init_paths();
     init_SettingsDefaultsManager();
     init_request_groups();

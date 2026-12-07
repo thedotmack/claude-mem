@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } fr
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 import { optimizeField } from '../../src/services/worker/field-optimizer.js';
@@ -51,10 +52,13 @@ const createStandaloneSdkSpawnFactoryMock = mock((_registrySessionId: number) =>
 });
 
 let lastQueryOptions: Record<string, unknown> | undefined;
-let streamFactory: (options: Record<string, unknown>) => AsyncGenerator<unknown> = async function* () {
+let isolatedEnv: NodeJS.ProcessEnv;
+type StreamFactory = (options: Record<string, unknown>) => AsyncGenerator<unknown>;
+const completedStream: StreamFactory = async function* () {
   yield { type: 'assistant', message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'ok' }], stop_reason: null } };
   yield { type: 'result', subtype: 'success', is_error: false, result: 'ok', stop_reason: 'end_turn' };
 };
+let streamFactory: StreamFactory = completedStream;
 
 const sdkQuery = mock((input: { prompt: unknown; options: Record<string, unknown> }) => {
   lastQueryOptions = input.options;
@@ -71,7 +75,7 @@ mock.module('../../src/shared/find-claude-executable.js', () => ({
 }));
 mock.module('../../src/shared/EnvManager.js', () => ({
   ...actualEnv,
-  buildIsolatedEnvWithFreshOAuth: async () => ({ PATH: '/mock/bin' }),
+  buildIsolatedEnvWithFreshOAuth: async () => isolatedEnv,
 }));
 mock.module('../../src/supervisor/process-registry.js', () => ({
   ...actualRegistry,
@@ -97,8 +101,8 @@ type Compressor = {
   ): Promise<{ text: string; truncated: boolean } | null>;
 };
 
-function compress(): Promise<{ text: string; truncated: boolean } | null> {
-  const provider = new ClaudeProvider({} as never, {} as never) as unknown as Compressor;
+function compress(store?: SessionStore): Promise<{ text: string; truncated: boolean } | null> {
+  const provider = new ClaudeProvider({ getSessionStore: () => store } as never, {} as never) as unknown as Compressor;
   return provider.compressField('x'.repeat(20_000), 6_400, makeSession(), 'haiku', '/mock/claude', new AbortController().signal);
 }
 
@@ -122,12 +126,14 @@ beforeEach(() => {
   delete process.env.CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS;
   delete process.env.CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS;
   sdkQuery.mockClear();
+  streamFactory = completedStream;
   fakeChild.kill.mockClear();
   createStandaloneSdkSpawnFactoryMock.mockClear();
   lastQueryOptions = undefined;
   eventsOrder = [];
   childKilledWith = [];
   childKilled = false;
+  isolatedEnv = { PATH: '/mock/bin' };
   settings = { ...SettingsDefaultsManager.getAllDefaults() };
   spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => settings);
 });
@@ -193,6 +199,80 @@ describe('condense streaming budget resolvers (#6503)', () => {
 });
 
 describe('Claude condense streaming hard cap (#6503)', () => {
+  it('leaves a synthetic-only successful compression out of the usage ledger', async () => {
+    const store = new SessionStore(':memory:');
+    streamFactory = async function* () {
+      yield { type: 'assistant', error: 'unknown', message: { model: '<synthetic>', content: 'SDK notice' } };
+      yield { type: 'result', subtype: 'success', is_error: false };
+    };
+    try {
+      await expect(compress(store)).resolves.toBeNull();
+      expect(store.db.query('SELECT call_id FROM observer_model_calls').all()).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it.each(['thinking', 'reply'])('records reported input when the %s cap stops compression', async cap => {
+    const store = new SessionStore(':memory:');
+    settings.CLAUDE_MEM_FIELD_CONDENSE_MAX_REPLY_CHARS = '10';
+    settings.CLAUDE_MEM_FIELD_CONDENSE_MAX_THINKING_TOKENS = '1500';
+    streamFactory = async function* () {
+      yield { type: 'stream_event', event: { type: 'message_start', message: {
+        id: 'fixture-message', model: 'claude-haiku-5-5', usage: {
+          input_tokens: 120, cache_creation_input_tokens: 40, cache_read_input_tokens: 20, output_tokens: 1,
+        },
+      } } };
+      if (cap === 'thinking') {
+        yield { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 1501 };
+      } else {
+        yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'over budget' } } };
+      }
+    };
+    try {
+      await expect(compress(store)).resolves.toEqual({ text: '', truncated: true });
+      expect(sdkQuery).toHaveBeenCalledTimes(1);
+      expect(store.db.query(`SELECT model, input_tokens, cache_creation_tokens, cache_read_tokens, output_tokens, has_reported_usage
+        FROM observer_model_calls`).all()).toEqual([{
+        model: 'claude-haiku-5-5', input_tokens: 120, cache_creation_tokens: 40, cache_read_tokens: 20,
+        output_tokens: 0, has_reported_usage: 0,
+      }]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('formats a Telegram wrap-up on a gateway without forcing thinking into its request', async () => {
+    isolatedEnv.ANTHROPIC_BASE_URL = 'https://gateway.example.test';
+    settings.CLAUDE_MEM_OBSERVER_THINKING = 'disabled';
+    await wrapup();
+    expect(lastQueryOptions?.thinking).toEqual({ type: 'disabled' });
+    expect(lastQueryOptions?.settings).toBeUndefined();
+  });
+
+  it.each(['disabled', 'omit'])('builds one-turn options for condense and Telegram with thinking %s', async thinking => {
+    settings.CLAUDE_MEM_OBSERVER_THINKING = thinking;
+    for (const run of [compress, wrapup]) {
+      await run();
+      expect(lastQueryOptions).toMatchObject({
+        maxTurns: 1,
+        env: { PATH: '/mock/bin', DISABLE_PROMPT_CACHING: '1' },
+      });
+      if (thinking === 'disabled') {
+        expect(lastQueryOptions?.thinking).toEqual({ type: 'disabled' });
+        expect(lastQueryOptions?.settings).toBe(JSON.stringify({
+          env: {
+            CLAUDE_CODE_DISABLE_THINKING: '1',
+            CLAUDE_CODE_EXTRA_BODY: '{"thinking":{"type":"disabled"}}',
+          },
+        }));
+      } else {
+        expect(lastQueryOptions).not.toHaveProperty('thinking');
+        expect(lastQueryOptions?.settings).toBeUndefined();
+      }
+    }
+  });
+
   it('sets includePartialMessages on the condense call and omits it on the Telegram wrap-up', async () => {
     streamFactory = async function* () {
       yield { type: 'assistant', message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'reply' }], stop_reason: null } };

@@ -31,6 +31,18 @@ describe('the API agent talks to the selected provider', () => {
   beforeEach(() => { savedFetch = globalThis.fetch; resetReasoningFieldRejectionsForTesting(); resetTemperatureRejectionsForTesting(); });
   afterEach(() => { globalThis.fetch = savedFetch; resetReasoningFieldRejectionsForTesting(); resetTemperatureRejectionsForTesting(); });
 
+  it('uses the actual step model and first-party host for MiniMax M4 effort', async () => {
+    const { calls } = fakeFetch([{}]);
+    const direct: ApiTarget = {
+      provider: 'openai-compatible', url: 'https://api.minimaxi.com/v1/chat/completions',
+      apiKey: 'fixture', model: 'MiniMax-M3', reasoningEffort: 'none',
+    };
+    await askApiTarget(direct, 'test');
+    await askApiTarget(direct, 'test', { model: 'MiniMax-M4' });
+    await askApiTarget({ ...direct, url: 'https://example.test/v1/chat/completions' }, 'test', { model: 'MiniMax-M4' });
+    expect(calls.map(call => call.body.reasoning_effort)).toEqual(['none', 'low', 'none']);
+  });
+
   it('sends the question to the provider with its own key and no answer format', async () => {
     const { calls } = fakeFetch([{ body: { choices: [{ message: { content: 'the answer' } }] } }]);
     expect(await askApiTarget(target(), 'the question')).toBe('the answer');

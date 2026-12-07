@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } from 'bun:test';
 import { installScriptedClaudeSdk, createScriptedSession } from '../fixtures/worker/scripted-claude-sdk.js';
+import { SessionManager } from '../../src/services/worker/SessionManager.js';
+import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { readObserverUsageSummary } from '../../src/services/sqlite/observer-usage-store.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
 
@@ -51,7 +55,7 @@ function createSession(): ActiveSession {
   return createScriptedSession(3492, { earliestPendingTimestamp: 1700000000000, claimedMessageIds: [1] });
 }
 
-function createHarness(session: ActiveSession) {
+function createHarness(session: ActiveSession, db = sessionDbWithoutMedia()) {
   // Mirrors SessionManager.confirmClaimedMessages: the claimed batch and the
   // batch's original timestamp are both released on confirm, so a later
   // dispatch in the same turn sees an empty batch.
@@ -90,7 +94,7 @@ function createHarness(session: ActiveSession) {
   const dbManager = {
     getSessionStore: () => ({
       updateMemorySessionId: () => {},
-      db: sessionDbWithoutMedia(), ensureMemorySessionIdRegistered: () => {},
+      db, ensureMemorySessionIdRegistered: () => {},
       getSessionById: () => ({ memory_session_id: MEMORY_SESSION_ID }),
       storeObservations,
     }),
@@ -477,5 +481,247 @@ describe('ClaudeProvider per-turn usage visibility (#5023)', () => {
     await harness.provider.startSession(session);
 
     expect(infoSpy.mock.calls.filter(call => call[1] === 'Observer turn usage')).toHaveLength(0);
+  });
+});
+
+it('prefers Claude result usage once and deduplicates split assistant frames', async () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const frame = (id?: string, output_tokens = 4) => {
+      const base = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+      return { ...base, message: { ...base.message, id, model: 'claude-sonnet-4-6',
+        usage: { input_tokens: 120, output_tokens, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } };
+    };
+    sdkFixture.messages = [
+      frame('msg-one'), frame('msg-one', 10),
+      resultFrame({ usage: { input_tokens: 120, output_tokens: 40, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }),
+      frame(), frame(),
+      resultFrame({ usage: { input_tokens: 240, output_tokens: 50, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }),
+      frame('msg-two'), frame('msg-two', 10), frame('msg-three', 20),
+      resultFrame({ usage: { input_tokens: 240, output_tokens: 30, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } }),
+    ];
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    const rows = store.db.query('SELECT call_id, model, input_tokens, output_tokens, has_reported_usage FROM observer_model_calls ORDER BY rowid').all() as Array<Record<string, unknown>>;
+    expect(new Set(rows.map(row => row.call_id)).size).toBe(4);
+    expect(rows.map(({ call_id, ...row }) => row)).toEqual([
+      { model: 'claude-sonnet-4-6', input_tokens: 120, output_tokens: 40, has_reported_usage: 1 },
+      { model: 'claude-sonnet-4-6', input_tokens: 240, output_tokens: 50, has_reported_usage: 0 },
+      { model: 'claude-sonnet-4-6', input_tokens: 120, output_tokens: 10, has_reported_usage: 1 },
+      { model: 'claude-sonnet-4-6', input_tokens: 120, output_tokens: 20, has_reported_usage: 1 },
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+it('stores one usage row when a reply saves observations and a summary', async () => {
+  const store = new SessionStore(':memory:');
+  const dbManager = {
+    getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id),
+    getChromaSync: () => null, getCloudSync: () => null,
+  } as unknown as DatabaseManager;
+  const manager = new SessionManager(dbManager);
+  const id = store.createSDKSession('owned-split-call', 'owned-project', 'Inspect a file');
+  const session = createScriptedSession(id, { contentSessionId: 'owned-split-call', project: 'owned-project' });
+  const usage = { input_tokens: 120, output_tokens: 40, cache_creation_input_tokens: 12, cache_read_input_tokens: 20 };
+  sdkFixture.messages = [
+    ...[OBSERVATION_XML, '<summary><request>Inspect a file</request><learned>Found the configuration.</learned></summary>'].map(text => {
+      const frame = assistantFrame([{ type: 'text', text }]);
+      return { ...frame, message: { ...frame.message, id: 'split-reply', model: 'claude-sonnet-4-6', usage } };
+    }),
+    resultFrame({ usage }),
+  ];
+  try {
+    await new ClaudeProvider(dbManager, manager).startSession(session);
+    expect(store.db.query('SELECT COUNT(*) AS count FROM observations').get()).toEqual({ count: 1 });
+    expect(store.db.query('SELECT COUNT(*) AS count FROM session_summaries').get()).toEqual({ count: 1 });
+    expect(store.db.query('SELECT session_db_id, model, input_tokens, cache_creation_tokens, cache_read_tokens, output_tokens FROM observer_model_calls').all()).toEqual([
+      { session_db_id: id, model: 'claude-sonnet-4-6', input_tokens: 120, cache_creation_tokens: 12, cache_read_tokens: 20, output_tokens: 40 },
+    ]);
+  } finally {
+    manager.removeSessionImmediate(id);
+    store.close();
+  }
+});
+
+it.each([100, 25])('preserves finalized Claude output of %i across multiple call IDs without pricing it', async output_tokens => {
+  const store = new SessionStore(':memory:');
+  const usage = { input_tokens: 120, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  sdkFixture.messages = [
+    { ...frame, message: { ...frame.message, id: 'one', model: 'claude-sonnet-4-6', usage } },
+    { ...frame, message: { ...frame.message, id: 'two', model: 'claude-opus-4-6', usage: { ...usage, output_tokens: 20 } } },
+    resultFrame({ usage: { ...usage, input_tokens: 240, output_tokens } }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    expect(readObserverUsageSummary(store.db, Date.now()).windows[7]).toMatchObject({
+      calls: 2, tokens: { inputTokens: 240, outputTokens: output_tokens }, unpricedCalls: 2, estimatedUsd: null,
+    });
+  } finally {
+    store.close();
+  }
+});
+
+it.each([0, 70])('preserves known Claude replies and leaves %i extra output tokens unattributed next to opaque frames', async extraOutput => {
+  const store = new SessionStore(':memory:');
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  const usage = { input_tokens: 120, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  sdkFixture.messages = [
+    { ...frame, message: { ...frame.message, id: 'one', model: 'claude-sonnet-4-6', usage } },
+    { ...frame, message: { ...frame.message, id: 'two', model: 'claude-opus-4-6', usage: { ...usage, output_tokens: 20 } } },
+    frame,
+    resultFrame({ usage: { ...usage, input_tokens: 240, output_tokens: 30 + extraOutput } }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    expect(store.db.query('SELECT model, input_tokens, output_tokens FROM observer_model_calls ORDER BY rowid').all()).toEqual([
+      { model: 'claude-sonnet-4-6', input_tokens: 120, output_tokens: 10 },
+      { model: 'claude-opus-4-6', input_tokens: 120, output_tokens: 20 },
+      ...(extraOutput ? [{ model: null, input_tokens: 0, output_tokens: extraOutput }] : []),
+    ]);
+    const window = readObserverUsageSummary(store.db, Date.now()).windows[7];
+    expect(window.tokens.outputTokens).toBe(30 + extraOutput);
+    if (extraOutput) {
+      expect(window).toMatchObject({ calls: 3, unpricedCalls: 3, estimatedUsd: null });
+    } else {
+      expect(window).toMatchObject({ calls: 2, unpricedCalls: 0 });
+      expect(window.estimatedUsd).toBeCloseTo(0.00161, 8);
+    }
+  } finally {
+    store.close();
+  }
+});
+
+it('prices a Claude reply with both cache write TTLs reported by the assistant frame', async () => {
+  const store = new SessionStore(':memory:');
+  const usage = { input_tokens: 10, output_tokens: 20, cache_creation_input_tokens: 1e6, cache_read_input_tokens: 0 };
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  sdkFixture.messages = [
+    { ...frame, message: { ...frame.message, id: 'cache-reply', model: 'claude-sonnet-4-6', usage: {
+      ...usage, cache_creation: { ephemeral_5m_input_tokens: 400_000, ephemeral_1h_input_tokens: 600_000 },
+    } } },
+    resultFrame({ usage }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    const window = readObserverUsageSummary(store.db, Date.now()).windows[7];
+    expect(window.tokens.cacheCreationTokens).toBe(1e6);
+    expect(window.estimatedUsd).toBeCloseTo(5.10033, 8);
+  } finally {
+    store.close();
+  }
+});
+
+it.each([1, 2])('keeps %i Claude assistant frames unpriced when the result omits final output usage', async calls => {
+  const store = new SessionStore(':memory:');
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  const usage = { input_tokens: 120, output_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  sdkFixture.messages = [
+    ...Array.from({ length: calls }, (_, index) => ({
+      ...frame, message: { ...frame.message, id: `provisional-${index}`, model: 'claude-sonnet-4-6', usage },
+    })),
+    resultFrame({ usage: undefined }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    expect(readObserverUsageSummary(store.db, Date.now()).windows[7]).toMatchObject({
+      calls, incompleteCalls: calls, unpricedCalls: calls, estimatedUsd: null,
+    });
+  } finally {
+    store.close();
+  }
+});
+
+it('flushes identified Claude usage on abort when another frame lacked an ID', async () => {
+  const store = new SessionStore(':memory:');
+  try {
+    const frame = (id?: string, output_tokens = 4) => {
+      const base = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+      return { ...base, message: { ...base.message, id, usage: { input_tokens: 120, output_tokens } } };
+    };
+    sdkFixture.messages = [
+      frame('known-first', 6), frame(), frame('known-second', 14),
+      { throwError: new DOMException('Fixture abort', 'AbortError') },
+    ];
+    const session = createSession();
+    const requests = sdkFixture.capturedOptions.length;
+    await expect(createHarness(session, store.db).provider.startSession(session)).rejects.toThrow('Fixture abort');
+    expect(sdkFixture.capturedOptions.length - requests).toBe(1);
+    expect(store.db.query('SELECT output_tokens, has_reported_usage FROM observer_model_calls ORDER BY rowid').all()).toEqual([
+      { output_tokens: 6, has_reported_usage: 0 },
+      { output_tokens: 14, has_reported_usage: 0 },
+    ]);
+  } finally {
+    store.close();
+  }
+});
+
+it.each(['BEDROCK', 'VERTEX', 'FOUNDRY'])('keeps Claude %s usage out of the subscription allowance', async backend => {
+  const store = new SessionStore(':memory:');
+  const previous = sdkFixture.credentials;
+  sdkFixture.credentials = { [`CLAUDE_CODE_USE_${backend}`]: '1' };
+  const usage = { input_tokens: 120, output_tokens: 40, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  const frame = assistantFrame([{ type: 'thinking', thinking: 'fixture' }]);
+  sdkFixture.messages = [
+    { ...frame, message: { ...frame.message, id: 'cloud-reply', model: 'claude-sonnet-4-6', usage } },
+    resultFrame({ usage }),
+  ];
+  try {
+    const session = createSession();
+    await createHarness(session, store.db).provider.startSession(session);
+    expect(store.db.query('SELECT billing FROM observer_model_calls').all()).toEqual([{ billing: 'unknown' }]);
+  } finally {
+    sdkFixture.credentials = previous;
+    store.close();
+  }
+});
+
+describe('ClaudeProvider usage accounting failures', () => {
+  const frame = (id: string) => {
+    const base = assistantFrame(OBSERVATION_XML);
+    return { ...base, message: { ...base.message, id, model: 'claude-sonnet-4-6' } };
+  };
+
+  async function withThrowingRecorder(run: (warn: ReturnType<typeof spyOn>) => Promise<void>): Promise<void> {
+    const usageModule = await import('../../src/services/worker/observer-usage.js');
+    const recorder = spyOn(usageModule, 'observerCallRecorder').mockImplementation(() => () => {
+      throw new Error('accounting fixture');
+    });
+    const warn = spyOn(logger, 'warn');
+    try {
+      await run(warn);
+    } finally {
+      recorder.mockRestore();
+      warn.mockRestore();
+    }
+  }
+
+  const accountingWarnings = (warn: ReturnType<typeof spyOn>) =>
+    warn.mock.calls.filter(([, message]) => String(message).startsWith('Could not account observer usage'));
+
+  it('still stores the reply when recording its usage throws', async () => {
+    await withThrowingRecorder(async warn => {
+      sdkFixture.messages = [frame('accounted-reply'), resultFrame()];
+      const session = createSession();
+      const harness = createHarness(session);
+      await harness.provider.startSession(session);
+      expect(harness.storeObservations).toHaveBeenCalledTimes(1);
+      expect(accountingWarnings(warn).length).toBeGreaterThan(0);
+    });
+  });
+
+  it('keeps the stream error when recording usage in the cleanup throws', async () => {
+    await withThrowingRecorder(async warn => {
+      sdkFixture.messages = [frame('interrupted-reply'), { throwError: new DOMException('Fixture abort', 'AbortError') }];
+      const session = createSession();
+      await expect(createHarness(session).provider.startSession(session)).rejects.toThrow('Fixture abort');
+      expect(accountingWarnings(warn).length).toBeGreaterThan(0);
+    });
   });
 });

@@ -1,3 +1,5 @@
+import { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort, type OpenRouterReasoningEffort } from '../../ui/provider-options.js';
+export { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort, type OpenRouterReasoningEffort } from '../../ui/provider-options.js';
 
 import { getCredential } from '../../shared/EnvManager.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
@@ -7,7 +9,7 @@ import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
 import { withoutReasoningExtraBody } from '../../shared/chat-completions-extra-body.js';
 import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { clearProFallbackOnGatewaySuccess, isCmemGatewayUrl, isKeyAllowedForEndpoint, keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { clearCmemCapProbe, cmemCapProbeAllowed, noteCmemCapExhausted } from '../../shared/cmem-cap-probe.js';
@@ -15,9 +17,11 @@ import { logger } from '../../utils/logger.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
+import { boundedInteger } from './CodexAppServerPool.js';
 import { randomUUID } from 'crypto';
 import { buildCmemCorrelationHeader, CMEM_CORRELATION_HEADER } from './cmem-request-correlation.js';
 import { CmemAllowanceExhaustedError, ClassifiedProviderError, isClassified, rateLimitUntilNextKey, type ProviderErrorClass } from './provider-errors.js';
+import { chatObserverUsage } from './observer-usage.js';
 import type { PaidSendBudget } from './paid-send-budget.js';
 import { withRetry, parseRetryAfterMs } from './retry.js';
 import {
@@ -537,17 +541,6 @@ export interface OpenRouterConfig {
  * effort scale, the token-saving end of it). Unset leaves the body on its
  * default, which disables reasoning wherever the request reaches OpenRouter.
  */
-export const OPENROUTER_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'] as const;
-export type OpenRouterReasoningEffort = typeof OPENROUTER_REASONING_EFFORTS[number];
-
-/** The setting as an effort, or undefined when unset or not one of the values. */
-export function parseOpenRouterReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undefined {
-  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  return (OPENROUTER_REASONING_EFFORTS as readonly string[]).includes(value)
-    ? value as OpenRouterReasoningEffort
-    : undefined;
-}
-
 /**
  * OpenRouter's `reasoning` field for an effort. `none` is sent as
  * `{ enabled: false }`, the shape the wrap-up already uses. Every other effort
@@ -782,9 +775,15 @@ let lastWithheldCmemKeyUrl: string | null = null;
  */
 export function resolveOpenRouterConfig(
   settingsPath: string = USER_SETTINGS_PATH,
+  options: { readOnly?: boolean } = {},
 ): OpenRouterConfig {
-  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false);
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false, options);
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, options);
+  return resolveOpenRouterConfigFromSettings(persisted, settings);
+}
+
+/** Resolve the tuple from a saved document and its effective settings. */
+export function resolveOpenRouterConfigFromSettings(persisted: SettingsDefaults, settings: SettingsDefaults): OpenRouterConfig {
   const persistedBaseUrl = typeof persisted.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
     ? persisted.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
     : '';
@@ -918,6 +917,11 @@ function resolveReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undef
 export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfig> {
   protected readonly providerName = 'OpenRouter';
   protected readonly syntheticIdPrefix = 'openrouter';
+  protected readonly observerUsageProvider = 'openrouter';
+
+  protected observerUsageBilling(config: OpenRouterConfig) {
+    return isOpenRouterApiUrl(config.apiUrl) ? 'api' as const : 'unknown' as const;
+  }
   protected readonly forwardEmptyMessageResponse = true;
 
   constructor(dbManager: DatabaseManager, sessionManager: SessionManager) {
@@ -937,6 +941,19 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     // gateways often fabricate or omit usage — let telemetry segment the two.
     session.endpointClass = isOpenRouterApiUrl(config.apiUrl) ? 'openrouter' : 'custom';
   }
+
+  /** Opt-in: queued same-context events per observation prompt (1-32). */
+  protected override observationBatchSize(): number {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    return boundedInteger(settings.CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE, 1, 32);
+  }
+
+  /**
+   * A batched turn claims extra events, so an aborted session must neither
+   * send it nor keep its billed reply (same contract as Codex and the
+   * OpenAI-compatible provider).
+   */
+  protected override readonly rejectAbortedObservation = true;
 
   /**
    * Image side refs for the current observation turn, when image inference
@@ -1062,6 +1079,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
         signal: attemptSignal,
         liveness,
         label: 'OpenRouter',
+        onBilledFailure: (usage, servedModel) => label?.onUsage?.(chatObserverUsage(usage), servedModel || model),
         // max_completion_tokens is never sent with images: an endpoint that
         // requires it rejects the image request, which goes out again text-only.
         allowMaxCompletionTokensRetry: !carriesImages,
@@ -1245,7 +1263,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
       }
       if (responseData.error) {
         // Per OpenRouter spec, errors can come in 200 responses too.
-        throw classifyOpenRouterError({
+        const failure = classifyOpenRouterError({
           status: exchange.status,
           requestUrl: apiUrl,
           bodyText: JSON.stringify(responseData),
@@ -1253,8 +1271,13 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           cause: new Error(`OpenRouter API error: ${responseData.error.code} - ${responseData.error.message}`),
           ...(requestId ? { requestId } : {}),
         });
+        if (failure.paidSendOutcome === 'output_failure') {
+          label?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || model);
+        }
+        throw failure;
       }
 
+      label?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || model);
       return responseData;
     }, {
       label: `OpenRouter ${model}`, abortSignal: signal, perAttemptTimeoutMs, paidSendBudget, clientAttemptId,
@@ -1340,14 +1363,19 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           finalRequestId = requestId;
           const retryData = exchange.body as OpenRouterResponse;
           if (retryData.error) {
-            throw classifyOpenRouterError({
+            const failure = classifyOpenRouterError({
               status: exchange.status,
               bodyText: JSON.stringify(retryData),
               headers: exchange.headers,
               cause: new Error(`OpenRouter API error: ${retryData.error.code} - ${retryData.error.message}`),
               ...(requestId ? { requestId } : {}),
             });
+            if (failure.paidSendOutcome === 'output_failure') {
+              label?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || model);
+            }
+            throw failure;
           }
+          label?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || model);
           data = withCombinedOpenRouterUsage(firstUsage, retryData);
           const retryChoice = data.choices?.[0];
           message = retryChoice?.message;

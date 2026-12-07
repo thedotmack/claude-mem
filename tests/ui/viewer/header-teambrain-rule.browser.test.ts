@@ -1,4 +1,5 @@
 import { expect, it } from 'bun:test';
+import { settingsMetadataResponse } from './settings-fixture';
 import { TEAMBRAIN_START_URL } from '../../../src/ui/viewer/constants/promo';
 import { settingsHash } from '../../../src/ui/viewer/utils/memory-route';
 import {
@@ -39,6 +40,8 @@ for (const [name, teamUrl, shown] of [
         markSettingsSeen(); await held;
         return Response.json({ CLAUDE_MEM_TEAMBRAIN_URL: teamUrl });
       }
+      if (path === '/api/observer/usage') return new Response(null, { status: 404 });
+      if (path === '/api/settings/metadata') return settingsMetadataResponse();
       if (path === '/stream') return new Response(new ReadableStream({ start(controller) {
         controller.enqueue(new TextEncoder().encode('data: {"type":"initial_load","projects":[]}\n\n'));
       } }), { headers: { 'Content-Type': 'text/event-stream' } });
@@ -55,13 +58,13 @@ for (const [name, teamUrl, shown] of [
       page = await connectToPage(chrome, server.url.href);
       // Memory settings is a page (design pass Phase 11): its fields wait, disabled, for the settings read.
       await page.evaluate(`location.hash = ${JSON.stringify(settingsHash())}`);
-      await page.evaluate('new Promise(resolve => { const check = () => document.querySelector("fieldset.settings-column") ? resolve(true) : setTimeout(check, 20); check(); })');
+      await page.evaluate('new Promise(resolve => { const check = () => document.querySelector("fieldset.settings-fields") ? resolve(true) : setTimeout(check, 20); check(); })');
       await page.settle();
-      expect(await page.evaluate('document.querySelector("fieldset.settings-column").disabled')).toBe(true);
+      expect(await page.evaluate('document.querySelector("fieldset.settings-fields").disabled')).toBe(true);
       expect(await page.evaluate('!!document.querySelector(".teambrain-cta")')).toBe(false);
       release();
       const deadline = Date.now() + 10000;
-      while (await page.evaluate('document.querySelector("fieldset.settings-column").disabled')) {
+      while (await page.evaluate('document.querySelector("fieldset.settings-fields").disabled')) {
         if (Date.now() > deadline) throw new Error('Settings did not load');
         await Bun.sleep(10);
       }

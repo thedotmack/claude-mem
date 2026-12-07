@@ -13,7 +13,7 @@ import { DatabaseManager } from '../../DatabaseManager.js';
 import { ClaudeProvider } from '../../ClaudeProvider.js';
 import { GeminiProvider } from '../../GeminiProvider.js';
 import { OpenRouterProvider } from '../../OpenRouterProvider.js';
-import { OpenAICompatProvider } from '../../OpenAICompatProvider.js';
+import { OpenAICompatProvider, getLastSessionHostCwd } from '../../OpenAICompatProvider.js';
 import type { CodexProvider } from '../../CodexProvider.js';
 import { claudeQuotaStandIn } from '../../../../shared/claude-fallback-readiness.js';
 import { getSelectedProvider, recordCmemFallbackIfEligible, releaseCmemGatewayProbe, selectProviderForGenerator, type SelectableProvider } from '../../provider-dispatch.js';
@@ -52,6 +52,7 @@ import {
   isQuotaCooldownActive,
   cooldownAppliesToCurrentAccount,
   resolveQuotaCooldownMs,
+  type ProviderScopeContext,
 } from '../../../../shared/quota-cooldown.js';
 import { isClassified, type ClassifiedProviderError } from '../../provider-errors.js';
 import { classifyClaudeError } from '../../ClaudeProvider.js';
@@ -234,17 +235,24 @@ export class SessionRoutes extends BaseRouteHandler {
     let sessionIds = this.sessionManager.getResumableSessionIds(includeOperatorOnly);
     if (!includeOperatorOnly && sessionIds.length > 0) {
       // Each session is paced on the provider its own source dispatches to.
-      const probed = new Set<SelectableProvider>();
+      const probed = new Set<string>();
       sessionIds = sessionIds.filter(sessionDbId => {
         const session = this.sessionManager.getSession(sessionDbId);
-        const provider = getSelectedProvider(session?.platformSource, session?.observerModel);
-        const cooldown = getQuotaCooldown(provider);
+        const hostCwd = getLastSessionHostCwd(session);
+        const scopeContext: ProviderScopeContext = {
+          ...(session?.observerModel ? { sessionModel: session.observerModel } : {}),
+          ...(session?.observerProvider ? { sessionProvider: session.observerProvider } : {}),
+          ...(hostCwd ? { hostCwd } : {}),
+        };
+        const provider = getSelectedProvider(session?.platformSource, session?.observerModel, session?.observerProvider, hostCwd);
+        const cooldown = getQuotaCooldown(provider, scopeContext);
         // The quota-fallback credential serves while the primary one is held, so it paces nothing.
-        if (!cooldown || !cooldownAppliesToCurrentAccount(cooldown)
+        if (!cooldown || !cooldownAppliesToCurrentAccount(cooldown, scopeContext)
           || (provider === 'claude' && claudeQuotaStandIn())) return true;
-        if (isQuotaCooldownActive(provider)) return false;
-        if (probed.has(provider)) return false;
-        probed.add(provider);
+        if (isQuotaCooldownActive(provider, undefined, undefined, scopeContext)) return false;
+        const probeKey = `${provider}::${cooldown.scope ?? ''}`;
+        if (probed.has(probeKey)) return false;
+        probed.add(probeKey);
         return true;
       });
     }
@@ -320,7 +328,12 @@ export class SessionRoutes extends BaseRouteHandler {
 
     // The claiming variant: this path is about to SEND, so it must take the
     // single gateway re-probe rather than merely reading the clock.
-    const selection = selectProviderForGenerator(session.platformSource, session.observerModel);
+    const selection = selectProviderForGenerator(
+      session.platformSource,
+      session.observerModel,
+      session.observerProvider,
+      getLastSessionHostCwd(session),
+    );
     const selectedProvider = selection.provider;
     if (selection.capBlocked || (source === 'cmem-cap-fallback' && selectedProvider === 'openrouter')) {
       releaseCmemGatewayProbe(selection.gatewayProbeClaimId);
@@ -563,7 +576,13 @@ export class SessionRoutes extends BaseRouteHandler {
       // Claim the probe rather than merely reading the clock: every live session
       // sees the window elapse at the same instant, so a bare check would let
       // them all through together.
-      const admission = tryAdmitQuotaProbe(selectedProvider);
+      const hostCwd = getLastSessionHostCwd(session);
+      const scopeContext: ProviderScopeContext = {
+        ...(session.observerModel ? { sessionModel: session.observerModel } : {}),
+        ...(session.observerProvider ? { sessionProvider: session.observerProvider } : {}),
+        ...(hostCwd ? { hostCwd } : {}),
+      };
+      const admission = tryAdmitQuotaProbe(selectedProvider, undefined, scopeContext);
       // The primary Claude credential is held: run on the quota-fallback one
       // (dispatch logs the switch). No probe claim is taken; the primary's own
       // probe still runs when its window elapses.
@@ -572,7 +591,7 @@ export class SessionRoutes extends BaseRouteHandler {
       if (!admission.admitted && !standIn) {
         // This run is not starting, so it must not hold the gateway re-probe.
         releaseCmemGatewayProbe(gatewayProbeClaimId);
-        const cooldown = getQuotaCooldown(selectedProvider);
+        const cooldown = getQuotaCooldown(selectedProvider, scopeContext);
         // A quota/auth outage must not turn later hooks into a backlog. A
         // short rate limit may retain the bounded live buffer; spent quota
         // and refused credentials skip it, including legacy paused work.

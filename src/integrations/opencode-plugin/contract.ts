@@ -79,6 +79,7 @@ export const REAL_OPENCODE_V2_EVENT_TYPES = [
   "session.execution.succeeded",
   "session.compaction.ended",
   "session.deleted",
+  "session.tool.called",
 ] as const;
 
 /**
