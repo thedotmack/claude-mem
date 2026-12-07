@@ -1,9 +1,11 @@
 
 import { getCredential } from '../../shared/EnvManager.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { isPersistedCmemTupleLocked, resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { openRouterAttributionHeaders, OPENROUTER_APP_TITLE } from '../../shared/openrouter-attribution.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
+import { withoutReasoningExtraBody } from '../../shared/chat-completions-extra-body.js';
 import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
@@ -745,20 +747,11 @@ export function buildOpenRouterRequestBody(input: {
     // OpenRouter. A custom gateway gets neither: strict ones 400 on unknown
     // body fields.
     ...(input.label && reachesOpenRouter ? openRouterRequestLabels(input.label) : {}),
-  }, typedReasoning || force || omitReasoning ? withoutReasoning(input.extraBody) : input.extraBody, input.apiUrl,
+  }, typedReasoning || force || omitReasoning ? withoutReasoningExtraBody(input.extraBody) : input.extraBody, input.apiUrl,
   // A wrap-up, a field condensation that reaches OpenRouter, and a forced
   // retry own the reasoning field. A custom gateway's extra body keeps its
   // own control until that retry.
   Boolean(input.plainText) || force || (answerOnly && reachesOpenRouter));
-}
-
-/**
- * The extra body without its `reasoning` field: the typed
- * CLAUDE_MEM_OPENROUTER_REASONING_EFFORT setting decides reasoning when set.
- */
-function withoutReasoning(extraBody: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!extraBody || !('reasoning' in extraBody)) return extraBody;
-  return Object.fromEntries(Object.entries(extraBody).filter(([key]) => key !== 'reasoning'));
 }
 
 /** The CLAUDE_MEM_OPENROUTER_EXTRA_BODY value a warning was last logged for: once per value, not per status poll. */
@@ -796,14 +789,12 @@ export function resolveOpenRouterConfig(
     ? persisted.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
     : '';
   const hasBaseOverride = hasProcessEnvOverride('CLAUDE_MEM_OPENROUTER_BASE_URL');
-  const lockPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl) && !hasBaseOverride;
+  const lockPersistedCmemTuple = isPersistedCmemTupleLocked(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL);
 
-  const configuredBaseUrl = typeof settings.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
-    ? settings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
-    : '';
-  const baseUrl = lockPersistedCmemTuple
-    ? persistedBaseUrl
-    : configuredBaseUrl || process.env.OPENROUTER_BASE_URL?.trim() || '';
+  const baseUrl = resolveEffectiveOpenRouterBaseUrl(
+    persisted.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    settings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+  );
 
   const detachPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl)
     && hasBaseOverride

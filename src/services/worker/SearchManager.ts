@@ -1153,7 +1153,8 @@ export class SearchManager {
       results = retrieved.observations;
     } else {
       try {
-        results = this.sessionSearch.searchObservations(query, { ...options, limit });
+        const projects = projectReadKeysFor(this.sessionStore, options.project, options.projects);
+        results = this.sessionSearch.searchObservations(query, { ...options, projects, limit });
       } catch (ftsError) {
         logger.warn('SEARCH', 'FTS fallback failed for observations', {}, ftsError instanceof Error ? ftsError : undefined);
       }
