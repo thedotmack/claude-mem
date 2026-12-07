@@ -16,6 +16,7 @@ import {
   MAX_TOOL_ERROR_CHARS,
   type ValidationIssue,
 } from '../tool-call-issues.js';
+import { MAX_ENRICHMENT_CHARS } from '../opencode-plugin/tool-call-guidance.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 
 interface PiMessage {
@@ -82,9 +83,19 @@ interface Session {
   capturedToolResults: Set<string>;
 }
 
-const MAX_PI_HINTS = 5;
+// The hint block shares OpenCode's same-turn guidance budget, so a system
+// prompt addition never exceeds what the OpenCode plugin already injects.
+const MAX_PI_HINT_CHARS = MAX_ENRICHMENT_CHARS;
+// The header and footer take about 130 of those characters, leaving room for
+// roughly five or six issue lines: three per tool lets a second tool's hint
+// still fit, and lines past the budget are skipped, so keeping more than five
+// pending tools would only hold hints that cannot render.
 const MAX_PI_HINT_ISSUES_PER_TOOL = 3;
-const MAX_PI_HINT_CHARS = 400;
+const MAX_PI_HINTS = 5;
+// Memory bound for the message_end/tool_result dedup set. Both events for one
+// call arrive back to back, so a window of the 200 most recent call ids is far
+// wider than the gap it has to cover; an evicted id can at worst let one
+// duplicate observation through, never drop one.
 const MAX_CAPTURED_TOOL_RESULTS = 200;
 
 function normalizeToolCallId(id: unknown): string | undefined {

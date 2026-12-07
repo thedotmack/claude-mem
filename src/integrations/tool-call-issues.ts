@@ -16,9 +16,17 @@ export interface QualifiedToolError {
   validationIssues?: ValidationIssue[];
 }
 
+// Parity with OpenCode's own rejected-call list, which pins five issues plus a
+// count trailer (the parser this module took over from tool-call-guidance.ts).
 export const MAX_VALIDATION_ISSUES = 5;
+// Abuse protection, not a measurement: path and message are host text stored
+// in observation metadata. Real ones are a key path and a one-line reason, so
+// these keep them whole while a pathological one cannot grow the stored record.
+// 120 matches the guidance module's MAX_DESCRIPTION_CHARS.
 export const MAX_VALIDATION_PATH_CHARS = 120;
 export const MAX_VALIDATION_MESSAGE_CHARS = 200;
+// Parity with the Pi extension's existing `text.slice(0, 100_000)` on stored
+// tool results, now shared by Pi, DSH and the DSH plugin.
 export const MAX_TOOL_ERROR_CHARS = 100_000;
 
 const OPENCODE_HEADER_RE = /^Invalid arguments for tool\b/;
