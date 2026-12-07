@@ -66,6 +66,7 @@ import {
   isReasoningDisabledRejection,
   isUnknownReasoningParameter,
   openAICompatReasoningBody,
+  isDirectMiniMaxM4,
   type CompatReasoningBody,
   requestDisablesReasoning,
   resolveOpenAICompatReasoningEffort,
@@ -1715,7 +1716,8 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       ?? (fallbackSettings ? resolveOpenAICompatReasoningEffort(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT) : undefined);
     const usePreset = (config.reasoningMode
       ?? (fallbackSettings ? resolveOpenAICompatReasoning(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING) : 'off')) === 'off';
-    const reasoning = (effort || usePreset) ? openAICompatReasoningBody(config.preset.reasoningOff, effort) : undefined;
+    const alwaysThinking = isDirectMiniMaxM4(config.apiUrl, config.model);
+    const reasoning = (effort || usePreset) ? openAICompatReasoningBody(config.preset.reasoningOff, effort, alwaysThinking) : undefined;
     // The budget retry asks for no thinking in the same wire format as the initial request.
     const reasoningOff = openAICompatReasoningBody(effort ? 'effort-none' : config.preset.reasoningOff);
 
@@ -1790,7 +1792,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       plainText: config.plainText,
       omitReasoning: reasoning !== undefined && endpointRejectsReasoningField(config.apiUrl, reasoning),
     });
-    const canDisableReasoning = !requestDisablesReasoning(firstBody)
+    const canDisableReasoning = !alwaysThinking && !requestDisablesReasoning(firstBody)
       && !endpointRejectsReasoningField(config.apiUrl, reasoningOff);
     if (isLengthTruncatedEmptyReply(content, finishReason) && canDisableReasoning) {
       if (!claimReasoningBudgetRetry(paidSendBudget)) {
