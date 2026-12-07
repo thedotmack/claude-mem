@@ -1075,7 +1075,6 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     forceReasoningOff: boolean = false,
     carriesImages: boolean = false,
     cmemCorrelationHeaderValue?: string,
-    paidSendBudget?: PaidSendBudget,
   ): Promise<ChatCompletionExchange> {
     const isCustomEndpoint = !isOpenRouterApiUrl(apiUrl) && !isCmemGatewayUrl(apiUrl);
     const buildRequest = (omitReasoning: boolean, omitTemperature: boolean) => ({
@@ -1137,15 +1136,16 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           throw error;
         }
 
-        const canResend = !paidSendBudget || paidSendBudget.spentPaidSends + attempt + 1 < paidSendBudget.maxPaidSends;
+        // These 400s are rejected before any work, so withRetry never records
+        // them as paid sends and checks the batch budget itself before the
+        // resend; gating them here too would count unbilled rejections.
 
         // A fixed-temperature model 400s on an explicit `temperature`. Remember
-        // the (apiUrl, model) pair and resend without the field when budget allows.
+        // the (apiUrl, model) pair and resend without the field.
         if (!omitTemperature && isTemperatureRejection(text)) {
           if (rememberEndpointRejectsTemperature(apiUrl, model)) {
             logger.warn('SDK', 'OpenRouter rejected temperature; resending without it', { url: apiUrl, model });
           }
-          if (!canResend) throw error;
           omitTemperature = true;
           continue;
         }
@@ -1158,7 +1158,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
             if (rememberEndpointRejectsReasoningField(apiUrl)) {
               logger.warn('SDK', 'OpenRouter custom endpoint rejected the reasoning field; resending without it', { url: apiUrl });
             }
-            if (forceReasoningOff || !canResend) throw error;
+            if (forceReasoningOff) throw error;
             omitReasoning = true;
             continue;
           }
@@ -1171,7 +1171,6 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           // the ones that accept the disable should keep getting it.
           if (!forceReasoningOff && isReasoningDisabledRejection(text)
             && requestDisablesReasoning(buildOpenRouterRequestBody(buildRequest(omitReasoning, omitTemperature)))) {
-            if (!canResend) throw error;
             logger.warn('SDK', 'OpenRouter refused to disable reasoning; resending once without the reasoning field', { url: apiUrl });
             omitReasoning = true;
             continue;
@@ -1312,7 +1311,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
       const exchange = await this.requestChatCompletion(
         apiUrl, apiKey, model, fallbackModels, requestMessages, siteUrl, appName, clientAttemptId, attemptSignal,
         maxOutputTokens, liveness, plainText, extraBody, reasoningEffort, label, false, carriesImages,
-        nextCorrelationHeaderValue(), paidSendBudget,
+        nextCorrelationHeaderValue(),
       );
       const requestId = openRouterRequestId(exchange.headers);
       finalRequestId = requestId;
@@ -1395,8 +1394,12 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     // allowance. A non-streamed retry gets the same per-attempt deadline
     // withRetry would have armed; a streamed one is already capped by liveness.
     // Already-disabled requests (openrouter.ai, cmem, effort "none") give up
-    // loudly instead of sending the same body again.
-    if (isLengthTruncatedEmptyReply(content, finishReason) && !disabledOnSend) {
+    // loudly instead of sending the same body again. So does a custom endpoint
+    // remembered as rejecting the `reasoning` field: its forced-off retry would
+    // omit the field again and resend an identical, billed body.
+    const retryResendsSameBody = !isOpenRouterApiUrl(apiUrl) && !isCmemGatewayUrl(apiUrl)
+      && endpointRejectsReasoningField(apiUrl);
+    if (isLengthTruncatedEmptyReply(content, finishReason) && !disabledOnSend && !retryResendsSameBody) {
       if (!claimReasoningBudgetRetry(paidSendBudget)) {
         logger.error('SDK', reasoningBudgetSkippedMessage('OpenRouter', paidSendBudget?.spentPaidSends ?? 0), {
           model: data.model ?? model,
@@ -1418,7 +1421,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           const exchange = await this.requestChatCompletion(
             apiUrl, apiKey, model, fallbackModels, requestMessages, siteUrl, appName, clientAttemptId, retrySignal,
             maxOutputTokens, liveness, plainText, extraBody, reasoningEffort, label, true, carriesImages,
-            nextCorrelationHeaderValue(), paidSendBudget,
+            nextCorrelationHeaderValue(),
           );
           const requestId = openRouterRequestId(exchange.headers);
           finalRequestId = requestId;

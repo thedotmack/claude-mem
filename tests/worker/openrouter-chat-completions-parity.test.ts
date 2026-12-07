@@ -92,15 +92,25 @@ describe('OpenRouterProvider chat-completions parity', () => {
     }
   });
 
-  it('respects paidSendBudget when temperature 400 occurs', async () => {
+  it('recovers from a temperature and reasoning double rejection within the default paid-send budget', async () => {
+    // Both 400s are rejected before any work, so withRetry never counts them as
+    // paid sends: the batch still reaches the one request the endpoint accepts.
     const seenBodies: Array<Record<string, unknown>> = [];
     const server = Bun.serve({
       port: 0,
       hostname: '127.0.0.1',
       async fetch(req) {
-        seenBodies.push(await req.json() as Record<string, unknown>);
-        return jsonResponse(400, {
-          error: { message: 'temperature: does not support non-default temperature' },
+        const body = await req.json() as Record<string, unknown>;
+        seenBodies.push(body);
+        if ('temperature' in body) {
+          return jsonResponse(400, { error: { message: 'temperature: does not support non-default temperature' } });
+        }
+        if ('reasoning' in body) {
+          return jsonResponse(400, { error: { message: 'Extra inputs are not permitted: reasoning' } });
+        }
+        return jsonResponse(200, {
+          model: 'strict-fixed-temp-model',
+          choices: [{ message: { role: 'assistant', content: '<observation><title>Both</title></observation>' }, finish_reason: 'stop' }],
         });
       },
     });
@@ -108,22 +118,86 @@ describe('OpenRouterProvider chat-completions parity', () => {
     try {
       const apiUrl = `http://127.0.0.1:${server.port}/v1/chat/completions`;
       const provider = new OpenRouterProvider({} as any, {} as any);
-      const budget = new PaidSendBudget(1, 1);
+      const result = await (provider as any).query(
+        [{ role: 'user', content: 'turn 1' }],
+        { apiKey: 'test-key', model: 'strict-fixed-temp-model', fallbackModels: [], apiUrl, extraBody: { temperature: 0.7, reasoning: { enabled: false } } },
+        undefined,
+        undefined,
+        new PaidSendBudget(1, 2),
+      );
+      expect(result.content).toBe('<observation><title>Both</title></observation>');
+      expect(seenBodies).toHaveLength(3);
+      expect('temperature' in seenBodies[2]).toBe(false);
+      expect('reasoning' in seenBodies[2]).toBe(false);
+    } finally {
+      server.stop(true);
+    }
+  });
 
+  it('never resends a billed output failure', async () => {
+    let requests = 0;
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch() {
+        requests += 1;
+        return jsonResponse(200, { error: { code: 200, message: 'Unable to get json response - Expecting value: line 45 column 1' } });
+      },
+    });
+
+    try {
+      const apiUrl = `http://127.0.0.1:${server.port}/v1/chat/completions`;
+      const provider = new OpenRouterProvider({} as any, {} as any);
       await expect((provider as any).query(
         [{ role: 'user', content: 'turn 1' }],
-        {
-          apiKey: 'test-key',
-          model: 'fixed-temp-budget-model',
-          fallbackModels: [],
-          apiUrl,
-        },
+        { apiKey: 'test-key', model: 'output-failure-model', fallbackModels: [], apiUrl },
         undefined,
         undefined,
-        budget,
-      )).rejects.toThrow(/temperature/i);
+        new PaidSendBudget(1, 2),
+      )).rejects.toThrow();
+      expect(requests).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
 
-      expect(seenBodies).toHaveLength(1);
+  it('skips the reasoning-off retry on an endpoint remembered as rejecting reasoning, so no identical body is resent', async () => {
+    const batches: Array<Array<Record<string, unknown>>> = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const body = await req.json() as Record<string, unknown>;
+        batches[batches.length - 1].push(body);
+        if ('reasoning' in body) {
+          return jsonResponse(400, { error: { message: 'Extra inputs are not permitted: reasoning' } });
+        }
+        return jsonResponse(200, {
+          model: 'strict-thinking-model',
+          choices: [{ message: { role: 'assistant', content: '' }, finish_reason: 'length' }],
+        });
+      },
+    });
+
+    try {
+      const apiUrl = `http://127.0.0.1:${server.port}/v1/chat/completions`;
+      const provider = new OpenRouterProvider({} as any, {} as any);
+      const config = { apiKey: 'test-key', model: 'strict-thinking-model', fallbackModels: [], apiUrl };
+      for (const turn of ['turn 1', 'turn 2']) {
+        batches.push([]);
+        try {
+          await (provider as any).query([{ role: 'user', content: turn }], config, undefined, undefined, new PaidSendBudget(1, 2));
+        } catch {
+          // An empty, cut-off reply is a give-up either way; only the sends matter here.
+        }
+      }
+
+      // Batch 1 learns the endpoint rejects `reasoning`; batch 2 sends once and gives up.
+      expect(batches[1]).toHaveLength(1);
+      for (const sent of batches) {
+        const withoutReasoning = sent.filter(body => !('reasoning' in body)).map(body => JSON.stringify(body));
+        expect(new Set(withoutReasoning).size).toBe(withoutReasoning.length);
+      }
     } finally {
       server.stop(true);
     }
