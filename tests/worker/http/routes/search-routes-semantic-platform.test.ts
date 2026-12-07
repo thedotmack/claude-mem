@@ -8,7 +8,7 @@ import { SearchRoutes } from '../../../../src/services/worker/http/routes/Search
 import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
-import { CHROMA_SEARCH_BUDGET_MS } from '../../../../src/services/sync/chroma-search-budget.js';
+import { HOOK_TIMEOUTS } from '../../../../src/shared/hook-constants.js';
 import { SettingsDefaultsManager } from '../../../../src/shared/SettingsDefaultsManager.js';
 import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
 
@@ -333,7 +333,7 @@ describe('/api/context/semantic observation filters', () => {
   });
 });
 
-describe('/api/context/semantic Chroma deadline', () => {
+describe('/api/context/semantic Chroma budget', () => {
   const query = 'deadlinefallbackfixture';
   let store: SessionStore;
   let handler: SemanticHandler;
@@ -366,7 +366,7 @@ describe('/api/context/semantic Chroma deadline', () => {
 
   afterEach(() => store.close());
 
-  function send(deadlineMs: unknown, callerWaitMs: number): Promise<{ status: number; body: any }> {
+  function send(budgetMs: unknown, callerWaitMs: number): Promise<{ status: number; body: any }> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('semantic reply missed the caller deadline')), callerWaitMs);
       let status = 200;
@@ -376,13 +376,13 @@ describe('/api/context/semantic Chroma deadline', () => {
         json: (body: unknown) => { clearTimeout(timer); resolve({ status, body }); },
         status: (code: number) => { status = code; return res; },
       } as any;
-      handler(makeRequest({ body: { q: query, project: 'deadline-project', platformSource: 'claude', deadlineMs } }), res);
+      handler(makeRequest({ body: { q: query, project: 'deadline-project', platformSource: 'claude', budgetMs } }), res);
     });
   }
 
   it('returns scoped FTS5 results before the caller gives up on a stalled sidecar', async () => {
     const deadline = Date.now() + 1_000;
-    const { status, body } = await send(deadline, 1_000);
+    const { status, body } = await send(1_000, 1_000);
     expect(status).toBe(200);
     expect(body.count).toBe(1);
     expect(body.context).toContain('recent scoped keyword match');
@@ -418,7 +418,7 @@ describe('/api/context/semantic Chroma deadline', () => {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           q: query, project: 'deadline-project', platformSource: 'claude',
-          deadlineMs: Date.now() + callerBudgetMs,
+          budgetMs: callerBudgetMs,
         }),
         signal: AbortSignal.timeout(callerBudgetMs),
       });
@@ -443,17 +443,24 @@ describe('/api/context/semantic Chroma deadline', () => {
     expect(queryChroma).not.toHaveBeenCalled();
   });
 
-  it('does not extend the ordinary Chroma cap when sent an oversized deadline', async () => {
+  it('applies the budget on the worker clock, keeping back the fallback reserve', async () => {
     queryChroma.mockImplementationOnce(async () => ({ ids: [], distances: [], metadatas: [] }));
     const startedAt = Date.now();
-    const { status } = await send(Number.MAX_SAFE_INTEGER, 500);
+    const { status } = await send(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX, 500);
     expect(status).toBe(200);
     const chromaDeadline = Number(queryChroma.mock.calls[0][5]);
-    expect(chromaDeadline).toBeGreaterThanOrEqual(startedAt + CHROMA_SEARCH_BUDGET_MS);
-    expect(chromaDeadline).toBeLessThanOrEqual(Date.now() + CHROMA_SEARCH_BUDGET_MS);
+    expect(chromaDeadline).toBeGreaterThanOrEqual(startedAt + HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX - 500);
+    expect(chromaDeadline).toBeLessThanOrEqual(Date.now() + HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX - 500);
   });
 
-  it('rejects malformed deadline values without running either search leg', async () => {
+  it('rejects a budget longer than the hook ever waits', async () => {
+    const { status, body } = await send(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX + 1, 500);
+    expect(status).toBe(400);
+    expect(body.error).toBe('ValidationError');
+    expect(queryChroma).not.toHaveBeenCalled();
+  });
+
+  it('rejects malformed budget values without running either search leg', async () => {
     const { status, body } = await send('1000', 500);
     expect(status).toBe(400);
     expect(body.error).toBe('ValidationError');
