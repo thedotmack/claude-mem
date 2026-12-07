@@ -66,6 +66,20 @@ describe('an unreadable settings.json does not silently turn redaction off', () 
   });
 });
 
+describe('custom patterns saved in settings.json', () => {
+  beforeEach(() => _resetRedactionConfigCache());
+  afterEach(() => _resetRedactionConfigCache());
+
+  it('reads them when saved as a JSON array', () => {
+    const customPatterns = [{ name: 'internal', regex: 'INTERNAL-[0-9]{4}' }];
+    const config = getRedactionConfig(settingsFile(JSON.stringify({
+      CLAUDE_MEM_REDACT_ENABLED: 'true',
+      CLAUDE_MEM_REDACT_CUSTOM_PATTERNS: customPatterns,
+    })));
+    expect(config.customPatterns).toEqual(customPatterns);
+  });
+});
+
 describe('redactJsonStrings (server runtime event payloads)', () => {
   it('redacts every string in a JSON payload, at any depth, and keeps its shape', () => {
     const payload = {

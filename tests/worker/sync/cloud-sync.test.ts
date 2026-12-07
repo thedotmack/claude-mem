@@ -425,6 +425,37 @@ describe('CloudSync', () => {
   // MAPPING verbatim — field names are the local column names, values exactly
   // as stored (JSON-string columns stay strings), exclusions as listed there.
   // ---------------------------------------------------------------------------
+  it('does not stamp a push acknowledged after the hub epoch changed', async () => {
+    seedObservation();
+    db.prepare("INSERT INTO sync_state (k, v) VALUES ('epoch', '1')").run();
+    let release!: (response: Response) => void;
+    const held = new Promise<Response>((resolve) => { release = resolve; });
+    const { impl, calls } = makeFetchMock((call) => call === 1 ? held : undefined);
+    const sync = makeCloudSync(impl);
+
+    const flushing = sync.flush();
+    while (calls.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+
+    // The hub log is rebuilt while the POST is still in flight.
+    db.prepare("UPDATE sync_state SET v = '2' WHERE k = 'epoch'").run();
+    const op = calls[0].wireParsed.ops[0];
+    const envelope = JSON.parse(op.body);
+    release(canonicalSuccess([{
+      id: envelope.id,
+      kind: envelope.kind,
+      origin_local_id: envelope.origin_local_id,
+      entity_rev: envelope.entity_rev,
+      operation_sha256: op.operation_sha256,
+      seq: '1',
+    }], '1'));
+    await flushing;
+
+    // The stale ack stamped nothing; the next flush sends the op to epoch 2.
+    expect(calls).toHaveLength(2);
+    expect(pendingCount('observations')).toBe(0);
+    expect(calls.flatMap(call => call.wireParsed.ops)).toHaveLength(2);
+  });
+
   it('pushes {kind, origin_id, rev, body} ops per the SyncApply body contract', async () => {
     seedObservation();
     seedSummary();

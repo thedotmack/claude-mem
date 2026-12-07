@@ -3,6 +3,8 @@ import type { HookResult, NormalizedHookInput, PlatformAdapter } from '../types.
 import { AdapterRejectedInput, isValidCwd } from './errors.js';
 
 const text = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
 const TOOL_NAMES: Record<string, string> = {
   read_file: 'Read', write_file: 'Write', replace: 'Edit', run_shell_command: 'Bash',
   list_directory: 'LS', glob: 'Glob', grep_search: 'Grep',
@@ -43,7 +45,9 @@ export const geminiAdapter: PlatformAdapter = {
       prompt: text(r.prompt),
       toolName,
       toolInput: r.tool_input,
-      toolResponse: r.tool_response,
+      // AfterTool fires for failed calls too, with the failure in `error`; mark it
+      // so a failed replace or read is not recorded as file evidence (#5620).
+      toolResponse: isRecord(r.tool_response) && r.tool_response.error ? { ...r.tool_response, is_error: true } : r.tool_response,
       transcriptPath: text(r.transcript_path),
       lastAssistantMessage: text(r.prompt_response),
       reason: text(r.reason),

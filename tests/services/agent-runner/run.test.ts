@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import type { spawn } from 'child_process';
-import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, opencodeCliMajorVersion, readOpenCodeUserConfig, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
+import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, opencodeCliMajorVersion, MAX_ANSWER_FILE_BYTES, readAnswerFileBounded, readOpenCodeUserConfig, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
 import { cutOutputText, detectUsableAgent, MAX_STREAM_CHARS, type UsableAgent } from '../../../src/services/agent-runner/detect.js';
 import { logger } from '../../../src/utils/logger.js';
 
@@ -963,5 +963,29 @@ describe('agent runner: a task\'s preferred agent (#5435)', () => {
       expect(result.attempts.map(attempt => attempt.agent)).toEqual(['codex']);
       expect(calls.map(call => call.command)).toEqual([CODEX_PATH]);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+});
+
+describe('readAnswerFileBounded', () => {
+  it('caps the answer file at the measured stream ceiling, not a separate number', () => {
+    expect(MAX_ANSWER_FILE_BYTES).toBe(MAX_STREAM_CHARS);
+  });
+
+  it('reads an answer file within the cap', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-runner-answer-'));
+    try {
+      const file = join(dir, 'codex-answer.txt');
+      writeFileSync(file, '{"ok":true}');
+      expect(readAnswerFileBounded(file)).toBe('{"ok":true}');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses an answer file above the cap instead of loading it whole', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-runner-answer-cap-'));
+    try {
+      const file = join(dir, 'codex-answer.txt');
+      writeFileSync(file, 'x'.repeat(64));
+      expect(() => readAnswerFileBounded(file, 32)).toThrow(/above the 32-byte cap/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

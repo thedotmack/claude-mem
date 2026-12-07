@@ -12,6 +12,7 @@ import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
+import { HOOK_TIMEOUTS } from '../../../../shared/hook-constants.js';
 import { groupByDate } from '../../../../shared/timeline-formatting.js';
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
@@ -112,6 +113,14 @@ How it works: \`/how-it-works\`
 This message disappears once the first observation lands.
 `;
 
+// Time kept back from the hook's budget for the keyword fallback after Chroma
+// gives up: the FTS5 read, rendering, and the response reaching the hook.
+// Measured 2026-12-07 on a 6.4 GB database: the fallback read took 7.6 ms at
+// p50, 59 ms at p90 and 291 ms at most (a cold first read), so 500 ms covers
+// the slowest read with room for rendering. It equals the hook's own
+// SESSION_INIT_MIN_REMAINING_TIMEOUT_MS, the least budget it starts a call with.
+const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
+
 const semanticContextSchema = z.object({
   q: z.string().optional(),
   project: z.string().optional(),
@@ -122,6 +131,10 @@ const semanticContextSchema = z.object({
   platformSource: z.string().optional(),
   platform_source: z.string().optional(),
   cwd: z.string().optional(),
+  // How long the hook will wait for this reply, relative so the worker can apply
+  // it on its own clock (a remote CLAUDE_MEM_WORKER_URL may have clock skew). The
+  // hook never waits longer than its session-init ceiling, so a larger value is invalid.
+  budgetMs: z.number().int().nonnegative().max(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX).optional(),
 }).passthrough();
 
 export class SearchRoutes extends BaseRouteHandler {
@@ -655,6 +668,7 @@ export class SearchRoutes extends BaseRouteHandler {
   }
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const receivedAt = Date.now();
     const query = SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '';
     let project = SearchRoutes.firstString(req.body?.project) ?? SearchRoutes.firstString(req.query.project);
     let projects = SearchRoutes.parseProjectsParam(req.body?.projects ?? req.query.projects);
@@ -713,7 +727,12 @@ export class SearchRoutes extends BaseRouteHandler {
         limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
-      }, undefined, { recencyWindow: true });
+      }, undefined, {
+        recencyWindow: true,
+        ...(req.body.budgetMs === undefined ? {} : {
+          chromaDeadlineMs: receivedAt + req.body.budgetMs - SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS,
+        }),
+      });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       logger.error('HTTP', 'Semantic context query failed', { query, project, platformSource }, normalizedError);
