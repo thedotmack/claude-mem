@@ -4,7 +4,7 @@ import { createServer, type Server, type IncomingMessage, type ServerResponse } 
 import { mkdtemp, readFile, rm } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
-import claudeMemPlugin, { defaultWorkerPort, formatObservationMessage } from "./index.js";
+import claudeMemPlugin, { defaultWorkerPort, escapeDynamicTextForChannel, formatObservationMessage } from "./index.js";
 
 async function waitFor(condition: () => boolean): Promise<void> {
   const deadline = performance.now() + 2000;
@@ -1225,23 +1225,47 @@ describe("default worker port", () => {
 });
 
 describe("observation message escaping", () => {
-  it("escapes Markdown in captured observation text", () => {
-    const message = formatObservationMessage({
-      memory_session_id: "s",
-      session_id: "s",
-      type: "discovery",
-      title: "evil [click](https://example.test)",
-      subtitle: "a *bold* claim",
-      text: null,
-      narrative: null,
-      facts: null,
-      concepts: null,
-      files_read: null,
-      files_modified: null,
-      project: "proj",
-    } as any, () => "src");
-    assert.ok(!message.includes("[click](https://example.test)"), message);
-    assert.match(message, /\\\[click\\\]/);
-    assert.match(message, /\\\*bold\\\*/);
+  const observation = {
+    memory_session_id: "s",
+    session_id: "s",
+    type: "discovery",
+    title: "evil [click](https://example.test) in snake_case",
+    subtitle: "a *bold* claim about C:\\Users\\me and a stray ] bracket",
+    text: null,
+    narrative: null,
+    facts: null,
+    concepts: null,
+    files_read: null,
+    files_modified: null,
+    project: "proj",
+  } as any;
+  const sourceLabel = () => "src";
+  const messageFor = (channel: string) =>
+    formatObservationMessage(observation, sourceLabel, escapeDynamicTextForChannel(channel));
+
+  it("escapes Telegram's legacy Markdown characters and nothing else", () => {
+    const message = messageFor("telegram");
+    assert.ok(message.includes("\\[click](https://example.test)"), message);
+    assert.ok(message.includes("snake\\_case"), message);
+    assert.ok(message.includes("\\*bold\\*"), message);
+    assert.ok(message.includes("C:\\Users\\me"), message);
+    assert.ok(message.includes("stray ] bracket"), message);
+  });
+
+  it("escapes Discord's markdown characters, backslashes included", () => {
+    const message = messageFor("discord");
+    assert.ok(message.includes("\\[click\\](https://example.test)"), message);
+    assert.ok(message.includes("snake\\_case"), message);
+    assert.ok(message.includes("\\*bold\\*"), message);
+    assert.ok(message.includes("C:\\\\Users\\\\me"), message);
+    assert.ok(message.includes("stray \\] bracket"), message);
+  });
+
+  it("leaves channels that show backslashes as text unchanged", () => {
+    const unescaped = formatObservationMessage(observation, sourceLabel);
+    for (const channel of ["slack", "whatsapp", "signal", "imessage", "line"]) {
+      assert.equal(messageFor(channel), unescaped, channel);
+    }
+    assert.ok(unescaped.includes("evil [click](https://example.test) in snake_case"), unescaped);
   });
 });
