@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { viewerTrialStatus, NO_VIEWER_TRIAL } from './cloud-trial-status';
+import { viewerTrialStatus, NO_VIEWER_TRIAL } from '../../../src/ui/my-work/src/live/cloud-trial-status';
 
 const now = Date.parse('2026-12-07T00:00:00Z');
 const trialEndsAt = '2026-12-25T00:00:00.000Z';
