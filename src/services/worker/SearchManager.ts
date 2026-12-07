@@ -396,11 +396,25 @@ export class SearchManager {
    * `obs_type` (merged with any explicit obs_type), and scope the search to
    * observations — the only category obs_type applies to.
    */
+  /** Trim repeated query values without splitting: a stored type may contain a comma. */
+  private obsTypeValues(value: any): string[] {
+    const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
+    return raw
+      .map((item) => (typeof item === 'string' ? item.trim() : String(item)))
+      .filter((item) => item.length > 0 && item !== ',');
+  }
+
   private resolveTypeFilters(type: any, obs_type: any): { category: any; effectiveObsType: any } {
     const CATEGORY_TYPES = ['all', 'observations', 'sessions', 'prompts'];
+    const obsTypeValues = this.obsTypeValues(obs_type);
 
     if (type == null) {
-      return { category: type, effectiveObsType: obs_type };
+      // obs_type only applies to observations. Without this scope it left the
+      // sessions and prompts collections on, so a bugfix filter returned every
+      // summary and prompt as well. `type` already did this since #3281.
+      return obsTypeValues.length > 0
+        ? { category: 'observations', effectiveObsType: obsTypeValues }
+        : { category: type, effectiveObsType: obs_type };
     }
 
     const typeValues = Array.isArray(type) ? type : [type];
@@ -410,10 +424,7 @@ export class SearchManager {
       return { category: typeValues.includes('all') ? 'all' : type, effectiveObsType: obs_type };
     }
 
-    const existingObsType = Array.isArray(obs_type)
-      ? obs_type
-      : (obs_type != null ? [obs_type] : []);
-    const mergedObsType = Array.from(new Set([...existingObsType, ...typeValues]));
+    const mergedObsType = Array.from(new Set([...obsTypeValues, ...typeValues]));
 
     return { category: 'observations', effectiveObsType: mergedObsType };
   }

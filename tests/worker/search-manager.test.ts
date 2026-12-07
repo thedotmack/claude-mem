@@ -1082,3 +1082,30 @@ describe('SearchManager recency window wiring (#4770)', () => {
     expect(keptIds(customResult.results.observations)).toEqual([101]);
   });
 });
+
+describe('SearchManager obs_type category scope', () => {
+  const resolve = (type: unknown, obsType: unknown) =>
+    (makeSearchManager() as unknown as {
+      resolveTypeFilters(t: unknown, o: unknown): { category: unknown; effectiveObsType: unknown };
+    }).resolveTypeFilters(type, obsType);
+
+  it('scopes a non-empty obs_type to observations', () => {
+    expect(resolve(null, 'bugfix')).toEqual({ category: 'observations', effectiveObsType: ['bugfix'] });
+  });
+
+  it('keeps a blank repeated obs_type as no filter', () => {
+    expect(resolve(null, ['', ''])).toEqual({ category: null, effectiveObsType: ['', ''] });
+    expect(resolve(null, [',', ''])).toEqual({ category: null, effectiveObsType: [',', ''] });
+  });
+
+  it('trims repeated obs_type values without splitting on commas', () => {
+    expect(resolve(null, [' bugfix ', 'type,with,commas'])).toEqual({
+      category: 'observations',
+      effectiveObsType: ['bugfix', 'type,with,commas'],
+    });
+  });
+
+  it('leaves the category selector alone when type names one', () => {
+    expect(resolve('sessions', 'bugfix')).toEqual({ category: 'sessions', effectiveObsType: 'bugfix' });
+  });
+});
