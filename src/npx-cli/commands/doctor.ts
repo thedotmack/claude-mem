@@ -49,6 +49,15 @@ import { getBunVersion, getUvVersion, isInstallCurrent } from '../install/setup-
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
 import { getCredential } from '../../shared/EnvManager.js';
 import { buildKeyPool } from '../../shared/api-key-pool.js';
+import { isCmemGatewayUrl, keysForEndpoint } from '../../shared/cmem-gateway.js';
+import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import {
+  configuredOpenRouterEndpointClass,
+  isPersistedCmemTupleLocked,
+  openRouterEndpointLabel,
+  resolveEffectiveOpenRouterBaseUrl,
+  type OpenRouterEndpointClass,
+} from '../../shared/openrouter-endpoint.js';
 import { resolveOpenAICompatPreset, resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
 import { diagnoseHostModel, HOST_MODEL_STATUS_WORDS } from '../../shared/openai-compat-host-diagnosis.js';
 import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './uninstall.js';
@@ -994,6 +1003,7 @@ export interface OpenAICompatCheckStatus {
   hasEndpoint: boolean;
   hasModel: boolean;
   hasKey: boolean;
+  keyWithheld?: boolean;
   requiresKey: boolean;
   /** The operator chose `none`; the provider stays selected but sends nothing. */
   defaultDisabled?: boolean;
@@ -1001,6 +1011,100 @@ export interface OpenAICompatCheckStatus {
   hostServedModel?: string;
   endpointUrl?: string;
   model?: string;
+}
+
+export interface DoctorOpenRouterCheckState {
+  endpointClass: OpenRouterEndpointClass;
+  hasKey: boolean;
+  keyWithheld: boolean;
+}
+
+export interface DoctorOpenAICompatKeysResult {
+  keys: string[];
+  hasKey: boolean;
+  keyWithheld: boolean;
+}
+
+function trimmedDoctorSetting(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Resolve OpenRouter endpoint class, key availability, and cmem key-lock
+ * withholding using the same rules as `resolveOpenRouterConfig` without disk I/O.
+ */
+export function resolveDoctorOpenRouterCheckState(
+  persistedSettings: Partial<Record<keyof SettingsDefaults, unknown>>,
+  resolvedSettings: Partial<Record<keyof SettingsDefaults, unknown>>,
+  env: NodeJS.ProcessEnv = process.env,
+  getCred: typeof getCredential = getCredential,
+): DoctorOpenRouterCheckState {
+  const persistedBaseUrl = trimmedDoctorSetting(persistedSettings.CLAUDE_MEM_OPENROUTER_BASE_URL);
+  const hasBaseOverride = Object.prototype.hasOwnProperty.call(env, 'CLAUDE_MEM_OPENROUTER_BASE_URL');
+  const lockPersistedCmemTuple = isPersistedCmemTupleLocked(persistedSettings.CLAUDE_MEM_OPENROUTER_BASE_URL, env);
+
+  const baseUrl = resolveEffectiveOpenRouterBaseUrl(
+    persistedSettings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    resolvedSettings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    env,
+  );
+  const endpointClass = configuredOpenRouterEndpointClass(baseUrl);
+  const detachPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl)
+    && hasBaseOverride
+    && !isCmemGatewayUrl(baseUrl);
+
+  const persistedKey = trimmedDoctorSetting(persistedSettings.CLAUDE_MEM_OPENROUTER_API_KEY);
+  const configuredKey = trimmedDoctorSetting(resolvedSettings.CLAUDE_MEM_OPENROUTER_API_KEY);
+  const explicitKey = Object.prototype.hasOwnProperty.call(env, 'CLAUDE_MEM_OPENROUTER_API_KEY')
+    ? trimmedDoctorSetting(env.CLAUDE_MEM_OPENROUTER_API_KEY)
+    : '';
+  const apiKey = lockPersistedCmemTuple
+    ? persistedKey
+    : detachPersistedCmemTuple
+      ? explicitKey || getCred('OPENROUTER_API_KEY') || ''
+      : configuredKey || getCred('OPENROUTER_API_KEY') || '';
+
+  const apiUrl = resolveOpenRouterChatCompletionsUrl(baseUrl);
+  if (isCmemGatewayUrl(apiUrl)) {
+    const rawKeys = apiKey ? [apiKey] : [];
+    const allowedKeys = keysForEndpoint(apiUrl, rawKeys);
+    return {
+      endpointClass,
+      hasKey: allowedKeys.length > 0,
+      keyWithheld: rawKeys.length > 0 && allowedKeys.length === 0,
+    };
+  }
+
+  if (apiKey && keysForEndpoint(apiUrl, [apiKey]).length === 0) {
+    return { endpointClass, hasKey: false, keyWithheld: true };
+  }
+
+  const extraKeys = Object.prototype.hasOwnProperty.call(env, 'CLAUDE_MEM_OPENROUTER_API_KEYS')
+    ? trimmedDoctorSetting(env.CLAUDE_MEM_OPENROUTER_API_KEYS)
+    : trimmedDoctorSetting(resolvedSettings.CLAUDE_MEM_OPENROUTER_API_KEYS) || getCred('OPENROUTER_API_KEYS') || '';
+  const rawKeys = buildKeyPool(apiKey, extraKeys);
+  const allowedKeys = keysForEndpoint(apiUrl, rawKeys);
+  return {
+    endpointClass,
+    hasKey: allowedKeys.length > 0,
+    keyWithheld: rawKeys.length > 0 && allowedKeys.length === 0,
+  };
+}
+
+/**
+ * Filter configured openai-compatible keys against the cmem key lock so doctor
+ * detects withheld `cm_pro_` keys on third-party endpoints.
+ */
+export function resolveDoctorOpenAICompatKeys(
+  compatApiUrl: string,
+  rawKeys: readonly string[],
+): DoctorOpenAICompatKeysResult {
+  const keys = keysForEndpoint(compatApiUrl, rawKeys);
+  return {
+    keys,
+    hasKey: keys.length > 0,
+    keyWithheld: rawKeys.length > 0 && keys.length === 0,
+  };
 }
 
 export interface ObserverProviderCheckOptions {
@@ -1013,6 +1117,8 @@ export interface ObserverProviderCheckOptions {
   codexPath?: string | null;
   configuredCodexPath?: string;
   hasOpenRouterKey?: boolean;
+  openrouterEndpointClass?: OpenRouterEndpointClass;
+  openrouterKeyWithheld?: boolean;
   hasGeminiKey?: boolean;
   openaiCompat?: OpenAICompatCheckStatus;
 }
@@ -1106,18 +1212,27 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
   }
 
   if (provider === 'openrouter') {
+    const endpointLabel = openRouterEndpointLabel(options.openrouterEndpointClass ?? 'openrouter');
     if (options.hasOpenRouterKey) {
       return {
         name,
         status: 'ok',
-        detail: 'openrouter (API key configured)',
+        detail: `openrouter (API key configured, endpoint: ${endpointLabel})`,
+        required: false,
+      };
+    }
+    if (options.openrouterKeyWithheld) {
+      return {
+        name,
+        status: 'warn',
+        detail: `openrouter configured (endpoint: ${endpointLabel}), but the configured API key was withheld by the cmem.ai key lock (cm_pro_ keys only go to cmem.ai, and cmem.ai only accepts cm_pro_ keys)`,
         required: false,
       };
     }
     return {
       name,
       status: 'warn',
-      detail: 'openrouter configured, but no API key configured (set CLAUDE_MEM_OPENROUTER_API_KEY in settings.json or OPENROUTER_API_KEY in .env)',
+      detail: `openrouter configured (endpoint: ${endpointLabel}), but no API key configured (set CLAUDE_MEM_OPENROUTER_API_KEY in settings.json or OPENROUTER_API_KEY in .env)`,
       required: false,
     };
   }
@@ -1149,7 +1264,9 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
         required: false,
       };
     }
-    const missingKeyDetail = 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)';
+    const missingKeyDetail = compat.keyWithheld
+      ? 'openai-compatible configured, but the configured cm_pro_ key was withheld by the cmem.ai key lock (a cm_pro_ key cannot be sent to a third-party openai-compatible endpoint; set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)'
+      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)';
     if (!compat.hasModel) {
       // `none` removes only implicit defaults. A usable host id is still sent
       // by the worker, but not without the endpoint's credentials.
@@ -1376,6 +1493,7 @@ export async function runDoctorCommand(): Promise<void> {
 
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
+  const persistedDoctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true });
   const doctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
   checks.push(settingsFileCheck(USER_SETTINGS_PATH, doctorSettings));
   const compatPreset = resolveOpenAICompatPreset(doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
@@ -1498,10 +1616,7 @@ export async function runDoctorCommand(): Promise<void> {
   checks.push(...dependencyChecks);
 
   // 5b. Observer provider and CLI reachability (#5359).
-  const openRouterKeys = buildKeyPool(
-    doctorSettings.CLAUDE_MEM_OPENROUTER_API_KEY || getCredential('OPENROUTER_API_KEY') || '',
-    doctorSettings.CLAUDE_MEM_OPENROUTER_API_KEYS || getCredential('OPENROUTER_API_KEYS') || '',
-  );
+  const openRouterState = resolveDoctorOpenRouterCheckState(persistedDoctorSettings, doctorSettings);
   const geminiKeys = buildKeyPool(
     doctorSettings.CLAUDE_MEM_GEMINI_API_KEY || getCredential('GEMINI_API_KEY') || '',
     doctorSettings.CLAUDE_MEM_GEMINI_API_KEYS || getCredential('GEMINI_API_KEYS') || '',
@@ -1512,10 +1627,11 @@ export async function runDoctorCommand(): Promise<void> {
   const compatRequiresApiKey = compatConfiguredBaseUrl
     ? !isLocalEndpointUrl(compatConfiguredBaseUrl)
     : compatPreset.requiresApiKey;
-  const compatKeys = buildKeyPool(
+  const rawCompatKeys = buildKeyPool(
     doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY || getCredential('OPENAI_COMPAT_API_KEY') || '',
     doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS || getCredential('OPENAI_COMPAT_API_KEYS') || '',
   );
+  const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
   checks.push(observerProviderCheck({
     provider: doctorSettings.CLAUDE_MEM_PROVIDER,
@@ -1526,12 +1642,15 @@ export async function runDoctorCommand(): Promise<void> {
     codexOnPath,
     codexPath,
     configuredCodexPath,
-    hasOpenRouterKey: openRouterKeys.length > 0,
+    hasOpenRouterKey: openRouterState.hasKey,
+    openrouterEndpointClass: openRouterState.endpointClass,
+    openrouterKeyWithheld: openRouterState.keyWithheld,
     hasGeminiKey: geminiKeys.length > 0,
     openaiCompat: {
       hasEndpoint: Boolean(compatBaseUrl),
       hasModel: Boolean(compatModel),
-      hasKey: compatKeys.length > 0,
+      hasKey: compatKeyState.hasKey,
+      keyWithheld: compatKeyState.keyWithheld,
       requiresKey: compatRequiresApiKey,
       defaultDisabled,
       hostServedModel,

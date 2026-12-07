@@ -532,14 +532,6 @@
     [data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif; }
     [data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
-    :root:lang(ja) {
-      --japanese-font-fallbacks: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", "Meiryo";
-      --font-sans: 'Geist Variable', var(--japanese-font-fallbacks), -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    }
-    :root:lang(ja)[data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', var(--japanese-font-fallbacks), sans-serif; }
-    :root:lang(ja)[data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', 'MS Mincho', serif; }
-    :root:lang(ja)[data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, var(--japanese-font-fallbacks), monospace; }
-
     /* Reading sizes: Memory's type sizes are the fixed sheet above (tests/viewer/viewer-type-scale.test.ts), so here a
        size choice made in My Work sets only the line height that goes with it, never a page zoom (the windowed feed and
        the menus measure the page, and zooming would change what they measure). */
@@ -1812,37 +1804,16 @@
     .settings-categories a[aria-current="page"] .settings-category-hint { color: inherit; }
     .settings-category-select { display: none; }
     .settings-category-select label { color: var(--color-text-primary); }
-    .settings-column { grid-column: 2; min-width: 0; }
+    .settings-column { grid-column: 2; }
 
     /* One category: its heading, then a form row per field, a line between each. */
     .settings-category-panel { display: flex; flex-direction: column; }
     .settings-category-panel[hidden] { display: none; }
     .settings-category-heading { margin-bottom: 6px; }
     .settings-category-heading p { margin: 6px 0 0; color: var(--color-text-secondary); font-size: 15px; line-height: 1.5; }
-    .settings-fields { display: flex; flex-direction: column; border: 0; margin: 0; padding: 0; min-width: 0; }
-    .settings-category-panel > [data-observer-usage], .settings-fields > * { padding: 15px 0; }
-    .settings-fields > * { border-top: 1px solid var(--color-border-secondary); }
-    .settings-category-heading + .settings-fields > :first-child { border-top: 0; }
-    .settings-fields > :last-child { padding-bottom: 0; }
-    [data-observer-usage] { display: grid; gap: 8px; color: var(--color-text-secondary); font-size: 14px; line-height: 1.45; }
-    [data-observer-usage] :is(h3, h4, h5, p, dl, dd) { margin: 0; }
-    [data-observer-usage] h3 { color: var(--color-text-primary); font-size: 16px; font-weight: 600; }
-    [data-observer-usage] button { justify-self: start; }
-    .observer-usage-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-    .observer-usage-window { display: grid; align-content: start; gap: 6px; min-width: 0; padding: 12px; border: 1px solid var(--color-border-secondary); border-radius: 8px; }
-    [data-observer-usage="compact"] .observer-usage-window:first-child { background: var(--color-bg-control-hover); }
-    [data-observer-usage="full"] .observer-usage-window dl > div + div { border-top: 1px solid var(--color-border-secondary); }
-    .observer-usage-window h4, .observer-usage-window h5 { font-size: inherit; font-weight: 600; color: var(--color-text-primary); }
-    .observer-usage-window .observer-usage-total { font-size: 18px; font-weight: 600; color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
-    .observer-usage-window dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; padding: 3px 0; }
-    .observer-usage-window dd { color: var(--color-text-primary); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-    .observer-usage-cost dd { font-weight: 600; }
-    .observer-usage-cost small { display: block; color: var(--color-text-secondary); font-weight: 400; }
-    .observer-usage-legacy { display: grid; gap: 4px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--color-border-secondary); }
-    .observer-usage-savings { margin-top: 4px; }
-    .observer-usage-savings h4 { color: var(--color-text-primary); font-size: inherit; font-weight: 600; }
-    .observer-usage-savings ul { display: grid; gap: 6px; margin: 4px 0 0; padding-inline-start: 20px; }
-    .observer-usage-savings a { color: var(--color-accent-primary); text-decoration: underline; }
+    .settings-category-panel > :not(.settings-category-heading) { padding: 15px 0; border-top: 1px solid var(--color-border-secondary); }
+    .settings-category-panel > .settings-category-heading + * { border-top: 0; }
+    .settings-category-panel > :last-child { padding-bottom: 0; }
     .settings-page .form-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; }
     .settings-page .form-field-label, .settings-page .toggle-label { color: var(--color-text-primary); font-size: 16px; font-weight: 560; line-height: 1.4; }
     .settings-page .field-help, .settings-page .toggle-description { color: var(--color-text-secondary); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
@@ -1914,7 +1885,6 @@
        row beside it, its name at the start and "Open preview" at the end, as the select's row. */
     @media (max-width: 767px) {
       .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-      .observer-usage-windows { grid-template-columns: minmax(0, 1fr); }
       .settings-side { gap: 0; position: static; }
       .settings-categories { display: none; }
       .settings-category-select { display: flex; }
@@ -2033,14 +2003,6 @@
       .mem-logs-level { min-height: 44px; }
     }
     /* ==== end Phase 11 · logs ==== */
-
-    body:lang(ja) { line-break: strict; }
-    .settings-page .field-help p:lang(ja) { white-space: pre-line; }
-    :is(h1, h2, h3, .mem-title, .mem-row-title):lang(ja) { word-break: auto-phrase; }
-    .settings-page :is(.field-help, .toggle-description) code:lang(ja) { white-space: nowrap; }
-    @media (max-width: 767px) {
-      .settings-page .form-field:has(> .field-readonly) .field-help p:lang(ja) { font-size: 13px; }
-    }
   </style>
 </head>
 
