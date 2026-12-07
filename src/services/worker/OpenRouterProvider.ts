@@ -21,6 +21,7 @@ import { boundedInteger } from './CodexAppServerPool.js';
 import { randomUUID } from 'crypto';
 import { buildCmemCorrelationHeader, CMEM_CORRELATION_HEADER } from './cmem-request-correlation.js';
 import { CmemAllowanceExhaustedError, ClassifiedProviderError, isClassified, rateLimitUntilNextKey, type ProviderErrorClass } from './provider-errors.js';
+import { chatObserverUsage } from './observer-usage.js';
 import type { PaidSendBudget } from './paid-send-budget.js';
 import { withRetry, parseRetryAfterMs } from './retry.js';
 import {
@@ -916,6 +917,11 @@ function resolveReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undef
 export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfig> {
   protected readonly providerName = 'OpenRouter';
   protected readonly syntheticIdPrefix = 'openrouter';
+  protected readonly observerUsageProvider = 'openrouter';
+
+  protected observerUsageBilling(config: OpenRouterConfig) {
+    return isOpenRouterApiUrl(config.apiUrl) ? 'api' as const : 'unknown' as const;
+  }
   protected readonly forwardEmptyMessageResponse = true;
 
   constructor(dbManager: DatabaseManager, sessionManager: SessionManager) {
@@ -1073,6 +1079,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
         signal: attemptSignal,
         liveness,
         label: 'OpenRouter',
+        onBilledFailure: (usage, servedModel) => label?.onUsage?.(chatObserverUsage(usage), servedModel || model),
         // max_completion_tokens is never sent with images: an endpoint that
         // requires it rejects the image request, which goes out again text-only.
         allowMaxCompletionTokensRetry: !carriesImages,
@@ -1256,7 +1263,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
       }
       if (responseData.error) {
         // Per OpenRouter spec, errors can come in 200 responses too.
-        throw classifyOpenRouterError({
+        const failure = classifyOpenRouterError({
           status: exchange.status,
           requestUrl: apiUrl,
           bodyText: JSON.stringify(responseData),
@@ -1264,8 +1271,13 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           cause: new Error(`OpenRouter API error: ${responseData.error.code} - ${responseData.error.message}`),
           ...(requestId ? { requestId } : {}),
         });
+        if (failure.paidSendOutcome === 'output_failure') {
+          label?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || model);
+        }
+        throw failure;
       }
 
+      label?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || model);
       return responseData;
     }, {
       label: `OpenRouter ${model}`, abortSignal: signal, perAttemptTimeoutMs, paidSendBudget, clientAttemptId,
@@ -1351,14 +1363,19 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           finalRequestId = requestId;
           const retryData = exchange.body as OpenRouterResponse;
           if (retryData.error) {
-            throw classifyOpenRouterError({
+            const failure = classifyOpenRouterError({
               status: exchange.status,
               bodyText: JSON.stringify(retryData),
               headers: exchange.headers,
               cause: new Error(`OpenRouter API error: ${retryData.error.code} - ${retryData.error.message}`),
               ...(requestId ? { requestId } : {}),
             });
+            if (failure.paidSendOutcome === 'output_failure') {
+              label?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || model);
+            }
+            throw failure;
           }
+          label?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || model);
           data = withCombinedOpenRouterUsage(firstUsage, retryData);
           const retryChoice = data.choices?.[0];
           message = retryChoice?.message;

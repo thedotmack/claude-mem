@@ -37,10 +37,14 @@ export class DatabaseManager {
   private mediaReplicaResolver: MediaCloudReplicaResolver | null = null;
 
   private rawSearchEnabled = false;
-  private rawSearchAbort = new AbortController();
+  private searchIndexAbort = new AbortController();
 
-  async initializeToolUseSearch(): Promise<void> {
-    await this.sessionSearch?.configureToolUseIndex(this.rawSearchEnabled, this.rawSearchAbort.signal);
+  async initializeSearchIndexes(): Promise<void> {
+    const signal = this.searchIndexAbort.signal;
+    await Promise.all([
+      this.sessionSearch?.configureToolUseIndex(this.rawSearchEnabled, signal),
+      this.sessionSearch?.initializeMemorySubstringIndexes(signal),
+    ]);
   }
 
   async initialize(startupBackups?: Readonly<Pick<SettingsDefaults, keyof BackupSettingKeys | 'CLAUDE_MEM_BACKUP_ENABLED'>>): Promise<void> {
@@ -152,8 +156,8 @@ export class DatabaseManager {
   async close(): Promise<void> {
     // Stop any index build in flight, then arm a fresh signal: a busy init
     // retry (db-init-retry.ts) calls initialize() again on this manager.
-    this.rawSearchAbort.abort();
-    this.rawSearchAbort = new AbortController();
+    this.searchIndexAbort.abort();
+    this.searchIndexAbort = new AbortController();
     if (this.mediaCleanupTimer) clearInterval(this.mediaCleanupTimer);
     this.mediaCleanupTimer = null;
     this.mediaCloudSync?.stop();

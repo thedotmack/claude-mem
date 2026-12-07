@@ -18,7 +18,17 @@ export function substringTerms(query: string, limit = MAX_SUBSTRING_TERMS): stri
   return [...terms].slice(0, limit);
 }
 
-export function buildSubstringClause(query: string, columns: string[]): { clause: string; params: string[] } {
+export function viewerRecordIdText(query: unknown): string | undefined {
+  return typeof query === 'string' ? /^#(\d+)$/u.exec(query.trim())?.[1] : undefined;
+}
+
+export function buildSubstringClause(query: string, columns: string[], viewerSearch = false): { clause: string; params: string[] } {
+  const id = viewerSearch ? viewerRecordIdText(query) : undefined;
+  if (id !== undefined) {
+    // The appended space also matches an id at the end of a field.
+    const pattern = `*#${id}[^0-9]*`;
+    return { clause: `(${columns.map(column => `(${column} || ' ') GLOB ?`).join(' OR ')})`, params: columns.map(() => pattern) };
+  }
   const terms = substringTerms(query);
   if (terms.length === 0) {
     terms.push(query);

@@ -348,4 +348,8 @@ export const settingsFr: Record<string, string> = {
   "Images not kept": "Images non conservées",
   "Unavailable with the hosted claude-mem observer.": "Indisponible avec l’observateur claude-mem hébergé.",
   "Could not refresh settings details. Showing the last loaded details.": "Impossible d’actualiser les détails des paramètres. Les derniers détails chargés sont affichés.",
+  "Summarize long tool outputs": "Résumer les sorties longues des outils",
+  "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "Si le fournisseur résume les sorties longues des outils, désactiver cette option évite l’appel supplémentaire et tronque ces sorties, ce qui fait perdre des détails.",
+  "Tools excluded from recording": "Outils exclus de l’enregistrement",
+  "Enter tool names separated by commas.": "Saisissez les noms des outils, séparés par des virgules.",
 };

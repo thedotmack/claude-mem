@@ -1,0 +1,126 @@
+import { MEMORY_SEARCH_MATCHES, type MemorySearchMatch } from '../../memory-search-contract';
+import { isMeaningSearchState } from '../../meaning-search-state';
+import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
+import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
+import type { Category } from './category';
+import { parseStoredStringList } from './stored-string-list';
+
+export const MEMORY_SEARCH_MATCH_WORDS = {
+  keyword: 'Keyword match',
+  meaning: 'Meaning match',
+} as const satisfies Record<MemorySearchMatch, string>;
+
+export interface MemorySearchDates {
+  start: string;
+  end: string;
+}
+
+export type MemorySearchRow = FeedItem & { matchedBy?: MemorySearchMatch };
+type SearchRows<Row> = (Row & { matchedBy?: unknown })[];
+
+interface SearchResponse {
+  observations: SearchRows<Observation>;
+  sessions: SearchRows<Summary>;
+  prompts: SearchRows<UserPrompt>;
+  meaningSearch?: unknown;
+}
+
+export const MEMORY_SEARCH_PAGE_SIZE = 20;
+
+// Date inputs describe the reader's calendar day. Pass full timestamps so the worker uses the same boundaries.
+export const LAST_MEMORY_SEARCH_DATE = '9999-12-31';
+
+export function memorySearchDateBound(value: string, end: boolean): string | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value) || value.startsWith('0000')) return;
+  const date = new Date(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}`);
+  if (!Number.isFinite(date.getTime()) || date.getDate() !== Number(value.slice(-2))) return;
+  return date.toISOString();
+}
+
+export function memorySearchUrl(query: string, project: string, kinds: ReadonlySet<Category>, dates: MemorySearchDates): string | null {
+  const start = memorySearchDateBound(dates.start, false);
+  const end = memorySearchDateBound(dates.end, true);
+  if (!query && !start && !end) return null;
+  const params = new URLSearchParams({ query, format: 'json', viewer: 'true' });
+  if (project) params.set('project', project);
+  if (kinds.size) {
+    const observationTypes = [...kinds].filter(kind => kind !== 'prompt' && kind !== 'summary' && kind !== 'other');
+    const categories = [
+      ...(observationTypes.length || kinds.has('other') ? ['observations'] : []),
+      ...(kinds.has('summary') ? ['sessions'] : []),
+      ...(kinds.has('prompt') ? ['prompts'] : []),
+    ];
+    params.set('type', categories.join(','));
+    if (observationTypes.length) params.set('obs_type', observationTypes.sort().join(','));
+    if (kinds.has('other')) params.set('obs_other', 'true');
+  }
+  if (start) params.set('dateStart', start);
+  if (end) params.set('dateEnd', end);
+  return `/api/search?${params}`;
+}
+
+export async function fetchMemorySearchPage(url: string, offset: number, limit: number, signal: AbortSignal) {
+  const response = await fetch(`${url}&offset=${offset}&limit=${limit + 1}`, { cache: 'no-store', signal });
+  if (!response.ok) throw new Error(`Memory search failed (${response.status})`);
+  const { observations, sessions, prompts, meaningSearch }: SearchResponse = await response.json();
+  if (![observations, sessions, prompts].every(Array.isArray)) throw new Error('Invalid memory search response');
+
+  const tagRows = <Row, Kind extends FeedItem['itemType']>(rows: SearchRows<Row>, itemType: Kind) =>
+    rows.slice(0, limit).map(row => ({
+      ...row, itemType,
+      matchedBy: MEMORY_SEARCH_MATCHES.find(match => match === row.matchedBy),
+    }));
+  const byKind: MemorySearchRow[][] = [tagRows(observations, 'observation'), tagRows(sessions, 'summary'), tagRows(prompts, 'prompt')];
+  // Preserve the worker's ranking within each kind. Its offset applies independently to each kind.
+  const rows = Array.from({ length: Math.max(...byKind.map(kind => kind.length)) }, (_, i) =>
+    byKind.flatMap(kind => kind[i] ? [kind[i]] : [])).flat();
+  const hasMore = [observations, sessions, prompts].some(kind => kind.length > limit);
+  const nextOffset = offset + limit;
+  const offsetCapReached = hasMore && nextOffset >= MAX_LISTING_OFFSET;
+  return {
+    rows,
+    nextOffset: hasMore && !offsetCapReached ? nextOffset : null,
+    offsetCapReached,
+    meaningSearch: isMeaningSearchState(meaningSearch) ? meaningSearch : undefined,
+  };
+}
+
+function matchPattern(query: string): RegExp | undefined {
+  const terms = [...new Set(query.trim().split(/\s+/u).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return escaped.length ? new RegExp(escaped.join('|'), 'giu') : undefined;
+}
+
+export function highlightMatches(text: string, query: string): { text: string; match: boolean }[] {
+  const parts = [];
+  let cursor = 0;
+  const pattern = matchPattern(query);
+  if (!pattern) return [{ text, match: false }];
+  for (const match of text.matchAll(pattern)) {
+    if (cursor < match.index) parts.push({ text: text.slice(cursor, match.index), match: false });
+    parts.push({ text: match[0], match: true });
+    cursor = match.index + match[0].length;
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), match: false });
+  return parts;
+}
+
+export function searchExcerpt(item: FeedItem, query: string): string {
+  const sources = item.itemType === 'observation'
+    ? [item.subtitle, item.narrative, item.text, ...parseStoredStringList(item.facts), ...parseStoredStringList(item.concepts),
+      ...parseStoredStringList(item.files_read), ...parseStoredStringList(item.files_modified)]
+    : item.itemType === 'summary'
+      ? [item.learned, item.completed, item.investigated, item.next_steps, item.notes]
+      : [item.prompt_text];
+  const texts = sources.flatMap(text => typeof text === 'string' && text.trim() ? [text.trim().replace(/\s+/gu, ' ')] : []);
+  const pattern = matchPattern(query);
+  const matched = pattern ? texts.map(text => ({ text, start: text.search(pattern) })).find(candidate => candidate.start >= 0) : undefined;
+  const text = matched?.text ?? texts[0] ?? '';
+  const excerptLength = 190;
+  // Slice by code point so a clip never leaves half an emoji at either end.
+  const chars = Array.from(text);
+  const matchAt = matched ? Array.from(text.slice(0, matched.start)).length : 0;
+  const start = Math.min(Math.max(0, matchAt - 55), Math.max(0, chars.length - excerptLength));
+  const end = start + excerptLength;
+  return `${start ? '…' : ''}${chars.slice(start, end).join('').trim()}${end < chars.length ? '…' : ''}`;
+}

@@ -346,4 +346,8 @@ export const settingsPtBr: Record<string, string> = {
   "Images not kept": "Imagens não mantidas",
   "Unavailable with the hosted claude-mem observer.": "Indisponível com o observador hospedado do claude-mem.",
   "Could not refresh settings details. Showing the last loaded details.": "Não foi possível atualizar os detalhes das configurações. Os últimos detalhes carregados estão sendo exibidos.",
+  "Summarize long tool outputs": "Resumir saídas longas de ferramentas",
+  "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "Se o provedor resume saídas longas de ferramentas, desativar esta opção evita a chamada extra e corta essas saídas, com perda de alguns detalhes.",
+  "Tools excluded from recording": "Ferramentas excluídas do registro",
+  "Enter tool names separated by commas.": "Digite os nomes das ferramentas separados por vírgulas.",
 };

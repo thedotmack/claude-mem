@@ -2,6 +2,8 @@
 
 plugin/scripts/*.cjs eol=lf
 plugin/scripts/*.js  eol=lf
+# esbuild preserves significant whitespace in bundled template literals.
+plugin/scripts/worker-service.cjs whitespace=-blank-at-eol
 
 *.png  binary
 *.jpg  binary

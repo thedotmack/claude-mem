@@ -11,16 +11,18 @@ import { SettingsField, SettingsMessage, formatSettingIssue } from './SettingsFi
 import { SettingsSearchStatus } from './SettingsSearchStatus';
 import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
+import { ObserverUsagePanel } from './ObserverUsagePanel';
+import { useObserverUsage } from '../hooks/useObserverUsage';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { formatCount, formatShortTime } from '../utils/formatters';
 import { SETTINGS_SECTIONS, findSettingKeys, isHostedObserverReasoningSetting, numericSettingIssue, presetDiff, savedCount, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
-import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
+import { contextPreviewHash, settingsHash, timelineHash, type ViewRoute } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 import { isLoopbackHttpOrigin } from '../../../shared/viewer-url';
 
 interface SettingsPageProps {
-  /** The category shown, from the address (#/settings/<category>). */
-  section: SettingsSection;
+  /** The address: the category shown (#/settings/<category>) and, from `?setting=<key>`, a field to focus. */
+  route: Extract<ViewRoute, { view: 'settings' }>;
   /** The saved settings. The fields edit the draft (`draft.values`), held in App by useSettingsDraft. */
   settings: Settings;
   metadata: SettingsMetadata | null;
@@ -57,6 +59,11 @@ export const PRESET_WORDS: Record<PresetId, { title: string; help: string }> = {
   'lower-cost': { title: 'Lower cost', help: 'Pass fewer memories to the next session and cap HTTP replies at fewer tokens.' },
   thorough: { title: 'Thorough', help: 'Pass more memories to the next session and allow longer HTTP replies.' },
 };
+
+/** The categories that show observer usage: a compact readout on Start, the full one next to the provider. */
+function showsObserverUsage(section: SettingsSection): boolean {
+  return section === 'start' || section === 'record-and-summarize';
+}
 
 interface FooterDetail { changed: number; savedAt: number | null }
 
@@ -216,12 +223,14 @@ function hiddenSettingReason(key: SettingKey, settings: Settings, t: Translate):
  * (useSettingsDraft), so the trip to the preview keeps them; the breadcrumb and Cancel ask it before leaving.
  */
 export function SettingsPage({
-  section: activeSection, settings, metadata, metadataLoadError, isMetadataRefreshing, isLoaded: settingsLoaded,
+  route, settings, metadata, metadataLoadError, isMetadataRefreshing, isLoaded: settingsLoaded,
   loadError: settingsLoadError,
   onRetryLoad, onSave, isSaving, saveStatus, draft, onThemeChange,
 }: SettingsPageProps) {
   const { t, locale } = useI18n();
+  const activeSection = route.section;
   const idPrefix = useId();
+  const observerUsage = useObserverUsage(showsObserverUsage(activeSection) ? activeSection : null);
   const formState = draft.values;
   const { updateSetting, applySettingsPatch, discardSetting, changedKeys, savedAt } = draft;
   const [preview, setPreview] = useState<{ id: PresetId; changes: PresetChange[] } | null>(null);
@@ -293,6 +302,10 @@ export function SettingsPage({
   const match = selection?.key;
   const searchResults = findSettingKeys(query, locale, t);
   const mainRef = useRef<HTMLElement>(null);
+  // A link that names a field (#/settings/<category>?setting=<key>, from "Ways to lower this") selects it like a search result.
+  useLayoutEffect(() => {
+    if (route.setting && isSettingKey(route.setting)) setSelection({ key: route.setting });
+  }, [route.section, route.setting]);
   useLayoutEffect(() => { mainRef.current?.scrollTo({ top: 0 }); }, [activeSection]);
   useLayoutEffect(() => {
     if (!isLoaded || !selection || selection === focusedSelection.current || SETTINGS_SCHEMA[selection.key].group !== activeSection) return;
@@ -344,7 +357,16 @@ export function SettingsPage({
         <h2 className="mem-panel-title" id={`${idPrefix}-heading-${section}`}>{t(SECTION_WORDS[section].title)}</h2>
         <p>{t(SECTION_WORDS[section].help)}</p>
       </div>
-      {children}
+      {section === activeSection && showsObserverUsage(section) && (
+        <ObserverUsagePanel usage={observerUsage} compact={section === 'start'} />
+      )}
+      {section === 'appearance' ? children : (
+        // Before the initial load the form holds defaults; saving them would overwrite settings.json. The usage
+        // readout sits outside, so its Retry still works while the settings cannot be edited.
+        <fieldset className="settings-fields" disabled={isSaving || !isLoaded || !canEdit}>
+          {children}
+        </fieldset>
+      )}
     </section>
   );
 
@@ -417,8 +439,7 @@ export function SettingsPage({
 
           {activeSection === 'appearance' ? <div className="settings-column">
             {panel('appearance', <AppearanceSettings onThemeChange={onThemeChange} />)}
-          </div> : <fieldset className="settings-column" disabled={isSaving || !isLoaded || !canEdit}
-            style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+          </div> : <div className="settings-column">
             {SETTINGS_SECTIONS.filter(section => section !== 'appearance').map(section => panel(section, <>
               {section === activeSection && section === 'start' && <>
                 {settingsLoaded && <dl className="settings-summary">
@@ -470,7 +491,7 @@ export function SettingsPage({
                   values={{ command: <code>npx claude-mem restore &lt;file&gt;</code> }} /></p>
               </>}
             </>))}
-          </fieldset>}
+          </div>}
         </div>
 
         {/* Stays in view at the foot of the window however long the category is, as the dialog's footer did. */}

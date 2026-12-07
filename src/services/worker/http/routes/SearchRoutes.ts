@@ -5,9 +5,12 @@ import path from 'path';
 import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
+import { SEARCH_CATEGORIES, SEARCH_CONSTANTS } from '../../search/types.js';
+import { KNOWN_OBSERVATION_TYPES } from '../../../../ui/memory-search-contract.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
@@ -272,7 +275,35 @@ export class SearchRoutes extends BaseRouteHandler {
     // envelope survives even if response serialization fails afterwards.
     const searchTelemetry: SearchTelemetryEnvelope = {};
     res.locals.searchTelemetry = searchTelemetry;
-    const result = await this.searchManager.search(this.searchArgsFromRequest(req), searchTelemetry);
+    const args = this.searchArgsFromRequest(req);
+    const viewer = args.format === 'json' && args.viewer === 'true';
+    if (viewer) {
+      args.limit ??= SEARCH_CONSTANTS.DEFAULT_LIMIT;
+      if (Number(args.offset ?? 0) + Number(args.limit) > MAX_LISTING_OFFSET + 1) {
+        throw new AppError(`Search exceeds the ${MAX_LISTING_OFFSET}-result window per kind. Narrow the search with filters.`, 400, 'INVALID_PAGINATION');
+      }
+    }
+    if (viewer && args.obs_other === 'true') {
+      // Other covers custom types, including types whose records have never been loaded by the viewer.
+      const other = (this.searchManager.getSessionStore().db.query('SELECT DISTINCT type FROM observations').all() as { type: string }[])
+        .map(row => row.type).filter(type => !KNOWN_OBSERVATION_TYPES.has(type));
+      const selected: unknown[] = Array.isArray(args.obs_type) ? args.obs_type
+        : typeof args.obs_type === 'string' ? args.obs_type.split(',').map((type: string) => type.trim()) : [];
+      args.obs_type = [...selected.filter(type => typeof type === 'string' && type.length > 0), ...other];
+      if (!args.obs_type.length) {
+        const types = (Array.isArray(args.type) ? args.type : [args.type])
+          .flatMap((value: unknown) => typeof value === 'string' ? value.split(',').map(type => type.trim()).filter(Boolean) : []);
+        const remaining = SEARCH_CATEGORIES.filter(type => type !== 'observations' && (!types.length || types.includes('all') || types.includes(type)));
+        if (!remaining.length) {
+          res.json({ observations: [], sessions: [], prompts: [], query: args.query || '', totalResults: 0 });
+          return;
+        }
+        args.type = remaining;
+      }
+    }
+    const result = viewer
+      ? await this.searchManager.search(args, searchTelemetry, { viewer })
+      : await this.searchManager.search(args, searchTelemetry);
     res.json(result);
   });
 

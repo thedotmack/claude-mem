@@ -20,7 +20,9 @@ import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '.
 import { ModeManager } from '../domain/ModeManager.js';
 import type { ModeConfig } from '../domain/types.js';
 import { resolveSummaryTierModel } from './model-aliases.js';
-import { accumulateObserverUsage, observerUsageLogFields } from './observer-usage.js';
+import type { SelectableProvider } from '../../ui/provider-options.js';
+import type { ObserverUsageBilling } from '../../shared/observer-usage-types.js';
+import { accumulateObserverUsage, normalizeObserverCallUsage, observerCallRecorder, observerUsageLogFields, type ObserverUsageSample } from './observer-usage.js';
 import { DEADLINE_EXCEEDED_CODE, DEFAULT_MODEL_DISABLED_CODE, HOST_MODEL_NOT_SERVED_CODE, OWN_MODEL_NOT_SERVED_CODE, PAID_SEND_BUDGET_EXHAUSTED_CODE, SESSION_ENDPOINT_REFUSED_CODE, isClassified, paidSendOutcomeOf, type ClassifiedProviderError } from './provider-errors.js';
 import { paidSendBudgetForClaimedBatch, type PaidSendBudget } from './paid-send-budget.js';
 import {
@@ -79,8 +81,8 @@ export interface ProviderQueryResult {
 
 /**
  * What one request is and whose it is. OpenRouterProvider sends it to
- * OpenRouter-family endpoints as `session_id` and `trace`; every other
- * provider ignores it.
+ * OpenRouter-family endpoints as `session_id` and `trace`. The usage sink
+ * stays local.
  */
 export interface ObserverRequestLabel {
   kind: 'init' | 'observation' | 'summary' | 'field_compression' | 'telegram_wrapup';
@@ -91,6 +93,7 @@ export interface ObserverRequestLabel {
    * generation. Absent for the wrap-up, which belongs to none.
    */
   generationId?: string;
+  onUsage?: (sample: ObserverUsageSample, servedModel: string | undefined) => void;
 }
 
 /**
@@ -142,6 +145,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
   protected abstract readonly providerName: string;
   /** Prefix for the synthetic memorySessionId (e.g. 'gemini', 'openrouter'). */
   protected abstract readonly syntheticIdPrefix: string;
+  protected readonly observerUsageProvider?: SelectableProvider;
   /**
    * When a query returns empty content for an observation/summary message:
    * OpenRouter still calls processAgentResponse('') (forwards the empty batch
@@ -153,6 +157,27 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
   constructor(dbManager: DatabaseManager, sessionManager: SessionManager) {
     this.dbManager = dbManager;
     this.sessionManager = sessionManager;
+  }
+
+  protected observerUsageBilling(_config: TConfig): ObserverUsageBilling {
+    return 'unknown';
+  }
+
+  private observerRequestLabel(session: ActiveSession, kind: ObserverRequestLabel['kind'], config: TConfig): ObserverRequestLabel {
+    const label = generationLabel(session, kind);
+    const provider = this.observerUsageProvider;
+    if (provider) {
+      const record = observerCallRecorder(() => this.dbManager.getSessionStore().db, {
+        sessionDbId: session.sessionDbId, provider, billing: this.observerUsageBilling(config), model: config.model || null,
+      });
+      label.onUsage = (sample, servedModel) => {
+        const usage = normalizeObserverCallUsage(sample, 'gross-input');
+        // App-server reports the aggregate for the isolated turn.
+        if (provider === 'codex') usage.hasReportedUsage = false;
+        record(usage, servedModel);
+      };
+    }
+    return label;
   }
 
   /** Resolve API key, model, and any per-provider request parameters. */
@@ -684,7 +709,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       { toolInput: message.tool_input, toolOutput: message.tool_response },
       (text, budgetChars, signal, deadlineMs) => this.compressField(
         text, budgetChars, config, AbortSignal.any([signal, session.abortController.signal]),
-        deadlineMs, generationLabel(session, 'field_compression'),
+        deadlineMs, this.observerRequestLabel(session, 'field_compression', config),
       ),
       { sessionDbId: session.sessionDbId, toolName: message.tool_name },
       fieldMaxChars,
@@ -882,7 +907,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
   ): Promise<ProviderQueryResult> {
     try {
       return await this.query(
-        session.conversationHistory, config, undefined, undefined, paidSendBudget, generationLabel(session, kind), turnImages,
+        session.conversationHistory, config, undefined, undefined, paidSendBudget, this.observerRequestLabel(session, kind, config), turnImages,
       );
     } catch (error: unknown) {
       if (!isClassified(error) || paidSendOutcomeOf(error) !== 'output_failure') throw error;

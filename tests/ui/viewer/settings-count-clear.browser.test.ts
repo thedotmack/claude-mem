@@ -64,7 +64,7 @@ const COUNT_FIELDS = [
     // disabled input ignores the keys. The stored counts show once it has.
     const loadDeadline = Date.now() + 20000;
     const stored = JSON.stringify(COUNT_FIELDS.map(({ stored }) => stored));
-    while (!(await evaluate(`document.querySelector('fieldset.settings-column')?.disabled === false`)
+    while (!(await evaluate(`document.querySelector('fieldset.settings-fields')?.disabled === false`)
       && JSON.stringify(await shown()) === stored)) {
       if (Date.now() > loadDeadline) throw new Error('Settings did not load: ' + JSON.stringify(await shown()));
       await Bun.sleep(10);
