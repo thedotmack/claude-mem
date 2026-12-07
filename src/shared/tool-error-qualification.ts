@@ -178,11 +178,13 @@ export function withToolErrorQualification(
  * raw tool responses.
  */
 export function sanitizeToolErrorMetadataForExport(metadata: string | null | undefined): string | null {
-  if (!metadata) return metadata ?? null;
+  if (!metadata) return null;
   const record = parsePlainObject(metadata);
-  if (!record) return metadata;
+  // An unparseable blob cannot be checked for raw messages, so the export drops
+  // it; the row itself keeps the original metadata locally.
+  if (!record) return null;
   const hasToolErrorField = 'validationIssues' in record || 'is_error' in record
-    || 'validationIssueCount' in record || 'tool_response' in record;
+    || 'validationIssueCount' in record || 'tool_response' in record || 'error' in record;
   if (!hasToolErrorField) return metadata;
 
   const qualification = projectToolErrorQualification(record);

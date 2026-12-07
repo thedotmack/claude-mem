@@ -227,12 +227,17 @@ describe('tool error qualification in SQLite search, feed, and HTTP routes', () 
       type: 'bugfix', title: 'File success', subtitle: null, narrative: 'edited',
       facts: [], concepts: [], files_read: ['src/app.ts'], files_modified: [],
     }, 1, 0, BASE_EPOCH + 21_000);
+    store.storeSummary('memory-alpha', 'alpha', {
+      request: 'file summary', investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+      files_read: ['src/app.ts'],
+    }, 1, 0, BASE_EPOCH + 22_000);
 
     const manager = new SearchManager(search, store, null, new FormattingService(), new TimelineService());
-    const { observations } = await manager.getOrchestrator().findByFile('src/app.ts', {
+    const { observations, sessions } = await manager.getOrchestrator().findByFile('src/app.ts', {
       project: 'alpha',
       hasToolError: true,
     });
     expect(observations.map(row => row.id)).toEqual([errorId]);
+    expect(sessions).toEqual([]);
   });
 });

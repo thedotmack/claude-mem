@@ -1258,7 +1258,7 @@ export class SessionSearch {
         )
       : sessionStatement.all(...sessionParams) as SessionSummarySearchResult[];
 
-    return { observations, sessions };
+    return { observations, sessions: filters.hasToolError === true ? [] : sessions };
   }
 
   findByType(

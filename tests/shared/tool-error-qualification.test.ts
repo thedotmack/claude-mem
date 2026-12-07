@@ -222,10 +222,22 @@ describe('sanitizeToolErrorMetadataForExport', () => {
     expect(sanitizeToolErrorMetadataForExport(metadata)).toBe(metadata);
   });
 
-  it('fails closed on null, empty, or malformed metadata', () => {
+  it('strips a lone error field while preserving media refs', () => {
+    const sanitized = sanitizeToolErrorMetadataForExport(JSON.stringify({
+      error: 'RAW_SECRET_ERROR',
+      cmem_media_v1: [{ id: 'm1' }],
+    }));
+
+    expect(sanitized).not.toBeNull();
+    expect(JSON.parse(sanitized!)).toEqual({ cmem_media_v1: [{ id: 'm1' }] });
+    expect(sanitized).not.toContain('RAW_SECRET');
+  });
+
+  it('drops unparseable metadata instead of exporting raw bytes', () => {
     expect(sanitizeToolErrorMetadataForExport(null)).toBeNull();
     expect(sanitizeToolErrorMetadataForExport(undefined)).toBeNull();
-    expect(sanitizeToolErrorMetadataForExport('')).toBe('');
-    expect(sanitizeToolErrorMetadataForExport('{bad json')).toBe('{bad json');
+    expect(sanitizeToolErrorMetadataForExport('')).toBeNull();
+    expect(sanitizeToolErrorMetadataForExport('{bad json')).toBeNull();
+    expect(sanitizeToolErrorMetadataForExport('{"error":"RAW_SECRET"')).toBeNull();
   });
 });
