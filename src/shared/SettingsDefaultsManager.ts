@@ -314,6 +314,10 @@ export interface SettingsDefaults {
   CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: string;
   CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: string;
   CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: string;
+  // Declarative named profiles registry and role selectors (file/env only; '' = off).
+  CLAUDE_MEM_OPENAI_COMPAT_PROFILES: string;
+  CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: string;
+  CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: string;
   // Quota fallback. Both empty (the default) = off: dispatch is unchanged.
   CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: string;
   CLAUDE_MEM_QUOTA_FALLBACK_MODEL: string;
@@ -683,6 +687,9 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: '', // Opt-in secondary openai-compatible model id; file/env only.
     CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: '', // Opt-in secondary openai-compatible API key; never inherits primary key; file/env only.
     CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: '', // Opt-in secondary openai-compatible API key pool; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_PROFILES: '', // JSON map of named openai-compatible profiles (no raw credentials); file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: '', // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for primary endpoint; file/env only.
+    CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: '', // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for secondary failover; file/env only.
     CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'claude',  // 'claude' (the Anthropic plan; '' means this too) | 'codex' (the local Codex CLI's ChatGPT login) | 'gemini' | 'openrouter' | 'openai-compatible' | 'off': where observer work goes while the selected provider cannot serve (spent allowance, rate limit or over capacity past its retries, outage, repeated unusable replies). Claude is used only when a Claude login or key exists; Codex only when a ChatGPT login exists. Values: QUOTA_FALLBACK_OPTIONS in src/ui/provider-options.ts
     CLAUDE_MEM_QUOTA_FALLBACK_MODEL: '',     // Claude model for a Claude fallback run; '' = CLAUDE_MEM_MODEL and tier routing. Ignored for other fallbacks (only ClaudeProvider reads modelOverride)
     CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: '', // '' (off) | 'subscription' | 'api-key': the Claude credential to run on while the primary one is held for quota. 'subscription': the Claude Code login, for a spent ANTHROPIC_API_KEY. 'api-key': ANTHROPIC_FALLBACK_API_KEY from .env, for a login that is spent or paused by the quota guard. Tried before CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER

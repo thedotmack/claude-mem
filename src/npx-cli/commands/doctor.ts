@@ -59,7 +59,8 @@ import {
   resolveEffectiveOpenRouterBaseUrl,
   type OpenRouterEndpointClass,
 } from '../../shared/openrouter-endpoint.js';
-import { resolveOpenAICompatPreset, resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
+import { resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
+import { resolveOpenAICompatEffectiveEndpoint } from '../../shared/openai-compat-profiles.js';
 import { diagnoseHostModel, HOST_MODEL_STATUS_WORDS } from '../../shared/openai-compat-host-diagnosis.js';
 import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './uninstall.js';
 import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sitter-cli-provision.js';
@@ -995,6 +996,8 @@ export interface OpenAICompatCheckStatus {
   hostServedModel?: string;
   endpointUrl?: string;
   model?: string;
+  /** Active named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES, when one resolved. */
+  profileName?: string;
 }
 
 export interface DoctorOpenRouterCheckState {
@@ -1280,7 +1283,9 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
     return {
       name,
       status: 'ok',
-      detail: `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`,
+      detail: compat.profileName
+        ? `openai-compatible (profile: ${compat.profileName}, ${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`
+        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`,
       required: false,
     };
   }
@@ -1480,8 +1485,9 @@ export async function runDoctorCommand(): Promise<void> {
   const persistedDoctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true });
   const doctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
   checks.push(settingsFileCheck(USER_SETTINGS_PATH, doctorSettings));
-  const compatPreset = resolveOpenAICompatPreset(doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
-  const compatConfiguredModel = (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim();
+  const compatEffective = resolveOpenAICompatEffectiveEndpoint(doctorSettings);
+  const compatPreset = compatEffective.preset;
+  const compatConfiguredModel = compatEffective.model;
   // One resolution, shared by the Host model row and the observer provider row:
   // an explicit model wins, `none` removes the implicit default, and anything
   // else replaces it. Never fall back to the raw preset default here.
@@ -1510,7 +1516,7 @@ export async function runDoctorCommand(): Promise<void> {
       ? 'none'
       : undefined,
     hostOptions: { cwd: process.cwd() },
-    apiUrl: (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim() || compatPreset.baseUrl,
+    apiUrl: compatEffective.baseUrl,
   });
   // The worker still sends on a usable host id when the implicit default is
   // disabled; the provider row must report that id, not a stopped capture.
@@ -1606,15 +1612,21 @@ export async function runDoctorCommand(): Promise<void> {
     doctorSettings.CLAUDE_MEM_GEMINI_API_KEYS || getCredential('GEMINI_API_KEYS') || '',
   );
 
-  const compatConfiguredBaseUrl = (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim();
-  const compatBaseUrl = compatConfiguredBaseUrl || compatPreset.baseUrl;
-  const compatRequiresApiKey = compatConfiguredBaseUrl
-    ? !isLocalEndpointUrl(compatConfiguredBaseUrl)
+  const compatBaseUrl = compatEffective.baseUrl;
+  const compatRequiresApiKey = compatEffective.hasExplicitBaseUrl
+    ? !isLocalEndpointUrl(compatBaseUrl)
     : compatPreset.requiresApiKey;
-  const rawCompatKeys = buildKeyPool(
+  const compatPool = buildKeyPool(
     doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY || getCredential('OPENAI_COMPAT_API_KEY') || '',
     doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS || getCredential('OPENAI_COMPAT_API_KEYS') || '',
   );
+  // Mirror the provider: a named profile only receives the pool positions it
+  // names, and refuses to rotate unrelated keys when it names none.
+  const rawCompatKeys = compatEffective.fromProfile
+    ? compatEffective.keyIndexes
+      ? compatEffective.keyIndexes.flatMap(index => (index < compatPool.length ? [compatPool[index]] : []))
+      : compatPool.length <= 1 ? compatPool : []
+    : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
   checks.push(observerProviderCheck({
@@ -1640,6 +1652,9 @@ export async function runDoctorCommand(): Promise<void> {
       hostServedModel,
       endpointUrl: compatBaseUrl,
       model: compatModel,
+      ...(compatEffective.fromProfile && compatEffective.profileName
+        ? { profileName: compatEffective.profileName }
+        : {}),
     },
   }));
 

@@ -53,6 +53,7 @@ import {
 } from './openai-compat-failover.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { parseOpenAICompatSessionEndpoints, redactUserinfo, type OpenAICompatSessionEndpoint } from '../../shared/openai-compat-session-endpoints.js';
+import { parseOpenAICompatProfiles, resolveOpenAICompatEffectiveEndpoint } from '../../shared/openai-compat-profiles.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
 import { resolveOpenAICompatPreset, resolvePresetDefaultModel, type OpenAICompatPreset } from '../../shared/openai-compat-presets.js';
 import { buildKeyPool, resolvePoolKeys, retryPolicyForPool, withKeyPool, type KeyPoolId } from '../../shared/api-key-pool.js';
@@ -188,9 +189,13 @@ export interface OpenAICompatConfig {
   hostChosenModels?: Record<string, HostModelSetting>;
   /**
    * Internal: true when this config was resolved from the isolated
-   * CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_* secondary profile.
+   * CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_* secondary profile or named fallback profile.
    */
   failoverSecondary?: boolean;
+  /** Internal: active named profile id from CLAUDE_MEM_OPENAI_COMPAT_PROFILES, when resolved. */
+  profileName?: string;
+  /** Internal: explicit keyIndexes bound to this named profile, for failover identity checks. */
+  profileKeyIndexes?: readonly number[];
   /**
    * Internal: this endpoint was usable, but every model candidate it had was
    * an id it had already refused, so `model` is empty. Not set when nothing was
@@ -451,6 +456,17 @@ function keyPoolIdFor(config: OpenAICompatConfig): KeyPoolId {
 
 /** Key-binding problems already reported, one line per provider id and reason. */
 const warnedSessionEndpointKeyBindings = new Set<string>();
+const warnedNamedProfileMessages = new Set<string>();
+const MAX_NAMED_PROFILE_WARNING_KEYS = 32; // Bounds deduped named-profile warning cache so malformed configs cannot grow memory unboundedly.
+
+function warnNamedProfileOnce(key: string, message: string): void {
+  warnOnce(warnedNamedProfileMessages, MAX_NAMED_PROFILE_WARNING_KEYS, key, message);
+}
+
+/** Hash warning inputs so a credential or oversized selector never sits in the warning cache. */
+function namedProfilesWarningKey(raw: string): string {
+  return `profiles:${createHash('sha256').update(raw).digest('hex').slice(0, 16)}`;
+}
 
 function warnSessionEndpointKeyBindingOnce(provider: string, reason: string): void {
   const redactedProvider = redactUserinfo(provider);
@@ -475,13 +491,43 @@ function usableSessionEndpoint(
   endpoint: OpenAICompatSessionEndpoint,
   settings: SettingsDefaults,
 ): OpenAICompatSessionEndpoint | undefined {
+  let effectiveBaseUrl = endpoint.baseUrl;
+  let effectiveKeyIndexes = endpoint.keyIndexes;
+
+  if (endpoint.profile) {
+    const rawProfiles = settings.CLAUDE_MEM_OPENAI_COMPAT_PROFILES ?? '';
+    const parsedProfiles = parseOpenAICompatProfiles(rawProfiles);
+    if (parsedProfiles.warning) {
+      warnNamedProfileOnce(namedProfilesWarningKey(rawProfiles), parsedProfiles.warning);
+    }
+    const profile = parsedProfiles.profiles.get(endpoint.profile);
+    if (!profile) {
+      warnSessionEndpointKeyBindingOnce(provider, `names unknown profile "${redactUserinfo(endpoint.profile)}"`);
+      return undefined;
+    }
+    const presetBaseUrl = profile.preset ? resolveOpenAICompatPreset(profile.preset).baseUrl : '';
+    effectiveBaseUrl = effectiveBaseUrl || profile.baseUrl || presetBaseUrl;
+    effectiveKeyIndexes = effectiveKeyIndexes ?? profile.keyIndexes;
+  }
+
+  if (!effectiveBaseUrl) {
+    warnSessionEndpointKeyBindingOnce(provider, 'resolved to an empty baseUrl');
+    return undefined;
+  }
+
+  const resolved: OpenAICompatSessionEndpoint = {
+    ...endpoint,
+    baseUrl: effectiveBaseUrl,
+    ...(effectiveKeyIndexes ? { keyIndexes: effectiveKeyIndexes } : {}),
+  };
+
   const poolSize = configuredOpenAICompatKeyPool(settings).length;
-  if (endpoint.keyIndexes) {
-    if (endpoint.keyIndexes.some(index => index < poolSize)) return endpoint;
+  if (resolved.keyIndexes) {
+    if (resolved.keyIndexes.some(index => index < poolSize)) return resolved;
     warnSessionEndpointKeyBindingOnce(provider, `names keyIndexes outside the configured key pool of ${poolSize}`);
     return undefined;
   }
-  if (poolSize <= 1) return endpoint;
+  if (poolSize <= 1) return resolved;
   warnSessionEndpointKeyBindingOnce(provider, `has no keyIndexes while the configured key pool holds ${poolSize} keys`);
   return undefined;
 }
@@ -492,6 +538,7 @@ export function resetSessionEndpointRoutingForTesting(): void {
   lastSessionEndpointWarningRaw = null;
   refusedSessionEndpoints.clear();
   warnedSessionEndpointKeyBindings.clear();
+  warnedNamedProfileMessages.clear();
 }
 
 /**
@@ -1089,22 +1136,28 @@ export function resolveOpenAICompatConfig(
   endpointOverride?: Pick<OpenAICompatSessionEndpoint, 'baseUrl' | 'keyIndexes'>,
   settings = SettingsDefaultsManager.loadFromFile(settingsPath),
 ): OpenAICompatConfig {
-  const preset = resolveOpenAICompatPreset(settings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
+  const effective = resolveOpenAICompatEffectiveEndpoint(settings);
+  if (effective.warning) {
+    warnNamedProfileOnce(
+      namedProfilesWarningKey(
+        `${settings.CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE ?? ''}\u0000${settings.CLAUDE_MEM_OPENAI_COMPAT_PROFILES ?? ''}`,
+      ),
+      effective.warning,
+    );
+  }
+  const preset = effective.preset;
 
-  const configuredBaseUrl = typeof settings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL === 'string'
-    ? settings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL.trim() : '';
   // A mapped session endpoint replaces the configured base URL only when it
   // carries one. A blank override is ignored rather than falling through to the
   // preset, so a malformed map entry never moves the observer silently.
-  const overrideBaseUrl = endpointOverride?.baseUrl.trim() ?? '';
+  const overrideBaseUrl = endpointOverride?.baseUrl?.trim() ?? '';
   const useOverride = overrideBaseUrl.length > 0;
-  const baseUrl = useOverride ? overrideBaseUrl : configuredBaseUrl || preset.baseUrl;
+  const baseUrl = useOverride ? overrideBaseUrl : effective.baseUrl;
   // Reuses the shared chat-completions URL normalizer: same job (tolerate a
   // trailing slash, tolerate a base that already names /chat/completions).
   const apiUrl = baseUrl ? resolveChatCompletionsUrl(baseUrl, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' }) : '';
 
-  const configuredModel = typeof settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL === 'string'
-    ? settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL.trim() : '';
+  const configuredModel = effective.model;
   // Precedence: explicit setting, then the host's translated model (opt-in),
   // then the implicit default: the operator's override, or the last id this
   // endpoint answered while a host opt-in is active, then the preset. A host id
@@ -1128,11 +1181,36 @@ export function resolveOpenAICompatConfig(
   // setting that survived this filter is "ours".
   const ownModel = configuredModel && !isModelRefused(apiUrl, configuredModel) ? configuredModel : '';
 
-  // A mapped endpoint receives only the pool positions its entry names.
+  // A mapped endpoint or named profile receives only the pool positions it names.
+  // When a named profile omits keyIndexes while the pool has >= 2 keys, refuse
+  // to rotate unrelated vendor keys onto that profile.
   const configuredPool = configuredOpenAICompatKeyPool(settings);
-  const configuredKeys = useOverride && endpointOverride?.keyIndexes
-    ? endpointOverride.keyIndexes.flatMap(index => (index < configuredPool.length ? [configuredPool[index]] : []))
-    : configuredPool;
+  let configuredKeys: string[];
+  if (useOverride) {
+    configuredKeys = endpointOverride?.keyIndexes
+      ? endpointOverride.keyIndexes.flatMap(index => (index < configuredPool.length ? [configuredPool[index]] : []))
+      : configuredPool;
+  } else if (effective.fromProfile) {
+    if (effective.keyIndexes) {
+      configuredKeys = effective.keyIndexes.flatMap(index => (index < configuredPool.length ? [configuredPool[index]] : []));
+      if (configuredKeys.length === 0 && configuredPool.length > 0) {
+        warnNamedProfileOnce(
+          `primary-key-oob:${effective.profileName}:${configuredPool.length}`,
+          `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${redactUserinfo(effective.profileName ?? '')}" names keyIndexes outside the configured key pool of ${configuredPool.length}`,
+        );
+      }
+    } else if (configuredPool.length <= 1) {
+      configuredKeys = configuredPool;
+    } else {
+      warnNamedProfileOnce(
+        `primary-key-omitted:${effective.profileName}:${configuredPool.length}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${redactUserinfo(effective.profileName ?? '')}" omits keyIndexes while the configured key pool holds ${configuredPool.length} keys; refusing to rotate unrelated keys onto this profile`,
+      );
+      configuredKeys = [];
+    }
+  } else {
+    configuredKeys = configuredPool;
+  }
   const apiKeys = keysForEndpoint(apiUrl, configuredKeys);
   if (apiKeys.length < configuredKeys.length && lastWithheldKeyUrl !== apiUrl) {
     lastWithheldKeyUrl = apiUrl;
@@ -1140,9 +1218,9 @@ export function resolveOpenAICompatConfig(
   }
 
   // The preset's answer only stands while the preset's endpoint does. Once the
-  // base URL is overridden — by a setting or by a session mapping — ask the
+  // base URL is overridden — by a setting, profile, or session mapping — ask the
   // endpoint being called.
-  const requiresApiKey = (configuredBaseUrl || useOverride)
+  const requiresApiKey = (effective.hasExplicitBaseUrl || useOverride)
     ? !isLocalEndpointUrl(baseUrl)
     : preset.requiresApiKey;
 
@@ -1197,7 +1275,9 @@ export function resolveOpenAICompatConfig(
 
   const reasoningMode = resolveOpenAICompatReasoning(settings.CLAUDE_MEM_OPENAI_COMPAT_REASONING);
   const reasoningEffort = resolveOpenAICompatReasoningEffort(settings.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT);
-  let extraBody = resolveCompatExtraBody(settings.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY);
+  let extraBody = (!useOverride && effective.fromProfile && effective.extraBody)
+    ? effective.extraBody
+    : resolveCompatExtraBody(settings.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY);
   if (reasoningEffort && hasReasoningExtraBodyKeys(extraBody)) {
     if (!warnedCompatReasoningOverlap) {
       warnedCompatReasoningOverlap = true;
@@ -1216,6 +1296,8 @@ export function resolveOpenAICompatConfig(
     reasoningMode,
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(extraBody ? { extraBody } : {}),
+    ...(!useOverride && effective.profileName ? { profileName: effective.profileName } : {}),
+    ...(!useOverride && effective.keyIndexes ? { profileKeyIndexes: effective.keyIndexes } : {}),
     ...(allModelsRefused ? { allModelsRefused: true } : {}),
     ...(explicitModelRefused ? { explicitModelRefused: true } : {}),
     ...(defaultDisabled ? { defaultDisabled: true } : {}),
