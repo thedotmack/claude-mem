@@ -121,6 +121,8 @@ endpoint or model you pinned yourself.
 | `teamorouter` | `https://api.teamorouter.com/v1` | yes |
 | `llmtr` | `https://llmtr.com/v1` | yes |
 | `synap` | `https://synap402.com/v1` | yes |
+| `nodecode` | `https://api.nodecode.ai/v1` | yes |
+| `ruapi` | `https://www.ruapi.ai/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -182,6 +184,18 @@ work.
 }
 ```
 
+<Note>
+**Hosted server mode**: On a hosted generation worker, set
+`CLAUDE_MEM_SERVER_PROVIDER=openai-compatible` and configure the provider via
+environment variables (`CLAUDE_MEM_OPENAI_COMPAT_PRESET`,
+`CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, `CLAUDE_MEM_OPENAI_COMPAT_MODEL` or
+`CLAUDE_MEM_SERVER_MODEL`, `OPENAI_COMPAT_API_KEY` /
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEY`, `CLAUDE_MEM_OPENAI_COMPAT_REASONING`,
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT`, and
+`CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`). The hosted worker never reads
+`settings.json`.
+</Note>
+
 ## Settings
 
 | Setting | Default | Description |
@@ -197,6 +211,7 @@ work.
 | `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued tool events per observer request (1–32); see [Observation batching](#observation-batching) |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING` | `''` (= off) | `off` asks the observer to disable reasoning using the preset’s wire format. `on` leaves it to the endpoint |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior |
+| `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY` | empty | Optional JSON object merged into `/chat/completions` requests, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` for Qwen on vLLM. Cannot set protected keys (`model`, `models`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`) and is never sent to `cmem.ai`. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` | `''` | API key. Also read from `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env` |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` | `''` | Extra keys for rotation — see [multi-key rotation](/usage/multi-key-rotation) |
 
@@ -828,6 +843,59 @@ by a commercial upstream provider restricted to zero data retention.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "synap",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Synap key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen3-coder-30b"
+}
+```
+
+## Nodecode
+
+[Nodecode](https://nodecode.ai) is a pay-as-you-go OpenAI-compatible API
+serving Cyber v1 (`nodecode-cyber-v1`, 1M context with implicit prompt caching)
+at `https://api.nodecode.ai/v1`. `GET https://api.nodecode.ai/v1/models` lists
+available models and current prices without an API key. Create an `sk-nc-...`
+key on the [Nodecode API keys page](https://nodecode.ai/account/keys); setup
+notes are in the [Nodecode Cyber v1 docs](https://nodecode.ai/docs/cyber).
+
+Nodecode is operated by Foresight Labs in the Netherlands (KvK `97182214`). Its
+public [terms](https://nodecode.ai/terms) and
+[privacy policy](https://nodecode.ai/privacy) document Dutch/EU jurisdiction
+and memory-only zero data retention (prompts and responses are not stored or
+logged; see [zero data retention](https://nodecode.ai/zero-data-retention)).
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "nodecode",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Nodecode sk-nc-... key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "nodecode-cyber-v1"
+}
+```
+
+## RuAPI
+
+[RuAPI](https://www.ruapi.ai) is an OpenAI-compatible API gateway, at
+`https://www.ruapi.ai/v1`. Model ids are unprefixed, such as `deepseek-flash`
+(the preset's default) or `claude-haiku-5-5`, and are passed verbatim. The
+model list is on the [pricing page](https://www.ruapi.ai/pricing?lng=en), and
+`GET https://www.ruapi.ai/v1/models`, called with your key, lists the ids that
+key can call. Keys come from Console → API Keys after you
+[sign up](https://www.ruapi.ai/register?lng=en). Setup notes are in
+[the RuAPI docs](https://docs.ruapi.ai/en).
+
+RuAPI is operated by CYBERBIT PTE. LTD., a Singapore company, and its
+[terms](https://docs.ruapi.ai/en/legal/terms) are governed by Singapore law.
+Requests pass through the gateway to upstream model providers (OpenAI,
+Anthropic, Google, DeepSeek and others), under their own privacy policies.
+Per its [privacy policy](https://docs.ruapi.ai/en/legal/privacy), RuAPI keeps
+request metadata (model, token counts, time, status code) and, by default on
+new accounts, the client IP address, which can be turned off in the console
+settings.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "ruapi",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your RuAPI key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-flash"
 }
 ```
 

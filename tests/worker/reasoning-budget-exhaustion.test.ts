@@ -769,6 +769,24 @@ describe('observer auth method', () => {
       if (previous === undefined) delete process.env.OPENROUTER_BASE_URL;
       else process.env.OPENROUTER_BASE_URL = previous;
     }
+    expect(describeObserverAuthMethod('openrouter', {
+      ...defaults,
+      CLAUDE_MEM_OPENROUTER_BASE_URL: 'http://127.0.0.1:20128/v1',
+    })).toBe('Custom OpenRouter-compatible API key');
+    const previousOpenRouterBase = process.env.OPENROUTER_BASE_URL;
+    const previousClaudeMemBase = process.env.CLAUDE_MEM_OPENROUTER_BASE_URL;
+    process.env.OPENROUTER_BASE_URL = 'http://127.0.0.1:20128/v1';
+    delete process.env.CLAUDE_MEM_OPENROUTER_BASE_URL;
+    try {
+      expect(describeObserverAuthMethod('openrouter', defaults)).toBe('Custom OpenRouter-compatible API key');
+      process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = '';
+      expect(describeObserverAuthMethod('openrouter', defaults)).toBe('OpenRouter API key');
+    } finally {
+      if (previousOpenRouterBase === undefined) delete process.env.OPENROUTER_BASE_URL;
+      else process.env.OPENROUTER_BASE_URL = previousOpenRouterBase;
+      if (previousClaudeMemBase === undefined) delete process.env.CLAUDE_MEM_OPENROUTER_BASE_URL;
+      else process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = previousClaudeMemBase;
+    }
     expect(describeObserverAuthMethod('openai-compatible', {
       ...defaults,
       CLAUDE_MEM_OPENAI_COMPAT_PRESET: 'nvidia-nim',

@@ -639,6 +639,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallZCode } = await import('../../services/integrations/ZCodeHooksInstaller.js');
       return uninstallZCode();
     }},
+    { label: 'Kiro hooks + MCP', fn: async () => {
+      const { uninstallKiroHooks } = await import('../../services/integrations/KiroHooksInstaller.js');
+      return uninstallKiroHooks();
+    }},
     { label: 'MiniMax Code hooks + MCP', fn: async () => {
       const { uninstallMCode } = await import('../../services/integrations/MCodeHooksInstaller.js');
       return uninstallMCode();
