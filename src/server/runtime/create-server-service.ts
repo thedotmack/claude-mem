@@ -24,10 +24,14 @@ import { resolveObserverThinkingOption } from '../../sdk/hardened-options.js';
 import { ServerClassifiedProviderError } from '../generation/providers/shared/error-classification.js';
 import { GEMINI_API_URL, GeminiObservationProvider } from '../generation/providers/GeminiObservationProvider.js';
 import { OpenRouterObservationProvider } from '../generation/providers/OpenRouterObservationProvider.js';
+import { OpenAICompatObservationProvider } from '../generation/providers/OpenAICompatObservationProvider.js';
 import { parseOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
 import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
+import { resolveOpenAICompatPreset } from '../../shared/openai-compat-presets.js';
+import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
+import { resolveOpenAICompatReasoning, resolveOpenAICompatReasoningEffort } from '../../services/worker/reasoning-budget.js';
 import { buildServerGenerationPrompt } from '../generation/providers/shared/prompt-builder.js';
 import type { ServerGenerationProvider } from '../generation/providers/shared/types.js';
 import { ServerService } from './ServerService.js';
@@ -506,6 +510,55 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     if (warning) logger.warn('SYSTEM', `server: ${warning}`);
     if (extraBody) opts.extraBody = extraBody;
     return new OpenRouterObservationProvider(opts);
+  }
+  if (provider === 'openai-compatible') {
+    const preset = resolveOpenAICompatPreset(process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
+    const configuredBaseUrl = (process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim();
+    const baseUrl = configuredBaseUrl || preset.baseUrl;
+    if (!baseUrl) {
+      logger.warn('SYSTEM', 'server: openai-compatible provider requires CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or a preset with a base URL');
+      return null;
+    }
+    const model =
+      (process.env.CLAUDE_MEM_SERVER_MODEL ?? '').trim() ||
+      (process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim() ||
+      preset.defaultModel;
+    if (!model) {
+      logger.warn('SYSTEM', `server: openai-compatible provider (${preset.id}) requires CLAUDE_MEM_SERVER_MODEL or CLAUDE_MEM_OPENAI_COMPAT_MODEL`);
+      return null;
+    }
+    const requiresApiKey = configuredBaseUrl ? !isLocalEndpointUrl(configuredBaseUrl) : preset.requiresApiKey;
+    const configuredKey = (process.env.OPENAI_COMPAT_API_KEY ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim();
+    const apiUrl = resolveOpenRouterChatCompletionsUrl(baseUrl);
+    const [apiKey] = keysForEndpoint(apiUrl, configuredKey ? [configuredKey] : []);
+    if (configuredKey && !apiKey) {
+      logger.warn('SYSTEM', 'server: withholding the OpenAI-compatible key: a cmem.ai memory key (cm_pro_) only goes to the cmem gateway, and the gateway only takes one');
+      return null;
+    }
+    if (requiresApiKey && !apiKey) {
+      logger.warn('SYSTEM', `server: openai-compatible provider (${preset.id}) requires OPENAI_COMPAT_API_KEY or CLAUDE_MEM_OPENAI_COMPAT_API_KEY`);
+      return null;
+    }
+    const maxOutputTokens = resolveServerMaxOutputTokens();
+    const reasoningMode = resolveOpenAICompatReasoning(process.env.CLAUDE_MEM_OPENAI_COMPAT_REASONING);
+    const reasoningEffort = resolveOpenAICompatReasoningEffort(process.env.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT);
+    const { extraBody, warning } = parseOpenRouterExtraBody(
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY,
+      'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
+    );
+    if (warning) logger.warn('SYSTEM', `server: ${warning}`);
+    return new OpenAICompatObservationProvider({
+      apiKey: apiKey || undefined,
+      baseUrl,
+      model,
+      maxOutputTokens,
+      extraBody,
+      sessionHeader: preset.sessionHeader,
+      reasoningOff: preset.reasoningOff,
+      reasoningMode,
+      reasoningEffort,
+      endpointLabel: preset.label,
+    });
   }
   if (provider === 'custom') {
     return loadCustomServerGenerationProvider();
