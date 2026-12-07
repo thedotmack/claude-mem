@@ -390,6 +390,7 @@
 .checkout-art { width: 120px; height: auto; }
 .checkout-handoff h2 { font-size: 22px; font-weight: 650; letter-spacing: -.02em; }
 .checkout-handoff p { color: var(--muted); font-size: 17px; }
+.checkout-handoff .text-action { color: var(--violet); text-decoration-color: currentColor; }
 .checkout-handoff .checkout-status { display: flex; align-items: center; gap: 10px; color: var(--ink); font-size: 17px; font-weight: 550; }
 .checkout-spinner { width: 20px; height: 20px; color: var(--violet); }
 .checkout-handoff .setup-error { margin: 6px 0 0; }

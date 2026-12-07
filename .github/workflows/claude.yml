@@ -25,6 +25,10 @@ jobs:
       id-token: write
       actions: read
     steps:
+      # This job holds CLAUDE_CODE_OAUTH_TOKEN and fires on events any commenter
+      # can trigger, so the third-party action is pinned to a commit the way
+      # deploy-install-scripts.yml pins its own (#6719). actions/checkout stays
+      # on its major tag, as it does there.
       - name: Checkout repository
         uses: actions/checkout@v6
         with:
@@ -32,7 +36,7 @@ jobs:
 
       - name: Run Claude Code
         id: claude
-        uses: anthropics/claude-code-action@v1
+        uses: anthropics/claude-code-action@8691f69327002595490e21392d8cf8d0308763df # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 

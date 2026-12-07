@@ -142,7 +142,24 @@ function parseEnvFile(content: string): Record<string, string> {
   return parseEnv(stripUtf8Bom(content)) as Record<string, string>;
 }
 
-function serializeEnvFile(env: Record<string, string>): string {
+/**
+ * The written form of one value: bare when nothing in it reads as structure,
+ * otherwise wrapped in the quote character it does not contain. node's
+ * `util.parseEnv` honours `"..."` and `'...'`, but neither quote can hold
+ * itself, so a value with a `"` is single-quoted and vice versa. A value
+ * holding both cannot be represented here; it keeps the double-quoted form it
+ * had before and is logged.
+ */
+function quoteEnvValue(key: string, value: string): string {
+  if (!/[\s#='"]/.test(value)) return value;
+  if (!value.includes("'")) return `'${value}'`;
+  if (!value.includes('"')) return `"${value}"`;
+  logger.warn('ENV', 'A credential value holds both quote characters; writing it double-quoted as before', { key });
+  return `"${value}"`;
+}
+
+/** Exported for tests: the writer is the only caller, but the quoting rules are worth a round-trip test. */
+export function serializeEnvFile(env: Record<string, string>): string {
   const lines: string[] = [
     '# claude-mem credentials',
     '# This file stores keys and gateway settings for the claude-mem memory agent',
@@ -152,8 +169,7 @@ function serializeEnvFile(env: Record<string, string>): string {
 
   for (const [key, value] of Object.entries(env)) {
     if (value) {
-      const needsQuotes = /[\s#=]/.test(value);
-      lines.push(`${key}=${needsQuotes ? `"${value}"` : value}`);
+      lines.push(`${key}=${quoteEnvValue(key, value)}`);
     }
   }
 
