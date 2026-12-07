@@ -88,6 +88,8 @@ The worker API is harness-agnostic. claude-mem ships first-party installers and 
 
 The OpenCode plugin needs OpenCode 1.3.4 or later, and supports both OpenCode 1 and OpenCode 2 from one file. OpenCode 2 loads it from its `plugins` directory, so the installer adds a `plugin` entry to `opencode.json` only for OpenCode 1.
 
+In OpenCode 2, after OpenCode compacts a conversation, claude-mem adds a short reminder to the next requests asking the agent to save its work state with `work_state_write`: at most two, one retry if the save is ignored or fails, and none after a successful save. It never clears the conversation, never sends a continuation, and makes no extra model call. OpenCode's compaction request is a summary that forbids tool calls, so the reminder cannot run before the context is reduced; it runs at the next requests instead. The reminder is skipped when `CLAUDE_MEM_WORK_STATE_ENABLED=false`.
+
 ## Worker Architecture
 
 ### Request Flow
