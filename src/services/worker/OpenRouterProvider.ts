@@ -1,6 +1,7 @@
 
 import { getCredential } from '../../shared/EnvManager.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { isPersistedCmemTupleLocked, resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { openRouterAttributionHeaders, OPENROUTER_APP_TITLE } from '../../shared/openrouter-attribution.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
@@ -796,14 +797,12 @@ export function resolveOpenRouterConfig(
     ? persisted.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
     : '';
   const hasBaseOverride = hasProcessEnvOverride('CLAUDE_MEM_OPENROUTER_BASE_URL');
-  const lockPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl) && !hasBaseOverride;
+  const lockPersistedCmemTuple = isPersistedCmemTupleLocked(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL);
 
-  const configuredBaseUrl = typeof settings.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
-    ? settings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
-    : '';
-  const baseUrl = lockPersistedCmemTuple
-    ? persistedBaseUrl
-    : configuredBaseUrl || process.env.OPENROUTER_BASE_URL?.trim() || '';
+  const baseUrl = resolveEffectiveOpenRouterBaseUrl(
+    persisted.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    settings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+  );
 
   const detachPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl)
     && hasBaseOverride
