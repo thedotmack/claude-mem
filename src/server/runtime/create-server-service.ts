@@ -27,6 +27,7 @@ import { OpenRouterObservationProvider } from '../generation/providers/OpenRoute
 import { parseOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { buildServerGenerationPrompt } from '../generation/providers/shared/prompt-builder.js';
 import type { ServerGenerationProvider } from '../generation/providers/shared/types.js';
 import { ServerService } from './ServerService.js';
@@ -488,7 +489,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
   if (provider === 'openrouter') {
     const configuredKey = process.env.OPENROUTER_API_KEY ?? process.env.CLAUDE_MEM_OPENROUTER_API_KEY ?? '';
     // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL.
-    const baseUrl = process.env.CLAUDE_MEM_OPENROUTER_BASE_URL ?? process.env.OPENROUTER_BASE_URL;
+    const baseUrl = resolveEffectiveOpenRouterBaseUrl('', process.env.CLAUDE_MEM_OPENROUTER_BASE_URL);
     // The shared cmem key lock: a cm_pro_ key only with the gateway, and the
     // gateway only with a cm_pro_ key.
     const [apiKey] = keysForEndpoint(resolveOpenRouterChatCompletionsUrl(baseUrl), configuredKey ? [configuredKey] : []);
