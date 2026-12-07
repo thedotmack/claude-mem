@@ -64,6 +64,9 @@ import {
   reasoningBudgetRetryMessage,
   reasoningBudgetSkippedMessage,
   rememberEndpointRejectsReasoningField,
+  endpointRejectsTemperature,
+  isTemperatureRejection,
+  rememberEndpointRejectsTemperature,
   resolveOpenAICompatReasoning,
   startReasoningRetryDeadline,
 } from './reasoning-budget.js';
@@ -1171,39 +1174,6 @@ function errorText(error: unknown): string {
   return `${error.message}\n${cause}`;
 }
 
-/**
- * Some models (claude-haiku-5-5, fixed-temperature reasoning models) reject
- * any explicit `temperature`. Remember the rejection per endpoint+model so a
- * resend succeeds and later requests omit the field up front.
- */
-const endpointsThatRejectTemperature = new Set<string>();
-
-function temperatureRejectionKey(config: OpenAICompatConfig): string {
-  return `${config.apiUrl}\u0000${config.model}`;
-}
-
-export function endpointRejectsTemperature(config: OpenAICompatConfig): boolean {
-  return endpointsThatRejectTemperature.has(temperatureRejectionKey(config));
-}
-
-function rememberEndpointRejectsTemperature(config: OpenAICompatConfig): boolean {
-  const key = temperatureRejectionKey(config);
-  if (endpointsThatRejectTemperature.has(key)) return false;
-  endpointsThatRejectTemperature.add(key);
-  return true;
-}
-
-export function resetTemperatureRejectionsForTesting(): void {
-  endpointsThatRejectTemperature.clear();
-}
-
-/** A 400 that names a non-default/unsupported temperature, not a generic bad request. */
-export function isTemperatureRejection(text: string): boolean {
-  const lower = text.toLowerCase();
-  if (!lower.includes('temperature')) return false;
-  return /non-default temperature|does not support (?:a )?temperature|temperature (?:is )?not supported|unsupported temperature|temperature.*(?:must be|only).*(?:default|1(?:\.0)?)|fixed temperature/.test(lower);
-}
-
 export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatConfig> {
   protected readonly providerName = 'OpenAI-compatible';
   protected readonly syntheticIdPrefix = 'openai-compat';
@@ -1624,7 +1594,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     const label = config.preset.label;
     const sessionHeader = config.preset.sessionHeader;
     const includeReasoning = reasoning !== undefined && !endpointRejectsReasoningField(config.apiUrl, reasoning);
-    const includeTemperature = !endpointRejectsTemperature(config);
+    const includeTemperature = !endpointRejectsTemperature(config.apiUrl, config.model);
     const send = (withReasoning: boolean, withTemperature: boolean) => sendChatCompletion({
       url: config.apiUrl,
       headers: {
@@ -1653,7 +1623,11 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     });
     let withReasoning = includeReasoning;
     let withTemperature = includeTemperature;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    // One original send plus at most one strip per optional field
+    // (temperature, reasoning): each strip clears its flag and is only taken
+    // while the flag is set, so a third failure always throws below.
+    const MAX_SENDS = 3;
+    for (let attempt = 0; attempt < MAX_SENDS; attempt += 1) {
       try {
         return await send(withReasoning, withTemperature);
       } catch (error) {
@@ -1663,7 +1637,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
         // A fixed-temperature model 400s on `temperature: 0.3`. Strip it for
         // this model from now on; the retried body is otherwise identical.
         if (withTemperature && isTemperatureRejection(text)) {
-          if (rememberEndpointRejectsTemperature(config)) {
+          if (rememberEndpointRejectsTemperature(config.apiUrl, config.model)) {
             logger.warn('SDK', `${label} rejected temperature; resending without it`, { url: config.apiUrl, model: config.model });
           }
           withTemperature = false;
@@ -1684,6 +1658,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
         throw error;
       }
     }
+    // Unreachable: the last allowed send has both optional fields stripped, so
+    // its failure is rethrown inside the loop. Kept so the function cannot fall
+    // through silently if another optional field is added without raising MAX_SENDS.
     throw new Error(`${label} request failed after stripping optional fields`);
   }
 
