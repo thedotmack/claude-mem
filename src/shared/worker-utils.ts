@@ -673,6 +673,17 @@ export function compareVersionsDescending(a: string, b: string): number {
   return a < b ? 1 : a > b ? -1 : 0;
 }
 
+// Only order plain release versions for this guard. The resolver's ordering
+// also ranks development names, but that is not evidence of a downgrade.
+const STABLE_WORKER_VERSION = /^(0|[1-9]\d{0,14})\.(0|[1-9]\d{0,14})\.(0|[1-9]\d{0,14})$/;
+
+function wouldDowngradeWorker(pluginVersion: string, workerVersion: string | null): boolean {
+  return workerVersion !== null &&
+    STABLE_WORKER_VERSION.test(pluginVersion) &&
+    STABLE_WORKER_VERSION.test(workerVersion) &&
+    compareVersionsDescending(workerVersion, pluginVersion) < 0;
+}
+
 export function cacheWorkerScriptCandidates(
   cacheRoot: string = path.join(path.dirname(path.dirname(MARKETPLACE_ROOT)), 'cache', 'thedotmack', 'claude-mem')
 ): WorkerScriptCandidate[] {
@@ -1466,11 +1477,8 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
 
   if (outOfBudget('health probe')) return false;
   if (await isWorkerPortAlive(preSpawnDeadline)) {
-    // A worker is already alive. If it is a DIFFERENT version than the one
-    // this resolution would spawn (e.g. the user upgraded but the previous
-    // worker is still squatting the port), recycle it so the resolved
-    // version takes over — otherwise the stale worker keeps serving
-    // indefinitely.
+    // After an upgrade, recycle a stale worker so the resolved version takes
+    // over. A stale install path must not downgrade a newer worker.
     if (outOfBudget('version probe')) return false;
     const { matches, pluginVersion, workerVersion } = await checkVersionMatch(
       getWorkerPort(),
@@ -1528,6 +1536,13 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
           pluginVersion,
           workerVersion,
         });
+        if (outOfBudget('readiness wait')) return false;
+        return (await waitForWorkerReadiness(boundedByBudget(HOOK_READINESS_TIMEOUT_MS, deadlineAt))).outcome === 'ready';
+      }
+      if (wouldDowngradeWorker(pluginVersion, workerVersion)) {
+        // The newer worker may already have migrated the database. Do not
+        // kill it or spawn an older bundle even if it is still initializing.
+        logger.debug('SYSTEM', 'Skipping automatic worker downgrade', { pluginVersion, workerVersion });
         if (outOfBudget('readiness wait')) return false;
         return (await waitForWorkerReadiness(boundedByBudget(HOOK_READINESS_TIMEOUT_MS, deadlineAt))).outcome === 'ready';
       }
