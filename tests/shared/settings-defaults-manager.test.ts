@@ -96,6 +96,32 @@ describe('SettingsDefaultsManager', () => {
     expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST).toBe(defaultValue);
   });
 
+  it('defaults all six openai-compatible failover keys to empty strings and honours env overrides', () => {
+    const defaults = SettingsDefaultsManager.getAllDefaults();
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS).toBe('');
+
+    writeFileSync(settingsPath, JSON.stringify({}));
+    const prevModels = process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS;
+    const prevUrl = process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL;
+    try {
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = 'iceman,deepseek';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL = 'https://fallback.example/v1';
+      const loaded = SettingsDefaultsManager.loadFromFile(settingsPath);
+      expect(loaded.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS).toBe('iceman,deepseek');
+      expect(loaded.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL).toBe('https://fallback.example/v1');
+    } finally {
+      if (prevModels === undefined) delete process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS;
+      else process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = prevModels;
+      if (prevUrl === undefined) delete process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL;
+      else process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL = prevUrl;
+    }
+  });
+
   describe('loadFromFile', () => {
     describe('file does not exist', () => {
       it('should create file with defaults when file does not exist', () => {

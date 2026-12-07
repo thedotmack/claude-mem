@@ -519,6 +519,19 @@ async function runCommand(): Promise<void> {
       break;
     }
 
+    case 'observer': {
+      const subCommand = args[1]?.toLowerCase();
+      if (subCommand === 'gaps') {
+        const { runObserverGapsCommand } = await import('./commands/runtime.js');
+        runObserverGapsCommand(args.slice(2));
+      } else {
+        console.error(styleText('red', `Unknown observer subcommand: ${subCommand ?? '(none)'}`));
+        console.error(`Usage: npx claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]`);
+        process.exit(1);
+      }
+      break;
+    }
+
     default: {
       console.error(styleText('red', `Unknown command: ${command}`));
       console.error(`Run ${styleText('bold', 'npx claude-mem --help')} for usage information.`);

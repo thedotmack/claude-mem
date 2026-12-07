@@ -768,6 +768,7 @@ export class ClaudeProvider {
           // response is not a refusal of this request (#5182).
           const decision = shouldAbortForQuota(authMethod, globalRateLimitStore, Date.now(), observerProfile, {
             requestServed: turnServed,
+            currentEvent: info,
           });
           if (decision.abort) {
             logger.warn('SDK', `Aborting session for quota guard: ${decision.reason}`, {
