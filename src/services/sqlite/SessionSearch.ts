@@ -1304,10 +1304,13 @@ export class SessionSearch {
     const n = rows[0].n;
     const avgLength = rows[0].avg_len || 1;
     const idf = index.map(i => Math.log(1 + (n - rows[0][`df${i}`] + 0.5) / (rows[0][`df${i}`] + 0.5)));
+    // SQLite's length() counts code points; a JS string's length counts UTF-16
+    // units, so a supplementary character such as 𠮷 would count as half an occurrence.
+    const termLengths = terms.map(term => Array.from(term).length);
     const ranked = rows.map(row => {
       const norm = k1 * (1 - b + b * row.len / avgLength);
       const score = index.reduce((sum, i) => {
-        const tf = row[`c${i}`] / terms[i].length;
+        const tf = row[`c${i}`] / termLengths[i];
         return sum + idf[i] * tf * (k1 + 1) / (tf + norm);
       }, 0);
       return { id: row.id, createdAt: row.created_at_epoch, score };

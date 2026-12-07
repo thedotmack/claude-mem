@@ -83,6 +83,16 @@ describe('searchUserPrompts in relevance order', () => {
     expect(texts('deploy zebra')).toEqual(['deploy deploy zebra', 'deploy zebra zebra']);
   });
 
+  it('counts a supplementary character as one occurrence, like a basic-plane one', () => {
+    // Same code-point length and swapped counts of two equally frequent terms:
+    // the prompts tie, so the newer one ranks first.
+    seed('proj', ['𠮷xx', '𠮷𠮷x']);
+    seed('bmp', ['吉xx', '吉吉x']);
+
+    expect(texts('𠮷 x')).toEqual(['𠮷𠮷x', '𠮷xx']);
+    expect(search.searchUserPrompts('吉 x', { project: 'bmp' }).map(row => row.prompt_text)).toEqual(['吉吉x', '吉xx']);
+  });
+
   it('breaks a score tie by date, newest first', () => {
     seed('proj', ['ship the release', 'ship the release']);
     const rows = search.searchUserPrompts('release', { project: 'proj' });
