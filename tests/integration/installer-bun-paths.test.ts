@@ -49,17 +49,17 @@ describe.skipIf(process.platform === 'win32')('installer Bun discovery', () => {
     mkdirSync(shimDir);
     // A wrapper script stands in for a version-manager shim: runnable from PATH, but not the runtime itself.
     writeFileSync(join(shimDir, 'bun'), `#!/bin/sh\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
-    delete process.env.BUN_INSTALL;
-    const originalHome = process.env.HOME;
-    const originalPath = process.env.PATH;
-    process.env.HOME = join(scratch, 'home');
-    process.env.PATH = `${shimDir}:/usr/bin:/bin`;
-    try {
-      expect(getBunAbsolutePath()).toBe(realpathSync(process.execPath));
-    } finally {
-      process.env.HOME = originalHome;
-      process.env.PATH = originalPath;
-    }
+    // Resolve in a child started with the scratch HOME: Bun reads os.homedir()
+    // once at startup, so changing HOME in this process would still find the
+    // real ~/.bun/bin/bun and the test would pass only by coincidence.
+    const installPathsModule = join(import.meta.dir, '..', '..', 'src', 'services', 'integrations', 'install-paths.ts');
+    const childEnv: NodeJS.ProcessEnv = { HOME: join(scratch, 'home'), PATH: `${shimDir}:/usr/bin:/bin` };
+    const result = spawnSync(process.execPath, [
+      '-e',
+      `const { getBunAbsolutePath } = await import(${JSON.stringify(installPathsModule)}); process.stdout.write(getBunAbsolutePath());`,
+    ], { env: childEnv, encoding: 'utf-8' });
+    expect(result.stderr).toBe('');
+    expect(result.stdout).toBe(realpathSync(process.execPath));
   });
 
   test('installs a hook that runs the configured Bun without a host PATH', () => {
