@@ -20,6 +20,7 @@ import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
 import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
+import { epochMs } from '../../../shared/epoch-ms.js';
 
 interface NormalizedParams extends StrategySearchOptions {
   concepts?: string[];
@@ -182,8 +183,8 @@ export class SearchOrchestrator {
   async fuseWithKeywordMatches(
     options: StrategySearchOptions,
     chromaResult: StrategySearchResult,
-    { keywordRecencyWindow = false, keepSemanticWindow = false }:
-      { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean } = {}
+    { keywordRecencyWindow = false, keepSemanticWindow = false, fixedKeywordWindow = false }:
+      { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean; fixedKeywordWindow?: boolean } = {}
   ): Promise<StrategySearchResult> {
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
     const dateRange = keywordRecencyWindow && !options.dateRange
@@ -197,10 +198,18 @@ export class SearchOrchestrator {
     const semantic = chromaResult.results;
     const fuse = <T extends { id: number; created_at_epoch: number }>(
       category: SearchCategory, semanticRows: T[], keywordRows: T[]
-    ): T[] => isCategoryRequested(options.searchType, category)
-      ? fuseByReciprocalRank([semanticRows, keywordRows])
-        .slice(0, keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit)
-      : semanticRows;
+    ): T[] => {
+      if (!isCategoryRequested(options.searchType, category)) return semanticRows;
+      const end = keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit;
+      if (!fixedKeywordWindow) return fuseByReciprocalRank([semanticRows, keywordRows]).slice(0, end);
+
+      // Freeze the ranks that vote in the fusion. Additional keyword rows can
+      // extend the result without promoting any previous result across a page boundary.
+      const window = SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES;
+      const ranked = fuseByReciprocalRank([semanticRows, keywordRows.slice(0, window)]);
+      const seen = new Set(ranked.map(row => row.id));
+      return [...ranked, ...keywordRows.slice(window).filter(row => !seen.has(row.id))].slice(0, end);
+    };
     const results: SearchResults = {
       observations: fuse('observations', semantic.observations, keyword.results.observations),
       sessions: fuse('sessions', semantic.sessions, keyword.results.sessions),
@@ -236,6 +245,7 @@ export class SearchOrchestrator {
     const requestedCategories = SEARCH_CATEGORIES
       .filter(category => isCategoryRequested(options.searchType, category));
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
     const emptyCategories = requestedCategories
       .filter(category => chromaResult.results[category].length === 0);
     const refillCategories = requestedCategories.filter(category =>
@@ -277,8 +287,8 @@ export class SearchOrchestrator {
           })];
           const orderBy = options.orderBy ?? 'date_desc';
           if (orderBy === 'date_asc' || orderBy === 'date_desc') rows.sort((a, b) => orderBy === 'date_asc'
-            ? a.created_at_epoch - b.created_at_epoch || a.id - b.id
-            : b.created_at_epoch - a.created_at_epoch || b.id - a.id);
+            ? readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id
+            : readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id);
           // Each category owns a separate SQLite ID space.
           copyCategory(mergedResults, { ...mergedResults, [category]: rows.slice(0, limit) }, category);
         }
