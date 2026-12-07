@@ -270,9 +270,13 @@ const QUERIES: Record<string, string> = {
 (preproc_include) @imp
 `,
 
+  // Conversion functions use operator_cast, not function_declarator. Keep
+  // their full declarator, including the target type and any qualification.
   cpp: `
 (function_definition body: (_)? @signature_body) @func @native_signature
 (function_declarator declarator: [(identifier) (field_identifier) (qualified_identifier) (destructor_name) (operator_name)] @function_name) @c_named_function
+(operator_cast) @function_name @c_named_function
+(function_definition declarator: (qualified_identifier) @function_name @c_named_function)
 (declaration declarator: (_) @c_declarator) @c_declaration
 (field_declaration declarator: (_) @c_declarator) @c_declaration
 (template_declaration (declaration) @decorated_inner) @decorated_outer
