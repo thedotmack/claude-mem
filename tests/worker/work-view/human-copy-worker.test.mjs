@@ -350,6 +350,27 @@ test('a strict server that rejects the reasoning field gets one resend without i
   assert.deepEqual(bodies.map(body => Object.hasOwn(body, 'reasoning')), [true, false, false]);
 });
 
+test('a fixed-temperature model that rejects temperature gets one resend without it, remembered per URL and model', async () => {
+  const bodies = [];
+  const url = 'http://127.0.0.1:8000/v1/fixed-temperature/chat/completions';
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body); bodies.push(body);
+    if (Object.hasOwn(body, 'temperature')) return new Response(JSON.stringify({ error: { message: 'claude-haiku-5-5 does not support non-default temperature', type: 'invalid_request_error' } }), { status: 400 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"title":"t"}' } }] }));
+  };
+  const provider = chatCompletionsHumanCopyProvider({ url, apiKey: '', model: 'claude-haiku-5-5', fetchImpl });
+  assert.deepEqual((await provider({ version: 1 })).output, { title: 't' });
+  assert.deepEqual(bodies.map(body => Object.hasOwn(body, 'temperature')), [true, false]);
+  // The reasoning field is untouched by a temperature refusal.
+  assert.deepEqual(bodies.map(body => Object.hasOwn(body, 'reasoning')), [true, true]);
+  await provider({ version: 2 });
+  assert.deepEqual(bodies.map(body => Object.hasOwn(body, 'temperature')), [true, false, false]);
+  // Another model on the same URL still sends temperature first.
+  const other = chatCompletionsHumanCopyProvider({ url, apiKey: '', model: 'other-model', fetchImpl });
+  await other({ version: 3 });
+  assert.equal(Object.hasOwn(bodies[3], 'temperature'), true);
+});
+
 test('any other 400 is not resent', async () => {
   let calls = 0;
   const provider = chatCompletionsHumanCopyProvider({

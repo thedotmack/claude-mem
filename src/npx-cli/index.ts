@@ -89,8 +89,10 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem imessage mac chats')}   List the chats on this Mac; the Claude-Mem Messages app picks which ones to observe
   ${styleText('cyan', 'npx claude-mem aider install|status|uninstall|sync')}   Manage Aider file-based context
   ${styleText('cyan', 'npx claude-mem gemini install|status|uninstall')}   Manage Gemini CLI capture hooks
+  ${styleText('cyan', 'npx claude-mem devin connect')}      Connect a Devin cloud organization and its Bots
   ${styleText('cyan', 'npx claude-mem devin install|status|uninstall')}   Manage Devin CLI / Devin Desktop hooks + MCP
   ${styleText('cyan', 'npx claude-mem zcode install|status|uninstall')}   Manage ZCode hooks + MCP
+  ${styleText('cyan', 'npx claude-mem kiro install|status|uninstall')}   Manage Kiro IDE hooks + MCP
   ${styleText('cyan', 'npx claude-mem mcode install|status|uninstall')}   Manage MiniMax Code hooks + MCP
   ${styleText('cyan', 'npx claude-mem muse-code install|status|uninstall')}   Manage Muse Code hooks + MCP
   ${styleText('cyan', 'npx claude-mem atomcode install|status|uninstall')}   Manage AtomCode hooks + MCP
@@ -113,7 +115,7 @@ ${styleText('bold', 'Claude Code Hooks')}:
 ${styleText('bold', 'Agent IDs')} (for --ide):
   claude-code, cursor, grok-bot, opencode, openclaw, omp, hermes, pi, dsh,
   windsurf, codex-cli, t3code (aliases: t3, t3-code), kimi, devin, copilot-cli, copilot-vscode, antigravity, goose,
-  roo-code, warp, zed, zcode, mcode, muse-code, atomcode
+  roo-code, warp, zed, zcode, kiro, mcode, muse-code, atomcode
 `);
 }
 
@@ -193,7 +195,7 @@ const HELP_AWARE_COMMANDS = new Set([
   'start', 'stop', 'restart', 'status', 'doctor', 'mcp', 'hook',
   'adopt', 'cleanup',
   'memory', 'import', 'telemetry', 'project', 'backup', 'restore', 'server', 'worker', 'transcript',
-  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
+  'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
 ]);
 
 async function main(): Promise<void> {
@@ -217,6 +219,11 @@ async function main(): Promise<void> {
 async function runCommand(): Promise<void> {
   // `uninstall --help` must show help, not run the uninstall.
   if (HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
+    if (command === 'devin' && args[1]?.toLowerCase() === 'connect') {
+      const { DEVIN_CONNECT_HELP } = await import('./commands/devin-connect.js');
+      console.log(DEVIN_CONNECT_HELP);
+      return;
+    }
     printHelp();
     return;
   }
@@ -398,12 +405,21 @@ async function runCommand(): Promise<void> {
       break;
     }
     case 'devin': {
+      if (args[1]?.toLowerCase() === 'connect') {
+        const { runDevinConnect } = await import('./commands/devin-connect.js');
+        process.exitCode = await runDevinConnect(args.slice(2));
+        break;
+      }
       const { handleDevinCommand } = await import('../services/integrations/DevinHooksInstaller.js');
       process.exit(await handleDevinCommand(args[1]?.toLowerCase(), args.slice(2)));
     }
     case 'zcode': {
       const { handleZCodeCommand } = await import('../services/integrations/ZCodeHooksInstaller.js');
       process.exit(await handleZCodeCommand(args[1]?.toLowerCase(), args.slice(2)));
+    }
+    case 'kiro': {
+      const { handleKiroCommand } = await import('../services/integrations/KiroHooksInstaller.js');
+      process.exit(await handleKiroCommand(args[1]?.toLowerCase(), args.slice(2)));
     }
     case 'mcode': {
       const { handleMCodeCommand } = await import('../services/integrations/MCodeHooksInstaller.js');

@@ -43,8 +43,9 @@ The check passes when `save_memory` returns a saved ID and `get_observations` re
 Agent Canvas rejected an argument that the tool's schema does not declare, so match the declared parameters:
 
 - `search` and `timeline` declare `project`. Pass it to scope the read.
-- `get_observations` in the current release declares only `ids` and `projectId`, and Agent Canvas rejects `project` on it as an extra input. Call it with `ids` alone. That read is not project-filtered, so only pass IDs you just picked from a project-scoped `search` or `timeline`.
-- Do not rely on `projectId` with a local worker: the worker does not apply it as a project filter. [#6791](https://github.com/thedotmack/claude-mem/pull/6791) proposes declaring `project` on `get_observations` and refusing `projectId` without `project` in the local runtime.
+- `get_observations` declares `project` in releases after 17.2.5 ([#6791](https://github.com/thedotmack/claude-mem/pull/6791)). Pass the same `project` there too.
+- In 17.2.5 and earlier, `get_observations` declares only `ids` and `projectId`, and Agent Canvas rejects `project` on it as an extra input. On those versions call it with `ids` alone. That read is not project-filtered, so only pass IDs you just picked from a project-scoped `search` or `timeline`.
+- Do not use `projectId` with a local worker: the worker does not apply it as a project filter. Releases after 17.2.5 refuse a `projectId` that comes without `project` on `search`, `timeline` and `get_observations`, and return an error instead of running the read.
 
 ## Data and access
 
@@ -67,7 +68,7 @@ Agent Canvas rejected an argument that the tool's schema does not declare, so ma
 
 - **Test connection fails:** check that both paths are absolute and that `node` runs from a terminal.
 - **Tool errors:** make sure the worker is running and read the tool's error text. If the worker is not at its default address, set `CLAUDE_MEM_WORKER_URL` in the server's environment variables.
-- **`Extra inputs are not permitted`:** the call passed an argument the tool does not declare, usually `project` on `get_observations`. See [Save and recall](#save-and-recall).
+- **`Extra inputs are not permitted`:** the call passed an argument the tool does not declare, usually `project` on `get_observations` in 17.2.5 or earlier. See [Save and recall](#save-and-recall).
 
 ## Disconnect
 

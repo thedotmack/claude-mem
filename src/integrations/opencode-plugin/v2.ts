@@ -34,6 +34,9 @@
  * and read defensively: the plugin API is still beta and field shapes can move.
  */
 
+import { join } from "path";
+import { isEnrichAllToolsEnabled } from "../../shared/enrich-all-tools-setting.js";
+import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { isClaudeMemTool, WORK_STATE_WRITE_TOOL } from "../../shared/work-state-tool.js";
 import { CompactionSaveRequests } from "./compaction-save.js";
 import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN } from "../../utils/context-injection.js";
@@ -41,11 +44,11 @@ import {
   guidanceForPaths,
   hintForPath,
   MAX_ENRICHMENT_CHARS,
-  parseValidationIssues,
+  normalizeSchema,
   renderKeyList,
-  type ValidationIssue,
 } from "./tool-call-guidance.js";
 import { createCore, workStateEnabled, type ClaudeMemCore, type CoreContext } from "./core.js";
+import { parseValidationIssues, type ValidationIssue } from "../tool-call-issues.js";
 
 /** The V2 plugin id. Also the handle `opencode.json(c)` uses to disable it. */
 export const CLAUDE_MEM_PLUGIN_ID = "claude-mem";
@@ -305,6 +308,21 @@ export function missingRequiredKeys(schema: unknown, input: Record<string, unkno
 }
 
 /**
+ * CLAUDE_MEM_ENRICH_ALL_TOOLS: read per rejected third-party call, never cached,
+ * so the operator's settings change applies without an OpenCode restart. The
+ * read is readOnly: the plugin must not rewrite user settings as a side effect
+ * of rendering an error.
+ */
+function enrichAllToolsEnabled(): boolean {
+  const settingsPath = join(
+    SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
+    "settings.json",
+  );
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+  return isEnrichAllToolsEnabled(settings.CLAUDE_MEM_ENRICH_ALL_TOOLS);
+}
+
+/**
  * Enriches the error the model sees in the same turn, after `core.captureTool`
  * has stored the host's original message. Literal schema guidance and
  * undeclared argument names are appended to the existing message under one
@@ -360,8 +378,13 @@ export function enrichValidationError(event: V2ToolExecuteAfterEvent): boolean {
       try {
         const provided: unknown = JSON.parse(block);
         if (provided && typeof provided === "object" && !Array.isArray(provided)) {
-          const properties = (schema as { properties?: unknown } | null)?.properties;
-          if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+          const normalized = normalizeSchema(schema) as {
+            properties?: unknown;
+            additionalProperties?: unknown;
+          } | null;
+          const open = normalized?.additionalProperties !== undefined && normalized.additionalProperties !== false;
+          const properties = normalized?.properties;
+          if (!open && properties && typeof properties === "object" && !Array.isArray(properties)) {
             const undeclared = Object.keys(provided).filter(
               (key) => !Object.prototype.hasOwnProperty.call(properties, key),
             );
@@ -541,7 +564,9 @@ export async function setupV2(
         });
         // The observation above holds the host's original error; enrich only
         // the event the model sees, after capture, with its own schema's guidance.
-        if (event.status === "error" && claudeMemCall) {
+        // The scope stays post-validation annotation, never argument repair
+        // (maintainer position #49725). Code Mode arrives through this same hook.
+        if (event.status === "error" && (claudeMemCall || enrichAllToolsEnabled())) {
           enrichValidationError(event);
         }
       }),

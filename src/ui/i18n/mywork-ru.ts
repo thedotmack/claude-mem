@@ -87,6 +87,8 @@ export const myworkRu: Record<string, string> = {
   "Cloud Sync trial": "Пробный Cloud Sync",
   "Your Cloud Sync trial ends on {date} (UTC).": "Ваш пробный Cloud Sync заканчивается {date} (UTC).",
   "Add a card to keep Cloud Sync and your private Work View for $12/month after your trial.": "Добавьте карту, чтобы сохранить Cloud Sync и приватный Work View за $12/месяц после пробного периода.",
+  "Keep Cloud Sync and your private Work View: $99 for a year today (save $45), or $12/month after your trial.": "Сохраните Cloud Sync и приватный Work View: 99 $ за год сегодня (экономия 45 $) или 12 $ в месяц после пробного периода.",
+  "Choose a plan": "Выбрать тариф",
   "Add a card": "Добавить карту",
   "{count} agent is set up": "Настроено агентов: {count}",
   "{count} agents are set up": "Настроено агентов: {count}",

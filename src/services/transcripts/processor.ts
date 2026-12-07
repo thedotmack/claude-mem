@@ -13,6 +13,9 @@ import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { projectsQueryString } from '../../shared/project-list.js';
 import { spoolHookEvent } from '../../cli/spool-hook-event.js';
 import { ingestObservation, ingestSummarize } from '../worker/http/shared.js';
+import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
+import { boundValidationIssues, buildQualifiedToolError, parseValidationIssues } from '../../integrations/tool-call-issues.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
 
 const AGENT_ID_IN_PATH =
   /agent-transcripts[/\\]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/\\]|$)/i;
@@ -530,7 +533,8 @@ export class TranscriptEventProcessor {
   private async handleToolResult(session: SessionState, watch: WatchTarget, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null, file?: TranscriptFileContext): Promise<void> {
     const toolId = typeof fields.toolId === 'string' ? fields.toolId : undefined;
     let toolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
-    const toolResponse = this.maybeParseJson(fields.toolResponse);
+    const rawToolResponse = this.maybeParseJson(fields.toolResponse);
+    const toolResponse = fields.isError === true ? this.formatFailedToolResponse(rawToolResponse) : rawToolResponse;
     let toolInput = this.maybeParseJson(fields.toolInput);
 
     const fileTools = file?.pendingTools?.[this.getSessionKey(watch, session.sessionId)];
@@ -578,19 +582,40 @@ export class TranscriptEventProcessor {
     }
   }
 
+  private formatFailedToolResponse(raw: unknown): Record<string, unknown> {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const record = raw as Record<string, unknown>;
+      if (record.is_error === true || record.isError === true) {
+        if (typeof record.error === 'string' && record.validationIssues === undefined) {
+          const issues = boundValidationIssues(parseValidationIssues(stripMemoryTags(record.error)));
+          if (issues.length > 0) {
+            return { ...record, validationIssues: issues };
+          }
+        }
+        return record;
+      }
+    }
+    const rawText = Array.isArray(raw)
+      ? (this.resolveMessageText(raw) ?? '')
+      : (this.resolveMessageText(raw) ?? (raw == null ? '' : typeof raw === 'object' ? JSON.stringify(raw) : String(raw)));
+    return buildQualifiedToolError(stripMemoryTags(rawText)) as unknown as Record<string, unknown>;
+  }
+
   private async sendObservation(session: SessionState, watch: WatchTarget, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null): Promise<void> {
-    const toolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
-    if (!toolName) return;
+    const rawToolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
+    if (!rawToolName) return;
     if (!session.cwd) {
       this.skipWithoutCwd(session, 'observation');
       return;
     }
 
+    const toolName = session.platformSource === 'dsh' ? canonicalCaptureToolName(rawToolName) : rawToolName;
     const toolInput = this.maybeParseJson(fields.toolInput);
     const payload = {
       contentSessionId: session.sessionId,
       cwd: session.cwd,
       toolName,
+      ...(toolName !== rawToolName ? { nativeToolName: rawToolName } : {}),
       // Freeform patch calls need the same recognized field as structured
       // patch inputs after ingest JSON-encodes them for file evidence.
       toolInput: toolName === 'apply_patch' && typeof toolInput === 'string' ? { patch: toolInput } : toolInput,

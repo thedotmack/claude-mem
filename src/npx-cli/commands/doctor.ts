@@ -48,6 +48,7 @@ import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/d
 import { getBunVersion, getUvVersion, isInstallCurrent } from '../install/setup-runtime.js';
 import { findCodexExecutablePath, isCodexOnPath } from '../install/tool-path.js';
 import { getCredential } from '../../shared/EnvManager.js';
+import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { buildKeyPool } from '../../shared/api-key-pool.js';
 import { isCmemGatewayUrl, keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
@@ -980,23 +981,6 @@ export function claudeCodeVersionCheck(detectedClaudeCodeVersion: string | undef
       : 'not detected (claude not on PATH)',
     required: false,
   };
-}
-
-function isLocalEndpointUrl(rawUrl: string): boolean {
-  let host: string;
-  try {
-    host = new URL(rawUrl).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local')) return true;
-  if (bare === '::1' || bare === '0.0.0.0' || bare === '::') return true;
-  if (/^127\./.test(bare)) return true;
-  if (/^10\./.test(bare)) return true;
-  if (/^192\.168\./.test(bare)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(bare)) return true;
-  return false;
 }
 
 export interface OpenAICompatCheckStatus {

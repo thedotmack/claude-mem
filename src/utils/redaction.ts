@@ -303,6 +303,37 @@ export const GENERIC_REDACTION_PATTERNS: RedactionPattern[] = [
 const MAX_INPUT_CHARS = 1024 * 1024;
 export const OVERSIZE_MARKER = "<redacted type='oversize'/>";
 
+// redactSensitive runs once per captured field (the tag-stripping choke
+// point) and once per string in a structured payload, so custom patterns are
+// compiled once per regex source rather than on every call, and a pattern
+// that does not compile (or has no name) warns once instead of on every field
+// until settings.json is fixed. Same approach as CLAUDE_MEM_SKIP_BASH_PATTERNS
+// (src/shared/shell-command-skip.ts). A cached `null` marks an invalid regex.
+// Entries are added only per distinct pattern source written into settings.
+const customPatternCache = new Map<string, RegExp | null>();
+const warnedCustomPatterns = new Set<string>();
+
+function warnCustomPatternOnce(key: string, warn: () => void): void {
+  if (warnedCustomPatterns.has(key)) return;
+  warnedCustomPatterns.add(key);
+  warn();
+}
+
+function compileCustomPattern(name: string, source: string): RegExp | null {
+  const cached = customPatternCache.get(source);
+  if (cached !== undefined) return cached;
+  let compiled: RegExp | null = null;
+  try {
+    compiled = new RegExp(source, 'g');
+  } catch (error) {
+    warnCustomPatternOnce(`invalid\0${source}`, () =>
+      logger.warn('REDACT', `custom pattern "${name}" is not a valid regex, so nothing is being redacted for it`, { name },
+        error instanceof Error ? error : new Error(String(error))));
+  }
+  customPatternCache.set(source, compiled);
+  return compiled;
+}
+
 export function redactSensitive(input: string, config: RedactionConfig): RedactionResult {
   if (!config.enabled || input.length === 0) {
     return { redacted: input, counts: {}, oversize: false };
@@ -322,14 +353,12 @@ export function redactSensitive(input: string, config: RedactionConfig): Redacti
   const compiledCustom: RedactionPattern[] = [];
   for (const cp of config.customPatterns ?? []) {
     if (!cp.name || cp.name.length === 0) {
-      logger.warn('REDACT', 'custom pattern skipped: missing name', undefined, { pattern: cp });
+      warnCustomPatternOnce(`nameless\0${cp.regex}`, () =>
+        logger.warn('REDACT', 'custom pattern has no name, so nothing is being redacted for it', undefined, { pattern: cp }));
       continue;
     }
-    try {
-      compiledCustom.push({ name: cp.name, regex: new RegExp(cp.regex, 'g') });
-    } catch (error) {
-      logger.warn('REDACT', 'custom pattern skipped: invalid regex', { name: cp.name }, error instanceof Error ? error : new Error(String(error)));
-    }
+    const regex = compileCustomPattern(cp.name, cp.regex);
+    if (regex) compiledCustom.push({ name: cp.name, regex });
   }
 
   const allPatterns: RedactionPattern[] = [
@@ -377,20 +406,25 @@ interface RedactionSettings {
   [key: string]: string;
 }
 
-function safeParseCustomPatterns(raw: string): { name: string; regex: string }[] {
-  if (!raw || raw.trim() === '') return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      logger.warn('REDACT', 'CLAUDE_MEM_REDACT_CUSTOM_PATTERNS is not a JSON array, ignoring');
+// settings.json is hand-edited JSON, so the patterns may be saved as a JSON
+// array as well as the JSON text of one (an env override is always text).
+function safeParseCustomPatterns(raw: unknown): { name: string; regex: string }[] {
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return [];
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      logger.warn('REDACT', 'failed to parse CLAUDE_MEM_REDACT_CUSTOM_PATTERNS as JSON',
+        undefined, error instanceof Error ? error : new Error(String(error)));
       return [];
     }
-    return parsed.filter((p) => p && typeof p.name === 'string' && typeof p.regex === 'string');
-  } catch (error) {
-    logger.warn('REDACT', 'failed to parse CLAUDE_MEM_REDACT_CUSTOM_PATTERNS as JSON',
-      undefined, error instanceof Error ? error : new Error(String(error)));
+  }
+  if (!Array.isArray(parsed)) {
+    logger.warn('REDACT', 'CLAUDE_MEM_REDACT_CUSTOM_PATTERNS is not a JSON array, ignoring');
     return [];
   }
+  return parsed.filter((p) => p && typeof p.name === 'string' && typeof p.regex === 'string');
 }
 
 export function loadRedactionConfig(settings: Partial<RedactionSettings>): RedactionConfig {
@@ -614,6 +648,8 @@ export function redactJsonStrings<T>(value: T, config: RedactionConfig = getReda
 
 // Test helper — resets the cache so unit tests can re-stub settings.
 export function _resetRedactionConfigCache(): void {
+  customPatternCache.clear();
+  warnedCustomPatterns.clear();
   cachedConfig = null;
   cacheStamp = 0;
   lastLoadedConfig = null;
