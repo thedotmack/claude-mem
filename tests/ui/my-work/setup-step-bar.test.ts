@@ -215,6 +215,19 @@ describe('setup checkout', () => {
     expect(html).not.toContain('$30');
   });
 
+  it('keeps an independent monthly trial available without a device code', () => {
+    const setupFlowId = '11111111-1111-4111-8111-111111111111';
+    for (const [checkout, installerStopped] of [[null, false], [{ state: 'failed', error: 'Device service unavailable' }, true]] as const) {
+      const html = app.renderCheckout(checkout, false, { installerStopped, setupFlowId });
+      expect(html).toContain('Start your trial without connecting this computer');
+      expect(html).toContain('https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&amp;flow=account_first&amp;trial_entry=installer_terminal&amp;setup_flow_id=' + setupFlowId);
+    }
+    expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { cloudSyncOffer: 'cloud_sync_annual' })).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { legacyHosted: true })).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { setupFlowId: 'invalid' })).not.toContain('setup_flow_id=');
+  });
+
   it('discloses the annual charge now and keeps saved bundled choices compatible', () => {
     const annual = app.renderCheckout(null, false, { cloudSyncOffer: 'cloud_sync_annual' });
     expect(annual).toContain('Due today</dt><dd>$99');
