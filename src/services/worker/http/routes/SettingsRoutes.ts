@@ -38,6 +38,13 @@ const SECRET_SETTING_KEYS = new Set<string>([
   'CLAUDE_MEM_GEMINI_API_KEYS',
   'CLAUDE_MEM_OPENROUTER_API_KEYS',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
+  // The profile registry can receive a credential pasted into a profile, and
+  // the selectors can receive one pasted as a name. The parser drops unknown
+  // profile fields at use time, but this unauthenticated GET reads settings.json
+  // directly, so the raw values must be masked here too.
+  'CLAUDE_MEM_OPENAI_COMPAT_PROFILES',
+  'CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE',
   'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
   'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
   'CLAUDE_MEM_CHROMA_API_KEY',
