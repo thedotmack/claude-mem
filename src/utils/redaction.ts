@@ -406,20 +406,25 @@ interface RedactionSettings {
   [key: string]: string;
 }
 
-function safeParseCustomPatterns(raw: string): { name: string; regex: string }[] {
-  if (!raw || raw.trim() === '') return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      logger.warn('REDACT', 'CLAUDE_MEM_REDACT_CUSTOM_PATTERNS is not a JSON array, ignoring');
+// settings.json is hand-edited JSON, so the patterns may be saved as a JSON
+// array as well as the JSON text of one (an env override is always text).
+function safeParseCustomPatterns(raw: unknown): { name: string; regex: string }[] {
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    if (raw.trim() === '') return [];
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      logger.warn('REDACT', 'failed to parse CLAUDE_MEM_REDACT_CUSTOM_PATTERNS as JSON',
+        undefined, error instanceof Error ? error : new Error(String(error)));
       return [];
     }
-    return parsed.filter((p) => p && typeof p.name === 'string' && typeof p.regex === 'string');
-  } catch (error) {
-    logger.warn('REDACT', 'failed to parse CLAUDE_MEM_REDACT_CUSTOM_PATTERNS as JSON',
-      undefined, error instanceof Error ? error : new Error(String(error)));
+  }
+  if (!Array.isArray(parsed)) {
+    logger.warn('REDACT', 'CLAUDE_MEM_REDACT_CUSTOM_PATTERNS is not a JSON array, ignoring');
     return [];
   }
+  return parsed.filter((p) => p && typeof p.name === 'string' && typeof p.regex === 'string');
 }
 
 export function loadRedactionConfig(settings: Partial<RedactionSettings>): RedactionConfig {

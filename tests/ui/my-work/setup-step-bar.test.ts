@@ -215,6 +215,19 @@ describe('setup checkout', () => {
     expect(html).not.toContain('$30');
   });
 
+  it('keeps an independent monthly trial available without a device code', () => {
+    const setupFlowId = '11111111-1111-4111-8111-111111111111';
+    for (const [checkout, installerStopped] of [[null, false], [{ state: 'failed', error: 'Device service unavailable' }, true]] as const) {
+      const html = app.renderCheckout(checkout, false, { installerStopped, setupFlowId });
+      expect(html).toContain('Start your trial without connecting this computer');
+      expect(html).toContain('https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&amp;flow=account_first&amp;trial_entry=installer_terminal&amp;setup_flow_id=' + setupFlowId);
+    }
+    expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { cloudSyncOffer: 'cloud_sync_annual' })).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { legacyHosted: true })).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { setupFlowId: 'invalid' })).not.toContain('setup_flow_id=');
+  });
+
   it('discloses the annual charge now and keeps saved bundled choices compatible', () => {
     const annual = app.renderCheckout(null, false, { cloudSyncOffer: 'cloud_sync_annual' });
     expect(annual).toContain('Due today</dt><dd>$99');
@@ -341,7 +354,7 @@ describe('setup tool marks', () => {
     ['openclaw', 'OpenClaw'], ['windsurf', 'Windsurf'], ['t3code', 'T3 Code'], ['kimi', 'Kimi Code'], ['devin', 'Devin CLI / Desktop'],
     ['cursor', 'Cursor'], ['grok-bot', 'Grok Bot'], ['copilot-cli', 'Copilot CLI'], ['copilot-vscode', 'Copilot in VS Code'], ['omp', 'OMP'], ['hermes', 'Hermes Agent'], ['pi', 'Pi'],
     ['dsh', 'DeepSeek Harness'], ['goose', 'Goose'], ['roo-code', 'Roo Code'], ['warp', 'Warp'], ['zed', 'Zed'],
-    ['zcode', 'ZCode'], ['mcode', 'MiniMax Code'], ['muse-code', 'Muse Code'], ['atomcode', 'AtomCode'],
+    ['zcode', 'ZCode'], ['kiro', 'Kiro'], ['mcode', 'MiniMax Code'], ['muse-code', 'Muse Code'], ['atomcode', 'AtomCode'],
   ];
   const SAME_TOOL = [['codex', 'codex-cli'], ['antigravity', 'antigravity-cli']];
   const mark = (id: string, name: string) => app.renderMark(id, name).replace(/data:[^"]+/, (uri: string) => `image:${uri.length}:${uri.slice(-24)}`);
