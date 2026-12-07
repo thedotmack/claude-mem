@@ -1,5 +1,5 @@
 import { ChildProcess, spawnSync } from 'child_process';
-import { spawnHidden } from '../shared/spawn.js';
+import { commandInvocation, spawnHidden } from '../shared/spawn.js';
 import { existsSync, readFileSync } from 'fs';
 import path from 'path';
 import { logger } from '../utils/logger.js';
@@ -952,6 +952,19 @@ export function normalizeSpawnSdkCwd(sessionDbId: number): string {
  */
 export const STANDALONE_SDK_PROCESS_TYPE = 'sdk-standalone';
 
+/**
+ * How to start an SDK child. A `.cmd`/`.bat` shim cannot be spawned directly on
+ * Windows, so it runs through cmd.exe with every argument quoted; a native
+ * executable is spawned directly. Extracted so the quoting policy is testable.
+ */
+export function buildSdkSpawnInvocation(
+  command: string,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): { command: string; args: string[]; windowsVerbatimArguments: boolean } {
+  return commandInvocation(command, args, platform);
+}
+
 export function spawnSdkProcess(
   sessionDbId: number,
   options: SpawnSdkOptions,
@@ -959,7 +972,6 @@ export function spawnSdkProcess(
 ): { process: SpawnedSdkProcess; pid: number; pgid: number } | null {
   const registry = getProcessRegistry();
 
-  const useCmdWrapper = process.platform === 'win32' && options.command.endsWith('.cmd');
   const env = sanitizeEnv(options.env ?? process.env);
   const filteredArgs = normalizeSpawnSdkArgs(options.args, options.extraArgs);
   const cwd = normalizeSpawnSdkCwd(sessionDbId);
@@ -975,23 +987,18 @@ export function spawnSdkProcess(
   }
 
   const isWin = process.platform === 'win32';
-  const child = useCmdWrapper
-    ? spawnHidden('cmd.exe', ['/d', '/c', options.command, ...filteredArgs], {
-        cwd,
-        env,
-        detached: !isWin,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        signal: options.signal,
-        windowsHide: true,
-      })
-    : spawnHidden(options.command, filteredArgs, {
-        cwd,
-        env,
-        detached: !isWin,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        signal: options.signal,
-        windowsHide: true,
-      });
+  // commandInvocation() routes a .cmd/.bat shim through cmd.exe with per-arg
+  // quoting (and windowsVerbatimArguments); a native binary spawns directly.
+  const invocation = buildSdkSpawnInvocation(options.command, filteredArgs);
+  const child = spawnHidden(invocation.command, invocation.args, {
+    cwd,
+    env,
+    detached: !isWin,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    signal: options.signal,
+    windowsHide: true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+  });
 
   child.on('error', (err: Error) => {
     logger.warn('SDK_SPAWN', `[session-${sessionDbId}] child emitted error event`, {

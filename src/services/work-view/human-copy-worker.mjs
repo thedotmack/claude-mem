@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, rename, appendFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { createHumanCopyInput, humanCopyFingerprint, validateHumanCopy, HUMAN_COPY_INSTRUCTIONS } from './human-copy.mjs';
-import { endpointRejectsReasoningField, isUnknownReasoningParameter, rememberEndpointRejectsReasoningField } from '../worker/reasoning-budget.js';
+import { endpointRejectsReasoningField, endpointRejectsTemperature, isTemperatureRejection, isUnknownReasoningParameter, rememberEndpointRejectsReasoningField, rememberEndpointRejectsTemperature } from '../worker/reasoning-budget.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
 
 function fitText(value, limit) {
@@ -66,16 +66,23 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
   return async input => {
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    const withReasoning = sendReasoningOff && !endpointRejectsReasoningField(url);
-    let response = await send(withReasoning);
-    // Strict schemas (vLLM) 400 on the unknown `reasoning` field: remember the URL and resend once without it,
-    // as the observer does (OpenAICompatProvider). Any other refusal stands.
-    if (withReasoning && (response.status === 400 || response.status === 422)) {
+    let withReasoning = sendReasoningOff && !endpointRejectsReasoningField(url);
+    let withTemperature = !endpointRejectsTemperature(url, model);
+    let response = await send(withReasoning, withTemperature);
+    // Two schema refusals are resent once each without the field, as the observer does (OpenAICompatProvider):
+    // a fixed-temperature model (claude-haiku-5-5) that rejects `temperature`, remembered per URL and model, and a
+    // strict schema (vLLM) that rejects the unknown `reasoning` field, remembered per URL. Any other refusal stands.
+    // Each resend clears its own flag and is only taken while the flag is set, so at most two resends happen.
+    while (response.status === 400 || response.status === 422) {
       const text = await response.clone().text().catch(() => '');
-      if (isUnknownReasoningParameter(text)) {
+      if (withTemperature && isTemperatureRejection(text)) {
+        rememberEndpointRejectsTemperature(url, model);
+        withTemperature = false;
+      } else if (withReasoning && isUnknownReasoningParameter(text)) {
         rememberEndpointRejectsReasoningField(url);
-        response = await send(false);
-      }
+        withReasoning = false;
+      } else break;
+      response = await send(withReasoning, withTemperature);
     }
     if (!response.ok) {
       const error = new Error(`Summary request returned ${response.status}.`);
@@ -90,13 +97,13 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
     return { output, usage: data.usage ?? null, model: data.model ?? model, responseId: data.id ?? null,
       error: !content.trim() ? `No answer text (finish: ${data.choices?.[0]?.finish_reason || 'unknown'}).` : output === null ? 'Invalid summary JSON.' : null };
 
-    function send(includeReasoning) {
+    function send(includeReasoning, includeTemperature) {
       return fetchImpl(url, {
         method: 'POST', signal: AbortSignal.timeout(90000),
         headers,
         body: JSON.stringify({
           ...(fallbackModels.length ? { models: [model, ...fallbackModels] } : { model }),
-          stream: false, temperature: 0.15, max_tokens: 5000,
+          stream: false, ...(includeTemperature ? { temperature: 0.15 } : {}), max_tokens: 5000,
           ...(includeReasoning ? { reasoning: { enabled: false } } : {}),
           response_format: { type: 'json_object' },
           messages: [

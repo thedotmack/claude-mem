@@ -1434,6 +1434,12 @@ describe('Chroma embedding function default', () => {
   });
 });
 
+describe('Chroma observation fact mode default', () => {
+  it('keeps one document per fact so existing installs are unchanged', () => {
+    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_FACT_MODE).toBe('separate');
+  });
+});
+
 describe('embedding model default', () => {
   it('keeps all-MiniLM-L6-v2, the model Chroma embeds with', () => {
     expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_EMBEDDING_MODEL).toBe('all-MiniLM-L6-v2');

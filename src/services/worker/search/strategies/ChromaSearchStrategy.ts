@@ -44,7 +44,7 @@ export class ChromaSearchStrategy {
     };
   }
 
-  async search(options: StrategySearchOptions): Promise<StrategySearchResult> {
+  async search(options: StrategySearchOptions, deadlineMs?: number): Promise<StrategySearchResult> {
     const {
       query,
       searchType = 'all',
@@ -82,7 +82,7 @@ export class ChromaSearchStrategy {
       obsType, concepts, files, orderBy, limit, offset, project,
       projects: readKeys.length > 0 ? readKeys : undefined,
       platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow
-    });
+    }, deadlineMs);
   }
 
   private async executeChromaSearch(
@@ -104,7 +104,8 @@ export class ChromaSearchStrategy {
       dateRange?: DateRange;
       ignoreDefaultRecencyWindow: boolean;
       keepCandidateWindow: boolean;
-    }
+    },
+    deadlineMs?: number
   ): Promise<StrategySearchResult> {
     const offset = Number(options.offset);
     const limit = Number(options.limit);
@@ -134,7 +135,7 @@ export class ChromaSearchStrategy {
     // Every widening step and filtered retry shares one deadline, so a slow
     // first read cannot leave a later one running past the caller's budget;
     // when it runs out, the search falls back to SQLite/FTS5 as a whole.
-    const deadline = Date.now() + CHROMA_SEARCH_BUDGET_MS;
+    const deadline = Math.min(deadlineMs ?? Infinity, Date.now() + CHROMA_SEARCH_BUDGET_MS);
 
     while (true) {
       const progress: ChromaQueryProgress = {};

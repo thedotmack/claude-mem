@@ -1,13 +1,13 @@
 import * as fs from "fs/promises";
 import * as path from "path";
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
 import * as os from "os";
 import { SettingsDefaultsManager } from "../../src/shared/SettingsDefaultsManager.js";
 import { DATA_DIR, USER_SETTINGS_PATH } from "../../src/shared/paths.js";
 import { formatHostForUrl } from "../../src/shared/worker-url.js";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface SystemDiagnostics {
   versions: {
@@ -176,6 +176,21 @@ async function getDatabaseInfo(
   }
 }
 
+const TABLE_COUNTS_QUERY =
+  "SELECT " +
+  "(SELECT COUNT(*) FROM observations) AS observations, " +
+  "(SELECT COUNT(*) FROM sessions) AS sessions, " +
+  "(SELECT COUNT(*) FROM session_summaries) AS summaries;";
+
+/**
+ * The sqlite3 argv for the table counts. The database path is one argv entry,
+ * so a data directory containing quotes or shell metacharacters can neither
+ * break the command nor be interpreted by a shell.
+ */
+export function sqliteCountsInvocation(dbPath: string): { file: string; args: string[] } {
+  return { file: "sqlite3", args: [dbPath, TABLE_COUNTS_QUERY] };
+}
+
 async function getTableCounts(
   dataDir: string
 ): Promise<{ observations: number; sessions: number; summaries: number } | undefined> {
@@ -183,13 +198,8 @@ async function getTableCounts(
     const dbPath = path.join(dataDir, "claude-mem.db");
     await fs.stat(dbPath);
 
-    const query =
-      "SELECT " +
-      "(SELECT COUNT(*) FROM observations) AS observations, " +
-      "(SELECT COUNT(*) FROM sessions) AS sessions, " +
-      "(SELECT COUNT(*) FROM session_summaries) AS summaries;";
-
-    const { stdout } = await execAsync(`sqlite3 "${dbPath}" "${query}"`);
+    const invocation = sqliteCountsInvocation(dbPath);
+    const { stdout } = await execFileAsync(invocation.file, invocation.args);
     const parts = stdout.trim().split("|");
     if (parts.length === 3) {
       return {
