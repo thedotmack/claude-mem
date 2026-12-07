@@ -119,6 +119,10 @@ export class RateLimitStore {
   private entries = new Map<RateLimitBucketKey, RateLimitEntry>();
   // Telemetry deduplication survives display-only unified-window refreshes.
   private rejections = new Map<RateLimitBucketKey, RateLimitInfo>();
+  // Which set() call last wrote each bucket. observedAt is wall-clock ms, so two
+  // events in the same millisecond would look simultaneous; this keeps them ordered.
+  private writeOrder = new Map<RateLimitBucketKey, number>();
+  private writeCount = 0;
 
   /**
    * Record a rate-limit info snapshot. Last-write-wins per bucket key.
@@ -133,6 +137,7 @@ export class RateLimitStore {
     const key: RateLimitBucketKey = info.rateLimitType ?? 'default';
     const previousRejection = this.rejections.get(key);
     const observedAt = Date.now();
+    const writeSeq = ++this.writeCount;
     const { windows: unified, malformed: malformedWindows } = readUnifiedWindows(unifiedWindows);
 
     // Other windows: refresh fields the unified snapshot actually reports.
@@ -166,6 +171,7 @@ export class RateLimitStore {
         ...(info.profile !== undefined ? { profile: info.profile } : {}),
         observedAt,
       });
+      this.writeOrder.set(window, writeSeq);
       const rejectedWindow = this.rejections.get(window);
       if (
         rejectedWindow &&
@@ -187,6 +193,7 @@ export class RateLimitStore {
       observedAt,
     };
     this.entries.set(key, merged);
+    this.writeOrder.set(key, writeSeq);
     // Compare the merged entry, so a resetsAt that only arrives via
     // unifiedWindows still dedupes repeated rejections.
     const newRejection = isNewRejection(previousRejection, merged);
@@ -201,6 +208,16 @@ export class RateLimitStore {
       this.rejections.delete(key);
     }
     return newRejection;
+  }
+
+  /**
+   * True when bucket `earlier` was last written by an older set() call than
+   * bucket `later`. Unknown order (either never written) is false.
+   */
+  writtenBefore(earlier: RateLimitBucketKey, later: RateLimitBucketKey): boolean {
+    const earlierSeq = this.writeOrder.get(earlier);
+    const laterSeq = this.writeOrder.get(later);
+    return earlierSeq !== undefined && laterSeq !== undefined && earlierSeq < laterSeq;
   }
 
   /** Snapshot a single bucket, or undefined if not yet seen. */
@@ -249,6 +266,7 @@ export class RateLimitStore {
    */
   restoreForTesting(key: RateLimitBucketKey, entry: RateLimitEntry | undefined): void {
     this.rejections.delete(key);
+    this.writeOrder.delete(key);
     if (entry) {
       this.entries.set(key, entry);
       if (entry.status === 'rejected') this.rejections.set(key, entry);
@@ -538,11 +556,18 @@ export function shouldAbortForQuota(
 
   // When Claude can bill extra usage, the included windows may all be full
   // on a payable request. The paid window still has its own limit and reserve.
-  const windows: readonly RateLimitWindow[] =
-    settings.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE === 'true' && permitsExtraUsage(options.currentEvent)
-      ? ['overage']
-      : GUARDED_WINDOWS;
+  const allowExtraUsage =
+    settings.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE === 'true' && permitsExtraUsage(options.currentEvent);
+  const windows: readonly RateLimitWindow[] = allowExtraUsage ? ['overage'] : GUARDED_WINDOWS;
+  // Only an `overage` event replaces the stored overage entry, so a refusal
+  // stored before a top-up would block every later turn until a restart. A
+  // current event of another window that confirms extra usage supersedes an
+  // overage refusal written before it. The overage threshold still applies.
+  const currentBucket: RateLimitBucketKey = options.currentEvent?.rateLimitType ?? 'default';
+  const overageRefusalSuperseded =
+    allowExtraUsage && currentBucket !== 'overage' && store.writtenBefore('overage', currentBucket);
   for (const window of windows) {
+    if (window === 'overage' && overageRefusalSuperseded) continue;
     const entry = liveEntry(window);
     const rejection = entry && providerRejection(window, entry, options);
     if (rejection) return rejection;

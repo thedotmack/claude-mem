@@ -702,6 +702,23 @@ describe('shouldAbortForQuota — configurable thresholds', () => {
     expect(check()).toMatchObject({ window: 'overage', pause: { kind: 'quota_exhausted' } });
   });
 
+  it('a current event that confirms extra usage supersedes an overage refusal stored before it', () => {
+    // Only an `overage` event replaces the stored overage entry: without this,
+    // a refusal from before a top-up blocked every turn until a restart.
+    const store = freshStore();
+    store.set({ rateLimitType: 'overage', status: 'rejected' });
+    const currentEvent: RateLimitInfo = { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'allowed' };
+    store.set(currentEvent);
+    const check = () => shouldAbortForQuota(cliAuth, store, FIXED_NOW, undefined, { currentEvent });
+
+    expect(check().abort).toBe(true);
+    process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'true';
+    expect(check().abort).toBe(false);
+    // An overage refusal that arrives after the event still stops the observer.
+    store.set({ rateLimitType: 'overage', status: 'rejected' });
+    expect(check()).toMatchObject({ window: 'overage', pause: { kind: 'quota_exhausted' } });
+  });
+
   describe('saved in settings.json', () => {
     // The data dir is shared by the whole run, so leave the file as it was.
     let savedSettings: string | null = null;
