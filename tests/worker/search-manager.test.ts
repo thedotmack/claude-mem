@@ -133,6 +133,43 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     expect(text.indexOf('### Jan 6')).toBeLessThan(text.indexOf('### Jan 4'));
   });
 
+  it('keeps chronological text search in date order when the same file recurs', async () => {
+    const { FormattingService } = await import('../../src/services/worker/FormattingService.js');
+    const { ModeManager } = await import('../../src/services/domain/ModeManager.js');
+    ModeManager.getInstance().loadMode('code');
+    const store = new SessionStore(':memory:');
+    try {
+      const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), {} as any);
+      const insert = store.db.prepare(`
+        INSERT INTO observations (memory_session_id, project, type, title, files_modified, created_at, created_at_epoch)
+        VALUES (?, 'search-project', 'feature', ?, ?, ?, ?)
+      `);
+      const sessionId = store.createSDKSession('search-content', 'search-project', 'Search fixture');
+      store.updateMemorySessionId(sessionId, 'search-memory');
+      for (const [hour, title, file] of [
+        [10, 'First revision', 'src/a.ts'],
+        [11, 'Related revision', 'src/b.ts'],
+        [12, 'Final revision', 'src/a.ts'],
+        [13, 'Follow-up revision', 'src/a.ts'],
+      ] as const) {
+        const createdAt = new Date(2026, 0, 4, hour);
+        insert.run('search-memory', title, JSON.stringify([file]), createdAt.toISOString(), createdAt.getTime());
+      }
+
+      const ascend = await manager.search({ project: 'search-project', orderBy: 'date_asc', limit: '4' });
+      const descend = await manager.search({ project: 'search-project', orderBy: 'date_desc', limit: '4' });
+      const revisions = (result: typeof ascend) => result.content[0].text.match(/\b(?:First|Related|Final|Follow-up) revision\b/g);
+      expect(revisions(ascend)).toEqual(['First revision', 'Related revision', 'Final revision', 'Follow-up revision']);
+      expect(revisions(descend)).toEqual(['Follow-up revision', 'Final revision', 'Related revision', 'First revision']);
+      // Adjacent rows for the same file still share a heading and table.
+      const contiguous = await manager.search({ project: 'search-project', orderBy: 'date_desc', limit: '2' });
+      expect(revisions(contiguous)).toEqual(['Follow-up revision', 'Final revision']);
+      expect(contiguous.content[0].text.match(/\*\*src\/a\.ts\*\*/g)).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+
   it('keeps Chroma at its candidate batch, hydrates in the requested date order, and adds FTS matches selected by date', async () => {
     const getObservationsByIds = mock(() => []);
     const getSessionSummariesByIds = mock(() => []);

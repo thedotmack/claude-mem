@@ -71,8 +71,15 @@ curl -X POST http://127.0.0.1:$WORKER_PORT/api/processing \
 | `lastSuccessfulStoreAt` | Last time an observation was stored, or `null` |
 | `abandonedStallSessions` | Sessions the response-stall pacer abandoned, with the messages they hold |
 | `expiredObserverInputs` | Live inputs discarded by expiry over this worker's lifetime |
+| `evictedParkedObserverInputs` | Parked inputs evicted to make room for live ones over this worker's lifetime |
+| `skippedFullBufferObserverInputs` | Live inputs rejected because the buffer was full over this worker's lifetime |
+| `discardedObserverInputs` | Live inputs explicitly discarded over this worker's lifetime |
+| `expiredObserverInputsTotal`, `evictedParkedObserverInputsTotal`, `skippedFullBufferObserverInputsTotal`, `discardedObserverInputsTotal` | The same four counters accumulated across restarts in `observer-loss.json` |
+| `lastInputLossAt`, `lastInputLossKind` | When the most recent loss happened and which kind it was |
 
-`expiredObserverInputs` and `abandonedStallSessions` are the honest signal that a burst outran the observer. Expired work is never replayed.
+`expiredObserverInputs` and `abandonedStallSessions` are the honest signal that a burst outran the observer. The `*Total` fields survive restarts, so a green health check cannot hide losses recorded before the current worker started. Expired and discarded work is never replayed.
+
+A graceful restart gives accepted live work at most half of the platform graceful-shutdown deadline to finish. A timeout aborts the generator and counts the remaining unclaimed inputs as discarded before teardown; claimed in-flight work is left to its bounded exit, and parked batches stay visible in the end-of-session log. A teardown that reaches the deadline first cannot undo the already-persisted unclaimed count. `stop` is the shutdown path without a drain, but it still runs the normal graceful shutdown (HTTP close, sessions, DB, supervisor); it is not a force-kill.
 
 ## What Recovery Can and Cannot Do
 
@@ -83,7 +90,7 @@ curl -X POST http://127.0.0.1:$WORKER_PORT/api/processing \
 **Cannot:**
 - Replay inputs discarded by quota or authentication pauses.
 - Replay inputs that expired out of the in-memory buffer.
-- Recover inputs that were buffered when the worker crashed or restarted; the buffer does not survive a process exit.
+- Recover inputs that were buffered when the worker crashed or an interrupted drain gave up; the RAM buffer does not survive a process exit.
 - Reconstruct reducer state from a last observation ID, a delivery receipt, or a pending fragment.
 
 If an input was discarded, the transcript remains on disk and can be reviewed manually, but claude-mem will not replay it on its own.

@@ -4,6 +4,14 @@ import { createHash } from 'crypto';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenAICompatPreset, type OpenAICompatPreset } from '../../shared/openai-compat-presets.js';
+import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
+import {
+  describeProfileKeySelectionProblem,
+  MAX_PROFILE_NAME_LENGTH,
+  parseOpenAICompatProfiles,
+  selectProfileKeys,
+} from '../../shared/openai-compat-profiles.js';
+import { redactUserinfo } from '../../shared/openai-compat-session-endpoints.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
 import { normalizeEndpointForScope, resolveQuotaCooldownMs } from '../../shared/quota-cooldown.js';
 import { logger } from '../../utils/logger.js';
@@ -36,6 +44,9 @@ export interface FailoverTargetConfig {
   requiresApiKey: boolean;
   sessionEndpointProvider?: string;
   failoverSecondary?: boolean;
+  profileName?: string;
+  profileKeyIndexes?: readonly number[];
+  extraBody?: Record<string, unknown>;
 }
 
 interface TargetCooldownEntry {
@@ -92,6 +103,45 @@ function parseKeyList(single: string | undefined, multi: string | undefined): st
 }
 
 let lastWarnedFallbackModelList: string | null = null;
+const warnedFallbackProfileKeys = new Set<string>();
+const MAX_FALLBACK_PROFILE_WARNING_KEYS = 32; // Bounds deduped fallback-profile warning cache so malformed configs cannot grow memory unboundedly.
+
+function warnFallbackProfileOnce(key: string, message: string): void {
+  if (warnedFallbackProfileKeys.has(key)) return;
+  warnedFallbackProfileKeys.add(key);
+  if (warnedFallbackProfileKeys.size > MAX_FALLBACK_PROFILE_WARNING_KEYS) {
+    const oldest = warnedFallbackProfileKeys.values().next().value;
+    if (oldest !== undefined) warnedFallbackProfileKeys.delete(oldest);
+  }
+  logger.warn('SDK', message);
+}
+
+/** Hash the raw registry so a credential pasted into it never sits in the warning cache. */
+function parsedProfilesWarningKey(rawProfiles: string): string {
+  return `profiles:${createHash('sha256').update(rawProfiles).digest('hex').slice(0, 16)}`;
+}
+
+/** Bound and redact an operator-supplied profile selector before it reaches a log line. */
+function profileRefForLog(raw: string): string {
+  const redacted = redactUserinfo(raw);
+  return redacted.length > MAX_PROFILE_NAME_LENGTH
+    ? `${redacted.slice(0, MAX_PROFILE_NAME_LENGTH)}...`
+    : redacted;
+}
+
+function sameKeyIdentity(
+  primary: FailoverTargetConfig,
+  fallbackKeyIndexes: readonly number[] | undefined,
+  fallbackKeys: readonly string[],
+): boolean {
+  if (primary.profileKeyIndexes && fallbackKeyIndexes) {
+    const a = [...primary.profileKeyIndexes].sort((x, y) => x - y);
+    const b = [...fallbackKeyIndexes].sort((x, y) => x - y);
+    return a.length === b.length && a.every((v, idx) => v === b[idx]);
+  }
+  return primary.apiKeys.length === fallbackKeys.length
+    && primary.apiKeys.every((v, idx) => v === fallbackKeys[idx]);
+}
 
 export function parseOpenAICompatFallbackModels(raw: string | undefined, primaryModel?: string): string[] {
   if (!raw) return [];
@@ -114,7 +164,95 @@ export function parseOpenAICompatFallbackModels(raw: string | undefined, primary
   return out;
 }
 
-export function resolveOpenAICompatFallbackConfig(settings: SettingsDefaults): FailoverTargetConfig | null {
+export function resolveOpenAICompatFallbackConfig(
+  settings: SettingsDefaults,
+  primary?: FailoverTargetConfig,
+): FailoverTargetConfig | null {
+  const fallbackProfileName = settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE?.trim() ?? '';
+  if (fallbackProfileName) {
+    const rawProfiles = settings.CLAUDE_MEM_OPENAI_COMPAT_PROFILES ?? '';
+    const parsed = parseOpenAICompatProfiles(rawProfiles);
+    if (parsed.warning) {
+      warnFallbackProfileOnce(parsedProfilesWarningKey(rawProfiles), parsed.warning);
+    }
+    const profile = parsed.profiles.get(fallbackProfileName);
+    if (!profile) {
+      warnFallbackProfileOnce(
+        `unknown:${profileRefForLog(fallbackProfileName)}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE names unknown profile "${profileRefForLog(fallbackProfileName)}"; fallback disabled`,
+      );
+      return null;
+    }
+
+    if (primary?.profileName && primary.profileName === profile.name) {
+      warnFallbackProfileOnce(
+        `self-name:${profile.name}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" matches CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE; refusing self-failover`,
+      );
+      return null;
+    }
+
+    const preset = resolveOpenAICompatPreset(profile.preset);
+    const rawBaseUrl = profile.baseUrl || preset.baseUrl;
+    if (!rawBaseUrl) return null;
+    const apiUrl = resolveOpenRouterChatCompletionsUrl(rawBaseUrl);
+    if (!apiUrl) return null;
+    const model = profile.model || preset.defaultModel;
+    if (!model) return null;
+
+    const requiresApiKey = profile.baseUrl ? !isLocalFallbackUrl(apiUrl) : preset.requiresApiKey;
+    const pool = configuredOpenAICompatKeyPool(settings);
+    // A fallback profile receives only the pool positions it names. Unlike a
+    // primary profile it never takes a one-key pool by default: that key belongs
+    // to the primary vendor, and the flat fallback never inherits it either.
+    let rawKeys: string[] = [];
+    if (profile.keyIndexes) {
+      const selection = selectProfileKeys(pool, profile.keyIndexes);
+      rawKeys = selection.keys;
+      if (selection.problem) {
+        warnFallbackProfileOnce(
+          `key-${selection.problem}:${profile.name}:${pool.length}`,
+          `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" ${describeProfileKeySelectionProblem(selection.problem, pool.length)}`,
+        );
+      }
+    } else if (pool.length > 0) {
+      warnFallbackProfileOnce(
+        `key-omitted:${profile.name}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" names no keyIndexes; a fallback profile never inherits the primary key`,
+      );
+    }
+
+    const filteredKeys = keysForEndpoint(apiUrl, rawKeys);
+    if (requiresApiKey && filteredKeys.length === 0) {
+      return null;
+    }
+
+    if (
+      primary
+      && normalizeEndpointForScope(apiUrl) === normalizeEndpointForScope(primary.apiUrl)
+      && sameKeyIdentity(primary, profile.keyIndexes, filteredKeys)
+    ) {
+      warnFallbackProfileOnce(
+        `self-endpoint:${profile.name}:${normalizeEndpointForScope(apiUrl)}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" resolves to the same endpoint and key binding as primary; refusing self-failover`,
+      );
+      return null;
+    }
+
+    return {
+      apiKey: filteredKeys[0] ?? '',
+      apiKeys: filteredKeys,
+      model,
+      apiUrl,
+      preset,
+      requiresApiKey,
+      failoverSecondary: true,
+      profileName: profile.name,
+      ...(profile.keyIndexes ? { profileKeyIndexes: profile.keyIndexes } : {}),
+      ...(profile.extraBody ? { extraBody: { ...profile.extraBody } } : {}),
+    };
+  }
+
   const presetName = settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET?.trim() ?? '';
   const rawUrlSetting = settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL?.trim() ?? '';
   const modelSetting = settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL?.trim() ?? '';
@@ -241,6 +379,7 @@ export function clearFailoverTargetCooldown(apiUrl: string, model: string, keyPo
 
 export function resetFailoverTargetCooldownsForTesting(): void {
   targetCooldowns.clear();
+  warnedFallbackProfileKeys.clear();
 }
 
 export type FailoverHopDecision =
@@ -297,7 +436,7 @@ export function buildFailoverCandidates<T extends FailoverTargetConfig>(
   for (const model of fallbackModels) {
     candidates.push({ ...primary, model });
   }
-  const secondary = resolveOpenAICompatFallbackConfig(settings);
+  const secondary = resolveOpenAICompatFallbackConfig(settings, primary);
   if (secondary) {
     candidates.push(secondary as T);
   }
