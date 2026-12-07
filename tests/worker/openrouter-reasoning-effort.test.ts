@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
@@ -11,7 +11,9 @@ import {
   parseOpenRouterReasoningEffort,
   resolveOpenRouterConfig,
 } from '../../src/services/worker/OpenRouterProvider.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
+import { SETTINGS_SCHEMA } from '../../src/shared/settings-schema.js';
+import { settingVisible } from '../../src/ui/viewer/utils/settings-form.js';
 import { logger } from '../../src/utils/logger.js';
 import { OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT } from '../../src/services/worker/reasoning-budget.js';
 
@@ -240,28 +242,21 @@ describe('resolveOpenRouterConfig reads the reasoning effort', () => {
 });
 
 describe('the viewer reasoning-effort select', () => {
-  const modal = readFileSync('src/ui/viewer/components/ContextSettingsModal.tsx', 'utf-8');
-  // The field's label, as the dialog's FormField takes it.
-  const label = modal.indexOf("label={t('Reasoning effort')}");
-  const select = modal.slice(label, modal.indexOf('</select>', label));
-
   it('offers exactly the accepted values, defaulting to reasoning off', () => {
-    const values = [...select.matchAll(/<option value="([^"]*)"/g)].map(match => match[1]);
-    expect(values).toEqual(['', ...OPENROUTER_REASONING_EFFORTS]);
+    const field = SETTINGS_SCHEMA.CLAUDE_MEM_OPENROUTER_REASONING_EFFORT;
+    if (field.kind !== 'select') throw new Error('Expected a reasoning effort select');
+    expect(field.options.map(option => option.value)).toEqual(['', ...OPENROUTER_REASONING_EFFORTS]);
   });
 
   it('is hidden for the claude-mem observer, which sets its own reasoning policy', () => {
-    expect(label).toBeGreaterThan(-1);
-    const gate = modal.lastIndexOf('{!observerManagesBaseUrl && (', label);
-    expect(gate).toBeGreaterThan(-1);
-    expect(label - gate).toBeLessThan(200);
+    const settings = { CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1' };
+    expect(settingVisible('CLAUDE_MEM_OPENROUTER_REASONING_EFFORT', settings)).toBe(false);
+    expect(settingVisible('CLAUDE_MEM_OPENROUTER_REASONING_EFFORT', { ...settings, CLAUDE_MEM_OPENROUTER_BASE_URL: '' })).toBe(true);
   });
 });
 
 describe('the settings API validates the reasoning effort', () => {
-  const validate = (value: string) => (new SettingsRoutes({} as never) as unknown as {
-    validateSettings(settings: unknown): { valid: boolean; error?: string };
-  }).validateSettings({ CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: value });
+  const validate = (value: string) => validateSettings({ CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: value });
 
   it('accepts empty and the documented values', () => {
     for (const value of ['', 'none', 'minimal', 'low', 'medium', 'high']) expect(validate(value).valid).toBe(true);
@@ -270,6 +265,6 @@ describe('the settings API validates the reasoning effort', () => {
   it('rejects anything else with the allowed values', () => {
     const result = validate('turbo');
     expect(result.valid).toBe(false);
-    expect(result.error).toContain('none, minimal, low, medium, high');
+    if (!result.valid) expect(result.error).toContain('none, minimal, low, medium, high');
   });
 });

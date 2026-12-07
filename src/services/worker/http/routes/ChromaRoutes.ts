@@ -5,6 +5,7 @@ import { ChromaMcpManager } from '../../../sync/ChromaMcpManager.js';
 import { logger } from '../../../../utils/logger.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
+import type { ChromaStatus } from '../../../../shared/chroma-status.js';
 
 export class ChromaRoutes extends BaseRouteHandler {
   setupRoutes(app: express.Application): void {
@@ -23,7 +24,7 @@ export class ChromaRoutes extends BaseRouteHandler {
 
     if (!chromaEnabled) {
       res.json({
-        status: 'disabled',
+        status: 'disabled' satisfies ChromaStatus,
         connected: false,
         timestamp: new Date().toISOString(),
         details: 'Chroma is disabled via CLAUDE_MEM_CHROMA_ENABLED=false',
@@ -37,7 +38,7 @@ export class ChromaRoutes extends BaseRouteHandler {
 
     if (!deepEnabled) {
       res.json({
-        status: isHealthy ? 'healthy' : 'unhealthy',
+        status: (isHealthy ? 'healthy' : 'unhealthy') satisfies ChromaStatus,
         connected: isHealthy,
         timestamp: new Date().toISOString(),
         details: isHealthy ? 'chroma-mcp is responding to tool calls' : 'chroma-mcp health check failed',
@@ -47,7 +48,7 @@ export class ChromaRoutes extends BaseRouteHandler {
     }
 
     const probe = await chromaMcp.probeSemanticSearch();
-    const status = probe.ok ? 'healthy' : 'unhealthy';
+    const status: ChromaStatus = probe.ok ? 'healthy' : 'unhealthy';
 
     res.json({
       status,

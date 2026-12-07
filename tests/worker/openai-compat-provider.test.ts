@@ -14,20 +14,31 @@ import {
   resetServedModelsForTesting,
   resetSessionEndpointRoutingForTesting,
   resolveOpenAICompatConfig,
+  type OpenAICompatConfig,
 } from '../../src/services/worker/OpenAICompatProvider.js';
+import {
+  armFailoverTargetCooldown,
+  resetFailoverTargetCooldownsForTesting,
+} from '../../src/services/worker/openai-compat-failover.js';
 import { shouldRotateKey } from '../../src/shared/api-key-pool.js';
-import { DEFAULT_MODEL_DISABLED_CODE, HOST_MODEL_NOT_SERVED_CODE, OWN_MODEL_NOT_SERVED_CODE } from '../../src/services/worker/provider-errors.js';
+import {
+  ClassifiedProviderError,
+  DEFAULT_MODEL_DISABLED_CODE,
+  HOST_MODEL_NOT_SERVED_CODE,
+  OWN_MODEL_NOT_SERVED_CODE,
+  SESSION_ENDPOINT_REFUSED_CODE,
+} from '../../src/services/worker/provider-errors.js';
 import {
   OPENAI_COMPAT_PRESETS,
   resolveOpenAICompatPreset,
 } from '../../src/shared/openai-compat-presets.js';
 import { getSelectedProvider } from '../../src/services/worker/provider-dispatch.js';
 import { PaidSendBudget } from '../../src/services/worker/paid-send-budget.js';
-import { resetReasoningFieldRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
+import { isTemperatureRejection, resetReasoningFieldRejectionsForTesting, resetTemperatureRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
 import { markEndpointRefusesStreamingForTests, resetStreamingEndpointMemoryForTests } from '../../src/services/worker/streamed-chat-completion.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
-import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../../src/shared/SettingsDefaultsManager.js';
 import { logger } from '../../src/utils/logger.js';
 import { getQuotaCooldown, recordQuotaExhausted, resetQuotaCooldownsForTesting } from '../../src/shared/quota-cooldown.js';
 import type { ActiveSession, ConversationMessage } from '../../src/services/worker-types.js';
@@ -138,6 +149,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['llmtr', 'https://llmtr.com/v1', 'qwen/qwen3.8-flash'],
     ['synap', 'https://synap402.com/v1', 'qwen3-coder-30b'],
     ['nodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'],
+    ['ruapi', 'https://www.ruapi.ai/v1', 'deepseek-flash'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
@@ -1903,19 +1915,8 @@ describe('isOpenAICompatAvailable', () => {
   });
 });
 
-/**
- * The settings API validates CLAUDE_MEM_PROVIDER against a hardcoded list, and
- * the viewer POSTs the WHOLE settings object on every save (see
- * src/ui/viewer/hooks/useSettings.ts). A provider id missing from that list
- * therefore does not merely hide the option — it 400s every subsequent save
- * from the settings modal, including saves of unrelated fields. Adding a
- * provider id without adding it here is the regression these tests catch.
- */
 describe('settings API provider validation', () => {
-  const validate = (provider: string): { valid: boolean; error?: string } =>
-    (new SettingsRoutes({} as never) as unknown as {
-      validateSettings(settings: unknown): { valid: boolean; error?: string };
-    }).validateSettings({ CLAUDE_MEM_PROVIDER: provider });
+  const validate = (provider: string) => validateSettings({ CLAUDE_MEM_PROVIDER: provider });
 
   it('accepts every provider id dispatch can select', () => {
     for (const provider of ['claude', 'gemini', 'openrouter', 'openai-compatible']) {
@@ -1926,7 +1927,7 @@ describe('settings API provider validation', () => {
   it('still rejects an unknown provider id, and names openai-compatible when it does', () => {
     const result = validate('not-a-provider');
     expect(result.valid).toBe(false);
-    expect(result.error).toContain('openai-compatible');
+    expect(result).toMatchObject({ error: expect.stringContaining('openai-compatible') });
   });
 });
 
@@ -2646,6 +2647,45 @@ describe('openai-compatible requests follow the shared observer contract', () =>
     expect(result.content).toBe('ok');
   });
 
+  it('recognizes the temperature rejections real gateways send, and nothing else', () => {
+    // The issue's message (#6832), OpenAI's, and LiteLLM's newer form.
+    expect(isTemperatureRejection('claude-haiku-5-5 does not support non-default temperature')).toBe(true);
+    expect(isTemperatureRejection("Unsupported value: 'temperature' does not support 0.3 with this model. Only the default (1) value is supported.")).toBe(true);
+    expect(isTemperatureRejection('does not support temperature=0.5. Only temperature=1 is supported')).toBe(true);
+    // LiteLLM's generic form (BerriAI/litellm#5884, #52341, #44307).
+    expect(isTemperatureRejection("litellm.UnsupportedParamsError: anthropic does not support parameters: ['temperature'], for model=claude-sonnet-5-5")).toBe(true);
+    expect(isTemperatureRejection("openai does not support parameters: {'temperature': 1}, for model=o1-mini")).toBe(true);
+    expect(isTemperatureRejection("global.openai.gpt-5.6-sol doesn't support ['temperature', 'top_p'] while reasoning is active")).toBe(true);
+    // Other fields, and a range error, are not a temperature rejection.
+    expect(isTemperatureRejection("litellm.UnsupportedParamsError: anthropic does not support parameters: ['top_p'], for model=claude-sonnet-5-5")).toBe(false);
+    expect(isTemperatureRejection("doesn't support ['top_p'] while temperature is set")).toBe(false);
+    expect(isTemperatureRejection('temperature must be between 0 and 2')).toBe(false);
+  });
+
+  it('omits temperature after the model rejects a non-default value', async () => {
+    resetTemperatureRejectionsForTesting();
+    const fetchSpy = spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(reply({ error: {
+        message: 'claude-haiku-5-5 does not support non-default temperature',
+        type: 'invalid_request_error',
+      } }, 400))
+      .mockImplementation(() => Promise.resolve(reply({ choices: [{ message: { content: 'ok' } }] })));
+    spies.push(fetchSpy);
+
+    const result = await query([{ role: 'user', content: 'hi' }]);
+    expect(result.content).toBe('ok');
+
+    const [first, second] = sentBodies(fetchSpy);
+    expect(first.temperature).toBe(0.3);
+    expect(second.temperature).toBeUndefined();
+
+    // The rejection is remembered per endpoint+model: the next turn omits it
+    // without spending another 400.
+    await query([{ role: 'user', content: 'again' }]);
+    expect(sentBodies(fetchSpy).at(-1)?.temperature).toBeUndefined();
+    resetTemperatureRejectionsForTesting();
+  });
+
   /**
    * The mapped provider must reach the refusal through every
    * production classify call — the plain HTTP answer, a 200 error envelope and
@@ -3160,5 +3200,149 @@ describe('Telegram wrap-ups on the openai-compatible provider', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
     }
+  });
+});
+
+class FailoverHarnessProvider extends OpenAICompatProvider {
+  readonly calls: Array<{ url: string; model: string; key: string }> = [];
+  constructor(private readonly handler: (url: string, model: string, key: string) => Promise<{ content: string; servedModel?: string }>) {
+    super({} as never, {} as never);
+  }
+  public override getConfig(): OpenAICompatConfig { return super.getConfig(); }
+  protected override async queryChatCompletions(_h: ConversationMessage[], apiKey: string, _ps: number, config: OpenAICompatConfig) {
+    this.calls.push({ url: config.apiUrl, model: config.model, key: apiKey });
+    return this.handler(config.apiUrl, config.model, apiKey);
+  }
+  runQuery(config: OpenAICompatConfig) {
+    return this.query([{ role: 'user', content: 'obs' }], config, undefined, undefined, undefined, { kind: 'observation', sessionId: 1 });
+  }
+  getSummaryModel(config: OpenAICompatConfig, settings: SettingsDefaults) { return this.resolveSummaryModel(config, settings); }
+  getSessionConfig(session: ActiveSession, host?: { cwd?: string }) { return this.configForSession(session, host); }
+}
+
+describe('openai-compatible pre-work failover pool (C2+C3)', () => {
+  const FAILOVER_ENV = [
+    ...ENV_KEYS,
+    'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS',
+    'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET',
+    'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL',
+    'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL',
+    'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
+    'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
+  ] as const;
+  let savedEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    savedEnv = {};
+    for (const k of FAILOVER_ENV) {
+      savedEnv[k] = process.env[k];
+      delete process.env[k];
+    }
+    resetFailoverTargetCooldownsForTesting();
+    resetRefusedHostModelsForTesting();
+    resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
+  });
+
+  afterEach(() => {
+    resetFailoverTargetCooldownsForTesting();
+    resetRefusedHostModelsForTesting();
+    resetServedModelsForTesting();
+    resetSessionEndpointRoutingForTesting();
+    for (const k of FAILOVER_ENV) {
+      if (savedEnv[k] === undefined) delete process.env[k];
+      else process.env[k] = savedEnv[k];
+    }
+  });
+
+  it('hops in-place on 429, records rememberServedModel/rememberModelRefused on actual candidate, and protects primary from secondary 401 (both fresh and pre-cooled primary)', async () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://primary.example/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-primary';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'beam';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = 'iceman';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL = 'https://secondary.example/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL = 'go-model';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY = 'sk-secondary';
+
+    // 1) 429 on beam -> 200 on iceman -> servedModel === 'iceman'
+    const p1 = new FailoverHarnessProvider(async (_u, m) => {
+      if (m === 'beam') throw new ClassifiedProviderError('429', { kind: 'rate_limit' });
+      return { content: '<observations/>' };
+    });
+    const r1 = await p1.runQuery(p1.getConfig());
+    expect(r1.servedModel).toBe('iceman');
+    expect(p1.calls.map((c) => c.model)).toEqual(['beam', 'iceman']);
+
+    // 2a) Fresh primary 429 + iceman 404 + secondary 401 -> propagates primary's rate_limit (never secondary's auth_invalid)
+    resetFailoverTargetCooldownsForTesting();
+    resetRefusedHostModelsForTesting();
+    const p2a = new FailoverHarnessProvider(async (_u, m) => {
+      if (m === 'beam') throw new ClassifiedProviderError('429', { kind: 'rate_limit' });
+      if (m === 'iceman') throw new ClassifiedProviderError('own-404', { kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
+      throw new ClassifiedProviderError('401', { kind: 'auth_invalid' });
+    });
+    await expect(p2a.runQuery(p2a.getConfig())).rejects.toMatchObject({ kind: 'rate_limit' });
+
+    // 2b) Pre-cooled primary (beam explicitly cooled before getConfig) + iceman 404 + secondary 401 -> propagates synthetic rate_limit (never secondary's auth_invalid)
+    resetFailoverTargetCooldownsForTesting();
+    resetRefusedHostModelsForTesting();
+    armFailoverTargetCooldown('https://primary.example/v1/chat/completions', 'beam', 'openai-compatible', 60_000, 'rate_limit');
+    const p2b = new FailoverHarnessProvider(async (_u, m) => {
+      if (m === 'iceman') throw new ClassifiedProviderError('own-404', { kind: 'unrecoverable', code: OWN_MODEL_NOT_SERVED_CODE });
+      throw new ClassifiedProviderError('401', { kind: 'auth_invalid' });
+    });
+    const preCooledCfg = p2b.getConfig();
+    expect(preCooledCfg.model).toBe('iceman');
+    await expect(p2b.runQuery(preCooledCfg)).rejects.toMatchObject({ kind: 'rate_limit' });
+
+    // 3) Auth 401, quota_exhausted, and ECONNREFUSED on primary all skip iceman and jump directly to secondary
+    for (const err of [
+      new ClassifiedProviderError('401', { kind: 'auth_invalid' }),
+      new ClassifiedProviderError('quota', { kind: 'quota_exhausted' }),
+      new ClassifiedProviderError('refused', { kind: 'transient', paidSendOutcome: 'refused_before_work' }),
+    ]) {
+      resetFailoverTargetCooldownsForTesting();
+      resetRefusedHostModelsForTesting();
+      const p3 = new FailoverHarnessProvider(async (u) => {
+        if (u.includes('primary.example')) throw err;
+        return { content: '<observations/>' };
+      });
+      const r3 = await p3.runQuery(p3.getConfig());
+      expect(r3.servedModel).toBe('go-model');
+      expect(p3.calls).toEqual([
+        { url: 'https://primary.example/v1/chat/completions', model: 'beam', key: 'sk-primary' },
+        { url: 'https://secondary.example/v1/chat/completions', model: 'go-model', key: 'sk-secondary' },
+      ]);
+    }
+  });
+
+  it('never hops on HTTP 503 or output_failure, routes summary away from cooled primary, keeps init without host unchanged, and keeps SESSION_ENDPOINTS isolated', async () => {
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://primary.example/v1';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-primary';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'beam';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = 'iceman';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'true';
+    process.env.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS = JSON.stringify({ mapped: { baseUrl: 'https://mapped.example/v1', keyIndexes: [0] } });
+
+    const p503 = new FailoverHarnessProvider(async () => { throw new ClassifiedProviderError('503', { kind: 'transient' }); });
+    await expect(p503.runQuery(p503.getConfig())).rejects.toMatchObject({ kind: 'transient' });
+    expect(p503.calls).toHaveLength(1);
+
+    const pOut = new FailoverHarnessProvider(async () => { throw new ClassifiedProviderError('cut', { kind: 'unrecoverable', paidSendOutcome: 'output_failure' }); });
+    await expect(pOut.runQuery(pOut.getConfig())).rejects.toMatchObject({ paidSendOutcome: 'output_failure' });
+    expect(pOut.calls).toHaveLength(1);
+
+    armFailoverTargetCooldown('https://primary.example/v1/chat/completions', 'beam', 'openai-compatible', 60_000, 'rate_limit');
+    const activeCfg = p503.getConfig();
+    expect(activeCfg.model).toBe('iceman');
+    expect(p503.getSummaryModel(activeCfg, { ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_TIER_ROUTING_ENABLED: 'true', CLAUDE_MEM_TIER_SUMMARY_MODEL: 'beam' })).toBe('iceman');
+
+    resetFailoverTargetCooldownsForTesting();
+    const initSession = { sessionDbId: 1, contentSessionId: 's-init', project: 'p' } as ActiveSession;
+    expect(p503.getSessionConfig(initSession).model).toBe('beam');
+    const mappedSession = { sessionDbId: 2, contentSessionId: 's-map', project: 'p', observerModel: 'm-mapped', observerProvider: 'mapped' } as ActiveSession;
+    const pMapped = new FailoverHarnessProvider(async () => { throw new ClassifiedProviderError('429', { kind: 'rate_limit' }); });
+    await expect(pMapped.runQuery(pMapped.getSessionConfig(mappedSession))).rejects.toMatchObject({ code: SESSION_ENDPOINT_REFUSED_CODE });
+    expect(pMapped.calls).toHaveLength(1);
   });
 });

@@ -290,6 +290,16 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key (sk-nc-...) from nodecode.ai/account/keys; default model nodecode-cyber-v1 (1M context, implicit prompt caching), live catalog at GET api.nodecode.ai/v1/models, no key needed.',
   },
   {
+    id: 'ruapi',
+    label: 'RuAPI (ruapi.ai)',
+    baseUrl: 'https://www.ruapi.ai/v1',
+    // A fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'deepseek-flash',
+    requiresApiKey: true,
+    hint: 'Key from Console > API Keys at ruapi.ai; model ids such as deepseek-flash or claude-haiku-5-5, listed at ruapi.ai/pricing and by GET www.ruapi.ai/v1/models for your key.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
@@ -409,8 +419,8 @@ export const DEFAULT_OPENAI_COMPAT_PRESET_ID = 'custom';
  * Shared with `npx claude-mem doctor` so a disabled default is never reported
  * as available.
  */
-export function resolvePresetDefaultModel(rawOverride: string | undefined, presetDefault: string): string {
-  const override = (rawOverride ?? '').trim();
+export function resolvePresetDefaultModel(rawOverride: unknown, presetDefault: string): string {
+  const override = typeof rawOverride === 'string' ? rawOverride.trim() : '';
   if (override.toLowerCase() === 'none') return '';
   return override || presetDefault;
 }

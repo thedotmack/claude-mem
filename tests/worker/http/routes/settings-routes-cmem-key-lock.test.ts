@@ -182,8 +182,9 @@ describe('the cmem memory key stays with the cmem gateway', () => {
     await provider.formatTelegramWrapup(wrapupInput);
     expect(requests).toEqual([{ url: `${GATEWAY_BASE_URL}/chat/completions`, authorization: `Bearer ${MEMORY_KEY}` }]);
 
-    // Gateway tuple with no stored key: fail closed rather than borrow it.
-    postSettings({ CLAUDE_MEM_OPENROUTER_API_KEY: '' });
+    // A file-only operator can remove the stored key while the override is set.
+    const stored = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+    writeFileSync(settingsPath, JSON.stringify({ ...stored, CLAUDE_MEM_OPENROUTER_API_KEY: '' }));
     requests = [];
     await expect(provider.formatTelegramWrapup(wrapupInput)).rejects.toThrow('OpenRouter API key not configured');
     expect(requests).toEqual([]);

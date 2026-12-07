@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 
 import * as realRuntimeSelector from '../../../src/services/hooks/runtime-selector.js';
 import * as realWorkerUtils from '../../../src/shared/worker-utils.js';
@@ -27,6 +27,8 @@ import { codexAdapter } from '../../../src/cli/adapters/codex.js';
 import { claudeCodeAdapter } from '../../../src/cli/adapters/claude-code.js';
 import { logger } from '../../../src/utils/logger.js';
 import { resolveDeliverablesDir } from '../../../src/shared/deliverables.js';
+import { deliverableRoots } from '../../../src/cli/deliverables-capture.js';
+import { outsideTempDir } from '../../helpers/hermetic.js';
 import { spooledEntries, useTempHookSpoolDataDir } from '../../helpers/temp-hook-spool.js';
 import type { SpooledDeliverablesPayload } from '../../../src/shared/hook-spool.js';
 
@@ -35,6 +37,7 @@ let tempSpool: ReturnType<typeof useTempHookSpoolDataDir>;
 let repo: string;
 let outside: string;
 let transcriptPath: string;
+let elsewhereDir: string | undefined;
 const savedEnabled = process.env.CLAUDE_MEM_DELIVERABLES_ENABLED;
 
 const user = (content: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
@@ -113,6 +116,17 @@ afterEach(() => {
   tempSpool.restore();
   rmSync(repo, { recursive: true, force: true });
   rmSync(outside, { recursive: true, force: true });
+  if (elsewhereDir) {
+    rmSync(elsewhereDir, { recursive: true, force: true });
+    // Leave nothing in the developer's home: drop ~/.claude-mem-test-runs once it is empty.
+    try {
+      rmdirSync(dirname(elsewhereDir));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOTEMPTY' && code !== 'EEXIST' && code !== 'ENOENT') throw error;
+    }
+  }
+  elsewhereDir = undefined;
   if (savedEnabled === undefined) delete process.env.CLAUDE_MEM_DELIVERABLES_ENABLED;
   else process.env.CLAUDE_MEM_DELIVERABLES_ENABLED = savedEnabled;
 });
@@ -313,8 +327,13 @@ describe('Stop hook deliverables capture', () => {
 
   it('copies a declared file only from the checkout or the temp folders, never through a symlink that leads elsewhere', async () => {
     makeTurn();
-    // This repository's own package.json: a readable file outside the test checkout and outside the temp folders.
-    const elsewhere = join(import.meta.dir, '..', '..', '..', 'package.json');
+    // A readable file outside the checkout and the temp folders: the roots come
+    // from the production function, minus the checkout, so this test cannot drift
+    // from the containment rule it proves.
+    const roots = deliverableRoots(repo).filter(root => root !== realpathSync(repo));
+    elsewhereDir = outsideTempDir('claude-mem-deliverables-elsewhere', roots);
+    const elsewhere = join(elsewhereDir, 'package.json');
+    writeFileSync(elsewhere, '{"name":"outside-the-roots"}\n');
     expect(existsSync(elsewhere)).toBe(true);
     let symlinked = false;
     try { symlinkSync(elsewhere, join(repo, '.scratch', 'leak.md')); symlinked = true; } catch { /* no symlinks on this host */ }
@@ -355,12 +374,12 @@ describe('Stop hook deliverables capture', () => {
 
   for (const remote of [false, true]) {
     it(`records a file offered by a native Codex Stop on a ${remote ? 'remote' : 'local'} worker`, async () => {
-      const file = join(outside, 'Launch brief.pdf');
+      const file = join(outside, 'Launch brief (v2).pdf');
       writeFileSync(file, 'delivered content');
       const row = (type: string, payload: unknown) => JSON.stringify({ timestamp: '2026-11-03T17:00:00Z', type, payload });
       const prompt = row('response_item', { type:'message', role:'user', content:[{type:'input_text',text:'Finish the brief'}] });
       const reply = row('response_item', { type:'message', role:'assistant', phase:'final_answer', content:[
-        {type:'output_text',text:`[Brief](<sandbox:${file}>)`},
+        {type:'output_text',text:`[Brief](<sandbox:${file}> "Download the brief")`},
       ] });
       writeFileSync(transcriptPath, [row('session_meta',{id:'codex-release',cwd:repo}), row('event_msg',{type:'task_started',turn_id:'turn-1'}), prompt, reply].join('\n'));
       if (remote) workerHostForTest = 'memory.example.net';
@@ -370,7 +389,7 @@ describe('Stop hook deliverables capture', () => {
       await summarizeHandler.execute(input);
       if (remote) {
         const [entry] = await spooledEntries('remote_deliverables');
-        expect(entry?.payload).toMatchObject({platformSource:'codex', files:[{name:'Launch brief.pdf'}]});
+        expect(entry?.payload).toMatchObject({platformSource:'codex', files:[{name:'Launch brief (v2).pdf'}]});
         expect(JSON.stringify(entry.payload)).not.toContain(file);
         expect(JSON.stringify(entry.payload)).not.toContain('delivered content');
       } else {

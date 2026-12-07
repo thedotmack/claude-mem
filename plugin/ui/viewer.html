@@ -532,6 +532,14 @@
     [data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', serif; }
     [data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 
+    :root:lang(ja) {
+      --japanese-font-fallbacks: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Noto Sans JP", "Meiryo";
+      --font-sans: 'Geist Variable', var(--japanese-font-fallbacks), -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    :root:lang(ja)[data-font="sans"] { --font-sans: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', var(--japanese-font-fallbacks), sans-serif; }
+    :root:lang(ja)[data-font="serif"] { --font-sans: Georgia, 'Iowan Old Style', 'Palatino Linotype', 'Times New Roman', 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', 'MS Mincho', serif; }
+    :root:lang(ja)[data-font="mono"] { --font-sans: ui-monospace, SFMono-Regular, Menlo, Consolas, var(--japanese-font-fallbacks), monospace; }
+
     /* Reading sizes: Memory's type sizes are the fixed sheet above (tests/viewer/viewer-type-scale.test.ts), so here a
        size choice made in My Work sets only the line height that goes with it, never a page zoom (the windowed feed and
        the menus measure the page, and zooming would change what they measure). */
@@ -2003,6 +2011,14 @@
       .mem-logs-level { min-height: 44px; }
     }
     /* ==== end Phase 11 · logs ==== */
+
+    body:lang(ja) { line-break: strict; }
+    .settings-page .field-help p:lang(ja) { white-space: pre-line; }
+    :is(h1, h2, h3, .mem-title, .mem-row-title):lang(ja) { word-break: auto-phrase; }
+    .settings-page :is(.field-help, .toggle-description) code:lang(ja) { white-space: nowrap; }
+    @media (max-width: 767px) {
+      .settings-page .form-field:has(> .field-readonly) .field-help p:lang(ja) { font-size: 13px; }
+    }
   </style>
 </head>
 

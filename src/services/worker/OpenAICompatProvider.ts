@@ -44,6 +44,13 @@ import {
   withoutReasoningExtraBody,
 } from '../../shared/chat-completions-extra-body.js';
 import type { OpenAICompatReasoningEffort } from '../../ui/provider-options.js';
+import { normalizeEndpointForScope, type ProviderScopeContext } from '../../shared/quota-cooldown.js';
+import {
+  isFailoverTargetCoolingDown,
+  modelRefusalKey,
+  selectFailoverTarget,
+  withFailoverPool,
+} from './openai-compat-failover.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { parseOpenAICompatSessionEndpoints, redactUserinfo, type OpenAICompatSessionEndpoint } from '../../shared/openai-compat-session-endpoints.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
@@ -51,10 +58,7 @@ import { resolveOpenAICompatPreset, resolvePresetDefaultModel, type OpenAICompat
 import { buildKeyPool, resolvePoolKeys, retryPolicyForPool, withKeyPool, type KeyPoolId } from '../../shared/api-key-pool.js';
 import { logger } from '../../utils/logger.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
-import { buildObservationPrompt, renderObservationPrompt, type ObservationPromptParts } from '../../sdk/prompts.js';
-import { observationFieldMaxChars } from './context-window.js';
 import { boundedInteger } from './CodexAppServerPool.js';
-import { sameObservationContext } from './codex-observation-batch.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { createHash, randomUUID } from 'crypto';
@@ -69,6 +73,7 @@ import {
   isReasoningDisabledRejection,
   isUnknownReasoningParameter,
   openAICompatReasoningBody,
+  isDirectMiniMaxM4,
   type CompatReasoningBody,
   requestDisablesReasoning,
   resolveOpenAICompatReasoningEffort,
@@ -76,6 +81,9 @@ import {
   reasoningBudgetRetryMessage,
   reasoningBudgetSkippedMessage,
   rememberEndpointRejectsReasoningField,
+  endpointRejectsTemperature,
+  isTemperatureRejection,
+  rememberEndpointRejectsTemperature,
   resolveOpenAICompatReasoning,
   startReasoningRetryDeadline,
 } from './reasoning-budget.js';
@@ -178,6 +186,11 @@ export interface OpenAICompatConfig {
    */
   hostChosenModels?: Record<string, HostModelSetting>;
   /**
+   * Internal: true when this config was resolved from the isolated
+   * CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_* secondary profile.
+   */
+  failoverSecondary?: boolean;
+  /**
    * Internal: this endpoint was usable, but every model candidate it had was
    * an id it had already refused, so `model` is empty. Not set when nothing was
    * configured, nor when an explicit setting removed the preset default: those
@@ -276,7 +289,7 @@ const hostModelsRefusedByEndpoint = new Set<string>();
 
 /** Any id this endpoint refused, whoever chose it. */
 function isModelRefused(apiUrl: string, model: string): boolean {
-  return hostModelsRefusedByEndpoint.has(`${apiUrl}\n${model}`);
+  return hostModelsRefusedByEndpoint.has(modelRefusalKey(apiUrl, model));
 }
 
 /** PR2 alias: every existing caller asks about a host id, but the set also holds ours. */
@@ -302,7 +315,7 @@ function rememberModelRefused(
   log?: { message: string; fields: Record<string, unknown> },
 ): void {
   if (isModelRefused(apiUrl, model)) return;
-  hostModelsRefusedByEndpoint.add(`${apiUrl}\n${model}`);
+  hostModelsRefusedByEndpoint.add(modelRefusalKey(apiUrl, model));
   const notice = log ?? {
     message: `OpenAI-compatible endpoint does not serve a model id it was given (${origin}); the observer stops sending that id`,
     fields: { model, url: apiUrl, origin },
@@ -428,6 +441,9 @@ function isSessionEndpointRefused(provider: string, apiUrl: string): boolean {
  * never sits out for the default endpoint.
  */
 function keyPoolIdFor(config: OpenAICompatConfig): KeyPoolId {
+  if (config.failoverSecondary) {
+    return `openai-compatible:fallback:${createHash('sha256').update(config.apiUrl).digest('hex').slice(0, 16)}`;
+  }
   if (!config.sessionEndpointProvider) return 'openai-compatible';
   return `openai-compatible:${createHash('sha256').update(config.apiUrl).digest('hex').slice(0, 16)}`;
 }
@@ -1007,7 +1023,8 @@ function hostObserverModels(
  * each preset added.
  */
 function configuredOpenAICompatKeyPool(settings: SettingsDefaults): string[] {
-  const primaryKey = (settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim()
+  const stored = settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY;
+  const primaryKey = (typeof stored === 'string' ? stored.trim() : '')
     || getCredential('OPENAI_COMPAT_API_KEY')
     || '';
   return buildKeyPool(
@@ -1045,13 +1062,15 @@ export function buildOpenAICompatRequestBody(input: {
   plainText?: boolean;
   forceReasoningOff?: boolean;
   omitReasoning?: boolean;
+  /** The endpoint and model rejected `temperature` (fixed-temperature models such as claude-haiku-5-5). */
+  omitTemperature?: boolean;
 }): Record<string, unknown> {
   const stripReasoning = Boolean(input.reasoningEffort || input.forceReasoningOff || input.omitReasoning || input.plainText);
   const effectiveExtraBody = stripReasoning ? withoutReasoningExtraBody(input.extraBody) : input.extraBody;
   const baseBody: Record<string, unknown> = {
     model: input.model,
     messages: input.messages,
-    temperature: 0.3,
+    ...(input.omitTemperature ? {} : { temperature: 0.3 }),
     ...(input.liveness ? STREAMED_REQUEST_FIELDS : {}),
     ...(!input.omitReasoning && input.reasoning ? input.reasoning : {}),
   };
@@ -1067,11 +1086,12 @@ export function resolveOpenAICompatConfig(
   settingsPath: string = USER_SETTINGS_PATH,
   hostOptions?: OpenAICompatHostOptions,
   endpointOverride?: Pick<OpenAICompatSessionEndpoint, 'baseUrl' | 'keyIndexes'>,
+  settings = SettingsDefaultsManager.loadFromFile(settingsPath),
 ): OpenAICompatConfig {
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
   const preset = resolveOpenAICompatPreset(settings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
 
-  const configuredBaseUrl = (settings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim();
+  const configuredBaseUrl = typeof settings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL === 'string'
+    ? settings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL.trim() : '';
   // A mapped session endpoint replaces the configured base URL only when it
   // carries one. A blank override is ignored rather than falling through to the
   // preset, so a malformed map entry never moves the observer silently.
@@ -1082,7 +1102,8 @@ export function resolveOpenAICompatConfig(
   // trailing slash, tolerate a base that already names /chat/completions).
   const apiUrl = baseUrl ? resolveChatCompletionsUrl(baseUrl, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' }) : '';
 
-  const configuredModel = (settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim();
+  const configuredModel = typeof settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL === 'string'
+    ? settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL.trim() : '';
   // Precedence: explicit setting, then the host's translated model (opt-in),
   // then the implicit default: the operator's override, or the last id this
   // endpoint answered while a host opt-in is active, then the preset. A host id
@@ -1208,6 +1229,60 @@ function errorText(error: unknown): string {
   return `${error.message}\n${cause}`;
 }
 
+const lastSessionHostCwd = new WeakMap<ActiveSession, string>();
+
+export function getLastSessionHostCwd(session: ActiveSession | undefined): string | undefined {
+  return session ? lastSessionHostCwd.get(session) : undefined;
+}
+
+export function resolveScopeOpenAICompatConfig(
+  settingsPath: string,
+  ctx?: ProviderScopeContext,
+): OpenAICompatConfig {
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+  const fromSession = settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION === 'true';
+  const fromHost = settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST === 'true';
+  const sessionModel = ctx?.sessionModel?.trim();
+  const sessionProvider = ctx?.sessionProvider?.trim();
+  let endpoint: OpenAICompatSessionEndpoint | undefined;
+  if (fromSession && sessionModel && sessionProvider) {
+    const raw = settings.CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS ?? '';
+    const parsed = parseOpenAICompatSessionEndpoints(raw);
+    const entry = parsed.endpoints.get(sessionProvider);
+    endpoint = entry ? usableSessionEndpoint(sessionProvider, entry, settings) : undefined;
+  }
+  const hostOpts: OpenAICompatHostOptions | undefined = fromHost
+    ? (ctx?.hostCwd ? { cwd: ctx.hostCwd } : {})
+    : undefined;
+  let config = resolveOpenAICompatConfig(settingsPath, hostOpts, endpoint);
+  if (endpoint && sessionProvider && isSessionEndpointRefused(sessionProvider, config.apiUrl)) {
+    endpoint = undefined;
+    config = resolveOpenAICompatConfig(settingsPath, hostOpts, undefined);
+  }
+  if (!fromSession || !sessionModel) return config;
+  const endpointModel = mapEndpointModel(endpoint, sessionModel);
+  if (isModelRefused(config.apiUrl, endpointModel)) return config;
+  return { ...config, model: endpointModel };
+}
+
+// The fallback target the provider config last resolved to, or null for the primary. Everything that reads the
+// config (observations, the summary model, labels) runs on the fallback while the primary cools down, so the switch
+// and the return are each logged once.
+let servingFailoverTarget: string | null = null;
+
+function noteFailoverTargetSwitch(primary: OpenAICompatConfig, selected: OpenAICompatConfig): void {
+  const target = selected === primary ? null : `${normalizeEndpointForScope(selected.apiUrl)}|${selected.model}`;
+  if (target === servingFailoverTarget) return;
+  if (target) {
+    logger.warn('SDK', 'OpenAI-compatible primary is cooling down; using a fallback target', {
+      primaryModel: primary.model, fallbackModel: selected.model, fallbackUrl: normalizeEndpointForScope(selected.apiUrl),
+    });
+  } else {
+    logger.info('SDK', 'OpenAI-compatible primary is eligible again; back on the configured endpoint and model', { model: primary.model });
+  }
+  servingFailoverTarget = target;
+}
+
 export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatConfig> {
   protected readonly providerName = 'OpenAI-compatible';
   protected readonly syntheticIdPrefix = 'openai-compat';
@@ -1221,7 +1296,11 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
   }
 
   protected getConfig(): OpenAICompatConfig {
-    return resolveOpenAICompatConfig(paths.settings());
+    const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
+    const primary = resolveOpenAICompatConfig(paths.settings());
+    const selected = selectFailoverTarget(primary, settings, keyPoolIdFor, isModelRefused);
+    noteFailoverTargetSwitch(primary, selected);
+    return selected;
   }
 
   /**
@@ -1237,7 +1316,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
    * the translated id.
    */
   protected override resolveSummaryModel(config: OpenAICompatConfig, settings: SettingsDefaults): string {
-    const usable = (id: string | undefined): string => (id && !isModelRefused(config.apiUrl, id) ? id : '');
+    const poolId = keyPoolIdFor(config);
+    const usable = (id: string | undefined): string =>
+      (id && !isModelRefused(config.apiUrl, id) && !isFailoverTargetCoolingDown(config.apiUrl, id, poolId) ? id : '');
     const usableTier = (id: string | undefined): string =>
       (id ? usable(mapModelMap(config.sessionModelMap, id)) : '');
     return resolveSummaryTierModel(
@@ -1275,6 +1356,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
    * config.
    */
   protected override configForSession(session: ActiveSession, host?: OpenAICompatHostOptions): OpenAICompatConfig {
+    if (host?.cwd) {
+      lastSessionHostCwd.set(session, host.cwd);
+    }
     const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
     const fromSession = settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION === 'true';
     // Defense in depth: the init schema already rejects a blank id, but any
@@ -1399,36 +1483,10 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     });
   }
 
-  /** Extend this turn with already-queued events; normal confirm/reset covers every claim. */
-  protected override observationTurnPrompt(session: ActiveSession, first: PendingMessageWithId, prompt: ObservationPromptParts): string {
+  /** Same-context events per turn; the base class owns the claim/append loop. */
+  protected override observationBatchSize(): number {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    const count = boundedInteger(settings.CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE, 1, 32);
-    const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
-    // Like the Claude observer, add events only within two window-aware field
-    // caps. The first event keeps its normal condensation/rendering path.
-    const maxChars = 2 * fieldMaxChars;
-    let combined = renderObservationPrompt(prompt);
-    for (let size = 1; size < count; size++) {
-      let addition = '';
-      const next = this.sessionManager.claimNextObservation(session.sessionDbId, candidate => {
-        if (!sameObservationContext(first, candidate)) return false;
-        // Oversized fields need their own asynchronous condensation pass.
-        if ([candidate.tool_input, candidate.tool_response].some(field =>
-          (JSON.stringify(field, null, 2) ?? '').length > fieldMaxChars)) return false;
-        addition = buildObservationPrompt({
-          id: candidate._persistentId,
-          tool_name: candidate.tool_name!,
-          tool_input: JSON.stringify(candidate.tool_input),
-          tool_output: JSON.stringify(candidate.tool_response),
-          created_at_epoch: candidate._originalTimestamp,
-          cwd: candidate.cwd,
-        }, fieldMaxChars);
-        return combined.length + 2 + addition.length <= maxChars;
-      });
-      if (!next) break;
-      combined += '\n\n' + addition;
-    }
-    return combined;
+    return boundedInteger(settings.CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE, 1, 32);
   }
 
   protected missingApiKeyError(): Error {
@@ -1542,34 +1600,66 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     if (!config.apiUrl || !config.model) {
       throw this.missingApiKeyError();
     }
+    const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
+    const unshiftedPrimary = config.sessionEndpointProvider
+      ? config
+      : resolveOpenAICompatConfig(paths.settings());
+    const failoverPrimary = unshiftedPrimary.apiUrl && unshiftedPrimary.model ? unshiftedPrimary : config;
+    const recordRefusal = (failedCandidate: OpenAICompatConfig, error: unknown): void => {
+      const hostChosen = hostChosenModelOfRequest(failedCandidate);
+      if (hostChosen && isClassified(error) && error.code === HOST_MODEL_NOT_SERVED_CODE) {
+        rememberHostModelRefused(failedCandidate, hostChosen.setting);
+      }
+      if (isClassified(error) && error.code === OWN_MODEL_NOT_SERVED_CODE) {
+        rememberModelRefused(failedCandidate.apiUrl, failedCandidate.model, OWN_MODEL_ORIGIN);
+      }
+    };
     try {
-      const result = await withKeyPool(
-        { poolId: keyPoolIdFor(config), keys: resolvePoolKeys(config), label: config.preset.label, rateLimitUntilNextKey },
-        ({ key, poolSize }) => this.queryChatCompletions(history, key, poolSize, config, signal, perAttemptTimeoutMs, paidSendBudget, label?.sessionId),
+      const { result, candidate, hopped } = await withFailoverPool(
+        {
+          primary: failoverPrimary,
+          initial: config,
+          settings,
+          signal,
+          keyPoolIdFor,
+          isModelRefused,
+          onModelRefused: recordRefusal,
+        },
+        (candidateConfig, { hasOtherHealthyTarget }) =>
+          withKeyPool(
+            {
+              poolId: keyPoolIdFor(candidateConfig),
+              keys: resolvePoolKeys(candidateConfig),
+              label: candidateConfig.preset.label,
+              rateLimitUntilNextKey,
+            },
+            ({ key, poolSize }) => {
+              const effectivePoolSize = Math.max(poolSize, hasOtherHealthyTarget ? 2 : 1);
+              return this.queryChatCompletions(
+                history,
+                key,
+                effectivePoolSize,
+                candidateConfig,
+                signal,
+                perAttemptTimeoutMs,
+                paidSendBudget,
+                label?.sessionId,
+              );
+            },
+          ),
       );
-      // Only a completed request proves the endpoint serves this id. Keep the
-      // id, never the prompt: a later turn may reuse it when the host and
-      // preset choices are both unavailable, without replaying old input.
-      // Only the observer's own turns name its model: summaries, field
-      // condensation and the Telegram wrap-up run on a different tier's id,
-      // which must never replace the observer model's fallback. An unlabelled
-      // call is an observer turn (the superclass always supplies a label).
       const kind = label?.kind ?? 'observation';
-      if (config.model && (kind === 'init' || kind === 'observation')) {
-        rememberServedModel(config.apiUrl, config.model);
+      if (candidate.model && (kind === 'init' || kind === 'observation')) {
+        rememberServedModel(candidate.apiUrl, candidate.model);
+      }
+      if (hopped && !result.servedModel) {
+        return { ...result, servedModel: candidate.model };
       }
       return result;
     } catch (error) {
       // The failed batch is not resent: the error ends this generation as any
       // unrecoverable one does. Only later requests change model.
-      const hostChosen = hostChosenModelOfRequest(config);
-      if (hostChosen && isClassified(error) && error.code === HOST_MODEL_NOT_SERVED_CODE) rememberHostModelRefused(config, hostChosen.setting);
-      // Sibling branch: an id we chose ourselves that the endpoint refused is
-      // just as stale. Without this the implicit default is resolved again on
-      // every turn and keeps earning the same refusal.
-      if (isClassified(error) && error.code === OWN_MODEL_NOT_SERVED_CODE) {
-        rememberModelRefused(config.apiUrl, config.model, OWN_MODEL_ORIGIN);
-      }
+      recordRefusal(config, error);
       // A mapped endpoint has no credential of its own, so its auth, quota or
       // rate-limit answer must not reach GeneratorRunner's provider-wide
       // breakers, which would stop sessions on the default endpoint too. Set
@@ -1630,7 +1720,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     const sessionHeader = config.preset.sessionHeader;
     const includeReasoning = reasoning !== undefined && !endpointRejectsReasoningField(config.apiUrl, reasoning);
     const initialOmitReasoning = reasoning !== undefined && !includeReasoning;
-    const buildBody = (omitReasoning: boolean) => buildOpenAICompatRequestBody({
+    const buildBody = (omitReasoning: boolean, omitTemperature: boolean) => buildOpenAICompatRequestBody({
       model: config.model,
       messages,
       apiUrl: config.apiUrl,
@@ -1641,8 +1731,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       plainText: config.plainText,
       forceReasoningOff,
       omitReasoning,
+      omitTemperature,
     });
-    const send = (omitReasoning: boolean) => sendChatCompletion({
+    const send = (omitReasoning: boolean, omitTemperature: boolean) => sendChatCompletion({
       url: config.apiUrl,
       headers: {
         'Content-Type': 'application/json',
@@ -1655,41 +1746,65 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
         // every session, so this can't be a field on it.
         ...(sessionHeader && sessionId ? { [sessionHeader]: sessionId } : {}),
       },
-      body: buildBody(omitReasoning),
+      body: buildBody(omitReasoning, omitTemperature),
       maxOutputTokens,
       signal: attemptSignal,
       liveness,
       label,
       classify: (input) => classifyOpenAICompatError({ ...input, endpointLabel: label, requestUrl: config.apiUrl, hostChosenModel: hostChosenModelOfRequest(config), sessionEndpointProvider: config.sessionEndpointProvider, summaryTurn: config.summaryTurn }),
     });
-    try {
-      return await send(initialOmitReasoning);
-    } catch (error) {
-      // Strict schemas (vLLM) 400 on the unknown field. Remember the URL and
-      // resend once without it. A model that says reasoning is mandatory is
-      // not this: stripping the field would hide that refusal.
-      const text = errorText(error);
-      if (!isClassified(error) || error.kind !== 'unrecoverable') {
+    let omitReasoning = initialOmitReasoning;
+    let omitTemperature = endpointRejectsTemperature(config.apiUrl, config.model);
+    // One original send plus at most one strip per optional field
+    // (temperature, reasoning): each strip sets its flag and is only taken
+    // while the flag is clear, so a third failure always throws below.
+    const MAX_SENDS = 3;
+    for (let attempt = 0; attempt < MAX_SENDS; attempt += 1) {
+      try {
+        return await send(omitReasoning, omitTemperature);
+      } catch (error) {
+        const text = errorText(error);
+        if (!isClassified(error) || error.kind !== 'unrecoverable') throw error;
+
+        // A fixed-temperature model 400s on `temperature: 0.3`. Strip it for
+        // this endpoint and model from now on; the retried body is otherwise identical.
+        if (!omitTemperature && isTemperatureRejection(text)) {
+          if (rememberEndpointRejectsTemperature(config.apiUrl, config.model)) {
+            logger.warn('SDK', `${label} rejected temperature; resending without it`, { url: config.apiUrl, model: config.model });
+          }
+          omitTemperature = true;
+          continue;
+        }
+
+        if (!omitReasoning) {
+          // Strict schemas (vLLM) 400 on the unknown field. Remember the URL and
+          // resend once without it. A model that says reasoning is mandatory is
+          // not this: stripping the field would hide that refusal.
+          if (includeReasoning && isUnknownReasoningParameter(text)) {
+            if (rememberEndpointRejectsReasoningField(config.apiUrl, reasoning)) {
+              logger.warn('SDK', `${label} rejected the reasoning field; resending without it`, { url: config.apiUrl });
+            }
+            omitReasoning = true;
+            continue;
+          }
+          if (!forceReasoningOff && error.paidSendOutcome !== 'output_failure' && isReasoningDisabledRejection(text)
+            && requestDisablesReasoning(buildBody(omitReasoning, omitTemperature))) {
+            logger.warn('SDK', `${label} refused to disable reasoning; resending once without the reasoning field`, { url: config.apiUrl });
+            omitReasoning = true;
+            continue;
+          }
+        }
+
         throw error;
       }
-      if (includeReasoning && isUnknownReasoningParameter(text)) {
-        if (rememberEndpointRejectsReasoningField(config.apiUrl, reasoning)) {
-          logger.warn('SDK', `${label} rejected the reasoning field; resending without it`, { url: config.apiUrl });
-        }
-        return send(true);
-      }
-      if (!forceReasoningOff && error.paidSendOutcome !== 'output_failure' && isReasoningDisabledRejection(text)) {
-        const sentBody = buildBody(initialOmitReasoning);
-        if (requestDisablesReasoning(sentBody)) {
-          logger.warn('SDK', `${label} refused to disable reasoning; resending once without the reasoning field`, { url: config.apiUrl });
-          return send(true);
-        }
-      }
-      throw error;
     }
+    // Unreachable: the last allowed send has both optional fields stripped, so
+    // its failure is rethrown inside the loop. Kept so the function cannot fall
+    // through silently if another optional field is added without raising MAX_SENDS.
+    throw new Error(`${label} request failed after stripping optional fields`);
   }
 
-  private async queryChatCompletions(
+  protected async queryChatCompletions(
     history: ConversationMessage[],
     apiKey: string,
     /** Size of the rotation pool this attempt belongs to; 1 means no rotation. */
@@ -1711,7 +1826,8 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       ?? (fallbackSettings ? resolveOpenAICompatReasoningEffort(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT) : undefined);
     const usePreset = (config.reasoningMode
       ?? (fallbackSettings ? resolveOpenAICompatReasoning(fallbackSettings.CLAUDE_MEM_OPENAI_COMPAT_REASONING) : 'off')) === 'off';
-    const reasoning = (effort || usePreset) ? openAICompatReasoningBody(config.preset.reasoningOff, effort) : undefined;
+    const alwaysThinking = isDirectMiniMaxM4(config.apiUrl, config.model);
+    const reasoning = (effort || usePreset) ? openAICompatReasoningBody(config.preset.reasoningOff, effort, alwaysThinking) : undefined;
     // The budget retry asks for no thinking in the same wire format as the initial request.
     const reasoningOff = openAICompatReasoningBody(effort ? 'effort-none' : config.preset.reasoningOff);
 
@@ -1786,7 +1902,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       plainText: config.plainText,
       omitReasoning: reasoning !== undefined && endpointRejectsReasoningField(config.apiUrl, reasoning),
     });
-    const canDisableReasoning = !requestDisablesReasoning(firstBody)
+    const canDisableReasoning = !alwaysThinking && !requestDisablesReasoning(firstBody)
       && !endpointRejectsReasoningField(config.apiUrl, reasoningOff);
     if (isLengthTruncatedEmptyReply(content, finishReason) && canDisableReasoning) {
       if (!claimReasoningBudgetRetry(paidSendBudget)) {

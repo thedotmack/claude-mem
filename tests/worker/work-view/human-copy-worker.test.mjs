@@ -333,6 +333,19 @@ test('explicit off hides cached wording while retaining it for later reuse', asy
   assert.equal(calls, 1);
 });
 
+test('summary wording uses the lowest supported effort when direct MiniMax M4 cannot turn thinking off', async () => {
+  const provider = chatCompletionsHumanCopyProvider({
+    url: 'https://api.minimax.cn/v1/chat/completions', apiKey: 'fixture', model: 'MiniMax-M4',
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(body.reasoning_effort, 'low');
+      assert.equal(body.reasoning, undefined);
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"title":"test"}' } }] }));
+    },
+  });
+  assert.deepEqual((await provider({ version: 1 })).output, { title: 'test' });
+});
+
 test('a strict server that rejects the reasoning field gets one resend without it, and is remembered', async () => {
   const bodies = [];
   const provider = chatCompletionsHumanCopyProvider({
@@ -348,6 +361,27 @@ test('a strict server that rejects the reasoning field gets one resend without i
   // The next request to that URL leaves the field out from the start.
   await provider({ version: 2 });
   assert.deepEqual(bodies.map(body => Object.hasOwn(body, 'reasoning')), [true, false, false]);
+});
+
+test('a fixed-temperature model that rejects temperature gets one resend without it, remembered per URL and model', async () => {
+  const bodies = [];
+  const url = 'http://127.0.0.1:8000/v1/fixed-temperature/chat/completions';
+  const fetchImpl = async (_url, init) => {
+    const body = JSON.parse(init.body); bodies.push(body);
+    if (Object.hasOwn(body, 'temperature')) return new Response(JSON.stringify({ error: { message: 'claude-haiku-5-5 does not support non-default temperature', type: 'invalid_request_error' } }), { status: 400 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{"title":"t"}' } }] }));
+  };
+  const provider = chatCompletionsHumanCopyProvider({ url, apiKey: '', model: 'claude-haiku-5-5', fetchImpl });
+  assert.deepEqual((await provider({ version: 1 })).output, { title: 't' });
+  assert.deepEqual(bodies.map(body => Object.hasOwn(body, 'temperature')), [true, false]);
+  // The reasoning field is untouched by a temperature refusal.
+  assert.deepEqual(bodies.map(body => Object.hasOwn(body, 'reasoning')), [true, true]);
+  await provider({ version: 2 });
+  assert.deepEqual(bodies.map(body => Object.hasOwn(body, 'temperature')), [true, false, false]);
+  // Another model on the same URL still sends temperature first.
+  const other = chatCompletionsHumanCopyProvider({ url, apiKey: '', model: 'other-model', fetchImpl });
+  await other({ version: 3 });
+  assert.equal(Object.hasOwn(bodies[3], 'temperature'), true);
 });
 
 test('any other 400 is not resent', async () => {
