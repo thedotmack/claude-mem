@@ -2,8 +2,8 @@
 
 import { stripLeadingThinkBlock } from '../../../shared/assistant-text.js';
 import type { OpenAICompatReasoningOff } from '../../../shared/openai-compat-presets.js';
-import { resolveOpenRouterChatCompletionsUrl } from '../../../shared/openrouter-base-url.js';
-import { withOpenRouterExtraBody } from '../../../shared/openrouter-extra-body.js';
+import { resolveChatCompletionsUrl } from '../../../shared/chat-completions-url.js';
+import { withChatCompletionsExtraBody, withoutReasoningExtraBody } from '../../../shared/chat-completions-extra-body.js';
 import {
   endpointRejectsReasoningField,
   isReasoningDisabledRejection,
@@ -62,7 +62,7 @@ export class OpenAICompatObservationProvider implements ServerGenerationProvider
       });
     }
     this.apiKey = options.apiKey?.trim() || undefined;
-    this.apiUrl = resolveOpenRouterChatCompletionsUrl(options.baseUrl);
+    this.apiUrl = resolveChatCompletionsUrl(options.baseUrl, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' });
     this.model = options.model;
     this.maxOutputTokens = options.maxOutputTokens ?? 4096;
     this.extraBody = options.extraBody;
@@ -121,13 +121,9 @@ export class OpenAICompatObservationProvider implements ServerGenerationProvider
   ): Record<string, unknown> {
     const reasoning = omitReasoning ? undefined : this.resolveReasoningForSend(forceReasoningOff);
     const stripExtraReasoning = Boolean(this.reasoningEffort) || forceReasoningOff || omitReasoning;
-    const effectiveExtraBody = stripExtraReasoning && this.extraBody
-      ? Object.fromEntries(
-          Object.entries(this.extraBody).filter(([key]) => key !== 'reasoning' && key !== 'reasoning_effort'),
-        )
-      : this.extraBody;
+    const effectiveExtraBody = stripExtraReasoning ? withoutReasoningExtraBody(this.extraBody) : this.extraBody;
 
-    return withOpenRouterExtraBody({
+    return withChatCompletionsExtraBody({
       model: this.model,
       messages: [{ role: 'user', content: prompt }],
       temperature: 0.3,

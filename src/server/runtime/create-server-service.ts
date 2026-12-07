@@ -29,6 +29,8 @@ import { parseOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js'
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
 import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
+import { resolveChatCompletionsUrl } from '../../shared/chat-completions-url.js';
+import { parseChatCompletionsExtraBody } from '../../shared/chat-completions-extra-body.js';
 import { resolveOpenAICompatPreset } from '../../shared/openai-compat-presets.js';
 import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { resolveOpenAICompatReasoning, resolveOpenAICompatReasoningEffort } from '../../services/worker/reasoning-budget.js';
@@ -529,7 +531,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     }
     const requiresApiKey = configuredBaseUrl ? !isLocalEndpointUrl(configuredBaseUrl) : preset.requiresApiKey;
     const configuredKey = (process.env.OPENAI_COMPAT_API_KEY ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim();
-    const apiUrl = resolveOpenRouterChatCompletionsUrl(baseUrl);
+    const apiUrl = resolveChatCompletionsUrl(baseUrl, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' });
     const [apiKey] = keysForEndpoint(apiUrl, configuredKey ? [configuredKey] : []);
     if (configuredKey && !apiKey) {
       logger.warn('SYSTEM', 'server: withholding the OpenAI-compatible key: a cmem.ai memory key (cm_pro_) only goes to the cmem gateway, and the gateway only takes one');
@@ -542,7 +544,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     const maxOutputTokens = resolveServerMaxOutputTokens();
     const reasoningMode = resolveOpenAICompatReasoning(process.env.CLAUDE_MEM_OPENAI_COMPAT_REASONING);
     const reasoningEffort = resolveOpenAICompatReasoningEffort(process.env.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT);
-    const { extraBody, warning } = parseOpenRouterExtraBody(
+    const { extraBody, warning } = parseChatCompletionsExtraBody(
       process.env.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY,
       'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
     );

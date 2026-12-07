@@ -8,6 +8,7 @@ import {
 } from '../../../src/server/generation/providers/shared/error-classification.js';
 import type { ServerGenerationContext } from '../../../src/server/generation/providers/shared/types.js';
 import { resetReasoningFieldRejectionsForTesting } from '../../../src/services/worker/reasoning-budget.js';
+import { resetUnusableBaseUrlWarningsForTesting } from '../../../src/shared/chat-completions-url.js';
 import { logger } from '../../../src/utils/logger.js';
 
 function makeContext(overrides: {
@@ -544,6 +545,17 @@ describe('OpenAICompatObservationProvider', () => {
     await p5.generate(makeContext());
     expect(body5.top_p).toBeUndefined();
     expect(body5.custom_field).toBeUndefined();
+  });
+
+  it('names CLAUDE_MEM_OPENAI_COMPAT_BASE_URL, not the OpenRouter setting, when the base URL is not http(s)', () => {
+    resetUnusableBaseUrlWarningsForTesting();
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    spies.push(warn);
+    new OpenAICompatObservationProvider({ baseUrl: 'compat.example/v1', model: 'm' });
+    const messages = warn.mock.calls.map(call => String(call[1]));
+    expect(messages.some(message => message.includes('CLAUDE_MEM_OPENAI_COMPAT_BASE_URL'))).toBe(true);
+    expect(messages.some(message => message.includes('CLAUDE_MEM_OPENROUTER_BASE_URL'))).toBe(false);
+    resetUnusableBaseUrlWarningsForTesting();
   });
 
   it('classifies HTTP errors via ServerClassifiedProviderError', async () => {
