@@ -341,6 +341,7 @@ export function createCodexReader(): AgentPromptReader {
     },
     async readPrompts(transcript, sink, sinceEpochMs) {
       let meta: any = null;
+      let cwd: string | null = null;
       let awaitingThreadId: string | null = null;
       let importedTurnId: string | null = null;
       for await (const line of readLines(transcript.path)) {
@@ -348,6 +349,7 @@ export function createCodexReader(): AgentPromptReader {
           const first = parseLine(line);
           if (!first || typeof first !== 'object') return;
           meta = first.payload ?? {};
+          cwd = typeof meta.cwd === 'string' ? meta.cwd : null;
           awaitingThreadId = codexForkThreadId(meta);
           if (meta.id) sink.session(String(meta.id));
           const isInteractiveSession = typeof meta.source === 'string' && meta.originator !== 'codex_exec' && meta.source !== 'exec';
@@ -361,6 +363,15 @@ export function createCodexReader(): AgentPromptReader {
               && record.payload.thread_id === awaitingThreadId) awaitingThreadId = null;
           }
           continue;
+        }
+        if (importedTurnId === null && line.includes('"turn_context"')) {
+          const record = parseLine(line);
+          if (record?.type === 'turn_context') {
+            // A resumed session can change checkouts without changing its
+            // creation header. Scope each prompt to its own native turn.
+            cwd = typeof record.payload?.cwd === 'string' ? record.payload.cwd : null;
+            continue;
+          }
         }
         if (line.includes('"task_started"') || line.includes('"task_complete"')) {
           const event = parseLine(line);
@@ -388,7 +399,7 @@ export function createCodexReader(): AgentPromptReader {
           sessionId,
           nativePromptId,
           at,
-          cwd: typeof meta.cwd === 'string' ? meta.cwd : null,
+          cwd,
           text,
         });
       }

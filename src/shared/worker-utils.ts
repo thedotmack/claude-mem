@@ -332,6 +332,15 @@ function getWorkerSettingsPath(): string {
   return path.join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json');
 }
 
+/**
+ * The settings.json the worker reads its token and remote-host opt-in from (USER_SETTINGS_PATH),
+ * including a data dir named in ~/.claude-mem/settings.json. Port and host stay on
+ * getWorkerSettingsPath(), where the worker reads them.
+ */
+function getWorkerTokenSettingsPath(): string {
+  return path.join(resolveDataDir(), 'settings.json');
+}
+
 function getWorkerSettings(options: { readOnly?: boolean } = {}): SettingsDefaults {
   // Doctor reports state without seeding settings.json or running migrations.
   // Do not reuse a cached mutating read for a diagnostic request.
@@ -525,17 +534,15 @@ export function buildWorkerUrl(apiPath: string): string {
 
 /**
  * The local API token (#5141) clients send, from settings.json alone, the way the servers read
- * it: the environment cannot change what clients send. When neither settings.json (through the
- * cached read) nor the environment names a token, the mode is off and nothing more is read.
+ * it: the environment cannot change what clients send. It comes from the worker's own file,
+ * `<data dir>/settings.json` (getWorkerTokenSettingsPath), so a data dir named in
+ * ~/.claude-mem/settings.json authenticates too (#6845). One read per process: the result,
+ * empty when the mode is off, is cached, and nothing more is read until clearPortCache.
  */
 function clientLocalApiToken(options: { readOnly?: boolean }): string {
-  if (!normalizeLocalApiToken(getWorkerSettings(options).CLAUDE_MEM_LOCAL_API_TOKEN)
-    && process.env.CLAUDE_MEM_LOCAL_API_TOKEN === undefined) {
-    return '';
-  }
   if (!options.readOnly && cachedLocalApiToken !== null) return cachedLocalApiToken;
   const token = normalizeLocalApiToken(
-    SettingsDefaultsManager.loadFromFile(getWorkerSettingsPath(), false, { readOnly: true }).CLAUDE_MEM_LOCAL_API_TOKEN,
+    SettingsDefaultsManager.loadFromFile(getWorkerTokenSettingsPath(), false, { readOnly: true }).CLAUDE_MEM_LOCAL_API_TOKEN,
   );
   if (!options.readOnly) cachedLocalApiToken = token;
   return token;
@@ -559,7 +566,7 @@ export function workerAuthHeaders(options: { readOnly?: boolean } = {}): Record<
     configuredHost: getWorkerHost(options),
     // From the file alone, like the token: an environment variable must not be able to
     // opt in to a host the person never named in settings.json.
-    remoteTokenHost: SettingsDefaultsManager.loadFromFile(getWorkerSettingsPath(), false, { readOnly: true })
+    remoteTokenHost: SettingsDefaultsManager.loadFromFile(getWorkerTokenSettingsPath(), false, { readOnly: true })
       .CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
   });
 }

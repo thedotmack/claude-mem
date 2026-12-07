@@ -163,6 +163,7 @@ export const createWorkSlice: SliceCreator<WorkSlice> = (set, get) => {
       const shown = get().work.connection
       const sameSync = shown?.sync?.state === connection.sync?.state && shown?.sync?.label === connection.sync?.label
         && shown?.sync?.detail === connection.sync?.detail && shown?.sync?.tone === connection.sync?.tone
+        && (shown?.sync?.pendingUpload ?? null) === (connection.sync?.pendingUpload ?? null)
       if (shown && sameSync && shown.state === connection.state && shown.label === connection.label && shown.detail === connection.detail && shown.tooltip === connection.tooltip) return
       set((state) => { state.work.connection = connection })
     },

@@ -88,6 +88,8 @@ export const myworkJa: Record<string, string> = {
   'Your Cloud Sync trial ends on {date} (UTC).': 'Cloud Sync の無料体験は{date}（UTC）に終了します。',
   'Add a card to keep Cloud Sync and your private Work View for $12/month after your trial.': 'カードを登録すると、無料体験後も月額$12で Cloud Sync と非公開の Work View を使えます。',
   'Add a card': 'カードを登録',
+  'Keep Cloud Sync and your private Work View: $99 for a year today (save $45), or $12/month after your trial.': 'Cloud Sync と非公開の Work View を続けて使えます。今日なら1年分$99（$45お得）、または無料体験後に月額$12。',
+  'Choose a plan': 'プランを選ぶ',
   '{count} agent is set up': '設定済みのエージェント{count}件',
   '{count} agents are set up': '設定済みのエージェント{count}件',
   'With Cloud Sync, your next agent can pick up where you left off, even on another device.': 'Cloud Sync を使うと、別の端末でも次のエージェントが作業を続きから始められます。',

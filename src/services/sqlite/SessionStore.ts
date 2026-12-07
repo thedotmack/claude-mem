@@ -75,6 +75,7 @@ import {
   type CanonicalMutation,
 } from '../sync/CanonicalContent.js';
 import { CONCEPT_ARRAY_JSON_SQL } from './concept-array-sql.js';
+import { asMs } from '../telemetry/common.js';
 
 // A Telegram send normally completes in seconds. A five-minute lease absorbs
 // a slow request while allowing a later SessionEnd delivery to recover work
@@ -1491,6 +1492,58 @@ export class SessionStore {
     `);
 
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(4, new Date().toISOString());
+    this.ensureObservationsTypeCheckRemoved();
+  }
+
+  /**
+   * v79: drop the legacy six-value CHECK on observations.type.
+   *
+   * Databases created by older releases still declare
+   * CHECK(type IN ('decision', ..., 'change')); CREATE TABLE IF NOT EXISTS
+   * cannot change them, and the parser now emits security_alert,
+   * security_note and sensitive. Rebuild the table from its live DDL minus
+   * the CHECK, copy every column, and recreate its indexes and triggers in one
+   * transaction, so no row, index or trigger is lost.
+   */
+  private ensureObservationsTypeCheckRemoved(): void {
+    if (this.db.query('SELECT 1 FROM schema_versions WHERE version = 79').get()) return;
+
+    const row = this.db
+      .query<{ sql: string }, []>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'observations'")
+      .get();
+    const legacyCheck = /\s*CHECK\s*\(\s*type\s+IN\s*\([^)]*\)\s*\)/i;
+    if (!row?.sql || !legacyCheck.test(row.sql)) {
+      this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(79, new Date().toISOString());
+      return;
+    }
+
+    const newDdl = row.sql
+      .replace(/^CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`\[]?observations["`\]]?/i, 'CREATE TABLE observations_new')
+      .replace(legacyCheck, '');
+    const columns = this.db.query('PRAGMA table_info(observations)').all() as { name: string }[];
+    const columnList = columns.map((column) => `"${column.name.replace(/"/g, '""')}"`).join(', ');
+    const dependentSql = this.db
+      .query<{ sql: string }, []>(
+        "SELECT sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND tbl_name = 'observations' AND sql IS NOT NULL",
+      )
+      .all()
+      .map((entry) => entry.sql);
+
+    const foreignKeys = this.db.query('PRAGMA foreign_keys').get() as { foreign_keys: number };
+    this.db.run('PRAGMA foreign_keys = OFF');
+    try {
+      this.db.transaction(() => {
+        this.db.run(newDdl);
+        this.db.run(`INSERT INTO observations_new (${columnList}) SELECT ${columnList} FROM observations`);
+        this.db.run('DROP TABLE observations');
+        this.db.run('ALTER TABLE observations_new RENAME TO observations');
+        for (const sql of dependentSql) this.db.run(sql);
+        this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(79, new Date().toISOString());
+      }).immediate();
+    } finally {
+      this.db.run(`PRAGMA foreign_keys = ${foreignKeys.foreign_keys ? 'ON' : 'OFF'}`);
+    }
+    logger.debug('DB', 'Removed legacy CHECK constraint from observations.type');
   }
 
   private ensureWorkerPortColumn(): void {
@@ -3670,7 +3723,7 @@ export class SessionStore {
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
     const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
-    const orderClause = preserveIdOrder ? '' : `ORDER BY o.created_at_epoch ${direction}, o.id ${direction}`;
+    const orderClause = preserveIdOrder ? '' : `ORDER BY ${asMs('o.created_at_epoch')} ${direction}, o.id ${direction}`;
     const limitClause = limit && !preserveIdOrder ? 'LIMIT ?' : '';
 
     // Corpus builds can select more rows than SQLite permits bind parameters.
@@ -5087,7 +5140,7 @@ export class SessionStore {
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
     const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
-    const orderClause = preserveIdOrder ? '' : `ORDER BY ss.created_at_epoch ${direction}, ss.id ${direction}`;
+    const orderClause = preserveIdOrder ? '' : `ORDER BY ${asMs('ss.created_at_epoch')} ${direction}, ss.id ${direction}`;
     const limitClause = limit && !preserveIdOrder ? 'LIMIT ?' : '';
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];
@@ -5136,7 +5189,7 @@ export class SessionStore {
     const projects = scopedProjects(options);
     const preserveIdOrder = orderBy === 'relevance';
     const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
-    const orderClause = preserveIdOrder ? '' : `ORDER BY up.created_at_epoch ${direction}, up.id ${direction}`;
+    const orderClause = preserveIdOrder ? '' : `ORDER BY ${asMs('up.created_at_epoch')} ${direction}, up.id ${direction}`;
     const limitClause = limit && !preserveIdOrder ? 'LIMIT ?' : '';
     const params: any[] = [JSON.stringify(ids)];
     const additionalConditions: string[] = [];

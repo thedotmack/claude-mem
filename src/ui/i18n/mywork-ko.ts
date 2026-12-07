@@ -87,6 +87,8 @@ export const myworkKo: Record<string, string> = {
   "Cloud Sync trial": "Cloud Sync 체험",
   "Your Cloud Sync trial ends on {date} (UTC).": "Cloud Sync 체험이 {date}(UTC)에 종료됩니다.",
   "Add a card to keep Cloud Sync and your private Work View for $12/month after your trial.": "카드를 추가하면 체험 종료 후 월 12달러로 Cloud Sync와 비공개 작업 보기를 계속 이용할 수 있습니다.",
+  "Keep Cloud Sync and your private Work View: $99 for a year today (save $45), or $12/month after your trial.": "Cloud Sync와 비공개 Work View를 계속 이용하세요. 오늘 연간 $99 결제($45 절약) 또는 체험 종료 후 월 $12.",
+  "Choose a plan": "요금제 선택",
   "Add a card": "카드 추가",
   "{count} agent is set up": "에이전트 {count}개가 설정되었습니다",
   "{count} agents are set up": "에이전트 {count}개가 설정되었습니다",
