@@ -7,7 +7,7 @@ import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import { ChromaSync, type ChromaFallbackRowIds, type ChromaQueryProgress } from '../sync/ChromaSync.js';
-import { CHROMA_SEARCH_BUDGET_MS } from '../sync/chroma-search-budget.js';
+import { CHROMA_SEARCH_BUDGET_MS, withinSearchBudget } from '../sync/chroma-search-budget.js';
 import { FormattingService, singleLineTitle } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
@@ -484,13 +484,13 @@ export class SearchManager {
   async search(
     args: any,
     telemetryOut?: SearchTelemetryEnvelope,
-    { recencyWindow = false }: { recencyWindow?: boolean } = {}
+    { recencyWindow = false, chromaDeadlineMs }: { recencyWindow?: boolean; chromaDeadlineMs?: number } = {}
   ): Promise<any> {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
     const state: ObservationSearchState = { status: 'not_requested' };
-    const result = await this.searchMemory(args, telemetryOut, state, recencyWindow);
+    const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, chromaDeadlineMs);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
@@ -527,7 +527,8 @@ export class SearchManager {
     args: any,
     telemetryOut: SearchTelemetryEnvelope | undefined,
     state: ObservationSearchState,
-    recencyWindow: boolean
+    recencyWindow: boolean,
+    chromaDeadlineMs?: number
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
     const { query, type, obs_type, concepts, files, format, ...options } = normalized;
@@ -600,7 +601,9 @@ export class SearchManager {
       const relevanceOrder = (options.orderBy ?? 'relevance') === 'relevance';
 
       try {
-        chromaResult = await this.orchestrator.searchChroma({
+        const deadline = chromaDeadlineMs === undefined ? undefined
+          : Math.min(chromaDeadlineMs, Date.now() + CHROMA_SEARCH_BUDGET_MS);
+        chromaResult = await withinSearchBudget(() => this.orchestrator.searchChroma({
           ...candidateOptions,
           // The strategy resolves stored project keys itself; do not expand
           // the already-resolved candidateOptions.projects a second time.
@@ -615,7 +618,7 @@ export class SearchManager {
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
           keepCandidateWindow: relevanceOrder,
           ...(relevanceOrder && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
-        });
+        }, deadline), deadline);
       } catch (chromaError) {
         const errorObject = chromaError instanceof Error ? chromaError : new Error(String(chromaError));
         chromaFailureReason = {
@@ -679,20 +682,22 @@ export class SearchManager {
         logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
       }
       try {
+        const keywordOptions = recencyWindow && !options.dateRange && this.searchRecencyWindowMs > 0
+          ? { ...options, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : options;
         if (searchObservations) {
           observations = this.contextReader
-            ? await this.contextReader.searchObservations(query, { ...options, type: effectiveObsType, concepts, files })
-            : this.sessionSearch.searchObservations(query, { ...options, type: effectiveObsType, concepts, files });
+            ? await this.contextReader.searchObservations(query, { ...keywordOptions, type: effectiveObsType, concepts, files })
+            : this.sessionSearch.searchObservations(query, { ...keywordOptions, type: effectiveObsType, concepts, files });
         }
         if (searchSessions) {
           sessions = this.contextReader
-            ? await this.contextReader.searchSessions(query, options)
-            : this.sessionSearch.searchSessions(query, options);
+            ? await this.contextReader.searchSessions(query, keywordOptions)
+            : this.sessionSearch.searchSessions(query, keywordOptions);
         }
         if (searchPrompts) {
           prompts = this.contextReader
-            ? await this.contextReader.searchUserPrompts(query, options)
-            : this.sessionSearch.searchUserPrompts(query, options);
+            ? await this.contextReader.searchUserPrompts(query, keywordOptions)
+            : this.sessionSearch.searchUserPrompts(query, keywordOptions);
         }
       } catch (ftsError) {
         const errorObject = ftsError instanceof Error ? ftsError : new Error(String(ftsError));
