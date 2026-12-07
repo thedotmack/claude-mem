@@ -275,7 +275,8 @@ export class SearchOrchestrator {
             seen.add(row.id);
             return true;
           })];
-          if (options.orderBy === 'date_asc' || options.orderBy === 'date_desc') rows.sort((a, b) => options.orderBy === 'date_asc'
+          const orderBy = options.orderBy ?? 'date_desc';
+          if (orderBy === 'date_asc' || orderBy === 'date_desc') rows.sort((a, b) => orderBy === 'date_asc'
             ? a.created_at_epoch - b.created_at_epoch || a.id - b.id
             : b.created_at_epoch - a.created_at_epoch || b.id - a.id);
           // Each category owns a separate SQLite ID space.

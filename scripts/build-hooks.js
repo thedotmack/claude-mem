@@ -184,11 +184,13 @@ const SESSION_INIT_HOOK_TIMEOUT_SECONDS = 15;
 // failure systemMessage reaches the user, so this bounds session start in the
 // worst case: the installed launcher's --version probe (10 s), the Bun lookup
 // (`bun --version`, normally well under 1 s), `bun build --compile` (120 s),
-// the compiled launcher's --version probe (10 s) and the Windows PowerShell
-// user-PATH write (30 s) back to back = 170 s plus node startup
-// (src/launcher/install-launcher.ts). When the launcher is current it is one
-// --version spawn and returns in milliseconds.
-const ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS = 180;
+// the compiled launcher's --version probe (10 s), the Windows PowerShell
+// user-PATH write (30 s) and the Setup dependency installer's 120 s
+// `bun install` when an update left the version folder without node_modules
+// (src/launcher/ensure-launcher.ts selfHealPluginDependencies) back to back =
+// 290 s plus node startup. When the launcher is current and the dependencies
+// are present it is one --version spawn and returns in milliseconds.
+const ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS = 300;
 
 // The only shell-form entry allowed in plugin/hooks/hooks.json. Setup fires
 // only on `claude --init` / `--maintenance` (SPIKE item 8), never at runtime.

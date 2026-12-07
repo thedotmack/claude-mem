@@ -137,6 +137,7 @@ describe('resolveOpenAICompatConfig', () => {
     ['teamorouter', 'https://api.teamorouter.com/v1', 'glm-5.3-flash'],
     ['llmtr', 'https://llmtr.com/v1', 'qwen/qwen3.8-flash'],
     ['synap', 'https://synap402.com/v1', 'qwen3-coder-30b'],
+    ['nodecode', 'https://api.nodecode.ai/v1', 'nodecode-cyber-v1'],
   ])('resolves %s with its hosted endpoint and default model', (id, baseUrl, defaultModel) => {
     process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET = id;
     process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'fixture-preset-key';
