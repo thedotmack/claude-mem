@@ -2,6 +2,10 @@ import type { SessionStore } from '../../sqlite/SessionStore.js';
 import { scopedProjects } from '../../sqlite/project-read-keys.js';
 import { parseProjectList } from '../../../shared/project-list.js';
 
+export function requestedSearchProjects(project: unknown, projects: unknown): string[] {
+  return scopedProjects({ projects: [...(typeof project === 'string' ? [project] : []), ...parseProjectList(projects)] });
+}
+
 /**
  * Every key a search for `project` and `projects` reads: the requested keys
  * (a checkout's current key plus the ones it wrote under before a re-key,
@@ -14,7 +18,7 @@ export function projectReadKeysFor(
   project: unknown,
   projects: unknown
 ): string[] {
-  const requested = scopedProjects({ projects: [...(typeof project === 'string' ? [project] : []), ...parseProjectList(projects)] });
+  const requested = requestedSearchProjects(project, projects);
   return requested.length > 0 ? sessionStore.getProjectReadKeys(requested) : [];
 }
 

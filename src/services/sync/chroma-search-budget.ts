@@ -1,18 +1,7 @@
 import { ChromaUnavailableError } from '../worker/search/errors.js';
+import { CHROMA_SEARCH_BUDGET_MS } from '../../ui/memory-search-contract.js';
 
-/**
- * How long one search waits on Chroma in total before it falls back to
- * SQLite/FTS5 (#6323).
- *
- * The MCP `search` tool gives the worker 30 s for `/api/search`. A Chroma read
- * inherits the MCP SDK's 60 s request deadline, so on a large collection a
- * query that took 30-60 s outlived the caller and the search failed even
- * though the worker would have fallen back a little later. A search makes
- * several reads (the strategy widens its window, a filtered query can retry,
- * SearchManager walks up to five windows), so they share this one deadline.
- * 20 s leaves the rest of the caller's 30 s for the fallback.
- */
-export const CHROMA_SEARCH_BUDGET_MS = 20_000;
+export { CHROMA_SEARCH_BUDGET_MS };
 
 /**
  * Wait for `read` until the search's deadline, then stop waiting.
