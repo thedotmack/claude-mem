@@ -1,4 +1,5 @@
 import { expect, it } from 'bun:test';
+import { settingsMetadataResponse } from './settings-fixture';
 import { TEAMBRAIN_START_URL } from '../../../src/ui/viewer/constants/promo';
 import { settingsHash } from '../../../src/ui/viewer/utils/memory-route';
 import {
@@ -40,6 +41,7 @@ for (const [name, teamUrl, shown] of [
         return Response.json({ CLAUDE_MEM_TEAMBRAIN_URL: teamUrl });
       }
       if (path === '/api/observer/usage') return new Response(null, { status: 404 });
+      if (path === '/api/settings/metadata') return settingsMetadataResponse();
       if (path === '/stream') return new Response(new ReadableStream({ start(controller) {
         controller.enqueue(new TextEncoder().encode('data: {"type":"initial_load","projects":[]}\n\n'));
       } }), { headers: { 'Content-Type': 'text/event-stream' } });

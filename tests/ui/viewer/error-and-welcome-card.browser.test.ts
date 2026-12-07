@@ -1,4 +1,5 @@
 import { expect, it } from 'bun:test';
+import { settingsMetadataResponse } from './settings-fixture';
 import {
   chromeExecutablePath, compileBrowserFixture, connectToPage, failOnCiWithoutChrome, htmlResponse, launchChrome,
   readViewerTemplateHtml, scriptResponse, UNTHROTTLED_TIMER_FLAGS, withTimeout, type DevToolsPage, type OwnedChrome,
@@ -114,6 +115,7 @@ const appBundle = () => compileBrowserFixture(`
       controller.enqueue(new TextEncoder().encode('data: {"type":"initial_load","projects":[]}\n\n'));
     } }), { headers: { 'Content-Type': 'text/event-stream' } });
     if (url.pathname === '/api/settings' && request.method === 'GET') return Response.json({ CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_CONTEXT_OBSERVATIONS: '40' });
+    if (url.pathname === '/api/settings/metadata') return settingsMetadataResponse();
     if (url.pathname === '/api/settings') return new Response('Saving is not part of this check', { status: 405 });
     if (url.pathname === '/api/observer/usage') return new Response(null, { status: 404 });
     if (url.pathname === '/api/sessions') return Response.json({ sessions: [], hasMore: false });
