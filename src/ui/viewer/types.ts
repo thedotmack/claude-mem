@@ -21,6 +21,9 @@ export interface Observation {
   created_at_epoch: number;
   /** Validated `metadata.cmem_media_v1` refs; absent for image-free rows. Readiness is not in here. */
   media?: ObservationMedia;
+  /** Privacy-safe tool-error qualification projected from `observations.metadata`. */
+  hasToolError?: boolean;
+  validationIssueCount?: number;
 }
 
 /** Copy of MediaAttachmentRef (src/shared/media-contract.ts): IDs and labels only. */

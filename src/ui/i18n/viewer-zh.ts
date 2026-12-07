@@ -320,4 +320,8 @@ export const viewerZh: Record<string, string> = {
   '{count} memories loaded': '已加载 {count} 条记忆',
   '{count} fact': '{count} 条事实',
   '{count} facts': '{count} 条事实',
+  'Tool error': '工具错误',
+  'Tool error ({count} validation issue)': '工具错误（{count} 项校验问题）',
+  'Tool error ({count} validation issues)': '工具错误（{count} 项校验问题）',
+  'Tool errors': '工具错误',
 };

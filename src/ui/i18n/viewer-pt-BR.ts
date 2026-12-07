@@ -315,4 +315,8 @@ export const viewerPtBr: Record<string, string> = {
   '{count} memories loaded': '{count} memórias carregadas',
   '{count} fact': '{count} fato',
   '{count} facts': '{count} fatos',
+  'Tool error': 'Erro de ferramenta',
+  'Tool error ({count} validation issue)': 'Erro de ferramenta ({count} problema de validação)',
+  'Tool error ({count} validation issues)': 'Erro de ferramenta ({count} problemas de validação)',
+  'Tool errors': 'Erros de ferramenta',
 };

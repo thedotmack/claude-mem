@@ -5,6 +5,7 @@ import type { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
 import { OBSERVER_SESSIONS_PROJECT } from '../../shared/paths.js';
 import { withObservationMedia } from '../media/feed.js';
+import { projectToolErrorQualification } from '../../shared/tool-error-qualification.js';
 import { VISIBLE_USER_PROMPT_SQL } from '../sqlite/user-prompt-visibility.js';
 import type { PaginatedResult, Observation, Summary, UserPrompt } from '../worker-types.js';
 
@@ -103,12 +104,14 @@ function stripProjectPaths(filePathsStr: string | null, projectName: string): st
 }
 
 function observationFeedRow(row: Observation & { metadata?: unknown }): Observation {
-  // Only the validated media refs belong in the feed.
+  // Only the validated media refs and privacy-safe tool-error summary belong in the feed.
+  const qualification = projectToolErrorQualification(row.metadata);
   const obs = withObservationMedia(row, false);
   return {
     ...obs,
     files_read: stripProjectPaths(obs.files_read, obs.project),
-    files_modified: stripProjectPaths(obs.files_modified, obs.project)
+    files_modified: stripProjectPaths(obs.files_modified, obs.project),
+    ...qualification,
   };
 }
 

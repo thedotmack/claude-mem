@@ -318,4 +318,8 @@ export const viewerKo: Record<string, string> = {
   '{count} memories loaded': '메모리 {count}개 불러옴',
   '{count} fact': '사실 {count}개',
   '{count} facts': '사실 {count}개',
+  'Tool error': '도구 오류',
+  'Tool error ({count} validation issue)': '도구 오류 (유효성 문제 {count}건)',
+  'Tool error ({count} validation issues)': '도구 오류 (유효성 문제 {count}건)',
+  'Tool errors': '도구 오류',
 };
