@@ -37,37 +37,41 @@ TIMELINE_INSTALL="$(node -e '
         && Object.keys(env).some(key => key.startsWith("CLAUDE_MEM_")) ? env : doc;
     } catch { return undefined; }
   }
-  // Keep data directory selection in step with src/shared/data-dir.ts.
-  const defaultDir = path.join(home, ".claude-mem");
-  const configured = readSettings(defaultDir)?.CLAUDE_MEM_DATA_DIR;
-  let dir = process.env.CLAUDE_MEM_DATA_DIR || (typeof configured === "string" && configured) || defaultDir;
-  if (dir === "~") dir = home;
-  else if (dir.startsWith("~/") || (windows && dir.startsWith("~\\"))) {
-    dir = path.join(home, dir.slice(2));
+  function expandHome(dir) {
+    if (dir === "~") return home;
+    if (dir.startsWith("~/") || (windows && dir.startsWith("~\\"))) return path.join(home, dir.slice(2));
+    return dir;
   }
   // A relative setting depends on the worker cwd, not the report cwd.
-  const absolute = path.isAbsolute(dir) && (path.sep === "/" || path.parse(dir).root.length > 1);
-  if (!absolute) {
-    process.stdout.write((process.env.CLAUDE_MEM_WORKER_PORT || "") + "\n-");
-    process.exit(0);
+  const isAbsolute = dir => path.isAbsolute(dir) && (path.sep === "/" || path.parse(dir).root.length > 1);
+  const defaultDir = path.join(home, ".claude-mem");
+  // The port comes from where the worker reads it: getWorkerSettingsPath() in
+  // src/shared/worker-utils.ts uses CLAUDE_MEM_DATA_DIR or ~/.claude-mem, never the redirect.
+  const portDir = expandHome(process.env.CLAUDE_MEM_DATA_DIR || defaultDir);
+  let port = process.env.CLAUDE_MEM_WORKER_PORT || "";
+  if (!port && isAbsolute(portDir)) {
+    port = readSettings(portDir)?.CLAUDE_MEM_WORKER_PORT;
+    // Keep the default in step with src/shared/install-port.ts.
+    if (!port) {
+      const uid = process.getuid?.();
+      const folder = windows ? path.win32.resolve(portDir).toLowerCase() : path.resolve(portDir);
+      const offset = uid === undefined
+        ? require("node:crypto").createHash("sha256").update(folder, "utf8").digest().readUInt32BE(0) % 100
+        : ((uid % 100) + 100) % 100;
+      port = 37700 + offset;
+    }
   }
-  let port = process.env.CLAUDE_MEM_WORKER_PORT || readSettings(dir)?.CLAUDE_MEM_WORKER_PORT;
-  // Keep the default in step with src/shared/install-port.ts.
-  if (!port) {
-    const uid = process.getuid?.();
-    const folder = windows ? path.win32.resolve(dir).toLowerCase() : path.resolve(dir);
-    const offset = uid === undefined
-      ? require("node:crypto").createHash("sha256").update(folder, "utf8").digest().readUInt32BE(0) % 100
-      : ((uid % 100) + 100) % 100;
-    port = 37700 + offset;
-  }
-  process.stdout.write(String(port) + "\n" + path.resolve(dir, "claude-mem.db"));
+  // The database follows the data directory: keep in step with src/shared/data-dir.ts.
+  const configured = readSettings(defaultDir)?.CLAUDE_MEM_DATA_DIR;
+  const dataDir = expandHome(process.env.CLAUDE_MEM_DATA_DIR || (typeof configured === "string" && configured) || defaultDir);
+  const database = isAbsolute(dataDir) ? path.resolve(dataDir, "claude-mem.db") : "-";
+  process.stdout.write(String(port) + "\n" + database);
 ')"
 WORKER_PORT="${TIMELINE_INSTALL%%$'\n'*}"
 TIMELINE_DB_PATH="${TIMELINE_INSTALL#*$'\n'}"
 ```
 
-The data directory comes from `CLAUDE_MEM_DATA_DIR`, then the redirect in the default directory's `settings.json`, then `~/.claude-mem`. The worker port comes from `CLAUDE_MEM_WORKER_PORT`, then the selected data directory's `settings.json`, then the default worker-port calculation. The database path is absolute so the report agent does not have to resolve it again in another working directory. If the data directory is relative, `TIMELINE_DB_PATH` is `-`: skip Token Economics. If the worker port is also empty, ask for the active worker port before fetching the timeline; do not guess another installation.
+The worker port comes from `CLAUDE_MEM_WORKER_PORT`, then `settings.json` in `CLAUDE_MEM_DATA_DIR` or `~/.claude-mem` (where the worker reads it), then the default worker-port calculation. The database comes from the data directory: `CLAUDE_MEM_DATA_DIR`, then the redirect in `~/.claude-mem/settings.json`, then `~/.claude-mem`. The database path is absolute so the report agent does not have to resolve it again in another working directory. If the data directory is relative, `TIMELINE_DB_PATH` is `-`: skip Token Economics. If `WORKER_PORT` is empty (a relative `CLAUDE_MEM_DATA_DIR` and no `CLAUDE_MEM_WORKER_PORT`), ask for the active worker port before fetching the timeline; do not guess another installation.
 
 ## Workflow
 

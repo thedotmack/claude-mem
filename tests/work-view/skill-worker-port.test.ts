@@ -142,9 +142,11 @@ it('timeline-report selects the active database, not another installation with a
     );
     expect([customPort, customPath, sumAt(customPath)]).toEqual(['38443', customDb, { tokens: 13 }]);
 
-    writeFileSync(join(defaultDir, 'settings.json'), '\uFEFF' + JSON.stringify({ env: { CLAUDE_MEM_DATA_DIR: '~/Custom Data' } }));
+    // The worker reads its port from ~/.claude-mem/settings.json even when that file
+    // redirects the data directory (getWorkerSettingsPath in src/shared/worker-utils.ts).
+    writeFileSync(join(defaultDir, 'settings.json'), '\uFEFF' + JSON.stringify({ env: { CLAUDE_MEM_DATA_DIR: '~/Custom Data', CLAUDE_MEM_WORKER_PORT: '38440' } }));
     const [redirectedPort, redirectedPath] = runSkillInstall('timeline-report', home, {}, 'linux');
-    expect([redirectedPort, redirectedPath, sumAt(redirectedPath)]).toEqual(['38441', customDb, { tokens: 13 }]);
+    expect([redirectedPort, redirectedPath, sumAt(redirectedPath)]).toEqual(['38440', customDb, { tokens: 13 }]);
 
     const doc = readFileSync(join(skills, 'timeline-report', 'SKILL.md'), 'utf8');
     expect(doc).toContain('replace `[TIMELINE_DB_PATH]`');
