@@ -309,14 +309,12 @@ export const OVERSIZE_MARKER = "<redacted type='oversize'/>";
 // that does not compile (or has no name) warns once instead of on every field
 // until settings.json is fixed. Same approach as CLAUDE_MEM_SKIP_BASH_PATTERNS
 // (src/shared/shell-command-skip.ts). A cached `null` marks an invalid regex.
-// Settings edits add entries, so the caches are cleared past a small bound.
-const MAX_CACHED_CUSTOM_PATTERNS = 256;
+// Entries are added only per distinct pattern source written into settings.
 const customPatternCache = new Map<string, RegExp | null>();
 const warnedCustomPatterns = new Set<string>();
 
 function warnCustomPatternOnce(key: string, warn: () => void): void {
   if (warnedCustomPatterns.has(key)) return;
-  if (warnedCustomPatterns.size >= MAX_CACHED_CUSTOM_PATTERNS) warnedCustomPatterns.clear();
   warnedCustomPatterns.add(key);
   warn();
 }
@@ -332,7 +330,6 @@ function compileCustomPattern(name: string, source: string): RegExp | null {
       logger.warn('REDACT', `custom pattern "${name}" is not a valid regex, so nothing is being redacted for it`, { name },
         error instanceof Error ? error : new Error(String(error))));
   }
-  if (customPatternCache.size >= MAX_CACHED_CUSTOM_PATTERNS) customPatternCache.clear();
   customPatternCache.set(source, compiled);
   return compiled;
 }
