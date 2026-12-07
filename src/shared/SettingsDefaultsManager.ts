@@ -393,6 +393,7 @@ export interface SettingsDefaults {
   CLAUDE_MEM_CHROMA_MAX_THREADS: string;          // opt-in thread & Linux CPU-affinity cap for chroma-mcp; 0 = off (default), max 8192
   CLAUDE_MEM_CHROMA_EXCLUDE_NEWER: string;        // uvx --exclude-newer cutoff for chroma-mcp; 'default' = this release's, '' = off
   CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: string;  // chroma-mcp embedding function for new collections
+  CLAUDE_MEM_CHROMA_FACT_MODE: string;           // how observation facts are indexed: 'separate' (one doc per fact), 'joined' (all facts in one doc), 'off' (skip facts)
   CLAUDE_MEM_SERVER_VECTOR_SEARCH: string;       // server search by meaning: 'auto', 'true' or 'false'
   CLAUDE_MEM_EMBEDDING_BACKFILL_THREADS: string; // hosted server only (local Chroma uses CLAUDE_MEM_CHROMA_MAX_THREADS): CPU threads for embedding stored rows; '' = half, 0 = all
   CLAUDE_MEM_EMBEDDING_MODEL: string;            // in-process embedding model for server search by meaning
@@ -760,6 +761,12 @@ export class SettingsDefaultsManager {
     // memory text to that vendor. Any other value is rejected. Applies to new
     // collections only — changing it requires re-indexing.
     CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION: 'default',
+    // How observation facts enter the vector index. 'separate' keeps the
+    // historical one-document-per-fact shape; 'joined' embeds one document for
+    // all of a row's facts; 'off' leaves them out and indexes the narrative and
+    // other fields. Changing it rebuilds the collection from SQLite once, at
+    // the next worker start, so the old documents go away (#6818).
+    CLAUDE_MEM_CHROMA_FACT_MODE: 'separate',
     // The server's search by meaning (pgvector): it embeds every observation
     // in process, existing rows in the background at startup. 'true'
     // turns it on and 'false' off. 'auto' turns it on for a new database and

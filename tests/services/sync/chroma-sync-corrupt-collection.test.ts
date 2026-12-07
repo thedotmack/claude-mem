@@ -452,7 +452,7 @@ describe('ChromaSync corrupt-collection handling (#3202)', () => {
     statics.backfillStore = {};
     const sync = new ChromaSync('claude-mem');
     await sync.addDocuments([makeDoc('d1')]);
-    await expect(sync.addDocuments([makeDoc('d2')])).rejects.toThrow('Could not verify');
+    await expect(sync.addDocuments([makeDoc('d2')])).rejects.toThrow('Could not list Chroma collections');
     expect(calls('chroma_delete_collection')).toBe(1);
     expect(calls('chroma_list_collections')).toBe(1);
     expect(ChromaSync.getLastCollectionDrop()).toBeNull();
@@ -473,7 +473,7 @@ describe('ChromaSync corrupt-collection handling (#3202)', () => {
       statics.backfillStore = {};
       const sync = new ChromaSync('claude-mem');
       await sync.addDocuments([makeDoc('d1')]);
-      await expect(sync.addDocuments([makeDoc('d2')])).rejects.toThrow('Could not verify');
+      await expect(sync.addDocuments([makeDoc('d2')])).rejects.toThrow('Could not list Chroma collections');
       expect(ChromaSync.getLastCollectionDrop()).toBeNull();
       expect(statics.failedDropAttempts.get('cm__claude-mem')).toBe(1);
     });
