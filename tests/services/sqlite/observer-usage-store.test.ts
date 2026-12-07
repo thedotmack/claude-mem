@@ -1,16 +1,23 @@
 import { expect, it, spyOn } from 'bun:test';
 import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { OBSERVER_USAGE_SCHEMA_VERSION } from '../../../src/services/sqlite/observer-usage-store.js';
 
-it('upgrades v78 and v79 idempotently and preserves ledger entries on reopen', async () => {
+/** Return a database to its state before the observer usage migration. */
+function dropObserverUsageSchema(db: Database): void {
+  db.run('DELETE FROM schema_versions WHERE version >= ?', [OBSERVER_USAGE_SCHEMA_VERSION]);
+  for (const table of ['observer_model_calls', 'observer_usage_legacy_daily', 'observer_usage_tracking']) {
+    db.run(`DROP TABLE IF EXISTS ${table}`);
+  }
+}
+
+it('creates the ledger in one migration and keeps its entries on reopen', async () => {
   const db = new Database(':memory:');
   try {
     new SessionStore(db);
-    db.run('DELETE FROM schema_versions WHERE version >= 79');
-    db.run('DROP TABLE IF EXISTS observer_model_calls');
-    db.run('DROP TABLE IF EXISTS observer_usage_legacy_daily');
+    dropObserverUsageSchema(db);
     new SessionStore(db);
-    expect(db.query('SELECT MAX(version) AS version FROM schema_versions').get()).toEqual({ version: 80 });
+    expect(db.query('SELECT MAX(version) AS version FROM schema_versions').get()).toEqual({ version: OBSERVER_USAGE_SCHEMA_VERSION });
 
     const { insertObserverCallUsage } = await import('../../../src/services/sqlite/observer-usage-store.js');
     const row = {
@@ -20,14 +27,27 @@ it('upgrades v78 and v79 idempotently and preserves ledger entries on reopen', a
     } as const;
     insertObserverCallUsage(db, row);
     insertObserverCallUsage(db, { ...row, endedAtMs: 2000 });
-    db.run('DELETE FROM schema_versions WHERE version = 80');
-    db.run('ALTER TABLE observer_model_calls DROP COLUMN call_count');
-    db.run('ALTER TABLE observer_model_calls DROP COLUMN cache_creation_1h_tokens');
+    const trackedSince = db.query('SELECT tracked_since_epoch FROM observer_usage_tracking').all();
     new SessionStore(db);
     new SessionStore(db);
     expect(db.query('SELECT call_id, ended_at_epoch, call_count, cache_creation_1h_tokens FROM observer_model_calls').all()).toEqual([
       { call_id: 'receipt', ended_at_epoch: 1000, call_count: 1, cache_creation_1h_tokens: null },
     ]);
+    expect(db.query('SELECT tracked_since_epoch FROM observer_usage_tracking').all()).toEqual(trackedSince);
+  } finally {
+    db.close();
+  }
+});
+
+it('creates the ledger when another migration already stamped its version number', () => {
+  const db = new Database(':memory:');
+  try {
+    new SessionStore(db);
+    dropObserverUsageSchema(db);
+    db.run('INSERT INTO schema_versions (version, applied_at) VALUES (?, ?)', [OBSERVER_USAGE_SCHEMA_VERSION, new Date(0).toISOString()]);
+    new SessionStore(db);
+    const tables = db.query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'observer_%' ORDER BY name`).all();
+    expect(tables).toEqual([{ name: 'observer_model_calls' }, { name: 'observer_usage_legacy_daily' }, { name: 'observer_usage_tracking' }]);
   } finally {
     db.close();
   }
@@ -150,7 +170,7 @@ it('estimates legacy Haiku 5.5 history at base rates in both windows', async () 
   const { readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
   const store = new SessionStore(':memory:');
   try {
-    store.db.run('UPDATE schema_versions SET applied_at = ? WHERE version = 79', [new Date(now).toISOString()]);
+    store.db.run('UPDATE observer_usage_tracking SET tracked_since_epoch = ?', [now]);
     store.db.run(`INSERT INTO observer_usage_legacy_daily (day_utc, model, discovery_tokens)
       VALUES ('2026-12-05', 'claude-haiku-5-5', 150000)`);
 
@@ -212,9 +232,7 @@ it('freezes the legacy cohort and deduplicates a same-turn summary', async () =>
   const store = new SessionStore(':memory:');
   const { db } = store;
   try {
-    db.run('DELETE FROM schema_versions WHERE version >= 79');
-    db.run('DROP TABLE observer_model_calls');
-    db.run('DROP TABLE IF EXISTS observer_usage_legacy_daily');
+    dropObserverUsageSchema(db);
     const id = store.createSDKSession('owned-legacy', 'fixture', 'Fixture');
     store.ensureMemorySessionIdRegistered(id, 'legacy-memory');
     const add = (title: string, timestamp: number, tokens: number, model?: string) => store.storeObservation('legacy-memory', 'fixture', {
@@ -264,9 +282,7 @@ it('does not count a moved legacy summary twice when its prompt already accounts
   const store = new SessionStore(':memory:');
   try {
     const { db } = store;
-    db.run('DELETE FROM schema_versions WHERE version >= 79');
-    db.run('DROP TABLE observer_model_calls');
-    db.run('DROP TABLE observer_usage_legacy_daily');
+    dropObserverUsageSchema(db);
     const id = store.createSDKSession('updated-legacy-summary', 'fixture', 'Fixture');
     store.ensureMemorySessionIdRegistered(id, 'updated-summary-memory');
     const observation = {
@@ -308,9 +324,7 @@ it.each([
   const store = new SessionStore(':memory:');
   try {
     const { db } = store;
-    db.run('DELETE FROM schema_versions WHERE version >= 79');
-    db.run('DROP TABLE observer_model_calls');
-    db.run('DROP TABLE observer_usage_legacy_daily');
+    dropObserverUsageSchema(db);
     const id = store.createSDKSession('separate-legacy-summary', 'fixture', 'Fixture');
     store.ensureMemorySessionIdRegistered(id, 'separate-summary-memory');
     for (const { prompt, tokens } of observations) {
@@ -351,6 +365,27 @@ it('prices exact served model IDs and applies Gemini Flash rates on the call dat
     const window = readObserverUsageSummary(store.db, rateChange).windows[7];
     expect(window).toMatchObject({ calls: 8, unpricedCalls: 2 });
     expect(window.estimatedUsd).toBeCloseTo(10.65 + 2 * (4.575 + 9.15) + 12.2, 8);
+  } finally {
+    store.close();
+  }
+});
+
+it('returns empty windows instead of throwing when the tracking cutover is missing', async () => {
+  const { insertObserverCallUsage, readObserverUsageSummary } = await import('../../../src/services/sqlite/observer-usage-store.js');
+  const store = new SessionStore(':memory:');
+  try {
+    insertObserverCallUsage(store.db, row);
+    store.db.run(`INSERT INTO observer_usage_legacy_daily (day_utc, model, discovery_tokens) VALUES ('2026-12-05', ?, 500)`, [row.model]);
+    store.db.run('DELETE FROM observer_usage_tracking');
+    const summary = readObserverUsageSummary(store.db, now);
+    expect(summary).toMatchObject({ asOfMs: now, trackedSinceMs: now, currency: 'USD' });
+    for (const days of [7, 30] as const) {
+      expect(summary.windows[days]).toEqual({
+        days, calls: 0, incompleteCalls: 0, unpricedCalls: 0, subscriptionCalls: 0, estimatedUsd: null,
+        tokens: { inputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, outputTokens: 0 },
+        legacy: { discoveryTokens: 0, unpricedTokens: 0, estimatedUsd: null },
+      });
+    }
   } finally {
     store.close();
   }

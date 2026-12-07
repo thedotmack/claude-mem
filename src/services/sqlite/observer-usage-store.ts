@@ -3,16 +3,25 @@ import { OBSERVER_USAGE_WINDOWS, type ObserverCallUsage, type ObserverUsageDays,
 import { estimateLegacyDiscoveryUsd, estimateObserverCallUsd } from '../worker/observer-model-prices.js';
 import { streamRows } from './stream-rows.js';
 
-const OBSERVER_USAGE_SCHEMA_VERSION = 79;
-const OBSERVER_USAGE_DETAILS_SCHEMA_VERSION = 80;
+/**
+ * The migration that adds the local observer usage ledger. Renumber here (and
+ * LATEST_SCHEMA_VERSION in connection.ts) if main has moved by merge time.
+ */
+export const OBSERVER_USAGE_SCHEMA_VERSION = 80;
 
+function hasTable(db: Database, name: string): boolean {
+  return db.query('SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?').get('table', name) !== null;
+}
+
+/**
+ * Creates the ledger once. It is gated on the ledger's own tables and its
+ * cutover row, never on the version number, so a migration from another
+ * branch that stamped the same number cannot skip it or move its cutover.
+ */
 export function ensureObserverUsageSchema(db: Database, nowMs: number): void {
   db.transaction(() => {
-    const hasVersion = db.query('SELECT 1 FROM schema_versions WHERE version = ?');
-    const stampVersion = db.query('INSERT INTO schema_versions (version, applied_at) VALUES (?, ?)');
-    const appliedAt = new Date(nowMs).toISOString();
-    if (!hasVersion.get(OBSERVER_USAGE_SCHEMA_VERSION)) {
-      db.run(`CREATE TABLE observer_model_calls (
+    if (!hasTable(db, 'observer_usage_tracking')) {
+      db.run(`CREATE TABLE IF NOT EXISTS observer_model_calls (
         call_id TEXT PRIMARY KEY,
         session_db_id INTEGER NOT NULL,
         ended_at_epoch INTEGER NOT NULL,
@@ -23,17 +32,21 @@ export function ensureObserverUsageSchema(db: Database, nowMs: number): void {
         cache_creation_tokens INTEGER NOT NULL,
         cache_read_tokens INTEGER NOT NULL,
         output_tokens INTEGER NOT NULL,
-        has_reported_usage INTEGER NOT NULL
+        has_reported_usage INTEGER NOT NULL,
+        call_count INTEGER NOT NULL DEFAULT 1,
+        cache_creation_1h_tokens INTEGER
       )`);
-      db.run('CREATE INDEX idx_observer_model_calls_ended_at ON observer_model_calls(ended_at_epoch)');
-      snapshotLegacyObserverUsage(db, nowMs);
-      stampVersion.run(OBSERVER_USAGE_SCHEMA_VERSION, appliedAt);
+      db.run('CREATE INDEX IF NOT EXISTS idx_observer_model_calls_ended_at ON observer_model_calls(ended_at_epoch)');
+      if (!hasTable(db, 'observer_usage_legacy_daily')) snapshotLegacyObserverUsage(db, nowMs);
+      // One row: when measured tracking began. The legacy cohort covers the time before it.
+      db.run(`CREATE TABLE observer_usage_tracking (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        tracked_since_epoch INTEGER NOT NULL
+      )`);
+      db.query('INSERT INTO observer_usage_tracking (id, tracked_since_epoch) VALUES (1, ?)').run(nowMs);
     }
-    if (!hasVersion.get(OBSERVER_USAGE_DETAILS_SCHEMA_VERSION)) {
-      db.run('ALTER TABLE observer_model_calls ADD COLUMN call_count INTEGER NOT NULL DEFAULT 1');
-      db.run('ALTER TABLE observer_model_calls ADD COLUMN cache_creation_1h_tokens INTEGER');
-      stampVersion.run(OBSERVER_USAGE_DETAILS_SCHEMA_VERSION, appliedAt);
-    }
+    db.query('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)')
+      .run(OBSERVER_USAGE_SCHEMA_VERSION, new Date(nowMs).toISOString());
   }).immediate();
 }
 
@@ -206,10 +219,18 @@ function summarizeWindows(db: Database, nowMs: number, cutoverMs: number): Obser
 
 export function readObserverUsageSummary(db: Database, nowMs: number): ObserverUsageSummary {
   return db.transaction((): ObserverUsageSummary => {
-    const version = db.query<{ applied_at: string }, [number]>(
-      'SELECT applied_at FROM schema_versions WHERE version = ?',
-    ).get(OBSERVER_USAGE_SCHEMA_VERSION)!;
-    const trackedSinceMs = Date.parse(version.applied_at);
+    const tracking = db.query<{ trackedSinceMs: number }, []>(
+      'SELECT tracked_since_epoch AS trackedSinceMs FROM observer_usage_tracking WHERE id = 1',
+    ).get();
+    if (!tracking) {
+      // No cutover recorded: nothing is measured, and no window may count legacy history.
+      const [short, long] = OBSERVER_USAGE_WINDOWS;
+      return {
+        asOfMs: nowMs, trackedSinceMs: nowMs, currency: 'USD',
+        windows: { [short]: emptyWindow(short), [long]: emptyWindow(long) },
+      };
+    }
+    const { trackedSinceMs } = tracking;
     return {
       asOfMs: nowMs, trackedSinceMs, currency: 'USD',
       windows: summarizeWindows(db, nowMs, trackedSinceMs),
