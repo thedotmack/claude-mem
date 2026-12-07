@@ -191,8 +191,13 @@ environment variables (`CLAUDE_MEM_OPENAI_COMPAT_PRESET`,
 `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, `CLAUDE_MEM_OPENAI_COMPAT_MODEL` or
 `CLAUDE_MEM_SERVER_MODEL`, `OPENAI_COMPAT_API_KEY` /
 `CLAUDE_MEM_OPENAI_COMPAT_API_KEY`, `CLAUDE_MEM_OPENAI_COMPAT_REASONING`,
-`CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT`, and
-`CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`). The hosted worker never reads
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT`,
+`CLAUDE_MEM_OPENAI_COMPAT_PROFILES` with
+`CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE`, and
+`CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`). With a primary profile,
+`OPENAI_COMPAT_API_KEYS` / `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` is the pool the
+profile's `keyIndexes` count into after the single key; without a profile the
+hosted worker sends only the single key. The hosted worker never reads
 `settings.json`.
 </Note>
 
@@ -207,6 +212,9 @@ environment variables (`CLAUDE_MEM_OPENAI_COMPAT_PRESET`,
 | `CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL` | empty | Overrides the whole implicit default chain (last-served model, then the preset default). Empty keeps the existing chain unchanged; `none` removes both; any other id replaces both and is passed verbatim. An explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` still wins. Settings file, environment or viewer |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, to the configured endpoint — or, when the session's provider has an entry in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, to that entry's endpoint, translated through its `modelMap`; the endpoint must serve the model the host session uses. When the endpoint answers a 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), the observer logs one warning, stops using that id and goes back to the configured model. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. Restart the worker once the endpoint serves the id again. |
 | `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` | empty | JSON string containing a provider→endpoint map, keyed by host provider id, that names the endpoint serving that provider's sessions: `{"<providerID>":{"baseUrl":"https://…/v1","modelMap":{"<host-id>":"<endpoint-id>"},"keyIndexes":[1]}}`. An object written directly in `settings.json` is ignored with a warning; the value must be this JSON text. Read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION='true'` and the prompt carries both a model and a provider; an absent provider keeps the configured endpoint and sends the id as-is. `keyIndexes` lists the 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` first, then `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`) that the mapped endpoint may receive; no other key is sent there. An entry without `keyIndexes` is used only while the pool holds at most one key, and a malformed list ignores the entry. A mapped cmem gateway takes only one `cm_pro_` key (or none), and a `cm_pro_` key never goes to any other host. A credential, quota or rate-limit refusal from a mapped endpoint that rotating through its listed keys does not clear discards that batch without cooling the key or pausing sessions on the configured endpoint, and that provider's sessions use the configured endpoint until the worker restarts. `requiresApiKey` is re-evaluated from the mapped URL. Capped at 32 providers and 64 `modelMap` entries per provider; excess is ignored with one warning. A model refusal on the mapped endpoint (a 404 with or without a model marker, or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint; a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served) sets that id aside and falls back to the configured model on the same endpoint, translated through the same `modelMap` when the map names that fallback id; an id the map does not name is sent verbatim and must be served there. The configured default endpoint must remain configured and usable; the map is an endpoint override, not a provider availability source. Settings file or environment only. |
+| `CLAUDE_MEM_OPENAI_COMPAT_PROFILES` | empty | JSON string mapping operator-defined profile names to `{ "preset"?, "baseUrl"?, "model"?, "keyIndexes"?, "extraBody"? }`. Profiles carry no credentials: an `apiKey`, `api_key`, `token`, or any other unknown field is dropped with a warning that names only the profile. Names are at most 64 characters with no whitespace or control characters; the registry holds at most 32 profiles. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` | empty | Named profile that serves as the primary `openai-compatible` endpoint. Wins over the flat `CLAUDE_MEM_OPENAI_COMPAT_PRESET`, `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, and `CLAUDE_MEM_OPENAI_COMPAT_MODEL`; an unknown name warns once and falls back to them. A profile without `keyIndexes` receives the pool only while it holds at most one key. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE` | empty | Named profile used for pre-work failover after the primary profile refuses before doing work. It receives a key only when it names `keyIndexes`: a fallback profile never inherits the primary key, so one that needs a key and names none disables the fallback. Self-failover is refused when it resolves to the primary profile or the same normalized endpoint and key binding. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint; when the session opt-in is on, the session carries a model, and its provider is mapped in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, that mapped endpoint is the one that must serve it, and a refusal's action names the map entry. A 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), on an id the host chose, means `host_model_not_served`, not a bad credential. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. The observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued tool events per observer request (1–32); reduces request-rate lag without extending the 5-minute RAM buffer TTL; see [Observation batching](#observation-batching) |
 | `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS` | empty | Opt-in comma/newline list (max 8) of same-endpoint fallback models for unpaid pre-work refusals (`429`, model-not-served). File/env only |
@@ -293,6 +301,8 @@ answered while a host-model opt-in is active, then the preset default). The map
 changes the endpoint and the model translation only; every other request
 setting stays as configured.
 
+An entry may name a named profile instead of `baseUrl`: `{"opencode-go":{"profile":"go-profile","modelMap":{"kimi-k3":"moonshotai/kimi-k3"}}}`. The profile supplies the destination and its key selection; the profile's `model` and `extraBody` are not applied to session-routed requests, which keep the configured model and `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`. `baseUrl`, `modelMap`, and `keyIndexes` written on the entry still win when present. A profile the registry does not define disables that entry with one warning.
+
 The map carries no credentials: an `apiKey` or any other unknown field is
 dropped with a warning. Instead, `keyIndexes` names which keys of the
 configured pool the mapped endpoint may receive, as 0-based positions
@@ -327,6 +337,30 @@ there. Restart the worker once the endpoint serves it again.
 The default endpoint must remain configured and usable; the map changes a
 mapped session's endpoint and model translation only, and does not change
 provider availability or make an otherwise unconfigured provider available.
+
+## Named endpoint profiles
+
+`CLAUDE_MEM_OPENAI_COMPAT_PROFILES` defines each OpenAI-compatible endpoint once as a named profile, then `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` and `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE` select the primary and failover roles by name. Both roles stay inside this provider: the OpenRouter provider and its settings are untouched.
+
+```json
+{
+  "CLAUDE_MEM_OPENAI_COMPAT_PROFILES": "{\"omniroute\":{\"baseUrl\":\"http://127.0.0.1:20128/v1\",\"model\":\"deepseek-chat\",\"keyIndexes\":[0]},\"opencode-go\":{\"preset\":\"opencode-go\",\"model\":\"kimi-k3\",\"keyIndexes\":[1]}}",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE": "omniroute",
+  "CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE": "opencode-go",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<omniroute key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEYS": "<opencode-go key>"
+}
+```
+
+Each profile must name a destination through `baseUrl` or a preset with a default URL. `model` is the profile's explicit model; when absent, the preset default applies. `keyIndexes` names 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` is position 0, then each key in `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`); the profile only ever receives those keys. `extraBody` merges into its requests under the same rules as `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`.
+
+No credential belongs in a profile. A profile containing `apiKey`, `api_key`, `token`, or another unknown field keeps its valid destination settings, drops the field, and logs one warning naming the profile but never the field value.
+
+When `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` is set, its endpoint, model, extra body, and key selection replace the flat settings. When it is empty or names an unknown profile, the flat settings remain in effect; an unknown name logs one warning. A primary profile without `keyIndexes` is used only while the key pool holds at most one key; with more, it sends no key rather than rotating another vendor's key onto it. The doctor reports the active profile name.
+
+The fallback profile is used only for a pre-work refusal that the existing failover classifies as safe to retry elsewhere, such as a 429 or an exhausted quota. It must name `keyIndexes` to receive a key: unlike a primary profile, a fallback profile without `keyIndexes` never takes the pool's only key, because that key belongs to the primary vendor. If its endpoint needs a key, the fallback stays off. A fallback that names the primary profile, or resolves to the same normalized endpoint and key binding, is refused with one warning. An unknown fallback profile disables the fallback while leaving the selected provider running. Every request keeps its own key binding and cooldowns.
+
+Profiles are file/environment-only. The settings HTTP API rejects all three profile settings, like the other endpoint selectors.
 
 ## Observation batching
 
