@@ -332,7 +332,11 @@ function getWorkerSettingsPath(): string {
   return path.join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json');
 }
 
-/** The file the worker reads its token from, including a data dir named in the home settings. */
+/**
+ * The settings.json the worker reads its token and remote-host opt-in from (USER_SETTINGS_PATH),
+ * including a data dir named in ~/.claude-mem/settings.json. Port and host stay on
+ * getWorkerSettingsPath(), where the worker reads them.
+ */
 function getWorkerTokenSettingsPath(): string {
   return path.join(resolveDataDir(), 'settings.json');
 }
@@ -530,23 +534,16 @@ export function buildWorkerUrl(apiPath: string): string {
 
 /**
  * The local API token (#5141) clients send, from settings.json alone, the way the servers read
- * it: the environment cannot change what clients send. When neither settings.json (through the
- * cached read) nor the environment names a token, the mode is off and nothing more is read.
+ * it: the environment cannot change what clients send. It comes from the worker's own file,
+ * `<data dir>/settings.json` (getWorkerTokenSettingsPath), so a data dir named in
+ * ~/.claude-mem/settings.json authenticates too (#6845). One read per process: the result,
+ * empty when the mode is off, is cached, and nothing more is read until clearPortCache.
  */
-function clientLocalApiToken(options: { readOnly?: boolean } = {}): string {
-  const homeToken = normalizeLocalApiToken(
-    SettingsDefaultsManager.loadFromFile(getWorkerSettingsPath(), false, { readOnly: true }).CLAUDE_MEM_LOCAL_API_TOKEN,
-  );
-  const dataDirToken = normalizeLocalApiToken(
+function clientLocalApiToken(options: { readOnly?: boolean }): string {
+  if (!options.readOnly && cachedLocalApiToken !== null) return cachedLocalApiToken;
+  const token = normalizeLocalApiToken(
     SettingsDefaultsManager.loadFromFile(getWorkerTokenSettingsPath(), false, { readOnly: true }).CLAUDE_MEM_LOCAL_API_TOKEN,
   );
-  if (!homeToken && !dataDirToken && process.env.CLAUDE_MEM_LOCAL_API_TOKEN === undefined) {
-    return '';
-  }
-  if (!options.readOnly && cachedLocalApiToken !== null) return cachedLocalApiToken;
-  // The worker reads its token from the data-dir file. Prefer that value so a
-  // redirected data dir authenticates even when the home file has no token.
-  const token = dataDirToken || homeToken;
   if (!options.readOnly) cachedLocalApiToken = token;
   return token;
 }
