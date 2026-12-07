@@ -1,0 +1,74 @@
+{
+  "host": "Kiro IDE 1.6.32 (macOS arm64)",
+  "source": "Raw stdin captured from real Kiro global hooks (~/.kiro/hooks) by a probe script; hook docs: https://kiro.dev/docs/hooks/",
+  "capturedAt": "2026-12-05",
+  "note": "Real payloads with only these changes: home and temp paths and the session id replaced. Kiro fires UserPromptSubmit before SessionStart on the first prompt. PostToolUse has no tool_use_id. tool_response is a plain string. Stop carries no assistant text or transcript. SessionEnd did not fire on closing the chat tab or quitting Kiro.",
+  "payloads": {
+    "UserPromptSubmit": {
+      "session_id": "sess_00000000-0000-4000-8000-000000000001",
+      "hook_event_name": "UserPromptSubmit",
+      "cwd": "/Users/example/projects/kiro probe ws",
+      "prompt": "Read notes.txt. Then create a file probe.txt with the text \"one\". Then change \"one\" to \"two\" in probe.txt. Then run the shell command echo hi."
+    },
+    "SessionStart": {
+      "session_id": "sess_00000000-0000-4000-8000-000000000001",
+      "hook_event_name": "SessionStart",
+      "cwd": "/Users/example/projects/kiro probe ws"
+    },
+    "PostToolUseReadFile": {
+      "session_id": "sess_00000000-0000-4000-8000-000000000001",
+      "hook_event_name": "PostToolUse",
+      "cwd": "/Users/example/projects/kiro probe ws",
+      "tool_name": "read_file",
+      "tool_input": {
+        "path": "/Users/example/projects/kiro probe ws/notes.txt",
+        "offset": null,
+        "limit": null
+      },
+      "tool_response": "<file name=\"/Users/example/projects/kiro probe ws/notes.txt\" language=\"plaintext\" >\n<content>\nhello from claude-mem probe\n\n</content>\n</file>"
+    },
+    "PostToolUseFsWrite": {
+      "session_id": "sess_00000000-0000-4000-8000-000000000001",
+      "hook_event_name": "PostToolUse",
+      "cwd": "/Users/example/projects/kiro probe ws",
+      "tool_name": "fs_write",
+      "tool_input": {
+        "path": "/Users/example/projects/kiro probe ws/probe.txt",
+        "text": "one"
+      },
+      "tool_response": "Created the /Users/example/projects/kiro probe ws/probe.txt file."
+    },
+    "PostToolUseStrReplace": {
+      "session_id": "sess_00000000-0000-4000-8000-000000000001",
+      "hook_event_name": "PostToolUse",
+      "cwd": "/Users/example/projects/kiro probe ws",
+      "tool_name": "str_replace",
+      "tool_input": {
+        "path": "/Users/example/projects/kiro probe ws/probe.txt",
+        "oldStr": "one",
+        "newStr": "two",
+        "replace_all": false
+      },
+      "tool_response": "Replaced text in /Users/example/projects/kiro probe ws/probe.txt"
+    },
+    "PostToolUseExecuteBash": {
+      "session_id": "sess_00000000-0000-4000-8000-000000000001",
+      "hook_event_name": "PostToolUse",
+      "cwd": "/Users/example/projects/kiro probe ws",
+      "tool_name": "execute_bash",
+      "tool_input": {
+        "command": "echo \"hi\"",
+        "description": "Echo hi to terminal",
+        "cwd": null,
+        "run_in_background": false,
+        "timeout": null
+      },
+      "tool_response": "Output:\nhi\r\n\nExit Code: -1"
+    },
+    "Stop": {
+      "session_id": "sess_00000000-0000-4000-8000-000000000001",
+      "hook_event_name": "Stop",
+      "cwd": "/Users/example/projects/kiro probe ws"
+    }
+  }
+}
