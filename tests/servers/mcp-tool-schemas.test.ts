@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, it, expect } from 'bun:test';
 import express from 'express';
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -410,6 +410,28 @@ describe('raw-tool deep search MCP contract', () => {
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).toContain('local-only');
       expect(requests.filter(r => /search|tool-uses/.test(r.path))).toEqual([]);
+    });
+  }, 30_000);
+});
+
+describe('smart_search file paths', () => {
+  // smart_outline and smart_unfold resolve file_path from the workspace, so a
+  // path smart_search reports must open from there, with or without `path`.
+  it('reports paths that smart_outline opens, when path narrows the search and when it does not', async () => {
+    await withServer('worker', async (client, _requests, cwd) => {
+      mkdirSync(join(cwd, 'pkg', 'inner'), { recursive: true });
+      writeFileSync(join(cwd, 'pkg', 'inner', 'widget-store.ts'), 'export const widgetStoreVersion = 1;\n');
+      const expected = join('pkg', 'inner', 'widget-store.ts');
+      for (const path of ['pkg', './pkg/', join(cwd, 'pkg'), undefined]) {
+        const search = await client.callTool({ name: 'smart_search', arguments: { query: 'widget-store', ...(path ? { path } : {}) } });
+        const text = (search.content as Array<{ text: string }>)[0].text;
+        const reported = [...text.matchAll(/(\S*widget-store\.ts)/g)].map(match => match[1]);
+        expect(reported.length, String(path)).toBeGreaterThan(0);
+        for (const filePath of reported) expect(filePath, String(path)).toBe(expected);
+        const outline = await client.callTool({ name: 'smart_outline', arguments: { file_path: reported[0] } });
+        expect(outline.isError, String(path)).not.toBe(true);
+        expect(JSON.stringify(outline.content), String(path)).not.toContain('ENOENT');
+      }
     });
   }, 30_000);
 });
