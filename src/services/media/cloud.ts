@@ -229,6 +229,7 @@ export class MediaCloudClient {
       return await this.fetchImpl(`${this.baseUrl}/api/observation-media${path}`, {
         ...init,
         headers: { ...(init.headers as Record<string, string> | undefined), Authorization: `Bearer ${this.token}` },
+        redirect: 'error',
         signal: AbortSignal.timeout(this.requestTimeoutMs),
       });
     } catch {

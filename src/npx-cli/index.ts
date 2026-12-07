@@ -10,6 +10,7 @@ import { parseArgs, styleText } from 'node:util';
 import { readPluginVersion } from './utils/paths.js';
 import type { InstallOptions } from './commands/install.js';
 import { resolveInstallerProviderChoice } from './installer-provider-choice.js';
+import { parseWebRef } from './install/web-ref.js';
 import { SETUP_MODES, type SetupMode } from '../shared/setup-install.js';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { cliCommandFeature } from '../services/telemetry/usage.js';
@@ -127,6 +128,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
       setup: { type: 'string' },
       'server-url': { type: 'string' },
       'dsh-profile': { type: 'string' },
+      ref: { type: 'string' },
       'no-auto-start': { type: 'boolean' },
       'disable-auto-memory': { type: 'boolean' },
     },
@@ -179,6 +181,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     setup: setup as InstallOptions['setup'],
     serverUrl: flag('server-url'),
     dshProfile: flag('dsh-profile'),
+    webRef: parseWebRef(flag('ref')),
   };
 }
 
