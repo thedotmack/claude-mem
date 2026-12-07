@@ -23,7 +23,7 @@ OpenClaw Gateway
   │
   ├── before_prompt_build ──→ Record prompt + inject context into system prompt
   ├── after_tool_call ──────→ Record observation
-  ├── agent_end ────────────→ Summarize + Complete session
+  ├── agent_end ────────────→ Summarize session
   └── gateway_start ────────→ Reset session tracking + context cache
                     │
                     ▼
@@ -31,7 +31,6 @@ OpenClaw Gateway
            ├── POST /api/sessions/init
            ├── POST /api/sessions/observations
            ├── POST /api/sessions/summarize
-           ├── POST /api/sessions/complete
            ├── GET  /api/context/inject ──→ System prompt context
            └── GET  /stream ─────────────→ SSE → Messaging channels
 ```
@@ -52,7 +51,7 @@ OpenClaw Gateway
     Tools prefixed with `memory_` are skipped to avoid recursive recording.
   </Step>
   <Step title="Agent finishes (agent_end)">
-    When the agent completes, the plugin extracts the last assistant message and sends it to `POST /api/sessions/summarize`, then calls `POST /api/sessions/complete` to close the session. Both are fire-and-forget.
+    When the agent completes, the plugin extracts the last assistant message and sends it to `POST /api/sessions/summarize`.
   </Step>
   <Step title="Gateway restarts (gateway_start)">
     Clears all session tracking (session IDs, context cache) so agents get fresh state after a gateway restart.

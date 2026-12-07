@@ -36,6 +36,7 @@ async function withServer(
     ]});
   });
   app.post('/api/tool-uses/batch', (_req, res) => res.json([]));
+  app.post('/api/observations/batch', (_req, res) => res.json([]));
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
   app.post('/api/work-state/entries', (req, res) => {
     if (req.body?.fields?.task === 'drop') { res.destroy(); return; }
@@ -109,7 +110,7 @@ describe('MCP tool inputSchema declarations', () => {
   it.each([
     ['search', ['query', 'limit', 'project', 'orderBy']],
     ['timeline', ['anchor', 'query', 'depth_before', 'depth_after', 'project']],
-    ['get_observations', ['ids']],
+    ['get_observations', ['ids', 'project', 'projectId', 'orderBy', 'limit']],
     ['session_start_context', ['project', 'projects', 'platformSource', 'full', 'colors']],
     ['observation_add', ['content']],
     ['observation_record_event', ['eventType', 'platformSource']],
@@ -141,6 +142,61 @@ describe('MCP tool inputSchema declarations', () => {
     expect(description).toContain('one call per entry');
     expect(description).toContain('fields is an object of scalar values, not an array of tasks');
   });
+});
+
+// OpenHands Agent Canvas rejected an undeclared `project` on get_observations, which
+// left projectId, and the local worker does not apply projectId as a project
+// filter. The refusal covers all three recall tools.
+describe('worker recall project scope', () => {
+  const recallPaths = ['/api/search', '/api/timeline', '/api/observations/batch'];
+  const textOf = (result: unknown) => (result as { content: Array<{ text: string }> }).content.map(block => block.text).join('\n');
+
+  it.each([
+    ['search', { query: 'restore', projectId: 'other-project' }],
+    ['timeline', { query: 'restore', projectId: 'other-project' }],
+    ['get_observations', { ids: [1], projectId: 'other-project' }],
+    ['search', { query: 'restore', project: '  ', projectId: 'other-project' }],
+    ['get_observations', { ids: [1], project: '', projectId: 'other-project' }],
+  ])('%s refuses projectId instead of reading every project', async (name, args) => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('project');
+      expect(requests.filter(request => recallPaths.includes(request.path))).toEqual([]);
+    });
+  }, 30_000);
+
+  it('get_observations advertises the worker filters to local clients', async () => {
+    await withServer('worker', async client => {
+      const tool = (await client.listTools()).tools.find(candidate => candidate.name === 'get_observations');
+      expect(tool?.inputSchema.properties).toMatchObject({
+        project: { type: 'string' },
+        orderBy: { type: 'string', enum: ['date_desc', 'date_asc'] },
+        limit: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+      });
+    });
+  }, 30_000);
+
+  it('get_observations sends the declared project to the worker', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({ name: 'get_observations', arguments: { ids: [1], project: 'memory-practice' } });
+      expect(result.isError).toBeFalsy();
+      const batch = requests.find(request => request.path === '/api/observations/batch');
+      expect(batch?.body.project).toBe('memory-practice');
+    });
+  }, 30_000);
+
+  it('get_observations keeps scoping by project when projectId comes with it', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({
+        name: 'get_observations',
+        arguments: { ids: [1], project: 'memory-practice', projectId: 'server-project' },
+      });
+      expect(result.isError).toBeFalsy();
+      const batch = requests.find(request => request.path === '/api/observations/batch');
+      expect(batch?.body.project).toBe('memory-practice');
+    });
+  }, 30_000);
 });
 
 describe('work_state tools', () => {

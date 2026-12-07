@@ -18,6 +18,7 @@ import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
+import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
 import { deliverLiveObserverHandoff } from "../../shared/live-observer-handoff.js";
 import {
@@ -108,6 +109,16 @@ function includeAllSources(): boolean {
   // mutate user settings as a side effect of rendering context.
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
   return settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === "true";
+}
+
+/** CLAUDE_MEM_WORK_STATE_ENABLED, read per request like the other user switches. */
+export function workStateEnabled(): boolean {
+  const settingsPath = join(
+    SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
+    "settings.json",
+  );
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+  return isWorkStateEnabled(settings.CLAUDE_MEM_WORK_STATE_ENABLED);
 }
 
 // Identifies these POSTs as coming from OpenCode. Without it the worker
