@@ -121,6 +121,7 @@ endpoint or model you pinned yourself.
 | `teamorouter` | `https://api.teamorouter.com/v1` | yes |
 | `llmtr` | `https://llmtr.com/v1` | yes |
 | `synap` | `https://synap402.com/v1` | yes |
+| `ruapi` | `https://www.ruapi.ai/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -826,6 +827,35 @@ by a commercial upstream provider restricted to zero data retention.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "synap",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Synap key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen3-coder-30b"
+}
+```
+
+## RuAPI
+
+[RuAPI](https://www.ruapi.ai) is an OpenAI-compatible API gateway, at
+`https://www.ruapi.ai/v1`. Model ids are unprefixed, such as `deepseek-flash`
+(the preset's default) or `claude-haiku-5-5`, and are passed verbatim. The
+model list is on the [pricing page](https://www.ruapi.ai/pricing?lng=en), and
+`GET https://www.ruapi.ai/v1/models`, called with your key, lists the ids that
+key can call. Keys come from Console → API Keys after you
+[sign up](https://www.ruapi.ai/register?lng=en). Setup notes are in
+[the RuAPI docs](https://docs.ruapi.ai/en).
+
+RuAPI is operated by CYBERBIT PTE. LTD., a Singapore company, and its
+[terms](https://docs.ruapi.ai/en/legal/terms) are governed by Singapore law.
+Requests pass through the gateway to upstream model providers (OpenAI,
+Anthropic, Google, DeepSeek and others), under their own privacy policies.
+Per its [privacy policy](https://docs.ruapi.ai/en/legal/privacy), RuAPI keeps
+request metadata (model, token counts, time, status code) and, by default on
+new accounts, the client IP address, which can be turned off in the console
+settings.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "ruapi",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your RuAPI key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-flash"
 }
 ```
 
