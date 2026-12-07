@@ -34,6 +34,9 @@
  * and read defensively: the plugin API is still beta and field shapes can move.
  */
 
+import { join } from "path";
+import { isEnrichAllToolsEnabled } from "../../shared/enrich-all-tools-setting.js";
+import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { isClaudeMemTool, WORK_STATE_WRITE_TOOL } from "../../shared/work-state-tool.js";
 import { CompactionSaveRequests } from "./compaction-save.js";
 import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN } from "../../utils/context-injection.js";
@@ -41,6 +44,7 @@ import {
   guidanceForPaths,
   hintForPath,
   MAX_ENRICHMENT_CHARS,
+  normalizeSchema,
   parseValidationIssues,
   renderKeyList,
   type ValidationIssue,
@@ -364,6 +368,21 @@ export function missingRequiredKeys(schema: unknown, input: Record<string, unkno
 }
 
 /**
+ * CLAUDE_MEM_ENRICH_ALL_TOOLS: read per rejected third-party call, never cached,
+ * so the operator's settings change applies without an OpenCode restart. The
+ * read is readOnly: the plugin must not rewrite user settings as a side effect
+ * of rendering an error.
+ */
+function enrichAllToolsEnabled(): boolean {
+  const settingsPath = join(
+    SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
+    "settings.json",
+  );
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+  return isEnrichAllToolsEnabled(settings.CLAUDE_MEM_ENRICH_ALL_TOOLS);
+}
+
+/**
  * Enriches the error the model sees in the same turn, after `core.captureTool`
  * has stored the host's original message. Literal schema guidance and
  * undeclared argument names are appended to the existing message under one
@@ -432,8 +451,13 @@ export function enrichValidationError(
       try {
         const provided: unknown = JSON.parse(block);
         if (provided && typeof provided === "object" && !Array.isArray(provided)) {
-          const properties = (schema as { properties?: unknown } | null)?.properties;
-          if (properties && typeof properties === "object" && !Array.isArray(properties)) {
+          const normalized = normalizeSchema(schema) as {
+            properties?: unknown;
+            additionalProperties?: unknown;
+          } | null;
+          const open = normalized?.additionalProperties !== undefined && normalized.additionalProperties !== false;
+          const properties = normalized?.properties;
+          if (!open && properties && typeof properties === "object" && !Array.isArray(properties)) {
             const undeclared = Object.keys(provided).filter(
               (key) =>
                 !Object.prototype.hasOwnProperty.call(properties, key)
@@ -632,7 +656,9 @@ export async function setupV2(
           repaired ? Object.keys(repaired) : [],
           declaredKeys(event.info?.input),
         );
-        if (event.status === "error" && claudeMemCall) {
+        // The scope stays post-validation annotation, never argument repair
+        // (maintainer position #49725). Code Mode arrives through this same hook.
+        if (event.status === "error" && (claudeMemCall || enrichAllToolsEnabled())) {
           const enriched = enrichValidationError(event, droppedKeys);
           if (enriched && droppedKeys.length > 0) {
             const names = renderKeyList(droppedKeys);
