@@ -271,7 +271,7 @@ browserTest('handles missing rates or an older worker without blocking Save', as
     await waitFor(page, `${panel}?.textContent.includes('Observer usage is unavailable.')`);
     expect(requests).toBe(3);
     await page.evaluate(showSection('Next session'));
-    const observerCount = 'document.querySelector(".settings-category-panel:not([hidden]) input[type=number]")';
+    const observerCount = 'document.getElementById("CLAUDE_MEM_CONTEXT_OBSERVATIONS")';
     await waitFor(page, `${observerCount}?.value === '12' && !${observerCount}.matches(':disabled')`);
     await page.evaluate(`${observerCount}.focus()`);
     await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65, commands: ['selectAll'] });
