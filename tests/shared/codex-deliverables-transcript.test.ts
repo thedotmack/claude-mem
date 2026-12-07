@@ -13,6 +13,31 @@ const call = (id: string, name = 'apply_patch') => row('response_item', { type: 
 const scan = (rows: string[], turnId = 'my-turn') => extractTranscriptFileActivityFromJsonl(rows.join('\n'), { codexTurnId: turnId });
 
 describe('Codex native Stop deliverables', () => {
+  it.each([
+    ['[Report](sandbox:/workspace/report(v2).pdf)', '/workspace/report(v2).pdf'],
+    ['[Report](/workspace/report(v2(final)).pdf)', '/workspace/report(v2(final)).pdf'],
+    ['[Report](/workspace/report\\(v2\\).pdf)', '/workspace/report(v2).pdf'],
+    ['[Report](/workspace/report\\).pdf)', '/workspace/report).pdf'],
+    ['[Report](/workspace/report.pdf "Download the report")', '/workspace/report.pdf'],
+    ["[Report](/workspace/report.pdf 'Download the report')", '/workspace/report.pdf'],
+    ['[Report](/workspace/report.pdf (Download the report))', '/workspace/report.pdf'],
+    ['[Report](<sandbox:/workspace/report (v2).pdf> "Download the report")', '/workspace/report (v2).pdf'],
+    ['[Report](C:\\workspace\\report.pdf)', 'C:\\workspace\\report.pdf'],
+    ['[Report](/workspace/report%28v2%29.pdf)', '/workspace/report(v2).pdf'],
+  ])('retains the complete destination of %s', (link, path) => {
+    expect(scan([turn('my-turn'), user('Make my report'), answer(link)]).writes.map(write => write.path)).toEqual([path]);
+  });
+
+  it('does not infer a file from an incomplete link before a valid one', () => {
+    const links = [
+      '[Unbalanced](/workspace/report(v2.pdf)',
+      '[Unclosed title](/workspace/report.pdf "Download)',
+      '[Unterminated angle](</workspace/report.pdf)',
+      '[Valid](/workspace/final.pdf)',
+    ].join('\n');
+    expect(scan([turn('my-turn'), user('Make my report'), answer(links)]).writes.map(write => write.path)).toEqual(['/workspace/final.pdf']);
+  });
+
   it('keeps only acknowledged patch outputs and explicitly linked final files in the matching turn', () => {
     const batch = [
       turn('old-turn'), user('Older work'), answer('[Old](/tmp/old.pdf)'),
