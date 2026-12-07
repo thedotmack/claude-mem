@@ -157,7 +157,7 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
           {!monthlyTrial && <SecureCardArt />}
           <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>
           <p>{t(monthlyTrial ? 'Start Cloud Sync in the new tab. Connect this computer after your trial is active.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>
-          {monthlyTrial && state !== 'paid' && <p><a href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('Start your trial without connecting this computer')}</a></p>}
+          {monthlyTrial && state !== 'paid' && <p><a className="text-action" href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('Start your trial without connecting this computer')}</a></p>}
           {status && (state === 'paid' ? <p className="checkout-status" role="status">{t(status)}</p>
             : <p className="checkout-status" role="status"><Spinner className="checkout-spinner" />{t(status)}</p>)}
           {/* No installer left means nothing waits on that pairing any more, so its code is not offered. */}
