@@ -233,8 +233,8 @@ const QUERIES: Record<string, string> = {
   // Only the Ruby calls that load code are imports, and only without a
   // receiver: `YAML.load(text)` and `items.each do … end` are not.
   ruby: `
-(method name: (identifier) @name parameters: (_)? @sig_end) @func
-(singleton_method object: (_) @receiver name: (identifier) @name parameters: (_)? @sig_end) @method
+(method name: (_) @name parameters: (_)? @sig_end) @func
+(singleton_method object: (_) @receiver name: (_) @name parameters: (_)? @sig_end) @method
 (singleton_class value: (self)) @singleton_scope
 (class name: [(constant) (scope_resolution)] @name superclass: (_)? @sig_end) @cls
 (module name: [(constant) (scope_resolution)] @name) @cls
