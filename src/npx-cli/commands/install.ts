@@ -49,6 +49,7 @@ import {
   PROVIDER_PROMPT_MESSAGE,
 } from '../cmem-pro-costs.js';
 import { clearProFallback, isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
+import { isPersistedCmemTupleLocked } from '../../shared/openrouter-endpoint.js';
 import { PRO_TRIAL_LABEL, proTrialUrl } from '../../shared/pro-promo.js';
 import {
   buildAnthropicMaxLocalSettings,
@@ -3110,8 +3111,7 @@ function missingProviderKey(provider: ProviderId, persisted: Record<string, unkn
   if (provider !== 'gemini' && provider !== 'openrouter') return null;
   const keyName = provider === 'gemini' ? 'CLAUDE_MEM_GEMINI_API_KEY' : 'CLAUDE_MEM_OPENROUTER_API_KEY';
   const cmemGateway = provider === 'openrouter'
-    && isCmemGatewayUrl(String(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL ?? ''))
-    && !Object.prototype.hasOwnProperty.call(process.env, 'CLAUDE_MEM_OPENROUTER_BASE_URL');
+    && isPersistedCmemTupleLocked(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL);
   const hasKey = cmemGateway ? holdsKey(persisted[keyName]) : hasPersonalProviderKey(provider, persisted);
   return hasKey ? null : { keyName, cmemGateway };
 }
