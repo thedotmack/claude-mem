@@ -1498,8 +1498,9 @@ export class SessionStore {
    * Databases created by older releases still declare
    * CHECK(type IN ('decision', ..., 'change')); CREATE TABLE IF NOT EXISTS
    * cannot change them, and the parser now emits security_alert,
-   * security_note and sensitive. SQLite's documented writable_schema rewrite
-   * removes the constraint without rebuilding the table or losing rows.
+   * security_note and sensitive. Rebuild the table from its live DDL minus
+   * the CHECK, copy every column, and recreate its indexes and triggers in one
+   * transaction, so no row, index or trigger is lost.
    */
   private ensureObservationsTypeCheckRemoved(): void {
     if (this.db.query('SELECT 1 FROM schema_versions WHERE version = 79').get()) return;
