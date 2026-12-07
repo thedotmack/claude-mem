@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { getDefaultWorkerPort } from '../../src/shared/install-port.js';
 
 /**
  * An invalid CLAUDE_MEM_WORKER_PORT end to end through the real worker-service
@@ -49,77 +48,6 @@ function expectNoLocalWorkerLaunched(): void {
   expect(existsSync(join(dataDirectory, 'worker.pid'))).toBe(false);
 }
 
-function canUnshareNetwork(): boolean {
-  if (process.platform !== 'linux') return false;
-  if (!Bun.which('unshare') || !Bun.which('ip')) return false;
-  try {
-    return Bun.spawnSync(['unshare', '-rn', '--', 'true'], { stdout: 'ignore', stderr: 'ignore' }).exitCode === 0;
-  } catch {
-    return false;
-  }
-}
-
-/** Daemon boot plus health probe in one fresh network namespace: only the child can answer. */
-async function daemonBootIsolated(): Promise<{ exitCode: number; reachable: boolean; output: string }> {
-  const script = [
-    'ip link set lo up || exit 97',
-    `PORT="$("${process.execPath}" -e "import('${join(root, 'src/shared/install-port.ts')}').then(m => console.log(m.getDefaultWorkerPort()))")"`,
-    'export PORT',
-    'case "$PORT" in ""|*[!0-9]*) echo PORT_UNRESOLVED; exit 98;; esac',
-    `"${process.execPath}" "${workerServiceEntry}" --daemon`,
-    'code=$?',
-    `"${process.execPath}" -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health').then(()=>console.log('REACHABLE')).catch(()=>console.log('UNREACHABLE'))"`,
-    'exit $code',
-  ].join('\n');
-  const child = Bun.spawn(['unshare', '-rn', '--', 'bash', '-c', script], {
-    cwd: root,
-    env: clientEnvironment(),
-    stdin: new Blob(['']),
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  const lines = stdout.split('\n').map(line => line.trim());
-  return {
-    exitCode,
-    reachable: lines.includes('REACHABLE'),
-    output: `stdout:\n${stdout}\nstderr:\n${stderr}`,
-  };
-}
-
-async function canBind(port: number): Promise<boolean> {
-  try {
-    const server = Bun.serve({ port, hostname: '127.0.0.1', fetch: () => new Response('') });
-    server.stop(true);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function daemonBootPlain(): Promise<{ exitCode: number; reachable: boolean | null; output: string }> {
-  const port = getDefaultWorkerPort(dataDirectory);
-  // Never query a port this test does not own: on a developer machine it may
-  // belong to a running worker. The pid-file assertion still proves no launch.
-  if (!(await canBind(port))) {
-    const { exitCode } = await runWorkerService(['--daemon']);
-    return { exitCode, reachable: null, output: `port ${port} is owned by another process; never queried` };
-  }
-  const { exitCode } = await runWorkerService(['--daemon']);
-  const fallback = await fetch(`http://127.0.0.1:${port}/api/health`).catch(() => null);
-  // A third party can bind the port between the release above and this probe.
-  // Only blame the child when the listener persists; retry while the port is free.
-  if (fallback !== null && (await canBind(port))) {
-    const retried = await fetch(`http://127.0.0.1:${port}/api/health`).catch(() => null);
-    return { exitCode, reachable: retried !== null, output: `port ${port} was transiently owned after the boot` };
-  }
-  return { exitCode, reachable: fallback !== null, output: `port ${port}` };
-}
-
 beforeEach(() => {
   dataDirectory = mkdtempSync(join(tmpdir(), 'claude-mem-worker-port-'));
 });
@@ -143,12 +71,15 @@ describe('an invalid CLAUDE_MEM_WORKER_PORT', () => {
   }, 30_000);
 
   it('a daemon boot fails instead of binding the default install port', async () => {
-    const result = canUnshareNetwork() ? await daemonBootIsolated() : await daemonBootPlain();
-    expect(result.exitCode).toBe(WORKER_BOOT_FAILED_EXIT_CODE);
+    const { exitCode } = await runWorkerService(['--daemon']);
+    expect(exitCode).toBe(WORKER_BOOT_FAILED_EXIT_CODE);
     expectNoLocalWorkerLaunched();
-    // null = port owned by someone else, never queried
-    if (result.reachable) throw new Error(`a health listener answered after the daemon boot:\n${result.output}`);
-  }, 60_000);
+    const logsDir = join(dataDirectory, 'logs');
+    const logs = readdirSync(logsDir)
+      .map(name => readFileSync(join(logsDir, name), 'utf8'))
+      .join('\n');
+    expect(logs).toContain(VALIDATION_MESSAGE);
+  }, 30_000);
 
   it('status exits nonzero with the validation message', async () => {
     const { exitCode, stderr } = await runWorkerService(['status']);

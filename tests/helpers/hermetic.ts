@@ -1,14 +1,20 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 
-/** Resolve symlinks and case when the path exists; otherwise resolve lexically. */
+/**
+ * Resolve symlinks and case through the nearest existing ancestor, so a path
+ * that does not exist yet compares like its parent (on macOS /tmp and the
+ * tmpdir() folders are symlinks into /private).
+ */
 function canonical(path: string): string {
+  const absolute = resolve(path);
+  const parent = dirname(absolute);
   try {
-    return realpathSync(path);
+    return realpathSync(absolute);
   } catch {
-    return resolve(path);
+    return parent === absolute ? absolute : join(canonical(parent), basename(absolute));
   }
 }
 
@@ -27,8 +33,8 @@ export function isOutsideTempRoots(candidate: string, roots: string[]): boolean 
  * default). A test that proves a path is refused as "outside the checkout and
  * the temp folders" cannot use mkdtemp under tmpdir(): when the checkout
  * itself lives under /tmp, every path under it is an allowed temp path and the
- * refusal never happens. The caller removes the returned directory; the
- * `~/.claude-mem-test-runs` parent is left in place, empty.
+ * refusal never happens. The caller removes the returned directory, and the
+ * `~/.claude-mem-test-runs` parent once it is empty.
  */
 export function outsideTempDir(prefix: string, roots: string[] = [tmpdir(), '/tmp']): string {
   const base = join(homedir(), '.claude-mem-test-runs');

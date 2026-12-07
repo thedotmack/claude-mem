@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 
 import * as realRuntimeSelector from '../../../src/services/hooks/runtime-selector.js';
 import * as realWorkerUtils from '../../../src/shared/worker-utils.js';
@@ -116,7 +116,16 @@ afterEach(() => {
   tempSpool.restore();
   rmSync(repo, { recursive: true, force: true });
   rmSync(outside, { recursive: true, force: true });
-  if (elsewhereDir) rmSync(elsewhereDir, { recursive: true, force: true });
+  if (elsewhereDir) {
+    rmSync(elsewhereDir, { recursive: true, force: true });
+    // Leave nothing in the developer's home: drop ~/.claude-mem-test-runs once it is empty.
+    try {
+      rmdirSync(dirname(elsewhereDir));
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOTEMPTY' && code !== 'EEXIST' && code !== 'ENOENT') throw error;
+    }
+  }
   elsewhereDir = undefined;
   if (savedEnabled === undefined) delete process.env.CLAUDE_MEM_DELIVERABLES_ENABLED;
   else process.env.CLAUDE_MEM_DELIVERABLES_ENABLED = savedEnabled;
