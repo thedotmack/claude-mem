@@ -111,6 +111,9 @@ How it works: \`/how-it-works\`
 This message disappears once the first observation lands.
 `;
 
+// Leave time for local FTS5, rendering and the response to reach the hook.
+const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
+
 const semanticContextSchema = z.object({
   q: z.string().optional(),
   project: z.string().optional(),
@@ -121,6 +124,7 @@ const semanticContextSchema = z.object({
   platformSource: z.string().optional(),
   platform_source: z.string().optional(),
   cwd: z.string().optional(),
+  deadlineMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
 }).passthrough();
 
 export class SearchRoutes extends BaseRouteHandler {
@@ -713,7 +717,12 @@ export class SearchRoutes extends BaseRouteHandler {
         limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
-      }, undefined, { recencyWindow: true });
+      }, undefined, {
+        recencyWindow: true,
+        ...(req.body.deadlineMs === undefined ? {} : {
+          chromaDeadlineMs: req.body.deadlineMs - SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS,
+        }),
+      });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       logger.error('HTTP', 'Semantic context query failed', { query, project, platformSource }, normalizedError);

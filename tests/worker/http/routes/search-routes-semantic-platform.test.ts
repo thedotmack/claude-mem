@@ -1,5 +1,6 @@
 import { describe, it, expect, mock, beforeEach, afterEach, spyOn } from 'bun:test';
-import type { Request, Response } from 'express';
+import express, { type Request, type Response } from 'express';
+import type { Server } from 'node:http';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,6 +8,7 @@ import { SearchRoutes } from '../../../../src/services/worker/http/routes/Search
 import { SearchManager } from '../../../../src/services/worker/SearchManager.js';
 import { SessionStore } from '../../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../../src/services/sqlite/SessionSearch.js';
+import { CHROMA_SEARCH_BUDGET_MS } from '../../../../src/services/sync/chroma-search-budget.js';
 import { SettingsDefaultsManager } from '../../../../src/shared/SettingsDefaultsManager.js';
 import { ModeManager } from '../../../../src/services/domain/ModeManager.js';
 
@@ -328,5 +330,133 @@ describe('/api/context/semantic observation filters', () => {
     const unconfigured = await render({});
     process.env[capKey] = '0';
     expect(await render({ [capKey]: '1' })).toEqual(unconfigured);
+  });
+});
+
+describe('/api/context/semantic Chroma deadline', () => {
+  const query = 'deadlinefallbackfixture';
+  let store: SessionStore;
+  let handler: SemanticHandler;
+  let queryChroma: ReturnType<typeof mock>;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:');
+    const now = Date.now();
+    [
+      ['recent scoped keyword match', 'deadline-project', 'claude', now],
+      ['old keyword match', 'deadline-project', 'claude', now - 2 * 86_400_000],
+      ['foreign project keyword match', 'foreign-project', 'claude', now],
+      ['foreign source keyword match', 'deadline-project', 'codex', now],
+    ].forEach(([title, project, platform, time], index) => {
+      const session = store.createSDKSession(`request-${index}`, String(project), 'test', undefined, String(platform));
+      store.ensureMemorySessionIdRegistered(session, `memory-${index}`);
+      store.storeObservation(`memory-${index}`, String(project), {
+        type: 'discovery', title: `${query} ${title}`, subtitle: null,
+        narrative: `Fixture for ${query}`, facts: [], concepts: [], files_read: [], files_modified: [],
+      }, 1, 0, Number(time), undefined, { skipTitleDedup: true });
+    });
+    // Stalls before a transport read completes (e.g. starting the sidecar).
+    // Search must leave the connection alone and still deliver the SQLite row.
+    queryChroma = mock(async (..._args: unknown[]) => new Promise<never>(() => {}));
+    const manager = new SearchManager(
+      new SessionSearch(store.db), store, { queryChroma } as any, {} as any, {} as any, 86_400_000,
+    );
+    handler = captureSemanticHandler(new SearchRoutes(manager));
+  });
+
+  afterEach(() => store.close());
+
+  function send(deadlineMs: unknown, callerWaitMs: number): Promise<{ status: number; body: any }> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('semantic reply missed the caller deadline')), callerWaitMs);
+      let status = 200;
+      const res = {
+        headersSent: false,
+        locals: {},
+        json: (body: unknown) => { clearTimeout(timer); resolve({ status, body }); },
+        status: (code: number) => { status = code; return res; },
+      } as any;
+      handler(makeRequest({ body: { q: query, project: 'deadline-project', platformSource: 'claude', deadlineMs } }), res);
+    });
+  }
+
+  it('returns scoped FTS5 results before the caller gives up on a stalled sidecar', async () => {
+    const deadline = Date.now() + 1_000;
+    const { status, body } = await send(deadline, 1_000);
+    expect(status).toBe(200);
+    expect(body.count).toBe(1);
+    expect(body.context).toContain('recent scoped keyword match');
+    expect(body.context).not.toContain('old keyword match');
+    expect(body.context).not.toContain('foreign');
+    expect(queryChroma).toHaveBeenCalledTimes(1);
+    expect(Number(queryChroma.mock.calls[0][5])).toBeLessThan(deadline);
+  });
+
+  it('returns scoped fallback over HTTP with a stalled sidecar and a delayed SQLite read', async () => {
+    const search = new SessionSearch(store.db);
+    const searchObservations = mock(async (...args: Parameters<SessionSearch['searchObservations']>) => {
+      await Bun.sleep(125);
+      return search.searchObservations(...args);
+    });
+    const manager = new SearchManager(
+      search, store, { queryChroma } as any, {} as any, {} as any, 86_400_000,
+      { searchObservations } as any,
+    );
+    const app = express();
+    app.use(express.json());
+    new SearchRoutes(manager).setupRoutes(app);
+    const server = await new Promise<Server>((resolve, reject) => {
+      const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+      listener.once('error', reject);
+    });
+    try {
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing loopback listener');
+      const callerBudgetMs = 1_750;
+      const res = await fetch(`http://127.0.0.1:${address.port}/api/context/semantic`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          q: query, project: 'deadline-project', platformSource: 'claude',
+          deadlineMs: Date.now() + callerBudgetMs,
+        }),
+        signal: AbortSignal.timeout(callerBudgetMs),
+      });
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      expect(body.count).toBe(1);
+      expect(body.context).toContain('recent scoped keyword match');
+      expect(body.context).not.toContain('old keyword match');
+      expect(body.context).not.toContain('foreign');
+      expect(queryChroma).toHaveBeenCalledTimes(1);
+      expect(searchObservations).toHaveBeenCalledTimes(1);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  });
+
+  it('does not contact Chroma when the fallback reserve exhausts the budget', async () => {
+    const { status, body } = await send(0, 500);
+    expect(status).toBe(200);
+    expect(body.count).toBe(1);
+    expect(queryChroma).not.toHaveBeenCalled();
+  });
+
+  it('does not extend the ordinary Chroma cap when sent an oversized deadline', async () => {
+    queryChroma.mockImplementationOnce(async () => ({ ids: [], distances: [], metadatas: [] }));
+    const startedAt = Date.now();
+    const { status } = await send(Number.MAX_SAFE_INTEGER, 500);
+    expect(status).toBe(200);
+    const chromaDeadline = Number(queryChroma.mock.calls[0][5]);
+    expect(chromaDeadline).toBeGreaterThanOrEqual(startedAt + CHROMA_SEARCH_BUDGET_MS);
+    expect(chromaDeadline).toBeLessThanOrEqual(Date.now() + CHROMA_SEARCH_BUDGET_MS);
+  });
+
+  it('rejects malformed deadline values without running either search leg', async () => {
+    const { status, body } = await send('1000', 500);
+    expect(status).toBe(400);
+    expect(body.error).toBe('ValidationError');
+    expect(queryChroma).not.toHaveBeenCalled();
   });
 });

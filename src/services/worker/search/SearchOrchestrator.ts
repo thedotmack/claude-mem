@@ -101,9 +101,9 @@ export class SearchOrchestrator {
   }
 
   /** Shared semantic candidate selection; callers retain their own fallback/formatting. */
-  async searchChroma(options: StrategySearchOptions): Promise<StrategySearchResult> {
+  async searchChroma(options: StrategySearchOptions, deadlineMs?: number): Promise<StrategySearchResult> {
     if (!this.chromaStrategy) throw new Error('Chroma is not configured');
-    return await this.chromaStrategy.search(options);
+    return await this.chromaStrategy.search(options, deadlineMs);
   }
 
   private async executeWithFallback(

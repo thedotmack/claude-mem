@@ -43,8 +43,13 @@ describe('sessionInitHandler semantic injection reads every key of the checkout 
         resolveRuntimeContext: () => ({ runtime: 'worker' }),
         shouldTrackProject: () => true,
         getSessionInitRequestTimeoutMs: () => 12000,
-        executeWithWorkerFallback: async (apiPath, method, body) => {
+        executeWithWorkerFallback: async (apiPath, method, body, options) => {
           if (apiPath === '/api/context/semantic') {
+            if (!Number.isSafeInteger(body.deadlineMs)
+              || body.deadlineMs - Date.now() < options.timeoutMs - 50
+              || body.deadlineMs - Date.now() > options.timeoutMs) {
+              throw new Error('semantic deadline does not track the worker call timeout');
+            }
             semanticBodies.push(body);
             return { context: '', count: 0 };
           }
