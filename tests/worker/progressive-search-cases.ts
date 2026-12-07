@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { renderMemoryContent, projectMemoryContent, progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearch, ProgressiveBackend, ProgressiveSearchInput, ProgressiveSearchResult, MemoryIndexRow } from '../../src/shared/progressive-search.js';
+import { renderMemoryContent, projectMemoryContent, progressiveSearchToolResult, progressiveSearchToolError, type ProgressiveSearch, type ProgressiveBackend, type ProgressiveSearchInput, type ProgressiveSearchResult, type MemoryIndexRow } from '../../src/shared/progressive-search.js';
 import { WorkerRequestTimeoutError } from '../../src/shared/worker-request-timeout-error.js';
 
 type Engine = typeof ProgressiveSearch;
@@ -182,6 +182,23 @@ export async function runProgressiveSearchCases(Implementation: Engine): Promise
     assert.match(text, /Files changed: src\/memory-bridge\.ts, tests\/memory-bridge\.test\.ts/);
     assert.match(text, /Files read: README\.md/);
     assert(!text.includes('PRIVATE_SESSION'));
+  });
+
+  await check(() => {
+    const epoch = Date.parse('2026-11-22T19:51:08Z');
+    const timestamped = { ...row('time', 'Timestamped memory'), createdAt: epoch };
+    const base = { step: 1 as const, query: 'memory', project: 'fixture', reason: null, guidance: null, trace: [], index: [timestamped], observations: [] };
+    const index = progressiveSearchToolResult(base).content[0].text;
+    assert.match(index, /Created: 2026-11-22T19:51:08Z/);
+    const details = progressiveSearchToolResult({ ...base, step: 3, observations: [{ ...timestamped, content: 'Body', truncated: true }] }).content[0].text;
+    assert.match(details, /### \[time\] Timestamped memory\nCreated: 2026-11-22T19:51:08Z\nBody/);
+    for (const invalid of [null, 0, 1795377068, NaN, Infinity]) {
+      const unknown = { ...timestamped, createdAt: invalid };
+      assert.match(progressiveSearchToolResult({ ...base, index: [unknown] }).content[0].text, /Created: unknown/);
+      const detail = progressiveSearchToolResult({ ...base, step: 3, observations: [{ ...unknown, content: 'Body', truncated: false }] }).content[0].text;
+      assert.match(detail, /Created: unknown/);
+      assert.doesNotMatch(detail, /1970|Invalid Date/);
+    }
   });
   return { count, flash };
 }
