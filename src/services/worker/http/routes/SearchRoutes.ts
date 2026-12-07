@@ -858,7 +858,8 @@ export class SearchRoutes extends BaseRouteHandler {
    * `limit` and `offset` come straight from the query string and reach SQLite's
    * LIMIT/OFFSET: `limit=-1` returned every row and `limit=abc` became NaN
    * (no results). Accept only digits, with `limit >= 1`, like /api/logs does
-   * for `lines`; an empty value counts as absent.
+   * for `lines`; an empty value counts as absent. Valid values are kept as
+   * numbers.
    */
   private static assertValidPagination(searchArgs: Record<string, any>): void {
     for (const [key, minimum] of [['limit', 1], ['offset', 0]] as const) {
@@ -875,7 +876,7 @@ export class SearchRoutes extends BaseRouteHandler {
           'INVALID_PAGINATION'
         );
       }
-      searchArgs[key] = String(parsed);
+      searchArgs[key] = parsed;
     }
   }
 
