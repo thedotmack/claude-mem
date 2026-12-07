@@ -45,11 +45,10 @@ import {
   hintForPath,
   MAX_ENRICHMENT_CHARS,
   normalizeSchema,
-  parseValidationIssues,
   renderKeyList,
-  type ValidationIssue,
 } from "./tool-call-guidance.js";
 import { createCore, workStateEnabled, type ClaudeMemCore, type CoreContext } from "./core.js";
+import { parseValidationIssues, type ValidationIssue } from "../tool-call-issues.js";
 import { REAL_OPENCODE_V2_EVENT_TYPES } from "./contract.js";
 import {
   appendResultNote,
