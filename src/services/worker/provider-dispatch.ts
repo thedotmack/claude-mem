@@ -35,6 +35,7 @@ import { logger } from '../../utils/logger.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { PROVIDER_BY_SOURCE_SETTING, parseProviderBySource } from '../../shared/provider-by-source.js';
 import { isCmemGatewayUrl, setSessionProviderResolver, writeProFallbackAt, type ProFallbackNotice } from '../../shared/cmem-gateway.js';
+import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { cmemCapProbeAllowed, cmemCapExhaustedAt } from '../../shared/cmem-cap-probe.js';
 import { scrubErrorMessage, type ObserverQuotaNoticeHold } from '../../shared/observer-health.js';
 import { hasAnthropicApiKey } from '../../shared/EnvManager.js';
@@ -139,9 +140,22 @@ export function readQuotaFallbackProvider(): QuotaFallbackProvider | null {
  * (recordCmemFallbackIfEligible), one that succeeds clears it, so one refusal
  * never disqualifies the gateway for good.
  */
+function isEffectiveOpenRouterCmemGateway(
+  settingsPath: string = paths.settings(),
+  settings: SettingsDefaults = SettingsDefaultsManager.loadFromFile(settingsPath),
+): boolean {
+  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false);
+  return isCmemGatewayUrl(
+    resolveEffectiveOpenRouterBaseUrl(
+      persisted.CLAUDE_MEM_OPENROUTER_BASE_URL,
+      settings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    ),
+  );
+}
+
 function gatewayFallbackState(): 'not-refusing' | 'refusing' | 'probe' {
   const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
-  if (!settings.CLAUDE_MEM_PRO_FALLBACK_AT || !isCmemGatewayUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL)) {
+  if (!settings.CLAUDE_MEM_PRO_FALLBACK_AT || !isEffectiveOpenRouterCmemGateway(paths.settings(), settings)) {
     return 'not-refusing';
   }
   return shouldUseCmemFallback(settings.CLAUDE_MEM_PRO_FALLBACK_AT) ? 'refusing' : 'probe';
@@ -365,7 +379,7 @@ function routedProviderFor(primary: SelectableProvider, platformSource?: string,
     }
     if (
       settings.CLAUDE_MEM_PRO_FALLBACK_AT
-      && isCmemGatewayUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL)
+      && isEffectiveOpenRouterCmemGateway(paths.settings(), settings)
       && gatewayProbeWithheld(settings.CLAUDE_MEM_PRO_FALLBACK_AT)
     ) {
       return cmemCapExhaustedAt() === null ? 'claude' : regularProviderAfterCmemCap(platformSource, sessionModel) ?? primary;
@@ -583,7 +597,7 @@ function selectForPrimary(primary: SelectableProvider, platformSource?: string, 
   if (isCmemGatewayUrl(resolveOpenRouterConfig().apiUrl) && !cmemCapProbeAllowed()) {
     return selectCapFallback(platformSource, sessionModel);
   }
-  if (settings.CLAUDE_MEM_PRO_FALLBACK_AT && isCmemGatewayUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL)) {
+  if (settings.CLAUDE_MEM_PRO_FALLBACK_AT && isEffectiveOpenRouterCmemGateway(paths.settings(), settings)) {
     if (gatewayProbeWithheld(settings.CLAUDE_MEM_PRO_FALLBACK_AT)) {
       if (cmemCapExhaustedAt() !== null) return selectCapFallback(platformSource, sessionModel);
       return { provider: 'claude', gatewayProbeClaimId: null };
@@ -692,7 +706,7 @@ export function recordCmemFallbackIfEligible(
     return false;
   }
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
-  if (!isCmemGatewayUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL)) {
+  if (!isEffectiveOpenRouterCmemGateway(settingsPath, settings)) {
     return false;
   }
   if (rejection === null && !settings.CLAUDE_MEM_PRO_FALLBACK_AT) {
