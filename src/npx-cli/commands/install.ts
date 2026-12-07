@@ -28,6 +28,7 @@ import {
   getBunPath,
 } from '../install/setup-runtime.js';
 import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '../install/usage-summary.js';
+import { parseWebRef } from '../install/web-ref.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
 import { ErrorSeverity } from '../install/error-taxonomy.js';
@@ -49,6 +50,7 @@ import {
   PROVIDER_PROMPT_MESSAGE,
 } from '../cmem-pro-costs.js';
 import { clearProFallback, isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
+import { isPersistedCmemTupleLocked } from '../../shared/openrouter-endpoint.js';
 import { PRO_TRIAL_LABEL, proTrialUrl } from '../../shared/pro-promo.js';
 import {
   buildAnthropicMaxLocalSettings,
@@ -511,6 +513,23 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
             return `ZCode: hooks + MCP installed, but hooks.enabled is false ${styleText('yellow', '!')}`;
           }
           return `ZCode: hooks + MCP installed ${styleText('green', 'OK')}`;
+        },
+      };
+    }
+
+    case 'kiro': {
+      return {
+        title: 'Kiro: installing hooks + MCP',
+        task: async (message) => {
+          message('Loading Kiro installer…');
+          const { installKiroHooks } = await import('../../services/integrations/KiroHooksInstaller.js');
+          message('Installing Kiro hooks + MCP…');
+          const { result, output } = await bufferConsole(async () => installKiroHooks());
+          if (result !== 0) {
+            recordFailure('Kiro: hooks + MCP installation failed', output);
+            return `Kiro: hooks + MCP installation failed ${styleText('red', 'FAIL')}`;
+          }
+          return `Kiro: hooks + MCP installed ${styleText('green', 'OK')}`;
         },
       };
     }
@@ -2030,8 +2049,8 @@ export type InstallState = 'fresh' | 'update';
  * (see install/usage-summary.ts). Set once by the install command before any
  * pairing starts; both are optional on the wire and omitted when unknown.
  */
-let signupContext: { installState?: InstallState; usageSummary?: UsageSummary | null } = {};
-export function setInstallerSignupContext(ctx: { installState?: InstallState; usageSummary?: UsageSummary | null }): void {
+let signupContext: { installState?: InstallState; usageSummary?: UsageSummary | null; webRef?: string } = {};
+export function setInstallerSignupContext(ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; webRef?: string }): void {
   signupContext = { ...ctx };
 }
 
@@ -2043,15 +2062,17 @@ export function setInstallerSignupContext(ctx: { installState?: InstallState; us
 export function buildInstallerOAuthStartBody(
   source: string,
   deviceName: string,
-  ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; setupFlowId?: string } = {},
+  ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; setupFlowId?: string; webRef?: string } = {},
   teamInvite?: string,
 ): Record<string, unknown> {
+  const webRef = parseWebRef(ctx.webRef);
   return {
     source,
     device_name: deviceName,
     ...(ctx.installState ? { install_state: ctx.installState } : {}),
     ...(ctx.usageSummary ? { usage_summary: ctx.usageSummary } : {}),
     ...(isSetupId(ctx.setupFlowId) ? { setup_flow_id: ctx.setupFlowId } : {}),
+    ...(webRef ? { web_ref: webRef } : {}),
     ...(teamInvite ? { team_invite: teamInvite } : {}),
   };
 }
@@ -2079,9 +2100,12 @@ export async function startInstallerOAuthPairing(
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? OAUTH_START_TIMEOUT_MS);
+  const { webRef, ...installFacts } = signupContext;
   const startBody = buildInstallerOAuthStartBody(source, hostname(), {
-    ...signupContext,
+    ...installFacts,
     ...(isSetupId(opts.setupFlowId) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { setupFlowId: opts.setupFlowId } : {}),
+    // The website's trial code follows the same consent rule as the setup id.
+    ...(parseWebRef(webRef) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { webRef } : {}),
   }, opts.teamInvite);
   if (opts.cloudSyncOffer) {
     startBody.cloud_sync_contract = CLOUD_SYNC_SETUP_CONTRACT;
@@ -2876,6 +2900,8 @@ export interface InstallOptions {
   runtime?: 'worker' | 'server' | 'server-beta';
   // Base URL the server runtime (and the injected IDE MCP config) targets.
   serverUrl?: string;
+  /** `--ref`: the website's anonymous trial code, already checked by parseWebRef (install/web-ref.ts). */
+  webRef?: string;
 }
 
 /** The worker stop's wait, as the abort messages state it. */
@@ -3110,8 +3136,7 @@ function missingProviderKey(provider: ProviderId, persisted: Record<string, unkn
   if (provider !== 'gemini' && provider !== 'openrouter') return null;
   const keyName = provider === 'gemini' ? 'CLAUDE_MEM_GEMINI_API_KEY' : 'CLAUDE_MEM_OPENROUTER_API_KEY';
   const cmemGateway = provider === 'openrouter'
-    && isCmemGatewayUrl(String(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL ?? ''))
-    && !Object.prototype.hasOwnProperty.call(process.env, 'CLAUDE_MEM_OPENROUTER_BASE_URL');
+    && isPersistedCmemTupleLocked(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL);
   const hasKey = cmemGateway ? holdsKey(persisted[keyName]) : hasPersonalProviderKey(provider, persisted);
   return hasKey ? null : { keyName, cmemGateway };
 }
@@ -3491,7 +3516,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // block below). Read before the worker is restarted; any failure omits it.
   const usageSummary = await readUsageSummary({ dbPath: resolveDbPath(), bunPath: getBunPath() })
     .catch(() => null);
-  setInstallerSignupContext({ installState: alreadyInstalled ? 'update' : 'fresh', usageSummary });
+  setInstallerSignupContext({ installState: alreadyInstalled ? 'update' : 'fresh', usageSummary, webRef: options.webRef });
   const usageLines = formatUsageSummaryLines(usageSummary);
   if (usageLines.length > 0) log.info(usageLines.join('\n'));
 

@@ -532,7 +532,10 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
     },
     // Jev labels open work-state items on every check; read from settings each time, like the judges.
     labelWorkState: async () => {
-      const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
+      const client = jevClientFromSettings(
+        SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
+        { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
+      );
       if (!client) return null;
       const database = openDatabase();
       try { return await labelOpenWorkState({ dir: ledgerDir, database, client, localDeviceId: localDeviceId() }); }

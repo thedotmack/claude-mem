@@ -375,13 +375,16 @@ const sessionInit = {
           remainingMs: semanticTimeoutMs,
         });
       } else {
+        const semanticOptions = workerSessionInitOptions(platformSource, semanticTimeoutMs);
+        // Relative, so a remote worker applies it on its own clock.
+        const budgetMs = semanticOptions.timeoutMs ?? semanticTimeoutMs;
         const semanticResult = await dependencies.executeWithWorkerFallback<SemanticContextResponse>(
           '/api/context/semantic',
           'POST',
           // Every key this checkout reads, so memory it stored before a re-key
           // (slug, environment, marker) is found too (gate P2-5).
-          { q: prompt, project, projects: projectContext.allProjects, limit, format: settings.CLAUDE_MEM_SEMANTIC_INJECT_FORMAT, platformSource },
-          workerSessionInitOptions(platformSource, semanticTimeoutMs),
+          { q: prompt, project, projects: projectContext.allProjects, limit, format: settings.CLAUDE_MEM_SEMANTIC_INJECT_FORMAT, platformSource, budgetMs },
+          semanticOptions,
         );
         if (!dependencies.isWorkerFallback(semanticResult) && semanticResult?.context) {
           logger.debug('HOOK', `Semantic injection: ${semanticResult.count} observations for prompt`, { sessionId: sessionDbId, count: semanticResult.count });

@@ -273,6 +273,19 @@ describe('reading work', () => {
     assert.equal(store.getState().work.load, loaded)
     stop()
   })
+  it('shows a pending-upload count that changed while every other sync field stayed the same', () => {
+    const { store } = testStore()
+    const { source, feed } = fakeSource()
+    const stop = store.getState().startWorkSource(source)
+    feed.onModel(LOCAL_MODEL)
+    const sync = {
+      state: 'catching-up', label: 'Catching up', detail: 'Sending saved memories.', tone: 'warning', isCurrent: false,
+    } as const
+    feed.onConnection({ ...LOCAL_MODEL.connection, sync: { ...sync, pendingUpload: 2 } })
+    feed.onConnection({ ...LOCAL_MODEL.connection, sync: { ...sync, pendingUpload: 1 } })
+    assert.equal(store.getState().work.connection?.sync?.pendingUpload, 1)
+    stop()
+  })
 })
 
 describe('saving work', () => {

@@ -73,3 +73,43 @@ The keyword leg took 0.17 ms (identifiers) and 5.9 ms (LOCOMO) per query at p50.
 - Identifier lookups favor the keyword leg by construction. LOCOMO questions are closer to what the vector leg is for.
 - A LOCOMO observation's title holds the speaker and the session date, and FTS5 indexes the title. The vector leg embeds only the turn.
 - Keyword-only ranking scores well here. It finds nothing for a question that shares no term with the note, or for a question in Chinese, Japanese or Korean (see rich-murphey/claude-mem-search-eval). The vector leg is for those queries.
+
+# Prompt search eval
+
+`prompt-search-eval.ts` measures how prompt search ranks the prompts that match a keyword query in relevance order. It does not run in CI.
+
+## What it compares
+
+- **Corpus:** every LOCOMO dialogue turn is one user prompt, with its session date. Prompt search has no full-text index, so the keyword leg is the real `SessionSearch.searchUserPrompts`: a prompt must hold every query term as a substring.
+- **Queries:** short keyword queries, built in two ways.
+  - **question terms:** the two content words of a LOCOMO question (categories 1 to 4) that are rarest in its conversation. The relevant prompts are the question's evidence turns.
+  - **known item:** a sampled prompt, and one or two of its content words, drawn with probability proportional to tf * idf (Azzopardi et al., 2007). The relevant prompt is the sampled one. 100 prompts per conversation are sampled with a fixed seed.
+- **keyword, date:** newest match first. Relevance order returned this before the change.
+- **keyword, bm25:** `searchUserPrompts` in relevance order.
+- **fused, date / fused, bm25:** `fuseByReciprocalRank` of the vector leg (`LocalEmbedder`) and that keyword leg. The worker ranks prompts this way with Chroma on.
+
+## Run
+
+```
+CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/prompt-search-eval.ts quality <folder>
+CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/prompt-search-eval.ts pooled <folder>
+CLAUDE_MEM_DATA_DIR=$(mktemp -d) bun scripts/eval/prompt-search-eval.ts perf <folder>
+```
+
+`quality` makes one project per conversation, about 600 prompts each. `pooled` puts all 5,882 prompts in one project, like the history of a heavy user. `perf` times both orders on 100,000 synthetic prompts. `<folder>` is the folder with `locomo10.json`. The vector leg reuses the `locomo-parts.f32` cache of the search eval.
+
+## Results (2026-12-06)
+
+R@10 / MRR@10, all 10 conversations in one project (`pooled`):
+
+| Ranking | known item, 1 term (1,000) | known item, 2 terms (1,000) | question terms (1,507) |
+| --- | --- | --- | --- |
+| keyword, date | 0.336 / 0.147 | 0.853 / 0.633 | 0.264 / 0.230 |
+| keyword, bm25 | 0.414 / 0.186 | 0.889 / 0.735 | 0.266 / 0.232 |
+| fused, date | 0.332 / 0.147 | 0.850 / 0.626 | 0.394 / 0.285 |
+| fused, bm25 | 0.363 / 0.158 | 0.881 / 0.649 | 0.393 / 0.286 |
+
+One project per conversation (`quality`): known item with 1 term, keyword R@10 0.709 to 0.779 and MRR@10 0.379 to 0.449. With 2 terms, MRR@10 0.794 to 0.849.
+
+- The order matters only when more than a few prompts match. A query matched 58 prompts at p50 for 1 term (`pooled`), and 2 for 2 terms. Question terms matched 1 prompt at p50, so their results barely change.
+- Time per query, 100,000 prompts in 10 projects, limit 100 (`perf`): date order p50 20.5 ms, p99 25.4 ms. BM25 p50 26.1 ms, p99 43.5 ms.

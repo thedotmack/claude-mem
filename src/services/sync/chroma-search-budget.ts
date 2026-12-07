@@ -33,7 +33,7 @@ export async function withinSearchBudget<T>(read: () => Promise<T>, deadlineMs: 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const budget = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new ChromaUnavailableError(
-      `chroma-mcp did not answer within the ${CHROMA_SEARCH_BUDGET_MS} ms search budget; using the keyword fallback`,
+      'chroma-mcp did not answer before the search deadline; using the keyword fallback',
     )), remainingMs);
   });
   try {

@@ -386,6 +386,7 @@ jobs:
         run: >-
           bun test
           tests/storage/postgres/postgres-storage.test.ts
+          tests/storage/postgres/postgres-cjk-search.test.ts
           tests/storage/postgres/observation-embeddings.test.ts
           tests/server/embedding-parts-contract.test.ts
           tests/server/runtime/memories-vector-write.test.ts

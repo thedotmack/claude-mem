@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   setupV2,
   extractResultText,
@@ -8,6 +10,7 @@ import {
   type V2BusEvent,
   type V2ToolExecuteAfterEvent,
 } from "../../src/integrations/opencode-plugin/v2";
+import { COMPACTION_SAVE_REMINDER } from "../../src/integrations/opencode-plugin/compaction-save";
 import { MAX_ENRICHMENT_CHARS } from "../../src/integrations/opencode-plugin/tool-call-guidance";
 import {
   REGISTERED_OPENCODE_V2_HOOKS,
@@ -701,6 +704,127 @@ describe("OpenCode V2 event bus", () => {
     await host.call("session.compaction", { sessionID: "ses_bus_cache" });
     await host.call("session.context", contextEvent());
     expect(injects()).toBe(2);
+  });
+
+  it("asks for a work-state save at the requests after a compaction, with one retry", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_after_compaction", prompt: { text: "Long task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_after_compaction", { text: "compacted" }));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+
+    const first = { sessionID: "ses_save_after_compaction", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", first);
+    expect(first.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+
+    const retry = { sessionID: "ses_save_after_compaction", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", retry);
+    expect(retry.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+
+    const third = { sessionID: "ses_save_after_compaction", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", third);
+    expect(third.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("stops asking after a successful work-state write", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_done", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_done"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const first = { sessionID: "ses_save_done", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", first);
+    expect(first.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+
+    await host.call("tool.execute.after", { sessionID: "ses_save_done", tool: "claude-mem_work_state_write", status: "completed", info: { name: "claude-mem_work_state_write" }, input: {}, result: "" });
+    const after = { sessionID: "ses_save_done", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", after);
+    expect(after.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("keeps the retry after a failed work-state write", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_failed", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_failed"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const first = { sessionID: "ses_save_failed", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", first);
+
+    await host.call("tool.execute.after", { sessionID: "ses_save_failed", tool: "claude-mem_work_state_write", status: "error", info: { name: "claude-mem_work_state_write" }, input: {}, result: "", error: "save failed" });
+    const retry = { sessionID: "ses_save_failed", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", retry);
+    expect(retry.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
+  });
+
+  it("does not ask for a save when no compaction succeeded", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_turn_only", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.failed", "ses_turn_only"));
+    host.stream.send(busEvent("session.execution.succeeded", "ses_turn_only"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const event = { sessionID: "ses_turn_only", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", event);
+    expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("forgets a pending save when the session is deleted", async () => {
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_deleted", prompt: { text: "Task" } });
+    await host.call("session.prompt", { sessionID: "ses_save_kept", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_deleted"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    // The bus handles events in order: the kept session's summary proves the
+    // deletion above has been processed.
+    host.stream.send(busEvent("session.deleted", "ses_save_deleted", {}, null));
+    host.stream.send(busEvent("session.execution.succeeded", "ses_save_kept"));
+    await until(() => worker.to("/api/sessions/summarize").length === 2);
+    const event = { sessionID: "ses_save_deleted", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", event);
+    expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("never writes the reminder into the compaction request itself", async () => {
+    const host = await start();
+    host.stream.send(busEvent("session.compaction.ended", "ses_compaction_request"));
+    const event = {
+      sessionID: "ses_compaction_request",
+      system: [] as Array<{ type: string; text?: string }>,
+      messages: [] as unknown[],
+    };
+    await host.call("session.compaction", event);
+    expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+  });
+
+  it("does not ask for a save when work state is disabled", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "cmem-compaction-"));
+    const previous = process.env.CLAUDE_MEM_DATA_DIR;
+    process.env.CLAUDE_MEM_DATA_DIR = dataDir;
+    writeFileSync(join(dataDir, "settings.json"), JSON.stringify({ CLAUDE_MEM_WORK_STATE_ENABLED: "false" }));
+    try {
+      const host = await start();
+      await host.call("session.prompt", { sessionID: "ses_save_disabled", prompt: { text: "Task" } });
+      host.stream.send(busEvent("session.compaction.ended", "ses_save_disabled"));
+      await until(() => worker.to("/api/sessions/summarize").length === 1);
+      const event = { sessionID: "ses_save_disabled", system: [] as Array<{ type: string; text?: string }> };
+      await host.call("session.context", event);
+      expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(0);
+    } finally {
+      if (previous === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
+      else process.env.CLAUDE_MEM_DATA_DIR = previous;
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it("asks for a save even when the memory context is empty", async () => {
+    worker.restore();
+    worker = recordWorkerRequests((url) =>
+      url.pathname === "/api/context/inject" ? new Response("") : undefined,
+    );
+    const host = await start();
+    await host.call("session.prompt", { sessionID: "ses_save_no_memory", prompt: { text: "Task" } });
+    host.stream.send(busEvent("session.compaction.ended", "ses_save_no_memory"));
+    await until(() => worker.to("/api/sessions/summarize").length === 1);
+    const event = { sessionID: "ses_save_no_memory", system: [] as Array<{ type: string; text?: string }> };
+    await host.call("session.context", event);
+    expect(event.system.filter((part) => part.text?.includes(COMPACTION_SAVE_REMINDER))).toHaveLength(1);
   });
 
   it("reacts only to the event types in the V2 contract", () => {
