@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import type { spawn } from 'child_process';
-import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, opencodeCliMajorVersion, readAnswerFileBounded, readOpenCodeUserConfig, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
+import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, opencodeCliMajorVersion, MAX_ANSWER_FILE_BYTES, readAnswerFileBounded, readOpenCodeUserConfig, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
 import { cutOutputText, detectUsableAgent, MAX_STREAM_CHARS, type UsableAgent } from '../../../src/services/agent-runner/detect.js';
 import { logger } from '../../../src/utils/logger.js';
 
@@ -967,6 +967,10 @@ describe('agent runner: a task\'s preferred agent (#5435)', () => {
 });
 
 describe('readAnswerFileBounded', () => {
+  it('caps the answer file at the measured stream ceiling, not a separate number', () => {
+    expect(MAX_ANSWER_FILE_BYTES).toBe(MAX_STREAM_CHARS);
+  });
+
   it('reads an answer file within the cap', () => {
     const dir = mkdtempSync(join(tmpdir(), 'agent-runner-answer-'));
     try {
