@@ -39,6 +39,16 @@ function harnessSetting(dataDir = dataDirectory()): (key: string, fallback: stri
   };
 }
 
+export function readHarnessBooleanSetting(key: string, fallback = false): boolean {
+  const envVal = process.env[key];
+  if (envVal === 'true') return true;
+  if (envVal === 'false') return false;
+  const saved = readHarnessSettingsFile(dataDirectory())[key];
+  if (saved === true || saved === 'true') return true;
+  if (saved === false || saved === 'false') return false;
+  return fallback;
+}
+
 /** This machine's worker by CLAUDE_MEM_WORKER_HOST and _PORT, as the worker binds it. */
 function resolveHarnessHostPortOrigin(): string {
   const dataDir = dataDirectory();

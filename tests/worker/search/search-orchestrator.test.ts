@@ -329,4 +329,49 @@ describe('SearchOrchestrator per-category SQLite supplement', () => {
       dateRange,
     }));
   });
+
+  it('sorts supplemented partial pages by date_desc when orderBy is omitted', async () => {
+    const now = Date.now();
+    const oldest = { ...observation, id: 1, title: 'oldest', created_at_epoch: now - 5_000 };
+    const middle = { ...observation, id: 2, title: 'middle', created_at_epoch: now - 2_000 };
+    const newest = { ...observation, id: 3, title: 'newest', created_at_epoch: now - 1_000 };
+
+    // Return candidateLimit IDs with only `oldest` hydrating so Chroma hits the
+    // semantic work cap with a partial page (< limit) and triggers SQLite refill.
+    const queryChroma = mock((_query: string, candidateLimit: number) => Promise.resolve({
+      ids: [1, ...Array.from({ length: Math.max(0, candidateLimit - 1) }, (_, idx) => 10_000 + idx)],
+      distances: Array(candidateLimit).fill(0.1),
+      metadatas: [
+        { sqlite_id: 1, doc_type: 'observation', created_at_epoch: oldest.created_at_epoch },
+        ...Array.from({ length: Math.max(0, candidateLimit - 1) }, (_, idx) => ({
+          sqlite_id: 10_000 + idx,
+          doc_type: 'observation',
+          created_at_epoch: now - 6_000,
+        })),
+      ],
+    }));
+    const getObservationsByIds = mock((ids: number[]) => (ids.includes(1) ? [oldest] : []));
+    const searchObservations = mock(() => [newest, middle, oldest]);
+    const orchestrator = buildOrchestrator({ queryChroma, searchObservations, getObservationsByIds });
+
+    const implicitDefault = await orchestrator.search({
+      query: 'auth',
+      searchType: 'observations',
+      project: 'orchestrator-project',
+      limit: 2,
+    });
+    const explicitDesc = await orchestrator.search({
+      query: 'auth',
+      searchType: 'observations',
+      project: 'orchestrator-project',
+      limit: 2,
+      orderBy: 'date_desc',
+    });
+
+    expect(implicitDefault.strategy).toBe('hybrid');
+    expect(implicitDefault.results.observations.map(row => row.id)).toEqual([3, 2]);
+    expect(implicitDefault.results.observations.map(row => row.id)).toEqual(
+      explicitDesc.results.observations.map(row => row.id),
+    );
+  });
 });

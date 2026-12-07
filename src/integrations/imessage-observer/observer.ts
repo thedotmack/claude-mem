@@ -8,7 +8,7 @@
  * - The chat-to-project map is the only thing written to disk. It holds
  *   names, not messages.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
@@ -80,12 +80,25 @@ export function projectNameFor(chat: ChatInfo): string {
   return `imessage-${slug}-${shortHash(chat.guid)}`;
 }
 
-function readState(path: string): StateFile {
+export function readState(path: string, log: SinkLog): StateFile {
   try {
     const parsed = parseJsonWithBom<StateFile>(readFileSync(path, 'utf8'));
-    return parsed && typeof parsed.chats === 'object' && parsed.chats ? parsed : { chats: {} };
+    if (parsed && typeof parsed.chats === 'object' && parsed.chats) return parsed;
   } catch {
-    return { chats: {} };
+    // Unreadable or not JSON: quarantined below, the same as a wrong shape.
+  }
+  quarantineState(path, log);
+  return { chats: {} };
+}
+
+/** A chat map that cannot be read is kept as a sidecar instead of being dropped without a trace. */
+function quarantineState(path: string, log: SinkLog): void {
+  const backup = `${path}.corrupt-${Date.now()}`;
+  try {
+    copyFileSync(path, backup);
+    log.warn(`iMessage observer state was unreadable; kept a copy at ${backup} and started with an empty chat list.`);
+  } catch (error) {
+    log.warn(`iMessage observer state was unreadable and could not be copied to ${backup} (${error instanceof Error ? error.message : String(error)}); started with an empty chat list.`);
   }
 }
 
@@ -132,7 +145,7 @@ export class GroupChatObserver {
       via: options.via,
       focus: options.focusFor?.(chat.guid),
     }), options.onWindow);
-    this.state = existsSync(options.statePath) ? readState(options.statePath) : { chats: {} };
+    this.state = existsSync(options.statePath) ? readState(options.statePath, options.log) : { chats: {} };
   }
 
   get deliveredWindows() { return this.sink.delivered; }
