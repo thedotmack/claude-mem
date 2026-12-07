@@ -3,6 +3,7 @@
 import { assistantText } from '../../../../shared/assistant-text.js';
 import { readCappedErrorBody } from '../../../../shared/capped-error-body.js';
 import { fetchWithOpenRouterTokenCompatibility } from '../../../../shared/openrouter-token-compatibility.js';
+import { isTemperatureRejection } from '../../../../shared/temperature-compatibility.js';
 import {
   billedTokensAcrossRetry,
   isLengthTruncatedEmptyReply,
@@ -73,6 +74,14 @@ export async function postAndReadChatCompletion(
 
   if (!response.ok) {
     const bodyText = await safeReadBody(response, errorLabel, logProvider);
+    if (response.status === 400 && body.temperature !== undefined && isTemperatureRejection(bodyText)) {
+      logger.warn('SDK', `${errorLabel} rejected temperature; resending without it`, {
+        url: apiUrl,
+        ...(typeof body.model === 'string' ? { model: body.model } : {}),
+      });
+      const { temperature: _omitted, ...bodyWithoutTemperature } = body;
+      return postAndReadChatCompletion({ ...options, body: bodyWithoutTemperature });
+    }
     onErrorText?.(response.status, bodyText);
     throw classifyHttpProviderError({
       status: response.status,
