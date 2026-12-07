@@ -18,11 +18,15 @@ export class PaginationHelper {
   private stripProjectPath(filePath: string, projectName: string): string {
     if (!isAbsolute(filePath) && !win32.isAbsolute(filePath)) return filePath;
     const leaf = projectName.includes('/') ? projectName.split('/').pop()! : projectName;
-    const marker = `/${leaf}/`;
-    const index = filePath.indexOf(marker);
-
-    if (index !== -1) {
-      return filePath.substring(index + marker.length);
+    // Match the project marker under either separator: POSIX paths use
+    // `/leaf/`, Windows paths use `\leaf\`. Without the backslash form a
+    // Windows path is never stripped and the feed shows the full absolute
+    // path while the POSIX twin is correctly relativised.
+    for (const marker of [`/${leaf}/`, `\\${leaf}\\`]) {
+      const index = filePath.indexOf(marker);
+      if (index !== -1) {
+        return filePath.substring(index + marker.length);
+      }
     }
 
     return filePath;

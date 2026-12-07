@@ -23,7 +23,7 @@ import {
 } from '../../src/shared/openai-compat-presets.js';
 import { getSelectedProvider } from '../../src/services/worker/provider-dispatch.js';
 import { PaidSendBudget } from '../../src/services/worker/paid-send-budget.js';
-import { resetReasoningFieldRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
+import { isTemperatureRejection, resetReasoningFieldRejectionsForTesting, resetTemperatureRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
 import { markEndpointRefusesStreamingForTests, resetStreamingEndpointMemoryForTests } from '../../src/services/worker/streamed-chat-completion.js';
 import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
@@ -2634,6 +2634,45 @@ describe('openai-compatible requests follow the shared observer contract', () =>
     expect(second.max_tokens).toBeUndefined();
     expect(second.max_completion_tokens).toBe(4096);
     expect(result.content).toBe('ok');
+  });
+
+  it('recognizes the temperature rejections real gateways send, and nothing else', () => {
+    // The issue's message (#6832), OpenAI's, and LiteLLM's newer form.
+    expect(isTemperatureRejection('claude-haiku-5-5 does not support non-default temperature')).toBe(true);
+    expect(isTemperatureRejection("Unsupported value: 'temperature' does not support 0.3 with this model. Only the default (1) value is supported.")).toBe(true);
+    expect(isTemperatureRejection('does not support temperature=0.5. Only temperature=1 is supported')).toBe(true);
+    // LiteLLM's generic form (BerriAI/litellm#5884, #52341, #44307).
+    expect(isTemperatureRejection("litellm.UnsupportedParamsError: anthropic does not support parameters: ['temperature'], for model=claude-sonnet-5-5")).toBe(true);
+    expect(isTemperatureRejection("openai does not support parameters: {'temperature': 1}, for model=o1-mini")).toBe(true);
+    expect(isTemperatureRejection("global.openai.gpt-5.6-sol doesn't support ['temperature', 'top_p'] while reasoning is active")).toBe(true);
+    // Other fields, and a range error, are not a temperature rejection.
+    expect(isTemperatureRejection("litellm.UnsupportedParamsError: anthropic does not support parameters: ['top_p'], for model=claude-sonnet-5-5")).toBe(false);
+    expect(isTemperatureRejection("doesn't support ['top_p'] while temperature is set")).toBe(false);
+    expect(isTemperatureRejection('temperature must be between 0 and 2')).toBe(false);
+  });
+
+  it('omits temperature after the model rejects a non-default value', async () => {
+    resetTemperatureRejectionsForTesting();
+    const fetchSpy = spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(reply({ error: {
+        message: 'claude-haiku-5-5 does not support non-default temperature',
+        type: 'invalid_request_error',
+      } }, 400))
+      .mockImplementation(() => Promise.resolve(reply({ choices: [{ message: { content: 'ok' } }] })));
+    spies.push(fetchSpy);
+
+    const result = await query([{ role: 'user', content: 'hi' }]);
+    expect(result.content).toBe('ok');
+
+    const [first, second] = sentBodies(fetchSpy);
+    expect(first.temperature).toBe(0.3);
+    expect(second.temperature).toBeUndefined();
+
+    // The rejection is remembered per endpoint+model: the next turn omits it
+    // without spending another 400.
+    await query([{ role: 'user', content: 'again' }]);
+    expect(sentBodies(fetchSpy).at(-1)?.temperature).toBeUndefined();
+    resetTemperatureRejectionsForTesting();
   });
 
   /**
