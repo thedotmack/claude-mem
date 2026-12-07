@@ -35,7 +35,7 @@ import { parseRetentionDays } from '../shared/retention-days.js';
 import { HookSpoolRoutes } from './worker/http/routes/HookSpoolRoutes.js';
 import { HOOK_TIMEOUTS } from '../shared/hook-constants.js';
 import { getUptimeSeconds } from '../shared/uptime.js';
-import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { readLocalApiToken } from '../shared/hook-settings.js';
 import { readLegacyTvToken, resolveWorkerBindHost, warnOnPlainHttpRemoteTokenHost } from './worker/worker-bind-host.js';
 import { describeObserverAuthMethod } from './worker/observer-auth-method.js';
@@ -161,6 +161,9 @@ import {
   handleZCodeCommand
 } from './integrations/ZCodeHooksInstaller.js';
 import {
+  handleKiroCommand
+} from './integrations/KiroHooksInstaller.js';
+import {
   handleMCodeCommand
 } from './integrations/MCodeHooksInstaller.js';
 import {
@@ -238,6 +241,8 @@ import { CorpusRoutes } from './worker/http/routes/CorpusRoutes.js';
 import { ChromaRoutes } from './worker/http/routes/ChromaRoutes.js';
 import { CloudSyncRoutes } from './worker/http/routes/CloudSyncRoutes.js';
 import { SyncRecoveryRoutes } from './worker/http/routes/SyncRecoveryRoutes.js';
+import { ObserverCoverageRoutes } from './worker/http/routes/ObserverCoverageRoutes.js';
+import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
@@ -383,6 +388,7 @@ export class WorkerService implements WorkerRef {
   private codexAgent: CodexProvider;
   private paginationHelper: PaginationHelper;
   private settingsManager: SettingsManager;
+  private bootSettings?: Readonly<SettingsDefaults>;
   private sessionEventBroadcaster: SessionEventBroadcaster;
   private completionHandler: SessionCompletionHandler;
   private corpusStore: CorpusStore;
@@ -476,6 +482,7 @@ export class WorkerService implements WorkerRef {
       getInitializationComplete: () => this.initializationCompleteFlag,
       initPhaseSource: this.initPhaseTracker,
       getMcpReady: () => this.mcpReady,
+      memorySearch: true,
       getDependencyHealth: () => snapshotDependencyHealth(),
       getChromaCrashState: () => this.chromaMcpManager
         ? { ...this.chromaMcpManager.getCrashState(), collectionDrop: ChromaSync.getLastCollectionDrop() }
@@ -506,7 +513,7 @@ export class WorkerService implements WorkerRef {
       originPolicy: buildWorkerOriginPolicy(workerSettings),
     });
 
-    this.registerRoutes();
+    this.registerRoutes(workerSettings.CLAUDE_MEM_PUBLIC_URL);
     // The terminal 404 and error handlers are installed by initializeBackground(),
     // after the routes it registers late (search, Work View, sync, backups).
 
@@ -921,7 +928,7 @@ export class WorkerService implements WorkerRef {
     }
   }
 
-  private registerRoutes(): void {
+  private registerRoutes(publicViewerUrl: string): void {
     // User-facing routes that have no event of their own. Capture, search,
     // corpus, setup and work state are skipped inside workerFeature.
     this.server.app.use((req, res, next) => {
@@ -1010,7 +1017,7 @@ export class WorkerService implements WorkerRef {
     ));
     this.server.registerRoutes(new AdvisorRoutes(this.dbManager));
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
-    this.server.registerRoutes(new SettingsRoutes(this.settingsManager));
+    this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new LogsRoutes());
     this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
@@ -1166,6 +1173,7 @@ export class WorkerService implements WorkerRef {
       const { USER_SETTINGS_PATH } = await import('../shared/paths.js');
 
       const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+      this.bootSettings = settings;
 
       const modeId = settings.CLAUDE_MEM_MODE;
       ModeManager.getInstance().loadMode(modeId);
@@ -1225,7 +1233,11 @@ export class WorkerService implements WorkerRef {
       // A replacement worker can boot while another connection is writing
       // (#3603). SQLITE_BUSY* here is transient, so retry it for a bounded
       // time (db-init-retry.ts states the budget) before settling on `failed`.
-      await initializeDatabaseWithBusyRetry(this.dbManager, { shouldStop: () => this.isShuttingDown });
+      await initializeDatabaseWithBusyRetry({
+        // Use the same backup settings the restart notice compares against.
+        initialize: () => this.dbManager.initialize(settings),
+        close: () => this.dbManager.close(),
+      }, { shouldStop: () => this.isShuttingDown });
       // Shutdown may have begun while initialization was pending.
       if (this.isShuttingDown) return;
 
@@ -1446,6 +1458,7 @@ export class WorkerService implements WorkerRef {
       // unconfigured install answers {configured: false} instead of 404.
       this.server.registerRoutes(new CloudSyncRoutes(this.dbManager, this.viewerSync));
       this.server.registerRoutes(new SyncRecoveryRoutes(this.dbManager));
+      this.server.registerRoutes(new ObserverCoverageRoutes(this.dbManager, this.sessionManager));
       logger.info('WORKER', 'CloudSyncRoutes registered');
       this.viewerSync.start();
       // TeamBrain proxy for the team_* MCP tools, beside cloud sync because it
@@ -1472,9 +1485,11 @@ export class WorkerService implements WorkerRef {
       this.resolveInitialization();
       this.initPhaseTracker.setInitPhase('ready');
       logger.info('SYSTEM', 'Core initialization complete (DB + search ready)');
-      // Optional raw-tool indexing yields between committed batches. Start only
+      // Optional search indexing yields between committed batches. Start only
       // after core routes are usable; shutdown preserves the committed cursor.
-      void this.dbManager.initializeToolUseSearch();
+      void this.dbManager.initializeSearchIndexes().catch(error => {
+        logger.error('DB', 'Search index initialization failed', {}, error);
+      });
       this.resolveAutoUpdateFailuresNowThatThisWorkerIsReady();
 
       // Lifecycle telemetry. Profile-less: a person on this id would make every
@@ -1953,7 +1968,7 @@ function rejectUnknownCliFlags(args: string[], usage: string, booleanFlags: stri
 function printWorkerServiceUsage(): void {
   console.error('Usage: worker-service <command>');
   console.error('Commands: start, stop, restart, status, hook <platform> <event>, worker <command>, server <command>,');
-  console.error('  adopt, project, transcript, generate, clean, cleanup, cursor, grok, memory, kimi, aider, devin, zcode, mcode, muse-code, atomcode, antigravity-cli,');
+  console.error('  adopt, project, transcript, generate, clean, cleanup, cursor, grok, memory, kimi, aider, devin, zcode, kiro, mcode, muse-code, atomcode, antigravity-cli,');
   console.error('  --daemon, --version, --help');
 }
 
@@ -2527,6 +2542,13 @@ export async function main() {
       break;
     }
 
+    case 'observer': {
+      const subcommand = process.argv[3];
+      const observerResult = await runObserverCommand(subcommand, process.argv.slice(4));
+      process.exit(observerResult);
+      break;
+    }
+
     case 'gemini': {
       process.exit(await handleGeminiCommand(process.argv[3]));
       break;
@@ -2557,6 +2579,13 @@ export async function main() {
       const zcodeSubcommand = process.argv[3];
       const zcodeResult = await handleZCodeCommand(zcodeSubcommand, process.argv.slice(4));
       process.exit(zcodeResult);
+      break;
+    }
+
+    case 'kiro': {
+      const kiroSubcommand = process.argv[3];
+      const kiroResult = await handleKiroCommand(kiroSubcommand, process.argv.slice(4));
+      process.exit(kiroResult);
       break;
     }
 

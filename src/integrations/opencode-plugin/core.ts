@@ -11,6 +11,7 @@
  */
 
 import { join } from "node:path";
+import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
@@ -18,6 +19,7 @@ import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
 import { localApiTokenHeadersFor } from "../../shared/local-api-token.js";
+import { isWorkStateEnabled } from "../../shared/work-state-setting.js";
 import { stripMemoryTags } from "../../utils/tag-stripping.js";
 import { deliverLiveObserverHandoff } from "../../shared/live-observer-handoff.js";
 import {
@@ -110,20 +112,20 @@ function includeAllSources(): boolean {
   return settings.CLAUDE_MEM_SESSION_START_INCLUDE_ALL_SOURCES === "true";
 }
 
+/** CLAUDE_MEM_WORK_STATE_ENABLED, read per request like the other user switches. */
+export function workStateEnabled(): boolean {
+  const settingsPath = join(
+    SettingsDefaultsManager.get("CLAUDE_MEM_DATA_DIR"),
+    "settings.json",
+  );
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true });
+  return isWorkStateEnabled(settings.CLAUDE_MEM_WORK_STATE_ENABLED);
+}
+
 // Identifies these POSTs as coming from OpenCode. Without it the worker
 // attributes OpenCode sessions to its default platform source ("claude"), so
 // viewer badges and source-scoped session lookups are wrong (#3678).
 const PLATFORM_SOURCE = "opencode";
-
-// Built-in OpenCode names differ from the shared file-evidence vocabulary.
-// The worker's shell filter reads commands from `Bash`, so a lowercase `bash`
-// left CLAUDE_MEM_SKIP_BASH_PATTERNS with nothing to match (#5666).
-const CAPTURE_TOOL_NAMES = new Map([
-  ["read", "Read"],
-  ["write", "Write"],
-  ["edit", "Edit"],
-  ["bash", "Bash"],
-]);
 
 // Local API token mode (#5141): the worker refuses a request without the token. Read once, like the
 // worker URL, and only for the worker this plugin talks to: another host is not ours to hand the
@@ -480,7 +482,7 @@ export function createCore(ctx: CoreContext): ClaudeMemCore {
       }
       await workerPost("/api/sessions/observations", {
         contentSessionId,
-        tool_name: CAPTURE_TOOL_NAMES.get(tool) ?? tool,
+        tool_name: canonicalCaptureToolName(tool),
         ...(nativeToolName ? { native_tool_name: nativeToolName } : {}),
         // Reading output.args instead shipped an empty tool_input for every
         // observation, and the compressor dismissed them all — the "loads but

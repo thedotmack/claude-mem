@@ -121,6 +121,8 @@ endpoint or model you pinned yourself.
 | `teamorouter` | `https://api.teamorouter.com/v1` | yes |
 | `llmtr` | `https://llmtr.com/v1` | yes |
 | `synap` | `https://synap402.com/v1` | yes |
+| `nodecode` | `https://api.nodecode.ai/v1` | yes |
+| `ruapi` | `https://www.ruapi.ai/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -182,6 +184,18 @@ work.
 }
 ```
 
+<Note>
+**Hosted server mode**: On a hosted generation worker, set
+`CLAUDE_MEM_SERVER_PROVIDER=openai-compatible` and configure the provider via
+environment variables (`CLAUDE_MEM_OPENAI_COMPAT_PRESET`,
+`CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, `CLAUDE_MEM_OPENAI_COMPAT_MODEL` or
+`CLAUDE_MEM_SERVER_MODEL`, `OPENAI_COMPAT_API_KEY` /
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEY`, `CLAUDE_MEM_OPENAI_COMPAT_REASONING`,
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT`, and
+`CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`). The hosted worker never reads
+`settings.json`.
+</Note>
+
 ## Settings
 
 | Setting | Default | Description |
@@ -194,9 +208,16 @@ work.
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, to the configured endpoint — or, when the session's provider has an entry in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, to that entry's endpoint, translated through its `modelMap`; the endpoint must serve the model the host session uses. When the endpoint answers a 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), the observer logs one warning, stops using that id and goes back to the configured model. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. Restart the worker once the endpoint serves the id again. |
 | `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` | empty | JSON string containing a provider→endpoint map, keyed by host provider id, that names the endpoint serving that provider's sessions: `{"<providerID>":{"baseUrl":"https://…/v1","modelMap":{"<host-id>":"<endpoint-id>"},"keyIndexes":[1]}}`. An object written directly in `settings.json` is ignored with a warning; the value must be this JSON text. Read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION='true'` and the prompt carries both a model and a provider; an absent provider keeps the configured endpoint and sends the id as-is. `keyIndexes` lists the 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` first, then `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`) that the mapped endpoint may receive; no other key is sent there. An entry without `keyIndexes` is used only while the pool holds at most one key, and a malformed list ignores the entry. A mapped cmem gateway takes only one `cm_pro_` key (or none), and a `cm_pro_` key never goes to any other host. A credential, quota or rate-limit refusal from a mapped endpoint that rotating through its listed keys does not clear discards that batch without cooling the key or pausing sessions on the configured endpoint, and that provider's sessions use the configured endpoint until the worker restarts. `requiresApiKey` is re-evaluated from the mapped URL. Capped at 32 providers and 64 `modelMap` entries per provider; excess is ignored with one warning. A model refusal on the mapped endpoint (a 404 with or without a model marker, or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint; a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served) sets that id aside and falls back to the configured model on the same endpoint, translated through the same `modelMap` when the map names that fallback id; an id the map does not name is sent verbatim and must be served there. The configured default endpoint must remain configured and usable; the map is an endpoint override, not a provider availability source. Settings file or environment only. |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint; when the session opt-in is on, the session carries a model, and its provider is mapped in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, that mapped endpoint is the one that must serve it, and a refusal's action names the map entry. A 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), on an id the host chose, means `host_model_not_served`, not a bad credential. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. The observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
-| `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued tool events per observer request (1–32); see [Observation batching](#observation-batching) |
+| `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued tool events per observer request (1–32); reduces request-rate lag without extending the 5-minute RAM buffer TTL; see [Observation batching](#observation-batching) |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS` | empty | Opt-in comma/newline list (max 8) of same-endpoint fallback models for unpaid pre-work refusals (`429`, model-not-served). File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET` | empty | Opt-in secondary endpoint preset for pre-work failover. File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL` | empty | Opt-in secondary endpoint base URL for pre-work failover. File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL` | empty | Opt-in secondary endpoint model id. File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY` | empty | Secondary endpoint key (never inherits primary or env keys; `cm_pro_` withheld on non-gateway hosts; masked on GET). File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS` | empty | Optional secondary endpoint key pool (masked on GET). File/env only |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING` | `''` (= off) | `off` asks the observer to disable reasoning using the preset’s wire format. `on` leaves it to the endpoint |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior |
+| `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY` | empty | Optional JSON object merged into `/chat/completions` requests, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` for Qwen on vLLM. Cannot set protected keys (`model`, `models`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`) and is never sent to `cmem.ai`. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` | `''` | API key. Also read from `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env` |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` | `''` | Extra keys for rotation — see [multi-key rotation](/usage/multi-key-rotation) |
 
@@ -321,20 +342,22 @@ batching in `~/.claude-mem/settings.json`:
 
 Keep your existing endpoint and model settings. An environment variable with the
 same name overrides the file. The default is `1`; values outside the integer
-range 1–32 use that default. This setting applies only to `openai-compatible`.
-Claude and Codex retain their own batch settings, and Gemini/OpenRouter are
-unchanged.
+range 1–32 use that default. Claude and Codex retain their own batch settings,
+Gemini stays one event per request, and OpenRouter has its own
+`CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE`.
 
 The observer takes up to that many events already waiting in the session's queue,
 without waiting to fill a batch. A different prompt number, agent ID/type, working
 directory, or a summary request ends the batch. Appended events must fit within
 twice the model's per-field character cap (32,000 characters at most, lower for
 small context windows). A large event that needs condensation waits for its own
-turn. The first event still uses the normal field-condensation path; the batching
+turn, and an event carrying images also waits for its own turn. The first event still uses the normal field-condensation path; the batching
 budget does not further truncate it or bound the entire conversation history.
 
 For example, eight small queued events in the same context can use two requests
-with a batch size of four instead of eight requests. The model may combine
+with a batch size of four instead of eight requests. Raising the batch size
+reduces per-tool request rate and rate-limit lag, though it does not extend the
+5-minute in-memory buffer TTL. The model may combine
 related findings, so batching does not guarantee identical summaries. As with
 Claude/Codex batching, returned observations share the batch's file evidence and
 attribution. The existing invalid-output policy applies to the whole batch: one
@@ -347,6 +370,8 @@ cancellation do not confirm the claimed events as processed.
 use the preset that matches where your account lives. Both default to
 `MiniMax-M3`. Any model id MiniMax serves is passed verbatim, including legacy
 ids such as `MiniMax-M2.7`.
+
+Set `CLAUDE_MEM_OPENAI_COMPAT_MODEL` to `MiniMax-M4` to use M4 on either official endpoint. M4 always thinks. The observer uses its lowest effort (`low`) when reasoning is off or the configured effort is `none`. Set an explicit effort of `low`, `medium`, `high`, `xhigh`, or `max` to choose the depth. With reasoning on and no explicit effort, MiniMax uses its default (`max`).
 
 To use M3.1 Flash instead, set its model id explicitly. The observer sends
 `reasoning: { enabled: false }` by default, so Flash does not run its adaptive
@@ -829,6 +854,59 @@ by a commercial upstream provider restricted to zero data retention.
 }
 ```
 
+## Nodecode
+
+[Nodecode](https://nodecode.ai) is a pay-as-you-go OpenAI-compatible API
+serving Cyber v1 (`nodecode-cyber-v1`, 1M context with implicit prompt caching)
+at `https://api.nodecode.ai/v1`. `GET https://api.nodecode.ai/v1/models` lists
+available models and current prices without an API key. Create an `sk-nc-...`
+key on the [Nodecode API keys page](https://nodecode.ai/account/keys); setup
+notes are in the [Nodecode Cyber v1 docs](https://nodecode.ai/docs/cyber).
+
+Nodecode is operated by Foresight Labs in the Netherlands (KvK `97182214`). Its
+public [terms](https://nodecode.ai/terms) and
+[privacy policy](https://nodecode.ai/privacy) document Dutch/EU jurisdiction
+and memory-only zero data retention (prompts and responses are not stored or
+logged; see [zero data retention](https://nodecode.ai/zero-data-retention)).
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "nodecode",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Nodecode sk-nc-... key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "nodecode-cyber-v1"
+}
+```
+
+## RuAPI
+
+[RuAPI](https://www.ruapi.ai) is an OpenAI-compatible API gateway, at
+`https://www.ruapi.ai/v1`. Model ids are unprefixed, such as `deepseek-flash`
+(the preset's default) or `claude-haiku-5-5`, and are passed verbatim. The
+model list is on the [pricing page](https://www.ruapi.ai/pricing?lng=en), and
+`GET https://www.ruapi.ai/v1/models`, called with your key, lists the ids that
+key can call. Keys come from Console → API Keys after you
+[sign up](https://www.ruapi.ai/register?lng=en). Setup notes are in
+[the RuAPI docs](https://docs.ruapi.ai/en).
+
+RuAPI is operated by CYBERBIT PTE. LTD., a Singapore company, and its
+[terms](https://docs.ruapi.ai/en/legal/terms) are governed by Singapore law.
+Requests pass through the gateway to upstream model providers (OpenAI,
+Anthropic, Google, DeepSeek and others), under their own privacy policies.
+Per its [privacy policy](https://docs.ruapi.ai/en/legal/privacy), RuAPI keeps
+request metadata (model, token counts, time, status code) and, by default on
+new accounts, the client IP address, which can be turned off in the console
+settings.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "ruapi",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your RuAPI key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-flash"
+}
+```
+
 ## Troubleshooting
 
 **Memory silently runs on Claude instead.** Dispatch falls through to Claude
@@ -857,3 +935,21 @@ schema produces nothing usable. Small instruct-tuned models generally do better
 here than reasoning models, whose thinking output tends to crowd out the
 structured reply. When the log says a reply was cut off at the output-token
 limit, raise `CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS`.
+
+## Pre-work failover (`CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_*`)
+
+All six failover keys default to empty and are file/environment-only. When configured, `OpenAICompatProvider` hops synchronously (up to 3 hops) across same-endpoint `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS` (up to 8 models) and an isolated secondary endpoint (`CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET`, `_BASE_URL`, `_MODEL`, `_API_KEY`, `_API_KEYS`) **only** on unpaid pre-work refusals (`429`, `401`, quota exhaustion, `ECONNREFUSED`, or model-not-served). Ambiguous failures (HTTP 5xx, timeouts, deadlines), mid-stream output failures, `400` bad requests, context overflows, and exhausted paid-send budgets never hop.
+
+The secondary profile never inherits `CLAUDE_MEM_OPENAI_COMPAT_API_KEY`, `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`, or `OPENAI_COMPAT_API_KEY`, and `cm_pro_` keys are withheld on non-gateway hosts. Sessions routed through `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` remain isolated from global failover targets.
+
+## Multi-scope cooldowns
+
+Non-Claude provider cooldowns are scoped by a non-reversible 16-character SHA-256 hash of endpoint and model (up to 8 active scopes per provider), so switching endpoints or running concurrent `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` models does not hold unrelated models or endpoints. Persisted cooldown messages scrub URLs to `origin/…` and redact credentials. A legacy unscoped cooldown entry written before upgrading transitions cleanly by admitting a single post-expiry probe until it clears.
+
+When `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` or `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` is active, SessionStart health notices display a compact informational count for other session model scopes currently in cooldown on the same endpoint (without raising a `⚠` outage banner), and suppress those counts immediately when switching to a different endpoint.
+
+## Read-only coverage gap diagnostics (`observer gaps`)
+
+Use `npx claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]` or loopback `GET /api/observer/gaps` to inspect captured `tool_uses` rows that have no committed observation.
+
+Gap reports return metadata only (`id`, `toolUseId`, `promptNumber`, `toolName`, `createdAtEpoch`) and never emit `tool_input`, `tool_response`, `prompt_text`, or rows from `private_prompt_turns`. The CLI opens SQLite in `{ readonly: true }` mode without mutating the database. Because the offline CLI runs outside the worker process, it cannot see live in-memory `inFlightToolUseIds` (requests in flight longer than 5 minutes are classified as `pending` only by the live HTTP route). Classification relies on `tool_uses.created_at_epoch` (ingest time) and stored `tool_name` (`nativeToolName` is not persisted separately).

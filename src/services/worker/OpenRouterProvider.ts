@@ -1,11 +1,15 @@
+import { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort, type OpenRouterReasoningEffort } from '../../ui/provider-options.js';
+export { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort, type OpenRouterReasoningEffort } from '../../ui/provider-options.js';
 
 import { getCredential } from '../../shared/EnvManager.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { isPersistedCmemTupleLocked, resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { openRouterAttributionHeaders, OPENROUTER_APP_TITLE } from '../../shared/openrouter-attribution.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
+import { withoutReasoningExtraBody } from '../../shared/chat-completions-extra-body.js';
 import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { clearProFallbackOnGatewaySuccess, isCmemGatewayUrl, isKeyAllowedForEndpoint, keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { clearCmemCapProbe, cmemCapProbeAllowed, noteCmemCapExhausted } from '../../shared/cmem-cap-probe.js';
@@ -13,6 +17,7 @@ import { logger } from '../../utils/logger.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
+import { boundedInteger } from './CodexAppServerPool.js';
 import { randomUUID } from 'crypto';
 import { buildCmemCorrelationHeader, CMEM_CORRELATION_HEADER } from './cmem-request-correlation.js';
 import { CmemAllowanceExhaustedError, ClassifiedProviderError, isClassified, rateLimitUntilNextKey, type ProviderErrorClass } from './provider-errors.js';
@@ -535,17 +540,6 @@ export interface OpenRouterConfig {
  * effort scale, the token-saving end of it). Unset leaves the body on its
  * default, which disables reasoning wherever the request reaches OpenRouter.
  */
-export const OPENROUTER_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'] as const;
-export type OpenRouterReasoningEffort = typeof OPENROUTER_REASONING_EFFORTS[number];
-
-/** The setting as an effort, or undefined when unset or not one of the values. */
-export function parseOpenRouterReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undefined {
-  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  return (OPENROUTER_REASONING_EFFORTS as readonly string[]).includes(value)
-    ? value as OpenRouterReasoningEffort
-    : undefined;
-}
-
 /**
  * OpenRouter's `reasoning` field for an effort. `none` is sent as
  * `{ enabled: false }`, the shape the wrap-up already uses. Every other effort
@@ -745,20 +739,11 @@ export function buildOpenRouterRequestBody(input: {
     // OpenRouter. A custom gateway gets neither: strict ones 400 on unknown
     // body fields.
     ...(input.label && reachesOpenRouter ? openRouterRequestLabels(input.label) : {}),
-  }, typedReasoning || force || omitReasoning ? withoutReasoning(input.extraBody) : input.extraBody, input.apiUrl,
+  }, typedReasoning || force || omitReasoning ? withoutReasoningExtraBody(input.extraBody) : input.extraBody, input.apiUrl,
   // A wrap-up, a field condensation that reaches OpenRouter, and a forced
   // retry own the reasoning field. A custom gateway's extra body keeps its
   // own control until that retry.
   Boolean(input.plainText) || force || (answerOnly && reachesOpenRouter));
-}
-
-/**
- * The extra body without its `reasoning` field: the typed
- * CLAUDE_MEM_OPENROUTER_REASONING_EFFORT setting decides reasoning when set.
- */
-function withoutReasoning(extraBody: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!extraBody || !('reasoning' in extraBody)) return extraBody;
-  return Object.fromEntries(Object.entries(extraBody).filter(([key]) => key !== 'reasoning'));
 }
 
 /** The CLAUDE_MEM_OPENROUTER_EXTRA_BODY value a warning was last logged for: once per value, not per status poll. */
@@ -789,21 +774,25 @@ let lastWithheldCmemKeyUrl: string | null = null;
  */
 export function resolveOpenRouterConfig(
   settingsPath: string = USER_SETTINGS_PATH,
+  options: { readOnly?: boolean } = {},
 ): OpenRouterConfig {
-  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false);
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false, options);
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, options);
+  return resolveOpenRouterConfigFromSettings(persisted, settings);
+}
+
+/** Resolve the tuple from a saved document and its effective settings. */
+export function resolveOpenRouterConfigFromSettings(persisted: SettingsDefaults, settings: SettingsDefaults): OpenRouterConfig {
   const persistedBaseUrl = typeof persisted.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
     ? persisted.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
     : '';
   const hasBaseOverride = hasProcessEnvOverride('CLAUDE_MEM_OPENROUTER_BASE_URL');
-  const lockPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl) && !hasBaseOverride;
+  const lockPersistedCmemTuple = isPersistedCmemTupleLocked(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL);
 
-  const configuredBaseUrl = typeof settings.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
-    ? settings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
-    : '';
-  const baseUrl = lockPersistedCmemTuple
-    ? persistedBaseUrl
-    : configuredBaseUrl || process.env.OPENROUTER_BASE_URL?.trim() || '';
+  const baseUrl = resolveEffectiveOpenRouterBaseUrl(
+    persisted.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    settings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+  );
 
   const detachPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl)
     && hasBaseOverride
@@ -946,6 +935,19 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     // gateways often fabricate or omit usage — let telemetry segment the two.
     session.endpointClass = isOpenRouterApiUrl(config.apiUrl) ? 'openrouter' : 'custom';
   }
+
+  /** Opt-in: queued same-context events per observation prompt (1-32). */
+  protected override observationBatchSize(): number {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    return boundedInteger(settings.CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE, 1, 32);
+  }
+
+  /**
+   * A batched turn claims extra events, so an aborted session must neither
+   * send it nor keep its billed reply (same contract as Codex and the
+   * OpenAI-compatible provider).
+   */
+  protected override readonly rejectAbortedObservation = true;
 
   /**
    * Image side refs for the current observation turn, when image inference

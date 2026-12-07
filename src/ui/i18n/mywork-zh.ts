@@ -87,6 +87,8 @@ export const myworkZh: Record<string, string> = {
   "Cloud Sync trial": "Cloud Sync 试用",
   "Your Cloud Sync trial ends on {date} (UTC).": "您的 Cloud Sync 试用将于 {date}（UTC）结束。",
   "Add a card to keep Cloud Sync and your private Work View for $12/month after your trial.": "添加银行卡，即可在试用结束后以每月 12 美元继续使用 Cloud Sync 和您的私有工作视图。",
+  "Keep Cloud Sync and your private Work View: $99 for a year today (save $45), or $12/month after your trial.": "继续使用 Cloud Sync 和私有 Work View：今天支付 99 美元享一年（节省 45 美元），或试用结束后每月支付 12 美元。",
+  "Choose a plan": "选择套餐",
   "Add a card": "添加银行卡",
   "{count} agent is set up": "已设置 {count} 个智能体",
   "{count} agents are set up": "已设置 {count} 个智能体",

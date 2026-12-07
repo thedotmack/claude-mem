@@ -38,6 +38,10 @@ describe('search with no query and no filters', () => {
     expect(search.searchObservations(undefined, {})).toEqual([]);
   });
 
+  it('returns no observations when viewer scope is the only condition', () => {
+    expect(search.searchObservations(undefined, { viewerSearch: true })).toEqual([]);
+  });
+
   it('searchSessions returns [] instead of throwing', () => {
     expect(search.searchSessions(undefined, {})).toEqual([]);
   });

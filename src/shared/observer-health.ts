@@ -85,6 +85,12 @@ export interface ObserverQuotaCooldown {
    * (quota-cooldown's cooldownAppliesToCurrentAccount).
    */
   profile?: string;
+  /** Non-Claude only: 16-char lowercase SHA-256 scope hash (endpoint|model). */
+  scope?: string;
+  /** Non-Claude only: 16-char lowercase SHA-256 endpoint-only hash. */
+  endpointScope?: string;
+  /** Unexpired non-pinned session-scoped holds on non-Claude providers. */
+  sessionScopedHolds?: Array<{ provider: string; scope: string; endpointScope: string; until: number }>;
   /** Epoch ms when the breaker was armed. */
   armedAt: number;
   /** Epoch ms when the next probe is allowed. */
@@ -119,6 +125,8 @@ export interface ObserverQuotaNoticeHold {
   provider: string;
   /** 'claude' only: the account the hold pauses (cooldownAppliesToCurrentAccount). */
   profile?: string;
+  /** Non-Claude only: 16-char lowercase SHA-256 scope hash. */
+  scope?: string;
   displayName: string;
   retryName: string;
   role: 'main' | 'backup';
@@ -376,6 +384,9 @@ export function recordObserverQuotaCooldown(
         active: true,
         provider: cooldown.provider,
         ...(cooldown.profile ? { profile: cooldown.profile } : {}),
+        ...(cooldown.scope ? { scope: cooldown.scope } : {}),
+        ...(cooldown.endpointScope ? { endpointScope: cooldown.endpointScope } : {}),
+        ...(cooldown.sessionScopedHolds?.length ? { sessionScopedHolds: cooldown.sessionScopedHolds } : {}),
         armedAt: cooldown.armedAt,
         until: cooldown.until,
         ...(cooldown.window ? { window: cooldown.window } : {}),

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'bun:test';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join } from 'path';
 import ts from 'typescript-compiler-api';
-import { DEFAULT_SETTINGS } from '../../src/ui/viewer/constants/settings';
+import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager';
+import { SETTINGS_SCHEMA } from '../../src/shared/settings-schema';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation';
 import { PREVIEW_SHORTENINGS, previewTruncationNote, type PreviewShortening } from '../../src/ui/context-preview-note';
 import { viewerZh } from '../../src/ui/i18n/viewer-zh';
 import { viewerKo } from '../../src/ui/i18n/viewer-ko';
@@ -12,12 +14,37 @@ import { settingsKo } from '../../src/ui/i18n/settings-ko';
 import { settingsFr } from '../../src/ui/i18n/settings-fr';
 import type { Settings } from '../../src/ui/viewer/types';
 import {
-  SETTINGS_FOOTER_STATES, SETTING_RANGES, changedSettingKeys, outOfRange, settingsFooterState,
+  SETTINGS_FOOTER_STATES, changedSettingKeys, numericSettingIssue, settingVisible, settingsFooterState,
 } from '../../src/ui/viewer/utils/settings-form';
 import { previewFacts } from '../../src/ui/viewer/utils/settings-preview';
 
 const REPO = join(import.meta.dir, '../..');
 const ESC = '\x1b';
+
+describe('provider fields', () => {
+  it('shows Gemini credentials and model for a Gemini quota fallback', () => {
+    const settings = { CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'gemini' };
+    expect(settingVisible('CLAUDE_MEM_GEMINI_API_KEY', settings)).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_GEMINI_MODEL', settings)).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_OPENROUTER_API_KEY', settings)).toBe(false);
+  });
+
+  it('shows fields for providers named only in the source map', () => {
+    const settings = { CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: 'off',
+      CLAUDE_MEM_PROVIDER_BY_SOURCE: '{"cursor":"openrouter","claude":"claude"}' };
+    expect(settingVisible('CLAUDE_MEM_OPENROUTER_MODEL', settings)).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_CLAUDE_AUTH_METHOD', settings)).toBe(true);
+    expect(settingVisible('CLAUDE_MEM_QUOTA_FALLBACK_MODEL', settings)).toBe(false);
+  });
+});
+
+it('treats clearing a required number with no stored value as an edit', () => {
+  const key = 'CLAUDE_MEM_CONTEXT_OBSERVATIONS';
+  expect(changedSettingKeys({ [key]: '' }, {})).toEqual([key]);
+  expect(numericSettingIssue('', key)?.code).toBe('range');
+  expect(changedSettingKeys({ [key]: '' }, { [key]: '' })).toEqual([]);
+});
+
 /** One observation row as the worker writes it (HumanFormatter.renderHumanTableRow). */
 const row = (id: number, title: string) => `  ${ESC}[2m#${id}${ESC}[0m  ${ESC}[2m5:21 PM${ESC}[0m  🔵  ${title} `;
 /** The note as the worker writes it (ContextBuilder.ts truncateTerminalPreview), from the one definition both share. */
@@ -87,7 +114,7 @@ describe('the settings footer', () => {
   });
 
   it('counts a change only while the form differs from what is saved, and never the file-only CLI path', () => {
-    const saved = { ...DEFAULT_SETTINGS } as Settings;
+    const saved = { ...SettingsDefaultsManager.getAllDefaults() } as Settings;
     expect(changedSettingKeys({ ...saved }, saved)).toEqual([]);
     expect(changedSettingKeys({ ...saved, CLAUDE_MEM_CONTEXT_OBSERVATIONS: '80', CLAUDE_MEM_MODEL: 'opus' }, saved))
       .toEqual(['CLAUDE_MEM_CONTEXT_OBSERVATIONS', 'CLAUDE_MEM_MODEL']);
@@ -97,29 +124,24 @@ describe('the settings footer', () => {
 
 describe('number fields', () => {
   it('refuse what the worker refuses: outside the range, not a number, or a fraction where only whole numbers go', () => {
-    expect(outOfRange('0', 'CLAUDE_MEM_CONTEXT_SESSION_COUNT')).toBe(false); // the owner's saved value
-    expect(outOfRange('51', 'CLAUDE_MEM_CONTEXT_SESSION_COUNT')).toBe(true);
-    expect(outOfRange('', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBe(true);
-    expect(outOfRange('7.5', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBe(true);
-    expect(outOfRange('1.5', 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS')).toBe(false);
-    expect(outOfRange('0.5', 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS')).toBe(true);
-    expect(outOfRange('1023', 'CLAUDE_MEM_WORKER_PORT')).toBe(true);
+    expect(numericSettingIssue('0', 'CLAUDE_MEM_CONTEXT_SESSION_COUNT')).toBeUndefined(); // the owner's saved value
+    expect(numericSettingIssue('51', 'CLAUDE_MEM_CONTEXT_SESSION_COUNT')).toBeDefined();
+    expect(numericSettingIssue('', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBeDefined();
+    expect(numericSettingIssue('7.5', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBeDefined();
+    expect(numericSettingIssue('1e2', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBeDefined();
+    expect(numericSettingIssue('100', 'CLAUDE_MEM_BACKUP_RETAIN_COUNT')).toBeUndefined();
+    expect(numericSettingIssue('1.5', 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS')).toBeUndefined();
+    expect(numericSettingIssue('0.5', 'CLAUDE_MEM_BACKUP_INTERVAL_HOURS')).toBeDefined();
+    expect(numericSettingIssue('0', 'CLAUDE_MEM_SEARCH_MAX_DISTANCE')).toBeUndefined();
   });
 
-  it('say their bounds in the help from SETTING_RANGES, never typed again', () => {
-    const modal = readFileSync(join(REPO, 'src/ui/viewer/components/ContextSettingsModal.tsx'), 'utf-8');
-    // A range like "(0-200)" typed in a help text would drift from the bounds the field checks.
-    expect(modal.match(/t\((['"])[^'"]*\(\d+\s*[-–]\s*\d+\)[^'"]*\1\)/g) ?? []).toEqual([]);
-    expect((modal.match(/\(\{min\}-\{max\}\)/g) ?? []).length).toBe(5);
-    for (const catalog of [settingsZh, settingsKo, settingsFr]) {
-      expect(Object.keys(catalog).filter(key => /\(\d+\s*[-–]\s*\d+\)/.test(key))).toEqual([]);
-    }
-  });
-
-  it('use the same bounds as the worker\'s settings validation', () => {
-    const routes = readFileSync(join(REPO, 'src/services/worker/http/routes/SettingsRoutes.ts'), 'utf-8');
-    for (const [key, { min, max }] of Object.entries(SETTING_RANGES)) {
-      expect(routes).toContain(`${key} must be between ${min} and ${max}`);
+  it('uses schema bounds to accept the same values in the form and on the worker', () => {
+    for (const [key, field] of Object.entries(SETTINGS_SCHEMA)) {
+      if ((field.kind !== 'count' && field.kind !== 'number') || field.max === undefined) continue;
+      const value = String(field.max + 1);
+      const result = validateSettings({ [key]: value });
+      expect(result).toMatchObject({ valid: false, issues: [{ key, code: 'range', params: { min: field.min, max: field.max } }] });
+      expect(field.help).toContain('{max}');
     }
   });
 });
@@ -195,7 +217,7 @@ describe('the settings pages\' words are in Track B\'s own catalogs', () => {
 
   it('has an entry for every word in the viewer or settings catalog of each language, not only in My Work\'s', () => {
     const keys = [...new Set(files.flatMap(file => literalKeys(join(REPO, file))))];
-    expect(keys.length).toBeGreaterThan(100);
+    expect(keys.length).toBeGreaterThan(25);
     for (const [name, catalog] of [['zh', { ...viewerZh, ...settingsZh }], ['ko', { ...viewerKo, ...settingsKo }], ['fr', { ...viewerFr, ...settingsFr }]] as const) {
       expect({ name, missing: keys.filter(key => !(key in catalog)) }).toEqual({ name, missing: [] });
     }

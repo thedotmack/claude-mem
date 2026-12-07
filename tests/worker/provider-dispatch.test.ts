@@ -56,6 +56,7 @@ const ENV_KEYS = [
   'CLAUDE_MEM_PROVIDER_BY_SOURCE',
   'CLAUDE_MEM_OPENROUTER_API_KEY',
   'CLAUDE_MEM_OPENROUTER_BASE_URL',
+  'OPENROUTER_BASE_URL',
   'CLAUDE_MEM_PRO_FALLBACK_AT',
   'CLAUDE_MEM_GEMINI_API_KEY',
   'CMEM_PRO_ORIGIN',
@@ -170,6 +171,38 @@ describe('provider-dispatch', () => {
         CLAUDE_MEM_PRO_FALLBACK_AT: '2026-08-26T12:00:00.000Z',
       });
       expect(getSelectedProvider()).toBe('openrouter');
+    });
+
+    it('keeps persisted cmem.ai tuple in gatewayFallbackState, routedProviderFor, and selectForPrimary despite OPENROUTER_BASE_URL unless CLAUDE_MEM_OPENROUTER_BASE_URL detaches it', () => {
+      const settingsPath = paths.settings();
+      writeFileSync(settingsPath, JSON.stringify({
+        CLAUDE_MEM_PROVIDER: 'openrouter',
+        CLAUDE_MEM_OPENROUTER_API_KEY: CMEM_MEMORY_KEY,
+        CLAUDE_MEM_OPENROUTER_BASE_URL: CMEM_GATEWAY_BASE,
+        CLAUDE_MEM_PRO_FALLBACK_AT: new Date().toISOString(),
+      }));
+      const previousReadiness = setClaudeFallbackReadinessForTesting({ ready: true });
+      try {
+        process.env.OPENROUTER_BASE_URL = 'http://127.0.0.1:20128/v1';
+        expect(getSelectedProvider()).toBe('claude');
+        expect(selectProviderForGenerator()).toEqual({ provider: 'claude', gatewayProbeClaimId: null });
+
+        process.env.CLAUDE_MEM_PROVIDER = 'claude';
+        process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER = 'openrouter';
+        recordQuotaExhausted('claude', 'out of quota');
+        expect(quotaServingProvider('claude')).toBeNull();
+        clearQuotaCooldown('claude');
+
+        delete process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER;
+        process.env.CLAUDE_MEM_PROVIDER = 'openrouter';
+        process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = '';
+        process.env.CLAUDE_MEM_OPENROUTER_API_KEY = PERSONAL_KEY;
+        expect(getSelectedProvider()).toBe('openrouter');
+        expect(selectProviderForGenerator()).toEqual({ provider: 'openrouter', gatewayProbeClaimId: null });
+      } finally {
+        setClaudeFallbackReadinessForTesting(previousReadiness);
+        rmSync(settingsPath, { force: true });
+      }
     });
 
     it('falls through to claude when openrouter is selected but has no key', () => {
@@ -639,6 +672,26 @@ describe('provider-dispatch', () => {
       expect(recordCmemFallbackIfEligible(gatewayError(429, 'rate_limited'), null, settingsPath)).toBe(false);
       expect(recordCmemFallbackIfEligible(gatewayError(503, 'upstream_unavailable'), null, settingsPath)).toBe(false);
     });
+
+    it('keeps a persisted cmem.ai tuple active despite ambient OPENROUTER_BASE_URL unless CLAUDE_MEM_OPENROUTER_BASE_URL detaches it', () => {
+      writeFileSync(settingsPath, JSON.stringify({
+        CLAUDE_MEM_PROVIDER: 'openrouter',
+        CLAUDE_MEM_OPENROUTER_API_KEY: CMEM_MEMORY_KEY,
+        CLAUDE_MEM_OPENROUTER_BASE_URL: CMEM_GATEWAY_BASE,
+      }));
+      process.env.OPENROUTER_BASE_URL = 'http://127.0.0.1:20128/v1';
+
+      expect(recordCmemFallbackIfEligible(gatewayError(402, 'allowance_exhausted'), null, settingsPath)).toBe(true);
+
+      writeFileSync(settingsPath, JSON.stringify({
+        CLAUDE_MEM_PROVIDER: 'openrouter',
+        CLAUDE_MEM_OPENROUTER_API_KEY: CMEM_MEMORY_KEY,
+        CLAUDE_MEM_OPENROUTER_BASE_URL: CMEM_GATEWAY_BASE,
+      }));
+      process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = '';
+
+      expect(recordCmemFallbackIfEligible(gatewayError(402, 'allowance_exhausted'), null, settingsPath)).toBe(false);
+    });
   });
   describe('quota fallback dispatch', () => {
     const expired = (): number => Date.now() - QUOTA_EXHAUSTED_RECHECK_COOLDOWN_MS - 1;
@@ -974,6 +1027,46 @@ describe('provider-dispatch', () => {
       pinGeminiPrimary('claude');
       expect(quotaFallbackTarget('gemini')).toBe('claude');
       expect(quotaFallbackTarget('claude')).toBeNull();
+    });
+
+    it('keeps cmem gateway cooldowns provider-wide, so a model change does not lift the gateway breaker', () => {
+      resetQuotaCooldownsForTesting();
+      pinOpenRouterEnv();
+      const gatewayHold = recordQuotaExhausted('openrouter', 'gateway quota', undefined, Date.now());
+      expect(gatewayHold.scope).toBeUndefined();
+      expect(gatewayHold.endpointScope).toBeUndefined();
+      // A personal OpenRouter endpoint is still scoped by endpoint and model.
+      clearQuotaCooldown('openrouter');
+      pinOpenRouterEnv({ CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://openrouter.ai/api/v1' });
+      const personalHold = recordQuotaExhausted('openrouter', 'personal quota', undefined, Date.now());
+      expect(personalHold.scope).toMatch(/^[0-9a-f]{16}$/);
+      clearQuotaCooldown('openrouter');
+    });
+
+    it('does not route an iceman session around openai-compatible when only the beam session scope is in quota cooldown', () => {
+      const saved = {
+        CLAUDE_MEM_PROVIDER: process.env.CLAUDE_MEM_PROVIDER,
+        CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL,
+        CLAUDE_MEM_OPENAI_COMPAT_API_KEY: process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY,
+        CLAUDE_MEM_OPENAI_COMPAT_MODEL: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL,
+        CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION,
+        CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER,
+      };
+      try {
+        process.env.CLAUDE_MEM_PROVIDER = 'openai-compatible';
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://go.example/v1';
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-test-1234';
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'beam';
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'true';
+        process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER = 'claude';
+        recordQuotaExhausted('openai-compatible', 'beam 429', 'rate_limit', Date.now(), undefined, undefined, undefined, { sessionModel: 'beam' });
+        expect(selectProviderForGenerator('opencode', 'iceman').provider).toBe('openai-compatible');
+      } finally {
+        for (const [k, v] of Object.entries(saved)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
     });
   });
 });

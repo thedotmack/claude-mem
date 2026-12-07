@@ -26,6 +26,10 @@ import { viewerRu } from '../src/ui/i18n/viewer-ru.ts';
 import { myworkRu } from '../src/ui/i18n/mywork-ru.ts';
 import { setupRu } from '../src/ui/i18n/setup-ru.ts';
 import { settingsRu } from '../src/ui/i18n/settings-ru.ts';
+import { viewerJa } from '../src/ui/i18n/viewer-ja.ts';
+import { settingsJa } from '../src/ui/i18n/settings-ja.ts';
+import { setupJa } from '../src/ui/i18n/setup-ja.ts';
+import { myworkJa } from '../src/ui/i18n/mywork-ja.ts';
 import { MEMORY_PLACE, MY_WORK_PLACES } from '../src/ui/app-places.ts';
 
 const UI_ROOT = fileURLToPath(new URL('../src/ui/', import.meta.url));
@@ -103,6 +107,9 @@ describe('UI language catalogs', () => {
     assert.equal(LOCALE_NAMES['pt-BR'], 'Português (Brasil)');
     assert.equal(parseLocale('ru'), 'ru');
     assert.equal(LOCALE_NAMES.ru, 'Русский');
+    assert.equal(parseLocale('ja'), 'ja');
+    assert.equal(LOCALE_NAMES.ja, '日本語');
+    assert.equal(parseLocale('ja-JP'), 'en');
     assert.equal(parseLocale('toString'), 'en');
   });
 
@@ -117,6 +124,7 @@ describe('UI language catalogs', () => {
     viewerFr, myworkFr, setupFr, settingsFr,
     viewerPtBr, myworkPtBr, setupPtBr, settingsPtBr,
     viewerRu, myworkRu, setupRu, settingsRu,
+    viewerJa, myworkJa, setupJa, settingsJa,
   })) {
     it(`${name} has nonempty translations and preserves interpolation placeholders`, () => {
       assert.ok(Object.keys(catalog).length > 0);
@@ -134,6 +142,7 @@ describe('UI language catalogs', () => {
     ['viewerFr', viewerFr, viewerZh], ['myworkFr', myworkFr, myworkZh], ['setupFr', setupFr, setupZh], ['settingsFr', settingsFr, settingsZh],
     ['viewerPtBr', viewerPtBr, viewerZh], ['myworkPtBr', myworkPtBr, myworkZh], ['setupPtBr', setupPtBr, setupZh], ['settingsPtBr', settingsPtBr, settingsZh],
     ['viewerRu', viewerRu, viewerZh], ['myworkRu', myworkRu, myworkZh], ['setupRu', setupRu, setupZh], ['settingsRu', settingsRu, settingsZh],
+    ['viewerJa', viewerJa, viewerZh], ['myworkJa', myworkJa, myworkZh], ['setupJa', setupJa, setupZh], ['settingsJa', settingsJa, settingsZh],
   ] as const) {
     it(`${name} translates exactly the strings its Chinese catalog does`, () => {
       assert.deepEqual(Object.keys(localized).sort(), Object.keys(chinese).sort());
@@ -156,7 +165,7 @@ describe('UI language catalogs', () => {
   // search cannot see: every My Work catalog, Turkish included, has them.
   it('every place in the bar has its words in every My Work catalog', () => {
     const words = [...MY_WORK_PLACES.flatMap(place => [place.label, place.shortLabel]), MEMORY_PLACE.label];
-    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr })) {
+    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkFr, myworkPtBr, myworkRu, myworkTr, myworkJa })) {
       assert.deepEqual(words.filter(word => !(word in catalog)), [], name);
     }
   });
@@ -181,6 +190,7 @@ describe('UI language catalogs', () => {
     [viewerFr, myworkFr, setupFr, settingsFr],
     [viewerPtBr, myworkPtBr, setupPtBr, settingsPtBr],
     [viewerRu, myworkRu, setupRu, settingsRu],
+    [viewerJa, myworkJa, setupJa, settingsJa],
   ]) {
     it('shared English phrases have the same translation across catalogs', () => {
       const seen = new Map<string, string>();
@@ -192,4 +202,43 @@ describe('UI language catalogs', () => {
       }
     });
   }
+});
+
+describe('settings schema and message placeholders', () => {
+  it('translates whole settings messages and every schema word in each locale', async () => {
+    const { SETTINGS_SCHEMA } = await import('../src/shared/settings-schema');
+    const { PRESET_WORDS, SECTION_WORDS } = await import('../src/ui/viewer/components/ContextSettingsModal');
+    const { SETTING_ISSUE_WORDS } = await import('../src/ui/viewer/components/SettingsField');
+    const { SETTINGS_SEARCH_WORDS } = await import('../src/ui/viewer/components/SettingsSearchStatus');
+    const keys = new Set(Object.values(SETTINGS_SCHEMA).flatMap(field => [
+      field.label, field.help, ...(field.kind === 'select' ? field.options.map(option => option.label) : []),
+    ]));
+    const guidance = 'Set {key} in {settingsFile} or the worker environment.';
+    keys.add(guidance);
+    for (const { title, help } of [...Object.values(SECTION_WORDS), ...Object.values(PRESET_WORDS)]) { keys.add(title); keys.add(help); }
+    for (const { navTitle } of Object.values(SECTION_WORDS)) if (navTitle) keys.add(navTitle);
+    for (const word of [...Object.values(SETTING_ISSUE_WORDS), ...Object.values(SETTINGS_SEARCH_WORDS)]) keys.add(word);
+    keys.add('Set {key} in {settingsFile} or {envKey} in {envFile}.');
+    keys.add('Run {command} to restore a snapshot.');
+    keys.add('Loading settings…');
+    keys.add('Preview preset');
+    keys.add('Unavailable with the hosted claude-mem observer.');
+    keys.add('Open the viewer on the worker machine to change worker settings.');
+    keys.add('Could not refresh settings details. Showing the last loaded details.');
+    keys.add('Images kept');
+    keys.add('Images not kept');
+    const placeholders = (word: string) => [...word.matchAll(/\{\w+\}/g)].map(match => match[0]).sort();
+    for (const [viewer, settings] of [
+      [viewerZh, settingsZh], [viewerKo, settingsKo], [viewerFr, settingsFr],
+      [viewerPtBr, settingsPtBr], [viewerRu, settingsRu], [viewerJa, settingsJa],
+    ]) {
+      const catalog: Record<string, string> = { ...viewer, ...settings };
+      assert.deepEqual([...keys].filter(key => !catalog[key]), []);
+      for (const key of keys) assert.deepEqual(placeholders(catalog[key]), placeholders(key), key);
+      assert.notEqual(catalog['What the next session receives'], catalog['Loading settings…']);
+    }
+    assert.ok(settingsJa[guidance].indexOf('{settingsFile}') < settingsJa[guidance].indexOf('{key}'));
+    assert.equal(Object.hasOwn(myworkTr, guidance), false);
+    assert.equal(Object.hasOwn(myworkTr, 'What the next session receives'), false);
+  });
 });

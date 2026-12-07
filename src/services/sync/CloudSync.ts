@@ -1802,6 +1802,17 @@ export class CloudSync {
         // skip the stamp. The hub dedupes on (origin_device, kind, origin_id,
         // rev), so re-pushing these ops on next start is harmless.
         if (this.stopped) return;
+        // The hub's log may have been reset while this POST was in flight. Its
+        // 200 acknowledges the old log, not the rebuilt one; stamping it would
+        // mark the rows synced and delete the outbox entries that still need
+        // to reach the new epoch. Leave everything pending and re-send.
+        if (this.recovery.currentEpoch() !== acknowledgementEpoch) {
+          logger.warn('CLOUD_SYNC', 'sync hub epoch changed during push; keeping the acknowledged batch pending', {
+            dispatchedEpoch: acknowledgementEpoch,
+            currentEpoch: this.recovery.currentEpoch(),
+          });
+          return;
+        }
         this.validatePushResponse(response, remaining);
         if (historyEpoch && historyEpoch !== this.recovery.currentEpoch()) {
           for (const op of remaining) if (!this.quarantineRejectedOp(op,'historical acknowledgement epoch changed; audit again')) throw new Error('history_guard_unresolved');

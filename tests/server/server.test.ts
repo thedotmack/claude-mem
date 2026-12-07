@@ -158,6 +158,14 @@ describe('Server', () => {
       expect(typeof body.platform).toBe('string');
       expect(body.pid).toBeDefined();
       expect(typeof body.pid).toBe('number');
+      expect(body.capabilities?.memorySearch).toBeUndefined();
+    });
+
+    it('advertises JSON memory search when the host provides it', async () => {
+      server = new Server({ ...mockOptions, memorySearch: true });
+      const testPort = await listenOnEphemeralPort(server);
+      const body = await (await fetch(`http://127.0.0.1:${testPort}/api/health`)).json();
+      expect(body.capabilities).toMatchObject({ memorySearch: true });
     });
 
     it('should reflect initialization state changes', async () => {
@@ -188,6 +196,7 @@ describe('Server', () => {
     it('should return degraded health when BullMQ Redis health is errored', async () => {
       server = new Server({
         ...mockOptions,
+        memorySearch: true,
         getQueueHealth: () => ({
           engine: 'bullmq',
           redis: {
@@ -207,6 +216,7 @@ describe('Server', () => {
 
       expect(response.status).toBe(503);
       expect(body.status).toBe('degraded');
+      expect(body.capabilities).toEqual({ memorySearch: true });
       expect(body.queue.engine).toBe('bullmq');
       // A prober sees that Redis is why the answer is 503, but not the queue
       // backend's address, key namespace or error text; the loopback-only

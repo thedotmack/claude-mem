@@ -3,6 +3,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from unittest.mock import patch
 
 import _paths  # noqa: F401
@@ -62,6 +63,39 @@ class Backup(unittest.TestCase):
     def test_missing_db_is_a_clear_error(self):
         with self.assertRaises(FileNotFoundError):
             snapshot.snapshot(os.path.join(self.tmp, "out3"), live=os.path.join(self.tmp, "nope.db"))
+
+    def test_relative_database_path(self):
+        cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            snap = snapshot.snapshot(os.path.join(self.tmp, "out-relative"), live=os.path.join("live", "claude-mem.db"))
+        finally:
+            os.chdir(cwd)
+        with closing(snapshot.open_snapshot(snap)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM sdk_sessions").fetchone()[0], 3)
+
+
+class LiteralPaths(unittest.TestCase):
+    def test_directory_names_are_not_sqlite_uri_syntax(self):
+        names = ["memory#notes", "memory%25notes", "memory notes 研究"]
+        if os.name != "nt": names.append("memory?notes")
+        for name in names:
+            with self.subTest(directory=name), tempfile.TemporaryDirectory(prefix="acr-snap-path-") as root:
+                folder = os.path.join(root, name); os.mkdir(folder)
+                live = os.path.join(folder, "claude-mem.db")
+                with closing(sqlite3.connect(live)) as writer:
+                    writer.execute("PRAGMA journal_mode=WAL")
+                    writer.execute("PRAGMA wal_autocheckpoint=0")
+                    writer.execute("CREATE TABLE marker (value TEXT)")
+                    writer.execute("INSERT INTO marker VALUES ('literal source')")
+                    writer.commit()
+                    before = os.stat(live)
+                    snap = snapshot.snapshot(os.path.join(root, "out"), live=live)
+                    self.assertFalse(os.path.exists(os.path.join(root, "memory")), "snapshot created a different database from the URI prefix")
+                    with closing(snapshot.open_snapshot(snap)) as db:
+                        self.assertEqual(db.execute("SELECT value FROM marker").fetchone()[0], "literal source")
+                    after = os.stat(live)
+                    self.assertEqual((before.st_mtime_ns, before.st_size), (after.st_mtime_ns, after.st_size))
 
 
 if __name__ == "__main__":

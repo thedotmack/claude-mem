@@ -1,5 +1,6 @@
 import React, { useId, useMemo } from 'react';
 import { useI18n, interpolate } from '../../i18n';
+import type { Settings } from '../types';
 import type { SettingsDraft } from '../hooks/useSettingsDraft';
 import { useContextPreview } from '../hooks/useContextPreview';
 import { previewFacts } from '../utils/settings-preview';
@@ -10,7 +11,7 @@ import { TerminalPreview } from './TerminalPreview';
 import { ChevronLeftIcon } from './icons';
 
 interface ContextPreviewPageProps {
-  /** The settings draft (App's useSettingsDraft): the preview's default source follows its "Include all sources". */
+  settings: Settings;
   draft: SettingsDraft;
   /** Opens the timeline on a project: where a shortened preview's left-out observations can all be read. */
   onShowInTimeline: (project: string) => void;
@@ -21,12 +22,12 @@ interface ContextPreviewPageProps {
  * settings category at every width. Its breadcrumb goes back to the category the person came from; the draft and its
  * save state wait in App meanwhile, so going back finds them as they were.
  */
-export function ContextPreviewPage({ draft, onShowInTimeline }: ContextPreviewPageProps) {
+export function ContextPreviewPage({ settings, draft, onShowInTimeline }: ContextPreviewPageProps) {
   const { t } = useI18n();
   const idPrefix = useId();
   const {
     preview, isLoading, error, projects, sources, selectedSource, setSelectedSource, selectedProject, setSelectedProject,
-  } = useContextPreview(draft.values);
+  } = useContextPreview(settings);
   const facts = useMemo(() => previewFacts(preview), [preview]);
   const sourceId = `${idPrefix}-source`;
   const projectId = `${idPrefix}-project`;

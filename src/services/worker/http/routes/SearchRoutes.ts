@@ -5,13 +5,17 @@ import path from 'path';
 import { z } from 'zod';
 import { SearchManager } from '../../SearchManager.js';
 import type { SearchTelemetryEnvelope } from '../../SearchManager.js';
+import { SEARCH_CATEGORIES, SEARCH_CONSTANTS } from '../../search/types.js';
+import { KNOWN_OBSERVATION_TYPES } from '../../../../ui/memory-search-contract.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { AppError } from '../../../server/ErrorHandler.js';
 import { resolveDateBound } from '../../../../shared/date-bounds.js';
+import { MAX_LISTING_OFFSET } from '../../../../shared/listing-offset-cap.js';
 import { scopedProjects } from '../../../sqlite/project-read-keys.js';
 import { validateBody } from '../middleware/validateBody.js';
 import { isForeignBrowserRead } from './SettingsRoutes.js';
 import { logger } from '../../../../utils/logger.js';
+import { HOOK_TIMEOUTS } from '../../../../shared/hook-constants.js';
 import { groupByDate } from '../../../../shared/timeline-formatting.js';
 import {
   SEMANTIC_CONTEXT_MAX_LIMIT,
@@ -42,6 +46,7 @@ interface ContextInjectRender {
 }
 import { buildWorkStateContextSection } from '../../../context/sections/WorkStateRenderer.js';
 import { isWorkStateEnabled } from '../../../../shared/work-state-setting.js';
+import { isWelcomeHintEnabled } from '../../../../shared/welcome-hint-setting.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { RUNTIME_SKILLS } from '../../../../shared/runtime-skills.js';
 import { getViewerBaseUrl } from '../../../../shared/worker-utils.js';
@@ -111,6 +116,14 @@ How it works: \`/how-it-works\`
 This message disappears once the first observation lands.
 `;
 
+// Time kept back from the hook's budget for the keyword fallback after Chroma
+// gives up: the FTS5 read, rendering, and the response reaching the hook.
+// Measured 2026-12-07 on a 6.4 GB database: the fallback read took 7.6 ms at
+// p50, 59 ms at p90 and 291 ms at most (a cold first read), so 500 ms covers
+// the slowest read with room for rendering. It equals the hook's own
+// SESSION_INIT_MIN_REMAINING_TIMEOUT_MS, the least budget it starts a call with.
+const SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS = 500;
+
 const semanticContextSchema = z.object({
   q: z.string().optional(),
   project: z.string().optional(),
@@ -121,6 +134,10 @@ const semanticContextSchema = z.object({
   platformSource: z.string().optional(),
   platform_source: z.string().optional(),
   cwd: z.string().optional(),
+  // How long the hook will wait for this reply, relative so the worker can apply
+  // it on its own clock (a remote CLAUDE_MEM_WORKER_URL may have clock skew). The
+  // hook never waits longer than its session-init ceiling, so a larger value is invalid.
+  budgetMs: z.number().int().nonnegative().max(HOOK_TIMEOUTS.SESSION_INIT_REQUEST_MAX).optional(),
 }).passthrough();
 
 export class SearchRoutes extends BaseRouteHandler {
@@ -258,7 +275,35 @@ export class SearchRoutes extends BaseRouteHandler {
     // envelope survives even if response serialization fails afterwards.
     const searchTelemetry: SearchTelemetryEnvelope = {};
     res.locals.searchTelemetry = searchTelemetry;
-    const result = await this.searchManager.search(this.searchArgsFromRequest(req), searchTelemetry);
+    const args = this.searchArgsFromRequest(req);
+    const viewer = args.format === 'json' && args.viewer === 'true';
+    if (viewer) {
+      args.limit ??= SEARCH_CONSTANTS.DEFAULT_LIMIT;
+      if (Number(args.offset ?? 0) + Number(args.limit) > MAX_LISTING_OFFSET + 1) {
+        throw new AppError(`Search exceeds the ${MAX_LISTING_OFFSET}-result window per kind. Narrow the search with filters.`, 400, 'INVALID_PAGINATION');
+      }
+    }
+    if (viewer && args.obs_other === 'true') {
+      // Other covers custom types, including types whose records have never been loaded by the viewer.
+      const other = (this.searchManager.getSessionStore().db.query('SELECT DISTINCT type FROM observations').all() as { type: string }[])
+        .map(row => row.type).filter(type => !KNOWN_OBSERVATION_TYPES.has(type));
+      const selected: unknown[] = Array.isArray(args.obs_type) ? args.obs_type
+        : typeof args.obs_type === 'string' ? args.obs_type.split(',').map((type: string) => type.trim()) : [];
+      args.obs_type = [...selected.filter(type => typeof type === 'string' && type.length > 0), ...other];
+      if (!args.obs_type.length) {
+        const types = (Array.isArray(args.type) ? args.type : [args.type])
+          .flatMap((value: unknown) => typeof value === 'string' ? value.split(',').map(type => type.trim()).filter(Boolean) : []);
+        const remaining = SEARCH_CATEGORIES.filter(type => type !== 'observations' && (!types.length || types.includes('all') || types.includes(type)));
+        if (!remaining.length) {
+          res.json({ observations: [], sessions: [], prompts: [], query: args.query || '', totalResults: 0 });
+          return;
+        }
+        args.type = remaining;
+      }
+    }
+    const result = viewer
+      ? await this.searchManager.search(args, searchTelemetry, { viewer })
+      : await this.searchManager.search(args, searchTelemetry);
     res.json(result);
   });
 
@@ -609,8 +654,7 @@ export class SearchRoutes extends BaseRouteHandler {
     // here keeps the welcome-hint toggle responsive without waiting out the
     // settings cache TTL.
     const hintEnabledRaw = process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED ?? settings.CLAUDE_MEM_WELCOME_HINT_ENABLED;
-    const hintEnabled = String(hintEnabledRaw ?? '').toLowerCase() === 'true';
-    if (hintEnabled && !full) {
+    if (isWelcomeHintEnabled(hintEnabledRaw) && !full) {
       const sessionStore = this.searchManager.getSessionStore();
       // Memoized: skips the COUNT(*) query once any project in the set has
       // observations. Hot-path: PostToolUse fires after every Read/Edit.
@@ -655,6 +699,7 @@ export class SearchRoutes extends BaseRouteHandler {
   }
 
   private handleSemanticContext = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    const receivedAt = Date.now();
     const query = SearchRoutes.firstString(req.body?.q) ?? SearchRoutes.firstString(req.query.q) ?? '';
     let project = SearchRoutes.firstString(req.body?.project) ?? SearchRoutes.firstString(req.query.project);
     let projects = SearchRoutes.parseProjectsParam(req.body?.projects ?? req.query.projects);
@@ -713,7 +758,12 @@ export class SearchRoutes extends BaseRouteHandler {
         limit: String(searchLimit),
         format: 'json',
         ...(platformSource ? { platformSource } : {}),
-      }, undefined, { recencyWindow: true });
+      }, undefined, {
+        recencyWindow: true,
+        ...(req.body.budgetMs === undefined ? {} : {
+          chromaDeadlineMs: receivedAt + req.body.budgetMs - SEMANTIC_CONTEXT_FALLBACK_RESERVE_MS,
+        }),
+      });
     } catch (error) {
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       logger.error('HTTP', 'Semantic context query failed', { query, project, platformSource }, normalizedError);

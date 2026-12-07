@@ -10,6 +10,7 @@ import { myworkTr } from '../../../src/ui/i18n/mywork-tr.ts';
 import { myworkFr } from '../../../src/ui/i18n/mywork-fr.ts';
 import { myworkPtBr } from '../../../src/ui/i18n/mywork-pt-BR.ts';
 import { myworkRu } from '../../../src/ui/i18n/mywork-ru.ts';
+import { myworkJa } from '../../../src/ui/i18n/mywork-ja.ts';
 
 export const current = (): SyncStatusForDisplay => ({
   configured: true, state: 'current', mode: 'polling', observedAt: 100_000, checkedAt: 99_000,
@@ -120,7 +121,7 @@ describe('sync evidence presentation', () => {
   // Turkish reads My Work's catalog alone, so each My Work catalog holds them all.
   test('every label and sentence of the sync detail has a translation in each My Work catalog', () => {
     const words = [...Object.values(SYNC_STATE_LABELS), SYNC_LIMITED_SCOPE_LABEL, ...syncSentences()];
-    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkTr, myworkFr, myworkPtBr, myworkRu })) {
+    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkTr, myworkFr, myworkPtBr, myworkRu, myworkJa })) {
       expect({ name, missing: words.filter(sentence => !(sentence in catalog)) }).toEqual({ name, missing: [] });
     }
   });
