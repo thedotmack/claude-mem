@@ -1,14 +1,14 @@
 import type { HookResult, NormalizedHookInput, PlatformAdapter } from '../types.js';
 import { AdapterRejectedInput, isValidCwd } from './errors.js';
+import { normalizeMemoryMcpToolName } from './memory-mcp-tool-name.js';
 
 function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 // Kiro IDE sends its internal snake_case tool ids (tests/fixtures/hosts/kiro-hooks.json).
-// Capture keys on the Claude Code names, so only tools with a direct Claude Code
-// counterpart are mapped; the rest (and `mcp_<server>_<tool>`) pass through.
-// `execute_pwsh` is PowerShell, not Bash.
+// Map built-ins with a direct Claude Code counterpart; `execute_pwsh` is not Bash.
+// Known memory MCP IDs, such as `mcp_claude_mem_search`, are normalized separately.
 const KIRO_TOOL_NAMES: Record<string, string> = {
   read_file: 'Read',
   fs_write: 'Write',
@@ -19,10 +19,6 @@ const KIRO_TOOL_NAMES: Record<string, string> = {
   web_fetch: 'WebFetch',
   remote_web_search: 'WebSearch',
 };
-
-// Only decode the installed server's prefix, not arbitrary MCP server names:
-// underscores can be part of both server names and tool names.
-const MEMORY_MCP_PREFIX = 'mcp_claude-mem_';
 
 // Claude Code field names that file paths, edit line anchors and deliverables
 // read, added next to Kiro's own fields (same idea as pi-extension/index.ts).
@@ -57,8 +53,8 @@ export const kiroAdapter: PlatformAdapter = {
       throw new AdapterRejectedInput('missing_session_id');
     }
     const rawToolName = stringOrUndefined(r.tool_name);
-    const toolName = rawToolName?.startsWith(MEMORY_MCP_PREFIX) && rawToolName.length > MEMORY_MCP_PREFIX.length
-      ? `mcp__claude-mem__${rawToolName.slice(MEMORY_MCP_PREFIX.length)}`
+    const memoryTool = normalizeMemoryMcpToolName(rawToolName);
+    const toolName = memoryTool !== rawToolName ? memoryTool
       : rawToolName && Object.hasOwn(KIRO_TOOL_NAMES, rawToolName) ? KIRO_TOOL_NAMES[rawToolName] : rawToolName;
     return {
       sessionId,
