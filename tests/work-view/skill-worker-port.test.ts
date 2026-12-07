@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,7 @@ urllib.request.urlopen = urlopen
 runpy.run_path(sys.argv.pop(1), run_name="__main__")
 `;
 
-function skillPort(skill: string, home: string, env: NodeJS.ProcessEnv, platform: 'win32' | 'linux'): string {
+function runSkillInstall(skill: string, home: string, env: NodeJS.ProcessEnv, platform: 'win32' | 'linux'): string[] {
   const childEnv = {
     ...process.env, HOME: home, USERPROFILE: home, BASH_ENV: undefined,
     CLAUDE_MEM_DATA_DIR: undefined, CLAUDE_MEM_WORKER_PORT: undefined,
@@ -44,24 +45,30 @@ function skillPort(skill: string, home: string, env: NodeJS.ProcessEnv, platform
       { env: childEnv, encoding: 'utf8' });
     expect(result.error ?? result.stderr).toBe('');
     expect(result.status).toBe(0);
-    return new URL(result.stdout.split(/\r?\n/)[0]).port;
+    return [new URL(result.stdout.split(/\r?\n/)[0]).port];
   }
 
   const doc = readFileSync(join(skills, skill, 'SKILL.md'), 'utf8').replaceAll('\r\n', '\n');
-  const snippet = doc.match(/^```bash\r?\n((?:WORKER_PORT|PORT)=[\s\S]*?)^```/m)?.[1];
+  const snippet = doc.match(/^```bash\r?\n((?:TIMELINE_INSTALL|WORKER_PORT|PORT)=[\s\S]*?)^```/m)?.[1];
   expect(snippet).toBeDefined();
   writeFileSync(join(home, 'platform.cjs'), platform === 'win32'
     ? 'Object.defineProperty(process, "platform", { value: "win32" }); delete process.getuid;'
     : 'process.getuid = () => 1042;');
   // Execute the documented assignment. Stub cloud-sync's curl so it makes no request.
-  const shell = `set -eo pipefail\ncurl() { cat >/dev/null; }\n${snippet}\nprintf '%s\\n' "${skill === 'cloud-sync' ? '$PORT' : '$WORKER_PORT'}"`;
+  const portVariable = skill === 'cloud-sync' ? '$PORT' : '$WORKER_PORT';
+  const databaseVariable = skill === 'timeline-report' ? ' "$TIMELINE_DB_PATH"' : '';
+  const shell = `set -eo pipefail\ncurl() { cat >/dev/null; }\n${snippet}\nprintf '%s\\n' "${portVariable}"${databaseVariable}`;
   const result = spawnSync('bash', ['-s'], {
     cwd: home, env: { ...childEnv, NODE_OPTIONS: '--require=./platform.cjs' },
     input: shell, encoding: 'utf8',
   });
   expect(result.error ?? result.stderr).toBe('');
   expect(result.status).toBe(0);
-  return result.stdout.trim();
+  return result.stdout.replace(/\r?\n$/, '').split(/\r?\n/);
+}
+
+function skillPort(skill: string, home: string, env: NodeJS.ProcessEnv, platform: 'win32' | 'linux'): string {
+  return runSkillInstall(skill, home, env, platform)[0];
 }
 
 describe('packaged skill worker port', () => {
@@ -100,4 +107,61 @@ describe('packaged skill worker port', () => {
       expect(skillPort(skill, home, { ...env, CLAUDE_MEM_WORKER_PORT: '38443' }, 'win32')).toBe('38443');
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
+});
+
+it('timeline-report selects the active database, not another installation with a valid database', () => {
+  const home = mkdtempSync(join(tmpdir(), 'timeline-db-home-'));
+  const defaultDir = join(home, '.claude-mem');
+  const customDir = join(home, 'Custom Data');
+  const defaultDb = join(defaultDir, 'claude-mem.db');
+  const customDb = join(customDir, 'claude-mem.db');
+  try {
+    mkdirSync(defaultDir);
+    mkdirSync(customDir);
+    for (const [filename, tokens] of [[defaultDb, 2], [customDb, 13]] as const) {
+      const db = new Database(filename, { create: true });
+      try {
+        db.exec('CREATE TABLE observations (discovery_tokens INTEGER NOT NULL)');
+        db.run('INSERT INTO observations VALUES (?)', [tokens]);
+      } finally { db.close(); }
+    }
+    writeFileSync(join(customDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: '38441' }));
+
+    const sumAt = (filename: string) => {
+      const db = new Database(filename, { readonly: true });
+      try {
+        return db.query('SELECT SUM(discovery_tokens) AS tokens FROM observations').get();
+      } finally { db.close(); }
+    };
+    const [defaultPort, defaultPath] = runSkillInstall('timeline-report', home, {}, 'linux');
+    expect([defaultPort, defaultPath, sumAt(defaultPath)]).toEqual(['37742', defaultDb, { tokens: 2 }]);
+
+    const [customPort, customPath] = runSkillInstall(
+      'timeline-report', home,
+      { CLAUDE_MEM_DATA_DIR: '~/Custom Data', CLAUDE_MEM_WORKER_PORT: '38443' }, 'linux',
+    );
+    expect([customPort, customPath, sumAt(customPath)]).toEqual(['38443', customDb, { tokens: 13 }]);
+
+    writeFileSync(join(defaultDir, 'settings.json'), '\uFEFF' + JSON.stringify({ env: { CLAUDE_MEM_DATA_DIR: '~/Custom Data' } }));
+    const [redirectedPort, redirectedPath] = runSkillInstall('timeline-report', home, {}, 'linux');
+    expect([redirectedPort, redirectedPath, sumAt(redirectedPath)]).toEqual(['38441', customDb, { tokens: 13 }]);
+
+    const doc = readFileSync(join(skills, 'timeline-report', 'SKILL.md'), 'utf8');
+    expect(doc).toContain('replace `[TIMELINE_DB_PATH]`');
+    expect(doc).toContain('sqlite3 -readonly "$TIMELINE_DB_PATH"');
+    expect(doc).not.toContain('~/.claude-mem/claude-mem.db');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+it('timeline-report never derives a database or guesses a port from a relative data directory', () => {
+  const home = mkdtempSync(join(tmpdir(), 'timeline-relative-home-'));
+  try {
+    const dataDir = join(home, 'relative-data');
+    mkdirSync(dataDir);
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ CLAUDE_MEM_WORKER_PORT: '38441' }));
+    const env = { CLAUDE_MEM_DATA_DIR: './relative-data' };
+    expect(runSkillInstall('timeline-report', home, { ...env, CLAUDE_MEM_WORKER_PORT: '38443' }, 'linux'))
+      .toEqual(['38443', '-']);
+    expect(runSkillInstall('timeline-report', home, env, 'linux')).toEqual(['', '-']);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
