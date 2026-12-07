@@ -979,3 +979,40 @@ describe('SessionStore migrations', () => {
     }
   });
 });
+
+describe('legacy observations type CHECK', () => {
+  it('removes the constraint without losing rows or indexes', () => {
+    const db = new Database(':memory:');
+    try {
+      db.run(`CREATE TABLE schema_versions (id INTEGER PRIMARY KEY, version INTEGER UNIQUE NOT NULL, applied_at TEXT NOT NULL)`);
+      db.run(`INSERT INTO schema_versions (version, applied_at) VALUES (78, 'now')`);
+      db.run(`CREATE TABLE observations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        memory_session_id TEXT NOT NULL,
+        project TEXT NOT NULL,
+        text TEXT NOT NULL,
+        type TEXT NOT NULL CHECK(type IN ('decision', 'bugfix', 'feature', 'refactor', 'discovery', 'change')),
+        created_at TEXT NOT NULL,
+        created_at_epoch INTEGER NOT NULL
+      )`);
+      db.run('CREATE INDEX idx_observations_type ON observations(type)');
+      db.prepare(`INSERT INTO observations (memory_session_id, project, text, type, created_at, created_at_epoch)
+        VALUES ('s', 'p', 'existing', 'discovery', 'now', 0)`).run();
+
+      const store = { db } as unknown as InstanceType<typeof SessionStore>;
+      (SessionStore.prototype as unknown as {
+        ensureObservationsTypeCheckRemoved(): void;
+      }).ensureObservationsTypeCheckRemoved.call(store);
+
+      const ddl = (db.query("SELECT sql FROM sqlite_master WHERE name = 'observations'").get() as { sql: string }).sql;
+      expect(ddl).not.toContain('CHECK');
+      expect(db.query("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_observations_type'").get()).toBeTruthy();
+      db.prepare(`INSERT INTO observations (memory_session_id, project, text, type, created_at, created_at_epoch)
+        VALUES ('s', 'p', 'new', 'security_note', 'now', 1)`).run();
+      expect((db.query('SELECT count(*) AS n FROM observations').get() as { n: number }).n).toBe(2);
+      expect((db.query('SELECT version FROM schema_versions WHERE version = 79').get() as { version: number }).version).toBe(79);
+    } finally {
+      db.close();
+    }
+  });
+});
