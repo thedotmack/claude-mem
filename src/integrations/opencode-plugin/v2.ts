@@ -233,15 +233,24 @@ function waitUnlessAborted(milliseconds: number, signal: AbortSignal): Promise<v
  * `session.tool.called` before execution, but the hook and the bus are
  * independent paths; an absent row means silence, never a fabricated key.
  */
+// Not measured. The wait only bounds hook-versus-bus ordering: the row is
+// published before the tool runs, so it is normally already here and the loop
+// never sleeps. When it is missing (a host that does not publish it), a
+// claude-mem tool call is delayed by at most this much, and no note is added.
+const TRACKED_CALL_WAIT_MS = 50;
+// Re-check interval inside that wait: the shortest timer tick, since each
+// check is a single map lookup.
+const TRACKED_CALL_POLL_MS = 1;
+
 async function waitForTrackedCall(
   tracker: DroppedArgumentsTracker,
   id: string,
-  timeoutMs = 50,
+  timeoutMs = TRACKED_CALL_WAIT_MS,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!tracker.has(id) && Date.now() < deadline) {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, Math.min(1, timeoutMs));
+      const timer = setTimeout(resolve, Math.min(TRACKED_CALL_POLL_MS, timeoutMs));
       // A pending correlation must not keep the host process alive.
       (timer as { unref?: () => void }).unref?.();
     });

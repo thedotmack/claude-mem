@@ -10,8 +10,18 @@
  * the repaired input the host hands to `execute.after`.
  */
 
+// Memory bounds on a long-lived OpenCode server. None is measured; each keeps
+// the tracker small, and hitting one only means a note is not shown.
+// Same cap as the adapter's other per-session maps (MAX_TRACKED_SESSIONS,
+// MAX_SESSION_MAP_ENTRIES): a call is consumed by its own `execute.after`, so
+// only calls whose hook never fires accumulate here.
 export const MAX_TRACKED_CALLS = 1000;
+// A row older than this belongs to a call whose hook never came (a crash or an
+// aborted turn); real calls are consumed well within one tool run.
 export const TRACKED_CALL_TTL_MS = 5 * 60_000;
+// Abuse protection: names come from model output. A real call has a handful of
+// root keys, so these bounds only cut a pathological input short; a cut key is
+// simply not named in the note.
 export const MAX_TRACKED_KEYS_PER_CALL = 32;
 export const MAX_TRACKED_KEY_CHARS = 64;
 
@@ -51,7 +61,7 @@ function normalizedKeys(keys: Iterable<string>): string[] {
 }
 
 /**
- * Clés brutes absentes de l'input réparé et non déclarées ; jamais de valeurs.
+ * Raw keys missing from the repaired input and not declared; never values.
  * `declaredKeys` absent means an opaque schema (`$ref`, composition), so no
  * name is invented. A raw set of exactly `{value}` is the sentinel a
  * stringified input produces after `asRecord`; it is not an argument name.
