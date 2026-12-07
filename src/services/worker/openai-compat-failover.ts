@@ -2,11 +2,15 @@
 
 import { createHash } from 'crypto';
 import type { SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
-import { buildKeyPool } from '../../shared/api-key-pool.js';
-import { getCredential } from '../../shared/EnvManager.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenAICompatPreset, type OpenAICompatPreset } from '../../shared/openai-compat-presets.js';
-import { parseOpenAICompatProfiles, MAX_PROFILE_NAME_LENGTH } from '../../shared/openai-compat-profiles.js';
+import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
+import {
+  describeProfileKeySelectionProblem,
+  MAX_PROFILE_NAME_LENGTH,
+  parseOpenAICompatProfiles,
+  selectProfileKeys,
+} from '../../shared/openai-compat-profiles.js';
 import { redactUserinfo } from '../../shared/openai-compat-session-endpoints.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
 import { normalizeEndpointForScope, resolveQuotaCooldownMs } from '../../shared/quota-cooldown.js';
@@ -139,17 +143,6 @@ function sameKeyIdentity(
     && primary.apiKeys.every((v, idx) => v === fallbackKeys[idx]);
 }
 
-function configuredKeyPoolForProfiles(settings: SettingsDefaults): string[] {
-  const stored = settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY;
-  const primaryKey = (typeof stored === 'string' ? stored.trim() : '')
-    || getCredential('OPENAI_COMPAT_API_KEY')
-    || '';
-  return buildKeyPool(
-    primaryKey,
-    settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS || getCredential('OPENAI_COMPAT_API_KEYS') || '',
-  );
-}
-
 export function parseOpenAICompatFallbackModels(raw: string | undefined, primaryModel?: string): string[] {
   if (!raw) return [];
   const primary = primaryModel?.trim() ?? '';
@@ -208,24 +201,25 @@ export function resolveOpenAICompatFallbackConfig(
     if (!model) return null;
 
     const requiresApiKey = profile.baseUrl ? !isLocalFallbackUrl(apiUrl) : preset.requiresApiKey;
-    const pool = configuredKeyPoolForProfiles(settings);
-    let rawKeys: string[];
+    const pool = configuredOpenAICompatKeyPool(settings);
+    // A fallback profile receives only the pool positions it names. Unlike a
+    // primary profile it never takes a one-key pool by default: that key belongs
+    // to the primary vendor, and the flat fallback never inherits it either.
+    let rawKeys: string[] = [];
     if (profile.keyIndexes) {
-      rawKeys = profile.keyIndexes.flatMap(index => (index < pool.length ? [pool[index]] : []));
-      if (rawKeys.length === 0 && pool.length > 0) {
+      const selection = selectProfileKeys(pool, profile.keyIndexes);
+      rawKeys = selection.keys;
+      if (selection.problem) {
         warnFallbackProfileOnce(
-          `key-oob:${profile.name}:${pool.length}`,
-          `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" names keyIndexes outside the configured key pool of ${pool.length}; fallback disabled`,
+          `key-${selection.problem}:${profile.name}:${pool.length}`,
+          `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" ${describeProfileKeySelectionProblem(selection.problem, pool.length)}`,
         );
       }
-    } else if (pool.length <= 1) {
-      rawKeys = pool;
-    } else {
+    } else if (pool.length > 0) {
       warnFallbackProfileOnce(
-        `key-omitted:${profile.name}:${pool.length}`,
-        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" omits keyIndexes while the configured key pool holds ${pool.length} keys; refusing to rotate unrelated keys onto fallback`,
+        `key-omitted:${profile.name}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" names no keyIndexes; a fallback profile never inherits the primary key`,
       );
-      rawKeys = [];
     }
 
     const filteredKeys = keysForEndpoint(apiUrl, rawKeys);

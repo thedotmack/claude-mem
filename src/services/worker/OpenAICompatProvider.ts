@@ -27,7 +27,6 @@ import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { stripLeadingThinkBlock } from '../../shared/assistant-text.js';
 export { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 export { stripLeadingThinkBlock } from '../../shared/assistant-text.js';
-import { getCredential } from '../../shared/EnvManager.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import {
   diagnoseHostModel,
@@ -53,10 +52,16 @@ import {
 } from './openai-compat-failover.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { parseOpenAICompatSessionEndpoints, redactUserinfo, type OpenAICompatSessionEndpoint } from '../../shared/openai-compat-session-endpoints.js';
-import { parseOpenAICompatProfiles, resolveOpenAICompatEffectiveEndpoint } from '../../shared/openai-compat-profiles.js';
+import {
+  describeProfileKeySelectionProblem,
+  parseOpenAICompatProfiles,
+  resolveOpenAICompatEffectiveEndpoint,
+  selectProfileKeys,
+} from '../../shared/openai-compat-profiles.js';
+import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
 import { resolveOpenAICompatPreset, resolvePresetDefaultModel, type OpenAICompatPreset } from '../../shared/openai-compat-presets.js';
-import { buildKeyPool, resolvePoolKeys, retryPolicyForPool, withKeyPool, type KeyPoolId } from '../../shared/api-key-pool.js';
+import { resolvePoolKeys, retryPolicyForPool, withKeyPool, type KeyPoolId } from '../../shared/api-key-pool.js';
 import { logger } from '../../utils/logger.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
 import { boundedInteger } from './CodexAppServerPool.js';
@@ -1070,17 +1075,6 @@ function hostObserverModels(
  * security boundary (#2375), and a per-vendor name would mean widening it for
  * each preset added.
  */
-function configuredOpenAICompatKeyPool(settings: SettingsDefaults): string[] {
-  const stored = settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY;
-  const primaryKey = (typeof stored === 'string' ? stored.trim() : '')
-    || getCredential('OPENAI_COMPAT_API_KEY')
-    || '';
-  return buildKeyPool(
-    primaryKey,
-    settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS || getCredential('OPENAI_COMPAT_API_KEYS') || '',
-  );
-}
-
 let lastWarnedCompatExtraBody: string | null = null;
 let warnedCompatReasoningOverlap = false;
 
@@ -1191,22 +1185,13 @@ export function resolveOpenAICompatConfig(
       ? endpointOverride.keyIndexes.flatMap(index => (index < configuredPool.length ? [configuredPool[index]] : []))
       : configuredPool;
   } else if (effective.fromProfile) {
-    if (effective.keyIndexes) {
-      configuredKeys = effective.keyIndexes.flatMap(index => (index < configuredPool.length ? [configuredPool[index]] : []));
-      if (configuredKeys.length === 0 && configuredPool.length > 0) {
-        warnNamedProfileOnce(
-          `primary-key-oob:${effective.profileName}:${configuredPool.length}`,
-          `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${redactUserinfo(effective.profileName ?? '')}" names keyIndexes outside the configured key pool of ${configuredPool.length}`,
-        );
-      }
-    } else if (configuredPool.length <= 1) {
-      configuredKeys = configuredPool;
-    } else {
+    const selection = selectProfileKeys(configuredPool, effective.keyIndexes);
+    configuredKeys = selection.keys;
+    if (selection.problem) {
       warnNamedProfileOnce(
-        `primary-key-omitted:${effective.profileName}:${configuredPool.length}`,
-        `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${redactUserinfo(effective.profileName ?? '')}" omits keyIndexes while the configured key pool holds ${configuredPool.length} keys; refusing to rotate unrelated keys onto this profile`,
+        `primary-key-${selection.problem}:${effective.profileName}:${configuredPool.length}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${redactUserinfo(effective.profileName ?? '')}" ${describeProfileKeySelectionProblem(selection.problem, configuredPool.length)}`,
       );
-      configuredKeys = [];
     }
   } else {
     configuredKeys = configuredPool;

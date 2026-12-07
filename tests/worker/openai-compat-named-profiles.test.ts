@@ -288,6 +288,39 @@ describe('openai-compat named profiles (failover, doctor, server parity)', () =>
     expect(buildFailoverCandidates(primary, settings)).toHaveLength(1);
   });
 
+  test('never hands the primary vendor key to a fallback profile that names no keyIndexes', () => {
+    const profilesFor = (fallbackBaseUrl: string) => JSON.stringify({
+      a: { baseUrl: 'https://vendor-a.example.com/v1', model: 'model-a' },
+      b: { baseUrl: fallbackBaseUrl, model: 'model-b' },
+    });
+    const remotePath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'sk-primary-vendor',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: profilesFor('https://vendor-b.example.com/v1'),
+      CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: 'a',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'b',
+    });
+    const remotePrimary = resolveOpenAICompatConfig(remotePath);
+    expect(remotePrimary.apiKeys).toEqual(['sk-primary-vendor']);
+    // vendor-b requires a key and may not inherit vendor-a's, so the fallback is disabled.
+    expect(resolveOpenAICompatFallbackConfig(SettingsDefaultsManager.loadFromFile(remotePath), remotePrimary)).toBeNull();
+
+    const loopbackPath = writeSettings({
+      CLAUDE_MEM_PROVIDER: 'openai-compatible',
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'sk-primary-vendor',
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: profilesFor('http://127.0.0.1:20128/v1'),
+      CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: 'a',
+      CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: 'b',
+    });
+    const loopbackFallback = resolveOpenAICompatFallbackConfig(
+      SettingsDefaultsManager.loadFromFile(loopbackPath),
+      resolveOpenAICompatConfig(loopbackPath),
+    );
+    expect(loopbackFallback).not.toBeNull();
+    expect(loopbackFallback?.apiKeys).toEqual([]);
+    expect(loopbackFallback?.apiKey).toBe('');
+  });
+
   test('reports active named profile in doctor observerProviderCheck', () => {
     const check = observerProviderCheck({
       provider: 'openai-compatible',
@@ -348,6 +381,13 @@ describe('openai-compat named profiles (failover, doctor, server parity)', () =>
       expect(internals.apiUrl).toBe('https://srv.example.com/v1/chat/completions');
       expect(internals.model).toBe('srv-model');
       expect(internals.apiKey).toBe('sk-server-1');
+
+      // Without a profile, the server keeps reading only the single key, as before profiles existed.
+      delete process.env.CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE;
+      delete process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY;
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://flat.example.com/v1';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'flat-model';
+      expect(await instantiateServerGenerationProvider('openai-compatible')).toBeNull();
     } finally {
       for (const [key, val] of Object.entries(savedEnv)) {
         if (val === undefined) delete process.env[key];

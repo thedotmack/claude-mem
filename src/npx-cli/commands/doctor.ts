@@ -60,7 +60,8 @@ import {
   type OpenRouterEndpointClass,
 } from '../../shared/openrouter-endpoint.js';
 import { resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
-import { resolveOpenAICompatEffectiveEndpoint } from '../../shared/openai-compat-profiles.js';
+import { resolveOpenAICompatEffectiveEndpoint, selectProfileKeys } from '../../shared/openai-compat-profiles.js';
+import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
 import { diagnoseHostModel, HOST_MODEL_STATUS_WORDS } from '../../shared/openai-compat-host-diagnosis.js';
 import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './uninstall.js';
 import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sitter-cli-provision.js';
@@ -1616,16 +1617,11 @@ export async function runDoctorCommand(): Promise<void> {
   const compatRequiresApiKey = compatEffective.hasExplicitBaseUrl
     ? !isLocalEndpointUrl(compatBaseUrl)
     : compatPreset.requiresApiKey;
-  const compatPool = buildKeyPool(
-    doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY || getCredential('OPENAI_COMPAT_API_KEY') || '',
-    doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS || getCredential('OPENAI_COMPAT_API_KEYS') || '',
-  );
+  const compatPool = configuredOpenAICompatKeyPool(doctorSettings);
   // Mirror the provider: a named profile only receives the pool positions it
   // names, and refuses to rotate unrelated keys when it names none.
   const rawCompatKeys = compatEffective.fromProfile
-    ? compatEffective.keyIndexes
-      ? compatEffective.keyIndexes.flatMap(index => (index < compatPool.length ? [compatPool[index]] : []))
-      : compatPool.length <= 1 ? compatPool : []
+    ? selectProfileKeys(compatPool, compatEffective.keyIndexes).keys
     : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 

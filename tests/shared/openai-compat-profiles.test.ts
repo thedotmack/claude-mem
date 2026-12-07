@@ -7,6 +7,7 @@ import {
   MAX_PROFILE_NAME_LENGTH,
   parseOpenAICompatProfiles,
   resolveOpenAICompatEffectiveEndpoint,
+  selectProfileKeys,
 } from '../../src/shared/openai-compat-profiles.js';
 
 describe('parseOpenAICompatProfiles', () => {
@@ -217,5 +218,19 @@ describe('resolveOpenAICompatEffectiveEndpoint', () => {
     expect(resolved.baseUrl).toBe('https://flat.example.com/v1');
     expect(resolved.model).toBe('flat-model');
     expect(resolved.warning).toContain('missing');
+  });
+});
+
+describe('selectProfileKeys', () => {
+  test('gives exactly the named positions, and reports a list that names none of the pool', () => {
+    expect(selectProfileKeys(['k0', 'k1', 'k2'], [2, 0])).toEqual({ keys: ['k2', 'k0'] });
+    expect(selectProfileKeys(['k0'], [3])).toEqual({ keys: [], problem: 'out-of-pool' });
+    expect(selectProfileKeys([], [0])).toEqual({ keys: [] });
+  });
+
+  test('without keyIndexes, gives the pool only while it holds at most one key', () => {
+    expect(selectProfileKeys([], undefined)).toEqual({ keys: [] });
+    expect(selectProfileKeys(['k0'], undefined)).toEqual({ keys: ['k0'] });
+    expect(selectProfileKeys(['k0', 'k1'], undefined)).toEqual({ keys: [], problem: 'omitted-with-multi-key-pool' });
   });
 });

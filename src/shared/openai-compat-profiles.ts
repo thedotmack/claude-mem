@@ -287,6 +287,41 @@ export function parseOpenAICompatProfiles(raw: unknown): ParsedOpenAICompatProfi
   return { profiles, warning: aggregatedWarning(ignoredEntries, keptWithIgnoredFields, overCapEntries) };
 }
 
+export type ProfileKeySelectionProblem = 'out-of-pool' | 'omitted-with-multi-key-pool';
+
+export interface ProfileKeySelection {
+  keys: string[];
+  problem?: ProfileKeySelectionProblem;
+}
+
+const PROFILE_KEY_SELECTION_PROBLEM_TEXT: Record<ProfileKeySelectionProblem, (poolSize: number) => string> = {
+  'out-of-pool': (poolSize) => `names keyIndexes outside the configured key pool of ${poolSize}`,
+  'omitted-with-multi-key-pool': (poolSize) =>
+    `omits keyIndexes while the configured key pool holds ${poolSize} keys; refusing to rotate unrelated keys onto it`,
+};
+
+export function describeProfileKeySelectionProblem(problem: ProfileKeySelectionProblem, poolSize: number): string {
+  return PROFILE_KEY_SELECTION_PROBLEM_TEXT[problem](poolSize);
+}
+
+/**
+ * The keys a primary profile may receive from the configured pool: exactly the
+ * positions its `keyIndexes` name; with no `keyIndexes`, the whole pool only
+ * while it holds at most one key. A fallback profile is stricter (it never
+ * inherits a key it does not name) and applies that rule before calling this.
+ */
+export function selectProfileKeys(
+  pool: readonly string[],
+  keyIndexes: readonly number[] | undefined,
+): ProfileKeySelection {
+  if (keyIndexes) {
+    const keys = keyIndexes.flatMap((index) => (index < pool.length ? [pool[index]] : []));
+    return keys.length === 0 && pool.length > 0 ? { keys, problem: 'out-of-pool' } : { keys };
+  }
+  if (pool.length <= 1) return { keys: [...pool] };
+  return { keys: [], problem: 'omitted-with-multi-key-pool' };
+}
+
 /**
  * Resolve the effective primary OpenAI-compatible endpoint from settings,
  * honoring CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE when configured and falling

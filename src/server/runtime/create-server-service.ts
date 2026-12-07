@@ -32,7 +32,11 @@ import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpo
 import { resolveChatCompletionsUrl } from '../../shared/chat-completions-url.js';
 import { parseChatCompletionsExtraBody } from '../../shared/chat-completions-extra-body.js';
 import { buildKeyPool } from '../../shared/api-key-pool.js';
-import { resolveOpenAICompatEffectiveEndpoint } from '../../shared/openai-compat-profiles.js';
+import {
+  describeProfileKeySelectionProblem,
+  resolveOpenAICompatEffectiveEndpoint,
+  selectProfileKeys,
+} from '../../shared/openai-compat-profiles.js';
 import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { resolveOpenAICompatReasoning, resolveOpenAICompatReasoningEffort } from '../../services/worker/reasoning-budget.js';
 import { buildServerGenerationPrompt } from '../generation/providers/shared/prompt-builder.js';
@@ -549,22 +553,20 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     }
     const requiresApiKey = effective.hasExplicitBaseUrl ? !isLocalEndpointUrl(baseUrl) : preset.requiresApiKey;
     const configuredKey = (process.env.OPENAI_COMPAT_API_KEY ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim();
-    const keyPool = buildKeyPool(
-      configuredKey,
-      process.env.OPENAI_COMPAT_API_KEYS ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS ?? '',
-    );
-    let selectedKeys: string[];
+    // Without a profile the server reads only the single key, as it always has.
+    // A profile picks its keyIndexes positions from the single key followed by
+    // the OPENAI_COMPAT_API_KEYS pool.
+    let selectedKeys: string[] = configuredKey ? [configuredKey] : [];
     if (effective.fromProfile) {
-      if (effective.keyIndexes) {
-        selectedKeys = effective.keyIndexes.flatMap(index => (index < keyPool.length ? [keyPool[index]] : []));
-      } else if (keyPool.length <= 1) {
-        selectedKeys = keyPool;
-      } else {
-        logger.warn('SYSTEM', `server: CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${effective.profileName ?? ''}" omits keyIndexes while key pool has ${keyPool.length} keys; refusing to rotate unrelated keys`);
-        selectedKeys = [];
+      const keyPool = buildKeyPool(
+        configuredKey,
+        process.env.OPENAI_COMPAT_API_KEYS ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS ?? '',
+      );
+      const selection = selectProfileKeys(keyPool, effective.keyIndexes);
+      if (selection.problem) {
+        logger.warn('SYSTEM', `server: CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${effective.profileName ?? ''}" ${describeProfileKeySelectionProblem(selection.problem, keyPool.length)}`);
       }
-    } else {
-      selectedKeys = configuredKey ? [configuredKey] : keyPool;
+      selectedKeys = selection.keys;
     }
     const apiUrl = resolveChatCompletionsUrl(baseUrl, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' });
     const [apiKey] = keysForEndpoint(apiUrl, selectedKeys);
