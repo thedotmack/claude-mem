@@ -414,7 +414,16 @@ GET /api/processing-status
   "parkedSessions": 0,
   "lastSuccessfulStoreAt": 1730886600000,
   "abandonedStallSessions": [],
-  "expiredObserverInputs": 0
+  "expiredObserverInputs": 0,
+  "evictedParkedObserverInputs": 0,
+  "skippedFullBufferObserverInputs": 0,
+  "discardedObserverInputs": 0,
+  "expiredObserverInputsTotal": 0,
+  "evictedParkedObserverInputsTotal": 0,
+  "skippedFullBufferObserverInputsTotal": 0,
+  "discardedObserverInputsTotal": 0,
+  "lastInputLossAt": null,
+  "lastInputLossKind": null
 }
 ```
 
@@ -425,6 +434,14 @@ GET /api/processing-status
 - `lastSuccessfulStoreAt`: Last successful observation store, or `null`
 - `abandonedStallSessions`: Sessions the response-stall pacer abandoned
 - `expiredObserverInputs`: Inputs discarded by expiry over this worker's lifetime
+- `evictedParkedObserverInputs`: Parked inputs evicted to make room for live ones over this worker's lifetime
+- `skippedFullBufferObserverInputs`: Live inputs rejected because the buffer was full over this worker's lifetime
+- `discardedObserverInputs`: Live inputs explicitly discarded over this worker's lifetime
+- `*ObserverInputsTotal`: The same four counters accumulated across restarts in `observer-loss.json`, independent of the current worker
+- `lastInputLossAt`: Epoch ms of the most recent loss, or `null`
+- `lastInputLossKind`: `expired`, `evicted_parked`, `full_buffer`, `discarded`, or `null`
+
+The cumulative totals survive worker restarts and are reporting only: no input content or session identifier is stored, and nothing is replayed.
 
 **Use Case**: Distinguish a busy observer from a stalled one
 

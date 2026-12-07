@@ -21,6 +21,7 @@ import { InvalidWorkerUrlError, normalizeWorkerBaseUrl } from '../shared/worker-
 import { InvalidWorkerPortError } from '../shared/install-port.js';
 import { getCurrentWorkerPid, verifyRestartedWorker } from './restart-verify.js';
 import { runShutdownSequence, WORKER_GRACEFUL_SHUTDOWN_DEADLINE_BASE_MS, type WorkerShutdownReason } from './worker-shutdown.js';
+import { liveObserverDrainTimeoutMs } from './worker/live-observer-drain.js';
 import { DATA_DIR, DB_PATH, USER_SETTINGS_PATH, ensurePrivateDir, paths } from '../shared/paths.js';
 import { HookSpool, migrateLegacySessionEndReplay } from '../shared/hook-spool.js';
 import { HookSpoolDrainer, hookSpoolConsumedMarkers } from './worker/hook-spool-drain.js';
@@ -36,6 +37,7 @@ import { HookSpoolRoutes } from './worker/http/routes/HookSpoolRoutes.js';
 import { HOOK_TIMEOUTS } from '../shared/hook-constants.js';
 import { getUptimeSeconds } from '../shared/uptime.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
+import { recordObserverInputLosses } from '../shared/observer-loss.js';
 import { readLocalApiToken } from '../shared/hook-settings.js';
 import { readLegacyTvToken, resolveWorkerBindHost, warnOnPlainHttpRemoteTokenHost } from './worker/worker-bind-host.js';
 import { describeObserverAuthMethod } from './worker/observer-auth-method.js';
@@ -468,6 +470,7 @@ export class WorkerService implements WorkerRef {
     });
 
     this.sessionManager.setOnPendingMutate(() => this.broadcastProcessingStatus());
+    this.sessionManager.setLossLedgerRecorder(recordObserverInputLosses);
 
     this.mcpClient = new Client({
       name: 'worker-search-proxy',
@@ -1770,6 +1773,7 @@ export class WorkerService implements WorkerRef {
     // without importing this module's bootstrap. When reason === 'restart'
     // this runs inside flushResponseThen's flushed action, so the successor
     // spawn completes before that helper's process.exit(0).
+    const gracefulDeadlineMs = getPlatformTimeout(WORKER_GRACEFUL_SHUTDOWN_DEADLINE_BASE_MS);
     await runShutdownSequence({
       reason,
       isShuttingDown: () => this.isShuttingDown,
@@ -1832,13 +1836,17 @@ export class WorkerService implements WorkerRef {
         // workViewRoutes.close above sent them their stop: they end on it while the session drain and the other steps run,
         // and before the supervisor's cascade.
         commandsStoppedAsShutdownBegan: this.conversationContinuationRunner ?? undefined,
-        sessionManager: this.sessionManager,
+        sessionManager: {
+          shutdownAll: () => this.sessionManager.shutdownAll({
+            drainTimeoutMs: liveObserverDrainTimeoutMs(reason, gracefulDeadlineMs),
+          }),
+        },
         mcpClient: this.mcpClient,
         contextReader: { close: async () => { await Promise.all([closeContextReadWorker(), this.deepSearchClient.close()]); } },
         dbManager: this.dbManager,
         chromaMcpManager: this.chromaMcpManager || undefined
       }),
-      gracefulDeadlineMs: getPlatformTimeout(WORKER_GRACEFUL_SHUTDOWN_DEADLINE_BASE_MS),
+      gracefulDeadlineMs,
       // No turn or open My Work started may outlive this worker, however the graceful shutdown ended.
       forceStopCommandsStillRunning: async () => { await this.conversationContinuationRunner?.forceStopCommandsStillRunning(); },
       // Nor any other child in the supervisor's registry, when the graceful shutdown did not get to finish its cascade.
