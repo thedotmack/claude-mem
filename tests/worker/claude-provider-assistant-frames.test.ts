@@ -681,3 +681,47 @@ it.each(['BEDROCK', 'VERTEX', 'FOUNDRY'])('keeps Claude %s usage out of the subs
     store.close();
   }
 });
+
+describe('ClaudeProvider usage accounting failures', () => {
+  const frame = (id: string) => {
+    const base = assistantFrame(OBSERVATION_XML);
+    return { ...base, message: { ...base.message, id, model: 'claude-sonnet-4-6' } };
+  };
+
+  async function withThrowingRecorder(run: (warn: ReturnType<typeof spyOn>) => Promise<void>): Promise<void> {
+    const usageModule = await import('../../src/services/worker/observer-usage.js');
+    const recorder = spyOn(usageModule, 'observerCallRecorder').mockImplementation(() => () => {
+      throw new Error('accounting fixture');
+    });
+    const warn = spyOn(logger, 'warn');
+    try {
+      await run(warn);
+    } finally {
+      recorder.mockRestore();
+      warn.mockRestore();
+    }
+  }
+
+  const accountingWarnings = (warn: ReturnType<typeof spyOn>) =>
+    warn.mock.calls.filter(([, message]) => String(message).startsWith('Could not account observer usage'));
+
+  it('still stores the reply when recording its usage throws', async () => {
+    await withThrowingRecorder(async warn => {
+      sdkFixture.messages = [frame('accounted-reply'), resultFrame()];
+      const session = createSession();
+      const harness = createHarness(session);
+      await harness.provider.startSession(session);
+      expect(harness.storeObservations).toHaveBeenCalledTimes(1);
+      expect(accountingWarnings(warn).length).toBeGreaterThan(0);
+    });
+  });
+
+  it('keeps the stream error when recording usage in the cleanup throws', async () => {
+    await withThrowingRecorder(async warn => {
+      sdkFixture.messages = [frame('interrupted-reply'), { throwError: new DOMException('Fixture abort', 'AbortError') }];
+      const session = createSession();
+      await expect(createHarness(session).provider.startSession(session)).rejects.toThrow('Fixture abort');
+      expect(accountingWarnings(warn).length).toBeGreaterThan(0);
+    });
+  });
+});

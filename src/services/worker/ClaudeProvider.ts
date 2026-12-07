@@ -347,7 +347,12 @@ const CLAUDE_USAGE_FIELDS = [
   'input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens',
 ] as const;
 
-/** Assistant frames may repeat while streaming; result.usage is per turn. */
+/**
+ * Assistant frames may repeat while streaming; result.usage is per turn.
+ * Accounting is a local receipt: add() and finish() never throw, so a failure
+ * here cannot replace the turn's own error or skip the cleanup that follows
+ * them in the providers' finally blocks.
+ */
 function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>) {
   const calls = new Map<string, ClaudeCallFrame>();
   let unidentifiedFrames = 0;
@@ -363,7 +368,7 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
     return merged;
   }
 
-  function add(frame: ClaudeCallFrame): void {
+  function addFrame(frame: ClaudeCallFrame): void {
     if (frame.model === SYNTHETIC_ASSISTANT_MODEL) {
       sawSynthetic = true;
       return;
@@ -380,7 +385,7 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
     }
   }
 
-  function finish(usage?: ClaudeUsageSample, succeeded = false): void {
+  function recordTurn(usage?: ClaudeUsageSample, succeeded = false): void {
     const observed = [...calls.values()];
     const finalized = succeeded && usage?.output_tokens != null;
     const reported = (sample?: ClaudeUsageSample) =>
@@ -432,13 +437,34 @@ function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>)
         }
       }
     }
-    calls.clear();
-    unidentified = undefined;
-    unidentifiedFrames = 0;
-    sawSynthetic = false;
   }
 
-  return { add, finish };
+  function warnAccountingFailure(step: 'add' | 'finish', error: unknown): void {
+    logger.warn('SDK', `Could not account observer usage (${step})`, {},
+      error instanceof Error ? error : new Error(String(error)));
+  }
+
+  return {
+    add(frame: ClaudeCallFrame): void {
+      try {
+        addFrame(frame);
+      } catch (error) {
+        warnAccountingFailure('add', error);
+      }
+    },
+    finish(usage?: ClaudeUsageSample, succeeded = false): void {
+      try {
+        recordTurn(usage, succeeded);
+      } catch (error) {
+        warnAccountingFailure('finish', error);
+      } finally {
+        calls.clear();
+        unidentified = undefined;
+        unidentifiedFrames = 0;
+        sawSynthetic = false;
+      }
+    },
+  };
 }
 
 function claudeUsageBilling(env: Record<string, string | undefined>) {
