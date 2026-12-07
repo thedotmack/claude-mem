@@ -355,12 +355,12 @@ describe('Stop hook deliverables capture', () => {
 
   for (const remote of [false, true]) {
     it(`records a file offered by a native Codex Stop on a ${remote ? 'remote' : 'local'} worker`, async () => {
-      const file = join(outside, 'Launch brief.pdf');
+      const file = join(outside, 'Launch brief (v2).pdf');
       writeFileSync(file, 'delivered content');
       const row = (type: string, payload: unknown) => JSON.stringify({ timestamp: '2026-11-03T17:00:00Z', type, payload });
       const prompt = row('response_item', { type:'message', role:'user', content:[{type:'input_text',text:'Finish the brief'}] });
       const reply = row('response_item', { type:'message', role:'assistant', phase:'final_answer', content:[
-        {type:'output_text',text:`[Brief](<sandbox:${file}>)`},
+        {type:'output_text',text:`[Brief](<sandbox:${file}> "Download the brief")`},
       ] });
       writeFileSync(transcriptPath, [row('session_meta',{id:'codex-release',cwd:repo}), row('event_msg',{type:'task_started',turn_id:'turn-1'}), prompt, reply].join('\n'));
       if (remote) workerHostForTest = 'memory.example.net';
@@ -370,7 +370,7 @@ describe('Stop hook deliverables capture', () => {
       await summarizeHandler.execute(input);
       if (remote) {
         const [entry] = await spooledEntries('remote_deliverables');
-        expect(entry?.payload).toMatchObject({platformSource:'codex', files:[{name:'Launch brief.pdf'}]});
+        expect(entry?.payload).toMatchObject({platformSource:'codex', files:[{name:'Launch brief (v2).pdf'}]});
         expect(JSON.stringify(entry.payload)).not.toContain(file);
         expect(JSON.stringify(entry.payload)).not.toContain('delivered content');
       } else {
