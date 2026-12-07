@@ -87,6 +87,8 @@ export const myworkPtBr: Record<string, string> = {
   "Cloud Sync trial": "Teste do Cloud Sync",
   "Your Cloud Sync trial ends on {date} (UTC).": "Seu teste do Cloud Sync termina em {date} (UTC).",
   "Add a card to keep Cloud Sync and your private Work View for $12/month after your trial.": "Adicione um cartão para continuar usando o Cloud Sync e sua visualização privada do trabalho por US$ 12 por mês após o teste.",
+  "Keep Cloud Sync and your private Work View: $99 for a year today (save $45), or $12/month after your trial.": "Mantenha o Cloud Sync e sua visualização de trabalho privada: US$ 99 por um ano hoje (economize US$ 45), ou US$ 12/mês após o teste.",
+  "Choose a plan": "Escolher um plano",
   "Add a card": "Adicionar um cartão",
   '{count} agent is set up': '{count} agente configurado',
   '{count} agents are set up': '{count} agentes configurados',

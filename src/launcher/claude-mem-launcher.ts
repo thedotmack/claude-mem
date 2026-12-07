@@ -28,6 +28,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdir
 import { homedir } from 'os';
 import { basename, dirname, join, resolve } from 'path';
 import { LAUNCHER_PROTOCOL } from './launcher-protocol.js';
+import { buildCmdWrapperInvocation } from './cmd-quote.js';
 import { bunVersionHonoursBunBeBun } from './bun-be-bun-support.js';
 import { findBun } from './bun-runtime.js';
 import { expandHome } from '../shared/expand-home.js';
@@ -365,14 +366,20 @@ async function runThroughWorker(workerServiceArguments: string[]): Promise<never
   let spawnArguments = workerArguments;
 
   // Only .cmd/.bat shims need cmd.exe; a resolved bun.exe must be spawned
-  // directly. Routing it through `shell: true` breaks when the environment
-  // grows past cmd.exe's ~8191-char per-variable limit (issue #3196).
+  // directly. `shell: true` used to escape an embedded `"` as `\"`, which
+  // cmd.exe does not treat as an escape, so an argument containing a double
+  // quote could close its quoting and run the rest as a command. Build the
+  // cmd.exe invocation with per-argument `""` quoting instead (#3196, #5219).
   const needsCmdShell = IS_WINDOWS && /\.(cmd|bat)$/i.test(bunRuntime.bunExecutablePath);
   if (needsCmdShell) {
-    const quote = (value: string) => `"${String(value).replace(/"/g, '\\"')}"`;
-    spawnOptions.shell = true;
-    spawnCommand = [bunRuntime.bunExecutablePath, ...workerArguments].map(quote).join(' ');
-    spawnArguments = [];
+    const invocation = buildCmdWrapperInvocation(
+      process.env.ComSpec ?? 'cmd.exe',
+      bunRuntime.bunExecutablePath,
+      workerArguments,
+    );
+    spawnCommand = invocation.command;
+    spawnArguments = invocation.args;
+    spawnOptions.windowsVerbatimArguments = invocation.windowsVerbatimArguments;
   }
 
   return new Promise<never>(() => {
