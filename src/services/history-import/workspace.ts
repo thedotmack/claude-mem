@@ -49,17 +49,7 @@ export function workspaceScope(path: string, excluded: string) {
         !isAbsolute(diff) &&
         !isProjectExcluded(dir, excluded)
       ) {
-        allowed = true;
-        // A nested .git can also be a worktree pointer or an unreadable repository; either is a different scope.
-        for (let parent = dir; parent !== root; parent = dirname(parent)) {
-          const git = lstatSync(join(parent, '.git'), {
-            throwIfNoEntry: false,
-          });
-          if (git) {
-            allowed = false;
-            break;
-          }
-        }
+        allowed = !nestedScopeBetween(root, dir);
       }
     } catch {
       /* A missing or unreadable source directory cannot prove membership. */
@@ -68,6 +58,23 @@ export function workspaceScope(path: string, excluded: string) {
     return allowed;
   };
   return { root, accepts };
+}
+
+/**
+ * Whether `dir` sits in a different scope than `root`: a nested `.git` (which can
+ * also be a worktree pointer or an unreadable repository) between them, or a walk
+ * that passes the filesystem root without meeting `root`. The latter happens when
+ * `relative()` and string equality disagree, for example on path casing on
+ * Windows; it fails closed instead of looping forever at the drive root.
+ */
+export function nestedScopeBetween(root: string, dir: string): boolean {
+  for (let parent = dir; parent !== root; ) {
+    if (lstatSync(join(parent, '.git'), { throwIfNoEntry: false })) return true;
+    const next = dirname(parent);
+    if (next === parent) return true;
+    parent = next;
+  }
+  return false;
 }
 
 export async function readWorkspaceChats(workspace: string, now = Date.now()) {

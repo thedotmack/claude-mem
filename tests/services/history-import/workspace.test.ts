@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join, parse } from 'node:path';
-import { readWorkspaceChats, workspaceScope } from '../../../src/services/history-import/workspace.js';
+import { nestedScopeBetween, readWorkspaceChats, workspaceScope } from '../../../src/services/history-import/workspace.js';
 
 test('workspace discovery checks real checkout paths, nested repositories and exclusions', () => {
   const base = mkdtempSync(join(tmpdir(), 'dated-import-scope-'));
@@ -108,6 +108,21 @@ test('workspace discovery canonicalizes path casing on case-insensitive filesyst
     if (process.platform === 'win32') {
       expect(() => workspaceScope(flipDriveCase(homedir()), '')).toThrow();
     }
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+}, 5_000);
+
+test('a membership walk that never meets the workspace root fails closed instead of looping', () => {
+  const base = mkdtempSync(join(tmpdir(), 'dated-import-walk-'));
+  try {
+    const dir = join(base, 'app', 'src');
+    mkdirSync(dir, { recursive: true });
+    // A root that is no ancestor of dir: the walk reaches the filesystem root first.
+    expect(nestedScopeBetween(join(base, 'App'), dir)).toBe(true);
+    expect(nestedScopeBetween(join(base, 'app'), dir)).toBe(false);
+    mkdirSync(join(base, 'app', 'src', '.git'));
+    expect(nestedScopeBetween(join(base, 'app'), dir)).toBe(true);
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
