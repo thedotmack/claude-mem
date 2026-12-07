@@ -117,6 +117,59 @@ describe('Plugin Distribution - Devin', () => {
     expect(launch).toContain('${CLAUDE_CONFIG_DIR:-$HOME/.claude}');
   });
 
+  it.skipIf(process.platform === 'win32')('launches all Devin cloud hooks and MCP with PATH, custom, or default Bun', () => {
+    const sandbox = mkdtempSync(path.join(tmpdir(), 'claude-mem-devin-launch-'));
+    try {
+      const home = path.join(sandbox, 'home');
+      const config = path.join(sandbox, 'claude config');
+      const pathBin = path.join(sandbox, 'path-bin');
+      const noBunBin = path.join(sandbox, 'no-bun-bin');
+      const custom = path.join(sandbox, 'custom bun');
+      const defaultBin = path.join(home, '.bun', 'bin');
+      const customBin = path.join(custom, 'bin');
+      for (const dir of [pathBin, noBunBin, customBin, defaultBin]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      for (const dir of [pathBin, noBunBin]) {
+        writeFileSync(path.join(dir, 'sh'), '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+      }
+      for (const dir of [pathBin, customBin, defaultBin]) {
+        writeFileSync(path.join(dir, 'bun'), '#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n', { mode: 0o755 });
+      }
+
+      const hooks = readJson('plugin/hooks.json');
+      const hookCommands = (Object.values(hooks) as any[][]).flatMap(rules =>
+        rules.flatMap(rule => rule.hooks.map((hook: any) => ({
+          command: '/bin/sh', args: ['-c', hook.command], script: 'worker-service.cjs',
+        }))),
+      );
+      const mcp = readJson('plugin/devin.mcp.json').mcpServers['claude-mem'];
+      const launches = [...hookCommands, { ...mcp, script: 'mcp-server.cjs' }];
+      const scenarios = [
+        { bin: pathBin, custom, expected: path.join(pathBin, 'bun') },
+        { bin: noBunBin, custom, expected: path.join(customBin, 'bun') },
+        { bin: noBunBin, custom: path.join(sandbox, 'missing'), expected: path.join(defaultBin, 'bun') },
+        { bin: noBunBin, custom: '', expected: path.join(defaultBin, 'bun') },
+      ];
+
+      for (const scenario of scenarios) {
+        for (const launch of launches) {
+          const result = spawnSync(launch.command, launch.args, {
+            env: { HOME: home, CLAUDE_CONFIG_DIR: config, PATH: scenario.bin, BUN_INSTALL: scenario.custom },
+            encoding: 'utf-8',
+            timeout: 5000,
+          });
+          expect(result.status, result.stderr).toBe(0);
+          const [bun, script] = result.stdout.trim().split('\n');
+          expect(bun).toBe(scenario.expected);
+          expect(script).toBe(path.join(config, 'plugins/marketplaces/thedotmack/plugin/scripts', launch.script));
+        }
+      }
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it('routes every Devin lifecycle hook to the devin adapter of the installed worker', () => {
     const hooks = readJson('plugin/hooks.json');
     const commands: Record<string, string[]> = {};

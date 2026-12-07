@@ -78,4 +78,22 @@ describe('server runtime providers go through the cmem key lock', () => {
     expect(provider).toBeInstanceOf(OpenRouterObservationProvider);
     expect(keyOf(provider)).toBe('sk-or-v1-personal');
   });
+
+  it('stays on openrouter.ai when CLAUDE_MEM_OPENROUTER_BASE_URL is blank despite OPENROUTER_BASE_URL', async () => {
+    process.env.OPENROUTER_API_KEY = 'sk-or-v1-personal';
+    process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = '';
+    process.env.OPENROUTER_BASE_URL = GATEWAY;
+    const provider = await instantiateServerGenerationProvider('openrouter');
+    expect(provider).toBeInstanceOf(OpenRouterObservationProvider);
+    expect(keyOf(provider)).toBe('sk-or-v1-personal');
+    expect((provider as unknown as { apiUrl: string }).apiUrl).toBe('https://openrouter.ai/api/v1/chat/completions');
+  });
+
+  it('uses OPENROUTER_BASE_URL when CLAUDE_MEM_OPENROUTER_BASE_URL is unset', async () => {
+    process.env.OPENROUTER_API_KEY = 'sk-custom-personal';
+    process.env.OPENROUTER_BASE_URL = 'https://custom.example/v1';
+    const provider = await instantiateServerGenerationProvider('openrouter');
+    expect(provider).toBeInstanceOf(OpenRouterObservationProvider);
+    expect((provider as unknown as { apiUrl: string }).apiUrl).toBe('https://custom.example/v1/chat/completions');
+  });
 });
