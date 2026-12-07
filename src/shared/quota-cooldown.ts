@@ -58,6 +58,9 @@ export type QuotaProvider = 'claude' | 'gemini' | 'openrouter' | 'codex' | 'open
 export type ClaudeCredential = 'api-key' | 'subscription';
 
 export const QUOTA_COOLDOWN_FILENAME = 'quota-cooldown.json';
+// Bounds quota-cooldown.json and the per-provider scan on every admission. An
+// active scoped hold is never evicted: past this many, a new hold is armed
+// provider-wide instead, which withholds every scope (fails closed).
 export const MAX_SCOPED_COOLDOWNS_PER_PROVIDER = 8;
 
 export interface ProviderScopeContext {
@@ -174,6 +177,15 @@ function resolveProviderScope(provider: QuotaProvider, ctx?: ProviderScopeContex
   return activeProviderScopeResolver()?.(provider, ctx);
 }
 
+/**
+ * An endpoint-wide hold: a refused credential belongs to the endpoint, not to
+ * one model on it, so recordAuthCooldown stores it with `scope` set to the
+ * endpoint-only hash. A model switch on the same endpoint stays held.
+ */
+function isEndpointWideHold(state: { scope?: string; endpointScope?: string }): boolean {
+  return state.scope !== undefined && state.scope === state.endpointScope;
+}
+
 function lookupCooldown(provider: QuotaProvider, scopeContext?: ProviderScopeContext): QuotaCooldownState | undefined {
   if (!isScopedProvider(provider)) return cooldowns.get(provider);
   const resolved = resolveProviderScope(provider, scopeContext);
@@ -181,27 +193,41 @@ function lookupCooldown(provider: QuotaProvider, scopeContext?: ProviderScopeCon
     const scoped = cooldowns.get(`${provider}::${resolved.scope}`);
     if (scoped) return scoped;
   }
+  if (resolved?.endpointScope) {
+    const endpointWide = cooldowns.get(`${provider}::${resolved.endpointScope}`);
+    if (endpointWide) return endpointWide;
+  }
   return cooldowns.get(provider);
 }
 
-function evictExcessScopedCooldowns(provider: QuotaProvider): void {
-  if (!isScopedProvider(provider)) return;
-  const scopedEntries: Array<[string, QuotaCooldownState]> = [];
-  for (const [key, value] of cooldowns.entries()) {
-    if (value.provider === provider && value.scope) {
-      scopedEntries.push([key, value]);
+/** Whether a stored hold still withholds requests: inside its window, or holding a live probe claim. */
+function isHoldActive(state: QuotaCooldownState, nowMs: number): boolean {
+  if (nowMs - state.armedAtMs < resolveQuotaCooldownMs(state.window)) return true;
+  const inFlight = state.probeInFlightSinceMs;
+  return inFlight !== null && nowMs - inFlight < QUOTA_PROBE_STALE_MS;
+}
+
+/**
+ * Make room for a new scoped hold under `newKey`. Expired scoped holds are
+ * dropped first; an active one never is. Returns false when every slot still
+ * holds an active hold, so the caller arms the new hold provider-wide.
+ */
+function roomForScopedCooldown(provider: QuotaProvider, newKey: string, nowMs: number): boolean {
+  if (cooldowns.has(newKey)) return true;
+  let scopedCount = 0;
+  for (const [key, value] of [...cooldowns.entries()]) {
+    if (value.provider !== provider || !value.scope) continue;
+    if (!isHoldActive(value, nowMs)) {
+      cooldowns.delete(key);
+      continue;
     }
+    scopedCount += 1;
   }
-  if (scopedEntries.length <= MAX_SCOPED_COOLDOWNS_PER_PROVIDER) return;
-  scopedEntries.sort((a, b) => a[1].armedAtMs - b[1].armedAtMs);
-  const excess = scopedEntries.length - MAX_SCOPED_COOLDOWNS_PER_PROVIDER;
-  for (let i = 0; i < excess; i++) {
-    cooldowns.delete(scopedEntries[i][0]);
-  }
+  return scopedCount < MAX_SCOPED_COOLDOWNS_PER_PROVIDER;
 }
 
 export function cooldownAppliesToCurrentAccount(
-  cooldown: { provider: string; profile?: string; scope?: string },
+  cooldown: { provider: string; profile?: string; scope?: string; endpointScope?: string },
   scopeContext?: ProviderScopeContext,
 ): boolean {
   if (cooldown.provider === 'claude') {
@@ -213,13 +239,16 @@ export function cooldownAppliesToCurrentAccount(
   const resolver = activeProviderScopeResolver();
   if (!resolver) return true;
   const current = resolver(cooldown.provider as QuotaProvider, scopeContext);
+  if (isEndpointWideHold(cooldown)) {
+    return current?.endpointScope === cooldown.scope;
+  }
   return current?.scope === cooldown.scope;
 }
 
 export function isOtherActiveSessionScopeHold(
   state: { provider: string; scope?: string; endpointScope?: string },
 ): boolean {
-  if (!state.scope || !state.endpointScope) return false;
+  if (!state.scope || !state.endpointScope || isEndpointWideHold(state)) return false;
   const resolver = activeProviderScopeResolver();
   if (!resolver) return false;
   if (state.provider === 'openai-compatible') {
@@ -502,18 +531,25 @@ function armCooldown(
   hydrateFromDisk();
   const { profile, message, ...rest } = armed;
   const resolvedScope = resolveProviderScope(armed.provider, scopeContext);
+  // A refused credential is endpoint-wide (isEndpointWideHold); a quota or rate-limit hold is per endpoint and model.
+  let scope = armed.cause === 'auth' ? resolvedScope?.endpointScope : resolvedScope?.scope;
+  if (scope && !roomForScopedCooldown(armed.provider, storageKeyFor(armed.provider, scope), armed.armedAtMs)) {
+    logger.warn('SESSION', `Provider has ${MAX_SCOPED_COOLDOWNS_PER_PROVIDER} active scoped cooldowns (MAX_SCOPED_COOLDOWNS_PER_PROVIDER); holding the whole provider instead`, {
+      provider: armed.provider,
+    });
+    scope = undefined;
+  }
   const state: QuotaCooldownState = {
     ...rest,
     message: sanitizeCooldownMessage(message),
     ...(armed.provider === 'claude' ? { profile: profile ?? resolveClaudeProfile() } : {}),
-    ...(resolvedScope?.scope ? { scope: resolvedScope.scope } : {}),
-    ...(resolvedScope?.endpointScope ? { endpointScope: resolvedScope.endpointScope } : {}),
+    ...(scope ? { scope } : {}),
+    ...(scope && resolvedScope?.endpointScope ? { endpointScope: resolvedScope.endpointScope } : {}),
     // Re-arming ends whatever probe was in flight: this IS that probe failing.
     probeInFlightSinceMs: null,
     probeClaimId: null,
   };
   cooldowns.set(storageKeyFor(armed.provider, state.scope), state);
-  evictExcessScopedCooldowns(armed.provider);
   persistToDisk();
   syncObserverHealthQuotaCooldown();
   return state;
@@ -525,6 +561,10 @@ export function clearQuotaCooldown(provider: QuotaProvider, scopeContext?: Provi
   const resolved = resolveProviderScope(provider, scopeContext);
   if (resolved?.scope) {
     cooldowns.delete(`${provider}::${resolved.scope}`);
+  }
+  // A success on this endpoint proves its credential works again.
+  if (resolved?.endpointScope) {
+    cooldowns.delete(`${provider}::${resolved.endpointScope}`);
   }
   cooldowns.delete(provider);
   persistToDisk();
@@ -577,9 +617,7 @@ export function isQuotaCooldownHolding(
   hydrateFromDisk();
   const state = lookupCooldown(provider, scopeContext);
   if (!state || !cooldownAppliesToCurrentAccount(state, scopeContext)) return false;
-  if (nowMs - state.armedAtMs < resolveQuotaCooldownMs(state.window)) return true;
-  const inFlight = state.probeInFlightSinceMs;
-  return inFlight !== null && nowMs - inFlight < QUOTA_PROBE_STALE_MS;
+  return isHoldActive(state, nowMs);
 }
 
 /**

@@ -44,7 +44,7 @@ import {
   withoutReasoningExtraBody,
 } from '../../shared/chat-completions-extra-body.js';
 import type { OpenAICompatReasoningEffort } from '../../ui/provider-options.js';
-import type { ProviderScopeContext } from '../../shared/quota-cooldown.js';
+import { normalizeEndpointForScope, type ProviderScopeContext } from '../../shared/quota-cooldown.js';
 import {
   isFailoverTargetCoolingDown,
   modelRefusalKey,
@@ -1264,6 +1264,24 @@ export function resolveScopeOpenAICompatConfig(
   return { ...config, model: endpointModel };
 }
 
+// The fallback target the provider config last resolved to, or null for the primary. Everything that reads the
+// config (observations, the summary model, labels) runs on the fallback while the primary cools down, so the switch
+// and the return are each logged once.
+let servingFailoverTarget: string | null = null;
+
+function noteFailoverTargetSwitch(primary: OpenAICompatConfig, selected: OpenAICompatConfig): void {
+  const target = selected === primary ? null : `${normalizeEndpointForScope(selected.apiUrl)}|${selected.model}`;
+  if (target === servingFailoverTarget) return;
+  if (target) {
+    logger.warn('SDK', 'OpenAI-compatible primary is cooling down; using a fallback target', {
+      primaryModel: primary.model, fallbackModel: selected.model, fallbackUrl: normalizeEndpointForScope(selected.apiUrl),
+    });
+  } else {
+    logger.info('SDK', 'OpenAI-compatible primary is eligible again; back on the configured endpoint and model', { model: primary.model });
+  }
+  servingFailoverTarget = target;
+}
+
 export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatConfig> {
   protected readonly providerName = 'OpenAI-compatible';
   protected readonly syntheticIdPrefix = 'openai-compat';
@@ -1279,7 +1297,9 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
   protected getConfig(): OpenAICompatConfig {
     const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
     const primary = resolveOpenAICompatConfig(paths.settings());
-    return selectFailoverTarget(primary, settings, keyPoolIdFor, isModelRefused);
+    const selected = selectFailoverTarget(primary, settings, keyPoolIdFor, isModelRefused);
+    noteFailoverTargetSwitch(primary, selected);
+    return selected;
   }
 
   /**

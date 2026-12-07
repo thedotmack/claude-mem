@@ -1029,6 +1029,20 @@ describe('provider-dispatch', () => {
       expect(quotaFallbackTarget('claude')).toBeNull();
     });
 
+    it('keeps cmem gateway cooldowns provider-wide, so a model change does not lift the gateway breaker', () => {
+      resetQuotaCooldownsForTesting();
+      pinOpenRouterEnv();
+      const gatewayHold = recordQuotaExhausted('openrouter', 'gateway quota', undefined, Date.now());
+      expect(gatewayHold.scope).toBeUndefined();
+      expect(gatewayHold.endpointScope).toBeUndefined();
+      // A personal OpenRouter endpoint is still scoped by endpoint and model.
+      clearQuotaCooldown('openrouter');
+      pinOpenRouterEnv({ CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://openrouter.ai/api/v1' });
+      const personalHold = recordQuotaExhausted('openrouter', 'personal quota', undefined, Date.now());
+      expect(personalHold.scope).toMatch(/^[0-9a-f]{16}$/);
+      clearQuotaCooldown('openrouter');
+    });
+
     it('does not route an iceman session around openai-compatible when only the beam session scope is in quota cooldown', () => {
       const saved = {
         CLAUDE_MEM_PROVIDER: process.env.CLAUDE_MEM_PROVIDER,

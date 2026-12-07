@@ -18,6 +18,7 @@ import {
   isQuotaCooldownHolding,
   setClaudeProfileResolverForTesting,
   setProviderScopeResolverForTesting,
+  recordAuthCooldown,
   normalizeEndpointForScope,
   hashCooldownScope,
   setQuotaFallbackResolver,
@@ -638,8 +639,12 @@ describe('multi-scope cooldowns for non-Claude providers (C1)', () => {
       active = `scope-${i}`;
       recordQuotaExhausted('openai-compatible', `err-${i}`, 'rate_limit', 10_000 + i);
     }
+    // An active scoped hold is never evicted: scope-0 still holds, and the two
+    // holds past the cap were armed provider-wide, so an unrelated scope is held too.
     active = 'scope-0';
-    expect(isQuotaCooldownHolding('openai-compatible', 11_000)).toBe(false);
+    expect(isQuotaCooldownHolding('openai-compatible', 11_000)).toBe(true);
+    active = 'never-refused';
+    expect(isQuotaCooldownHolding('openai-compatible', 11_000)).toBe(true);
     active = 'scope-9';
     const expiredAt = 10_009 + RATE_LIMIT_RECHECK_COOLDOWN_MS + 1;
     const admitted = tryAdmitQuotaProbe('openai-compatible', expiredAt);
@@ -649,6 +654,38 @@ describe('multi-scope cooldowns for non-Claude providers (C1)', () => {
     releaseQuotaProbe('openai-compatible', admitted.claimId);
     active = 'scope-9';
     expect(tryAdmitQuotaProbe('openai-compatible', expiredAt + 1).admitted).toBe(true);
+  });
+
+  it('drops only expired scoped holds to make room', () => {
+    let active = '';
+    setProviderScopeResolverForTesting((p) => (p === 'openai-compatible' ? { scope: hashCooldownScope(active) } : undefined));
+    for (let i = 0; i < 8; i++) {
+      active = `scope-${i}`;
+      recordQuotaExhausted('openai-compatible', `err-${i}`, 'rate_limit', 10_000 + i);
+    }
+    // Every earlier hold has expired by the time the ninth is armed: it gets its own scope.
+    const later = 10_000 + RATE_LIMIT_RECHECK_COOLDOWN_MS + 100;
+    active = 'scope-8';
+    const state = recordQuotaExhausted('openai-compatible', 'err-8', 'rate_limit', later);
+    expect(state.scope).toBe(hashCooldownScope('scope-8'));
+    active = 'never-refused';
+    expect(isQuotaCooldownHolding('openai-compatible', later + 1)).toBe(false);
+  });
+
+  it('holds a refused credential endpoint-wide, so another model on the same endpoint stays held', () => {
+    setProviderScopeResolverForTesting((p, ctx) =>
+      p === 'openai-compatible'
+        ? {
+          scope: hashCooldownScope(`https://beam.example/v1|${ctx?.sessionModel ?? 'a'}`),
+          endpointScope: hashCooldownScope(ctx?.sessionModel === 'other-endpoint' ? 'https://other.example/v1' : 'https://beam.example/v1'),
+        }
+        : undefined,
+    );
+    const now = Date.now();
+    recordAuthCooldown('openai-compatible', '401 invalid key', undefined, { sessionModel: 'a' });
+    expect(isQuotaCooldownHolding('openai-compatible', now + 1, { sessionModel: 'a' })).toBe(true);
+    expect(isQuotaCooldownHolding('openai-compatible', now + 1, { sessionModel: 'b' })).toBe(true);
+    expect(isQuotaCooldownHolding('openai-compatible', now + 1, { sessionModel: 'other-endpoint' })).toBe(false);
   });
 
   it('admits exactly 1 concurrent probe for a persisted legacy unscoped entry and scrubs URL path tenant tokens from BOTH scope and message', () => {

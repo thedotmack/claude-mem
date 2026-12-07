@@ -17,8 +17,14 @@ import {
   paidSendOutcomeOf,
 } from './provider-errors.js';
 
+// Bounds the CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS list read from settings, so a pasted list cannot make every
+// refusal walk an unbounded candidate set; extra ids are dropped with a warning.
 export const MAX_FALLBACK_MODELS = 8;
+// Bounds the in-memory target-cooldown map (endpoint x model x key pool). Expired entries go first; when every
+// entry is still active, the one closest to expiry is dropped with a warning, never silently.
 export const MAX_TARGET_COOLDOWNS = 64;
+// Hops inside one query(): each hop is another full request inside the same perAttemptTimeoutMs, so this caps the
+// worst-case added latency of one observation at three extra unpaid refusals.
 export const MAX_FAILOVER_HOPS = 3;
 
 export interface FailoverTargetConfig {
@@ -85,6 +91,8 @@ function parseKeyList(single: string | undefined, multi: string | undefined): st
   return out;
 }
 
+let lastWarnedFallbackModelList: string | null = null;
+
 export function parseOpenAICompatFallbackModels(raw: string | undefined, primaryModel?: string): string[] {
   if (!raw) return [];
   const primary = primaryModel?.trim() ?? '';
@@ -93,9 +101,15 @@ export function parseOpenAICompatFallbackModels(raw: string | undefined, primary
   for (const part of raw.split(/[\n,]/)) {
     const id = part.trim();
     if (!id || id === primary || seen.has(id)) continue;
+    if (out.length >= MAX_FALLBACK_MODELS) {
+      if (lastWarnedFallbackModelList !== raw) {
+        lastWarnedFallbackModelList = raw;
+        logger.warn('SDK', `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS lists more than ${MAX_FALLBACK_MODELS} models (MAX_FALLBACK_MODELS); using the first ${MAX_FALLBACK_MODELS}`, { ignored: id });
+      }
+      break;
+    }
     seen.add(id);
     out.push(id);
-    if (out.length >= MAX_FALLBACK_MODELS) break;
   }
   return out;
 }
@@ -165,12 +179,25 @@ export function armFailoverTargetCooldown(
   if (targetCooldowns.has(key)) {
     targetCooldowns.delete(key);
   }
-  targetCooldowns.set(key, { untilMs: nowMs + durationMs, kind });
-  while (targetCooldowns.size > MAX_TARGET_COOLDOWNS) {
-    const oldest = targetCooldowns.keys().next().value;
-    if (oldest === undefined) break;
-    targetCooldowns.delete(oldest);
+  if (targetCooldowns.size >= MAX_TARGET_COOLDOWNS) {
+    for (const [existingKey, entry] of [...targetCooldowns.entries()]) {
+      if (entry.untilMs <= nowMs) targetCooldowns.delete(existingKey);
+    }
   }
+  if (targetCooldowns.size >= MAX_TARGET_COOLDOWNS) {
+    let soonestKey: string | undefined;
+    let soonestUntil = Infinity;
+    for (const [existingKey, entry] of targetCooldowns) {
+      if (entry.untilMs < soonestUntil) { soonestUntil = entry.untilMs; soonestKey = existingKey; }
+    }
+    if (soonestKey !== undefined) {
+      targetCooldowns.delete(soonestKey);
+      logger.warn('SDK', `OpenAI-compatible failover has ${MAX_TARGET_COOLDOWNS} active target cooldowns (MAX_TARGET_COOLDOWNS); dropped the one closest to expiry`, {
+        remainingMs: soonestUntil - nowMs,
+      });
+    }
+  }
+  targetCooldowns.set(key, { untilMs: nowMs + durationMs, kind });
 }
 
 export function getFailoverTargetCooldown(

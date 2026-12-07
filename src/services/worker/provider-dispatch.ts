@@ -554,10 +554,14 @@ const quotaNoticeResolution: QuotaFallbackResolver = (held, nowMs, activeHolds) 
 // cooldown in observer-health.json. See setQuotaFallbackResolver for why the
 // answer is injected from here rather than imported there.
 setQuotaFallbackResolver(quotaNoticeResolution);
+// Cooldowns for openai-compatible and openrouter are scoped by endpoint and model, except on the cmem gateway: its
+// quota and key holds are account-wide, so they stay provider-wide exactly as before scoping existed. A model change
+// must not lift the gateway's breaker.
 setProviderScopeResolver((provider, ctx) => {
   if (provider === 'openai-compatible') {
     const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
     const cfg = resolveScopeOpenAICompatConfig(paths.settings(), ctx);
+    if (isCmemGatewayUrl(cfg.apiUrl)) return undefined;
     const ep = normalizeEndpointForScope(cfg.apiUrl);
     const model = (cfg.model ?? '').trim().toLowerCase();
     const failoverFp = buildFailoverScopeFingerprint(settings, cfg.model);
@@ -569,6 +573,7 @@ setProviderScopeResolver((provider, ctx) => {
   }
   if (provider === 'openrouter') {
     const cfg = resolveOpenRouterConfig();
+    if (isCmemGatewayUrl(cfg.apiUrl)) return undefined;
     const ep = normalizeEndpointForScope(cfg.apiUrl);
     const model = (cfg.model ?? '').trim().toLowerCase();
     return {
