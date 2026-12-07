@@ -71,6 +71,25 @@ export function settingsFixtureHtml(): string {
   return '<style>' + readViewerTemplateStyles() + '</style><div id="root"></div><script src="/fixture.js"></script>';
 }
 
+/**
+ * GET /api/settings/metadata as the worker answers it for these saved settings. The settings fields stay disabled until
+ * it loads, so any page test that opens Memory settings serves it.
+ */
+export function settingsMetadataResponse(settings: object | (() => Response | Promise<Response>) = {}): Response {
+  const defaults = SettingsDefaultsManager.getAllDefaults();
+  const configured = (key: string) => typeof settings !== 'function' && Boolean(Object.getOwnPropertyDescriptor(settings, key)?.value);
+  return Response.json({
+    defaults: Object.fromEntries(SETTING_KEYS.filter(key => !SETTINGS_SCHEMA[key].secret).map(key => [key, defaults[key]])),
+    envOverriddenKeys: [],
+    fileOnlyKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].fileOnly),
+    restartRequiredKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].restart),
+    restartPendingKeys: [],
+    configuredSecretKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret && configured(key)),
+    clearableSecretKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret && !SETTINGS_SCHEMA[key].fileOnly && configured(key)),
+    remainingSecretKeys: [],
+  });
+}
+
 export function serveSettingsFixture(options: {
   settings: object | (() => Response | Promise<Response>);
   post: (request: Request) => Response | Promise<Response>;
@@ -94,18 +113,7 @@ export function serveSettingsFixture(options: {
     if (path === '/api/projects') return Response.json(options.projects ?? { projects: [], sources: [], projectsBySource: {} });
     const response = await options.route?.(request);
     if (response) return response;
-    if (path === '/api/settings/metadata') return Response.json({
-      defaults: Object.fromEntries(SETTING_KEYS.filter(key => !SETTINGS_SCHEMA[key].secret).map(key => [key, defaults[key]])),
-      envOverriddenKeys: [],
-      fileOnlyKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].fileOnly),
-      restartRequiredKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].restart),
-      restartPendingKeys: [],
-      configuredSecretKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret && typeof options.settings !== 'function'
-        && Boolean(Object.getOwnPropertyDescriptor(options.settings, key)?.value)),
-      clearableSecretKeys: SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret && !SETTINGS_SCHEMA[key].fileOnly
-        && typeof options.settings !== 'function' && Boolean(Object.getOwnPropertyDescriptor(options.settings, key)?.value)),
-      remainingSecretKeys: [],
-    });
+    if (path === '/api/settings/metadata') return settingsMetadataResponse(options.settings);
     if (path === '/api/chroma/status') return Response.json({ status: 'disabled' satisfies ChromaStatus });
     return new Response(html, { headers: { 'Content-Type': 'text/html' } });
   } });
