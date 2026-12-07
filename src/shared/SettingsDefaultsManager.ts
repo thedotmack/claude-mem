@@ -764,9 +764,8 @@ export class SettingsDefaultsManager {
     // How observation facts enter the vector index. 'separate' keeps the
     // historical one-document-per-fact shape; 'joined' embeds one document for
     // all of a row's facts; 'off' leaves them out and indexes the narrative and
-    // other fields. Changing it re-indexes rows as they are synced, but does not
-    // remove documents written under the previous mode: rebuild the collection
-    // to reclaim that space (#6818).
+    // other fields. Changing it rebuilds the collection from SQLite once, at
+    // the next worker start, so the old documents go away (#6818).
     CLAUDE_MEM_CHROMA_FACT_MODE: 'separate',
     // The server's search by meaning (pgvector): it embeds every observation
     // in process, existing rows in the background at startup. 'true'

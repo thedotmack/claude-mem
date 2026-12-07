@@ -1,7 +1,15 @@
 
 import { ChromaMcpManager } from './ChromaMcpManager.js';
 import { withinSearchBudget } from './chroma-search-budget.js';
-import { ChromaSyncState, ProjectWatermarks, type PendingRowDelete } from './ChromaSyncState.js';
+import {
+  CHROMA_FACT_MODES,
+  ChromaSyncState,
+  DEFAULT_CHROMA_FACT_MODE,
+  parseChromaFactMode,
+  ProjectWatermarks,
+  type ChromaFactMode,
+  type PendingRowDelete,
+} from './ChromaSyncState.js';
 import { isQueuedChromaRowDelete, runOnChromaRowCleanupLane } from './chroma-row-cleanup.js';
 import { parseStringListField } from './string-list-field.js';
 import { ParsedObservation, ParsedSummary } from '../../sdk/parser.js';
@@ -218,18 +226,24 @@ const CHROMA_MCP_EMBEDDING_FUNCTIONS: ReadonlySet<string> = new Set([
 
 // Observation facts are indexed one document per fact by default. 'joined'
 // combines them into one document and 'off' leaves them out, so a large history
-// can keep semantic search with a much smaller index (#6818). Changing the mode
-// does not delete documents written under the previous mode; a collection
-// rebuild is the documented way to reclaim that space.
-const CHROMA_FACT_MODES: ReadonlySet<string> = new Set(['separate', 'joined', 'off']);
-type ChromaFactMode = 'separate' | 'joined' | 'off';
-const DEFAULT_CHROMA_FACT_MODE: ChromaFactMode = 'separate';
+// can keep semantic search with a much smaller index (#6818). A change rebuilds
+// the collection once (see ChromaSync.applyFactModeChange).
 const CHROMA_FACT_MODE_SETTING = 'CLAUDE_MEM_CHROMA_FACT_MODE';
 
-function resolveChromaFactMode(raw: unknown): ChromaFactMode {
-  if (typeof raw !== 'string') return DEFAULT_CHROMA_FACT_MODE;
-  const value = raw.trim().toLowerCase();
-  return CHROMA_FACT_MODES.has(value) ? value as ChromaFactMode : DEFAULT_CHROMA_FACT_MODE;
+/** The configured fact mode; an unknown value warns and uses the default. */
+function readConfiguredFactMode(): ChromaFactMode {
+  const raw = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)[CHROMA_FACT_MODE_SETTING];
+  const mode = parseChromaFactMode(raw);
+  if (mode !== null) return mode;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    logger.warn('CHROMA_SYNC', 'Invalid observation fact mode; using the default', {
+      setting: CHROMA_FACT_MODE_SETTING,
+      value: raw,
+      allowed: CHROMA_FACT_MODES,
+      default: DEFAULT_CHROMA_FACT_MODE
+    });
+  }
+  return DEFAULT_CHROMA_FACT_MODE;
 }
 
 // Chroma's error for an HNSW segment that can no longer apply its write-ahead
@@ -864,19 +878,10 @@ export class ChromaSync {
 
     ChromaSyncState.markAllForRebuild();
     try {
-      try {
-        await chromaMcp.callTool('chroma_delete_collection', {
-          collection_name: this.collectionName
-        });
-      } catch (error) {
-        // A lost reply or a deadline leaves the delete's outcome unknown, and
-        // the manager never replays a delete. One listing decides: gone means
-        // the delete landed. Still listed, or no usable listing, counts as a
-        // failed attempt against MAX_FAILED_DROP_ATTEMPTS below, and the
-        // restarted sweep retries the drop on the next corrupt batch.
-        if (!(error instanceof ChromaDeleteOutcomeUnknownError)) throw error;
-        if (await this.isCollectionListed(chromaMcp)) throw error;
-      }
+      // A delete that fails, or whose outcome stays unknown, counts as a failed
+      // attempt against MAX_FAILED_DROP_ATTEMPTS below, and the restarted
+      // sweep retries the drop on the next corrupt batch.
+      await this.deleteCollection(chromaMcp);
 
       ChromaSync.droppedCollections.add(this.collectionName);
       ChromaSync.corruptSegmentBatches.delete(this.collectionName);
@@ -900,8 +905,26 @@ export class ChromaSync {
   }
 
   /**
-   * One complete, unpaginated listing after a delete whose outcome is unknown.
-   * Throws when no usable listing comes back, so the drop counts as failed.
+   * Delete this collection. Resolves only when the delete landed: a lost reply
+   * or a deadline leaves its outcome unknown, and the manager never replays a
+   * delete, so one listing decides. Gone means the delete landed; still
+   * listed, or no usable listing, rethrows.
+   */
+  private async deleteCollection(chromaMcp: ChromaMcpManager): Promise<void> {
+    try {
+      await chromaMcp.callTool('chroma_delete_collection', {
+        collection_name: this.collectionName
+      });
+    } catch (error) {
+      if (!(error instanceof ChromaDeleteOutcomeUnknownError)) throw error;
+      if (await this.isCollectionListed(chromaMcp)) throw error;
+    }
+  }
+
+  /**
+   * One complete, unpaginated listing: after a delete whose outcome is
+   * unknown, or before a fact-mode rebuild. Throws when no usable listing
+   * comes back, so neither caller acts on a guess.
    */
   private async isCollectionListed(chromaMcp: ChromaMcpManager): Promise<boolean> {
     let names: unknown;
@@ -909,13 +932,13 @@ export class ChromaSync {
       names = await chromaMcp.callTool('chroma_list_collections', {});
     } catch (error) {
       throw new ChromaUnavailableError(
-        'Could not verify collection deletion after an ambiguous response',
+        'Could not list Chroma collections',
         error instanceof Error ? error : undefined
       );
     }
     if (!Array.isArray(names) || !names.every((name: unknown) => typeof name === 'string')) {
       throw new ChromaUnavailableError(
-        'Could not verify collection deletion after an ambiguous response: unexpected chroma_list_collections reply'
+        'Could not list Chroma collections: unexpected chroma_list_collections reply'
       );
     }
     return names.includes(this.collectionName);
@@ -939,18 +962,8 @@ export class ChromaSync {
   }
 
   private resolveFactMode(): ChromaFactMode {
-    if (this.factMode !== null) return this.factMode;
-    const raw = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)[CHROMA_FACT_MODE_SETTING];
-    const mode = resolveChromaFactMode(raw);
-    if (raw && raw.trim() && !CHROMA_FACT_MODES.has(raw.trim().toLowerCase())) {
-      logger.warn('CHROMA_SYNC', 'Invalid observation fact mode; using the default', {
-        setting: CHROMA_FACT_MODE_SETTING,
-        value: raw,
-        default: DEFAULT_CHROMA_FACT_MODE
-      });
-    }
-    this.factMode = mode;
-    return mode;
+    this.factMode ??= readConfiguredFactMode();
+    return this.factMode;
   }
 
   private formatObservationDocs(obs: StoredObservation): ChromaDocument[] {
@@ -1912,11 +1925,12 @@ export class ChromaSync {
 
     const rebuilding = ChromaSyncState.isRebuildPending(project);
     if (rebuilding) {
-      // This project's documents went with a dropped corrupt collection
-      // (#3202). Start from zero: live writes may have bumped its watermark
-      // since the drop, and that must not hide older rows from the rebuild.
+      // This project's documents went with a dropped collection (corrupt,
+      // #3202, or a fact-mode change, #6818). Start from zero: live writes may
+      // have bumped its watermark since the drop, and that must not hide older
+      // rows from the rebuild.
       ChromaSyncState.resetForRebuild(project);
-      logger.info('CHROMA_SYNC', 'Rebuilding project from SQLite after a corrupt collection was dropped', { project });
+      logger.info('CHROMA_SYNC', 'Rebuilding project from SQLite after the collection was dropped', { project });
     }
     const watermarks = ChromaSyncState.get(project);
 
@@ -2760,6 +2774,7 @@ export class ChromaSync {
       if (recoveryDrain) {
         await recoveryDrain;
       }
+      await ChromaSync.applyFactModeChange();
       for (;;) {
         const generation = ChromaSync.collectionGeneration;
         const completed = await ChromaSync.sweepAllProjects(store, generation);
@@ -2779,6 +2794,56 @@ export class ChromaSync {
       }
     } finally {
       ChromaSync.backfillInProgress = false;
+    }
+  }
+
+  /**
+   * Make a changed CLAUDE_MEM_CHROMA_FACT_MODE apply to the rows already
+   * indexed (#6818). The mode only shapes documents as they are written, and
+   * rows already indexed are not written again, so the old documents would
+   * stay. Deleting them in place would not shrink the index either: Chroma's
+   * HNSW file keeps deleted slots until the collection is rebuilt. So a change
+   * takes the corrupt-collection path (#3202): every project is flagged for a
+   * rebuild from zero, the collection is deleted, and the sweep that follows
+   * re-indexes every row from SQLite in the new shape, paced like any
+   * backfill.
+   *
+   * No recorded mode counts as the default, so an install that never changed
+   * the mode never rebuilds. The new mode is recorded only after the delete
+   * landed (or there was no collection to delete); if anything fails, the
+   * next worker start tries again.
+   */
+  private static async applyFactModeChange(): Promise<void> {
+    if (shutdownBegan()) return;
+    const configured = readConfiguredFactMode();
+    const applied = ChromaSyncState.getAppliedFactMode() ?? DEFAULT_CHROMA_FACT_MODE;
+    if (configured === applied) return;
+
+    const sync = new ChromaSync('claude-mem');
+    const chromaMcp = ChromaMcpManager.getInstance();
+    logger.info('CHROMA_SYNC', 'Observation fact mode changed; rebuilding the collection from SQLite', {
+      collection: sync.collectionName,
+      from: applied,
+      to: configured
+    });
+    try {
+      if (await sync.isCollectionListed(chromaMcp)) {
+        ChromaSyncState.markAllForRebuild();
+        try {
+          await sync.deleteCollection(chromaMcp);
+        } finally {
+          // As with a corrupt drop, the delete may have landed even when the
+          // call rejected, so no instance may keep writing into it.
+          ChromaSync.collectionGeneration += 1;
+        }
+      }
+      ChromaSyncState.recordAppliedFactMode(configured);
+    } catch (error) {
+      logger.error('CHROMA_SYNC', 'Could not rebuild the collection for the changed observation fact mode; the next worker start tries again', {
+        collection: sync.collectionName,
+        from: applied,
+        to: configured
+      }, error instanceof Error ? error : new Error(String(error)));
     }
   }
 
