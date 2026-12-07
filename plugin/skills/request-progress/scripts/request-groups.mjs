@@ -506,11 +506,6 @@ var init_paths = __esm({
 // src/utils/logger.ts
 import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync2, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
 import { dirname as dirname3, join as join6 } from "path";
-function parseLogLevel(value) {
-  const name = (value || "INFO").toString().toUpperCase();
-  const level = LogLevel[name];
-  return typeof level === "number" ? level : 1 /* INFO */;
-}
 function escapeLineBreaks(value) {
   return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
 }
@@ -617,7 +612,8 @@ var init_logger = __esm({
             const settingsPath = paths.settings();
             if (existsSync5(settingsPath)) {
               const settings2 = settingsTarget(readJsonFileWithBom(settingsPath));
-              this.level = parseLogLevel(settings2.CLAUDE_MEM_LOG_LEVEL);
+              const envLevel = (settings2.CLAUDE_MEM_LOG_LEVEL || "INFO").toString().toUpperCase();
+              this.level = LogLevel[envLevel] ?? 1 /* INFO */;
             } else {
               this.level = 1 /* INFO */;
             }
