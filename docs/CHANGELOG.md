@@ -4,6 +4,65 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.2.6] - 2026-12-07
+
+## Critical fixes
+
+- **Observations are saved again on older databases** (#6837, thanks @nanami7777777; reported in #6836). Databases created before the observation types grew still had a `CHECK` that allowed only six types, so every `security_alert`, `security_note` and `sensitive` observation failed to insert. Migration v79 rebuilds the `observations` table without that constraint, copies every column and recreates its indexes and triggers.
+- **Hooks send the local API token when the data dir is set in settings** (#6846, thanks @nanami7777777; reported in #6845). If `CLAUDE_MEM_DATA_DIR` was set in `~/.claude-mem/settings.json` rather than the environment, hooks looked for the token in the wrong file and every worker request got 401. The token and remote-host opt-in are now read from the worker's own data-dir settings file, once per process.
+- **OpenAI-compatible models that reject `temperature` work** (#6833, thanks @nanami7777777; reported in #6832). Models such as fixed-temperature reasoning models, and Claude models behind LiteLLM, answer 400 to `temperature: 0.3`. claude-mem now recognizes that refusal (including LiteLLM's `does not support parameters: ['temperature']`), resends once without the field, and remembers it per endpoint and model for observations, Work View summaries and agent steps.
+- **SessionStart installs missing plugin dependencies** (#6777, thanks @xixi-box; reported in #6776). When a plugin version folder was missing its dependencies, the SessionStart self-heal now runs the Setup installer, at most once per version folder, guarded by an exclusive marker so a failing or hanging install blocks only one session start and two sessions never install at once.
+- **`backup-setup` skill no longer crashes skill loaders** (#6804, thanks @nanami7777777; reported in #6803). Its unquoted `argument-hint: [setup|restore|status]` was parsed as a YAML array, which crashed clients that expect a string. The hint is now quoted.
+
+## Also in this release
+
+### Fixes
+
+- Worker: strip Windows backslash project paths in pagination (#6883, @rtmalikian); prevent automatic downgrades during version recycle (#6785, @liuyinchu); give the detached auto-update hop its own exit budget (#6885, @maxmad64bis).
+- Search: rank prompt search by BM25 relevance (#6816, @shaojunying); reserve the prompt deadline for scoped keyword fallback (#6856, @POWDER-RANGER); scope `obs_type` to observations (#6873, @nanami7777777); scope `/api/search/observations` through project read keys (#6844, @xinxuxin); sort supplemented partial pages by date when no order is given (#6805, @Sinfinal); substring matching for CJK terms on Postgres BM25 (#6852, @nanami7777777); shallow recall keeps each record's creation time, including legacy Unix-second timestamps (#6886).
+- Smart read and search: unfold native declaration source ranges (#6843), match C++ scoped symbol queries (#6860), keep Ruby, Swift and Scala special method names (#6842) and C++ conversion operators (#6840) (@Afloat16).
+- Windows: quote cmd.exe arguments for the bun shim (#6824) and SDK observer spawns (#6825), resolve the Antigravity 8.3 short path safely (#6773) (@DeryFerd); compare real paths with on-disk casing in skills (#6808, @adembilge).
+- Security hardening: require `wss://` for remote realtime grants (#6823), run `sqlite3` via `execFile` in bug reports (#6826), refuse redirects from the media cloud API (#6798), bound the Codex answer-file read (#6797), pin the Claude workflow's third-party action (#6774) (@DeryFerd).
+- Sync: keep a push pending when the epoch changes in flight (#6853) and compare `pendingUpload` in My Work sync (#6851) (@nanami7777777).
+- Redaction: read custom patterns saved as a JSON array (#6781, @chuenchen309); compile custom patterns once and warn once per bad pattern (#6790, @ZedingZhang).
+- Imports and capture: canonicalize history-import workspace paths (#6806, @Sinfinal); scope Codex prompts to the current turn's workspace (#6857, @Afloat16); keep complete Markdown deliverable paths from Codex transcripts, including Windows drive paths (#6877, @Afloat16); resolve the memory ingest source from the repository root (#6872, @nanami7777777); stop recording failed Gemini replace and read_file calls as file evidence (#6847, @xinxuxin); qualify failed tool calls across Pi and DSH (#6782, @maxmad64bis).
+- Also: timeline report uses the active installation database (#6854, @POWDER-RANGER); order selected memories by normalized dates (#6859), cost-report snapshot and export fixes (#6831, #6830), Unicode single-character project globs (#6839) (@Afloat16); SessionStart lists the two oldest summaries oldest first (#6867, @xinxuxin); installers bake the runtime behind a PATH-only bun on POSIX (#6784, @firrae); iMessage observer quarantines a corrupt state file (#6799), OpenClaw escapes Markdown in notifications (#6801), `.env` quoting (#6772), SQLite `/v1/info` drops `authMode` (#6796), Cowork settings path HOME fallback (#6800) (@DeryFerd); MCP declares worker filters and rejects projectId-only recall (#6791, @GGGODLIN); hook stdin is parsed only when a chunk can complete the JSON (#6789, @ZedingZhang).
+
+### Features
+
+- Kiro hook capture integration (#6792, @rochafialvin).
+- Japanese localization for the viewer, settings, setup and My Work (#6809, @ojungo69).
+- OpenAI-compatible generation provider for the server (#6880), shared chat-completions helpers (#6879), unified OpenRouter base URL and doctor checks (#6878), OpenCode validation guidance (#6778) and work state across compaction (#6811) (@maxmad64bis).
+- RuAPI (#6875, @RuAPI-ai) and Nodecode (#6783, @ThomShark) presets for the OpenAI-compatible provider.
+- Tunable observation-fact granularity for Chroma indexing (#6819, @xixi-box).
+- One-command organization-wide Devin setup (#6813) and custom Bun installs in Devin cloud hooks (#6812).
+- Work View shows the $99 annual Cloud Sync trial upgrade (#6881); the website's trial code reaches cmem.ai at sign-in (#6829, @ajsai47).
+
+### Docs
+
+- OpenHands Agent Canvas recall guide (#6793, @GGGODLIN) and `get_observations` project note (#6884); Windows-compatible skill diagnostics (#6855, @POWDER-RANGER); real worker log file name and removed `/api/sessions/complete` route (#6866, #6865, @kevinWangSheng).
+
+Thanks to every contributor in this release.
+
+## [17.2.5] - 2026-12-07
+
+### Cloud Sync trial signup
+
+- Start the 30-day, card-free Cloud Sync trial independently of connecting a computer. If the device handoff fails, the installer offers a direct account signup link instead of losing the trial selection (#6869).
+- Keep the independent trial link available during browser setup, with a mobile-sized touch target. Respect telemetry consent when carrying optional setup attribution. Device approval, annual checkout and existing entitlements remain separate.
+
+## Onboarding
+
+- Restore the pre-November 29 onboarding screens and Cloud Sync checkout presentation, while keeping the new My Work viewer, existing card-free trial terms, and later setup recovery fixes.
+- Preserve browser URL validation and the Windows shell-injection fix.
+
+## [17.2.4] - 2026-12-04
+
+## Onboarding
+
+- Restore the pre-November 29 onboarding screens and Cloud Sync checkout presentation, while keeping the new My Work viewer, existing card-free trial terms, and later setup recovery fixes.
+- Preserve browser URL validation and the Windows shell-injection fix.
+
 ## [17.2.3] - 2026-12-04
 
 ## Critical fix
