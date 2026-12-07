@@ -1348,7 +1348,8 @@ export class ClaudeProvider {
             contentSessionId: context.contentSessionId,
             project: context.project,
             model: modelId,
-            env: isolatedEnv,
+            // A one-turn prompt has no subsequent turn to reuse its cache.
+            env: { ...isolatedEnv, DISABLE_PROMPT_CACHING: '1' },
             pathToClaudeCodeExecutable: claudePath,
             abortController: controller,
             // Same thinking policy as the generation path (#4732): the
