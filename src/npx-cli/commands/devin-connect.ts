@@ -3,6 +3,14 @@ import { parseArgs } from 'node:util';
 import { npmPackagePluginDirectory } from '../utils/paths.js';
 import { DevinProvisioner, readDevinPlugin } from './devin-cloud-provision.js';
 
+// How long `connect` waits for Devin's snapshot build before it stops waiting,
+// says the build is still running and exits 2; the build itself continues.
+// Not measured: a ceiling for an interactive command, not a build-time estimate.
+const BUILD_WAIT_MS = 10 * 60_000;
+// Gap between build-status polls, to keep the wait to at most 60 Devin API calls.
+const BUILD_POLL_INTERVAL_MS = 10_000;
+const DEVIN_CONNECT_PREVIEW_NOTICE = 'Preview: this command follows Devin\'s published API schema and has not yet been verified against a live Devin organization. The manual setup in the Devin integration docs is the verified path.';
+
 export const DEVIN_CONNECT_HELP = 'npx claude-mem devin connect [--org <org-id>] [--dry-run] [--yes] [--no-wait]\n' +
   'Install Claude-Mem in an entire Devin organization, including Bots and child agents.\n' +
   'Use an organization-scoped Devin API key and a shared Claude-Mem account.\n' +
@@ -50,6 +58,7 @@ export async function runDevinConnect(argv: string[]): Promise<number> {
     if (!key) return 1;
     const provisioner = new DevinProvisioner(key);
     const plan = await provisioner.plan(readDevinPlugin(npmPackagePluginDirectory()), values.org || process.env.DEVIN_ORG_ID);
+    console.log(DEVIN_CONNECT_PREVIEW_NOTICE);
     console.log('Organization: ' + plan.orgId);
     console.log('Claude-Mem version: ' + plan.plugin.version);
     console.log(plan.secretExists ? 'Reusing the existing organization Cloud Sync secret.' : 'A new shared Cloud Sync secret will be added.');
@@ -74,9 +83,9 @@ export async function runDevinConnect(argv: string[]): Promise<number> {
     if (!build.build_id) throw new Error('Devin did not return a build ID. Check the Environment page.');
     console.log('Devin build: ' + build.build_id);
     if (!values['no-wait']) {
-      const deadline = Date.now() + 10 * 60_000;
+      const deadline = Date.now() + BUILD_WAIT_MS;
       while (['pending', 'running'].includes(build.status) && Date.now() < deadline) {
-        await new Promise(resolve => setTimeout(resolve, 10_000));
+        await new Promise(resolve => setTimeout(resolve, BUILD_POLL_INTERVAL_MS));
         build = await provisioner.buildStatus(plan.orgId, build.build_id);
       }
     }

@@ -8,6 +8,18 @@ import { join } from 'node:path';
 import { isMap, parseDocument } from 'yaml';
 
 const API = 'https://api.devin.ai';
+// Bounds on calls to Devin and cmem.ai. Neither service documents a client
+// timeout, and none of these values comes from a measurement: each exists so a
+// setup that stops answering fails loudly with a retry message instead of
+// hanging the shell.
+// One Devin API call (JSON). Writes such as the plugin upload are the slowest.
+const DEVIN_API_TIMEOUT_MS = 60_000;
+// One small download or validation request (presigned blueprint, cmem.ai key check).
+const SMALL_REQUEST_TIMEOUT_MS = 30_000;
+// Loop protection for a list endpoint whose cursor never ends: 1000 pages of
+// 100 items is far beyond any organization's secrets or plugin bundles, so
+// hitting it means a broken cursor and the listing throws instead of spinning.
+const MAX_LIST_PAGES = 1000;
 export const SYNC_SECRET = 'CLAUDE_MEM_CLOUD_SYNC_TOKEN';
 const MARKER_START = '# BEGIN CLAUDE-MEM DEVIN MANAGED';
 const MARKER_END = '# END CLAUDE-MEM DEVIN MANAGED';
@@ -121,7 +133,7 @@ export class DevinProvisioner {
         headers: { Authorization: 'Bearer ' + this.key, 'Content-Type': 'application/json' },
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: 'error',
-        signal: AbortSignal.timeout(60_000),
+        signal: AbortSignal.timeout(DEVIN_API_TIMEOUT_MS),
       });
     } catch {
       throw new Error('Could not reach Devin API (' + method + ' ' + path.split('?')[0] + '). Retry when connected.');
@@ -146,7 +158,7 @@ export class DevinProvisioner {
       if (!page.end_cursor || cursors.has(page.end_cursor)) throw new Error('Invalid Devin pagination cursor.');
       cursor = page.end_cursor;
       cursors.add(cursor);
-    } while (cursors.size < 1000);
+    } while (cursors.size < MAX_LIST_PAGES);
     throw new Error('Devin listing exceeded its safety bound.');
   }
 
@@ -155,7 +167,7 @@ export class DevinProvisioner {
     try {
       if (new URL(url).protocol !== 'https:') throw new Error();
       // Presigned downloads do not need (and must not receive) the Devin API key.
-      const response = await this.transport(url, { redirect: 'error', signal: AbortSignal.timeout(30_000) });
+      const response = await this.transport(url, { redirect: 'error', signal: AbortSignal.timeout(SMALL_REQUEST_TIMEOUT_MS) });
       if (!response.ok) throw new Error();
       return await response.text();
     } catch { throw new Error('Could not download existing Devin blueprint.'); }
@@ -201,7 +213,7 @@ export class DevinProvisioner {
       try {
         response = await this.transport('https://cmem.ai/api/pro/validate-setup', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ setup_token: syncKey }), redirect: 'error', signal: AbortSignal.timeout(30_000),
+          body: JSON.stringify({ setup_token: syncKey }), redirect: 'error', signal: AbortSignal.timeout(SMALL_REQUEST_TIMEOUT_MS),
         });
       } catch { throw new Error('Could not validate Cloud Sync account. No credentials were saved.'); }
       if (!response.ok) throw new Error('Cloud Sync key was not accepted (HTTP ' + response.status + '). No credentials were saved.');
