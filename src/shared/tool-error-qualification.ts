@@ -43,7 +43,9 @@ function parsePlainObject(raw: unknown): Record<string, unknown> | null {
 }
 
 function readPositiveInteger(value: unknown): number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : 0;
+  // Safe integers only: the SQLite predicate applies the same ceiling so the
+  // filter and the projection accept exactly the same rows.
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : 0;
 }
 
 /**
@@ -51,16 +53,27 @@ function readPositiveInteger(value: unknown): number {
  * tool-error qualification (`is_error: true`, non-empty `validationIssues`
  * array, or positive integer `validationIssueCount`). Fails closed on NULL,
  * malformed JSON, non-object JSON, or stringified booleans.
+ *
+ * JSON numbers such as `1.0` or `1e2` are stored as SQLite REAL values but are
+ * integral in JavaScript; they count as a positive integer when they compare
+ * equal to their integer cast. The `Number.MAX_SAFE_INTEGER` ceiling mirrors
+ * `Number.isSafeInteger` in the projector.
  */
 export function toolErrorMetadataSqlPredicate(tableAlias: string): string {
   const col = `${tableAlias}.metadata`;
+  const count = `json_extract(${col}, '$.validationIssueCount')`;
   return `(
     json_valid(${col})
     AND json_type(${col}) = 'object'
     AND (
       (json_type(${col}, '$.is_error') = 'true' AND json_extract(${col}, '$.is_error') = 1)
       OR (json_type(${col}, '$.validationIssues') = 'array' AND json_array_length(${col}, '$.validationIssues') > 0)
-      OR (json_type(${col}, '$.validationIssueCount') = 'integer' AND json_extract(${col}, '$.validationIssueCount') > 0)
+      OR (
+        json_type(${col}, '$.validationIssueCount') IN ('integer', 'real')
+        AND ${count} > 0
+        AND ${count} <= ${Number.MAX_SAFE_INTEGER}
+        AND CAST(${count} AS INTEGER) = ${count}
+      )
     )
   )`;
 }
@@ -74,9 +87,8 @@ export function projectToolErrorQualification(metadata: unknown): ToolErrorQuali
   const record = parsePlainObject(metadata);
   if (!record) return { ...NO_TOOL_ERROR };
 
-  const validationIssueCount = Array.isArray(record.validationIssues)
-    ? record.validationIssues.length
-    : readPositiveInteger(record.validationIssueCount);
+  const issuesLength = Array.isArray(record.validationIssues) ? record.validationIssues.length : 0;
+  const validationIssueCount = issuesLength > 0 ? issuesLength : readPositiveInteger(record.validationIssueCount);
   const hasToolError = record.is_error === true || validationIssueCount > 0;
 
   return {
@@ -95,9 +107,8 @@ export function extractToolErrorQualificationFromToolResponse(
   const record = parsePlainObject(toolResponse);
   if (!record) return { ...NO_TOOL_ERROR };
 
-  const validationIssueCount = Array.isArray(record.validationIssues)
-    ? record.validationIssues.length
-    : readPositiveInteger(record.validationIssueCount);
+  const issuesLength = Array.isArray(record.validationIssues) ? record.validationIssues.length : 0;
+  const validationIssueCount = issuesLength > 0 ? issuesLength : readPositiveInteger(record.validationIssueCount);
   const hasToolError = record.is_error === true || record.isError === true || validationIssueCount > 0;
 
   return {
@@ -153,5 +164,35 @@ export function withToolErrorQualification(
     ...existing,
     is_error: true,
     ...(count > 0 ? { validationIssueCount: count } : {}),
+  });
+}
+
+/**
+ * Remove raw tool-error details from metadata destined for an export archive.
+ * Keeps unrelated keys (media refs, line anchors, provenance) and the
+ * privacy-safe qualification, but never copies validation issue messages or
+ * raw tool responses.
+ */
+export function sanitizeToolErrorMetadataForExport(metadata: string | null | undefined): string | null {
+  if (!metadata) return metadata ?? null;
+  const record = parsePlainObject(metadata);
+  if (!record) return metadata;
+  const hasToolErrorField = 'validationIssues' in record || 'is_error' in record
+    || 'validationIssueCount' in record || 'tool_response' in record;
+  if (!hasToolErrorField) return metadata;
+
+  const qualification = projectToolErrorQualification(record);
+  const {
+    validationIssues: _validationIssues,
+    tool_response: _toolResponse,
+    error: _error,
+    is_error: _isError,
+    validationIssueCount: _validationIssueCount,
+    ...rest
+  } = record;
+  return JSON.stringify({
+    ...rest,
+    ...(qualification.hasToolError ? { is_error: true } : {}),
+    ...(qualification.validationIssueCount > 0 ? { validationIssueCount: qualification.validationIssueCount } : {}),
   });
 }

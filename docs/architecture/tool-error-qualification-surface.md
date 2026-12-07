@@ -8,8 +8,8 @@ Observations generated from failed tool calls (or saved with tool-error metadata
 
 Every projected observation carries two additive fields:
 
-- `hasToolError: boolean` — `true` when `metadata.is_error === true`, when `metadata.validationIssues` is a non-empty array, or when `metadata.validationIssueCount` is a positive integer.
-- `validationIssueCount: number` — non-negative integer count of validation issues (`validationIssues.length` when present as an array, else positive integer `validationIssueCount`, else `0`).
+- `hasToolError: boolean` — `true` when `metadata.is_error === true`, when `metadata.validationIssues` is a non-empty array, or when `metadata.validationIssueCount` is a positive safe integer.
+- `validationIssueCount: number` — non-negative integer count of validation issues (`validationIssues.length` when present and non-empty, else positive safe integer `validationIssueCount`, else `0`).
 
 ### Privacy Invariant
 
@@ -17,7 +17,7 @@ Raw `validationIssues[].message`, raw `tool_response.error`, and tool argument v
 
 ### Fail-Closed Parsing
 
-`null`, `undefined`, empty strings, malformed JSON, JSON arrays/primitives, and non-boolean values such as `{ "is_error": "true" }` project to `{ hasToolError: false, validationIssueCount: 0 }` and never throw in TypeScript or SQLite.
+`null`, `undefined`, empty strings, malformed JSON, JSON arrays/primitives, and non-boolean values such as `{ "is_error": "true" }` project to `{ hasToolError: false, validationIssueCount: 0 }` and never throw in TypeScript or SQLite. A positive `validationIssueCount` must be a safe integer; integral JSON real encodings such as `1.0` or `1e2` are accepted, while fractional or unsafe counts are ignored.
 
 ## Write Path
 
@@ -27,9 +27,9 @@ The batch qualifies only when every observed tool call in it (every `observation
 
 ## Read & Filter Path
 
-- **SQLite predicate**: `toolErrorMetadataSqlPredicate(alias)` filters `hasToolError: true` using `json_valid`, `json_type`, `json_extract`, and `json_array_length` with zero schema migration and zero backfill.
-- **Single projection path**: `SessionSearch`, `SessionStore.getObservationsByIds`, and `PaginationHelper` all project `{ hasToolError, validationIssueCount }` through `projectToolErrorQualification`. Search projections and viewer feeds omit the raw `metadata` column; export callers of `getObservationsByIds` keep it (the projection is additive).
-- **HTTP query parameter**: `/api/search` accepts `hasToolError=true` (boolean or `'true'`) to restrict search results to observations with tool-error qualification.
+- **SQLite predicate**: `toolErrorMetadataSqlPredicate(alias)` filters `hasToolError: true` using `json_valid`, `json_type`, `json_extract`, and `json_array_length` with zero schema migration and zero backfill. It accepts the same integral counts as the projector, capped at `Number.MAX_SAFE_INTEGER`.
+- **Projection paths**: `SessionSearch` observation searches, `SessionStore.getObservationsByIds` search hydrations, and `PaginationHelper` feed rows all project `{ hasToolError, validationIssueCount }` through `projectToolErrorQualification`. Interactive search (`format=json`) and viewer feeds omit the raw `metadata` column; the explicit `format=export` export rehydrates it with raw tool-error details stripped, so media refs, line anchors, and provenance survive an export/import round-trip without exposing messages. `findByConcept` and `findByType` keep metadata for internal ingest callers, and `getObservationsByIds` keeps it unless `omitMetadata` is set.
+- **HTTP query parameter**: `/api/search` accepts `hasToolError=true` (query strings are strings; internal callers may pass a boolean). The filter applies to observation searches, including `/api/search/by-file`; sessions and prompts are not returned when it is set. The raw deep-search tier reports `not_applicable` with this filter.
 
 ## Viewer Surface
 

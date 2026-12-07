@@ -132,9 +132,9 @@ export function deriveObservationMetadata(
   observation: { files_read?: readonly string[]; files_modified?: readonly string[] },
   lineAnchors: ReadonlyArray<LineAnchor>,
   claimedMessages: ReadonlyArray<Pick<PendingMessage, 'type' | 'tool_response'>>,
+  batchError: ReturnType<typeof summarizeBatchToolErrorQualification> = summarizeBatchToolErrorQualification(claimedMessages),
 ): string | null {
   const anchors = lineAnchorsForObservation(observation, lineAnchors);
-  const batchError = summarizeBatchToolErrorQualification(claimedMessages);
   let metadata = anchors.length > 0 ? withLineAnchors(null, anchors) : null;
   if (batchError.hasToolError) {
     metadata = withToolErrorQualification(metadata, {
@@ -1139,8 +1139,11 @@ export async function processAgentResponse(
   const lineAnchors = storableObservations.length > 0
     ? captureLineAnchors(claimedMessages, session.sessionDbId, session.platformSource)
     : [];
+  // Summarize the batch once: every stored observation shares the same tool-error
+  // qualification, and re-parsing each tool_response per observation is wasted work.
+  const batchError = summarizeBatchToolErrorQualification(claimedMessages);
   const labeledObservations = storableObservations.map(({ attachments: _attachmentLabels, ...obs }) => {
-    const metadata = deriveObservationMetadata(obs, lineAnchors, claimedMessages);
+    const metadata = deriveObservationMetadata(obs, lineAnchors, claimedMessages, batchError);
     return {
       ...obs,
       agent_type: context.pendingAgentType,

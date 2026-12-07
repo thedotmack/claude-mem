@@ -17,6 +17,7 @@ import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
+import { sanitizeToolErrorMetadataForExport } from '../../shared/tool-error-qualification.js';
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
 import { epochMs } from '../../ui/epoch-ms.js';
@@ -815,7 +816,23 @@ export class SearchManager {
     }
 
     if (format === 'json' || format === 'export') {
-      if (!viewer) return { observations, sessions, prompts, totalResults, query: query || '' };
+      if (!viewer) {
+        // Interactive JSON search and the viewer omit the raw metadata column so
+        // tool-error messages never leave the worker. The explicit exporter is a
+        // full round-trip archive: rehydrate metadata (media refs, line anchors,
+        // provenance) for it, and only for it.
+        const exportedObservations = format === 'export'
+          ? this.sessionStore.getObservationsByIds(observations.map(observation => observation.id), { orderBy: 'relevance' })
+            .map(observation => {
+              const metadata = (observation as { metadata?: unknown }).metadata;
+              return {
+                ...observation,
+                metadata: sanitizeToolErrorMetadataForExport(typeof metadata === 'string' ? metadata : null),
+              };
+            })
+          : observations;
+        return { observations: exportedObservations, sessions, prompts, totalResults, query: query || '' };
+      }
 
       const rows = hydrateViewerSearchRows(this.sessionStore.db, { observations, sessions, prompts });
       let meaningSearch: MeaningSearchState | undefined;

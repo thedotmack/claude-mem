@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import {
   extractToolErrorQualificationFromToolResponse,
   projectToolErrorQualification,
+  sanitizeToolErrorMetadataForExport,
   summarizeBatchToolErrorQualification,
   withToolErrorQualification,
 } from '../../src/shared/tool-error-qualification.js';
@@ -67,6 +68,40 @@ describe('projectToolErrorQualification', () => {
       validationIssueCount: 0,
     });
     expect(projectToolErrorQualification({ validationIssueCount: 1.5 })).toEqual({
+      hasToolError: false,
+      validationIssueCount: 0,
+    });
+  });
+
+  it('falls back to a positive validationIssueCount when validationIssues is empty', () => {
+    expect(projectToolErrorQualification({ validationIssues: [], validationIssueCount: 2 })).toEqual({
+      hasToolError: true,
+      validationIssueCount: 2,
+    });
+    expect(projectToolErrorQualification({ is_error: false, validationIssues: [], validationIssueCount: 2 })).toEqual({
+      hasToolError: true,
+      validationIssueCount: 2,
+    });
+  });
+
+  it('accepts integral JSON real encodings and rejects unsafe or fractional counts', () => {
+    expect(projectToolErrorQualification('{"validationIssueCount":1.0}')).toEqual({
+      hasToolError: true,
+      validationIssueCount: 1,
+    });
+    expect(projectToolErrorQualification('{"validationIssueCount":1e2}')).toEqual({
+      hasToolError: true,
+      validationIssueCount: 100,
+    });
+    expect(projectToolErrorQualification({ validationIssueCount: Number.MAX_SAFE_INTEGER })).toEqual({
+      hasToolError: true,
+      validationIssueCount: Number.MAX_SAFE_INTEGER,
+    });
+    expect(projectToolErrorQualification({ validationIssueCount: Number.MAX_SAFE_INTEGER + 1 })).toEqual({
+      hasToolError: false,
+      validationIssueCount: 0,
+    });
+    expect(projectToolErrorQualification('{"validationIssueCount":1e300}')).toEqual({
       hasToolError: false,
       validationIssueCount: 0,
     });
@@ -158,5 +193,39 @@ describe('extractToolErrorQualificationFromToolResponse & summarizeBatchToolErro
   it('does not qualify a batch with no observed tool calls', () => {
     expect(summarizeBatchToolErrorQualification([])).toEqual({ hasToolError: false, validationIssueCount: 0 });
     expect(summarizeBatchToolErrorQualification([{ type: 'summarize' }])).toEqual({ hasToolError: false, validationIssueCount: 0 });
+  });
+});
+
+describe('sanitizeToolErrorMetadataForExport', () => {
+  it('keeps unrelated metadata keys and strips raw tool-error details', () => {
+    const sanitized = sanitizeToolErrorMetadataForExport(JSON.stringify({
+      cmem_line_anchors_v1: [{ path: 'src/app.ts', line: 3, text: 'export const ok = true;' }],
+      sourceFingerprint: 'note-revision',
+      is_error: true,
+      error: 'RAW_SECRET_ERROR',
+      tool_response: { error: 'RAW_SECRET_TOOL_RESPONSE' },
+      validationIssues: [{ path: 'cmd', code: 'invalid', message: 'RAW_SECRET_ISSUE' }],
+    }));
+
+    expect(sanitized).not.toBeNull();
+    expect(JSON.parse(sanitized!)).toEqual({
+      cmem_line_anchors_v1: [{ path: 'src/app.ts', line: 3, text: 'export const ok = true;' }],
+      sourceFingerprint: 'note-revision',
+      is_error: true,
+      validationIssueCount: 1,
+    });
+    expect(sanitized).not.toContain('RAW_SECRET');
+  });
+
+  it('leaves unrelated metadata byte-for-byte unchanged', () => {
+    const metadata = JSON.stringify({ cmem_media_v1: [{ id: 'm1' }], sourceFingerprint: 'rev' });
+    expect(sanitizeToolErrorMetadataForExport(metadata)).toBe(metadata);
+  });
+
+  it('fails closed on null, empty, or malformed metadata', () => {
+    expect(sanitizeToolErrorMetadataForExport(null)).toBeNull();
+    expect(sanitizeToolErrorMetadataForExport(undefined)).toBeNull();
+    expect(sanitizeToolErrorMetadataForExport('')).toBe('');
+    expect(sanitizeToolErrorMetadataForExport('{bad json')).toBe('{bad json');
   });
 });

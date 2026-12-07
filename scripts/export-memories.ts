@@ -101,8 +101,11 @@ export async function exportMemories(query: string, outputFile: string, project?
 
   const params = new URLSearchParams({
     query,
-    // Filter-only reads already propagate errors. Keyword reads need the worker's strict export format.
-    format: query ? 'export' : 'json',
+    // The explicit export format preserves observation metadata (media refs,
+    // line anchors, provenance) for an export/import round-trip; raw tool-error
+    // messages are stripped before serialization. Interactive JSON search omits
+    // metadata on purpose.
+    format: 'export',
     limit: '999999',
     // Exports include saved history, independent of interactive search recency.
     // The explicit range also permits the documented empty-query full export.

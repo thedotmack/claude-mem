@@ -10,6 +10,7 @@ import { SearchRoutes } from '../../../src/services/worker/http/routes/SearchRou
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { ModeManager } from '../../../src/services/domain/ModeManager.js';
+import { projectToolErrorQualification } from '../../../src/shared/tool-error-qualification.js';
 
 const BASE_EPOCH = Date.UTC(2025, 0, 1);
 
@@ -117,7 +118,8 @@ describe('tool error qualification in SQLite search, feed, and HTTP routes', () 
     expect(JSON.stringify(searchRow)).not.toContain('LEAK_CHECK');
   });
 
-  it('projects identical privacy-safe fields on PaginationHelper feed rows', () => {    const pagination = new PaginationHelper({
+  it('projects identical privacy-safe fields on PaginationHelper feed rows', () => {
+    const pagination = new PaginationHelper({
       getSessionStore: () => store,
     } as ConstructorParameters<typeof PaginationHelper>[0]);
     const page = pagination.getObservations(0, 10, 'alpha');
@@ -154,5 +156,83 @@ describe('tool error qualification in SQLite search, feed, and HTTP routes', () 
     expect(viewerBody.sessions).toEqual([]);
     expect(viewerBody.prompts).toEqual([]);
     expect(JSON.stringify(viewerBody)).not.toContain('LEAK_CHECK');
+  });
+
+  it('matches the SQL filter and the TypeScript projector across metadata encodings', () => {
+    const cases: Array<[string, string, boolean, number]> = [
+      ['empty-issues-count', '{"validationIssues":[],"validationIssueCount":2}', true, 2],
+      ['empty-issues-false-count', '{"is_error":false,"validationIssues":[],"validationIssueCount":2}', true, 2],
+      ['integral-real', '{"validationIssueCount":1.0}', true, 1],
+      ['exponent-real', '{"validationIssueCount":1e2}', true, 100],
+      ['fractional', '{"validationIssueCount":1.5}', false, 0],
+      ['max-safe', '{"validationIssueCount":9007199254740991}', true, 9007199254740991],
+      ['above-safe', '{"validationIssueCount":9007199254740992}', false, 0],
+      ['huge-real', '{"validationIssueCount":1e300}', false, 0],
+      ['empty-issues-zero', '{"validationIssues":[],"validationIssueCount":0}', false, 0],
+      ['count-string', '{"validationIssueCount":"2"}', false, 0],
+    ];
+    const inserted = cases.map(([name, metadata], index) => ({
+      name,
+      metadata,
+      id: store.storeObservation('memory-alpha', 'alpha', {
+        type: 'bugfix',
+        title: name,
+        subtitle: null,
+        narrative: 'needle work item',
+        facts: [],
+        concepts: [],
+        files_read: [],
+        files_modified: [],
+        metadata,
+      }, 1, 0, BASE_EPOCH + 10_000 + index).id,
+    }));
+    const filtered = new Map(
+      search.searchObservations('needle', { project: 'alpha', hasToolError: true })
+        .map(row => [row.id, row]),
+    );
+
+    for (const row of inserted) {
+      const projected = projectToolErrorQualification(row.metadata);
+      const match = filtered.get(row.id);
+      expect({ name: row.name, filtered: !!match, hasToolError: match?.hasToolError ?? false })
+        .toEqual({ name: row.name, filtered: projected.hasToolError, hasToolError: projected.hasToolError });
+      if (projected.hasToolError) {
+        expect(match?.validationIssueCount).toBe(projected.validationIssueCount);
+      }
+    }
+  });
+
+  it('keeps metadata in the explicit export format but not in interactive JSON search', async () => {
+    const manager = new SearchManager(search, store, null, new FormattingService(), new TimelineService());
+    const exported = await manager.search({ query: 'needle', format: 'export', project: 'alpha' });
+    const exportedRow = exported.observations.find((row: { id: number }) => row.id === ids.toolErr);
+    expect(exportedRow).toMatchObject({ hasToolError: true, validationIssueCount: 0 });
+    expect(exportedRow.metadata).toBe(JSON.stringify({ is_error: true }));
+
+    const validationRow = exported.observations.find((row: { id: number }) => row.id === ids.validationErr);
+    expect(validationRow.metadata).toBe(JSON.stringify({ is_error: true, validationIssueCount: 1 }));
+    expect(JSON.stringify(exported)).not.toContain('LEAK_CHECK');
+
+    const json = await manager.search({ query: 'needle', format: 'json', project: 'alpha' });
+    expect(json.observations.find((row: { id: number }) => row.id === ids.toolErr)).not.toHaveProperty('metadata');
+  });
+
+  it('applies hasToolError to by-file searches', async () => {
+    const errorId = store.storeObservation('memory-alpha', 'alpha', {
+      type: 'bugfix', title: 'File tool error', subtitle: null, narrative: 'failed edit',
+      facts: [], concepts: [], files_read: ['src/app.ts'], files_modified: [],
+      metadata: JSON.stringify({ is_error: true }),
+    }, 1, 0, BASE_EPOCH + 20_000).id;
+    store.storeObservation('memory-alpha', 'alpha', {
+      type: 'bugfix', title: 'File success', subtitle: null, narrative: 'edited',
+      facts: [], concepts: [], files_read: ['src/app.ts'], files_modified: [],
+    }, 1, 0, BASE_EPOCH + 21_000);
+
+    const manager = new SearchManager(search, store, null, new FormattingService(), new TimelineService());
+    const { observations } = await manager.getOrchestrator().findByFile('src/app.ts', {
+      project: 'alpha',
+      hasToolError: true,
+    });
+    expect(observations.map(row => row.id)).toEqual([errorId]);
   });
 });
