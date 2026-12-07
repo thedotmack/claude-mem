@@ -8,13 +8,24 @@
  * comes from Pi's session manager: session_start carries a reason, not an ID.
  */
 import { Type, type TSchema } from 'typebox';
-import { createHarnessWorkerClient } from '../harness-worker.js';
+import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
+import { createHarnessWorkerClient, readHarnessBooleanSetting } from '../harness-worker.js';
+import {
+  buildQualifiedToolError,
+  classifyValidationIssue,
+  MAX_TOOL_ERROR_CHARS,
+  type ValidationIssue,
+} from '../tool-call-issues.js';
+import { MAX_ENRICHMENT_CHARS } from '../opencode-plugin/tool-call-guidance.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
 
 interface PiMessage {
   role?: string;
   content?: unknown;
   timestamp?: number;
+  isError?: boolean;
+  toolName?: string;
+  toolCallId?: string;
 }
 interface PiSessionEntry {
   type?: string;
@@ -68,6 +79,70 @@ interface Session {
   needsSummary: boolean;
   entryId?: string;
   initialized: boolean;
+  pendingToolHints: Map<string, ValidationIssue[]>;
+  capturedToolResults: Set<string>;
+}
+
+// The hint block shares OpenCode's same-turn guidance budget, so a system
+// prompt addition never exceeds what the OpenCode plugin already injects.
+const MAX_PI_HINT_CHARS = MAX_ENRICHMENT_CHARS;
+// The header and footer take about 130 of those characters, leaving room for
+// roughly five or six issue lines: three per tool lets a second tool's hint
+// still fit, and lines past the budget are skipped, so keeping more than five
+// pending tools would only hold hints that cannot render.
+const MAX_PI_HINT_ISSUES_PER_TOOL = 3;
+const MAX_PI_HINTS = 5;
+// Memory bound for the message_end/tool_result dedup set. Both events for one
+// call arrive back to back, so a window of the 200 most recent call ids is far
+// wider than the gap it has to cover; an evicted id can at worst let one
+// duplicate observation through, never drop one.
+const MAX_CAPTURED_TOOL_RESULTS = 200;
+
+function normalizeToolCallId(id: unknown): string | undefined {
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
+
+function claimToolCallId(session: Session, toolCallId: string | undefined): boolean {
+  if (!toolCallId) return true;
+  if (session.capturedToolResults.has(toolCallId)) return false;
+  session.capturedToolResults.add(toolCallId);
+  while (session.capturedToolResults.size > MAX_CAPTURED_TOOL_RESULTS) {
+    const oldest = session.capturedToolResults.values().next().value;
+    if (oldest === undefined) break;
+    session.capturedToolResults.delete(oldest);
+  }
+  return true;
+}
+
+function rememberToolHint(session: Session, toolName: string, issues: readonly ValidationIssue[]): void {
+  session.pendingToolHints.delete(toolName);
+  session.pendingToolHints.set(toolName, issues.slice(0, MAX_PI_HINT_ISSUES_PER_TOOL));
+  while (session.pendingToolHints.size > MAX_PI_HINTS) {
+    const oldest = session.pendingToolHints.keys().next().value;
+    if (oldest === undefined) break;
+    session.pendingToolHints.delete(oldest);
+  }
+}
+
+function renderToolHint(hints: Map<string, ValidationIssue[]>): string | undefined {
+  if (hints.size === 0) return undefined;
+  const header = '<claude-mem-tool-hint>\nThe previous tool call was rejected.\n';
+  const footer = '\nReissue the call with corrected arguments.\n</claude-mem-tool-hint>';
+  const lines: string[] = [];
+  let linesLength = 0;
+  for (const [rawTool, issues] of Array.from(hints.entries()).reverse()) {
+    const tool = /^[A-Za-z0-9_.-]{1,64}$/.test(rawTool) ? rawTool : 'tool';
+    for (const issue of issues) {
+      const path = /^[A-Za-z0-9_.\[\]-]{1,120}$/.test(issue.path) ? issue.path : 'root';
+      const line = `${tool}: ${path}: ${classifyValidationIssue(issue.message)}`;
+      const added = lines.length > 0 ? line.length + 1 : line.length;
+      if (header.length + linesLength + added + footer.length > MAX_PI_HINT_CHARS) continue;
+      lines.push(line);
+      linesLength += added;
+    }
+  }
+  if (lines.length === 0) return undefined;
+  return `${header}${lines.join('\n')}${footer}`;
 }
 
 /** Original text-only extraction from husniadil/pi-mem; image payloads stay out. */
@@ -79,12 +154,7 @@ export function extractTextContent(content: unknown): string {
     .map(block => block.text).join('\n');
 }
 
-// The worker's file evidence and shell filters use these canonical names.
 // Pi's native file tools call the path argument `path`.
-const CAPTURE_TOOL_NAMES = new Map([
-  ['read', 'Read'], ['write', 'Write'], ['edit', 'Edit'], ['bash', 'Bash'],
-]);
-
 function captureToolInput(toolName: string, input: unknown): unknown {
   if (!['read', 'write', 'edit'].includes(toolName)
     || !input || typeof input !== 'object' || Array.isArray(input)) return input;
@@ -118,6 +188,7 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     const session: Session = {
       id, cwd: ctx.cwd, memory: '', anchored: false, excluded: false,
       queue: Promise.resolve(), lastAssistant: '', needsSummary: false, initialized: false,
+      pendingToolHints: new Map(), capturedToolResults: new Set(),
     };
     current = session;
     notificationShown = false;
@@ -143,6 +214,8 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
       session.excluded = true;
       session.needsSummary = false;
       session.lastAssistant = '';
+      session.pendingToolHints.clear();
+      session.capturedToolResults.clear();
     });
   };
   pi.on('before_agent_start', resetTurn);
@@ -203,6 +276,8 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
           session.excluded = true;
           session.needsSummary = false;
           session.lastAssistant = '';
+          session.pendingToolHints.clear();
+          session.capturedToolResults.clear();
         }
         if (session.initialized) return;
         // A legacy worker ignores unknown init fields. Probe without creating
@@ -242,10 +317,23 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
         throw error;
       }
     });
-    if (current !== session || !session.anchored || session.excluded || !session.memory) return;
+    if (current !== session) return;
+    const hintEnabled = readHarnessBooleanSetting('CLAUDE_MEM_PI_TOOL_HINT_ENABLED', false);
+    const hint = session.anchored && !session.excluded && hintEnabled
+      ? renderToolHint(session.pendingToolHints)
+      : undefined;
+    session.pendingToolHints.clear();
+    const wantsContext = session.anchored && !session.excluded && session.memory.length > 0;
+    if (!wantsContext && !hint) return;
     const injected = [...messages];
-    injected[systemIndex] = { ...system, content: base + '\n\n<claude-mem-context>\n'
-      + session.memory + '\n</claude-mem-context>' };
+    let content = base;
+    if (wantsContext) {
+      content += '\n\n<claude-mem-context>\n' + session.memory + '\n</claude-mem-context>';
+    }
+    if (hint) {
+      content += '\n\n' + hint;
+    }
+    injected[systemIndex] = { ...system, content };
     return { messages: injected };
   });
 
@@ -253,28 +341,63 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
     const telemetryToolEpochMs = Date.now();
     const session = current;
     if (!session || !ownsCapture(session, ctx) || !event.toolName || event.toolName.startsWith('mem_')) return;
+    const toolCallId = normalizeToolCallId(event.toolCallId);
+    if (!claimToolCallId(session, toolCallId)) return;
     // Strip complete private/context regions before the size cap can remove
     // their closing tag and make the worker see an ordinary unclosed tag.
     const text = stripMemoryTags(extractTextContent(event.content));
-    const toolName = CAPTURE_TOOL_NAMES.get(event.toolName) ?? event.toolName;
+    const toolName = canonicalCaptureToolName(event.toolName);
     const toolInput = captureToolInput(event.toolName, event.input);
+    const qualified = event.isError === true ? buildQualifiedToolError(text) : undefined;
     return enqueue(session, ctx, async () => {
       if (!session.anchored || session.excluded) return;
+      if (qualified?.validationIssues?.length && readHarnessBooleanSetting('CLAUDE_MEM_PI_TOOL_HINT_ENABLED', false)) {
+        rememberToolHint(session, toolName, qualified.validationIssues);
+      } else {
+        session.pendingToolHints.delete(toolName);
+      }
       await worker.post('/api/sessions/observations', {
         contentSessionId: session.id, cwd: session.cwd, platformSource: 'pi',
         tool_name: toolName, tool_input: toolInput,
-        tool_response: event.isError === true
-          ? { is_error: true, error: text.slice(0, 100_000) }
-          : text.slice(0, 100_000),
-        tool_use_id: event.toolCallId,
+        tool_response: qualified ?? text.slice(0, MAX_TOOL_ERROR_CHARS),
+        tool_use_id: toolCallId,
         telemetryToolEpochMs,
       });
     });
   });
   pi.on('message_end', (event, ctx) => {
-    if (current && ownsCapture(current, ctx) && event.message?.role === 'assistant') {
-      current.lastAssistant = extractTextContent(event.message.content);
+    const session = current;
+    if (!session || !ownsCapture(session, ctx)) return;
+    const message = event.message;
+    if (message?.role === 'assistant') {
+      session.lastAssistant = extractTextContent(message.content);
+      return;
     }
+    if (message?.role !== 'toolResult' || message.isError !== true) return;
+    if (!message.toolName || message.toolName.startsWith('mem_')) return;
+    const toolCallId = normalizeToolCallId(message.toolCallId);
+    if (!claimToolCallId(session, toolCallId)) return;
+    const toolName = canonicalCaptureToolName(message.toolName);
+    const text = stripMemoryTags(extractTextContent(message.content));
+    const qualified = buildQualifiedToolError(text);
+    const telemetryToolEpochMs = typeof message.timestamp === 'number' && Number.isFinite(message.timestamp)
+      ? message.timestamp
+      : Date.now();
+    return enqueue(session, ctx, async () => {
+      if (!session.anchored || session.excluded) return;
+      if (qualified.validationIssues?.length && readHarnessBooleanSetting('CLAUDE_MEM_PI_TOOL_HINT_ENABLED', false)) {
+        rememberToolHint(session, toolName, qualified.validationIssues);
+      } else {
+        session.pendingToolHints.delete(toolName);
+      }
+      await worker.post('/api/sessions/observations', {
+        contentSessionId: session.id, cwd: session.cwd, platformSource: 'pi',
+        tool_name: toolName, tool_input: {},
+        tool_response: qualified,
+        tool_use_id: toolCallId,
+        telemetryToolEpochMs,
+      });
+    });
   });
   const summarize = (_event: PiEvent, ctx: PiContext): Promise<void> | undefined => {
     const session = current;

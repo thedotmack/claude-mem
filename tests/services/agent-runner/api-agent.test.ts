@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { askApiTarget, resolveApiTarget, type ApiTarget } from '../../../src/services/agent-runner/api-agent.js';
-import { resetReasoningFieldRejectionsForTesting } from '../../../src/services/worker/reasoning-budget.js';
+import { resetReasoningFieldRejectionsForTesting, resetTemperatureRejectionsForTesting } from '../../../src/services/worker/reasoning-budget.js';
 import { logger } from '../../../src/utils/logger.js';
 
 interface FetchCall { url: string; headers: Record<string, string>; body: Record<string, unknown>; timeout: unknown }
@@ -28,8 +28,8 @@ const target = (url = 'https://openrouter.ai/api/v1/chat/completions'): ApiTarge
 describe('the API agent talks to the selected provider', () => {
   let savedFetch: typeof fetch;
 
-  beforeEach(() => { savedFetch = globalThis.fetch; resetReasoningFieldRejectionsForTesting(); });
-  afterEach(() => { globalThis.fetch = savedFetch; resetReasoningFieldRejectionsForTesting(); });
+  beforeEach(() => { savedFetch = globalThis.fetch; resetReasoningFieldRejectionsForTesting(); resetTemperatureRejectionsForTesting(); });
+  afterEach(() => { globalThis.fetch = savedFetch; resetReasoningFieldRejectionsForTesting(); resetTemperatureRejectionsForTesting(); });
 
   it('sends the question to the provider with its own key and no answer format', async () => {
     const { calls } = fakeFetch([{ body: { choices: [{ message: { content: 'the answer' } }] } }]);
@@ -146,6 +146,23 @@ describe('the API agent talks to the selected provider', () => {
     expect(calls.length).toBe(2);
     expect((calls[0].body as Record<string, unknown>).reasoning).toEqual({ enabled: false });
     expect(calls[1].body.reasoning).toBeUndefined();
+  });
+
+  it('resends without temperature when the model rejects it, and remembers that per endpoint and model', async () => {
+    const { calls } = fakeFetch([
+      { status: 400, text: JSON.stringify({ error: { message: "litellm.UnsupportedParamsError: anthropic does not support parameters: ['temperature'], for model=claude-haiku-5-5" } }) },
+      { body: { choices: [{ message: { content: 'the answer' } }] } },
+    ]);
+    const fixed = target('https://example.test/v7/chat/completions');
+    expect(await askApiTarget(fixed, 'the question', { model: 'claude-haiku-5-5' })).toBe('the answer');
+    expect(calls.length).toBe(2);
+    expect(calls[0].body.temperature).toBe(0.2);
+    expect(calls[1].body.temperature).toBeUndefined();
+    // The next question to that model leaves it out from the start; another model still sends it.
+    await askApiTarget(fixed, 'next', { model: 'claude-haiku-5-5' });
+    expect(calls[2].body.temperature).toBeUndefined();
+    await askApiTarget(fixed, 'next', { model: 'vendor/model' });
+    expect(calls[3].body.temperature).toBe(0.2);
   });
 
   it('asks again as a plain JSON object when the endpoint refuses the schema', async () => {

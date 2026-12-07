@@ -6,6 +6,7 @@ is wrong; the sqlite3 backup API is used instead. The live connection is opened 
 """
 import os
 import sqlite3
+from pathlib import Path
 
 DB_FILE = "claude-mem.db"
 SNAPSHOT_FILE = "snapshot.db"
@@ -36,7 +37,7 @@ def snapshot(outdir, live=None):
             os.remove(snap + ext)
     # copied from /workspace/weekly-cost-workflow/weekly_report.py:17
     # src = sqlite3.connect(f"file:{LIVE}?mode=ro", uri=True); dst = sqlite3.connect(SNAP); src.backup(dst); dst.close(); src.close()
-    src = sqlite3.connect(f"file:{live}?mode=ro", uri=True)
+    src = sqlite3.connect(Path(live).absolute().as_uri() + "?mode=ro", uri=True)
     try:
         dst = sqlite3.connect(snap)
         try:

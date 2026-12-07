@@ -1,23 +1,18 @@
-import { getLocale } from '@/lib/i18n'
-import { CLOUD_SYNC_OFFER_TERMS, type SetupCloudSyncOffer } from '../../../../shared/setup-funnel.ts'
+import { getLocale, type Locale } from '@/lib/i18n'
 
 // Small formatting and preference helpers shared by the funnel screens.
 
 /** PROTO savings.js `money`: whole dollars when there are no cents. */
 export const money = (cents: number) => new Intl.NumberFormat(getLocale() === 'en' ? 'en-US' : getLocale(), { style: 'currency', currency: 'USD', maximumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100)
 
-/**
- * The values every price line of a Cloud Sync offer is worded with, from the one price definition
- * (CLOUD_SYNC_OFFER_TERMS): `price` is what each month or year costs, `today` what is charged now (nothing during a
- * trial), `days` the trial's length. No screen types an amount or a trial length into its words.
- */
-export function offerPriceWords(offer: SetupCloudSyncOffer): { price: string; today: string; days: number } {
-  const terms = CLOUD_SYNC_OFFER_TERMS[offer]
-  return { price: money(terms.cents), today: money(terms.trialDays > 0 ? 0 : terms.cents), days: terms.trialDays }
+/** Join agent names for the setup summary, preserving each name as written. */
+export function joinNames(names: string[], locale: Locale): string {
+  if (names.length < 2) return names.join('')
+  if (locale === 'ja') return names.join('、')
+  if (locale === 'zh-CN') return `${names.slice(0, -1).join('、')} 和 ${names[names.length - 1]}`
+  if (locale === 'ko' || locale === 'fr') return new Intl.ListFormat(locale, { type: 'conjunction' }).format(names)
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 }
-
-/** "Claude Code", "Claude Code and Codex", "Claude Code, Codex and OpenCode". */
-export const joinNames = (names: string[]) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 
 export const prefersReducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches
 

@@ -257,7 +257,10 @@ function collectStdin(input = process.stdin, options = {}) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       // Codex can keep stdin open after delivering the complete hook object.
       // Other commands retain their EOF framing.
-      if (options.json) {
+      // Same gate as the launcher's collectStdin: a complete object ends in
+      // `}`, so skip the full concat + parse for chunks that cannot end one
+      // (a large payload would otherwise be re-parsed once per chunk).
+      if (options.json && chunk.toString('utf8').trimEnd().endsWith('}')) {
         const data = buffered();
         try {
           const value = JSON.parse(data.toString('utf8').trim());
