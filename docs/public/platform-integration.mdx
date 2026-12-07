@@ -81,12 +81,15 @@ The worker API is harness-agnostic. claude-mem ships first-party installers and 
 | Kimi Code | `kimi` | `~/.kimi-code/config.toml`, `~/.kimi-code/mcp.json` | `npx claude-mem kimi install` |
 | Devin CLI / Desktop | `devin` | `~/.config/devin/config.json`, `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\` on Windows) | `npx claude-mem install --ide devin` ([Devin Integration](/devin-integration)) |
 | ZCode | `zcode` | `~/.zcode/cli/config.json` (`hooks.events`, `mcp.servers`) | `npx claude-mem install --ide zcode` ([ZCode Integration](/zcode-integration)) |
+| Kiro IDE | `kiro` | `~/.kiro/hooks/claude-mem.json`, `~/.kiro/settings/mcp.json` | `npx claude-mem install --ide kiro` ([Kiro](/kiro)) |
 | MiniMax Code | `mcode` | `~/.minimax/hooks.json`, `~/.minimax/mcp.json` | `npx claude-mem install --ide mcode` ([MiniMax Code Integration](/mcode-integration)) |
 | Muse Code | `muse-code` | `~/.config/muse/settings.json` (`hooks`, `mcpServers`) | `npx claude-mem install --ide muse-code` ([Muse Code Integration](/muse-code-integration)) |
 | AtomCode | `atomcode` | `$ATOMCODE_HOME/hooks.json` (`hooks`), `$ATOMCODE_HOME/mcp.json` (`mcpServers`), default `~/.atomcode` | `npx claude-mem install --ide atomcode` ([AtomCode Integration](/atomcode-integration)) |
 | Hermes Agent | `hermes` | `~/.hermes/plugins/claude-mem/`, `~/.hermes/config.yaml` | `npx claude-mem install --ide hermes` ([Hermes Integration](/hermes-integration)); community Hermes One uses `npx claude-mem hermes install --mcp-only --project-cwd <dir>` ([Desktop MCP setup](/hermes-desktop-integration)) |
 
 The OpenCode plugin needs OpenCode 1.3.4 or later, and supports both OpenCode 1 and OpenCode 2 from one file. OpenCode 2 loads it from its `plugins` directory, so the installer adds a `plugin` entry to `opencode.json` only for OpenCode 1.
+
+In OpenCode 2, after OpenCode compacts a conversation, claude-mem adds a short reminder to the next requests asking the agent to save its work state with `work_state_write`: at most two, one retry if the save is ignored or fails, and none after a successful save. It never clears the conversation, never sends a continuation, and makes no extra model call. OpenCode's compaction request is a summary that forbids tool calls, so the reminder cannot run before the context is reduced; it runs at the next requests instead. The reminder is skipped when `CLAUDE_MEM_WORK_STATE_ENABLED=false`.
 
 ## Worker Architecture
 

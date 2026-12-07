@@ -65,15 +65,96 @@ function literalExample(node: SchemaNode): string | number | boolean | undefined
   return undefined;
 }
 
+const SCALAR_TYPES = new Map<string, string>([
+  ["String", "string"],
+  ["Number", "number"],
+  ["Boolean", "boolean"],
+]);
+
+/** Matches the existing four-segment descent bound in `descend`. */
+const MAX_SCHEMA_DEPTH = 4;
+
+function isStructTag(tag: string | undefined): boolean {
+  return tag === "Objects" || tag === "TypeLiteral";
+}
+
+function arrayElement(type: SchemaNode): unknown {
+  if (Array.isArray(type.rest) && type.rest.length > 0) return type.rest[0];
+  if (Array.isArray(type.elements) && type.elements.length > 0) return type.elements[0];
+  return undefined;
+}
+
+function projectProperties(signatures: unknown, depth: number): Record<string, SchemaNode> {
+  const properties: Record<string, SchemaNode> = Object.create(null);
+  if (!Array.isArray(signatures)) return properties;
+  for (const signature of signatures) {
+    if (!isNode(signature) || typeof signature.name !== "string") continue;
+    const type = signature.type;
+    if (!isNode(type)) continue;
+    properties[signature.name] = projectSchemaNode(type, depth);
+  }
+  return properties;
+}
+
+function projectSchemaNode(type: SchemaNode, depth: number): SchemaNode {
+  const node: SchemaNode = {};
+  const tag = typeof type._tag === "string" ? type._tag : undefined;
+  const scalar = tag ? SCALAR_TYPES.get(tag) : undefined;
+  if (scalar) {
+    node.type = scalar;
+  } else if (tag && isStructTag(tag)) {
+    node.type = "object";
+    if (depth > 0) node.properties = projectProperties(type.propertySignatures, depth - 1);
+    const indexSignatures = Array.isArray(type.indexSignatures) ? type.indexSignatures : [];
+    if (indexSignatures.length > 0) {
+      const first = indexSignatures[0];
+      node.additionalProperties = isNode(first) && isNode(first.type)
+        ? projectSchemaNode(first.type, Math.max(depth - 1, 0))
+        : true;
+    }
+  } else if (tag === "Arrays") {
+    node.type = "array";
+    if (depth > 0) {
+      const element = arrayElement(type);
+      if (isNode(element)) node.items = projectSchemaNode(element, depth - 1);
+    }
+  }
+  if (isNode(type.annotations)) {
+    const description = oneLineDescription(type.annotations);
+    if (description) node.description = description;
+  }
+  return node;
+}
+
+/**
+ * The installed host (2.4.4) hands `info.input` to `execute.after` as an
+ * Effect Schema constructor, not a JSON Schema: the literal shape lives under
+ * `ast.propertySignatures` and `ast.indexSignatures`. Project those literal
+ * signatures onto the JSON Schema form the descent already reads, bounded to
+ * the same four-segment depth. An `indexSignatures` list marks the object as
+ * open (`additionalProperties`) so a valid record key is never called
+ * undeclared. Compositions and unknown tags keep no type rather than guessing
+ * one; only names, tags and annotations are read, never an argument value.
+ */
+export function normalizeSchema(schema: unknown): unknown {
+  if (!schema || (typeof schema !== "object" && typeof schema !== "function")) return schema;
+  const ast = (schema as { ast?: unknown }).ast;
+  if (!isNode(ast) || !Array.isArray(ast.propertySignatures)) return schema;
+  const tag = typeof ast._tag === "string" ? ast._tag : undefined;
+  if (!tag || !isStructTag(tag)) return schema;
+  return projectSchemaNode(ast, MAX_SCHEMA_DEPTH);
+}
+
 /**
  * One bounded descent for both presentations. Only literal `properties` and
  * `items` are followed, at most four segments deep; a composition keyword at
  * any level ends the walk without producing a guessed type.
  */
 function descend(schema: unknown, path: string): SchemaNode | undefined {
-  if (!isNode(schema) || isOpaque(schema)) return undefined;
+  const normalized = normalizeSchema(schema);
+  if (!isNode(normalized) || isOpaque(normalized)) return undefined;
   const segments = path.split(/[.[\]]+/).filter(Boolean);
-  let node: SchemaNode | undefined = schema;
+  let node: SchemaNode | undefined = normalized;
   for (let index = 0; index < segments.length; index += 1) {
     if (index >= 4 || !node || isOpaque(node)) return undefined;
     const segment = segments[index];
