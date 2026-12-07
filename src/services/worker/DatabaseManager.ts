@@ -5,8 +5,8 @@ import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { openGuardedSqliteDatabase } from '../sqlite/connection.js';
 import { ChromaSync } from '../sync/ChromaSync.js';
 import { CloudSync, isCloudSyncConfigured } from '../sync/CloudSync.js';
-import { BackupManager } from '../backup/BackupManager.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { BackupManager, type BackupSettingKeys } from '../backup/BackupManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, DB_PATH, DATA_DIR, ensurePrivateDir } from '../../shared/paths.js';
 import { MediaStore } from '../media/store.js';
 import { MediaCloudClient, MediaCloudReplicaResolver, MediaCloudSync, mediaCloudUploadsEnabled } from '../media/cloud.js';
@@ -43,7 +43,7 @@ export class DatabaseManager {
     await this.sessionSearch?.configureToolUseIndex(this.rawSearchEnabled, this.rawSearchAbort.signal);
   }
 
-  async initialize(): Promise<void> {
+  async initialize(startupBackups?: Readonly<Pick<SettingsDefaults, keyof BackupSettingKeys | 'CLAUDE_MEM_BACKUP_ENABLED'>>): Promise<void> {
     // The runtime hands this manager an already-open database, so the SessionStore and SessionSearch
     // constructors never take their path-based branch here. Tighten the directory that is about to
     // hold the database, its WAL files and the settings before anything opens it.
@@ -141,8 +141,9 @@ export class DatabaseManager {
 
     // Automatic local snapshots are opt-in. Disabled installs get null so the
     // lifecycle `getBackupManager()?.start()` call is a free no-op.
-    if (settings.CLAUDE_MEM_BACKUP_ENABLED === 'true') {
-      this.backupManager = new BackupManager(settings);
+    const backupSettings = startupBackups ?? settings;
+    if (backupSettings.CLAUDE_MEM_BACKUP_ENABLED === 'true') {
+      this.backupManager = new BackupManager(backupSettings);
     }
 
     logger.info('DB', 'Database initialized (shared connection)');

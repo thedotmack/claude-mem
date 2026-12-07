@@ -2,6 +2,7 @@ import { expect, it } from 'bun:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
+import { SETTINGS_SCHEMA, type SettingKey } from '../../../src/shared/settings-schema.js';
 import type { ObserverUsageSummary, ObserverUsageWindow } from '../../../src/shared/observer-usage-types.js';
 import { LANGUAGE_STORAGE_KEY } from '../../../src/ui/i18n/locale.js';
 import { ObserverUsagePanel } from '../../../src/ui/viewer/components/ObserverUsagePanel.js';
@@ -24,7 +25,9 @@ const summary: ObserverUsageSummary = {
   windows: { 7: short, 30: { ...short, days: 30, tokens: { ...short.tokens, inputTokens: 2000 } } },
 };
 const visibleUsage = '.settings-category-panel:not([hidden]) [data-observer-usage]';
-const savingsSettings = ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_FIELD_CONDENSE_ENABLED', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_EXCLUDED_PROJECTS'];
+const savingsSettings: SettingKey[] = ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_FIELD_CONDENSE_ENABLED', 'CLAUDE_MEM_SKIP_TOOLS', 'CLAUDE_MEM_EXCLUDED_PROJECTS'];
+// The fixture opens on "Next session"; Start shows the compact readout and "Record and summarize" the full one.
+const navLinkReady = `[...document.querySelectorAll('.settings-categories a')].length > 0`;
 
 it('renders links to settings defaults when a window has a current or legacy cost estimate or used allowance', () => {
   const empty: ObserverUsageWindow = {
@@ -48,7 +51,7 @@ it('renders links to settings defaults when a window has a current or legacy cos
     const markup = render(window);
     expect(markup).toContain('Ways to lower this');
     const links = Array.from(markup.matchAll(/href="([^"]+)"/g), ([, hash]) => parseViewRoute(hash));
-    expect(links).toEqual(savingsSettings.map(setting => ({ view: 'settings', section: 'provider', setting })));
+    expect(links).toEqual(savingsSettings.map(setting => ({ view: 'settings', section: SETTINGS_SCHEMA[setting].group, setting })));
     for (const link of links) {
       expect(link.view === 'settings' && !!link.setting && Object.hasOwn(defaults, link.setting)).toBe(true);
     }
@@ -95,10 +98,11 @@ browserTest('shows measured and approximate usage separately in both settings se
     chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-usage-ja-', ['--window-size=1280,900']);
     page = await connectLoadedSettings(chrome, server.url.href);
     const panel = `document.querySelector(${JSON.stringify(visibleUsage)})`;
+    await page.evaluate(showSection('はじめに'));
     await waitFor(page, `${panel}?.textContent.includes('読み込み中')`);
     expect(await page.evaluate(`${panel}.textContent`)).not.toContain('推定費用');
     expect(await page.evaluate(`${panel}.textContent`)).not.toContain('費用を抑える方法');
-    await page.evaluate(showSection('AI の提供元'));
+    await page.evaluate(showSection('記録と要約'));
     await waitFor(page, `${panel}?.dataset.observerUsage === 'full'`);
     release();
     await waitFor(page, `${panel}?.textContent.includes('1,234')`);
@@ -109,7 +113,7 @@ browserTest('shows measured and approximate usage separately in both settings se
       '記録から除外するプロジェクト']) {
       expect(full).toContain(label);
     }
-    await page.evaluate(showSection('読み込み'));
+    await page.evaluate(showSection('はじめに'));
     await waitFor(page, `${panel}?.dataset.observerUsage === 'compact' && !${panel}.querySelector('[role=status]')`);
     const compact = await page.evaluate(`${panel}.textContent`) as string;
     for (const label of ['過去7日間', '過去30日間', '1,234', '2,234', '推定費用', '概算', '費用を抑える方法']) expect(compact).toContain(label);
@@ -140,6 +144,7 @@ browserTest('links allowance-only usage to existing editable settings', async ()
     chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-usage-links-', ['--window-size=1280,900']);
     page = await connectLoadedSettings(chrome, server.url.href);
     const panel = `document.querySelector(${JSON.stringify(visibleUsage)})`;
+    await page.evaluate(showSection('Start'));
     await waitFor(page, `${panel}?.textContent.includes('Some calls used subscription allowance.')`);
     const links = `${panel}.querySelectorAll('.observer-usage-savings li > a')`;
     const targets = await page.evaluate(`Array.from(${links}, link => new URLSearchParams(link.hash.split('?')[1]).get('setting'))`) as string[];
@@ -174,14 +179,15 @@ browserTest('refreshes measured usage on re-entry and on a direct switch between
     chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-usage-refresh-', ['--window-size=1280,900']);
     page = await connectLoadedSettings(chrome, server.url.href);
     const total = `document.querySelector(${JSON.stringify(`${visibleUsage} .observer-usage-total`)})`;
+    await page.evaluate(showSection('Start'));
     await waitFor(page, `${total}?.textContent.includes('1,234')`);
-    await page.evaluate(showSection('Display'));
+    await page.evaluate(showSection('Search'));
     await waitFor(page, `!${total}`);
     expect(requests).toBe(1);
 
-    await page.evaluate(showSection('Loading'));
+    await page.evaluate(showSection('Start'));
     await waitFor(page, `${total}?.textContent.includes('2,234')`);
-    await page.evaluate(showSection('AI provider'));
+    await page.evaluate(showSection('Record and summarize'));
     const panel = `document.querySelector(${JSON.stringify(visibleUsage)})`;
     await waitFor(page, `${panel}?.textContent.includes('Observer usage is unavailable.')`);
     expect(await page.evaluate(`!!${total}`)).toBe(false);
@@ -211,13 +217,15 @@ browserTest('lets usage retry when loading settings failed', async () => {
   try {
     chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-usage-retry-', ['--window-size=1280,900']);
     page = await connectToPage(chrome, server.url.href + SETTINGS_START_HASH);
+    await waitFor(page, navLinkReady);
+    await page.evaluate(showSection('Start'));
     const retry = `document.querySelector(${JSON.stringify(`${visibleUsage} button`)})`;
     await waitFor(page, `!!${retry} && !!document.querySelector('.save-status button')`);
     expect(await page.evaluate(`${retry}.matches(':disabled')`)).toBe(false);
     await page.evaluate(`${retry}.click()`);
     await waitFor(page, `!!document.querySelector(${JSON.stringify(`${visibleUsage} .observer-usage-total`)})`);
     expect(requests).toBe(2);
-    expect(await page.evaluate(`document.querySelector('.settings-category-panel:not([hidden]) input').matches(':disabled')`)).toBe(true);
+    expect(await page.evaluate(`document.querySelector('.settings-category-panel:not([hidden]) fieldset.settings-fields').disabled`)).toBe(true);
   } finally {
     page?.close();
     await chrome?.close();
@@ -251,6 +259,7 @@ browserTest('handles missing rates or an older worker without blocking Save', as
     chrome = await launchSettingsFixture(server.url.href, ready, 'claude-mem-usage-older-', ['--window-size=1280,900']);
     page = await connectLoadedSettings(chrome, server.url.href);
     const panel = `document.querySelector(${JSON.stringify(visibleUsage)})`;
+    await page.evaluate(showSection('Start'));
     await waitFor(page, `${panel}?.textContent.includes('Observer usage is unavailable.')`);
     await page.evaluate(`${panel}.querySelector('button').click()`);
     await waitFor(page, `${panel}?.textContent.includes('Unknown')`);
@@ -261,6 +270,7 @@ browserTest('handles missing rates or an older worker without blocking Save', as
     await page.send('Page.reload', {});
     await waitFor(page, `${panel}?.textContent.includes('Observer usage is unavailable.')`);
     expect(requests).toBe(3);
+    await page.evaluate(showSection('Next session'));
     const observerCount = 'document.querySelector(".settings-category-panel:not([hidden]) input[type=number]")';
     await waitFor(page, `${observerCount}?.value === '12' && !${observerCount}.matches(':disabled')`);
     await page.evaluate(`${observerCount}.focus()`);

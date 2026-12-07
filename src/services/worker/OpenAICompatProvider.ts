@@ -1045,7 +1045,8 @@ function hostObserverModels(
  * each preset added.
  */
 function configuredOpenAICompatKeyPool(settings: SettingsDefaults): string[] {
-  const primaryKey = (settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim()
+  const stored = settings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY;
+  const primaryKey = (typeof stored === 'string' ? stored.trim() : '')
     || getCredential('OPENAI_COMPAT_API_KEY')
     || '';
   return buildKeyPool(
@@ -1105,11 +1106,12 @@ export function resolveOpenAICompatConfig(
   settingsPath: string = USER_SETTINGS_PATH,
   hostOptions?: OpenAICompatHostOptions,
   endpointOverride?: Pick<OpenAICompatSessionEndpoint, 'baseUrl' | 'keyIndexes'>,
+  settings = SettingsDefaultsManager.loadFromFile(settingsPath),
 ): OpenAICompatConfig {
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
   const preset = resolveOpenAICompatPreset(settings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
 
-  const configuredBaseUrl = (settings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim();
+  const configuredBaseUrl = typeof settings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL === 'string'
+    ? settings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL.trim() : '';
   // A mapped session endpoint replaces the configured base URL only when it
   // carries one. A blank override is ignored rather than falling through to the
   // preset, so a malformed map entry never moves the observer silently.
@@ -1120,7 +1122,8 @@ export function resolveOpenAICompatConfig(
   // trailing slash, tolerate a base that already names /chat/completions).
   const apiUrl = baseUrl ? resolveChatCompletionsUrl(baseUrl, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' }) : '';
 
-  const configuredModel = (settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim();
+  const configuredModel = typeof settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL === 'string'
+    ? settings.CLAUDE_MEM_OPENAI_COMPAT_MODEL.trim() : '';
   // Precedence: explicit setting, then the host's translated model (opt-in),
   // then the implicit default: the operator's override, or the last id this
   // endpoint answered while a host opt-in is active, then the preset. A host id

@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'os';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../src/shared/SettingsDefaultsManager.js';
 import { getDefaultServerPort, getDefaultWorkerPort } from '../../src/shared/install-port.js';
 import { readFlatSettings } from '../../src/npx-cli/utils/settings.js';
-import { DEFAULT_SETTINGS as VIEWER_DEFAULT_SETTINGS } from '../../src/ui/viewer/constants/settings.js';
+import { SETTING_KEYS } from '../../src/shared/settings-schema.js';
 
 /** Run `run` and collect every console.warn line it printed (the migration log channel). */
 function captureWarnings<T>(run: () => T): { value: T; warnings: string[] } {
@@ -1234,12 +1234,10 @@ describe('SettingsDefaultsManager', () => {
       expect(defaults1.CLAUDE_MEM_FILE_READ_GATE_ENABLED).toBe('true');
     });
 
-    it('keeps every viewer default aligned except the per-install worker port', () => {
+    it('defines a worker default for every settings field', () => {
       const defaults = SettingsDefaultsManager.getAllDefaults();
 
-      for (const key of Object.keys(VIEWER_DEFAULT_SETTINGS) as Array<keyof typeof VIEWER_DEFAULT_SETTINGS>) {
-        if (key !== 'CLAUDE_MEM_WORKER_PORT') expect(defaults[key]).toBe(VIEWER_DEFAULT_SETTINGS[key]);
-      }
+      for (const key of SETTING_KEYS) expect(typeof defaults[key]).toBe('string');
     });
 
     // #2753 — new key: empty by default (fall through to

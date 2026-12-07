@@ -2,11 +2,11 @@ import React, { useId } from 'react';
 import { interpolate, useI18n } from '../../i18n';
 import { OBSERVER_USAGE_MESSAGES, type ObserverUsageMessageKey, type ObserverUsageMessages } from '../../i18n/settings-usage.js';
 import { OBSERVER_USAGE_WINDOWS, type ObserverTokenCounts, type ObserverUsageWindow } from '../../../shared/observer-usage-types.js';
+import { SETTINGS_SCHEMA, type SettingKey } from '../../../shared/settings-schema.js';
 import type { ObserverUsageView, useObserverUsage } from '../hooks/useObserverUsage.js';
 import { replaceAddress } from '../hooks/useSettingsDraft.js';
 import { isPlainClick } from '../utils/links.js';
 import { settingsHash } from '../utils/memory-route.js';
-import type { Settings } from '../types.js';
 
 const VIEW_WORDS: Record<ObserverUsageView, ObserverUsageMessageKey | null> = {
   loading: 'Loading observer usage…',
@@ -42,7 +42,7 @@ const SAVINGS_SETTINGS = [
     label: 'Projects excluded from recording',
     detail: 'Excluding projects gives up new observations and session summaries for those projects.',
   },
-] as const satisfies readonly { setting: keyof Settings; label: ObserverUsageMessageKey; detail: ObserverUsageMessageKey }[];
+] as const satisfies readonly { setting: SettingKey; label: ObserverUsageMessageKey; detail: ObserverUsageMessageKey }[];
 
 function WaysToLowerSpend({ words }: { words: ObserverUsageMessages }): React.JSX.Element {
   return (
@@ -50,7 +50,7 @@ function WaysToLowerSpend({ words }: { words: ObserverUsageMessages }): React.JS
       <h4>{words['Ways to lower this']}</h4>
       <ul>
         {SAVINGS_SETTINGS.map(({ setting, label, detail }) => {
-          const href = settingsHash('provider', setting);
+          const href = settingsHash(SETTINGS_SCHEMA[setting].group, setting);
           return (
             <li key={setting}>
               <a href={href} onClick={event => {

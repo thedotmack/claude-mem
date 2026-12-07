@@ -566,7 +566,7 @@ describe('POST /api/logs/clear origin guard', () => {
 });
 
 describe('POST /api/mcp/toggle origin guard', () => {
-  it('rejects a browser toggle from a different localhost origin', () => {
+  it.each(['http://localhost:3000', 'http://worker.example.test:37777'])('rejects a browser toggle from %s', origin => {
     const routes = new SettingsRoutes({} as any);
     const toggleSpy = mock(() => {});
     (routes as any).toggleMcp = toggleSpy;
@@ -575,7 +575,7 @@ describe('POST /api/mcp/toggle origin guard', () => {
     const { res, statusSpy, jsonSpy } = createMockRes();
     handler({
       body: { enabled: false },
-      headers: { origin: 'http://localhost:3000', host: '127.0.0.1:37777' },
+      headers: { origin, host: '127.0.0.1:37777' },
     } as unknown as Request, res as Response);
 
     expect(statusSpy).toHaveBeenCalledWith(403);
@@ -583,7 +583,7 @@ describe('POST /api/mcp/toggle origin guard', () => {
     expect(toggleSpy).not.toHaveBeenCalled();
   });
 
-  it('allows an Origin-less toggle and a same-port browser toggle', () => {
+  it('allows an Origin-less forwarded toggle and a same-port browser toggle', () => {
     const routes = new SettingsRoutes({} as any);
     const toggleSpy = mock(() => {});
     (routes as any).toggleMcp = toggleSpy;
@@ -591,7 +591,11 @@ describe('POST /api/mcp/toggle origin guard', () => {
     const handler = captureHandler(routes, 'post', '/api/mcp/toggle');
 
     const originless = createMockRes();
-    handler({ body: { enabled: false }, headers: {} } as unknown as Request, originless.res as Response);
+    handler({
+      body: { enabled: false },
+      headers: { host: 'worker.example.test:37777', 'x-forwarded-for': '192.0.2.10' },
+      socket: { remoteAddress: '192.0.2.20' },
+    } as unknown as Request, originless.res as Response);
     expect(toggleSpy).toHaveBeenCalledWith(false);
     expect(originless.statusSpy).not.toHaveBeenCalled();
 

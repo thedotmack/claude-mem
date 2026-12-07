@@ -31,8 +31,6 @@ const en = {
   'Skipping tools gives up observations from those tool calls.': 'Skipping tools gives up observations from those tool calls.',
   'Projects excluded from recording': 'Projects excluded from recording',
   'Excluding projects gives up new observations and session summaries for those projects.': 'Excluding projects gives up new observations and session summaries for those projects.',
-  'Enter tool names separated by commas.': 'Enter tool names separated by commas.',
-  'Enter project path or folder name patterns separated by commas.': 'Enter project path or folder name patterns separated by commas.',
 };
 
 export type ObserverUsageMessageKey = keyof typeof en;
@@ -71,8 +69,6 @@ export const OBSERVER_USAGE_MESSAGES: Record<Locale, ObserverUsageMessages> = {
     'Skipping tools gives up observations from those tool calls.': '跳过选定的工具后，这些工具的调用将不会生成记录。',
     'Projects excluded from recording': '不生成记录的项目',
     'Excluding projects gives up new observations and session summaries for those projects.': '排除项目后，这些项目将不会生成新的记录和会话摘要。',
-    'Enter tool names separated by commas.': '输入工具名称，用逗号分隔。',
-    'Enter project path or folder name patterns separated by commas.': '输入项目路径或文件夹名称的匹配模式，用逗号分隔。',
   },
   ko: {
     'Observer usage': '관찰자 사용량',
@@ -105,8 +101,6 @@ export const OBSERVER_USAGE_MESSAGES: Record<Locale, ObserverUsageMessages> = {
     'Skipping tools gives up observations from those tool calls.': '도구를 제외하면 해당 도구 호출에서 관찰 기록이 생성되지 않습니다.',
     'Projects excluded from recording': '기록에서 제외할 프로젝트',
     'Excluding projects gives up new observations and session summaries for those projects.': '프로젝트를 제외하면 해당 프로젝트의 새 관찰 기록과 세션 요약이 생성되지 않습니다.',
-    'Enter tool names separated by commas.': '도구 이름을 쉼표로 구분해 입력하세요.',
-    'Enter project path or folder name patterns separated by commas.': '프로젝트 경로나 폴더 이름 패턴을 쉼표로 구분해 입력하세요.',
   },
   tr: {
     'Observer usage': 'Gözlemci kullanımı',
@@ -139,8 +133,6 @@ export const OBSERVER_USAGE_MESSAGES: Record<Locale, ObserverUsageMessages> = {
     'Skipping tools gives up observations from those tool calls.': 'Araçları hariç tutarsanız bu araçların çağrılarından gözlem oluşturulmaz.',
     'Projects excluded from recording': 'Kayıt dışında bırakılacak projeler',
     'Excluding projects gives up new observations and session summaries for those projects.': 'Projeleri hariç tutarsanız bu projeler için yeni gözlemler ve oturum özetleri oluşturulmaz.',
-    'Enter tool names separated by commas.': 'Araç adlarını virgülle ayırarak girin.',
-    'Enter project path or folder name patterns separated by commas.': 'Proje yolu veya klasör adı desenlerini virgülle ayırarak girin.',
   },
   fr: {
     'Observer usage': 'Utilisation de l’observateur',
@@ -173,8 +165,6 @@ export const OBSERVER_USAGE_MESSAGES: Record<Locale, ObserverUsageMessages> = {
     'Skipping tools gives up observations from those tool calls.': 'Exclure des outils vous prive des observations générées à partir de leurs appels.',
     'Projects excluded from recording': 'Projets exclus de l’enregistrement',
     'Excluding projects gives up new observations and session summaries for those projects.': 'Exclure des projets vous prive de leurs nouvelles observations et de leurs résumés de session.',
-    'Enter tool names separated by commas.': 'Saisissez les noms des outils, séparés par des virgules.',
-    'Enter project path or folder name patterns separated by commas.': 'Saisissez des motifs de chemins de projets ou de noms de dossiers, séparés par des virgules.',
   },
   'pt-BR': {
     'Observer usage': 'Uso do observador',
@@ -207,8 +197,6 @@ export const OBSERVER_USAGE_MESSAGES: Record<Locale, ObserverUsageMessages> = {
     'Skipping tools gives up observations from those tool calls.': 'Excluir ferramentas significa abrir mão das observações geradas a partir das chamadas a elas.',
     'Projects excluded from recording': 'Projetos excluídos do registro',
     'Excluding projects gives up new observations and session summaries for those projects.': 'Excluir projetos significa abrir mão de novas observações e resumos de sessão desses projetos.',
-    'Enter tool names separated by commas.': 'Digite os nomes das ferramentas separados por vírgulas.',
-    'Enter project path or folder name patterns separated by commas.': 'Digite padrões de caminho de projeto ou nome de pasta separados por vírgulas.',
   },
   ru: {
     'Observer usage': 'Использование наблюдателя',
@@ -241,8 +229,6 @@ export const OBSERVER_USAGE_MESSAGES: Record<Locale, ObserverUsageMessages> = {
     'Skipping tools gives up observations from those tool calls.': 'Исключая инструменты, вы теряете наблюдения по их вызовам.',
     'Projects excluded from recording': 'Проекты, исключённые из записи',
     'Excluding projects gives up new observations and session summaries for those projects.': 'Исключая проекты, вы теряете новые наблюдения и сводки сеансов по этим проектам.',
-    'Enter tool names separated by commas.': 'Введите имена инструментов через запятую.',
-    'Enter project path or folder name patterns separated by commas.': 'Введите через запятую шаблоны путей к проектам или имён папок.',
   },
   ja: {
     'Observer usage': '記録係の AI の使用量',
@@ -275,7 +261,5 @@ export const OBSERVER_USAGE_MESSAGES: Record<Locale, ObserverUsageMessages> = {
     'Skipping tools gives up observations from those tool calls.': '除外したツールの呼び出しからは記録が作られなくなります。',
     'Projects excluded from recording': '記録から除外するプロジェクト',
     'Excluding projects gives up new observations and session summaries for those projects.': '除外したプロジェクトでは、新しい記録やセッションの要約が作られなくなります。',
-    'Enter tool names separated by commas.': 'ツール名をカンマ区切りで入力してください。',
-    'Enter project path or folder name patterns separated by commas.': 'プロジェクトのパスやフォルダ名のパターンをカンマ区切りで入力してください。',
   },
 };

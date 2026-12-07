@@ -42,6 +42,7 @@ interface ContextInjectRender {
 }
 import { buildWorkStateContextSection } from '../../../context/sections/WorkStateRenderer.js';
 import { isWorkStateEnabled } from '../../../../shared/work-state-setting.js';
+import { isWelcomeHintEnabled } from '../../../../shared/welcome-hint-setting.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { RUNTIME_SKILLS } from '../../../../shared/runtime-skills.js';
 import { getViewerBaseUrl } from '../../../../shared/worker-utils.js';
@@ -609,8 +610,7 @@ export class SearchRoutes extends BaseRouteHandler {
     // here keeps the welcome-hint toggle responsive without waiting out the
     // settings cache TTL.
     const hintEnabledRaw = process.env.CLAUDE_MEM_WELCOME_HINT_ENABLED ?? settings.CLAUDE_MEM_WELCOME_HINT_ENABLED;
-    const hintEnabled = String(hintEnabledRaw ?? '').toLowerCase() === 'true';
-    if (hintEnabled && !full) {
+    if (isWelcomeHintEnabled(hintEnabledRaw) && !full) {
       const sessionStore = this.searchManager.getSessionStore();
       // Memoized: skips the COUNT(*) query once any project in the set has
       // observations. Hot-path: PostToolUse fires after every Read/Edit.

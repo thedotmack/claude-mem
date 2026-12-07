@@ -77,6 +77,11 @@ export function tabHash(tab: MemoryTab): string {
   return tab === 'sessions' ? sessionsHash() : timelineHash();
 }
 
+const LEGACY_SETTINGS_SECTIONS: Readonly<Record<string, SettingsSection>> = {
+  loading: 'next-session', display: 'next-session', context: 'next-session', images: 'privacy',
+  provider: 'record-and-summarize', fallbacks: 'record-and-summarize',
+};
+
 const isSettingsSection = (value: string): value is SettingsSection => (SETTINGS_SECTIONS as readonly string[]).includes(value);
 
 /**
@@ -84,9 +89,17 @@ const isSettingsSection = (value: string): value is SettingsSection => (SETTINGS
  * a typo): the category that opened instead, so a reload or a copied link says what is shown. Null when it reads right.
  */
 export function correctedSettingsHash(hash: string): string | null {
-  const [address] = hash.split('?', 1);
+  const [address, query] = hash.split('?', 2);
   if (!address.startsWith(`${SETTINGS_HASH}/`)) return null;
-  return isSettingsSection(address.slice(SETTINGS_HASH.length + 1)) ? null : settingsHash(SETTINGS_SECTIONS[0]);
+  const name = address.slice(SETTINGS_HASH.length + 1);
+  if (isSettingsSection(name)) return null;
+  const setting = new URLSearchParams(query).get('setting') ?? undefined;
+  return settingsHash(resolveSettingsSection(name), setting);
+}
+
+function resolveSettingsSection(name: string): SettingsSection {
+  if (isSettingsSection(name)) return name;
+  return Object.hasOwn(LEGACY_SETTINGS_SECTIONS, name) ? LEGACY_SETTINGS_SECTIONS[name] : SETTINGS_SECTIONS[0];
 }
 
 /** The words of `#/?find=<words>`, or null when there are none. */
@@ -116,9 +129,8 @@ export function parseViewRoute(hash: string): ViewRoute {
     const [address, query] = hash.split('?', 2);
     const asked = address.slice(SETTINGS_HASH.length + 1);
     // An unknown category (an older link, a typo) opens the first one rather than an empty page.
-    if (!isSettingsSection(asked)) return { view: 'settings', section: SETTINGS_SECTIONS[0] };
     const setting = new URLSearchParams(query).get('setting');
-    return { view: 'settings', section: asked, ...(setting ? { setting } : {}) };
+    return { view: 'settings', section: resolveSettingsSection(asked), ...(setting ? { setting } : {}) };
   }
   if (hash === CONTEXT_PREVIEW_HASH) return { view: 'context-preview' };
   if (hash === LOGS_HASH) return { view: 'logs' };

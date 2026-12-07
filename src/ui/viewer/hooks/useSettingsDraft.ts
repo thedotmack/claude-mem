@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { SettingKey } from '../../../shared/settings-schema';
 import type { Settings } from '../types';
 import type { SaveStatus } from './useSettings';
 import { SETTINGS_SECTIONS, changedSettingKeys, type SettingsSection } from '../utils/settings-form';
@@ -29,9 +30,10 @@ export interface SettingsDraft {
   /** The values the fields show and Save posts. */
   values: Settings;
   updateSetting: (key: keyof Settings, value: string) => void;
-  toggleBoolean: (key: keyof Settings) => void;
+  applySettingsPatch: (patch: Partial<Record<SettingKey, string>>) => void;
+  discardSetting: (key: SettingKey) => void;
   /** The settings the draft changed and did not save yet (changedSettingKeys). */
-  changedKeys: (keyof Settings)[];
+  changedKeys: SettingKey[];
   /** When the last save went through with nothing changed since, while on the settings pages; null otherwise. */
   savedAt: number | null;
   /** The failed save the person has moved past (edited back to no changes, or came back to the settings pages): its words go. */
@@ -112,7 +114,23 @@ export function useSettingsDraft(
   const onSettingsPages = isSettingsRoute(route);
   const focusAfterQuestionRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => { setValues(settings); }, [settings]);
+  const previousSettings = useRef(settings);
+  const previousSave = useRef(saveStatus);
+  useLayoutEffect(() => {
+    const previous = previousSettings.current;
+    const justSaved = saveStatus !== previousSave.current && saveStatus.outcome === 'saved';
+    previousSettings.current = settings;
+    previousSave.current = saveStatus;
+    if (justSaved) setValues(settings);
+    else if (settings !== previous) {
+      // A refreshed effective value updates the baseline. Edits still need
+      // an explicit discard before they give way to an environment override.
+      setValues(current => ({
+        ...settings,
+        ...Object.fromEntries(changedSettingKeys(current, previous).map(key => [key, current[key]])),
+      }));
+    }
+  }, [settings, saveStatus]);
 
   const changedKeys = useMemo(() => changedSettingKeys(values, settings), [values, settings]);
   const isDirty = changedKeys.length > 0;
@@ -202,9 +220,19 @@ export function useSettingsDraft(
     setValues(previous => ({ ...previous, [key]: value }));
   }, []);
 
-  const toggleBoolean = useCallback((key: keyof Settings) => {
-    setValues(previous => ({ ...previous, [key]: previous[key] === 'true' ? 'false' : 'true' }));
+  const applySettingsPatch = useCallback((patch: Partial<Record<SettingKey, string>>) => {
+    setValues(previous => ({ ...previous, ...patch }));
   }, []);
+
+  const discardSetting = useCallback((key: SettingKey) => {
+    setValues(previous => {
+      const next = { ...previous };
+      const saved = settings[key];
+      if (saved === undefined) delete next[key];
+      else next[key] = saved;
+      return next;
+    });
+  }, [settings]);
 
   const requestLeave = useCallback((hash: string, then?: () => void) => {
     if (guardRef.current && !isSettingsRoute(parseViewRoute(hash))) {
@@ -234,7 +262,7 @@ export function useSettingsDraft(
   }, [leaveQuestion]);
 
   return {
-    values, updateSetting, toggleBoolean, changedKeys, savedAt, setAsideFailure, lastSection,
+    values, updateSetting, applySettingsPatch, discardSetting, changedKeys, savedAt, setAsideFailure, lastSection,
     leaveQuestion, requestLeave, discardAndLeave, keepEditing,
   };
 }

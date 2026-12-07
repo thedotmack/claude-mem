@@ -25,7 +25,7 @@ import { getSelectedProvider } from '../../src/services/worker/provider-dispatch
 import { PaidSendBudget } from '../../src/services/worker/paid-send-budget.js';
 import { resetReasoningFieldRejectionsForTesting } from '../../src/services/worker/reasoning-budget.js';
 import { markEndpointRefusesStreamingForTests, resetStreamingEndpointMemoryForTests } from '../../src/services/worker/streamed-chat-completion.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import { logger } from '../../src/utils/logger.js';
@@ -1902,19 +1902,8 @@ describe('isOpenAICompatAvailable', () => {
   });
 });
 
-/**
- * The settings API validates CLAUDE_MEM_PROVIDER against a hardcoded list, and
- * the viewer POSTs the WHOLE settings object on every save (see
- * src/ui/viewer/hooks/useSettings.ts). A provider id missing from that list
- * therefore does not merely hide the option — it 400s every subsequent save
- * from the settings modal, including saves of unrelated fields. Adding a
- * provider id without adding it here is the regression these tests catch.
- */
 describe('settings API provider validation', () => {
-  const validate = (provider: string): { valid: boolean; error?: string } =>
-    (new SettingsRoutes({} as never) as unknown as {
-      validateSettings(settings: unknown): { valid: boolean; error?: string };
-    }).validateSettings({ CLAUDE_MEM_PROVIDER: provider });
+  const validate = (provider: string) => validateSettings({ CLAUDE_MEM_PROVIDER: provider });
 
   it('accepts every provider id dispatch can select', () => {
     for (const provider of ['claude', 'gemini', 'openrouter', 'openai-compatible']) {
@@ -1925,7 +1914,7 @@ describe('settings API provider validation', () => {
   it('still rejects an unknown provider id, and names openai-compatible when it does', () => {
     const result = validate('not-a-provider');
     expect(result.valid).toBe(false);
-    expect(result.error).toContain('openai-compatible');
+    expect(result).toMatchObject({ error: expect.stringContaining('openai-compatible') });
   });
 });
 

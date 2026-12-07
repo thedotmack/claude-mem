@@ -35,7 +35,7 @@ import { parseRetentionDays } from '../shared/retention-days.js';
 import { HookSpoolRoutes } from './worker/http/routes/HookSpoolRoutes.js';
 import { HOOK_TIMEOUTS } from '../shared/hook-constants.js';
 import { getUptimeSeconds } from '../shared/uptime.js';
-import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { readLocalApiToken } from '../shared/hook-settings.js';
 import { readLegacyTvToken, resolveWorkerBindHost, warnOnPlainHttpRemoteTokenHost } from './worker/worker-bind-host.js';
 import { describeObserverAuthMethod } from './worker/observer-auth-method.js';
@@ -385,6 +385,7 @@ export class WorkerService implements WorkerRef {
   private codexAgent: CodexProvider;
   private paginationHelper: PaginationHelper;
   private settingsManager: SettingsManager;
+  private bootSettings?: Readonly<SettingsDefaults>;
   private sessionEventBroadcaster: SessionEventBroadcaster;
   private completionHandler: SessionCompletionHandler;
   private corpusStore: CorpusStore;
@@ -508,7 +509,7 @@ export class WorkerService implements WorkerRef {
       originPolicy: buildWorkerOriginPolicy(workerSettings),
     });
 
-    this.registerRoutes();
+    this.registerRoutes(workerSettings.CLAUDE_MEM_PUBLIC_URL);
     // The terminal 404 and error handlers are installed by initializeBackground(),
     // after the routes it registers late (search, Work View, sync, backups).
 
@@ -926,7 +927,7 @@ export class WorkerService implements WorkerRef {
     }
   }
 
-  private registerRoutes(): void {
+  private registerRoutes(publicViewerUrl: string): void {
     // User-facing routes that have no event of their own. Capture, search,
     // corpus, setup and work state are skipped inside workerFeature.
     this.server.app.use((req, res, next) => {
@@ -1015,7 +1016,7 @@ export class WorkerService implements WorkerRef {
     ));
     this.server.registerRoutes(new AdvisorRoutes(this.dbManager));
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
-    this.server.registerRoutes(new SettingsRoutes(this.settingsManager));
+    this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
     this.server.registerRoutes(new LogsRoutes());
     this.server.registerRoutes(new MessagesTelemetryRoutes());
@@ -1172,6 +1173,7 @@ export class WorkerService implements WorkerRef {
       const { USER_SETTINGS_PATH } = await import('../shared/paths.js');
 
       const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+      this.bootSettings = settings;
 
       const modeId = settings.CLAUDE_MEM_MODE;
       ModeManager.getInstance().loadMode(modeId);
@@ -1231,7 +1233,11 @@ export class WorkerService implements WorkerRef {
       // A replacement worker can boot while another connection is writing
       // (#3603). SQLITE_BUSY* here is transient, so retry it for a bounded
       // time (db-init-retry.ts states the budget) before settling on `failed`.
-      await initializeDatabaseWithBusyRetry(this.dbManager, { shouldStop: () => this.isShuttingDown });
+      await initializeDatabaseWithBusyRetry({
+        // Use the same backup settings the restart notice compares against.
+        initialize: () => this.dbManager.initialize(settings),
+        close: () => this.dbManager.close(),
+      }, { shouldStop: () => this.isShuttingDown });
       // Shutdown may have begun while initialization was pending.
       if (this.isShuttingDown) return;
 

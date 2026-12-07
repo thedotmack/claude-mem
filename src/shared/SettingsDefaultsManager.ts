@@ -931,7 +931,7 @@ export class SettingsDefaultsManager {
     return { ...this.DEFAULTS };
   }
 
-  private static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
+  static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
     const defaults = { ...this.DEFAULTS };
     const dataDir = dirname(settingsPath);
     const workerPort = String(getDefaultWorkerPort(dataDir));
