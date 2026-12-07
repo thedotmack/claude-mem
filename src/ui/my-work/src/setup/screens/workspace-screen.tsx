@@ -31,7 +31,8 @@ interface WorkspaceFailure { title: string; failure: SetupFailure }
 function ResultCard({ record, note, onDiscard, onKeep, onEdit, onSave }: { record: MemoryResult; note?: KeptNote; onDiscard: () => void; onKeep?: () => void; onEdit?: (text: string) => void; onSave?: () => void }) {
   const { t, locale } = useI18n()
   const cutNoticeId = useId()
-  const source = `${record.project} · ${record.agent} · ${record.session} · ${formatDay(record.date, locale === 'fr' ? locale : 'en-US')}`
+  const dateLocale = locale === 'ja' ? 'ja-JP' : locale === 'fr' ? locale : 'en-US'
+  const source = `${record.project} · ${record.agent} · ${record.session} · ${formatDay(record.date, dateLocale)}`
   return (
     <article className="panel workspace-card" data-record-id={record.id}>
       <h2>{record.title}</h2>
