@@ -282,6 +282,16 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key (sk-pool-...) from synap402.com/ai/account.html; model ids such as qwen3-coder-30b or qwen/qwen3-30b-a3b-instruct-2507, listed with prices by GET synap402.com/v1/models, no key needed.',
   },
   {
+    id: 'topxai',
+    label: 'TopxAI (topxai.xyz)',
+    baseUrl: 'https://api.topxai.xyz/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'topx-pip',
+    requiresApiKey: true,
+    hint: 'Key from api.topxai.xyz/keys; model ids topx-pip, topx-arc or topx-orb, listed with prices by GET api.topxai.xyz/api/pricing, no key needed.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',

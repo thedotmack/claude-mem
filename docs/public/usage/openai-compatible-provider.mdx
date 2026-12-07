@@ -121,6 +121,7 @@ endpoint or model you pinned yourself.
 | `teamorouter` | `https://api.teamorouter.com/v1` | yes |
 | `llmtr` | `https://llmtr.com/v1` | yes |
 | `synap` | `https://synap402.com/v1` | yes |
+| `topxai` | `https://api.topxai.xyz/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -826,6 +827,32 @@ by a commercial upstream provider restricted to zero data retention.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "synap",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Synap key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen3-coder-30b"
+}
+```
+
+## TopxAI
+
+[TopxAI](https://api.topxai.xyz) provides the TopxAI text models through an
+OpenAI-compatible API at `https://api.topxai.xyz/v1`, with one USD price per
+model paid from prepaid credit or a monthly plan. Model ids are unprefixed and
+passed verbatim: `topx-pip` (the preset's default, fast and low-cost),
+`topx-arc` (balanced) and `topx-orb` (most capable).
+`GET https://api.topxai.xyz/api/pricing` lists them with their context window,
+output limit and prices and needs no key; keys come from the
+[API keys page](https://api.topxai.xyz/keys). Setup notes are in
+[the TopxAI key guide](https://api.topxai.xyz/docs/create-an-api-key-and-choose-a-route).
+
+TopxAI's [privacy policy](https://api.topxai.xyz/privacy-policy) says it does
+not store the content of API requests or responses, and keeps only counts and
+identifiers in usage logs. The model providers that serve a request process
+its content under their own terms.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "topxai",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your TopxAI key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "topx-pip"
 }
 ```
 
