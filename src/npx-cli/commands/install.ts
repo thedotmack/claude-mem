@@ -62,7 +62,7 @@ import {
 import { parseTeamBrainTeamRef, type TeamBrainTeamRef } from '../../shared/teambrain.js';
 import { relayedLine } from '../../shared/relayed-text.js';
 import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
-import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
+import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
 import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
@@ -3344,7 +3344,8 @@ async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudS
   const spinner = isInteractive ? p.spinner() : null;
   const product = cloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro';
   spinner?.start(`Starting ${product} sign-in…`);
-  const pairing = await startInstallerOAuthPairing({ setupFlowId: readSetupTelemetryContext()?.setup_flow_id, cloudSyncOffer });
+  const setupFlowId = readSetupTelemetryContext()?.setup_flow_id;
+  const pairing = await startInstallerOAuthPairing({ setupFlowId, cloudSyncOffer });
   if (!pairing) {
     await captureCliEvent('installer_oauth_start_failed', {
       version,
@@ -3353,6 +3354,14 @@ async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudS
       phase: 'enrollment',
     });
     spinner?.stop(styleText('red', `Could not start the ${product} sign-in.`));
+    if (cloudSyncOffer === 'cloud_sync_monthly') {
+      const trialUrl = independentCloudSyncTrialUrl(
+        resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? setupFlowId : undefined,
+      );
+      log.info(`Start your free Cloud Sync trial independently: ${trialUrl}`);
+      openBrowser(trialUrl);
+      throw new Error('This computer could not connect yet. Your free trial can start in the browser without a device code. Reopen Cloud Sync setup when you are ready to connect.');
+    }
     throw new Error(lastOAuthStartErrorMessage()
       ? `Could not start the ${product} sign-in: ${lastOAuthStartErrorMessage()}`
       : `Could not start the ${product} sign-in. Run npx claude-mem install again when cmem.ai is reachable.`);
@@ -3863,7 +3872,9 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               log.info('On The Go: keeping your existing Cloud Sync and memory configuration.');
               return 'go-kept-existing-pro';
             }
-            onTheGoCheckout.hold(await startPairing());
+            // Monthly acquisition must survive a failed pairing. Let checkout
+            // report a device-start failure as recoverable, not a failed choice.
+            if (browserCloudSyncOffer !== 'cloud_sync_monthly') onTheGoCheckout.hold(await startPairing());
             return 'go-awaiting-checkout';
           },
           // A pairing whose checkout failed, or one past its expiry, is not reused; a fresh one gets a new code.
