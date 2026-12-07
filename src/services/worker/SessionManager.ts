@@ -25,6 +25,7 @@ import {
 import { recordObserverInputLosses } from '../../shared/observer-loss.js';
 
 export const SESSION_END_WRAPUP_GRACE_MS = 5_000;
+// Coalesces a burst of input losses into one locked write of observer-loss.json per second.
 const INPUT_LOSS_FLUSH_DELAY_MS = 1_000;
 
 export interface TransportResumeClock {
@@ -138,7 +139,7 @@ export class SessionManager {
     if (!changed) return;
     if (snapshot.last) this.lastObservedLoss = { ...snapshot.last };
     if (!this.recordLoss || this.inputLossFlushTimer) return;
-    this.inputLossFlushTimer = setTimeout(this.flushInputLossTimer, Math.min(INPUT_LOSS_FLUSH_DELAY_MS, 60_000));
+    this.inputLossFlushTimer = setTimeout(this.flushInputLossTimer, INPUT_LOSS_FLUSH_DELAY_MS);
     this.inputLossFlushTimer.unref?.();
   }
 
@@ -903,6 +904,15 @@ export class SessionManager {
     this.buffer.dispose(sessionDbId);
   }
 
+  /**
+   * End every session. With `drainTimeoutMs` (restart only), first give live
+   * inputs already in RAM up to that long to finish. The HTTP server is already
+   * closed by then (GracefulShutdown closes it before this step), so hook events
+   * sent during the drain are skipped by the hook's own handoff deadline and
+   * are not counted in observer-loss.json: this worker never sees them. The
+   * drain cannot move before the HTTP close, or new arrivals would keep the
+   * queue from emptying.
+   */
   async shutdownAll(options: { drainTimeoutMs?: number } = {}): Promise<void> {
     const sessionIds = Array.from(this.sessions.keys());
     const pendingCountAtShutdownStart = sessionIds.reduce((total, id) => total + this.buffer.getPendingCount(id), 0);

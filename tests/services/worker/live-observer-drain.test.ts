@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import {
   DRAIN_POLL_MS,
   LIVE_OBSERVER_SHUTDOWN_DRAIN_FRACTION,
@@ -83,5 +85,12 @@ describe('liveObserverDrainTimeoutMs', () => {
     for (const reason of ['stop', 'signal', 'idle'] as const) {
       expect(liveObserverDrainTimeoutMs(reason, 10_000)).toBe(0);
     }
+  });
+
+  test('the worker passes the shutdown reason through this budget to shutdownAll', () => {
+    // WorkerService.shutdown builds its dependencies inline, so check the wiring in its source:
+    // a stop, signal or idle shutdown must reach shutdownAll with a zero drain.
+    const source = readFileSync(join(import.meta.dir, '../../../src/services/worker-service.ts'), 'utf8');
+    expect(source).toMatch(/shutdownAll\(\{\s*drainTimeoutMs: liveObserverDrainTimeoutMs\(reason, gracefulDeadlineMs\),\s*\}\)/);
   });
 });

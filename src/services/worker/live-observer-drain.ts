@@ -3,7 +3,7 @@ import { LIVE_OBSERVER_SHUTDOWN_DRAIN_FRACTION } from '../../shared/observer-wor
 
 export { LIVE_OBSERVER_SHUTDOWN_DRAIN_FRACTION };
 
-/** How often the drain re-reads the queue depth while work remains. */
+/** How often the drain re-reads the queue depth while work remains: 4 times a second, and each read is a RAM read. */
 export const DRAIN_POLL_MS = 250;
 
 export interface LiveObserverDrainOptions {

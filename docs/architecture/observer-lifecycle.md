@@ -37,7 +37,10 @@ timeout the generator is aborted and only unclaimed live inputs are discarded
 and counted before teardown, while claimed in-flight work is left to its bounded
 exit and parked batches stay visible in the end-of-session log. `stop` does not
 drain; it runs the normal graceful shutdown without that extra wait. Nothing in
-this ledger is replayed or turned into a backlog.
+this ledger is replayed or turned into a backlog. The ledger counts only inputs
+the worker received: during the restart drain the HTTP server is already
+closed, so hook events sent in that window are skipped by the hook's own
+handoff deadline and are not counted in `observer-loss.json`.
 
 The common hook handoff sends observations, file edits, and summaries directly
 to the existing worker endpoints, with a transport deadline
