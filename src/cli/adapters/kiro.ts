@@ -20,6 +20,10 @@ const KIRO_TOOL_NAMES: Record<string, string> = {
   remote_web_search: 'WebSearch',
 };
 
+// Only decode the installed server's prefix, not arbitrary MCP server names:
+// underscores can be part of both server names and tool names.
+const MEMORY_MCP_PREFIX = 'mcp_claude-mem_';
+
 // Claude Code field names that file paths, edit line anchors and deliverables
 // read, added next to Kiro's own fields (same idea as pi-extension/index.ts).
 const KIRO_FILE_FIELDS: Record<string, Array<[kiro: string, claude: string]>> = {
@@ -53,13 +57,15 @@ export const kiroAdapter: PlatformAdapter = {
       throw new AdapterRejectedInput('missing_session_id');
     }
     const rawToolName = stringOrUndefined(r.tool_name);
-    const mapped = rawToolName !== undefined && Object.hasOwn(KIRO_TOOL_NAMES, rawToolName);
+    const toolName = rawToolName?.startsWith(MEMORY_MCP_PREFIX) && rawToolName.length > MEMORY_MCP_PREFIX.length
+      ? `mcp__claude-mem__${rawToolName.slice(MEMORY_MCP_PREFIX.length)}`
+      : rawToolName && Object.hasOwn(KIRO_TOOL_NAMES, rawToolName) ? KIRO_TOOL_NAMES[rawToolName] : rawToolName;
     return {
       sessionId,
       cwd,
       prompt: stringOrUndefined(r.prompt),
-      toolName: mapped ? KIRO_TOOL_NAMES[rawToolName] : rawToolName,
-      nativeToolName: mapped ? rawToolName : undefined,
+      toolName,
+      nativeToolName: toolName !== rawToolName ? rawToolName : undefined,
       toolInput: normalizeToolInput(rawToolName, r.tool_input),
       // A plain string on Kiro; kept as is.
       toolResponse: r.tool_response,
