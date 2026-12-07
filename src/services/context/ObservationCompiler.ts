@@ -410,7 +410,11 @@ export function buildTimeline(
     || (typeof a.id === 'number' && typeof b.id === 'number' ? a.id - b.id : 0));
   const timeline: TimelineItem[] = [
     ...oldestFirst.map(obs => ({ type: 'observation' as const, data: obs })),
-    ...summaries.map(summary => ({ type: 'summary' as const, data: summary }))
+    // Summaries arrive newest first (created_at_epoch DESC, id DESC). The
+    // oldest one shown keeps its own time, which the next one borrows, so two
+    // can share a display time; oldest first keeps them in stored order and
+    // ends on the newest, whose details the context prints after the timeline.
+    ...[...summaries].reverse().map(summary => ({ type: 'summary' as const, data: summary }))
   ];
 
   timeline.sort((a, b) => {

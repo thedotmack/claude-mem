@@ -398,9 +398,15 @@ export class SearchManager {
    */
   private resolveTypeFilters(type: any, obs_type: any): { category: any; effectiveObsType: any } {
     const CATEGORY_TYPES = ['all', 'observations', 'sessions', 'prompts'];
+    const obsTypeValues = this.obsTypeValues(obs_type);
 
     if (type == null) {
-      return { category: type, effectiveObsType: obs_type };
+      // obs_type only applies to observations. Without this scope it left the
+      // sessions and prompts collections on, so a bugfix filter returned every
+      // summary and prompt as well. `type` already did this since #3281.
+      return obsTypeValues.length > 0
+        ? { category: 'observations', effectiveObsType: obsTypeValues }
+        : { category: type, effectiveObsType: obs_type };
     }
 
     const typeValues = Array.isArray(type) ? type : [type];
@@ -410,12 +416,17 @@ export class SearchManager {
       return { category: typeValues.includes('all') ? 'all' : type, effectiveObsType: obs_type };
     }
 
-    const existingObsType = Array.isArray(obs_type)
-      ? obs_type
-      : (obs_type != null ? [obs_type] : []);
-    const mergedObsType = Array.from(new Set([...existingObsType, ...typeValues]));
+    const mergedObsType = Array.from(new Set([...obsTypeValues, ...typeValues]));
 
     return { category: 'observations', effectiveObsType: mergedObsType };
+  }
+
+  /** Trim repeated query values without splitting: a stored type may contain a comma. */
+  private obsTypeValues(value: any): string[] {
+    const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
+    return raw
+      .map((item) => (typeof item === 'string' ? item.trim() : String(item)))
+      .filter((item) => !/^[\s,]*$/.test(item));
   }
 
   /**
@@ -1090,7 +1101,8 @@ export class SearchManager {
       results = retrieved.observations;
     } else {
       try {
-        results = this.sessionSearch.searchObservations(query, { ...options, limit });
+        const projects = projectReadKeysFor(this.sessionStore, options.project, options.projects);
+        results = this.sessionSearch.searchObservations(query, { ...options, projects, limit });
       } catch (ftsError) {
         logger.warn('SEARCH', 'FTS fallback failed for observations', {}, ftsError instanceof Error ? ftsError : undefined);
       }

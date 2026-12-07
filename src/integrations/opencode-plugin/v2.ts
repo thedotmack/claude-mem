@@ -35,6 +35,7 @@
  */
 
 import { isClaudeMemTool, WORK_STATE_WRITE_TOOL } from "../../shared/work-state-tool.js";
+import { CompactionSaveRequests } from "./compaction-save.js";
 import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN } from "../../utils/context-injection.js";
 import {
   guidanceForPaths,
@@ -44,7 +45,7 @@ import {
   renderKeyList,
   type ValidationIssue,
 } from "./tool-call-guidance.js";
-import { createCore, type ClaudeMemCore, type CoreContext } from "./core.js";
+import { createCore, workStateEnabled, type ClaudeMemCore, type CoreContext } from "./core.js";
 
 /** The V2 plugin id. Also the handle `opencode.json(c)` uses to disable it. */
 export const CLAUDE_MEM_PLUGIN_ID = "claude-mem";
@@ -438,6 +439,7 @@ export async function setupV2(
 
   console.log(`[claude-mem] OpenCode plugin loading (directory: ${ctx.directory})`);
   const core: ClaudeMemCore = createCore(ctx);
+  const compactionSaveRequests = new CompactionSaveRequests();
   const registrations: V2Registration[] = [];
 
   // The sessions this plugin captured a prompt or a tool for, each with the
@@ -510,6 +512,9 @@ export async function setupV2(
         const named = event.info?.name ?? tool;
         const claudeMemCall = isClaudeMemTool(tool) || WORK_STATE_WRITE_TOOL.test(named ?? "");
         trackSession(sessionID);
+        if (WORK_STATE_WRITE_TOOL.test(named ?? "") && event.status !== "error") {
+          compactionSaveRequests.saved(sessionID);
+        }
         // Current V2 built-ins use these names; the core keeps V1's vocabulary.
         if (tool === "patch") tool = "apply_patch";
         if (tool === "shell") tool = "bash";
@@ -579,8 +584,9 @@ export async function setupV2(
         const semantic = (await core.semanticContext(event.sessionID))?.trim() ?? "";
         const combined = [memory, semantic].filter(Boolean).join("\n\n");
         removeMemoryParts(event.system);
-        if (!combined) return;
-        event.system.push({ type: "text", text: `${CONTEXT_TAG_OPEN}\n${combined}\n${CONTEXT_TAG_CLOSE}` });
+        if (combined) event.system.push({ type: "text", text: `${CONTEXT_TAG_OPEN}\n${combined}\n${CONTEXT_TAG_CLOSE}` });
+        const reminder = compactionSaveRequests.consume(event.sessionID);
+        if (reminder && workStateEnabled()) event.system.push({ type: "text", text: reminder });
       }),
     );
 
@@ -650,6 +656,7 @@ export async function setupV2(
     switch (event.type) {
       case "session.deleted":
         replyBySessionId.delete(sessionID);
+        compactionSaveRequests.forget(sessionID);
         core.forgetSession(sessionID);
         return;
       case "session.text.ended":
@@ -659,7 +666,11 @@ export async function setupV2(
         return;
       // V1's session.idle: the turn finished.
       case "session.execution.succeeded":
+        if (replyBySessionId.has(sessionID)) summarize(sessionID);
+        return;
+      // Only a successful compaction earns the save reminder.
       case "session.compaction.ended":
+        compactionSaveRequests.mark(sessionID);
         if (replyBySessionId.has(sessionID)) summarize(sessionID);
         return;
       default:
