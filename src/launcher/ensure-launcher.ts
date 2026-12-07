@@ -61,7 +61,7 @@
  */
 import { applyConfiguredSkillSelection, skillSelectionFailureMessage } from '../shared/skill-selection.js';
 import { spawnSync } from 'child_process';
-import { existsSync, readFileSync, realpathSync, writeSync } from 'fs';
+import { closeSync, existsSync, openSync, readFileSync, realpathSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
 import {
   ensureLauncherOnPath,
@@ -95,6 +95,10 @@ const MISSING_DEPENDENCIES_LOG_LIMIT = 5;
 // The Setup installer's own `bun install` timeout is 120 s; leave it room to
 // finish and report rather than killing it at its own deadline.
 const DEPENDENCY_SELF_HEAL_TIMEOUT_MS = 130_000;
+// Created before the one self-heal attempt a version folder gets and never
+// removed, so a failing or hanging install blocks session start once, not on
+// every session, and two sessions starting together never run two installs.
+const DEPENDENCY_SELF_HEAL_MARKER = '.dependency-self-heal-attempted';
 
 interface EnsureLauncherFailure {
   reason: string;
@@ -222,20 +226,44 @@ function findMissingPluginDependencies(pluginRoot: string): string[] {
 }
 
 /**
+ * Claim this version folder's single self-heal attempt by creating the marker
+ * exclusively. False when an earlier or concurrent session already claimed it,
+ * or when the marker cannot be written (then no install runs, so an unwritable
+ * folder can never retry on every session).
+ */
+function claimDependencySelfHealAttempt(pluginRoot: string): boolean {
+  const markerPath = join(pluginRoot, DEPENDENCY_SELF_HEAL_MARKER);
+  try {
+    closeSync(openSync(markerPath, 'wx'));
+    return true;
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EEXIST') {
+      writeStderrLine(`skipped the plugin dependency self-heal: could not create ${markerPath} (${error instanceof Error ? error.message : String(error)})`);
+    }
+    return false;
+  }
+}
+
+/**
  * Run the plugin's own Setup dependency installer, the same version-check.js
  * hook `claude --init` runs. Claude Code's marketplace update writes a fresh
  * version folder without node_modules and never fires Setup, so the first
  * SessionStart after the update heals it here. Its stdout is discarded: that
  * script may print a Codex-shaped JSON hint, and this hook's stdout must stay
  * one systemMessage or empty. Its stderr carries the install diagnostics to
- * the hook debug log. A missing script leaves the banner below as the fix.
+ * the hook debug log. A missing script, or an attempt already made in this
+ * version folder, leaves the banner below as the fix.
  */
 function selfHealPluginDependencies(pluginRoot: string): void {
   const versionCheckPath = join(pluginRoot, 'scripts', 'version-check.js');
   if (!existsSync(versionCheckPath)) return;
+  if (!claimDependencySelfHealAttempt(pluginRoot)) return;
+  // No env block: the installer inherits the hook's environment exactly as the
+  // Setup hook gives it to version-check.js, so registry and proxy variables
+  // that `bun install` needs are kept.
   const result = spawnSync(process.execPath, [versionCheckPath], {
     cwd: pluginRoot,
-    env: process.env,
     encoding: 'utf-8',
     timeout: DEPENDENCY_SELF_HEAL_TIMEOUT_MS,
     stdio: ['ignore', 'pipe', 'pipe'],
