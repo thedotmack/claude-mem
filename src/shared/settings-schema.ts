@@ -1,6 +1,6 @@
 import type { SettingsDefaults } from './SettingsDefaultsManager.js';
 import { parseContextCountValue } from './context-count.js';
-import { parseSearchMaxDistance, parseSearchRecencyWindowMs } from '../services/worker/search/types.js';
+import { parseSearchMaxDistance, parseSearchRecencyWindowMs } from './search-settings.js';
 import {
   CODEX_REASONING_EFFORTS, OPENAI_COMPAT_REASONING_EFFORTS, OPENROUTER_REASONING_EFFORTS,
   CLAUDE_AUTH_METHODS, QUOTA_FALLBACK_OPTIONS, SELECTABLE_PROVIDERS, type ClaudeAuthMethod, type SelectableProvider,
