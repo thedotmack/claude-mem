@@ -4,6 +4,7 @@ import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import {
   buildTimeline,
   countObservationsByProjects,
+  prepareSummariesForTimeline,
   queryObservationsMulti,
   queryObservationsNewest,
   querySummariesMulti,
@@ -81,6 +82,27 @@ describe('buildTimeline', () => {
     for (const item of timeline) {
       expect(item.data).toHaveProperty(item.type === 'observation' ? 'narrative' : 'request');
     }
+  });
+});
+
+describe('timeline of every summary a project has', () => {
+  // Newest first, as querySummariesMulti returns them; fewer than the session
+  // count, so the oldest has no older summary to borrow a display time from.
+  const summaries = [3, 2, 1].map(id => createTestSummaryTimelineItem({
+    id, created_at_epoch: id * 1000, created_at: new Date(id * 1000).toISOString(),
+  }));
+
+  it('lists the oldest two summaries oldest first', () => {
+    const timeline = buildTimeline([], prepareSummariesForTimeline(summaries, summaries));
+    expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(['summary:1', 'summary:2', 'summary:3']);
+  });
+
+  it('places an observation of the oldest session before the summary that follows it', () => {
+    const timeline = buildTimeline(
+      [createTestObservation({ id: 7, created_at_epoch: 1500 })],
+      prepareSummariesForTimeline(summaries.slice(0, 2), summaries),
+    );
+    expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(['summary:2', 'observation:7', 'summary:3']);
   });
 });
 

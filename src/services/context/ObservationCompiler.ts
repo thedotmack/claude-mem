@@ -416,7 +416,10 @@ export function buildTimeline(
   timeline.sort((a, b) => {
     const aEpoch = a.type === 'observation' ? a.data.created_at_epoch : a.data.displayEpoch;
     const bEpoch = b.type === 'observation' ? b.data.created_at_epoch : b.data.displayEpoch;
-    return aEpoch - bEpoch;
+    // The oldest summary shown keeps its own time, which the next one borrows;
+    // of two summaries at one time, the older comes first.
+    return aEpoch - bEpoch
+      || (a.type === 'summary' && b.type === 'summary' ? a.data.created_at_epoch - b.data.created_at_epoch : 0);
   });
 
   return timeline;
