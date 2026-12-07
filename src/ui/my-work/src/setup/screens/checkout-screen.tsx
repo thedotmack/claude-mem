@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
 import { Spinner } from '@/components/ui/spinner'
 import { interpolate, useI18n } from '@/lib/i18n'
-import { CLOUD_SYNC_OFFER_TERMS, DEFAULT_CLOUD_SYNC_OFFER, type SetupCheckoutState, type SetupCloudSyncOffer } from '../../../../../shared/setup-funnel.ts'
+import { CLOUD_SYNC_OFFER_TERMS, DEFAULT_CLOUD_SYNC_OFFER, independentCloudSyncTrialUrl, type SetupCheckoutState, type SetupCloudSyncOffer } from '../../../../../shared/setup-funnel.ts'
 import { PLAN, type SetupCheckoutView } from '../setup-data'
 import { money } from '../format'
 import { CopyText, PageHeading, SetupActions, SetupButton, SetupError, type SetupBack } from './shared'
@@ -86,7 +86,7 @@ function useRenderAfter(at: string | null | undefined) {
  * opens sign-in and Stripe. A completed pairing advances to Finish Setup.
  * A manual reopen also supports in-progress checkouts created by an older installer.
  */
-export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, legacyHosted = false, back, onOpen, onContinue }: {
+export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, legacyHosted = false, setupFlowId, back, onOpen, onContinue }: {
   checkout: SetupCheckoutView | null
   /** The page's ask was accepted; the installer's first report may not have arrived yet. */
   asked: boolean
@@ -94,6 +94,7 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
   cloudSyncOffer?: SetupCloudSyncOffer
   /** Only a saved pre-Cloud-Sync choice may continue the legacy hosted bundle. */
   legacyHosted?: boolean
+  setupFlowId?: string | null
   back?: SetupBack | null
   onOpen: () => void
   /** On to Finish Setup after a paid checkout, without sending the checkout request again. */
@@ -154,8 +155,9 @@ export function CheckoutScreen({ checkout, asked, installerStopped, cloudSyncOff
         </div>
         <div className="panel checkout-handoff">
           {!monthlyTrial && <SecureCardArt />}
-          <h2>{t(monthlyTrial ? 'Connect your device' : 'Secure checkout with Stripe')}</h2>
-          <p>{t(monthlyTrial ? 'Confirm your plan in the new tab and connect this device. Setup continues here.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>
+          <h2>{t(monthlyTrial ? 'Start your free trial' : 'Secure checkout with Stripe')}</h2>
+          <p>{t(monthlyTrial ? 'Start Cloud Sync in the new tab. Connect this computer after your trial is active.' : 'Finish checkout in the new tab, then connect this device. Setup continues here.')}</p>
+          {monthlyTrial && state !== 'paid' && <p><a href={independentCloudSyncTrialUrl(setupFlowId)} target="_blank" rel="noopener noreferrer">{t('Start your trial without connecting this computer')}</a></p>}
           {status && (state === 'paid' ? <p className="checkout-status" role="status">{t(status)}</p>
             : <p className="checkout-status" role="status"><Spinner className="checkout-spinner" />{t(status)}</p>)}
           {/* No installer left means nothing waits on that pairing any more, so its code is not offered. */}
