@@ -8,7 +8,8 @@ import { SettingsDefaultsManager } from '../../../../src/shared/SettingsDefaults
 import { SETTINGS_SCHEMA, SETTING_KEYS } from '../../../../src/shared/settings-schema.js';
 import { paths } from '../../../../src/shared/paths.js';
 
-// The GET mask allowlist at b27640dc2, before it was partly derived from the schema.
+// The GET mask allowlist at b27640dc2, before it was partly derived from the schema,
+// plus the openai-compatible failover pool's keys (#6794), which are credentials too.
 const LEGACY_MASKED_KEYS = [
   'CLAUDE_MEM_CHROMA_API_KEY',
   'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
@@ -22,6 +23,8 @@ const LEGACY_MASKED_KEYS = [
   'CLAUDE_MEM_ONLINE_SIGNUP_NOTE',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEY',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
   'CLAUDE_MEM_OPENROUTER_API_KEY',
   'CLAUDE_MEM_OPENROUTER_API_KEYS',
   'CLAUDE_MEM_PRO_MEMORY_KEY',
