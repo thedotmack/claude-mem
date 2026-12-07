@@ -28,6 +28,7 @@ import {
   getBunPath,
 } from '../install/setup-runtime.js';
 import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '../install/usage-summary.js';
+import { parseWebRef } from '../install/web-ref.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
 import { ErrorSeverity } from '../install/error-taxonomy.js';
@@ -2030,8 +2031,8 @@ export type InstallState = 'fresh' | 'update';
  * (see install/usage-summary.ts). Set once by the install command before any
  * pairing starts; both are optional on the wire and omitted when unknown.
  */
-let signupContext: { installState?: InstallState; usageSummary?: UsageSummary | null } = {};
-export function setInstallerSignupContext(ctx: { installState?: InstallState; usageSummary?: UsageSummary | null }): void {
+let signupContext: { installState?: InstallState; usageSummary?: UsageSummary | null; webRef?: string } = {};
+export function setInstallerSignupContext(ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; webRef?: string }): void {
   signupContext = { ...ctx };
 }
 
@@ -2043,15 +2044,17 @@ export function setInstallerSignupContext(ctx: { installState?: InstallState; us
 export function buildInstallerOAuthStartBody(
   source: string,
   deviceName: string,
-  ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; setupFlowId?: string } = {},
+  ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; setupFlowId?: string; webRef?: string } = {},
   teamInvite?: string,
 ): Record<string, unknown> {
+  const webRef = parseWebRef(ctx.webRef);
   return {
     source,
     device_name: deviceName,
     ...(ctx.installState ? { install_state: ctx.installState } : {}),
     ...(ctx.usageSummary ? { usage_summary: ctx.usageSummary } : {}),
     ...(isSetupId(ctx.setupFlowId) ? { setup_flow_id: ctx.setupFlowId } : {}),
+    ...(webRef ? { web_ref: webRef } : {}),
     ...(teamInvite ? { team_invite: teamInvite } : {}),
   };
 }
@@ -2079,9 +2082,12 @@ export async function startInstallerOAuthPairing(
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? OAUTH_START_TIMEOUT_MS);
+  const { webRef, ...installFacts } = signupContext;
   const startBody = buildInstallerOAuthStartBody(source, hostname(), {
-    ...signupContext,
+    ...installFacts,
     ...(isSetupId(opts.setupFlowId) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { setupFlowId: opts.setupFlowId } : {}),
+    // The website's trial code follows the same consent rule as the setup id.
+    ...(parseWebRef(webRef) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { webRef } : {}),
   }, opts.teamInvite);
   if (opts.cloudSyncOffer) {
     startBody.cloud_sync_contract = CLOUD_SYNC_SETUP_CONTRACT;
@@ -2876,6 +2882,8 @@ export interface InstallOptions {
   runtime?: 'worker' | 'server' | 'server-beta';
   // Base URL the server runtime (and the injected IDE MCP config) targets.
   serverUrl?: string;
+  /** `--ref`: the website's anonymous trial code, already checked by parseWebRef (install/web-ref.ts). */
+  webRef?: string;
 }
 
 /** The worker stop's wait, as the abort messages state it. */
@@ -3491,7 +3499,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // block below). Read before the worker is restarted; any failure omits it.
   const usageSummary = await readUsageSummary({ dbPath: resolveDbPath(), bunPath: getBunPath() })
     .catch(() => null);
-  setInstallerSignupContext({ installState: alreadyInstalled ? 'update' : 'fresh', usageSummary });
+  setInstallerSignupContext({ installState: alreadyInstalled ? 'update' : 'fresh', usageSummary, webRef: options.webRef });
   const usageLines = formatUsageSummaryLines(usageSummary);
   if (usageLines.length > 0) log.info(usageLines.join('\n'));
 
