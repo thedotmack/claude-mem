@@ -330,11 +330,11 @@ export function resolveServerMaxOutputTokens(): number | undefined {
 
 // Helpers handed to a CLAUDE_MEM_CUSTOM_PROVIDER_MODULE factory (see
 // loadCustomServerGenerationProvider below) so a custom provider can reuse
-// this server's own Anthropic HTTP client, prompt construction, and error
-// classification instead of reimplementing them — all three are internal,
-// unexported implementation details of this codebase, not a published
-// library surface, so a custom provider module has no other way to reach
-// them. ServerClassifiedProviderError matters beyond convenience: the retry
+// this server's built-in HTTP provider clients, prompt construction, and error
+// classification instead of reimplementing them — all are internal, unexported
+// implementation details of this codebase, not a published library surface, so
+// a custom provider module has no other way to reach them.
+// ServerClassifiedProviderError matters beyond convenience: the retry
 // pipeline (ProviderObservationGenerator) only treats an error as retryable
 // when it's `instanceof ServerClassifiedProviderError` with `kind`
 // `'rate_limit'`, or `'transient'` (ambiguous: resent only within
@@ -343,17 +343,23 @@ export function resolveServerMaxOutputTokens(): number | undefined {
 //
 // These helpers are internal code, not a published library, and they do change
 // (buildServerGenerationPrompt gained a summary variant and a byte budget in
-// #4029/#4030). `apiVersion` is bumped whenever a helper's contract changes, so
-// a module can refuse to run against helpers it was not written for.
+// #4029/#4030). Purely additive properties keep the current `apiVersion` so
+// existing modules checking `helpers.apiVersion === 1` stay compatible;
+// `apiVersion` is bumped whenever an existing helper's contract changes in a
+// breaking way, so a module can refuse to run against helpers it was not
+// written for.
 export const CUSTOM_PROVIDER_HELPERS_API_VERSION = 1;
 
 export interface CustomServerGenerationProviderHelpers {
-  apiVersion: number;
-  buildServerGenerationPrompt: typeof buildServerGenerationPrompt;
-  ClaudeObservationProvider: typeof ClaudeObservationProvider;
-  ServerClassifiedProviderError: typeof ServerClassifiedProviderError;
+  readonly apiVersion: number;
+  readonly buildServerGenerationPrompt: typeof buildServerGenerationPrompt;
+  readonly ClaudeObservationProvider: typeof ClaudeObservationProvider;
+  readonly GeminiObservationProvider: typeof GeminiObservationProvider;
+  readonly OpenRouterObservationProvider: typeof OpenRouterObservationProvider;
+  readonly OpenAICompatObservationProvider: typeof OpenAICompatObservationProvider;
+  readonly ServerClassifiedProviderError: typeof ServerClassifiedProviderError;
   /** CLAUDE_MEM_SERVER_MAX_OUTPUT_TOKENS, resolved exactly as the built-in providers read it. */
-  maxOutputTokens: number | undefined;
+  readonly maxOutputTokens: number | undefined;
 }
 
 type CustomServerGenerationProviderFactory = (
@@ -408,13 +414,16 @@ export async function loadCustomServerGenerationProvider(): Promise<ServerGenera
     logger.warn('SYSTEM', 'server: CLAUDE_MEM_CUSTOM_PROVIDER_MODULE does not export a createProvider(helpers) factory', { modulePath });
     return null;
   }
-  return factory({
+  return factory(Object.freeze({
     apiVersion: CUSTOM_PROVIDER_HELPERS_API_VERSION,
     buildServerGenerationPrompt,
     ClaudeObservationProvider,
+    GeminiObservationProvider,
+    OpenRouterObservationProvider,
+    OpenAICompatObservationProvider,
     ServerClassifiedProviderError,
     maxOutputTokens: resolveServerMaxOutputTokens(),
-  });
+  }));
 }
 
 /**
