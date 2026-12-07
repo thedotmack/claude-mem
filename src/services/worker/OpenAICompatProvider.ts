@@ -23,6 +23,10 @@
  * numbers on both sides or none.
  */
 
+import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
+import { stripLeadingThinkBlock } from '../../shared/assistant-text.js';
+export { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
+export { stripLeadingThinkBlock } from '../../shared/assistant-text.js';
 import { getCredential } from '../../shared/EnvManager.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import {
@@ -483,35 +487,6 @@ export interface OpenAICompatHostOptions {
 }
 
 /**
- * True for an endpoint on this machine or this network, where an
- * OpenAI-compatible server (Ollama, LM Studio, a bare vLLM) legitimately
- * accepts any bearer token or none.
- *
- * A remote endpoint is assumed to want a key. That is the safe default: being
- * told to set one is a clear, fixable message, whereas the alternative is a
- * provider that reports itself available and fails every observation with a
- * 401. A remote server that genuinely needs no auth still works — set
- * CLAUDE_MEM_OPENAI_COMPAT_API_KEY to any non-empty value.
- */
-export function isLocalEndpointUrl(rawUrl: string): boolean {
-  let host: string;
-  try {
-    host = new URL(rawUrl).hostname.toLowerCase();
-  } catch {
-    return false;
-  }
-  // URL() keeps IPv6 hosts in brackets.
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  if (bare === 'localhost' || bare.endsWith('.localhost') || bare.endsWith('.local')) return true;
-  if (bare === '::1' || bare === '0.0.0.0' || bare === '::') return true;
-  if (/^127\./.test(bare)) return true;
-  if (/^10\./.test(bare)) return true;
-  if (/^192\.168\./.test(bare)) return true;
-  if (/^172\.(1[6-9]|2\d|3[01])\./.test(bare)) return true;
-  return false;
-}
-
-/**
  * Rate-limit markers from an OpenAI-shaped `error` envelope.
  *
  * The transport status cannot be trusted to carry this. Several compatible
@@ -887,18 +862,6 @@ export function classifyOpenAICompatError(input: {
     kind: 'unrecoverable',
     cause: input.cause,
   });
-}
-
-/**
- * The reply without a leading `<think>…</think>` block. Reasoning models on an
- * OpenAI-compatible endpoint (MiniMax's M2 family, DeepSeek R1 or Qwen3 on
- * Ollama and vLLM) can put their thinking inline at the start of `content`.
- * It is not the answer: kept, it lands in the conversation and is re-sent with
- * every later request. Only a closed block at the very start is removed, so an
- * answer that merely mentions the tag is left alone.
- */
-export function stripLeadingThinkBlock(content: string): string {
-  return content.replace(/^\s*<think>[\s\S]*?<\/think>\s*/i, '');
 }
 
 /** Endpoint a key was last withheld from, so a status poll logs it once, not per read. */

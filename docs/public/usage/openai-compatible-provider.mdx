@@ -183,6 +183,18 @@ work.
 }
 ```
 
+<Note>
+**Hosted server mode**: On a hosted generation worker, set
+`CLAUDE_MEM_SERVER_PROVIDER=openai-compatible` and configure the provider via
+environment variables (`CLAUDE_MEM_OPENAI_COMPAT_PRESET`,
+`CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, `CLAUDE_MEM_OPENAI_COMPAT_MODEL` or
+`CLAUDE_MEM_SERVER_MODEL`, `OPENAI_COMPAT_API_KEY` /
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEY`, `CLAUDE_MEM_OPENAI_COMPAT_REASONING`,
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT`, and
+`CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`). The hosted worker never reads
+`settings.json`.
+</Note>
+
 ## Settings
 
 | Setting | Default | Description |
