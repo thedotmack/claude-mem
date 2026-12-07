@@ -10,6 +10,8 @@ import {
   querySummariesMulti,
 } from '../../src/services/context/ObservationCompiler.js';
 import type { ContextConfig, Observation, SummaryTimelineItem } from '../../src/services/context/types.js';
+import { renderContextFromRows } from '../../src/services/context/ContextBuilder.js';
+import { ModeManager } from '../../src/services/domain/ModeManager.js';
 
 function createTestObservation(overrides: Partial<Observation> = {}): Observation {
   return {
@@ -103,6 +105,53 @@ describe('timeline of every summary a project has', () => {
       prepareSummariesForTimeline(summaries.slice(0, 2), summaries),
     );
     expect(timeline.map(item => `${item.type}:${item.data.id}`)).toEqual(['summary:2', 'observation:7', 'summary:3']);
+  });
+
+  it('keeps an observation at the shared display time ahead of both summaries', () => {
+    const timeline = buildTimeline(
+      [createTestObservation({ id: 7, created_at_epoch: 1000 })],
+      prepareSummariesForTimeline(summaries, summaries),
+    );
+    expect(timeline.map(item => `${item.type}:${item.data.id}`))
+      .toEqual(['observation:7', 'summary:1', 'summary:2', 'summary:3']);
+  });
+
+  it('ends on the newest of two summaries stored at one time, with its details after it', () => {
+    const mode = ModeManager.getInstance();
+    const oldMode = Reflect.get(mode, 'activeMode');
+    const oldId = Reflect.get(mode, 'activeModeId');
+    const store = new SessionStore(':memory:');
+    try {
+      mode.loadMode('code');
+      const sessionDbId = store.createSDKSession('content-same-time', 'same-time', 'prompt');
+      store.ensureMemorySessionIdRegistered(sessionDbId, 'memory-same-time');
+      const summary = (request: string, learned: string) => ({
+        request, investigated: '', learned, completed: '', next_steps: '', notes: null,
+      });
+      store.storeSummary('memory-same-time', 'same-time', summary('OLDER_REQUEST', 'OLDER_DETAIL'), 1, 0, 1_700_000_000_000);
+      store.storeSummary('memory-same-time', 'same-time', summary('NEWER_REQUEST', 'NEWER_DETAIL'), 2, 0, 1_700_000_000_000);
+      const sessionConfig = { ...config('same-time'), sessionCount: 3, showLastSummary: true };
+      const rows = querySummariesMulti(store, ['same-time'], sessionConfig);
+      expect(rows.map(row => row.request)).toEqual(['NEWER_REQUEST', 'OLDER_REQUEST']);
+
+      const timeline = buildTimeline([], prepareSummariesForTimeline(rows, rows));
+      expect(timeline.map(item => (item.data as SummaryTimelineItem).request)).toEqual(['OLDER_REQUEST', 'NEWER_REQUEST']);
+
+      for (const forHuman of [false, true]) {
+        const { text } = renderContextFromRows({ observations: [], summaries: rows }, undefined, forHuman,
+          { config: sessionConfig, cwd: '/same-time-fixture' });
+        const older = text.indexOf('OLDER_REQUEST');
+        const newer = text.indexOf('NEWER_REQUEST');
+        const detail = text.indexOf('NEWER_DETAIL');
+        expect({ forHuman, older: older >= 0, ordered: older < newer && newer < detail })
+          .toEqual({ forHuman, older: true, ordered: true });
+        expect(text).not.toContain('OLDER_DETAIL');
+      }
+    } finally {
+      store.close();
+      Reflect.set(mode, 'activeMode', oldMode);
+      Reflect.set(mode, 'activeModeId', oldId);
+    }
   });
 });
 
