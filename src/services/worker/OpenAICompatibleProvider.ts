@@ -8,6 +8,7 @@ import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/Set
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import {
   buildInitPrompt,
+  buildObservationPrompt,
   buildObservationPromptParts,
   renderObservationPrompt,
   type ObservationPromptParts,
@@ -35,6 +36,7 @@ import { resolveFieldCondenseEnabled, resolveFieldOptimizeTimeoutMs } from './re
 import { buildTelegramWrapupPrompt, type TelegramWrapupFormatterInput } from '../integrations/TelegramWrapupNotifier.js';
 import { freezeResponseMedia, type PreparedTurnMedia, type TurnImageRequest } from '../media/inference.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
+import { extendObservationPrompt } from './observation-batch.js';
 
 import {
   processAgentResponse,
@@ -597,15 +599,48 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
   }
 
   /**
-   * A provider that extends an observation turn with more queued work (Codex
-   * batching) must not send, or keep processing, after the session aborted:
-   * its extra claims would otherwise ride on a turn nobody waits for.
+   * A provider that extends an observation turn with more queued work
+   * (observation batching) must not send, or keep processing, after the
+   * session aborted: its extra claims would otherwise ride on a turn nobody
+   * waits for.
    */
   protected readonly rejectAbortedObservation: boolean = false;
 
   /** Providers may extend an observation request with immediately available work. */
-  protected observationTurnPrompt(_session: ActiveSession, _message: PendingMessageWithId, prompt: ObservationPromptParts): string {
-    return renderObservationPrompt(prompt);
+  protected observationTurnPrompt(session: ActiveSession, first: PendingMessageWithId, prompt: ObservationPromptParts): string {
+    const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
+    return extendObservationPrompt(first, {
+      count: this.observationBatchSize(),
+      // The first event keeps its normal condensation/rendering path: the
+      // batch budget only bounds the events appended after it.
+      firstPrompt: renderObservationPrompt(prompt),
+      claim: accepts => this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+      render: candidate => buildObservationPrompt({
+        id: candidate._persistentId,
+        tool_name: candidate.tool_name!,
+        tool_input: JSON.stringify(candidate.tool_input),
+        tool_output: JSON.stringify(candidate.tool_response),
+        created_at_epoch: candidate._originalTimestamp,
+        cwd: candidate.cwd,
+      }, fieldMaxChars),
+      // Oversized fields need their own asynchronous condensation pass, and
+      // media is prepared for the first event only: an event carrying images
+      // always gets its own turn rather than being batched text-only.
+      needsOwnPass: candidate => Boolean(candidate.mediaRefs?.length)
+        || [candidate.tool_input, candidate.tool_response].some(field =>
+          (JSON.stringify(field, null, 2) ?? '').length > fieldMaxChars),
+      // Add events only within two window-aware field caps, the size one
+      // event's prompt can already reach, so a fresh generation still fits.
+      fits: (addition, combined) => combined.length + 2 + addition.length <= 2 * fieldMaxChars,
+    });
+  }
+
+  /**
+   * Queued same-context events one observation prompt may carry; 1 keeps one
+   * event per prompt. A provider with its own setting overrides this.
+   */
+  protected observationBatchSize(): number {
+    return 1;
   }
 
   private async processObservationMessage(

@@ -95,15 +95,40 @@ describe('OpenAI-compatible observation batching (#4967)', () => {
     expect(h.buffer.getPendingCount(2)).toBe(1);
   });
 
-  for (const Provider of [OpenRouterProvider, GeminiProvider]) {
-    it(`does not enable batching in ${Provider.name}`, () => {
-      const h = harness(); h.enqueue(); h.enqueue();
+  it('does not enable batching in GeminiProvider', () => {
+    const h = harness(); h.enqueue(); h.enqueue();
+    const first = h.first();
+    const provider = new GeminiProvider({} as any, h.manager) as any;
+    expect(provider.observationTurnPrompt(h.session, first, h.parts(first))).toBe(renderObservationPrompt(h.parts(first)));
+    expect(h.session.claimedMessageIds).toEqual([first._persistentId]);
+  });
+
+  it('batches OpenRouter observations with its own opt-in setting', () => {
+    const h = harness(); h.settings.CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE = '2';
+    h.enqueue({ tool_response: 'event-0' }); h.enqueue({ tool_response: 'event-1' }); h.enqueue({ tool_response: 'event-2' });
+    const first = h.first();
+    const provider = new OpenRouterProvider({} as any, h.manager) as any;
+    const prompt = provider.observationTurnPrompt(h.session, first, h.parts(first));
+    expect(h.session.claimedMessageIds).toHaveLength(2);
+    expect(prompt).toContain('event-0');
+    expect(prompt).toContain('event-1');
+    expect(prompt).not.toContain('event-2');
+  });
+
+  for (const count of [undefined, '1', '0', '-1', '1.5', '33', 'invalid']) {
+    it(`keeps the OpenRouter single-event prompt for batch size ${count}`, () => {
+      const h = harness(); h.settings.CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE = count;
+      h.enqueue(); h.enqueue();
       const first = h.first();
-      const provider = new Provider({} as any, h.manager) as any;
+      const provider = new OpenRouterProvider({} as any, h.manager) as any;
       expect(provider.observationTurnPrompt(h.session, first, h.parts(first))).toBe(renderObservationPrompt(h.parts(first)));
       expect(h.session.claimedMessageIds).toEqual([first._persistentId]);
     });
   }
+
+  it('ships the OpenRouter batch size off by default', () => {
+    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE).toBe('1');
+  });
 
   for (const barrier of [{ type: 'summarize' }, { prompt_number: 2 }, { agentId: 'other' },
     { agentType: 'other' }, { cwd: '/other-project' }]) {
@@ -202,6 +227,34 @@ describe('OpenAI-compatible observation batching (#4967)', () => {
     await expect(h.process(first)).rejects.toThrow();
     expect(h.provider.query).not.toHaveBeenCalled();
     expect(h.session.claimedMessageIds).toEqual([id]);
+  });
+
+  it('does not keep a claimed OpenRouter batch whose response arrives after cancellation', async () => {
+    const h = harness(); h.settings.CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE = '2';
+    h.enqueue(); h.enqueue();
+    const provider: any = new OpenRouterProvider({ getSessionStore: () => h.store, getChromaSync: () => null, getCloudSync: () => null } as any, h.manager);
+    provider.conversationMaxChars = () => 1_000_000;
+    provider.query = async () => {
+      h.session.abortController.abort();
+      return { content: '<skip_summary reason="noise" />' };
+    };
+    await expect(provider.processObservationMessage(h.session, h.first(), undefined, {}, 1_700_000_000_000, undefined))
+      .rejects.toThrow();
+    expect(h.buffer.getPendingCount(h.session.sessionDbId)).toBe(2);
+  });
+
+  it('gives a media-bearing event its own turn instead of batching it text-only', async () => {
+    const h = harness('4'); const id = h.enqueue();
+    h.enqueue({ mediaEventKey: 'c'.repeat(64), mediaRefs: [{ id: '00000001-1111-4111-8111-111111111111', label: 'event2_image1', inspection: 'uninspected' }] });
+    h.render(h.first());
+    expect(h.session.claimedMessageIds).toEqual([id]);
+    // Once it is the first event, its media is prepared for that turn.
+    const mediaEvent = h.first();
+    const prepare = spyOn(h.provider, 'prepareObservationMedia').mockResolvedValue(null);
+    h.provider.query = async () => ({ content: '<skip_summary reason="noise" />' });
+    await h.process(mediaEvent);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare.mock.calls[0][1]).toEqual([mediaEvent]);
   });
 
   it('preserves queued work when the conversation recycles before sending', async () => {

@@ -17,6 +17,7 @@ import { logger } from '../../utils/logger.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
+import { boundedInteger } from './CodexAppServerPool.js';
 import { randomUUID } from 'crypto';
 import { buildCmemCorrelationHeader, CMEM_CORRELATION_HEADER } from './cmem-request-correlation.js';
 import { CmemAllowanceExhaustedError, ClassifiedProviderError, isClassified, rateLimitUntilNextKey, type ProviderErrorClass } from './provider-errors.js';
@@ -934,6 +935,19 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     // gateways often fabricate or omit usage — let telemetry segment the two.
     session.endpointClass = isOpenRouterApiUrl(config.apiUrl) ? 'openrouter' : 'custom';
   }
+
+  /** Opt-in: queued same-context events per observation prompt (1-32). */
+  protected override observationBatchSize(): number {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    return boundedInteger(settings.CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE, 1, 32);
+  }
+
+  /**
+   * A batched turn claims extra events, so an aborted session must neither
+   * send it nor keep its billed reply (same contract as Codex and the
+   * OpenAI-compatible provider).
+   */
+  protected override readonly rejectAbortedObservation = true;
 
   /**
    * Image side refs for the current observation turn, when image inference

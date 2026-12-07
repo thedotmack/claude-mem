@@ -3,6 +3,12 @@ import { buildObservationPrompt, renderObservationPrompt, type ObservationPrompt
 import { logger } from '../../utils/logger.js';
 import type { PendingMessageWithId } from '../worker-types.js';
 
+/**
+ * Codex-only prompt pieces: Codex keeps each event's pending id, timestamp and
+ * tool-use id as metadata and bounds the first event by its own character cap.
+ * The provider-neutral claim/append loop lives in observation-batch.ts.
+ */
+
 export function observationMetadata(message: PendingMessageWithId): string {
   return `Observation metadata: ${JSON.stringify({ pendingId: message._persistentId,
     timestamp: message._originalTimestamp, promptNumber: message.prompt_number,
@@ -46,10 +52,4 @@ export function boundObservationPrompt(parts: ObservationPromptParts, maxChars: 
   const bounded = shrink(low);
   logger.debug('SDK', 'Codex observation elided to batch limit', { originalChars: prompt.length, boundedChars: bounded.length, maxChars });
   return bounded;
-}
-
-/** Storage has one attribution context per response, so changes are batch barriers. */
-export function sameObservationContext(first: PendingMessageWithId, next: PendingMessageWithId): boolean {
-  return next.type === 'observation' && first.prompt_number === next.prompt_number
-    && first.agentId === next.agentId && first.agentType === next.agentType && first.cwd === next.cwd;
 }

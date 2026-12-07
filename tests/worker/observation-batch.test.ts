@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, mock } from 'bun:test';
 import { CodexProvider } from '../../src/services/worker/CodexProvider.js';
 import { SessionManager } from '../../src/services/worker/SessionManager.js';
-import { observationMetadata, boundObservationPrompt } from '../../src/services/worker/codex-observation-batch.js';
+import { observationMetadata, boundObservationPrompt } from '../../src/services/worker/codex-observation-prompt.js';
+import { extendObservationPrompt } from '../../src/services/worker/observation-batch.js';
 import { buildObservationPrompt, buildObservationPromptParts, renderObservationPrompt } from '../../src/sdk/prompts.js';
 import { ClassifiedProviderError } from '../../src/services/worker/provider-errors.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
@@ -183,4 +184,75 @@ describe('Codex observation batching', () => {
     expect(h.buffer.getPendingCount(1)).toBe(1);
   });
 
+});
+
+describe('extendObservationPrompt', () => {
+  const message = (id: number, overrides: Record<string, unknown> = {}) => ({
+    type: 'observation', _persistentId: id, _originalTimestamp: 1_700_000_000_000 + id,
+    prompt_number: 1, agentId: null, agentType: null, cwd: '/project',
+    tool_name: 'Read', tool_input: { file_path: `file-${id}.ts` }, tool_response: `event-${id}`,
+    ...overrides,
+  } as any);
+  const fifo = (messages: any[]) => {
+    const claimed: number[] = [];
+    return {
+      claimed,
+      claim: (accepts: (candidate: any) => boolean) => {
+        const next = messages.find(m => !claimed.includes(m._persistentId));
+        if (!next || !accepts(next)) return null;
+        claimed.push(next._persistentId);
+        return next;
+      },
+    };
+  };
+  const spec = (first: any, q: ReturnType<typeof fifo>, overrides: Record<string, unknown> = {}) => ({
+    count: 3, firstPrompt: 'first', claim: q.claim,
+    render: (candidate: any) => `event-${candidate._persistentId}`,
+    fits: () => true,
+    ...overrides,
+  });
+
+  it('appends same-context events in FIFO order up to count', () => {
+    const first = message(0); const q = fifo([message(1), message(2), message(3)]);
+    expect(extendObservationPrompt(first, spec(first, q))).toBe('first\n\nevent-1\n\nevent-2');
+    expect(q.claimed).toEqual([1, 2]);
+  });
+
+  it('returns the first prompt unchanged when count is one', () => {
+    const first = message(0); const q = fifo([message(1)]);
+    expect(extendObservationPrompt(first, spec(first, q, { count: 1 }))).toBe('first');
+    expect(q.claimed).toEqual([]);
+  });
+
+  it('stops at a different observation context without skipping it', () => {
+    const first = message(0); const q = fifo([message(1, { prompt_number: 2 }), message(2)]);
+    expect(extendObservationPrompt(first, spec(first, q))).toBe('first');
+    expect(q.claimed).toEqual([]);
+  });
+
+  it('stops when the addition does not fit, leaving the candidate queued', () => {
+    const first = message(0); const q = fifo([message(1), message(2)]);
+    const prompt = extendObservationPrompt(first, spec(first, q, {
+      fits: (addition: string, combined: string) => (combined + addition).length < 16,
+    }));
+    expect(prompt).toBe('first\n\nevent-1');
+    expect(q.claimed).toEqual([1]);
+  });
+
+  it('rejects an event that needs its own pass before rendering it', () => {
+    const first = message(0); const q = fifo([message(1), message(2)]);
+    const rendered: number[] = [];
+    const prompt = extendObservationPrompt(first, spec(first, q, {
+      needsOwnPass: (candidate: any) => candidate._persistentId === 1,
+      render: (candidate: any) => { rendered.push(candidate._persistentId); return `event-${candidate._persistentId}`; },
+    }));
+    expect(prompt).toBe('first');
+    expect(rendered).toEqual([]);
+    expect(q.claimed).toEqual([]);
+  });
+
+  it('never waits for more work: an empty queue ends the batch', () => {
+    const first = message(0); const q = fifo([]);
+    expect(extendObservationPrompt(first, spec(first, q))).toBe('first');
+  });
 });
