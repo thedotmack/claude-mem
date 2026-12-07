@@ -336,16 +336,16 @@ batching in `~/.claude-mem/settings.json`:
 
 Keep your existing endpoint and model settings. An environment variable with the
 same name overrides the file. The default is `1`; values outside the integer
-range 1–32 use that default. This setting applies only to `openai-compatible`.
-Claude and Codex retain their own batch settings, and Gemini/OpenRouter are
-unchanged.
+range 1–32 use that default. Claude and Codex retain their own batch settings,
+Gemini stays one event per request, and OpenRouter has its own
+`CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE`.
 
 The observer takes up to that many events already waiting in the session's queue,
 without waiting to fill a batch. A different prompt number, agent ID/type, working
 directory, or a summary request ends the batch. Appended events must fit within
 twice the model's per-field character cap (32,000 characters at most, lower for
 small context windows). A large event that needs condensation waits for its own
-turn. The first event still uses the normal field-condensation path; the batching
+turn, and an event carrying images also waits for its own turn. The first event still uses the normal field-condensation path; the batching
 budget does not further truncate it or bound the entire conversation history.
 
 For example, eight small queued events in the same context can use two requests

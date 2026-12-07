@@ -51,10 +51,7 @@ import { resolveOpenAICompatPreset, resolvePresetDefaultModel, type OpenAICompat
 import { buildKeyPool, resolvePoolKeys, retryPolicyForPool, withKeyPool, type KeyPoolId } from '../../shared/api-key-pool.js';
 import { logger } from '../../utils/logger.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
-import { buildObservationPrompt, renderObservationPrompt, type ObservationPromptParts } from '../../sdk/prompts.js';
-import { observationFieldMaxChars } from './context-window.js';
 import { boundedInteger } from './CodexAppServerPool.js';
-import { sameObservationContext } from './codex-observation-batch.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { createHash, randomUUID } from 'crypto';
@@ -1409,36 +1406,10 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     });
   }
 
-  /** Extend this turn with already-queued events; normal confirm/reset covers every claim. */
-  protected override observationTurnPrompt(session: ActiveSession, first: PendingMessageWithId, prompt: ObservationPromptParts): string {
+  /** Same-context events per turn; the base class owns the claim/append loop. */
+  protected override observationBatchSize(): number {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
-    const count = boundedInteger(settings.CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE, 1, 32);
-    const fieldMaxChars = observationFieldMaxChars(session.observerContextWindowTokens);
-    // Like the Claude observer, add events only within two window-aware field
-    // caps. The first event keeps its normal condensation/rendering path.
-    const maxChars = 2 * fieldMaxChars;
-    let combined = renderObservationPrompt(prompt);
-    for (let size = 1; size < count; size++) {
-      let addition = '';
-      const next = this.sessionManager.claimNextObservation(session.sessionDbId, candidate => {
-        if (!sameObservationContext(first, candidate)) return false;
-        // Oversized fields need their own asynchronous condensation pass.
-        if ([candidate.tool_input, candidate.tool_response].some(field =>
-          (JSON.stringify(field, null, 2) ?? '').length > fieldMaxChars)) return false;
-        addition = buildObservationPrompt({
-          id: candidate._persistentId,
-          tool_name: candidate.tool_name!,
-          tool_input: JSON.stringify(candidate.tool_input),
-          tool_output: JSON.stringify(candidate.tool_response),
-          created_at_epoch: candidate._originalTimestamp,
-          cwd: candidate.cwd,
-        }, fieldMaxChars);
-        return combined.length + 2 + addition.length <= maxChars;
-      });
-      if (!next) break;
-      combined += '\n\n' + addition;
-    }
-    return combined;
+    return boundedInteger(settings.CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE, 1, 32);
   }
 
   protected missingApiKeyError(): Error {
