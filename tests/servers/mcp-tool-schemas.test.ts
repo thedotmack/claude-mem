@@ -10,6 +10,7 @@ import { formatDeepSearch } from '../../src/shared/deep-search-format.js';
 import type { DeepSearchResult } from '../../src/services/sqlite/tool-use-search.js';
 import { expectSafeMcpToolNames } from './mcp-tool-name-assertions.js';
 import { WORK_STATE_WRITE_ARGS_ERROR } from '../../src/shared/work-state-batch.js';
+import { treeSitterCliUnavailableMessage } from '../../src/services/smart-file-read/tree-sitter-bin-path.js';
 
 const mcpServerPath = fileURLToPath(new URL('../../src/servers/mcp-server.ts', import.meta.url));
 
@@ -417,21 +418,46 @@ describe('raw-tool deep search MCP contract', () => {
 describe('smart_search file paths', () => {
   // smart_outline and smart_unfold resolve file_path from the workspace, so a
   // path smart_search reports must open from there, with or without `path`.
-  it('reports paths that smart_outline opens, when path narrows the search and when it does not', async () => {
+  // Each of the three lists smart_search prints names files on its own:
+  // widget-store.ts has a matching symbol, so it is listed under Matching
+  // Symbols and Folded File Views; widget-notes.ts matches by path only.
+  // Without a runnable tree-sitter CLI no symbols are extracted, so both files
+  // are path matches and only the Matching Files list can be checked. The
+  // first search compiles the TypeScript grammar into the fresh data dir.
+  it('reports paths that smart_outline opens in every list, when path narrows the search and when it does not', async () => {
+    const symbolsExtracted = treeSitterCliUnavailableMessage() === null;
     await withServer('worker', async (client, _requests, cwd) => {
       mkdirSync(join(cwd, 'pkg', 'inner'), { recursive: true });
-      writeFileSync(join(cwd, 'pkg', 'inner', 'widget-store.ts'), 'export const widgetStoreVersion = 1;\n');
-      const expected = join('pkg', 'inner', 'widget-store.ts');
+      writeFileSync(join(cwd, 'pkg', 'inner', 'widget-store.ts'), 'export function widgetStore() { return 1; }\n');
+      writeFileSync(join(cwd, 'pkg', 'inner', 'widget-notes.ts'), 'export const notes = 1;\n');
+      const store = join('pkg', 'inner', 'widget-store.ts');
+      const notes = join('pkg', 'inner', 'widget-notes.ts');
       for (const path of ['pkg', './pkg/', join(cwd, 'pkg'), undefined]) {
-        const search = await client.callTool({ name: 'smart_search', arguments: { query: 'widget-store', ...(path ? { path } : {}) } });
+        const label = String(path);
+        const search = await client.callTool({ name: 'smart_search', arguments: { query: 'widget', ...(path ? { path } : {}) } });
         const text = (search.content as Array<{ text: string }>)[0].text;
-        const reported = [...text.matchAll(/(\S*widget-store\.ts)/g)].map(match => match[1]);
-        expect(reported.length, String(path)).toBeGreaterThan(0);
-        for (const filePath of reported) expect(filePath, String(path)).toBe(expected);
-        const outline = await client.callTool({ name: 'smart_outline', arguments: { file_path: reported[0] } });
-        expect(outline.isError, String(path)).not.toBe(true);
-        expect(JSON.stringify(outline.content), String(path)).not.toContain('ENOENT');
+        expect(text.includes('symbol extraction is unavailable'), label).toBe(!symbolsExtracted);
+        if (symbolsExtracted) {
+          expect(text, label).toContain(`function widgetStore (${store}:1)`);
+          expect(text, label).toContain(`📁 ${store} (`);
+        } else {
+          expect(text, label).toContain(`\n  ${store} (`);
+        }
+        expect(text, label).toContain(`\n  ${notes} (`);
+        // Not `\S*`: the symbol line wraps the path in `(`, which must not be
+        // taken as part of it.
+        const reportedStore = [...text.matchAll(/([^\s(]*widget-store\.ts)/g)].map(match => match[1]);
+        const reportedNotes = [...text.matchAll(/([^\s(]*widget-notes\.ts)/g)].map(match => match[1]);
+        expect(reportedStore.length, label).toBe(symbolsExtracted ? 2 : 1);
+        expect(reportedNotes.length, label).toBe(1);
+        for (const filePath of reportedStore) expect(filePath, label).toBe(store);
+        for (const filePath of reportedNotes) expect(filePath, label).toBe(notes);
+        for (const filePath of new Set([...reportedStore, ...reportedNotes])) {
+          const outline = await client.callTool({ name: 'smart_outline', arguments: { file_path: filePath } });
+          expect(outline.isError, `${label} ${filePath}`).not.toBe(true);
+          expect(JSON.stringify(outline.content), `${label} ${filePath}`).not.toContain('ENOENT');
+        }
       }
     });
-  }, 30_000);
+  }, 120_000);
 });

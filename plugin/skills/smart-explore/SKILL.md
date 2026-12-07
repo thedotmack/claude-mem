@@ -49,7 +49,7 @@ This is your discovery tool. It finds relevant files AND shows their structure. 
 - `query` (string, required) -- What to search for (function name, concept, class name)
 - `path` (string) -- Root directory to search (defaults to cwd)
 - `max_results` (number) -- Max matching symbols, default 20, max 50
-- `file_pattern` (string, optional) -- Filter to specific files/paths
+- `file_pattern` (string, optional) -- Filter to specific files/paths. It is matched against paths below `path`, relative to the searched directory, so with `path="./src"` use `file_pattern="services"`, not the reported `src/services`.
 
 ### Step 2: Outline -- Get File Structure
 
