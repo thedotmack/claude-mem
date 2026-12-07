@@ -366,9 +366,10 @@ async function runThroughWorker(workerServiceArguments: string[]): Promise<never
   let spawnArguments = workerArguments;
 
   // Only .cmd/.bat shims need cmd.exe; a resolved bun.exe must be spawned
-  // directly. `shell: true` used to build one string and re-escape only `"`,
-  // which left cmd.exe metacharacters (& | ( ) < > ^) unquoted. Build the
-  // cmd.exe invocation with per-argument quoting instead (#3196, #5219).
+  // directly. `shell: true` used to escape an embedded `"` as `\"`, which
+  // cmd.exe does not treat as an escape, so an argument containing a double
+  // quote could close its quoting and run the rest as a command. Build the
+  // cmd.exe invocation with per-argument `""` quoting instead (#3196, #5219).
   const needsCmdShell = IS_WINDOWS && /\.(cmd|bat)$/i.test(bunRuntime.bunExecutablePath);
   if (needsCmdShell) {
     const invocation = buildCmdWrapperInvocation(
