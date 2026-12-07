@@ -89,6 +89,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem imessage mac chats')}   List the chats on this Mac; the Claude-Mem Messages app picks which ones to observe
   ${styleText('cyan', 'npx claude-mem aider install|status|uninstall|sync')}   Manage Aider file-based context
   ${styleText('cyan', 'npx claude-mem gemini install|status|uninstall')}   Manage Gemini CLI capture hooks
+  ${styleText('cyan', 'npx claude-mem devin connect')}      Connect a Devin cloud organization and its Bots
   ${styleText('cyan', 'npx claude-mem devin install|status|uninstall')}   Manage Devin CLI / Devin Desktop hooks + MCP
   ${styleText('cyan', 'npx claude-mem zcode install|status|uninstall')}   Manage ZCode hooks + MCP
   ${styleText('cyan', 'npx claude-mem kiro install|status|uninstall')}   Manage Kiro IDE hooks + MCP
@@ -218,6 +219,11 @@ async function main(): Promise<void> {
 async function runCommand(): Promise<void> {
   // `uninstall --help` must show help, not run the uninstall.
   if (HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
+    if (command === 'devin' && args[1]?.toLowerCase() === 'connect') {
+      const { DEVIN_CONNECT_HELP } = await import('./commands/devin-connect.js');
+      console.log(DEVIN_CONNECT_HELP);
+      return;
+    }
     printHelp();
     return;
   }
@@ -399,6 +405,11 @@ async function runCommand(): Promise<void> {
       break;
     }
     case 'devin': {
+      if (args[1]?.toLowerCase() === 'connect') {
+        const { runDevinConnect } = await import('./commands/devin-connect.js');
+        process.exitCode = await runDevinConnect(args.slice(2));
+        break;
+      }
       const { handleDevinCommand } = await import('../services/integrations/DevinHooksInstaller.js');
       process.exit(await handleDevinCommand(args[1]?.toLowerCase(), args.slice(2)));
     }
