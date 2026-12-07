@@ -125,12 +125,13 @@ function toolResponseIndicatesError(toolResponse: unknown): boolean {
 /**
  * Build the `observations.metadata` JSON string for one stored observation by
  * merging optional line anchors with privacy-safe tool-error qualification from
- * the claimed batch. Returns null when neither is present.
+ * the claimed batch (set only when every tool call in the batch failed).
+ * Returns null when neither is present.
  */
 export function deriveObservationMetadata(
   observation: { files_read?: readonly string[]; files_modified?: readonly string[] },
   lineAnchors: ReadonlyArray<LineAnchor>,
-  claimedMessages: ReadonlyArray<Pick<PendingMessage, 'tool_response'>>,
+  claimedMessages: ReadonlyArray<Pick<PendingMessage, 'type' | 'tool_response'>>,
 ): string | null {
   const anchors = lineAnchorsForObservation(observation, lineAnchors);
   const batchError = summarizeBatchToolErrorQualification(claimedMessages);

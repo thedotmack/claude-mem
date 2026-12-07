@@ -107,26 +107,29 @@ export function extractToolErrorQualificationFromToolResponse(
 }
 
 /**
- * Aggregate tool-error qualification across a batch of observed tool messages.
+ * Qualify a claimed batch as a tool error only when every observed tool call
+ * in it (every `observation` message) reported an error. One batch yields
+ * several observations and nothing ties an observation to the call it came
+ * from, so a batch that mixes failed and successful calls is not qualified:
+ * marking it would badge observations of the successful calls. A call with no
+ * `tool_response` reported no error. `validationIssueCount` is the sum over
+ * the all-failed batch.
  */
 export function summarizeBatchToolErrorQualification(
-  messages: ReadonlyArray<{ tool_response?: unknown }>,
+  messages: ReadonlyArray<{ type?: string; tool_response?: unknown }>,
 ): ToolErrorQualification {
-  let hasToolError = false;
+  let toolCalls = 0;
   let validationIssueCount = 0;
 
   for (const message of messages) {
+    if (message.type !== 'observation') continue;
+    toolCalls += 1;
     const entry = extractToolErrorQualificationFromToolResponse(message.tool_response);
-    if (entry.hasToolError) {
-      hasToolError = true;
-      validationIssueCount += entry.validationIssueCount;
-    }
+    if (!entry.hasToolError) return { ...NO_TOOL_ERROR };
+    validationIssueCount += entry.validationIssueCount;
   }
 
-  return {
-    hasToolError,
-    validationIssueCount,
-  };
+  return toolCalls > 0 ? { hasToolError: true, validationIssueCount } : { ...NO_TOOL_ERROR };
 }
 
 /**

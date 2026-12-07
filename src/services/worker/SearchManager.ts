@@ -514,7 +514,7 @@ export class SearchManager {
     const { effectiveObsType } = this.resolveTypeFilters(type, obs_type);
     // Existing search has no session/tool predicate. Do not silently discard a
     // filter that the raw tier cannot apply with the same observation semantics.
-    const unmapped = effectiveObsType || concepts?.length || files?.length
+    const unmapped = effectiveObsType || concepts?.length || files?.length || hasToolError === true
       || ['contentSessionId', 'sessionDbId', 'memorySessionId', 'session', 'toolName', 'agentId']
         .some(key => normalized[key] !== undefined);
     let raw: DeepSearchResult;

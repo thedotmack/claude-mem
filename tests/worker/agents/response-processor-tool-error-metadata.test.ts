@@ -52,6 +52,50 @@ describe('ResponseProcessor observation metadata tool error qualification', () =
     });
   });
 
+  it('does not mark observations from a batch that mixes failed and successful calls', () => {
+    const metadata = deriveObservationMetadata(
+      { files_read: [], files_modified: [] },
+      [],
+      [
+        {
+          type: 'observation',
+          tool_name: 'Edit',
+          tool_response: JSON.stringify({ is_error: true, error: 'String to replace not found in file.' }),
+        },
+        {
+          type: 'observation',
+          tool_name: 'Edit',
+          tool_response: JSON.stringify({ filePath: 'src/app.ts', success: true }),
+        },
+      ],
+    );
+
+    expect(metadata).toBeNull();
+  });
+
+  it('marks observations from a batch whose every call failed, summing validation issues', () => {
+    const metadata = deriveObservationMetadata(
+      { files_read: [], files_modified: [] },
+      [],
+      [
+        {
+          type: 'observation',
+          tool_name: 'Bash',
+          tool_response: JSON.stringify({ is_error: true, validationIssues: [{ message: 'SECRET_A' }] }),
+        },
+        {
+          type: 'observation',
+          tool_name: 'Write',
+          tool_response: { isError: true, validationIssues: [{ message: 'SECRET_B' }, { message: 'SECRET_C' }] },
+        },
+      ],
+    );
+
+    expect(metadata).not.toBeNull();
+    expect(JSON.parse(metadata!)).toEqual({ is_error: true, validationIssueCount: 3 });
+    expect(metadata).not.toContain('SECRET_');
+  });
+
   it('returns null when neither line anchors nor tool errors are present', () => {
     const metadata = deriveObservationMetadata(
       { files_read: [], files_modified: [] },

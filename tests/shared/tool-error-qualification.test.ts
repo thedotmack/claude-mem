@@ -125,11 +125,11 @@ describe('extractToolErrorQualificationFromToolResponse & summarizeBatchToolErro
     });
   });
 
-  it('aggregates qualification across a batch of pending messages', () => {
+  it('qualifies a batch only when every observed tool call failed, summing its issues', () => {
     const summary = summarizeBatchToolErrorQualification([
-      { tool_response: JSON.stringify({ ok: true }) },
-      { tool_response: JSON.stringify({ is_error: true, validationIssues: [{ message: 'SECRET_1' }] }) },
-      { tool_response: { isError: true, validationIssues: [{ message: 'SECRET_2' }, { message: 'SECRET_3' }] } },
+      { type: 'observation', tool_response: JSON.stringify({ is_error: true, validationIssues: [{ message: 'SECRET_1' }] }) },
+      { type: 'observation', tool_response: { isError: true, validationIssues: [{ message: 'SECRET_2' }, { message: 'SECRET_3' }] } },
+      { type: 'summarize' },
     ]);
 
     expect(summary).toEqual({
@@ -137,5 +137,26 @@ describe('extractToolErrorQualificationFromToolResponse & summarizeBatchToolErro
       validationIssueCount: 3,
     });
     expect(JSON.stringify(summary)).not.toContain('SECRET_');
+  });
+
+  it('does not qualify a batch that mixes failed and successful tool calls', () => {
+    expect(summarizeBatchToolErrorQualification([
+      { type: 'observation', tool_response: JSON.stringify({ ok: true }) },
+      { type: 'observation', tool_response: JSON.stringify({ is_error: true, validationIssues: [{ message: 'SECRET_1' }] }) },
+    ])).toEqual({ hasToolError: false, validationIssueCount: 0 });
+    // A plain-text response, or none at all, is not an error report.
+    expect(summarizeBatchToolErrorQualification([
+      { type: 'observation', tool_response: 'file written' },
+      { type: 'observation', tool_response: { isError: true } },
+    ])).toEqual({ hasToolError: false, validationIssueCount: 0 });
+    expect(summarizeBatchToolErrorQualification([
+      { type: 'observation' },
+      { type: 'observation', tool_response: { isError: true } },
+    ])).toEqual({ hasToolError: false, validationIssueCount: 0 });
+  });
+
+  it('does not qualify a batch with no observed tool calls', () => {
+    expect(summarizeBatchToolErrorQualification([])).toEqual({ hasToolError: false, validationIssueCount: 0 });
+    expect(summarizeBatchToolErrorQualification([{ type: 'summarize' }])).toEqual({ hasToolError: false, validationIssueCount: 0 });
   });
 });

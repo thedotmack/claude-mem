@@ -356,7 +356,7 @@ export function App() {
   const timelineCounts = useMemo(() => countByCategory(feedItems), [feedItems]);
   const timelineFiltered = !!searchUrl || timelineKinds.size > 0 || searchQuery !== '' || searchToolErrorsOnly;
   const loadedQuery = supportsMemorySearch ? '' : timelineQuery;
-  const loadedFiltered = timelineKinds.size > 0 || loadedQuery.trim() !== '' || (!supportsMemorySearch && searchToolErrorsOnly);
+  const loadedFiltered = timelineKinds.size > 0 || loadedQuery.trim() !== '';
   const plan = settings.CLAUDE_MEM_PRO_PLAN?.trim() || 'none';
   const showTimelineGift = route.view === 'timeline' && !currentFilter && !timelineFiltered
     && !timelineGift.dismissed && settingsLoaded && plan === 'none'

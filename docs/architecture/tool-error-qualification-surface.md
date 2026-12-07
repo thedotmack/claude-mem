@@ -23,6 +23,8 @@ Raw `validationIssues[].message`, raw `tool_response.error`, and tool argument v
 
 `ResponseProcessor` summarizes the claimed batch's `tool_response` entries via `summarizeBatchToolErrorQualification` and merges `{ is_error: true, ...(validationIssueCount > 0 ? { validationIssueCount } : {}) }` into each stored observation's `metadata` via `withToolErrorQualification`, preserving existing keys such as line anchors.
 
+The batch qualifies only when every observed tool call in it (every `observation` message) reported an error; a call with no `tool_response` reported none. `validationIssueCount` is then the sum over those calls. One batch yields several observations and nothing ties an observation to the call it came from, so a batch that mixes failed and successful calls stores no `is_error`: marking it would badge the observations of the successful calls too.
+
 ## Read & Filter Path
 
 - **SQLite predicate**: `toolErrorMetadataSqlPredicate(alias)` filters `hasToolError: true` using `json_valid`, `json_type`, `json_extract`, and `json_array_length` with zero schema migration and zero backfill.
