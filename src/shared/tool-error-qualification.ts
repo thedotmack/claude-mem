@@ -54,6 +54,12 @@ function readPositiveInteger(value: unknown): number {
  * array, or positive integer `validationIssueCount`). Fails closed on NULL,
  * malformed JSON, non-object JSON, or stringified booleans.
  *
+ * The guards are nested CASEs, not `AND`: SQLite does not promise to evaluate
+ * `AND` operands left to right, and a planner that runs `json_type` before
+ * `json_valid` raises "malformed JSON" on a corrupt row (seen with macOS's
+ * system SQLite 3.54 on the by-file query). CASE evaluates its branches in
+ * order.
+ *
  * JSON numbers such as `1.0` or `1e2` are stored as SQLite REAL values but are
  * integral in JavaScript; they count as a positive integer when they compare
  * equal to their integer cast. The `Number.MAX_SAFE_INTEGER` ceiling mirrors
@@ -62,10 +68,8 @@ function readPositiveInteger(value: unknown): number {
 export function toolErrorMetadataSqlPredicate(tableAlias: string): string {
   const col = `${tableAlias}.metadata`;
   const count = `json_extract(${col}, '$.validationIssueCount')`;
-  return `(
-    json_valid(${col})
-    AND json_type(${col}) = 'object'
-    AND (
+  return `(CASE WHEN json_valid(${col}) THEN (
+    CASE WHEN json_type(${col}) = 'object' THEN (
       (json_type(${col}, '$.is_error') = 'true' AND json_extract(${col}, '$.is_error') = 1)
       OR (json_type(${col}, '$.validationIssues') = 'array' AND json_array_length(${col}, '$.validationIssues') > 0)
       OR (
@@ -74,8 +78,8 @@ export function toolErrorMetadataSqlPredicate(tableAlias: string): string {
         AND ${count} <= ${Number.MAX_SAFE_INTEGER}
         AND CAST(${count} AS INTEGER) = ${count}
       )
-    )
-  )`;
+    ) ELSE 0 END
+  ) ELSE 0 END)`;
 }
 
 /**
