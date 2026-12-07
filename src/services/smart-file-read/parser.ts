@@ -105,9 +105,37 @@ function resolveGrammarPath(language: string): string | null {
   }
 }
 
+// Function-valued variables keep their binding through parentheses and erased
+// TypeScript expressions. Index native wrapper edges instead of limiting the
+// query to one nesting depth; calls and other expressions are not unwrapped.
+const JS_INITIALIZER_VALUES = '(arrow_function) (function_expression) (generator_function) (parenthesized_expression)';
+const TS_INITIALIZER_VALUES = `${JS_INITIALIZER_VALUES} (as_expression) (satisfies_expression) (non_null_expression) (instantiation_expression)`;
+
+function functionInitializerBindings(values: string): string {
+  return `
+(lexical_declaration kind: ["const" "let"] @signature_prefix (variable_declarator name: (identifier) @name value: [${values}] @initializer_value) @signature_start) @const_func @native_signature
+(variable_declaration "var" @signature_prefix (variable_declarator name: (identifier) @name value: [${values}] @initializer_value) @signature_start) @const_func @native_signature
+`;
+}
+
+const FUNCTION_INITIALIZERS_QUERY = `
+[
+  (arrow_function body: (_) @initializer_body)
+  (function_expression body: (_) @initializer_body)
+  (generator_function body: (_) @initializer_body)
+] @initializer_function
+(parenthesized_expression (expression) @wrapped_initializer) @initializer_wrapper
+`;
+
 const QUERIES: Record<string, string> = {
   jsts: `
 (export_statement declaration: (_) @unfold_inner) @unfold_outer
+[
+  (as_expression (expression) @wrapped_initializer)
+  (satisfies_expression (expression) @wrapped_initializer)
+  (non_null_expression (expression) @wrapped_initializer)
+  (instantiation_expression (expression) @wrapped_initializer)
+] @initializer_wrapper
 (assignment_expression left: [(identifier) (member_expression) (subscript_expression)] @name right: [
   (arrow_function body: (_) @signature_body)
   (function_expression body: (_) @signature_body)
@@ -135,8 +163,8 @@ const QUERIES: Record<string, string> = {
   (class body: (_) @signature_body)
   (parenthesized_expression (class body: (_) @signature_body))
 ]) @cls @native_signature
-(lexical_declaration kind: ["const" "let"] @signature_prefix (variable_declarator name: (identifier) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @signature_start) @const_func @native_signature
-(variable_declaration "var" @signature_prefix (variable_declarator name: (identifier) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @signature_start) @const_func @native_signature
+${functionInitializerBindings(TS_INITIALIZER_VALUES)}
+${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (type_identifier) @name) @cls
 (abstract_class_declaration name: (type_identifier) @name) @cls
 (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
@@ -185,8 +213,8 @@ const QUERIES: Record<string, string> = {
   (class body: (_) @signature_body)
   (parenthesized_expression (class body: (_) @signature_body))
 ]) @cls @native_signature
-(lexical_declaration kind: ["const" "let"] @signature_prefix (variable_declarator name: (identifier) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @signature_start) @const_func @native_signature
-(variable_declaration "var" @signature_prefix (variable_declarator name: (identifier) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @signature_start) @const_func @native_signature
+${functionInitializerBindings(JS_INITIALIZER_VALUES)}
+${FUNCTION_INITIALIZERS_QUERY}
 (class_declaration name: (identifier) @name) @cls
 (method_definition (["get" "set"] @accessor)? name: [(property_identifier) (private_property_identifier) (string) (number) (computed_property_name)] @name body: (_) @signature_body) @method @native_signature
 (field_definition property: (_) @name value: [(arrow_function body: (_) @signature_body) (function_expression body: (_) @signature_body) (generator_function body: (_) @signature_body)]) @method @native_signature
@@ -439,11 +467,18 @@ const QUERIES: Record<string, string> = {
 `,
 };
 
+// TSX parses angle brackets as JSX, so its grammar has no type_assertion node.
+QUERIES.typescript = QUERIES.jsts + `
+(type_assertion (expression) @wrapped_initializer) @initializer_wrapper
+${functionInitializerBindings('(type_assertion)')}
+`;
+
 function getQueryKey(language: string): string {
   switch (language) {
     case "javascript":
       return "js";
     case "typescript":
+      return "typescript";
     case "tsx":
       return "jsts";
     case "python": return "python";
@@ -916,8 +951,17 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const implementedTraits = new Map<CodeSymbol, string>();
   const aliasedTypes = new Map<CodeSymbol, RawCapture>();
   const containers: SymbolContainer[] = [];
+  const captureKey = (capture: RawCapture) => `${capture.startRow}:${capture.startCol}:${capture.endRow}:${capture.endCol}`;
+  const initializerBodies = new Map<string, RawCapture>();
+  const initializerWrappers = new Map<string, RawCapture>();
 
   for (const match of matches) {
+    const initializerFunction = match.captures.find(c => c.tag === "initializer_function");
+    const initializerBody = match.captures.find(c => c.tag === "initializer_body");
+    if (initializerFunction && initializerBody) initializerBodies.set(captureKey(initializerFunction), initializerBody);
+    const wrapper = match.captures.find(c => c.tag === "initializer_wrapper");
+    const wrapped = match.captures.find(c => c.tag === "wrapped_initializer");
+    if (wrapper && wrapped) initializerWrappers.set(captureKey(wrapper), wrapped);
     const docstringBody = match.captures.find(c => c.tag === "python_docstring_body");
     const docstring = match.captures.find(c => c.tag === "python_docstring");
     if (docstringBody && docstring) {
@@ -1037,6 +1081,17 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         ? findFunctionName(kindCapture)
         : undefined);
     if (!kindCapture) continue;
+    let initializer = match.captures.find(c => c.tag === "initializer_value");
+    let initializerBody: RawCapture | undefined;
+    if (initializer) {
+      let wrapped = initializerWrappers.get(captureKey(initializer));
+      while (wrapped) {
+        initializer = wrapped;
+        wrapped = initializerWrappers.get(captureKey(initializer));
+      }
+      initializerBody = initializerBodies.get(captureKey(initializer));
+      if (!initializerBody) continue;
+    }
     if (kindCapture.tag === "tdef" && goTypeGroups.has(
       `${kindCapture.startRow}:${kindCapture.startCol}:${kindCapture.endRow}:${kindCapture.endCol}`)) continue;
 
@@ -1147,7 +1202,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
         // contain braces. Only the parsed body marks the end of the header.
         // A bodyless declaration ends at its own native range.
         const start = match.captures.find(c => c.tag === "signature_start") ?? kindCapture;
-        const body = match.captures.find(c => c.tag === "signature_body");
+        const body = initializerBody ?? match.captures.find(c => c.tag === "signature_body");
         const prefix = match.captures.find(c => c.tag === "signature_prefix");
         // TypeScript keeps an abstract method's explicit terminator beside
         // the signature node. Preserve that token without taking a neighbour.
