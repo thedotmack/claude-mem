@@ -155,7 +155,7 @@ const english = (words: string) => words;
     await evaluate(`location.hash = ${JSON.stringify(timelineHash())}`);
     await until(page, `document.querySelector('#left-settings')?.textContent === 'timeline'`, 'Going to the timeline');
     await evaluate(`location.hash = ${JSON.stringify(SETTINGS_START_HASH)}`);
-    await until(page, `!!document.querySelector('fieldset.settings-column:not(:disabled)')`, 'Coming back to the settings');
+    await until(page, `!!document.querySelector('fieldset.settings-fields:not(:disabled)')`, 'Coming back to the settings');
     const reopened = { value: await evaluate(`${OBSERVATIONS}.value`), ...(await footer()) };
     const settingsEntries = await evaluate('history.length');
     await evaluate(setValue(OBSERVATIONS, '43')); await settle();
@@ -171,7 +171,7 @@ const english = (words: string) => words;
     await until(page, `document.querySelector('#left-settings')?.textContent === 'timeline'`, 'Back after a cancelled Back');
     const backAfterCancel = await where();
     await evaluate('history.forward()');
-    await until(page, `!!document.querySelector('fieldset.settings-column:not(:disabled)')`, 'Forward to the settings');
+    await until(page, `!!document.querySelector('fieldset.settings-fields:not(:disabled)')`, 'Forward to the settings');
 
     // Back, then "Discard changes": history as it was without the question; forward is the settings page, its draft
     // back to the saved value.
@@ -182,7 +182,7 @@ const english = (words: string) => words;
     await until(page, `document.querySelector('#left-settings')?.textContent === 'timeline'`, 'Going Back');
     const discardedBack = await where();
     await evaluate('history.forward()');
-    await until(page, `!!document.querySelector('fieldset.settings-column:not(:disabled)')`, 'Going forward');
+    await until(page, `!!document.querySelector('fieldset.settings-fields:not(:disabled)')`, 'Going forward');
     const forward = { hash: await evaluate('location.hash'), value: await evaluate(`${OBSERVATIONS}.value`), ...(await footer()) };
 
     // A link answered with Cancel leaves no entry behind: the next Back still reaches the timeline.
@@ -675,7 +675,7 @@ const previewOf = (project: string, rows: number) => [
     await evaluate(DISCARD);
     await until(page, `!!document.querySelector('#left-settings')`, 'Leaving');
     await evaluate(`location.hash = ${JSON.stringify(SETTINGS_START_HASH)}`);
-    await until(page, `!!document.querySelector('fieldset.settings-column:not(:disabled)')`, 'Opening the settings again');
+    await until(page, `!!document.querySelector('fieldset.settings-fields:not(:disabled)')`, 'Opening the settings again');
     const reopened = await footer();
 
     expect(refused).toEqual({ changes: '1 unsaved change', failure: 'Could not save settings.', reason: '✗ Error: Owned refusal 1 ✓', folded: true, saved: false });
@@ -712,7 +712,7 @@ const previewOf = (project: string, rows: number) => [
         status: document.querySelector('.save-status').textContent,
         alert: document.querySelector('.save-status [role="alert"]')?.firstChild?.textContent ?? null,
         changes: document.querySelector('.settings-changes')?.textContent ?? null,
-        fieldsDisabled: document.querySelector('fieldset.settings-column').disabled,
+        fieldsDisabled: document.querySelector('fieldset.settings-fields').disabled,
         saveDisabled: document.querySelector('.save-btn').disabled,
         footerInView: footer.top >= 0 && footer.bottom <= innerHeight,
         preview: document.querySelector('.settings-preview-link a').getAttribute('href'),

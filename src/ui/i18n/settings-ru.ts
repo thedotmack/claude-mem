@@ -348,4 +348,8 @@ export const settingsRu: Record<string, string> = {
   "Images not kept": "Изображения не сохраняются",
   "Unavailable with the hosted claude-mem observer.": "Недоступно при использовании облачного наблюдателя claude-mem.",
   "Could not refresh settings details. Showing the last loaded details.": "Не удалось обновить сведения о настройках. Показаны последние загруженные сведения.",
+  "Summarize long tool outputs": "Сокращать длинные результаты инструментов",
+  "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "Если поставщик обобщает длинные результаты инструментов, отключение этой настройки убирает дополнительный вызов и обрезает результаты с потерей части деталей.",
+  "Tools excluded from recording": "Инструменты, исключённые из записи",
+  "Enter tool names separated by commas.": "Введите имена инструментов через запятую.",
 };
