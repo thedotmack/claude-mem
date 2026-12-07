@@ -721,6 +721,7 @@ describe('ResponseProcessor', () => {
 
       expect(storedMetadata(await storeOneObservation())).toEqual({
         cmem_line_anchors_v1: [{ path: chargeFile, line: 3, text: CHARGE_LINES[2] }],
+        is_error: true,
       });
     });
 

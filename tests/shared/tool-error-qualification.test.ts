@@ -1,0 +1,141 @@
+import { describe, expect, it } from 'bun:test';
+import {
+  extractToolErrorQualificationFromToolResponse,
+  projectToolErrorQualification,
+  summarizeBatchToolErrorQualification,
+  withToolErrorQualification,
+} from '../../src/shared/tool-error-qualification.js';
+
+describe('projectToolErrorQualification', () => {
+  it('returns false and zero for missing, malformed, or non-object metadata', () => {
+    for (const raw of [null, undefined, '', '   ', '{bad json', '[]', '123', '"text"', true, []]) {
+      expect(projectToolErrorQualification(raw)).toEqual({
+        hasToolError: false,
+        validationIssueCount: 0,
+      });
+    }
+  });
+
+  it('projects boolean is_error=true without validationIssues', () => {
+    expect(projectToolErrorQualification({ is_error: true })).toEqual({
+      hasToolError: true,
+      validationIssueCount: 0,
+    });
+    expect(projectToolErrorQualification(JSON.stringify({ is_error: true }))).toEqual({
+      hasToolError: true,
+      validationIssueCount: 0,
+    });
+  });
+
+  it('rejects non-boolean string is_error values (fail-closed)', () => {
+    expect(projectToolErrorQualification({ is_error: 'true' })).toEqual({
+      hasToolError: false,
+      validationIssueCount: 0,
+    });
+    expect(projectToolErrorQualification('{"is_error":"true"}')).toEqual({
+      hasToolError: false,
+      validationIssueCount: 0,
+    });
+  });
+
+  it('projects validationIssues array length without leaking raw issue messages', () => {
+    const result = projectToolErrorQualification({
+      validationIssues: [
+        { path: 'command', code: 'missing', message: 'SECRET_TOKEN_ALPHA' },
+        { path: 'args', code: 'type', message: 'SECRET_TOKEN_BETA' },
+      ],
+    });
+
+    expect(result).toEqual({
+      hasToolError: true,
+      validationIssueCount: 2,
+    });
+    expect(JSON.stringify(result)).not.toContain('SECRET_TOKEN');
+  });
+
+  it('projects positive integer validationIssueCount and ignores negative or non-integer counts', () => {
+    expect(projectToolErrorQualification({ validationIssueCount: 3 })).toEqual({
+      hasToolError: true,
+      validationIssueCount: 3,
+    });
+    expect(projectToolErrorQualification({ validationIssueCount: 0 })).toEqual({
+      hasToolError: false,
+      validationIssueCount: 0,
+    });
+    expect(projectToolErrorQualification({ validationIssueCount: -2 })).toEqual({
+      hasToolError: false,
+      validationIssueCount: 0,
+    });
+    expect(projectToolErrorQualification({ validationIssueCount: 1.5 })).toEqual({
+      hasToolError: false,
+      validationIssueCount: 0,
+    });
+  });
+});
+
+describe('withToolErrorQualification', () => {
+  it('leaves metadata unchanged when no tool error occurred', () => {
+    expect(withToolErrorQualification(null, { isError: false, validationIssueCount: 0 })).toBeNull();
+    const existing = JSON.stringify({ cmem_line_anchors_v1: [{ path: 'a.ts', line: 1, text: 'const x = 1;' }] });
+    expect(withToolErrorQualification(existing, { isError: false, validationIssueCount: 0 })).toBe(existing);
+  });
+
+  it('merges privacy-safe qualification while preserving existing metadata keys', () => {
+    const existing = JSON.stringify({
+      cmem_line_anchors_v1: [{ path: 'src/app.ts', line: 12, text: 'export const ready = true;' }],
+    });
+    const merged = withToolErrorQualification(existing, { isError: true, validationIssueCount: 2 });
+    expect(merged).not.toBeNull();
+    expect(JSON.parse(merged!)).toEqual({
+      cmem_line_anchors_v1: [{ path: 'src/app.ts', line: 12, text: 'export const ready = true;' }],
+      is_error: true,
+      validationIssueCount: 2,
+    });
+  });
+
+  it('omits validationIssueCount when count is zero', () => {
+    const merged = withToolErrorQualification(null, { isError: true, validationIssueCount: 0 });
+    expect(JSON.parse(merged!)).toEqual({ is_error: true });
+  });
+
+  it('does not overwrite malformed existing metadata', () => {
+    expect(withToolErrorQualification('{corrupt', { isError: true, validationIssueCount: 1 })).toBe('{corrupt');
+  });
+});
+
+describe('extractToolErrorQualificationFromToolResponse & summarizeBatchToolErrorQualification', () => {
+  it('detects is_error, isError, and validationIssues from JSON strings or objects', () => {
+    expect(extractToolErrorQualificationFromToolResponse(JSON.stringify({
+      is_error: true,
+      error: 'RAW_SECRET_ERR',
+      validationIssues: [{ path: 'cmd', code: 'invalid', message: 'RAW_SECRET_ISSUE' }],
+    }))).toEqual({
+      hasToolError: true,
+      validationIssueCount: 1,
+    });
+
+    expect(extractToolErrorQualificationFromToolResponse({ isError: true })).toEqual({
+      hasToolError: true,
+      validationIssueCount: 0,
+    });
+
+    expect(extractToolErrorQualificationFromToolResponse(JSON.stringify('{"is_error":true}'))).toEqual({
+      hasToolError: false,
+      validationIssueCount: 0,
+    });
+  });
+
+  it('aggregates qualification across a batch of pending messages', () => {
+    const summary = summarizeBatchToolErrorQualification([
+      { tool_response: JSON.stringify({ ok: true }) },
+      { tool_response: JSON.stringify({ is_error: true, validationIssues: [{ message: 'SECRET_1' }] }) },
+      { tool_response: { isError: true, validationIssues: [{ message: 'SECRET_2' }, { message: 'SECRET_3' }] } },
+    ]);
+
+    expect(summary).toEqual({
+      hasToolError: true,
+      validationIssueCount: 3,
+    });
+    expect(JSON.stringify(summary)).not.toContain('SECRET_');
+  });
+});

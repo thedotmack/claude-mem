@@ -106,3 +106,17 @@ export function MemorySearchDateFilter({ dates, onChange }: { dates: MemorySearc
     </details>
   );
 }
+
+export function MemorySearchToolErrorFilter({ active, onToggle }: { active: boolean; onToggle: () => void }) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      className={`mem-btn${active ? ' mem-types-trigger--chosen' : ''}`}
+      aria-pressed={active}
+      onClick={onToggle}
+    >
+      {t('Tool errors')}
+    </button>
+  );
+}

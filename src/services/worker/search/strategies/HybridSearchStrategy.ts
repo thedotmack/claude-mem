@@ -82,7 +82,8 @@ export class HybridSearchStrategy {
         orderBy: dateOrder ?? 'relevance',
         limit: options.limit,
         ...(options.readKeys.length > 0 ? { projects: options.readKeys } : {}),
-        platformSource: options.platformSource
+        platformSource: options.platformSource,
+        omitMetadata: true
       });
       if (!dateOrder) {
         const rankById = new Map(rankedIds.map((id, index) => [id, index]));

@@ -44,6 +44,11 @@ import { linkAttachmentRefs, type ResponseMediaContext } from '../../media/infer
 import { observationMediaFromMetadata } from '../../media/feed.js';
 import { captureOnlyLinkWrites, hasWaitingCaptureOnlyEvents, skippedTurnCaptureOnlyLinkWrites, withWaitingCaptureOnlyLinkWrites, writeMediaEventResults, writeObservationMediaLinks, type MediaLinkageWriteResult, type ObservationLinkWrite } from '../../media/linkage.js';
 import { deriveLineAnchors, lineAnchorsForObservation, withLineAnchors, type LineAnchor } from '../../../shared/line-anchors.js';
+import {
+  projectToolErrorQualification,
+  summarizeBatchToolErrorQualification,
+  withToolErrorQualification,
+} from '../../../shared/tool-error-qualification.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
 import { hasSummaryProgress } from './summary-content.js';
 import type { Database } from 'bun:sqlite';
@@ -115,6 +120,28 @@ export function extractObservationFileEvidence(messages: ReadonlyArray<Observati
 function toolResponseIndicatesError(toolResponse: unknown): boolean {
   const record = maybeParseObject(toolResponse);
   return record !== null && (record.is_error === true || record.isError === true);
+}
+
+/**
+ * Build the `observations.metadata` JSON string for one stored observation by
+ * merging optional line anchors with privacy-safe tool-error qualification from
+ * the claimed batch. Returns null when neither is present.
+ */
+export function deriveObservationMetadata(
+  observation: { files_read?: readonly string[]; files_modified?: readonly string[] },
+  lineAnchors: ReadonlyArray<LineAnchor>,
+  claimedMessages: ReadonlyArray<Pick<PendingMessage, 'tool_response'>>,
+): string | null {
+  const anchors = lineAnchorsForObservation(observation, lineAnchors);
+  const batchError = summarizeBatchToolErrorQualification(claimedMessages);
+  let metadata = anchors.length > 0 ? withLineAnchors(null, anchors) : null;
+  if (batchError.hasToolError) {
+    metadata = withToolErrorQualification(metadata, {
+      isError: batchError.hasToolError,
+      validationIssueCount: batchError.validationIssueCount,
+    });
+  }
+  return metadata;
 }
 
 /**
@@ -1112,12 +1139,12 @@ export async function processAgentResponse(
     ? captureLineAnchors(claimedMessages, session.sessionDbId, session.platformSource)
     : [];
   const labeledObservations = storableObservations.map(({ attachments: _attachmentLabels, ...obs }) => {
-    const anchors = lineAnchorsForObservation(obs, lineAnchors);
+    const metadata = deriveObservationMetadata(obs, lineAnchors, claimedMessages);
     return {
       ...obs,
       agent_type: context.pendingAgentType,
       agent_id: context.pendingAgentId,
-      ...(anchors.length > 0 ? { metadata: withLineAnchors(null, anchors) } : {}),
+      ...(metadata !== null ? { metadata } : {}),
     };
   });
 
@@ -1491,7 +1518,7 @@ function freshlyStoredObservations<T>(
 }
 
 async function syncAndBroadcastObservations(
-  observations: ParsedObservation[],
+  observations: Array<ParsedObservation & { metadata?: string }>,
   result: StorageResult,
   session: ActiveSession,
   context: ResponseContext,
@@ -1569,6 +1596,7 @@ async function syncAndBroadcastObservations(
         )
       : undefined;
 
+    const qualification = projectToolErrorQualification(obs.metadata);
     broadcastObservation(worker, {
       id: obsId,
       memory_session_id: memorySessionId,
@@ -1587,6 +1615,7 @@ async function syncAndBroadcastObservations(
       project: context.project,
       prompt_number: context.promptNumber,
       created_at_epoch: result.createdAtEpoch,
+      ...qualification,
       ...(media ? { media } : {}),
     });
   }

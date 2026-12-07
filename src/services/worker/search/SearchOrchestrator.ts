@@ -44,6 +44,7 @@ interface SearchRequestInput {
   obsType?: unknown;
   concepts?: unknown;
   files?: unknown;
+  hasToolError?: unknown;
 }
 
 function isPresent(value: unknown): boolean {
@@ -62,6 +63,7 @@ function isPresent(value: unknown): boolean {
 export function assertSearchHasQueryOrFilter(input: SearchRequestInput): void {
   const hasDateRange = !!input.dateRange && (isPresent(input.dateRange.start) || isPresent(input.dateRange.end));
   const hasFilter = hasDateRange
+    || input.hasToolError === true
     || [input.project, input.platformSource, input.obsType, input.concepts, input.files].some(isPresent);
   if (!isPresent(input.query) && !hasFilter) {
     throw new AppError('Either query or filters required for search', 400, 'INVALID_SEARCH_REQUEST');
@@ -369,6 +371,12 @@ export class SearchOrchestrator {
       normalized.isFolder = true;
     } else if (normalized.isFolder === 'false') {
       normalized.isFolder = false;
+    }
+
+    if (normalized.hasToolError === true || normalized.hasToolError === 'true') {
+      normalized.hasToolError = true;
+    } else {
+      delete normalized.hasToolError;
     }
 
     const rawPlatformSource = normalized.platformSource ?? normalized.platform_source;

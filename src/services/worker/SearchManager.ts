@@ -387,6 +387,12 @@ export class SearchManager {
     }
     delete normalized.platform_source;
 
+    if (normalized.hasToolError === true || normalized.hasToolError === 'true') {
+      normalized.hasToolError = true;
+    } else {
+      delete normalized.hasToolError;
+    }
+
     return normalized;
   }
 
@@ -504,7 +510,7 @@ export class SearchManager {
     const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, chromaDeadlineMs);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
-    const { query, type, obs_type, concepts, files, format, ...options } = normalized;
+    const { query, type, obs_type, concepts, files, hasToolError, format, ...options } = normalized;
     const { effectiveObsType } = this.resolveTypeFilters(type, obs_type);
     // Existing search has no session/tool predicate. Do not silently discard a
     // filter that the raw tier cannot apply with the same observation semantics.
@@ -543,7 +549,7 @@ export class SearchManager {
     chromaDeadlineMs?: number
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { query, type, obs_type, concepts, files, format, ...options } = normalized;
+    const { query, type, obs_type, concepts, files, hasToolError, format, ...options } = normalized;
     // Match the timeline's direct project scope in the viewer. Checkout
     // searches read historical keys too, so they can reach pre-re-key rows.
     const projects = viewer ? requestedSearchProjects(options.project, options.projects)
@@ -580,11 +586,12 @@ export class SearchManager {
       obsType: effectiveObsType,
       concepts,
       files,
+      hasToolError,
     });
 
     const searchObservations = isCategoryRequested(category, 'observations');
-    const searchSessions = isCategoryRequested(category, 'sessions');
-    const searchPrompts = isCategoryRequested(category, 'prompts');
+    const searchSessions = !hasToolError && isCategoryRequested(category, 'sessions');
+    const searchPrompts = !hasToolError && isCategoryRequested(category, 'prompts');
     const idText = viewer ? viewerRecordIdText(query) : undefined;
     const recordId = Number(idText);
     const exactId = Number.isSafeInteger(recordId);
@@ -603,7 +610,7 @@ export class SearchManager {
 
     if (!textSearch) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
-      const obsOptions = { ...options, type: effectiveObsType, concepts, files };
+      const obsOptions = { ...options, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
       if (searchObservations) {
         observations = this.sessionSearch.searchObservations(undefined, obsOptions);
       }
@@ -642,6 +649,7 @@ export class SearchManager {
           obsType: effectiveObsType,
           concepts,
           files,
+          hasToolError,
           orderBy: options.orderBy ?? 'relevance',
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
@@ -679,6 +687,7 @@ export class SearchManager {
           obsType: effectiveObsType,
           concepts,
           files,
+          hasToolError,
           orderBy: options.orderBy ?? 'relevance',
         };
         const supplemented = fusedWithKeywords
@@ -698,7 +707,7 @@ export class SearchManager {
           query,
           options.orderBy,
           { observations, sessions, prompts },
-          { ...candidateOptions, type: effectiveObsType, concepts, files },
+          { ...candidateOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) },
           candidateOptions,
           { searchObservations, searchSessions, searchPrompts }
         ));
@@ -720,9 +729,10 @@ export class SearchManager {
         const keywordOptions = recencyWindow && !options.dateRange && this.searchRecencyWindowMs > 0
           ? { ...options, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : options;
         if (searchObservations) {
+          const obsKeywordOptions = { ...keywordOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
           observations = this.contextReader
-            ? await this.contextReader.searchObservations(query, { ...keywordOptions, type: effectiveObsType, concepts, files })
-            : this.sessionSearch.searchObservations(query, { ...keywordOptions, type: effectiveObsType, concepts, files });
+            ? await this.contextReader.searchObservations(query, obsKeywordOptions)
+            : this.sessionSearch.searchObservations(query, obsKeywordOptions);
         }
         if (searchSessions) {
           sessions = this.contextReader
@@ -750,7 +760,7 @@ export class SearchManager {
         [...exact, ...text.filter(row => row.id !== exact[0]?.id)].slice(pageOffset, pageOffset + pageLimit);
       if (searchObservations) {
         observations = pageWithExact(this.sessionSearch.searchObservations(undefined, {
-          ...exactOptions, type: effectiveObsType, concepts, files,
+          ...exactOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}),
         }), observations);
       }
       if (searchSessions) {
