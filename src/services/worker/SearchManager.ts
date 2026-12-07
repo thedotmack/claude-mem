@@ -832,19 +832,26 @@ export class SearchManager {
       lines.push(`### ${day}`);
       lines.push('');
 
-      const resultsByFile = new Map<string, CombinedResult[]>();
+      const dateOrdered = options.orderBy === 'date_asc' || options.orderBy === 'date_desc';
+      const fileGroups: Array<{ file: string; rows: CombinedResult[] }> = [];
+      const groupsByFile = new Map<string, (typeof fileGroups)[number]>();
       for (const result of dayResults) {
         let file = 'General';
         if (result.type === 'observation') {
           file = extractFirstFile(result.data.files_modified, cwd, result.data.files_read);
         }
-        if (!resultsByFile.has(file)) {
-          resultsByFile.set(file, []);
+        // A date-ordered result can revisit a file. Only combine adjacent rows
+        // in that case, or the file heading would pull a later row out of order.
+        let group = dateOrdered ? fileGroups.at(-1) : groupsByFile.get(file);
+        if (group?.file !== file) {
+          group = { file, rows: [] };
+          fileGroups.push(group);
+          if (!dateOrdered) groupsByFile.set(file, group);
         }
-        resultsByFile.get(file)!.push(result);
+        group.rows.push(result);
       }
 
-      for (const [file, fileResults] of resultsByFile) {
+      for (const { file, rows: fileResults } of fileGroups) {
         lines.push(`**${file}**`);
         lines.push(this.formatter.formatSearchTableHeader());
 
