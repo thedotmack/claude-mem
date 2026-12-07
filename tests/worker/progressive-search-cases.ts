@@ -192,7 +192,10 @@ export async function runProgressiveSearchCases(Implementation: Engine): Promise
     assert.match(index, /Created: 2026-11-22T19:51:08Z/);
     const details = progressiveSearchToolResult({ ...base, step: 3, observations: [{ ...timestamped, content: 'Body', truncated: true }] }).content[0].text;
     assert.match(details, /### \[time\] Timestamped memory\nCreated: 2026-11-22T19:51:08Z\nBody/);
-    for (const invalid of [null, 0, 1795377068, NaN, Infinity]) {
+    const legacy = { ...timestamped, createdAt: epoch / 1000 };
+    assert.match(progressiveSearchToolResult({ ...base, index: [legacy] }).content[0].text, /Created: 2026-11-22T19:51:08Z/);
+    assert.match(progressiveSearchToolResult({ ...base, step: 3, observations: [{ ...legacy, content: 'Body', truncated: false }] }).content[0].text, /Created: 2026-11-22T19:51:08Z/);
+    for (const invalid of [null, 0, -1, 1000, 1795377068.5, Date.UTC(2100, 0, 1), NaN, Infinity]) {
       const unknown = { ...timestamped, createdAt: invalid };
       assert.match(progressiveSearchToolResult({ ...base, index: [unknown] }).content[0].text, /Created: unknown/);
       const detail = progressiveSearchToolResult({ ...base, step: 3, observations: [{ ...unknown, content: 'Body', truncated: false }] }).content[0].text;

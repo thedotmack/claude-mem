@@ -307,9 +307,13 @@ export function renderMemoryContent(payload: unknown): string {
 }
 /** Original creation time, never retrieval or sync time. Unknown is explicit. */
 function memoryCreatedAt(epoch: number | null): string {
-  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch)
-    || epoch < Date.UTC(2000, 0, 1) || epoch >= Date.UTC(2100, 0, 1)) return "unknown";
-  return new Date(epoch).toISOString().slice(0, 19) + "Z";
+  if (typeof epoch !== "number" || !Number.isSafeInteger(epoch)) return "unknown";
+  const minimum = Date.UTC(2000, 0, 1);
+  const maximum = Date.UTC(2100, 0, 1);
+  // Local historical records may store Unix seconds instead of milliseconds.
+  const milliseconds = epoch >= minimum && epoch < maximum ? epoch : epoch * 1000;
+  if (milliseconds < minimum || milliseconds >= maximum) return "unknown";
+  return new Date(milliseconds).toISOString().slice(0, 19) + "Z";
 }
 function indexLine(row: MemoryIndexRow, includeProject: boolean): string {
   return `- [${row.id}] ${oneLine(row.title) || "Untitled"} · ${row.kind}`
