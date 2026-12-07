@@ -233,8 +233,8 @@ const QUERIES: Record<string, string> = {
   // Only the Ruby calls that load code are imports, and only without a
   // receiver: `YAML.load(text)` and `items.each do … end` are not.
   ruby: `
-(method name: (identifier) @name parameters: (_)? @sig_end) @func
-(singleton_method object: (_) @receiver name: (identifier) @name parameters: (_)? @sig_end) @method
+(method name: (_) @name parameters: (_)? @sig_end) @func
+(singleton_method object: (_) @receiver name: (_) @name parameters: (_)? @sig_end) @method
 (singleton_class value: (self)) @singleton_scope
 (class name: [(constant) (scope_resolution)] @name superclass: (_)? @sig_end) @cls
 (module name: [(constant) (scope_resolution)] @name) @cls
@@ -299,14 +299,16 @@ const QUERIES: Record<string, string> = {
 (import_header) @imp
 `,
 
+  // Swift's operator names include anonymous tokens. Anchor after `func` because
+  // the native grammar also exposes return types through the name field.
   swift: `
 (init_declaration name: "init" @name body: (_)? @signature_body) @swift_init @native_signature
 (init_declaration (parameter) @swift_parameter) @swift_parameters
 (init_declaration (type_parameters) @swift_generics) @swift_header
 (init_declaration (type_constraints) @swift_constraints) @swift_header
 (deinit_declaration "deinit" @name body: (_) @signature_body) @method @native_signature
-(function_declaration name: (simple_identifier) @name body: (_) @signature_body) @func @native_signature
-(protocol_function_declaration name: (simple_identifier) @name) @method @native_signature @method_requirement
+(function_declaration "func" . name: _ @name body: (_) @signature_body) @func @native_signature
+(protocol_function_declaration "func" . name: _ @name) @method @native_signature @method_requirement
 (class_declaration name: (type_identifier) @name) @cls
 (class_declaration declaration_kind: "extension" name: (_) @name) @impl_def
 (protocol_declaration name: (type_identifier) @name) @iface
@@ -333,8 +335,8 @@ const QUERIES: Record<string, string> = {
 `,
 
   scala: `
-(function_definition name: (identifier) @name body: (_) @signature_body) @func @native_signature
-(function_declaration name: (identifier) @name) @method @native_signature @method_requirement
+(function_definition name: (_) @name body: (_) @signature_body) @func @native_signature
+(function_declaration name: (_) @name) @method @native_signature @method_requirement
 (class_definition name: (identifier) @name) @cls
 (object_definition name: (identifier) @name) @cls
 (trait_definition name: (identifier) @name) @trait_def
