@@ -3355,7 +3355,9 @@ async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudS
     });
     spinner?.stop(styleText('red', `Could not start the ${product} sign-in.`));
     if (cloudSyncOffer === 'cloud_sync_monthly') {
-      const trialUrl = independentCloudSyncTrialUrl(setupFlowId);
+      const trialUrl = independentCloudSyncTrialUrl(
+        resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? setupFlowId : undefined,
+      );
       log.info(`Start your free Cloud Sync trial independently: ${trialUrl}`);
       openBrowser(trialUrl);
       throw new Error('This computer could not connect yet. Your free trial can start in the browser without a device code. Reopen Cloud Sync setup when you are ready to connect.');
