@@ -85,10 +85,10 @@ describe('Work View startup ordering', () => {
     let entered!: () => void;
     const reached = new Promise<void>(resolve => { entered = resolve; });
     const pending = new Promise<void>(resolve => { release = resolve; });
-    spyOn(worker.dbManager, 'initialize').mockImplementation(async () => {
+    spyOn(worker.dbManager, 'initialize').mockImplementation(async (startupBackups) => {
       entered();
       await pending;
-      await initialize();
+      await initialize(startupBackups);
     });
     const initializing = worker.initializeBackground();
     await reached;
@@ -104,6 +104,21 @@ describe('Work View startup ordering', () => {
     expect((await fetch(`${origin}/api/work-view`)).status).toBe(200);
     expect((await fetch(`${origin}/api/readiness`)).status).toBe(200);
     expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('uses the startup snapshot for backups and their restart notice even if settings change during restore', async () => {
+    const key = 'CLAUDE_MEM_BACKUP_ENABLED';
+    const settings = { ...SettingsDefaultsManager.loadFromFile('unused'), [key]: 'false' };
+    const readSettings = spyOn(SettingsDefaultsManager, 'loadFromFile').mockReturnValue(settings);
+    spyOn(restore, 'applyPendingRestore').mockImplementation(async () => {
+      readSettings.mockReturnValue({ ...settings, [key]: 'true' });
+      return undefined as never;
+    });
+    await worker.initializeBackground();
+    expect(worker.initPhaseTracker.getInitPhase()).toEqual({ phase: 'ready' });
+    expect(worker.dbManager.getBackupManager()).toBeNull();
+    const metadata = await (await fetch(`${origin}/api/settings/metadata`)).json();
+    expect(metadata.restartPendingKeys).toEqual([key]);
   });
 
   it('keeps failed initialization gated and reports code, stack and database context', async () => {

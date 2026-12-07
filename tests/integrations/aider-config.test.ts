@@ -32,6 +32,7 @@ import {
 import { AIDER_MEMORY_RELATIVE_PATH, resolveAiderConfigPath } from '../../src/shared/aider-paths.js';
 import { getProjectContext } from '../../src/utils/project-name.js';
 import { detectInstalledIDEs } from '../../src/npx-cli/commands/ide-detection.js';
+import { initGitRepo } from '../helpers/hermetic.js';
 
 // Aider has no YAML library in this repo and no MCP client or hooks, so the
 // installer merges `.aider.conf.yml` `read:` at the text level (Goose
@@ -60,7 +61,7 @@ function makeProject(): string {
 describe('Aider config precedence', () => {
   test('selects the current-directory config before the git-root config', () => {
     const project = makeProject();
-    execFileSync('git', ['init', '-q'], { cwd: project });
+    initGitRepo(project);
     const app = path.join(project, 'packages', 'app');
     mkdirSync(app, { recursive: true });
     const rootConfig = path.join(project, '.aider.conf.yml');
@@ -74,7 +75,7 @@ describe('Aider config precedence', () => {
 
   test('installs into the effective nested config and restores it on uninstall', async () => {
     const project = makeProject();
-    execFileSync('git', ['init', '-q'], { cwd: project });
+    initGitRepo(project);
     const app = path.join(project, 'packages', 'app');
     mkdirSync(app, { recursive: true });
     const rootConfig = path.join(project, '.aider.conf.yml');
@@ -99,7 +100,7 @@ describe('Aider config precedence', () => {
 
   test('retains the git-root config when the current directory has none', () => {
     const project = makeProject();
-    execFileSync('git', ['init', '-q'], { cwd: project });
+    initGitRepo(project);
     const app = path.join(project, 'packages', 'app');
     mkdirSync(app, { recursive: true });
     const rootConfig = path.join(project, '.aider.conf.yml');
@@ -704,7 +705,7 @@ describe('keeps the memory file out of git', () => {
   function makeRepo(): { project: string; configPath: string; excludeFile: string; git: (...args: string[]) => string } {
     const project = makeProject();
     const git = (...args: string[]) => execFileSync('git', args, { cwd: project, encoding: 'utf-8' });
-    git('init', '-q', '.');
+    initGitRepo(project);
     return {
       project,
       configPath: path.join(project, '.aider.conf.yml'),

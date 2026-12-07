@@ -5,6 +5,8 @@ import { join } from 'path';
 
 import * as realRuntimeSelector from '../../src/services/hooks/runtime-selector.js';
 import { OBSERVER_HEALTH_FILENAME } from '../../src/shared/observer-health.js';
+import { recordQuotaExhausted, resetQuotaCooldownsForTesting } from '../../src/shared/quota-cooldown.js';
+import '../../src/services/worker/provider-dispatch.js';
 import { paths } from '../../src/shared/paths.js';
 import { SYNC_HEALTH_FILENAME } from '../../src/shared/sync-health.js';
 
@@ -38,7 +40,7 @@ mock.module('../../src/services/hooks/runtime-selector.js', () => ({
 
 const { fetchServerContextRows, toLocalObservationShape, toLocalSummaryShape } =
   await import('../../src/services/context/ServerContextRows.js');
-const { generateContextWithStats, generateServerContextWithStats, generateServerSessionStartContext } =
+const { generateContextWithStats, generateServerContextWithStats, generateServerSessionStartContext, observerHealthWarning } =
   await import('../../src/services/context/ContextBuilder.js');
 const { CONTEXT_OUTPUT_LIMIT } = await import('../../src/services/context/ContextBudget.js');
 const { ModeManager } = await import('../../src/services/domain/ModeManager.js');
@@ -327,5 +329,36 @@ describe('session-start context from the shared store', () => {
     runtimeStub = { runtime: 'worker' };
     await generateContextWithStats(input);
     expect(contextCalls).toHaveLength(0);
+  });
+
+  it('observerHealthWarning surfaces compact count for non-pinned MODEL_FROM_SESSION holds on the current endpoint and suppresses them after switching endpoints', () => {
+    const saved = {
+      CLAUDE_MEM_PROVIDER: process.env.CLAUDE_MEM_PROVIDER,
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL,
+      CLAUDE_MEM_OPENAI_COMPAT_API_KEY: process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY,
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL,
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION,
+    };
+    try {
+      process.env.CLAUDE_MEM_PROVIDER = 'openai-compatible';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://beam.example/v1';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-test-1234';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'default-model';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION = 'true';
+      recordQuotaExhausted('openai-compatible', 'beam 429', 'rate_limit', Date.now(), undefined, undefined, undefined, { sessionModel: 'beam' });
+
+      const sameEndpointBanner = observerHealthWarning(false);
+      expect(sameEndpointBanner).toContain('1 session model scope(s) currently in quota cooldown');
+      expect(sameEndpointBanner).not.toContain('⚠');
+
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://nvidia.example/v1';
+      expect(observerHealthWarning(false)).toBe('');
+    } finally {
+      resetQuotaCooldownsForTesting();
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 });

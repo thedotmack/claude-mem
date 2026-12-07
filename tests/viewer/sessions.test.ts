@@ -80,6 +80,13 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
   it('puts right only the address of a settings category this version does not have', () => {
     for (const hash of ['#/settings/no-such-category', '#/settings/']) expect(correctedSettingsHash(hash)).toBe(settingsHash(SETTINGS_SECTIONS[0]));
     // A known category, settings with no category (My Work's link) and every other page read right as they are.
+    for (const [old, group] of [
+      ['loading', 'next-session'], ['display', 'next-session'], ['context', 'next-session'],
+      ['provider', 'record-and-summarize'], ['fallbacks', 'record-and-summarize'], ['images', 'privacy'],
+    ] as const) {
+      expect(parseViewRoute(`#/settings/${old}`)).toEqual({ view: 'settings', section: group });
+      expect(correctedSettingsHash(`#/settings/${old}`)).toBe(settingsHash(group));
+    }
     for (const section of SETTINGS_SECTIONS) expect(correctedSettingsHash(settingsHash(section))).toBeNull();
     for (const hash of [settingsHash(), timelineHash(), sessionsHash(), contextPreviewHash(), logsHash()]) expect(correctedSettingsHash(hash)).toBeNull();
   });

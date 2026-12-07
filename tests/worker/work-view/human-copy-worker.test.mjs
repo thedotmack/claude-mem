@@ -333,6 +333,19 @@ test('explicit off hides cached wording while retaining it for later reuse', asy
   assert.equal(calls, 1);
 });
 
+test('summary wording uses the lowest supported effort when direct MiniMax M4 cannot turn thinking off', async () => {
+  const provider = chatCompletionsHumanCopyProvider({
+    url: 'https://api.minimax.cn/v1/chat/completions', apiKey: 'fixture', model: 'MiniMax-M4',
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(body.reasoning_effort, 'low');
+      assert.equal(body.reasoning, undefined);
+      return new Response(JSON.stringify({ choices: [{ message: { content: '{"title":"test"}' } }] }));
+    },
+  });
+  assert.deepEqual((await provider({ version: 1 })).output, { title: 'test' });
+});
+
 test('a strict server that rejects the reasoning field gets one resend without it, and is remembered', async () => {
   const bodies = [];
   const provider = chatCompletionsHumanCopyProvider({

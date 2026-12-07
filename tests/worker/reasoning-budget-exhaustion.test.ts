@@ -22,7 +22,7 @@ import {
   markEndpointRefusesStreamingForTests,
   resetStreamingEndpointMemoryForTests,
 } from '../../src/services/worker/streamed-chat-completion.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 
 /**
  * A reasoning-by-default model spends max_tokens on reasoning and returns
@@ -130,12 +130,12 @@ type QueryResult = {
   tokensUsed?: number;
 };
 
-function queryCompat(url: string, budget?: PaidSendBudget, presetId = 'custom') {
+function queryCompat(url: string, budget?: PaidSendBudget, presetId = 'custom', model?: string) {
   return (new OpenAICompatProvider({} as never, {} as never) as unknown as {
     query(h: unknown[], c: unknown, signal?: AbortSignal, perAttemptTimeoutMs?: number, paidSendBudget?: PaidSendBudget): Promise<QueryResult>;
   }).query(
     [{ role: 'user', content: 'Observe this tool call and write one observation.' }],
-    compatConfig(url, presetId),
+    { ...compatConfig(url, presetId), ...(model ? { model } : {}) },
     undefined,
     undefined,
     budget,
@@ -227,6 +227,33 @@ describe('reasoning budget exhaustion', () => {
       expect(server.bodies.every(body => !('reasoning' in body))).toBe(true);
     } finally {
       await server.close();
+    }
+  });
+
+  it('uses only supported effort on direct MiniMax M4, including on an exhausted output budget', async () => {
+    const calls: Record<string, unknown>[] = [];
+    spies.push(spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      calls.push(JSON.parse(String(init?.body)));
+      return new Response([
+        'data: {"choices":[{"delta":{"reasoning_content":"fixture"},"finish_reason":"length"}]}',
+        'data: [DONE]', '',
+      ].join('\n\n'), { headers: { 'Content-Type': 'text/event-stream' } });
+    }));
+    for (const preset of ['minimax', 'minimax-cn']) {
+      const url = resolveOpenAICompatPreset(preset).baseUrl + '/chat/completions';
+      for (const [mode, effort, expected] of [
+        ['off', '', 'low'], ['on', '', undefined], ['on', 'none', 'low'],
+        ...['low', 'medium', 'high', 'xhigh', 'max'].map(level => ['on', level, level]),
+      ]) {
+        settingsOverrides.CLAUDE_MEM_OPENAI_COMPAT_REASONING = mode!;
+        settingsOverrides.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT = effort!;
+        calls.length = 0;
+        const result = await queryCompat(url, undefined, preset, 'MiniMax-M4');
+        expect(result.finishReason).toBe('length');
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.reasoning_effort).toBe(expected);
+        expect(calls[0]?.reasoning).toBeUndefined();
+      }
     }
   });
 
@@ -769,9 +796,7 @@ describe('observer auth method', () => {
 });
 
 describe('CLAUDE_MEM_OPENAI_COMPAT_REASONING validation', () => {
-  const validate = (value: string) => (new SettingsRoutes({} as never) as unknown as {
-    validateSettings(settings: unknown): { valid: boolean; error?: string };
-  }).validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING: value });
+  const validate = (value: string) => validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING: value });
 
   it('accepts off and on, including the aliases, and rejects anything else', () => {
     for (const value of ['', 'off', 'false', 'disabled', 'none', 'on', 'true', 'enabled']) {
@@ -779,18 +804,15 @@ describe('CLAUDE_MEM_OPENAI_COMPAT_REASONING validation', () => {
     }
     const rejected = validate('high');
     expect(rejected.valid).toBe(false);
-    expect(rejected.error).toContain('must be "off" (default) or "on"');
+    expect(rejected).toMatchObject({ error: expect.stringContaining('must be "off" (default) or "on"') });
   });
 });
 
 it('validates OpenAI-compatible effort separately from the legacy reasoning toggle', () => {
-  const routes = new SettingsRoutes({} as never) as unknown as {
-    validateSettings(settings: unknown): { valid: boolean };
-  };
   for (const value of ['', '  ', 'none', 'low', 'medium', 'high', 'xhigh', 'max', ' High ']) {
-    expect(routes.validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: value }).valid).toBe(true);
+    expect(validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: value }).valid).toBe(true);
   }
   for (const value of ['on', 'minimal', 2, null]) {
-    expect(routes.validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: value }).valid).toBe(false);
+    expect(validateSettings({ CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT: value }).valid).toBe(false);
   }
 });

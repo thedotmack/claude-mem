@@ -2,13 +2,73 @@ import { CODEX_IMPORTED_TURN_PREFIX, CODEX_INJECTED_PREFIXES } from './codex-rol
 import type { TranscriptFileActivity, TranscriptFileWrite } from './deliverables-transcript.js';
 import { stripMemoryTags } from '../utils/tag-stripping.js';
 
+const MARKDOWN_PUNCTUATION = /[!-/:-@\[-`{-~]/;
+
+/** Read one inline-link destination, including balanced parentheses and an optional title. */
+function linkDestination(text: string, start: number): { value: string; end: number } | null {
+  let index = start;
+  const angle = text[index] === '<';
+  if (angle) index++;
+  const valueStart = index;
+  // A Windows drive path uses `\` as its separator, so `C:\work\_build` must
+  // keep every backslash rather than read `\_` as a Markdown escape.
+  const windowsDrive = /^(?:sandbox:)?[A-Za-z]:\\/.test(text.slice(valueStart));
+  let depth = 0;
+  while (index < text.length) {
+    const character = text[index];
+    if (!windowsDrive && character === '\\' && MARKDOWN_PUNCTUATION.test(text[index + 1] ?? '')) {
+      index += 2;
+      continue;
+    }
+    if (angle) {
+      if (character === '>') break;
+      if (character === '<' || character === '\n' || character === '\r') return null;
+    } else {
+      if (/\s/.test(character)) break;
+      if (character === '(') depth++;
+      else if (character === ')') {
+        if (depth === 0) break;
+        depth--;
+      } else if (character === '<') return null;
+    }
+    index++;
+  }
+  if (depth !== 0 || (angle && text[index] !== '>')) return null;
+  const rawValue = text.slice(valueStart, index);
+  const value = windowsDrive ? rawValue : rawValue.replace(/\\([!-~])/g, (escaped, character: string) =>
+    MARKDOWN_PUNCTUATION.test(character) ? character : escaped);
+  if (angle) index++;
+  const valueEnd = index;
+  while (/\s/.test(text[index] ?? '') && index < text.length) index++;
+  if (text[index] !== ')') {
+    // A title is separated from the destination by whitespace. Its delimiters
+    // belong to the link, never to the filesystem path.
+    const opener = text[index];
+    if (index === valueEnd || (opener !== '"' && opener !== "'" && opener !== '(')) return null;
+    const closer = opener === '(' ? ')' : opener;
+    index++;
+    while (index < text.length && text[index] !== closer) {
+      if (text[index] === '\\' && MARKDOWN_PUNCTUATION.test(text[index + 1] ?? '')) index++;
+      else if (opener === '(' && text[index] === '(') return null;
+      index++;
+    }
+    if (text[index] !== closer) return null;
+    index++;
+    while (/\s/.test(text[index] ?? '') && index < text.length) index++;
+  }
+  return text[index] === ')' ? { value, end: index + 1 } : null;
+}
+
 /** Only links in the final answer count as offered output. The collector separately verifies file type, workspace and disk. */
 function finalAnswerPaths(text: string): string[] {
   const paths: string[] = [];
   const visible = stripMemoryTags(text).replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2(?:\n|$)|$)/g, '\n');
-  for (const match of visible.matchAll(/\[[^\]\n]+\]\(\s*(?:<([^>\n]+)>|([^\s)]+))\s*\)/g)) {
-    const candidate = match[1] ?? match[2];
-    const value = candidate.replace(/^sandbox:/, '');
+  const links = /\[[^\]\n]+\]\(\s*/g;
+  while (links.exec(visible) !== null) {
+    const destination = linkDestination(visible, links.lastIndex);
+    if (!destination) continue;
+    links.lastIndex = destination.end;
+    const value = destination.value.replace(/^sandbox:/, '');
     if (!/^(?:\/(?!\/)|[A-Za-z]:[\\/])/.test(value) || /[?#\u0000]/.test(value)) continue;
     try {
       const path = decodeURIComponent(value);

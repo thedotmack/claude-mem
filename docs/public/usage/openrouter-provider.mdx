@@ -81,6 +81,7 @@ All free models support:
 | `CLAUDE_MEM_OPENROUTER_APP_NAME` | string | `claude-mem` | Optional: App name for analytics |
 | `CLAUDE_MEM_OPENROUTER_TEMPERATURE` | Number, 0–2 | Unset (0.3) | Optional worker sampling temperature, e.g. `0.7` or `"0.7"`. Settings file or environment; environment takes precedence. Overrides extra-body temperature when set. Blank or invalid values preserve existing behavior |
 | `CLAUDE_MEM_OPENROUTER_EXTRA_BODY` | JSON object | — | Optional: extra request fields (see [Extra request fields](#extra-request-fields)). Settings file or environment only |
+| `CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE` | integer, 1–32 | `1` | Optional: queued observations to combine per request (see [Observation batching](#observation-batching)). Settings file or environment only |
 
 ### Using the Settings UI
 
@@ -180,6 +181,21 @@ As an environment variable it is the same object as a string: `CLAUDE_MEM_OPENRO
 - It is never sent to the claude-mem observer.
 - When `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT` is set, it decides `reasoning` and the extra body's `reasoning` field is ignored.
 - Set it in `~/.claude-mem/settings.json` or the environment. The settings UI and API do not write it.
+
+### Observation batching
+
+By default the observer sends one queued tool event per request. When events arrive faster than the observer answers, opt into batching:
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openrouter",
+  "CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE": "4"
+}
+```
+
+The observer takes up to that many events already waiting in the session's queue, without waiting to fill a batch. A different prompt number, agent ID/type, working directory or a summary request ends the batch, and appended events must fit within twice the model's per-field character cap. A large event that needs condensation waits for its own turn, and an event carrying images also waits for its own turn. The default is `1`; values outside the integer range 1–32 use that default. Set it in `~/.claude-mem/settings.json` or the environment; an environment variable overrides the file, and the settings UI does not write it.
+
+This applies to every endpoint the provider serves: openrouter.ai, the claude-mem observer and a custom `CLAUDE_MEM_OPENROUTER_BASE_URL`. The [batching trade-offs](/usage/openai-compatible-provider#observation-batching) documented for the OpenAI-compatible provider are the same here: the model may combine related findings, returned observations share the batch's file evidence and attribution, and an invalid reply keeps the existing one-retry-then-discard policy for the whole batch.
 
 ## Model Selection Guide
 

@@ -1790,6 +1790,26 @@
     .settings-column { grid-column: 2; }
 
     /* One category: its heading, then a form row per field, a line between each. */
+    .settings-search-label { display: block; margin-top: 12px; }
+    .settings-search-input { width: min(100%, 28rem); }
+    .settings-search-results, .settings-issue-summary { padding-inline-start: 1.25rem; }
+    .settings-search-results button { text-align: start; }
+    .settings-search-results span, .settings-field-badges { color: var(--color-text-secondary); }
+    .settings-field-badges { display: flex; flex-wrap: wrap; gap: .5rem; }
+    .settings-field-badges:empty { display: none; }
+    .settings-field-badges span { font-size: 13px; }
+    .settings-field-reset { align-self: start; }
+    .settings-page .field-help { overflow-wrap: anywhere; }
+    .settings-page .form-field > .toggle-switch { align-self: start; }
+    .settings-page .settings-field-badges:not(:empty) { grid-column: 1 / -1; }
+    .settings-summary { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5rem 1rem; }
+    .settings-summary dd { margin: 0; overflow-wrap: anywhere; }
+    .settings-search-status { margin-block: .5rem 1rem; }
+    .settings-presets > ul { list-style: none; padding: 0; }
+    .settings-presets > ul > li { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin: 12px 0; }
+    .settings-presets li p { margin: 4px 0 0; }
+    .settings-preset-preview { padding: 12px; border: 1px solid var(--color-border-secondary); border-radius: 8px; }
+    .settings-restart[aria-disabled="true"] { opacity: .5; cursor: default; }
     .settings-category-panel { display: flex; flex-direction: column; }
     .settings-category-panel[hidden] { display: none; }
     .settings-category-heading { margin-bottom: 6px; }
@@ -1806,11 +1826,11 @@
     .settings-page .form-field input:hover, .settings-page .form-field select:hover { border-color: var(--color-border-focus); }
     .settings-page .form-field--error input { border-color: var(--color-accent-error); }
     /* A number: its name and help at the start, the field at the end of the row (Codex's formrow). */
-    .settings-page .form-field:has(> input[type="number"]) { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 4px 20px; align-items: center; }
-    .settings-page .form-field:has(> input[type="number"]) > .form-field-label { grid-column: 1; grid-row: 1; }
-    .settings-page .form-field:has(> input[type="number"]) > input { grid-column: 2; grid-row: 1 / span 2; }
-    .settings-page .form-field:has(> input[type="number"]) > .field-help { grid-column: 1; grid-row: 2; }
-    .settings-page .form-field:has(> input[type="number"]) > .field-error { grid-column: 1 / -1; grid-row: 3; }
+    .settings-page .form-field:has(> .settings-number-input) { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 4px 20px; align-items: center; }
+    .settings-page .form-field:has(> .settings-number-input) > .form-field-label { grid-column: 1; grid-row: 1; }
+    .settings-page .settings-number-input { grid-column: 2; grid-row: 1 / span 2; }
+    .settings-page .form-field:has(> .settings-number-input) > .field-help { grid-column: 1; grid-row: 2; }
+    .settings-page .form-field:has(> .settings-number-input) > .field-error { grid-column: 1 / -1; grid-row: 3; }
     .settings-page .field-secret input { padding-right: 52px; }
     .settings-page .field-secret-toggle { width: 44px; height: 44px; border-radius: 0 8px 8px 0; }
     .settings-page .field-readonly input { padding-left: 38px; border-style: dashed; background: transparent; color: var(--color-text-secondary); font-family: var(--font-terminal); font-size: 14px; }
@@ -1820,8 +1840,7 @@
     .settings-page .toggle-switch { min-height: 44px; }
     .settings-page .display-subsection { display: flex; flex-direction: column; gap: 15px; }
 
-    /* "Saved context preview · Open preview →": one link from every category, in view at every width without scrolling
-       (under the column, above the footer held at the foot of a 1440x844 window). Its sentence describes the link. */
+    /* Link to the saved context preview below the category list. */
     .settings-preview-link { padding: 12px 12px 0; border-top: 1px solid var(--color-border-secondary); }
     .settings-preview-link-title { margin: 0; color: var(--color-text-secondary); font-size: 14px; font-weight: 600; line-height: 1.35; }
     .settings-preview-link .mem-textbtn { margin-left: -5px; }
@@ -1876,7 +1895,7 @@
       .settings-preview-link-title { color: var(--color-text-primary); font-size: 16px; font-weight: 400; }
       .settings-preview-link .mem-textbtn { margin: 0 -5px 0 0; }
       .settings-category-heading p { font-size: 14px; }
-      .settings-page .form-field:has(> input[type="number"]) { grid-template-columns: minmax(0, 1fr) 100px; gap: 4px 12px; }
+      .settings-page .form-field:has(> .settings-number-input) { grid-template-columns: minmax(0, 1fr) 100px; gap: 4px 12px; }
       .settings-footer { margin-top: 20px; padding: 10px 0 12px; }
       .settings-footer .mem-footeracts { gap: 4px 12px; }
       .settings-page .settings-footer-state { flex-basis: 120px; }

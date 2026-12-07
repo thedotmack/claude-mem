@@ -9,7 +9,7 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
 // Image capture is on by default, and "Keep images" is the visible switch that
 // turns it off. Settings shows one category at a time (16.0), so whether images
 // are kept is in view from the category column the moment Settings opens
-// ("Images On"; the phone's select says "Images · On"), the switch is one click
+// ("Images kept"; the phone's select says "Privacy · Images kept"), the switch is one click
 // away, shows the worker's value, and saves CLAUDE_MEM_MEDIA_CAPTURE_ENABLED as 'false'.
 (chromeExecutablePath ? it : it.skip)('shows images are kept from the category list, one click from "Keep images", and saves turning it off', async () => {
     let posted: any;
@@ -30,11 +30,11 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
       await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
       await settle();
       const deadline = Date.now() + 10000;
-      const keepImages = 'document.getElementById("media-capture-enabled")';
-      const imagesTab = '[...document.querySelectorAll(".settings-categories a")].find(link => link.firstElementChild?.textContent === "Images")';
-      const imagesOption = 'document.querySelector(\'.settings-category-select option[value="images"]\').textContent';
+      const keepImages = 'document.getElementById("CLAUDE_MEM_MEDIA_CAPTURE_ENABLED")';
+      const imagesTab = '[...document.querySelectorAll(".settings-categories a")].find(link => link.firstElementChild?.textContent === "Privacy")';
+      const imagesOption = 'document.querySelector(\'.settings-category-select option[value="privacy"]\').textContent';
       const listed = await evaluate(`(() => { const tab = ${imagesTab}; return { tab: !!tab, visible: tab.getBoundingClientRect().height > 0, hint: tab.querySelector('.settings-category-hint')?.textContent, option: ${imagesOption} }; })()`);
-      await evaluate(showSection('Images'));
+      await evaluate(showSection('Privacy'));
       while (!await evaluate(`!${keepImages}.closest('.settings-category-panel').hidden`)) {
         if (Date.now() > deadline) throw new Error('Images did not open');
         await Bun.sleep(10);
@@ -43,16 +43,16 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
       const shown = await evaluate(`(() => {
         const el = ${keepImages};
         if (!el) return null;
-        const row = el.closest('.toggle-row');
+        const row = el.closest('.form-field');
         return {
           checked: el.getAttribute('aria-checked'),
-          label: row.querySelector('.toggle-label').textContent,
-          description: row.querySelector('.toggle-description').textContent,
+          label: row.querySelector('.form-field-label').textContent,
+          description: row.querySelector('.field-help').textContent,
           visible: el.getBoundingClientRect().height > 0,
           sectionOpen: !el.closest('.settings-category-panel').hidden,
         };
       })()`);
-      const reviewPreview = 'document.getElementById("review-stack-image-previews")';
+      const reviewPreview = 'document.getElementById("CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS")';
       expect(await evaluate(`${reviewPreview}.getAttribute('aria-checked')`)).toBe('false');
       await evaluate(`${reviewPreview}.click()`);
       await settle();
@@ -65,9 +65,9 @@ failOnCiWithoutChrome('CI requires Chrome or Chromium for the native settings-sa
         if (Date.now() > deadline) throw new Error('Save did not reach owned endpoint');
         await Bun.sleep(10);
       }
-      expect(listed).toEqual({ tab: true, visible: true, hint: 'On', option: 'Images · On' });
+      expect(listed).toEqual({ tab: true, visible: true, hint: 'Images kept', option: 'Privacy · Images kept' });
       expect(shown).toMatchObject({ checked: 'true', label: 'Keep images', visible: true, sectionOpen: true });
-      expect(hintAfterClick).toEqual({ hint: 'Off', option: 'Images · Off' });
+      expect(hintAfterClick).toEqual({ hint: 'Images not kept', option: 'Privacy · Images not kept' });
       expect(shown.description).toContain('until their event is deleted');
       expect(shown.description).toContain('never sends images to an AI model');
       expect(afterClick).toBe('false');

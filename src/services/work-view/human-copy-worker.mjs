@@ -1,7 +1,7 @@
 import { readFile, writeFile, mkdir, rename, appendFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { createHumanCopyInput, humanCopyFingerprint, validateHumanCopy, HUMAN_COPY_INSTRUCTIONS } from './human-copy.mjs';
-import { endpointRejectsReasoningField, endpointRejectsTemperature, isTemperatureRejection, isUnknownReasoningParameter, rememberEndpointRejectsReasoningField, rememberEndpointRejectsTemperature } from '../worker/reasoning-budget.js';
+import { endpointRejectsReasoningField, endpointRejectsTemperature, isDirectMiniMaxM4, isTemperatureRejection, isUnknownReasoningParameter, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, rememberEndpointRejectsTemperature } from '../worker/reasoning-budget.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
 
 function fitText(value, limit) {
@@ -66,7 +66,8 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
   return async input => {
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-    let withReasoning = sendReasoningOff && !endpointRejectsReasoningField(url);
+    const reasoning = openAICompatReasoningBody(undefined, undefined, isDirectMiniMaxM4(url, model));
+    let withReasoning = sendReasoningOff && !endpointRejectsReasoningField(url, reasoning);
     let withTemperature = !endpointRejectsTemperature(url, model);
     let response = await send(withReasoning, withTemperature);
     // Two schema refusals are resent once each without the field, as the observer does (OpenAICompatProvider):
@@ -79,7 +80,7 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
         rememberEndpointRejectsTemperature(url, model);
         withTemperature = false;
       } else if (withReasoning && isUnknownReasoningParameter(text)) {
-        rememberEndpointRejectsReasoningField(url);
+        rememberEndpointRejectsReasoningField(url, reasoning);
         withReasoning = false;
       } else break;
       response = await send(withReasoning, withTemperature);
@@ -104,7 +105,7 @@ export function chatCompletionsHumanCopyProvider({ url, apiKey, model, fallbackM
         body: JSON.stringify({
           ...(fallbackModels.length ? { models: [model, ...fallbackModels] } : { model }),
           stream: false, ...(includeTemperature ? { temperature: 0.15 } : {}), max_tokens: 5000,
-          ...(includeReasoning ? { reasoning: { enabled: false } } : {}),
+          ...(includeReasoning ? reasoning : {}),
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: `${HUMAN_COPY_INSTRUCTIONS}\n${SUMMARY_STYLE}` },

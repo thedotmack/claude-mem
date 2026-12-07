@@ -419,8 +419,8 @@ export const DEFAULT_OPENAI_COMPAT_PRESET_ID = 'custom';
  * Shared with `npx claude-mem doctor` so a disabled default is never reported
  * as available.
  */
-export function resolvePresetDefaultModel(rawOverride: string | undefined, presetDefault: string): string {
-  const override = (rawOverride ?? '').trim();
+export function resolvePresetDefaultModel(rawOverride: unknown, presetDefault: string): string {
+  const override = typeof rawOverride === 'string' ? rawOverride.trim() : '';
   if (override.toLowerCase() === 'none') return '';
   return override || presetDefault;
 }

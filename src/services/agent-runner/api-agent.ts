@@ -33,7 +33,7 @@ import { logger } from '../../utils/logger.js';
 import { resolveOpenAICompatConfig } from '../worker/OpenAICompatProvider.js';
 import { resolveOpenRouterConfig } from '../worker/OpenRouterProvider.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
-import { endpointRejectsReasoningField, endpointRejectsTemperature, isReasoningDisabledRejection, isTemperatureRejection, isUnknownReasoningParameter, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, rememberEndpointRejectsTemperature, resolveOpenAICompatReasoningEffort } from '../worker/reasoning-budget.js';
+import { endpointRejectsReasoningField, endpointRejectsTemperature, isDirectMiniMaxM4, isReasoningDisabledRejection, isTemperatureRejection, isUnknownReasoningParameter, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, rememberEndpointRejectsTemperature, resolveOpenAICompatReasoningEffort } from '../worker/reasoning-budget.js';
 import type { OpenAICompatReasoningOff } from '../../shared/openai-compat-presets.js';
 
 /** The provider an API step runs on. */
@@ -199,7 +199,7 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
   const model = options.model?.trim() || target.model;
   const formats: Array<AnswerFormat | 'none'> = options.answerSchema ? ['json_schema', 'json_object'] : ['none'];
   let format = formats[0];
-  const reasoning = openAICompatReasoningBody(target.reasoningOff, target.reasoningEffort);
+  const reasoning = openAICompatReasoningBody(target.reasoningOff, target.reasoningEffort, isDirectMiniMaxM4(target.url, model));
   let includeReasoning = !endpointRejectsReasoningField(target.url, reasoning);
   // Fixed-temperature models (claude-haiku-5-5) 400 on any explicit value; the observer remembers that per endpoint+model.
   let includeTemperature = !endpointRejectsTemperature(target.url, model);
