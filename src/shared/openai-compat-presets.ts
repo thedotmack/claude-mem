@@ -282,6 +282,14 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key (sk-pool-...) from synap402.com/ai/account.html; model ids such as qwen3-coder-30b or qwen/qwen3-30b-a3b-instruct-2507, listed with prices by GET synap402.com/v1/models, no key needed.',
   },
   {
+    id: 'nodecode',
+    label: 'Nodecode (nodecode.ai)',
+    baseUrl: 'https://api.nodecode.ai/v1',
+    defaultModel: 'nodecode-cyber-v1',
+    requiresApiKey: true,
+    hint: 'Key (sk-nc-...) from nodecode.ai/account/keys; default model nodecode-cyber-v1 (1M context, implicit prompt caching), live catalog at GET api.nodecode.ai/v1/models, no key needed.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',

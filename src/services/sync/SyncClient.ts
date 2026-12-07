@@ -59,6 +59,7 @@
 
 import { logger } from '../../utils/logger.js';
 import { classifySyncAuthFailure, friendlySyncError, type SyncAuthFailure } from '../../shared/sync-health.js';
+import { isLoopbackHostname } from '../../shared/worker-url.js';
 import type { SyncDownloadStatus } from '../../shared/viewer-sync-status.js';
 import type { SyncApply, SyncOp, UndecodableOp } from './SyncApply.js';
 import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER } from './sync-capabilities.js';
@@ -180,6 +181,24 @@ interface PhoenixFrame {
   payload?: unknown;
   ref?: unknown;
   join_ref?: unknown;
+}
+
+/**
+ * The realtime grant's socket URL must be encrypted unless it points at the
+ * loopback host (the local dev/test server). A `ws://` socket to a remote hub
+ * carries the grant `access_token` and the `apikey` in cleartext, so it is
+ * refused; the hub completes over the already-validated https/token surface.
+ */
+export function isAcceptableRealtimeUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol === 'wss:') return true;
+  if (url.protocol === 'ws:') return isLoopbackHostname(url.hostname);
+  return false;
 }
 
 export interface SyncClientOptions {
@@ -956,7 +975,7 @@ export class SyncClient {
     if (
       typeof accessToken !== 'string' || accessToken === ''
       || typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)
-      || typeof realtimeUrl !== 'string' || !/^wss?:\/\//i.test(realtimeUrl)
+      || typeof realtimeUrl !== 'string' || !isAcceptableRealtimeUrl(realtimeUrl)
       || typeof apikey !== 'string' || apikey === ''
       || typeof topic !== 'string' || topic === ''
     ) {

@@ -28,6 +28,31 @@ export interface PendingRowDelete {
  */
 const PENDING_DELETES_KEY = '__pending_row_deletes__';
 
+/**
+ * How ChromaSync indexes an observation's facts (#6818): `separate` writes one
+ * document per fact, `joined` one document for all of a row's facts, and `off`
+ * none. Set by CLAUDE_MEM_CHROMA_FACT_MODE; the mode the collection was last
+ * built with is recorded here, so a change can rebuild it once.
+ */
+export const CHROMA_FACT_MODES = ['separate', 'joined', 'off'] as const;
+export type ChromaFactMode = typeof CHROMA_FACT_MODES[number];
+/** Today's shape, and what an install that never recorded a mode was built with. */
+export const DEFAULT_CHROMA_FACT_MODE: ChromaFactMode = 'separate';
+
+/** The mode `raw` names (case and surrounding space ignored), or null. */
+export function parseChromaFactMode(raw: unknown): ChromaFactMode | null {
+  if (typeof raw !== 'string') return null;
+  const value = raw.trim().toLowerCase();
+  return (CHROMA_FACT_MODES as readonly string[]).includes(value) ? value as ChromaFactMode : null;
+}
+
+/**
+ * Key of the applied fact mode inside chroma-sync-state.json. Its value is a
+ * string and a project entry is an object, so a project with this name still
+ * loads as a project.
+ */
+const APPLIED_FACT_MODE_KEY = '__applied_fact_mode__';
+
 export interface ProjectWatermarks {
   observations: number;
   summaries: number;
@@ -41,8 +66,8 @@ export interface ProjectWatermarks {
    */
   titleOnlyRequeued?: boolean;
   /**
-   * Set when this project's documents went with a dropped corrupt collection
-   * (#3202). Its next backfill starts from zero and clears the flag only when
+   * Set when this project's documents went with a dropped collection (corrupt,
+   * #3202, or a fact-mode change, #6818). Its next backfill starts from zero and clears the flag only when
    * it completes, so a restart mid-rebuild simply rebuilds again.
    */
   rebuildPending?: boolean;
@@ -70,6 +95,8 @@ let cache: Record<string, ProjectWatermarks> | null = null;
  * survive the worker that scheduled them. Null until the file is read.
  */
 let pendingDeletesCache: PendingRowDelete[] | null = null;
+/** The fact mode the collection was last built with; null when none is recorded. */
+let appliedFactModeCache: ChromaFactMode | null = null;
 
 /**
  * The last attempt to persist a retry record failed, so the record exists only
@@ -226,6 +253,7 @@ function normalizeProjectWatermarks(marks: Partial<ProjectWatermarks> | undefine
 function load(): Record<string, ProjectWatermarks> {
   if (cache) return cache;
   const path = statePath();
+  appliedFactModeCache = null;
   if (!existsSync(path)) {
     cache = createProjectMap();
     pendingDeletesCache = [];
@@ -256,6 +284,10 @@ function load(): Record<string, ProjectWatermarks> {
       pendingDeletesCache = normalizePendingRowDeletes(marks);
       continue;
     }
+    if (project === APPLIED_FACT_MODE_KEY && typeof marks === 'string') {
+      appliedFactModeCache = parseChromaFactMode(marks);
+      continue;
+    }
     normalized[project] = normalizeProjectWatermarks(marks as Partial<ProjectWatermarks>);
   }
   cache = normalized;
@@ -264,9 +296,11 @@ function load(): Record<string, ProjectWatermarks> {
 
 function persistOrThrow(path: string = statePath()): void {
   if (!cache) return;
+  const hasPendingDeletes = (pendingDeletesCache?.length ?? 0) > 0;
   // The common path (a watermark or pending-row change) writes the project map
-  // exactly as before; only retry records need the extra entry.
-  if (!pendingDeletesCache || pendingDeletesCache.length === 0) {
+  // exactly as before; only retry records and an applied fact mode need an
+  // extra entry.
+  if (!hasPendingDeletes && appliedFactModeCache === null) {
     writeJsonFileAtomic(path, cache);
     return;
   }
@@ -274,14 +308,27 @@ function persistOrThrow(path: string = statePath()): void {
   for (const [project, marks] of Object.entries(cache)) {
     body[project] = marks;
   }
-  if (Object.hasOwn(body, PENDING_DELETES_KEY)) {
-    // A project own-names the reserved key. Keeping its watermarks matters
-    // more than the retry list, which is only ever a fallback.
-    logger.warn('CHROMA_SYNC', 'A project shadows the pending-delete key; its watermarks are kept and the retry list is not persisted', {
-      project: PENDING_DELETES_KEY
-    });
-  } else {
-    body[PENDING_DELETES_KEY] = pendingDeletesCache;
+  if (hasPendingDeletes) {
+    if (Object.hasOwn(body, PENDING_DELETES_KEY)) {
+      // A project own-names the reserved key. Keeping its watermarks matters
+      // more than the retry list, which is only ever a fallback.
+      logger.warn('CHROMA_SYNC', 'A project shadows the pending-delete key; its watermarks are kept and the retry list is not persisted', {
+        project: PENDING_DELETES_KEY
+      });
+    } else {
+      body[PENDING_DELETES_KEY] = pendingDeletesCache;
+    }
+  }
+  if (appliedFactModeCache !== null) {
+    if (Object.hasOwn(body, APPLIED_FACT_MODE_KEY)) {
+      // Losing the record costs one extra rebuild; losing a project's
+      // watermarks would hide its rows.
+      logger.warn('CHROMA_SYNC', 'A project shadows the applied fact mode key; its watermarks are kept and the mode is not persisted', {
+        project: APPLIED_FACT_MODE_KEY
+      });
+    } else {
+      body[APPLIED_FACT_MODE_KEY] = appliedFactModeCache;
+    }
   }
   writeJsonFileAtomic(path, body);
 }
@@ -322,6 +369,7 @@ export const ChromaSyncState = {
     dirtyPath = null;
     cache = null;
     pendingDeletesCache = null;
+    appliedFactModeCache = null;
     persistBlockedUntil = 0;
   },
 
@@ -416,6 +464,23 @@ export const ChromaSyncState = {
     persist();
   },
 
+  /** The fact mode the collection was last built with, or null when none was recorded. */
+  getAppliedFactMode(): ChromaFactMode | null {
+    load();
+    return appliedFactModeCache;
+  },
+
+  /**
+   * Record the fact mode the collection is now built with. Throws when the
+   * write fails, so the caller knows the next start will apply the mode again.
+   */
+  recordAppliedFactMode(mode: ChromaFactMode): void {
+    load();
+    if (appliedFactModeCache === mode) return;
+    appliedFactModeCache = mode;
+    persistOrThrow();
+  },
+
   isTitleOnlyRequeued(project: string): boolean {
     return this.get(project).titleOnlyRequeued === true;
   },
@@ -446,7 +511,8 @@ export const ChromaSyncState = {
   },
 
   /**
-   * Flag every project with recorded progress for a rebuild from zero (#3202).
+   * Flag every project with recorded progress for a rebuild from zero (#3202,
+   * #6818).
    * Throws when the write fails: the collection is dropped only after the
    * flags are on disk.
    */
