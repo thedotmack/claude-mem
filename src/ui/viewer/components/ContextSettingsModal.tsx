@@ -13,7 +13,7 @@ import type { ResolvedTheme } from '../../theme-choice';
 import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon } from './icons';
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { formatCount, formatShortTime } from '../utils/formatters';
-import { SETTINGS_SECTIONS, findSettingKeys, isHostedObserverReasoningSetting, numericSettingIssue, presetDiff, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
+import { SETTINGS_SECTIONS, findSettingKeys, isHostedObserverReasoningSetting, numericSettingIssue, presetDiff, savedCount, settingOptionLabel, settingVisible, settingsFooterState, type PresetChange, type SettingsFooterState, type SettingsSection } from '../utils/settings-form';
 import { contextPreviewHash, settingsHash, timelineHash } from '../utils/memory-route';
 import { isPlainClick } from '../utils/links';
 import { isLoopbackHttpOrigin } from '../../../shared/viewer-url';
@@ -191,6 +191,12 @@ function savedSettingLabel(key: SettingKey, settings: Settings, defaultValue: st
   const value = settings[key] || (field.kind === 'select' ? defaultValue : undefined);
   const option = field.kind === 'select' ? field.options.find(option => option.value === value) : undefined;
   return option ? t(settingOptionLabel(key, option, settings)) : value || t('Default');
+}
+
+/** A saved count for the Start summary: the number the worker uses, or "Default" when neither it nor the default reads. */
+function savedCountLabel(key: SettingKey, settings: Settings, defaultValue: string | undefined, t: Translate): string {
+  const count = savedCount(key, settings, defaultValue);
+  return count === null ? t('Default') : formatCount(count);
 }
 
 function hiddenSettingReason(key: SettingKey, settings: Settings, t: Translate): string {
@@ -418,8 +424,8 @@ export function SettingsPage({
                 {settingsLoaded && <dl className="settings-summary">
                   <dt>{t('Saved AI provider')}</dt><dd>{savedSettingLabel('CLAUDE_MEM_PROVIDER', settings, providerDefault, t)}</dd>
                   <dt>{t('Model')}</dt><dd>{savedSettingLabel(modelKey, settings, metadata?.defaults[modelKey], t)}</dd>
-                  <dt>{t('Observations')}</dt><dd>{formatCount(Number(settings.CLAUDE_MEM_CONTEXT_OBSERVATIONS ?? 0))}</dd>
-                  <dt>{t('Sessions')}</dt><dd>{formatCount(Number(settings.CLAUDE_MEM_CONTEXT_SESSION_COUNT ?? 0))}</dd>
+                  <dt>{t('Observations')}</dt><dd>{savedCountLabel('CLAUDE_MEM_CONTEXT_OBSERVATIONS', settings, metadata?.defaults.CLAUDE_MEM_CONTEXT_OBSERVATIONS, t)}</dd>
+                  <dt>{t('Sessions')}</dt><dd>{savedCountLabel('CLAUDE_MEM_CONTEXT_SESSION_COUNT', settings, metadata?.defaults.CLAUDE_MEM_CONTEXT_SESSION_COUNT, t)}</dd>
                 </dl>}
                 <SettingsSearchStatus />
                 {metadata && <section className="settings-presets" aria-label={t('Presets')}>

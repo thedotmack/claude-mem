@@ -96,3 +96,14 @@ export function presetDiff(id: PresetId, draft: Settings, metadata: SettingsMeta
     return [{ key, before, after }];
   });
 }
+
+/**
+ * A saved count as the worker reads it. A hand-edited value it cannot parse (say `"lots"`) falls back to the default,
+ * so screens show that default rather than NaN. Null when neither the saved value nor the default is a valid count.
+ */
+export function savedCount(key: SettingKey, settings: Settings, defaultValue: string | undefined): number | null {
+  for (const value of [settings[key], defaultValue]) {
+    if (value !== undefined && value !== '' && isValidNumericSetting(key, value)) return Number(value);
+  }
+  return null;
+}
