@@ -16,6 +16,7 @@ import { buildKeyPool } from '../../shared/api-key-pool.js';
 import { getCredential } from '../../shared/EnvManager.js';
 import { isCmemGatewayUrl, isKeyAllowedForEndpoint } from '../../shared/cmem-gateway.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { applyDecisions, groupIdFor, groupingInput, LEDGER_DIR, placeholderTitleFromAsk, readCandidates, readHashOf, readLedger, writeJsonAtomic } from './request-groups.mjs';
@@ -174,10 +175,10 @@ export function jevClient({ url, apiKey, model = null, fetchImpl = fetch }) {
 /** The Jev client this install can use, from the worker's own provider settings: the CMEM Pro gateway
  * (`<base>/decisions` with the cm_pro_ key) or openrouter.ai (the Decisions API with the user's key),
  * with the gateway/key lock every provider applies. Any other provider or endpoint: null, no judge. */
-export function jevClientFromSettings(settings, { credential = (name) => getCredential(name), fetchImpl } = {}) {
+export function jevClientFromSettings(settings, { credential = (name) => getCredential(name), fetchImpl, persistedBaseUrl, env } = {}) {
   if (settings?.CLAUDE_MEM_PROVIDER !== 'openrouter') return null;
   const apiKey = String(settings.CLAUDE_MEM_OPENROUTER_API_KEY ?? '').trim() || credential('OPENROUTER_API_KEY') || '';
-  const base = String(settings.CLAUDE_MEM_OPENROUTER_BASE_URL ?? '').trim();
+  const base = resolveEffectiveOpenRouterBaseUrl(persistedBaseUrl ?? '', settings.CLAUDE_MEM_OPENROUTER_BASE_URL, env);
   if (isCmemGatewayUrl(base)) {
     // The gateway key is account-delivered: never a pool key, as the provider's own config holds.
     const url = `${base.replace(/\/+$/, '')}/decisions`;
@@ -192,7 +193,10 @@ export function jevClientFromSettings(settings, { credential = (name) => getCred
 }
 
 export function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
-  const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
+  const client = jevClientFromSettings(
+    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
+    { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
+  );
   return client ? jevJudge(client) : null;
 }
 
