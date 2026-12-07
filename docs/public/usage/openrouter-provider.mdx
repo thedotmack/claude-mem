@@ -15,6 +15,21 @@ Claude-mem supports [OpenRouter](https://openrouter.ai) as an alternative provid
 **claude-mem observer**: When you sign in during `npx claude-mem install` and choose the claude-mem observer, claude-mem configures this provider for you automatically with a provisioned key — no manual setup needed. The rest of this page covers bringing your own OpenRouter key.
 </Note>
 
+## Naming
+
+This page uses four names:
+
+- **OpenRouter (the service)**: the hosted API at `openrouter.ai`.
+- **slot `openrouter`**: the provider slot selected with `CLAUDE_MEM_PROVIDER=openrouter` and configured through the nine `CLAUDE_MEM_OPENROUTER_SLOT_*` settings below.
+- **gateway cmem.ai**: the managed endpoint the slot reaches when claude-mem provisions an observer key, `https://cmem.ai/api/inference/v1`.
+- **custom endpoint**: any server that speaks `/chat/completions`, named by the slot's base URL — DeepSeek, LM Studio, IO Intelligence, or your own gateway.
+
+The slot's endpoint class is `openrouter` when the effective request URL's host is exactly `openrouter.ai`, or when no base URL is set; every other host is `custom`. `npx claude-mem doctor` names the effective class (`endpoint: openrouter.ai` or `endpoint: custom`), and the viewer names the configured slot class.
+
+<Note>
+**The legacy** `CLAUDE_MEM_OPENROUTER_*` names (including `CLAUDE_MEM_OPENROUTER_BASE_URL`) remain accepted: within one source (the settings file or the environment), the canonical name wins when both are set, and an environment value wins over the settings file.
+</Note>
+
 ## Why Use OpenRouter?
 
 - **Runs off-plan**: Observation extraction never shares your Claude plan usage
@@ -73,14 +88,15 @@ All free models support:
 | Setting | Values | Default | Description |
 |---------|--------|---------|-------------|
 | `CLAUDE_MEM_PROVIDER` | `claude`, `codex`, `gemini`, `openrouter`, `openai-compatible` | `claude` | AI provider for observation extraction |
-| `CLAUDE_MEM_OPENROUTER_API_KEY` | string | — | Your OpenRouter API key |
-| `CLAUDE_MEM_OPENROUTER_MODEL` | string or array | `cohere/north-mini-code:free` | Model identifier, or a list to fall back through (see [Model fallbacks](#model-fallbacks)) |
-| `CLAUDE_MEM_OPENROUTER_BASE_URL` | string | — | Optional: custom OpenAI-compatible base URL, set in the settings file or environment only (see [Custom OpenAI-compatible gateways](#custom-openai-compatible-gateways)) |
-| `CLAUDE_MEM_OPENROUTER_SITE_URL` | string | — | Optional: URL for analytics attribution |
-| `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT` | `none`, `minimal`, `low`, `medium`, `high` | — | Optional: reasoning effort for openrouter.ai models. `none` turns reasoning off, the fix for a model that spends the output budget thinking and answers with nothing. Every other value is sent as a reasoning token cap (`reasoning.max_tokens`: 455, 1,024, 4,096 or 16,384 tokens, matching OpenRouter's effort shares at the default 4,096-token answer cap) and added to `max_tokens`, so thinking cannot use the answer's budget. Unset sends nothing. Never sent to custom base URLs or the claude-mem observer |
-| `CLAUDE_MEM_OPENROUTER_APP_NAME` | string | `claude-mem` | Optional: App name for analytics |
-| `CLAUDE_MEM_OPENROUTER_TEMPERATURE` | Number, 0–2 | Unset (0.3) | Optional worker sampling temperature, e.g. `0.7` or `"0.7"`. Settings file or environment; environment takes precedence. Overrides extra-body temperature when set. Blank or invalid values preserve existing behavior |
-| `CLAUDE_MEM_OPENROUTER_EXTRA_BODY` | JSON object | — | Optional: extra request fields (see [Extra request fields](#extra-request-fields)). Settings file or environment only |
+| `CLAUDE_MEM_OPENROUTER_SLOT_API_KEY` | string | — | Your OpenRouter API key |
+| `CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS` | string | — | Optional: more keys to rotate through when one is rate-limited, spent or refused (see [Multiple keys](#multiple-keys)) |
+| `CLAUDE_MEM_OPENROUTER_SLOT_MODEL` | string or array | `cohere/north-mini-code:free` | Model identifier, or a list to fall back through (see [Model fallbacks](#model-fallbacks)) |
+| `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` | string | — | Optional: custom endpoint base URL, set in the settings file or environment only (see [Custom OpenAI-compatible gateways](#custom-openai-compatible-gateways)) |
+| `CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL` | string | — | Optional: URL for analytics attribution |
+| `CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT` | `none`, `minimal`, `low`, `medium`, `high` | — | Optional: reasoning effort for openrouter.ai models. `none` turns reasoning off, the fix for a model that spends the output budget thinking and answers with nothing. Every other value is sent as a reasoning token cap (`reasoning.max_tokens`: 455, 1,024, 4,096 or 16,384 tokens, matching OpenRouter's effort shares at the default 4,096-token answer cap) and added to `max_tokens`, so thinking cannot use the answer's budget. Unset sends nothing. Never sent to a custom endpoint or the claude-mem observer |
+| `CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME` | string | `claude-mem` | Optional: App name for analytics |
+| `CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE` | Number, 0–2 | Unset (0.3) | Optional worker sampling temperature, e.g. `0.7` or `"0.7"`. Settings file or environment; environment takes precedence. Overrides extra-body temperature when set. Blank or invalid values preserve existing behavior |
+| `CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY` | JSON object | — | Optional: extra request fields (see [Extra request fields](#extra-request-fields)). Settings file or environment only |
 
 ### Using the Settings UI
 
@@ -93,7 +109,7 @@ All free models support:
 Settings are applied immediately—no restart required.
 
 The base URL is read-only in the viewer. Configure it in
-`~/.claude-mem/settings.json` or `CLAUDE_MEM_OPENROUTER_BASE_URL` in the worker's
+`~/.claude-mem/settings.json` or `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` in the worker's
 environment. It chooses where your API key and prompt content are sent, so the
 settings HTTP API cannot change it. Saving other settings preserves it.
 
@@ -104,22 +120,22 @@ Edit `~/.claude-mem/settings.json`:
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "sk-or-v1-your-key-here",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "cohere/north-mini-code:free"
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "sk-or-v1-your-key-here",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": "cohere/north-mini-code:free"
 }
 ```
 
 ### Model fallbacks
 
-`CLAUDE_MEM_OPENROUTER_MODEL` also accepts a **list** of model ids. The first is
+`CLAUDE_MEM_OPENROUTER_SLOT_MODEL` also accepts a **list** of model ids. The first is
 the one normally used; the rest are handed to OpenRouter's native `models`
 fallback array, which tries them in order when the one before it errors.
 
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "sk-or-v1-your-key-here",
-  "CLAUDE_MEM_OPENROUTER_MODEL": [
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "sk-or-v1-your-key-here",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": [
     "vendor/fast-model:free",
     "vendor/backup-model:free",
     "vendor/paid-model"
@@ -130,9 +146,9 @@ fallback array, which tries them in order when the one before it errors.
 A comma- or space-separated string works too, so
 `"vendor/a, vendor/b"` means the same thing as the two-entry array.
 
-Fallbacks are sent only to `openrouter.ai`. A custom
-`CLAUDE_MEM_OPENROUTER_BASE_URL` gateway speaks plain OpenAI, which has no
-`models` field, so it receives the **first** id and ignores the rest.
+Fallbacks are sent only to OpenRouter (the service). A custom endpoint,
+named by the slot's `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL`, speaks plain OpenAI,
+which has no `models` field, so it receives the **first** id and ignores the rest.
 
 Alternatively, set the API key via environment variable:
 
@@ -144,10 +160,10 @@ The settings file takes precedence over the environment variable.
 
 ### Custom OpenAI-compatible gateways
 
-The OpenRouter provider is a generic OpenAI-compatible client. Set `CLAUDE_MEM_OPENROUTER_BASE_URL` to any server that speaks `/chat/completions`, such as DeepSeek (`https://api.deepseek.com`), LM Studio (`http://localhost:1234/v1`) or [IO Intelligence](https://io.net) by io.net. The model id is sent as-is, and the first id of a fallback list is used (plain OpenAI has no `models` field). Use the key that endpoint issued: a claude-mem observer key (`cm_pro_…`) is only ever sent to the claude-mem observer.
+The slot is a generic OpenAI-compatible client. Point it at a custom endpoint by setting `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` to any server that speaks `/chat/completions`, such as DeepSeek (`https://api.deepseek.com`), LM Studio (`http://localhost:1234/v1`) or [IO Intelligence](https://io.net) by io.net. The model id is sent as-is, and the first id of a fallback list is used (plain OpenAI has no `models` field). Use the key that endpoint issued: a claude-mem observer key (`cm_pro_…`) is only ever sent to the claude-mem observer.
 
 <Tip>
-The [OpenAI-compatible provider](/usage/openai-compatible-provider) does the same job on settings of its own, with presets for common endpoints, and sends none of OpenRouter's attribution headers. Prefer it for an endpoint that is not OpenRouter.
+The [OpenAI-compatible provider](/usage/openai-compatible-provider) does the same job on settings of its own, with presets for common endpoints, and sends none of OpenRouter's attribution headers. Prefer it for a custom endpoint that is not OpenRouter (the service).
 </Tip>
 
 For example, IO Intelligence:
@@ -155,9 +171,9 @@ For example, IO Intelligence:
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_BASE_URL": "https://api.intelligence.io.solutions/api/v1",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "meta-llama/Llama-3.3-70B-Instruct",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "YOUR_IO_INTELLIGENCE_API_KEY"
+  "CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL": "https://api.intelligence.io.solutions/api/v1",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": "meta-llama/Llama-3.3-70B-Instruct",
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "YOUR_IO_INTELLIGENCE_API_KEY"
 }
 ```
 
@@ -165,20 +181,20 @@ Model ids are org/name pairs from the [IO Intelligence model list](https://api.i
 
 ### Extra request fields
 
-`CLAUDE_MEM_OPENROUTER_EXTRA_BODY` merges a JSON object into every request, for provider-specific fields claude-mem does not set itself. The common case is a reasoning model that spends the whole output budget thinking and answers with nothing. Turn its reasoning off:
+`CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY` merges a JSON object into every request, for provider-specific fields claude-mem does not set itself. The common case is a reasoning model that spends the whole output budget thinking and answers with nothing. Turn its reasoning off:
 
 ```json
 {
-  "CLAUDE_MEM_OPENROUTER_EXTRA_BODY": { "reasoning": { "enabled": false } }
+  "CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY": { "reasoning": { "enabled": false } }
 }
 ```
 
-As an environment variable it is the same object as a string: `CLAUDE_MEM_OPENROUTER_EXTRA_BODY='{"reasoning":{"enabled":false}}'`. A custom gateway may use its vendor's own field instead, for example `{"thinking":{"type":"disabled"}}`.
+As an environment variable it is the same object as a string: `CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY='{"reasoning":{"enabled":false}}'`. A custom endpoint may use its vendor's own field instead, for example `{"thinking":{"type":"disabled"}}`.
 
 - The value must be a JSON object. Anything else is ignored with a warning in the worker log.
 - It cannot replace `model`, `models`, `messages`, `stream`, `max_tokens` or `max_completion_tokens`. Those fields are dropped with a warning. Set the output cap with `CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS`.
 - It is never sent to the claude-mem observer.
-- When `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT` is set, it decides `reasoning` and the extra body's `reasoning` field is ignored.
+- When `CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT` is set, it decides `reasoning` and the extra body's `reasoning` field is ignored.
 - Set it in `~/.claude-mem/settings.json` or the environment. The settings UI and API do not write it.
 
 ## Model Selection Guide
@@ -288,7 +304,7 @@ This enables:
 ### "OpenRouter API key not configured"
 
 Either:
-- Set `CLAUDE_MEM_OPENROUTER_API_KEY` in `~/.claude-mem/settings.json`, or
+- Set `CLAUDE_MEM_OPENROUTER_SLOT_API_KEY` in `~/.claude-mem/settings.json`, or
 - Set the `OPENROUTER_API_KEY` environment variable
 
 ### Rate Limiting
@@ -301,7 +317,7 @@ Free models may have rate limits during peak usage. If you hit rate limits:
 ### Model unavailable
 
 The observer reports `OpenRouter model unavailable` when OpenRouter says the configured model is retired ("This model has been deprecated"), unknown ("is not a valid model ID"), or has no endpoint left ("No endpoints found for …"). Retrying cannot fix that, so it is not retried; the worker log and the session-start warning tell you to change the model:
-- Pick a model from [OpenRouter Models](https://openrouter.ai/models) and set it as `CLAUDE_MEM_OPENROUTER_MODEL` in `~/.claude-mem/settings.json` (or in the viewer's Settings). The next observation uses it
+- Pick a model from [OpenRouter Models](https://openrouter.ai/models) and set it as `CLAUDE_MEM_OPENROUTER_SLOT_MODEL` in `~/.claude-mem/settings.json` (or in the viewer's Settings). The next observation uses it
 - Use the `:free` suffix for free model variants
 - Model IDs are case-sensitive
 
@@ -372,7 +388,7 @@ Content-Type: application/json
 
 ## Multiple keys
 
-`CLAUDE_MEM_OPENROUTER_API_KEYS` accepts additional keys (newline- or comma-separated) alongside
-`CLAUDE_MEM_OPENROUTER_API_KEY`. When a key hits a rate limit, spends its quota, or is rejected as
+`CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS` accepts additional keys (newline- or comma-separated) alongside
+`CLAUDE_MEM_OPENROUTER_SLOT_API_KEY`. When a key hits a rate limit, spends its quota, or is rejected as
 invalid, OpenRouter requests rotate to the next key instead of failing for the
 rest of the window. See [Multi-Key Rotation](/usage/multi-key-rotation).

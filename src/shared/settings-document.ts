@@ -1,5 +1,6 @@
 import { existsSync, renameSync } from 'fs';
 import { readJsonFileWithBom, writeJsonFileAtomic } from './atomic-json.js';
+import { withCanonicalAliases, withoutLegacyAliases } from './settings-aliases.js';
 import {
   classifySettingsDocument,
   isSettingsRecord as isRecord,
@@ -36,6 +37,16 @@ export function withoutStaleRootCopies(document: SettingsDocument): SettingsDocu
 
 function cloneDocument(document: SettingsDocument): SettingsDocument {
   return JSON.parse(JSON.stringify(document)) as SettingsDocument;
+}
+
+/**
+ * A new settings write uses the canonical OpenRouter slot names: the legacy
+ * spelling, when only it was supplied, is carried over to the canonical key and
+ * then dropped. `withCanonicalAliases` first, so a legacy-only seed keeps its
+ * value; `withoutLegacyAliases` second, so a fresh document has one spelling.
+ */
+function canonicalizeNewDocument(document: SettingsDocument): SettingsDocument {
+  return withoutLegacyAliases(withCanonicalAliases(document));
 }
 
 /**
@@ -97,10 +108,14 @@ export function updateSettingsDocument(
   }
   const cloned = cloneDocument((loaded.document ?? seed) as SettingsDocument);
   if (!isRecord(cloned)) return { status: 'refused', error: new Error('settings seed must be an object') };
-  const document = withoutStaleRootCopies(cloned);
+  const document = withoutStaleRootCopies(loaded.exists ? cloned : canonicalizeNewDocument(cloned));
   const target = settingsTarget(document);
-  Object.assign(target, updates);
+  Object.assign(target, canonicalizeNewDocument(updates));
   mutate?.(target);
+  // A mutate callback may write a legacy spelling (installer builders, callers
+  // of this boundary); mirror it to the canonical key so a later read sees the
+  // new name. An existing legacy key is kept as it is.
+  Object.assign(target, withCanonicalAliases(target));
   if (loaded.exists && JSON.stringify(document) === JSON.stringify(loaded.document)) {
     return { status: 'unchanged', document };
   }
@@ -135,7 +150,8 @@ export function ensureSettingsDocument(path: string, seed: object): SettingsDocu
   const loaded = loadDocument(path);
   if (loaded.error) return { status: 'refused', error: loaded.error };
   if (loaded.exists) return { status: 'unchanged', document: loaded.document };
-  const document = cloneDocument(seed as SettingsDocument);
+  const cloned = cloneDocument(seed as SettingsDocument);
+  const document = isRecord(cloned) ? canonicalizeNewDocument(cloned) : cloned;
   try {
     writeJsonFileAtomic(path, document, { mode: SETTINGS_FILE_MODE });
     return { status: 'created', document };

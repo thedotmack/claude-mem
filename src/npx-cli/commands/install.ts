@@ -14,6 +14,7 @@ import { dirname, join } from 'path';
 import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { resolveDbPath, USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
+import { hasAliasedEnvOverride, resolveAliasedEnv } from '../../shared/settings-aliases.js';
 import { loadClaudeMemEnv, saveClaudeMemEnv } from '../../shared/EnvManager.js';
 import { ensureWorkerStarted, getLastWorkerBootFailure, type WorkerStartResult } from '../../services/worker-spawner.js';
 import { getInstalledPluginPath } from '../../services/integrations/OpenCodeInstaller.js';
@@ -3095,7 +3096,10 @@ function hasPersonalProviderKey(provider: 'gemini' | 'openrouter', persisted: Re
   const credentials = loadClaudeMemEnv() as Record<string, string | undefined>;
   return [`${vendor}_API_KEY`, `${vendor}_API_KEYS`].some(name =>
     holdsKey(persisted[`CLAUDE_MEM_${name}`])
-    || holdsKey(process.env[`CLAUDE_MEM_${name}`])
+    || (provider === 'openrouter'
+      // The worker reads either spelling; a canonical-only export counts.
+      ? holdsKey(resolveAliasedEnv(`CLAUDE_MEM_${name}`))
+      : holdsKey(process.env[`CLAUDE_MEM_${name}`]))
     || holdsKey(credentials[name]),
   );
 }
@@ -3111,7 +3115,7 @@ function missingProviderKey(provider: ProviderId, persisted: Record<string, unkn
   const keyName = provider === 'gemini' ? 'CLAUDE_MEM_GEMINI_API_KEY' : 'CLAUDE_MEM_OPENROUTER_API_KEY';
   const cmemGateway = provider === 'openrouter'
     && isCmemGatewayUrl(String(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL ?? ''))
-    && !Object.prototype.hasOwnProperty.call(process.env, 'CLAUDE_MEM_OPENROUTER_BASE_URL');
+    && !hasAliasedEnvOverride('CLAUDE_MEM_OPENROUTER_BASE_URL');
   const hasKey = cmemGateway ? holdsKey(persisted[keyName]) : hasPersonalProviderKey(provider, persisted);
   return hasKey ? null : { keyName, cmemGateway };
 }

@@ -38,9 +38,16 @@ describe('settings document boundary', () => {
 
     expect(updateSettingsDocument(path, { CLAUDE_MEM_MODEL: 'new' }).status).toBe('updated');
 
+    // A write mirrors the legacy key it found, so the canonical spelling joins
+    // it; the legacy key itself is kept.
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
       theme: 'dark',
-      env: { CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-v1-real', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-token', CLAUDE_MEM_MODEL: 'new' },
+      env: {
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-v1-real',
+        CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: 'sk-or-v1-real',
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-token',
+        CLAUDE_MEM_MODEL: 'new',
+      },
     });
   });
 
@@ -123,5 +130,76 @@ describe('settings document boundary', () => {
     const path = tempFile(JSON.stringify({ theme: 'dark', env: { CLAUDE_MEM_MODEL: 'old', KEEP: 'yes' } }));
     updateSettingsDocument(path, {}, {}, target => { target.CLAUDE_MEM_MODEL = 'new'; });
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ theme: 'dark', env: { CLAUDE_MEM_MODEL: 'new', KEEP: 'yes' } });
+  });
+});
+
+describe('settings document openrouter slot boundary', () => {
+  it('writes the canonical slot key when an update uses the legacy spelling', () => {
+    const path = tempFile();
+    expect(updateSettingsDocument(path, { CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-new' }).status).toBe('created');
+
+    const written = JSON.parse(readFileSync(path, 'utf8'));
+    expect(written).toMatchObject({ CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: 'sk-or-new' });
+    expect(written).not.toHaveProperty('CLAUDE_MEM_OPENROUTER_API_KEY');
+  });
+
+  it('writes the canonical value when an update carries both spellings', () => {
+    const path = tempFile();
+    updateSettingsDocument(path, {
+      CLAUDE_MEM_OPENROUTER_MODEL: 'legacy/model',
+      CLAUDE_MEM_OPENROUTER_SLOT_MODEL: 'canonical/model',
+    });
+
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ CLAUDE_MEM_OPENROUTER_SLOT_MODEL: 'canonical/model' });
+  });
+
+  it('canonicalizes a new document seed without losing a legacy seed value', () => {
+    const path = tempFile();
+    expect(updateSettingsDocument(path, {}, { CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-seed' }).status).toBe('created');
+
+    const written = JSON.parse(readFileSync(path, 'utf8'));
+    expect(written).toEqual({ CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: 'sk-or-seed' });
+    expect(written).not.toHaveProperty('CLAUDE_MEM_OPENROUTER_API_KEY');
+  });
+
+  it('canonicalizes the ensureSettingsDocument seed', () => {
+    const path = tempFile();
+    expect(ensureSettingsDocument(path, { CLAUDE_MEM_OPENROUTER_MODEL: 'legacy/model' }).status).toBe('created');
+
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ CLAUDE_MEM_OPENROUTER_SLOT_MODEL: 'legacy/model' });
+  });
+
+  it('keeps an existing legacy key and adds the canonical copy on update', () => {
+    const path = tempFile(JSON.stringify({ CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-existing' }));
+
+    expect(updateSettingsDocument(path, { CLAUDE_MEM_MODEL: 'new' }).status).toBe('updated');
+
+    const written = JSON.parse(readFileSync(path, 'utf8'));
+    expect(written.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('sk-or-existing');
+    expect(written.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY).toBe('sk-or-existing');
+    expect(written.CLAUDE_MEM_MODEL).toBe('new');
+  });
+
+  it('canonicalizes a legacy-only file even when the update carries no value', () => {
+    const path = tempFile(JSON.stringify({ CLAUDE_MEM_OPENROUTER_MODEL: 'legacy/model' }));
+
+    expect(updateSettingsDocument(path, {}).status).toBe('updated');
+
+    // The mirror is added; the legacy key is retained, never removed.
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+      CLAUDE_MEM_OPENROUTER_MODEL: 'legacy/model',
+      CLAUDE_MEM_OPENROUTER_SLOT_MODEL: 'legacy/model',
+    });
+  });
+
+  it('mirrors a legacy key that a mutate callback writes', () => {
+    const path = tempFile(JSON.stringify({}));
+
+    updateSettingsDocument(path, {}, {}, target => { target.CLAUDE_MEM_OPENROUTER_APP_NAME = 'legacy-app'; });
+
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+      CLAUDE_MEM_OPENROUTER_APP_NAME: 'legacy-app',
+      CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME: 'legacy-app',
+    });
   });
 });

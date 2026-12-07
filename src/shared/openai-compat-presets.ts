@@ -12,8 +12,9 @@
  *   1. `HTTP-Referer` / `X-Title` attribution headers, which are sent to
  *      whatever host the base URL names. Pointing that at NVIDIA means
  *      claude-mem's OpenRouter leaderboard identity is announced to NVIDIA.
- *   2. `usage: { include: true }`, gated on the URL containing `openrouter.ai`
- *      — one special case that has to keep growing per endpoint.
+ *   2. `usage: { include: true }`, sent only when the request URL's host is
+ *      exactly `openrouter.ai` — one special case that has to keep growing per
+ *      endpoint.
  *   3. The cmem-gateway tuple locking in `resolveOpenRouterConfig`: a
  *      deliberately intricate set of rules about when a persisted base URL
  *      pins a persisted key, so an account-delivered gateway credential is

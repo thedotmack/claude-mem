@@ -1,10 +1,13 @@
 
 import { getCredential } from '../../shared/EnvManager.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-effective-base-url.js';
+import { classifyOpenRouterEndpoint } from '../../shared/openrouter-endpoint-class.js';
 import { openRouterAttributionHeaders, OPENROUTER_APP_TITLE } from '../../shared/openrouter-attribution.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
 import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
+import { hasAliasedEnvOverride, resolveAliasedEnv } from '../../shared/settings-aliases.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { clearProFallbackOnGatewaySuccess, isCmemGatewayUrl, isKeyAllowedForEndpoint, keysForEndpoint } from '../../shared/cmem-gateway.js';
@@ -218,7 +221,7 @@ const MODEL_UNAVAILABLE_MARKERS = [
 ];
 
 const MODEL_UNAVAILABLE_ACTION =
-  'Set CLAUDE_MEM_OPENROUTER_MODEL in ~/.claude-mem/settings.json to a model your endpoint still serves (on OpenRouter, one from the model list).';
+  'Set CLAUDE_MEM_OPENROUTER_SLOT_MODEL in ~/.claude-mem/settings.json to a model your endpoint still serves (on OpenRouter, one from the model list).';
 
 const OPENROUTER_MODEL_LIST_URL = 'https://openrouter.ai/models';
 
@@ -556,10 +559,6 @@ function reasoningControl(effort: OpenRouterReasoningEffort): Record<string, unk
   return effort === 'none' ? { enabled: false } : { max_tokens: OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT[effort] };
 }
 
-function hasProcessEnvOverride(key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(process.env, key);
-}
-
 /**
  * Split CLAUDE_MEM_OPENROUTER_MODEL into a primary model and its fallbacks.
  *
@@ -792,32 +791,30 @@ export function resolveOpenRouterConfig(
 ): OpenRouterConfig {
   const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false);
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
-  const persistedBaseUrl = typeof persisted.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
-    ? persisted.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
+  const persistedBaseUrl = typeof persisted.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL === 'string'
+    ? persisted.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL.trim()
     : '';
-  const hasBaseOverride = hasProcessEnvOverride('CLAUDE_MEM_OPENROUTER_BASE_URL');
+  const hasBaseOverride = hasAliasedEnvOverride('CLAUDE_MEM_OPENROUTER_BASE_URL');
   const lockPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl) && !hasBaseOverride;
 
-  const configuredBaseUrl = typeof settings.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
-    ? settings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
-    : '';
-  const baseUrl = lockPersistedCmemTuple
-    ? persistedBaseUrl
-    : configuredBaseUrl || process.env.OPENROUTER_BASE_URL?.trim() || '';
+  // One shared resolver owns the persisted-cmem lock and the bare
+  // OPENROUTER_BASE_URL fallback; doctor and the health endpoint call it too.
+  const baseUrl = resolveEffectiveOpenRouterBaseUrl(
+    persistedBaseUrl,
+    settings.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL,
+  );
 
   const detachPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl)
     && hasBaseOverride
     && !isCmemGatewayUrl(baseUrl);
 
-  const persistedKey = typeof persisted.CLAUDE_MEM_OPENROUTER_API_KEY === 'string'
-    ? persisted.CLAUDE_MEM_OPENROUTER_API_KEY.trim()
+  const persistedKey = typeof persisted.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY === 'string'
+    ? persisted.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY.trim()
     : '';
-  const configuredKey = typeof settings.CLAUDE_MEM_OPENROUTER_API_KEY === 'string'
-    ? settings.CLAUDE_MEM_OPENROUTER_API_KEY.trim()
+  const configuredKey = typeof settings.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY === 'string'
+    ? settings.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY.trim()
     : '';
-  const explicitKey = hasProcessEnvOverride('CLAUDE_MEM_OPENROUTER_API_KEY')
-    ? process.env.CLAUDE_MEM_OPENROUTER_API_KEY?.trim() ?? ''
-    : '';
+  const explicitKey = resolveAliasedEnv('CLAUDE_MEM_OPENROUTER_API_KEY')?.trim() ?? '';
   const apiKey = lockPersistedCmemTuple
     ? persistedKey
     : detachPersistedCmemTuple
@@ -828,13 +825,13 @@ export function resolveOpenRouterConfig(
       : configuredKey || getCredential('OPENROUTER_API_KEY') || '';
 
   let rawModel: unknown = lockPersistedCmemTuple
-    ? persisted.CLAUDE_MEM_OPENROUTER_MODEL
-    : settings.CLAUDE_MEM_OPENROUTER_MODEL;
+    ? persisted.CLAUDE_MEM_OPENROUTER_SLOT_MODEL
+    : settings.CLAUDE_MEM_OPENROUTER_SLOT_MODEL;
   if (
     isCmemGatewayUrl(persistedBaseUrl)
     && hasBaseOverride
     && !isCmemGatewayUrl(baseUrl)
-    && !hasProcessEnvOverride('CLAUDE_MEM_OPENROUTER_MODEL')
+    && !hasAliasedEnvOverride('CLAUDE_MEM_OPENROUTER_MODEL')
   ) {
     // A base override that moves away from cmem must not retain the gateway's
     // cmem-observer model. Restore the ordinary OpenRouter default unless the
@@ -844,8 +841,8 @@ export function resolveOpenRouterConfig(
   const { model, fallbackModels } = normalizeOpenRouterModel(rawModel);
 
   const apiUrl = resolveOpenRouterChatCompletionsUrl(baseUrl);
-  const siteUrl = settings.CLAUDE_MEM_OPENROUTER_SITE_URL || '';
-  const appName = settings.CLAUDE_MEM_OPENROUTER_APP_NAME || OPENROUTER_APP_TITLE;
+  const siteUrl = settings.CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL || '';
+  const appName = settings.CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME || OPENROUTER_APP_TITLE;
 
   // The cmem gateway and its keys go together, both ways: the account-owned
   // cm_pro_ key authenticates only against the gateway, and the gateway only
@@ -873,25 +870,25 @@ export function resolveOpenRouterConfig(
   // pool: a cm_pro_ key pasted into the list never leaves for this host.
   const apiKeys = keysForEndpoint(apiUrl, buildKeyPool(
     apiKey,
-    hasProcessEnvOverride('CLAUDE_MEM_OPENROUTER_API_KEYS')
-      ? process.env.CLAUDE_MEM_OPENROUTER_API_KEYS?.trim() ?? ''
-      : settings.CLAUDE_MEM_OPENROUTER_API_KEYS || getCredential('OPENROUTER_API_KEYS') || '',
+    hasAliasedEnvOverride('CLAUDE_MEM_OPENROUTER_API_KEYS')
+      ? resolveAliasedEnv('CLAUDE_MEM_OPENROUTER_API_KEYS')?.trim() ?? ''
+      : settings.CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS || getCredential('OPENROUTER_API_KEYS') || '',
   ));
 
   // Off the gateway only: the gateway sets its own request policy on traffic
   // it pays for (the request body itself drops it there too).
-  let extraBody = resolveExtraBody(settings.CLAUDE_MEM_OPENROUTER_EXTRA_BODY);
-  const rawTemperature: unknown = settings.CLAUDE_MEM_OPENROUTER_TEMPERATURE;
+  let extraBody = resolveExtraBody(settings.CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY);
+  const rawTemperature: unknown = settings.CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE;
   const temperature = typeof rawTemperature === 'number' ? rawTemperature
     : typeof rawTemperature === 'string' && rawTemperature.trim() !== '' ? Number(rawTemperature)
       : NaN;
   if (Number.isFinite(temperature) && temperature >= 0 && temperature <= 2) {
     extraBody = { ...extraBody, temperature };
   }
-  const reasoningEffort = resolveReasoningEffort(settings.CLAUDE_MEM_OPENROUTER_REASONING_EFFORT);
+  const reasoningEffort = resolveReasoningEffort(settings.CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT);
   if (reasoningEffort && extraBody && 'reasoning' in extraBody && !warnedReasoningOverlap) {
     warnedReasoningOverlap = true;
-    logger.warn('SDK', 'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT is set, so the reasoning field in CLAUDE_MEM_OPENROUTER_EXTRA_BODY is ignored');
+    logger.warn('SDK', 'CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT is set, so the reasoning field in CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY is ignored');
   }
 
   return {
@@ -938,13 +935,13 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
   }
 
   protected missingApiKeyError(): Error {
-    return new Error('OpenRouter API key not configured. Set CLAUDE_MEM_OPENROUTER_API_KEY in settings or OPENROUTER_API_KEY environment variable.');
+    return new Error('OpenRouter API key not configured. Set CLAUDE_MEM_OPENROUTER_SLOT_API_KEY in settings or OPENROUTER_API_KEY environment variable.');
   }
 
   protected prepareSessionExtras(session: ActiveSession, config: OpenRouterConfig): void {
     // openrouter.ai responses carry real usage/cost; custom OpenAI-compatible
     // gateways often fabricate or omit usage — let telemetry segment the two.
-    session.endpointClass = isOpenRouterApiUrl(config.apiUrl) ? 'openrouter' : 'custom';
+    session.endpointClass = classifyOpenRouterEndpoint(config.apiUrl);
   }
 
   /**

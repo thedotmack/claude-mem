@@ -33,6 +33,7 @@ import {
 } from '../../shared/openai-compat-host-diagnosis.js';
 import { USER_SETTINGS_PATH, paths } from '../../shared/paths.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import type { OpenRouterEndpointClass } from '../../shared/openrouter-endpoint-class.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { parseOpenAICompatSessionEndpoints, redactUserinfo, type OpenAICompatSessionEndpoint } from '../../shared/openai-compat-session-endpoints.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
@@ -1434,7 +1435,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
   protected prepareSessionExtras(session: ActiveSession, _config: OpenAICompatConfig): void {
     // Telemetry already segments openrouter.ai from 'custom'; every endpoint
     // reached through this provider is by definition the latter.
-    session.endpointClass = 'custom';
+    session.endpointClass = 'custom' satisfies OpenRouterEndpointClass;
   }
 
   protected estimateTokens(text: string): number {

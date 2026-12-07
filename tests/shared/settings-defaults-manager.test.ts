@@ -31,6 +31,18 @@ function defaultsForSettingsPath(dataDir: string) {
   return defaults;
 }
 
+const LEGACY_OPENROUTER_SLOT_KEYS = [
+  'CLAUDE_MEM_OPENROUTER_API_KEY',
+  'CLAUDE_MEM_OPENROUTER_API_KEYS',
+  'CLAUDE_MEM_OPENROUTER_MODEL',
+  'CLAUDE_MEM_OPENROUTER_BASE_URL',
+  'CLAUDE_MEM_OPENROUTER_TEMPERATURE',
+  'CLAUDE_MEM_OPENROUTER_SITE_URL',
+  'CLAUDE_MEM_OPENROUTER_APP_NAME',
+  'CLAUDE_MEM_OPENROUTER_EXTRA_BODY',
+  'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT',
+] as const;
+
 describe('SettingsDefaultsManager', () => {
   let tempDir: string;
   let settingsPath: string;
@@ -104,7 +116,17 @@ describe('SettingsDefaultsManager', () => {
         const result = SettingsDefaultsManager.loadFromFile(settingsPath);
 
         expect(existsSync(settingsPath)).toBe(true);
-        expect(result).toEqual(JSON.parse(readFileSync(settingsPath, 'utf-8')));
+        const written = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+        // The fresh seed keeps every default: the written document holds no
+        // legacy mirror, so comparing the key sets after removing those nine
+        // names pins the completeness guarantee that toMatchObject lost.
+        const nonLegacyKeys = (record: Record<string, unknown>) =>
+          Object.keys(record).filter(key => !(LEGACY_OPENROUTER_SLOT_KEYS as readonly string[]).includes(key)).sort();
+        expect(nonLegacyKeys(result)).toEqual(nonLegacyKeys(written));
+        expect(written.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe('cohere/north-mini-code:free');
+        expect(written).not.toHaveProperty('CLAUDE_MEM_OPENROUTER_MODEL');
+        expect(result.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe(written.CLAUDE_MEM_OPENROUTER_SLOT_MODEL);
+        expect(result.CLAUDE_MEM_OPENROUTER_MODEL).toBe(written.CLAUDE_MEM_OPENROUTER_SLOT_MODEL);
         expect(result.CLAUDE_MEM_WORKER_PORT).toBe(String(getDefaultWorkerPort(tempDir)));
       });
 
@@ -334,6 +356,7 @@ describe('SettingsDefaultsManager', () => {
         expect(SettingsDefaultsManager.loadFromFile(settingsPath, false).CLAUDE_MEM_OPENROUTER_API_KEY).toBe('sk-or-v1-real');
         expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toEqual({
           CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-v1-real',
+          CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: 'sk-or-v1-real',
           CLAUDE_MEM_MODEL: 'env-model',
         });
       });
@@ -610,7 +633,7 @@ describe('SettingsDefaultsManager', () => {
         const installer = readFileSync(new URL('../../openclaw/install.sh', import.meta.url), 'utf-8');
         const installerModels = [
           // settings defaults and the openrouter provider override
-          ...installer.matchAll(/CLAUDE_MEM_OPENROUTER_MODEL(?::| =) '([^']+)'/g),
+          ...installer.matchAll(/CLAUDE_MEM_OPENROUTER_SLOT_MODEL(?::| =) '([^']+)'/g),
           // completion summary
           ...installer.matchAll(/provider_display="OpenRouter \(([^)]+)\)"/g),
         ].map((match) => match[1]);
@@ -633,7 +656,7 @@ describe('SettingsDefaultsManager', () => {
 
         expect(first.value.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
         const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
-        expect(parsed.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
+        expect(parsed.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe(CURRENT);
         // The rest of the tuple survives the rewrite.
         expect(parsed.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('sk-or-personal');
         expect(parsed.CLAUDE_MEM_PROVIDER).toBe('openrouter');
@@ -730,7 +753,7 @@ describe('SettingsDefaultsManager', () => {
 
         expect(result.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
         const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
-        expect(parsed.env.CLAUDE_MEM_OPENROUTER_MODEL).toBe(CURRENT);
+        expect(parsed.env.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe(CURRENT);
         expect(parsed.hooks).toEqual({ SessionStart: [] });
       });
     });
@@ -1187,6 +1210,103 @@ describe('SettingsDefaultsManager', () => {
 
         expect(result?.CLAUDE_MEM_PROVIDER).toBe('gemini');
       });
+    });
+  });
+
+  describe('canonical OpenRouter slot aliases', () => {
+    const LEGACY_SLOT_KEYS = LEGACY_OPENROUTER_SLOT_KEYS;
+
+    it('reads a legacy-only file through both spellings', () => {
+      writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_OPENROUTER_MODEL: 'legacy-model' }));
+
+      const legacy = SettingsDefaultsManager.loadFromFile(settingsPath, false);
+
+      expect([legacy.CLAUDE_MEM_OPENROUTER_SLOT_MODEL, legacy.CLAUDE_MEM_OPENROUTER_MODEL]).toEqual([
+        'legacy-model',
+        'legacy-model',
+      ]);
+    });
+
+    it('keeps the canonical value when both spellings are present', () => {
+      writeFileSync(settingsPath, JSON.stringify({
+        CLAUDE_MEM_OPENROUTER_MODEL: 'legacy-model',
+        CLAUDE_MEM_OPENROUTER_SLOT_MODEL: 'canonical-model',
+      }));
+
+      const both = SettingsDefaultsManager.loadFromFile(settingsPath, false);
+
+      expect([both.CLAUDE_MEM_OPENROUTER_SLOT_MODEL, both.CLAUDE_MEM_OPENROUTER_MODEL]).toEqual([
+        'canonical-model',
+        'canonical-model',
+      ]);
+    });
+
+    it('prefers the canonical env, accepts the legacy env alone, and treats an empty canonical as an override', () => {
+      writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_OPENROUTER_MODEL: 'file-model' }));
+
+      process.env.CLAUDE_MEM_OPENROUTER_SLOT_MODEL = 'env-canonical';
+      process.env.CLAUDE_MEM_OPENROUTER_MODEL = 'env-legacy';
+      expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe('env-canonical');
+
+      delete process.env.CLAUDE_MEM_OPENROUTER_SLOT_MODEL;
+      expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe('env-legacy');
+
+      process.env.CLAUDE_MEM_OPENROUTER_SLOT_MODEL = '';
+      expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe('');
+
+      delete process.env.CLAUDE_MEM_OPENROUTER_SLOT_MODEL;
+    });
+
+    it('seeds a fresh settings file with canonical slot keys only', () => {
+      rmSync(settingsPath, { force: true });
+
+      const result = SettingsDefaultsManager.loadFromFile(settingsPath, false);
+
+      const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+      expect(parsed.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe('cohere/north-mini-code:free');
+      for (const legacyKey of LEGACY_SLOT_KEYS) expect(parsed).not.toHaveProperty(legacyKey);
+      expect(result.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe(parsed.CLAUDE_MEM_OPENROUTER_SLOT_MODEL);
+      expect(result.CLAUDE_MEM_OPENROUTER_MODEL).toBe(parsed.CLAUDE_MEM_OPENROUTER_SLOT_MODEL);
+    });
+
+    it('resolves get() for both spellings', () => {
+      expect(SettingsDefaultsManager.get('CLAUDE_MEM_OPENROUTER_MODEL')).toBe(
+        SettingsDefaultsManager.get('CLAUDE_MEM_OPENROUTER_SLOT_MODEL'),
+      );
+      expect(SettingsDefaultsManager.get('CLAUDE_MEM_OPENROUTER_SLOT_MODEL')).toBe('cohere/north-mini-code:free');
+
+      process.env.CLAUDE_MEM_OPENROUTER_MODEL = 'env-legacy';
+      expect(SettingsDefaultsManager.get('CLAUDE_MEM_OPENROUTER_SLOT_MODEL')).toBe('env-legacy');
+      expect(SettingsDefaultsManager.get('CLAUDE_MEM_OPENROUTER_MODEL')).toBe('env-legacy');
+    });
+
+    it('returns both spellings from readFlatSettings without writing', () => {
+      const raw = JSON.stringify({ CLAUDE_MEM_OPENROUTER_MODEL: 'legacy-model' });
+      writeFileSync(settingsPath, raw);
+
+      const flat = readFlatSettings(settingsPath);
+
+      expect([flat?.CLAUDE_MEM_OPENROUTER_SLOT_MODEL, flat?.CLAUDE_MEM_OPENROUTER_MODEL]).toEqual([
+        'legacy-model',
+        'legacy-model',
+      ]);
+      expect(readFileSync(settingsPath, 'utf-8')).toBe(raw);
+    });
+
+    it('writes the canonical slot model when migrating the retired default', () => {
+      writeFileSync(settingsPath, JSON.stringify({
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'sk-or-personal',
+        CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+        CLAUDE_MEM_OPENROUTER_MODEL: 'xiaomi/mimo-v2-flash:free',
+      }));
+
+      const result = SettingsDefaultsManager.loadFromFile(settingsPath, false);
+
+      const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+      expect(parsed.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe('cohere/north-mini-code:free');
+      expect(parsed).not.toHaveProperty('CLAUDE_MEM_OPENROUTER_MODEL');
+      expect(parsed.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('sk-or-personal');
+      expect(result.CLAUDE_MEM_OPENROUTER_MODEL).toBe('cohere/north-mini-code:free');
     });
   });
 

@@ -46,7 +46,9 @@ describe('parseOpenRouterExtraBody', () => {
   });
 
   it('ignores invalid JSON and non-objects with a warning, never throwing', () => {
-    expect(parseOpenRouterExtraBody('{reasoning:')).toEqual({ warning: expect.stringContaining('not valid JSON') });
+    expect(parseOpenRouterExtraBody('{reasoning:')).toEqual({
+      warning: 'CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY is not valid JSON; ignoring it',
+    });
     expect(parseOpenRouterExtraBody('[1,2]')).toEqual({ warning: expect.stringContaining('JSON object') });
     expect(parseOpenRouterExtraBody('42')).toEqual({ warning: expect.stringContaining('JSON object') });
     expect(parseOpenRouterExtraBody('null')).toEqual({ warning: expect.stringContaining('JSON object') });

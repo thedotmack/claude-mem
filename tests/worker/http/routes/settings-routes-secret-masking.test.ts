@@ -73,6 +73,9 @@ describe('GET /api/settings masks every secret shape', () => {
     const after = JSON.parse(readFileSync(settingsPath, 'utf-8'));
     expect(after.CLAUDE_MEM_OPENROUTER_API_KEY).toBe(STORED.CLAUDE_MEM_OPENROUTER_API_KEY);
     expect(after.CLAUDE_MEM_OPENROUTER_API_KEYS).toEqual(STORED.CLAUDE_MEM_OPENROUTER_API_KEYS);
+    // The masked canonical copies GET mirrors never replace the real keys.
+    expect(after.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY).toBe(STORED.CLAUDE_MEM_OPENROUTER_API_KEY);
+    expect(after.CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS).toEqual(STORED.CLAUDE_MEM_OPENROUTER_API_KEYS);
     expect(after.CLAUDE_MEM_GEMINI_API_KEYS).toBe(STORED.CLAUDE_MEM_GEMINI_API_KEYS);
     expect(after.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS).toBe(STORED.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS);
     expect(after.CLAUDE_MEM_OPENAI_COMPAT_API_KEY).toBe(STORED.CLAUDE_MEM_OPENAI_COMPAT_API_KEY);
@@ -82,9 +85,20 @@ describe('GET /api/settings masks every secret shape', () => {
     writeFileSync(settingsPath, JSON.stringify(STORED));
     const routes = handlers();
     const got = call(routes['GET /api/settings']).payload;
-    call(routes['POST /api/settings'], { ...got, CLAUDE_MEM_OPENROUTER_API_KEYS: 'sk-or-v1-new1,sk-or-v1-new2' });
+    call(routes['POST /api/settings'], { ...got, CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS: 'sk-or-v1-new1,sk-or-v1-new2' });
 
     const after = JSON.parse(readFileSync(settingsPath, 'utf-8'));
-    expect(after.CLAUDE_MEM_OPENROUTER_API_KEYS).toBe('sk-or-v1-new1,sk-or-v1-new2');
+    expect(after.CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS).toBe('sk-or-v1-new1,sk-or-v1-new2');
+    // The legacy spelling already on disk is kept, not rewritten.
+    expect(after.CLAUDE_MEM_OPENROUTER_API_KEYS).toEqual(STORED.CLAUDE_MEM_OPENROUTER_API_KEYS);
+  });
+
+  it('accepts a legacy replacement pool when the body carries no canonical spelling', () => {
+    writeFileSync(settingsPath, JSON.stringify(STORED));
+    call(handlers()['POST /api/settings'], { CLAUDE_MEM_OPENROUTER_API_KEYS: 'sk-or-v1-new1,sk-or-v1-new2' });
+
+    const after = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+    expect(after.CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS).toBe('sk-or-v1-new1,sk-or-v1-new2');
+    expect(after.CLAUDE_MEM_OPENROUTER_API_KEYS).toEqual(STORED.CLAUDE_MEM_OPENROUTER_API_KEYS);
   });
 });

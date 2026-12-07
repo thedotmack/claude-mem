@@ -51,6 +51,8 @@ import { getCredential } from '../../shared/EnvManager.js';
 import { buildKeyPool } from '../../shared/api-key-pool.js';
 import { resolveOpenAICompatPreset, resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
 import { diagnoseHostModel, HOST_MODEL_STATUS_WORDS } from '../../shared/openai-compat-host-diagnosis.js';
+import { configuredEndpointClass, openRouterEndpointLabel } from '../../shared/openrouter-endpoint-class.js';
+import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-effective-base-url.js';
 import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './uninstall.js';
 import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sitter-cli-provision.js';
 import { checkTreeSitterCliLoadable, resolveTreeSitterBinPathFor, TREE_SITTER_CLI_PATH_WORKAROUND } from '../../services/smart-file-read/tree-sitter-bin-path.js';
@@ -1013,6 +1015,8 @@ export interface ObserverProviderCheckOptions {
   codexPath?: string | null;
   configuredCodexPath?: string;
   hasOpenRouterKey?: boolean;
+  /** The configured base URL; blank means the default openrouter.ai endpoint. */
+  openRouterBaseUrl?: string;
   hasGeminiKey?: boolean;
   openaiCompat?: OpenAICompatCheckStatus;
 }
@@ -1106,18 +1110,19 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
   }
 
   if (provider === 'openrouter') {
+    const endpoint = openRouterEndpointLabel(configuredEndpointClass(options.openRouterBaseUrl));
     if (options.hasOpenRouterKey) {
       return {
         name,
         status: 'ok',
-        detail: 'openrouter (API key configured)',
+        detail: `openrouter (API key configured; endpoint: ${endpoint})`,
         required: false,
       };
     }
     return {
       name,
       status: 'warn',
-      detail: 'openrouter configured, but no API key configured (set CLAUDE_MEM_OPENROUTER_API_KEY in settings.json or OPENROUTER_API_KEY in .env)',
+      detail: `OpenRouter API key not configured (set CLAUDE_MEM_OPENROUTER_SLOT_API_KEY in settings.json or OPENROUTER_API_KEY in .env); endpoint: ${endpoint}`,
       required: false,
     };
   }
@@ -1377,6 +1382,9 @@ export async function runDoctorCommand(): Promise<void> {
   // Settings are read once for the remaining rows; readOnly keeps doctor from
   // seeding or migrating the file.
   const doctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+  // The persisted value, without environment overrides, so the effective-base
+  // resolver can hold a saved cmem tuple locked exactly as the provider does.
+  const persistedDoctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true });
   checks.push(settingsFileCheck(USER_SETTINGS_PATH, doctorSettings));
   const compatPreset = resolveOpenAICompatPreset(doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
   const compatConfiguredModel = (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim();
@@ -1527,6 +1535,10 @@ export async function runDoctorCommand(): Promise<void> {
     codexPath,
     configuredCodexPath,
     hasOpenRouterKey: openRouterKeys.length > 0,
+    openRouterBaseUrl: resolveEffectiveOpenRouterBaseUrl(
+      persistedDoctorSettings.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL,
+      doctorSettings.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL,
+    ),
     hasGeminiKey: geminiKeys.length > 0,
     openaiCompat: {
       hasEndpoint: Boolean(compatBaseUrl),

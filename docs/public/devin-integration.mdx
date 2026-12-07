@@ -89,9 +89,9 @@ maintenance: |
     'CLAUDE_MEM_PRO_PLAN': e.get('CLAUDE_MEM_PRO_PLAN', 'pro'),
     'CLAUDE_MEM_PRO_FALLBACK_AT': '',
     'CLAUDE_MEM_PROVIDER': 'openrouter',
-    'CLAUDE_MEM_OPENROUTER_BASE_URL': 'https://cmem.ai/api/inference/v1',
-    'CLAUDE_MEM_OPENROUTER_MODEL': 'cmem-observer',
-    'CLAUDE_MEM_OPENROUTER_API_KEY': e.get('CLAUDE_MEM_PRO_MEMORY_KEY') or e['CLAUDE_MEM_CLOUD_SYNC_TOKEN'],
+    'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL': 'https://cmem.ai/api/inference/v1',
+    'CLAUDE_MEM_OPENROUTER_SLOT_MODEL': 'cmem-observer',
+    'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY': e.get('CLAUDE_MEM_PRO_MEMORY_KEY') or e['CLAUDE_MEM_CLOUD_SYNC_TOKEN'],
     'CLAUDE_MEM_PRO_MEMORY_KEY': '', 'CLAUDE_MEM_PRO_MEMORY_BASE_URL': '', 'CLAUDE_MEM_PRO_MEMORY_MODEL': '',
   })
   os.makedirs(os.path.dirname(p), exist_ok=True)

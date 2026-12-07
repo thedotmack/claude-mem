@@ -22,7 +22,7 @@ Three stages:
    - polls `https://cmem.ai/api/pro/trial/poll` until authenticated
 3. **Provider** — **CMEM Pro is pre-selected.** Choosing it opens `checkout_url` (trial/claim), polls until `status: "ready"`, then writes settings and restarts the worker.
 
-`--provider openrouter` with a **personal** key is a different path: empty `CLAUDE_MEM_OPENROUTER_BASE_URL` (or `https://openrouter.ai/api/v1`). Never send a personal `sk-or-` key to `https://cmem.ai/api/inference`.
+`--provider openrouter` with a **personal** key is a different path: empty `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` (or `https://openrouter.ai/api/v1`). Never send a personal `sk-or-` key to `https://cmem.ai/api/inference`.
 
 ## Settings the installer writes
 
@@ -57,16 +57,16 @@ The worker talks to cmem.ai through the generic OpenRouter client. There is no s
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_BASE_URL": "https://cmem.ai/api/inference/v1",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "cmem-observer",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "cm_pro_YOUR_MEMORY_KEY",
+  "CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL": "https://cmem.ai/api/inference/v1",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": "cmem-observer",
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "cm_pro_YOUR_MEMORY_KEY",
   "CLAUDE_MEM_PRO_MEMORY_KEY": "",
   "CLAUDE_MEM_PRO_MEMORY_BASE_URL": "",
   "CLAUDE_MEM_PRO_MEMORY_MODEL": ""
 }
 ```
 
-Keep the cloud-sync trio from staging. `memory_key` and `setup_token` are often the same (`cm_pro_…`). If the poll returns a distinct `memory_key`, use that for `CLAUDE_MEM_OPENROUTER_API_KEY` and keep `setup_token` only on `CLAUDE_MEM_CLOUD_SYNC_TOKEN`.
+Keep the cloud-sync trio from staging. `memory_key` and `setup_token` are often the same (`cm_pro_…`). If the poll returns a distinct `memory_key`, use that for `CLAUDE_MEM_OPENROUTER_SLOT_API_KEY` and keep `setup_token` only on `CLAUDE_MEM_CLOUD_SYNC_TOKEN`.
 
 ## Manual recipe (you already have tokens)
 
@@ -85,9 +85,9 @@ Keep the cloud-sync trio from staging. `memory_key` and `setup_token` are often 
   "CLAUDE_MEM_PRO_PLAN": "trial",
   "CLAUDE_MEM_PRO_FALLBACK_AT": "",
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_BASE_URL": "https://cmem.ai/api/inference/v1",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "cmem-observer",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "cm_pro_YOUR_MEMORY_KEY"
+  "CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL": "https://cmem.ai/api/inference/v1",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": "cmem-observer",
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "cm_pro_YOUR_MEMORY_KEY"
 }
 ```
 

@@ -8,6 +8,11 @@ import {
   openAICompatPresetOption,
 } from '../../src/ui/viewer/constants/openai-compat-presets.js';
 import { OPENAI_COMPAT_PRESETS } from '../../src/shared/openai-compat-presets.js';
+import {
+  OPENROUTER_ENDPOINT_LABELS,
+  configuredEndpointClass,
+  openRouterEndpointLabel,
+} from '../../src/shared/openrouter-endpoint-class.js';
 
 describe('openai-compatible settings surface', () => {
   const modalSource = () => readFileSync('src/ui/viewer/components/ContextSettingsModal.tsx', 'utf-8');
@@ -36,11 +41,11 @@ describe('openai-compatible settings surface', () => {
   it('edits the model while endpoint, preset and key stay outside the viewer', () => {
     const source = modalSource();
     expect(source).toContain("updateSetting('CLAUDE_MEM_OPENAI_COMPAT_MODEL'");
-    for (const key of ['CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_PRESET', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_API_KEY']) {
+    for (const key of ['CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_PRESET', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_API_KEY']) {
       expect(source).not.toContain(`updateSetting('${key}'`);
     }
     // Both base URLs and the preset show in read-only fields (ReadOnlyInput: a lock and a readOnly input).
-    for (const key of ['CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL']) {
+    for (const key of ['CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL']) {
       expect(source.match(new RegExp(`<ReadOnlyInput[^>]*value=\\{formState\\.${key}[^>]*>`, 's'))?.[0]).toBeString();
     }
     expect(source.match(/<ReadOnlyInput[^>]*value=\{t\(presetOption\.label\)\}[^>]*>/s)?.[0]).toBeString();
@@ -49,7 +54,7 @@ describe('openai-compatible settings surface', () => {
     const routeSource = readFileSync('src/services/worker/http/routes/SettingsRoutes.ts', 'utf-8');
     const writeList = routeSource.slice(routeSource.indexOf('const settingKeys = ['), routeSource.indexOf('];', routeSource.indexOf('const settingKeys = [')));
     expect(writeList).toContain("'CLAUDE_MEM_OPENAI_COMPAT_MODEL'");
-    for (const key of ['CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_PRESET', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL']) {
+    for (const key of ['CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_PRESET', 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL']) {
       expect(writeList).not.toContain(`'${key}'`);
     }
     expect(writeList).not.toContain("'CLAUDE_MEM_OPENAI_COMPAT_API_KEY'");
@@ -78,6 +83,60 @@ describe('openai-compatible settings surface', () => {
     expect(openAICompatPresetOption('nvidia-nimm').id).toBe('custom');
     expect(openAICompatPresetOption('').id).toBe('custom');
     expect(openAICompatPresetOption(' NVIDIA-NIM ').id).toBe('nvidia-nim');
+  });
+});
+
+describe('openrouter slot settings surface', () => {
+  const modalSource = () => readFileSync('src/ui/viewer/components/ContextSettingsModal.tsx', 'utf-8');
+
+  it('edits the canonical slot fields, never the legacy spellings', () => {
+    const source = modalSource();
+    for (const field of ['API_KEY', 'MODEL', 'SITE_URL', 'APP_NAME', 'REASONING_EFFORT']) {
+      const key = `CLAUDE_MEM_OPENROUTER_SLOT_${field}`;
+      expect(source).toContain(`formState.${key}`);
+      expect(source).toContain(`updateSetting('${key}'`);
+      expect(source).not.toContain(`updateSetting('CLAUDE_MEM_OPENROUTER_${field}'`);
+    }
+    // The base URL is the destination: shown, never edited or posted by the viewer, under either spelling.
+    expect(source).toContain('formState.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL');
+    for (const key of ['CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL']) {
+      expect(source).not.toContain(`updateSetting('${key}'`);
+    }
+    expect(source.match(/<ReadOnlyInput[^>]*value=\{formState\.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL[^>]*>/s)?.[0]).toBeString();
+  });
+
+  it('labels the slot fields and shows the effective endpoint class', () => {
+    const source = modalSource();
+    for (const label of ['Slot `openrouter` API key', 'Slot `openrouter` model', 'Slot `openrouter` endpoint (base URL)']) {
+      expect(source).toContain(label);
+    }
+    expect(source).toContain('openRouterEndpointLabel(configuredEndpointClass(formState.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL))');
+    expect(source).not.toContain("label={t('OpenRouter Model')}");
+    expect(source).not.toContain("label={t('OpenRouter Base URL')}");
+  });
+
+  it('says the site and app words travel to the configured endpoint host', () => {
+    const source = modalSource();
+    expect(source).toContain('HTTP-Referer attribution header to the configured endpoint host');
+    expect(source).toContain('X-Title attribution header to the configured endpoint host');
+  });
+
+  it('carries every canonical slot key in the viewer defaults and types', () => {
+    const constants = readFileSync('src/ui/viewer/constants/settings.ts', 'utf-8');
+    const types = readFileSync('src/ui/viewer/types.ts', 'utf-8');
+    for (const field of ['API_KEY', 'API_KEYS', 'MODEL', 'BASE_URL', 'TEMPERATURE', 'SITE_URL', 'APP_NAME', 'EXTRA_BODY', 'REASONING_EFFORT']) {
+      const key = `CLAUDE_MEM_OPENROUTER_SLOT_${field}`;
+      expect(constants).toContain(`${key}:`);
+      expect(types).toContain(`${key}?: string;`);
+    }
+  });
+
+  it('names endpoint classes through the shared label table, never the internal spelling', () => {
+    expect(openRouterEndpointLabel('openrouter')).toBe('openrouter.ai');
+    expect(openRouterEndpointLabel('custom')).toBe('custom');
+    expect(OPENROUTER_ENDPOINT_LABELS).toEqual({ openrouter: 'openrouter.ai', custom: 'custom' });
+    expect(OPENROUTER_ENDPOINT_LABELS[configuredEndpointClass('')]).toBe('openrouter.ai');
+    expect(OPENROUTER_ENDPOINT_LABELS[configuredEndpointClass('https://api.deepseek.com/v1')]).toBe('custom');
   });
 });
 

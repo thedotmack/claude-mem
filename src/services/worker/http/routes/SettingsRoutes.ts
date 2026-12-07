@@ -14,6 +14,7 @@ import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsMana
 import { clearPortCache } from '../../../../shared/worker-utils.js';
 import { snapshotDependencyHealth } from '../../../../shared/dependency-health.js';
 import { ensureSettingsDocument, updateSettingsDocument } from '../../../../shared/settings-document.js';
+import { resolveAliasedEnv, withCanonicalAliases, withoutLegacyAliases } from '../../../../shared/settings-aliases.js';
 import { parseContextCountValue } from '../../../../shared/context-count.js';
 import { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort } from '../../OpenRouterProvider.js';
 import { parseOpenAICompatReasoning } from '../../reasoning-budget.js';
@@ -42,6 +43,8 @@ const SECRET_SETTING_KEYS = new Set([
   'CLAUDE_MEM_GEMINI_API_KEYS',
   'CLAUDE_MEM_OPENROUTER_API_KEY',
   'CLAUDE_MEM_OPENROUTER_API_KEYS',
+  'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY',
+  'CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEY',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
   'CLAUDE_MEM_CHROMA_API_KEY',
@@ -122,7 +125,9 @@ function withoutEnvironmentEchoes(posted: Record<string, unknown>, settingsPath:
   const shown = redactSecretSettings(SettingsDefaultsManager.loadFromFile(settingsPath)) as unknown as Record<string, unknown>;
   return Object.fromEntries(
     Object.entries(posted).filter(([key, value]) =>
-      process.env[key] === undefined || JSON.stringify(value) !== JSON.stringify(shown[key])),
+      // Either OpenRouter spelling in the environment is the value's only
+      // source, so a canonical or legacy echo is dropped alike.
+      resolveAliasedEnv(key, process.env) === undefined || JSON.stringify(value) !== JSON.stringify(shown[key])),
   );
 }
 
@@ -161,6 +166,7 @@ export const FILE_ONLY_SETTING_KEYS = new Set([
   'CLAUDE_MEM_AUTO_UPDATE',
   'CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL',
   'CLAUDE_MEM_OPENROUTER_BASE_URL',
+  'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL',
   'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL',
   'CLAUDE_MEM_OPENAI_COMPAT_PRESET',
   // The per-session endpoint map is a destination (and a model translation)
@@ -297,7 +303,7 @@ export class SettingsRoutes extends BaseRouteHandler {
     // changes is checked: a value hand-edited into the file that the worker
     // already ignores (it falls back to the default) would otherwise fail
     // every later save of an unrelated field.
-    const posted = withoutEnvironmentEchoes(req.body, settingsPath);
+    const posted = withoutEnvironmentEchoes(withoutLegacyAliases(withCanonicalAliases(req.body)), settingsPath);
     const validation = this.validateSettings(
       settingsChangedBy(posted, SettingsDefaultsManager.loadFromFile(settingsPath, false) as unknown as Record<string, unknown>),
     );
@@ -343,6 +349,11 @@ export class SettingsRoutes extends BaseRouteHandler {
       'CLAUDE_MEM_OPENROUTER_MODEL',
       'CLAUDE_MEM_OPENROUTER_SITE_URL',
       'CLAUDE_MEM_OPENROUTER_APP_NAME',
+      'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY',
+      'CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS',
+      'CLAUDE_MEM_OPENROUTER_SLOT_MODEL',
+      'CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL',
+      'CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME',
       // Destination and credentials are file/env only. The viewer may still
       // choose the model and reasoning policy for the configured endpoint.
       'CLAUDE_MEM_OPENAI_COMPAT_MODEL',
@@ -350,6 +361,7 @@ export class SettingsRoutes extends BaseRouteHandler {
       'CLAUDE_MEM_OPENAI_COMPAT_REASONING',
       'CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT',
       'CLAUDE_MEM_OPENROUTER_REASONING_EFFORT',
+      'CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT',
       'CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW',
       'CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS',
       'CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER',
@@ -392,11 +404,20 @@ export class SettingsRoutes extends BaseRouteHandler {
     // which sees the CURRENT on-disk settings (flat, or the env block of a
     // wrapped document) and refuses — without writing — a corrupt file.
     const result = updateSettingsDocument(settingsPath, {}, SettingsDefaultsManager.getAllDefaults(), target => {
+      // A legacy install has only the old spellings on disk. GET mirrors them
+      // under the canonical names, so the viewer posts canonical masks back:
+      // mirror them before the unchanged-mask check, or that check compares the
+      // mask to undefined and persists it, losing the key.
+      Object.assign(target, withCanonicalAliases(target));
+
       for (const key of settingKeys) {
         if (FILE_ONLY_SETTING_KEYS.has(key)) continue;
         if (posted[key] === undefined) continue;
         // The viewer posts GET's masked secret back unchanged: keep the stored value.
         if (SECRET_SETTING_KEYS.has(key) && isUnchangedMaskedSecret(posted[key], target[key])) continue;
+        // Mirror-retention policy: an existing legacy key is preserved (the
+        // canonical mirror is added below), and an empty canonical value is an
+        // explicit override that is written and mirrored to the legacy name.
         target[key] = posted[key];
       }
 
@@ -659,9 +680,9 @@ export class SettingsRoutes extends BaseRouteHandler {
       }
     }
 
-    if (settings.CLAUDE_MEM_OPENROUTER_REASONING_EFFORT
-      && !parseOpenRouterReasoningEffort(settings.CLAUDE_MEM_OPENROUTER_REASONING_EFFORT)) {
-      return { valid: false, error: `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT must be empty or one of: ${OPENROUTER_REASONING_EFFORTS.join(', ')}` };
+    if (settings.CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT
+      && !parseOpenRouterReasoningEffort(settings.CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT)) {
+      return { valid: false, error: `CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT must be empty or one of: ${OPENROUTER_REASONING_EFFORTS.join(', ')}` };
     }
 
     if (settings.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT !== undefined
@@ -697,12 +718,12 @@ export class SettingsRoutes extends BaseRouteHandler {
       }
     }
 
-    if (settings.CLAUDE_MEM_OPENROUTER_SITE_URL) {
+    if (settings.CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL) {
       try {
-        new URL(settings.CLAUDE_MEM_OPENROUTER_SITE_URL);
+        new URL(settings.CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL);
       } catch (error) {
-        logger.debug('SETTINGS', 'Invalid URL format', { url: settings.CLAUDE_MEM_OPENROUTER_SITE_URL, error: error instanceof Error ? error.message : String(error) });
-        return { valid: false, error: 'CLAUDE_MEM_OPENROUTER_SITE_URL must be a valid URL' };
+        logger.debug('SETTINGS', 'Invalid URL format', { url: settings.CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL, error: error instanceof Error ? error.message : String(error) });
+        return { valid: false, error: 'CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL must be a valid URL' };
       }
     }
 

@@ -13,6 +13,7 @@ import { ArrowRightIcon, CheckCircleIcon, ChevronLeftIcon, EyeIcon, EyeOffIcon, 
 import { useBackupStatus } from '../hooks/useBackupStatus';
 import { DEFAULT_SETTINGS } from '../constants/settings';
 import { isClaudeMemObserverBaseUrl } from '../utils/observer-endpoint';
+import { configuredEndpointClass, openRouterEndpointLabel } from '../../../shared/openrouter-endpoint-class.js';
 import { claudeProviderOptionLabel } from '../utils/claude-auth-method';
 import { OPENAI_COMPAT_PRESET_OPTIONS, openAICompatPresetOption } from '../constants/openai-compat-presets';
 import { formatCount, formatShortTime } from '../utils/formatters';
@@ -320,7 +321,7 @@ export function SettingsPage({
   const { updateSetting, toggleBoolean, changedKeys, savedAt } = draft;
   // From the saved settings, not the form: the field stays editable while a
   // user types any other URL, and read-only for the observer's own endpoint.
-  const observerManagesBaseUrl = isClaudeMemObserverBaseUrl(settings.CLAUDE_MEM_OPENROUTER_BASE_URL);
+  const observerManagesBaseUrl = isClaudeMemObserverBaseUrl(settings.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL);
   const isDirty = changedKeys.length > 0;
   const failureWords = !isSaving && saveStatus !== draft.setAsideFailure ? SAVE_OUTCOME_WORDS[saveStatus.outcome]?.(t) ?? null : null;
 
@@ -677,37 +678,39 @@ export function SettingsPage({
 
               {formState.CLAUDE_MEM_PROVIDER === 'openrouter' && (
                 <>
-                  <FormField label={t('OpenRouter API Key')} help={t('Your OpenRouter API key from openrouter.ai (or set OPENROUTER_API_KEY env var)')}>
+                  <FormField label={t('Slot `openrouter` API key')} help={t('Your API key for this slot, sent to its configured endpoint (or set OPENROUTER_API_KEY).')}>
                     {control => (
-                      <SecretInput control={control} label={t('OpenRouter API Key')} value={formState.CLAUDE_MEM_OPENROUTER_API_KEY || ''}
-                        placeholder={t('Enter OpenRouter API key...')} onChange={value => updateSetting('CLAUDE_MEM_OPENROUTER_API_KEY', value)} />
+                      <SecretInput control={control} label={t('Slot `openrouter` API key')} value={formState.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY || ''}
+                        placeholder={t('Enter OpenRouter API key...')} onChange={value => updateSetting('CLAUDE_MEM_OPENROUTER_SLOT_API_KEY', value)} />
                     )}
                   </FormField>
                   <FormField
-                    label={t('OpenRouter Model')}
+                    label={t('Slot `openrouter` model')}
                     help={t('Model identifier from openrouter.ai/models (e.g., anthropic/claude-haiku-4.5, google/gemini-2.5-flash)')}
                   >
                     {control => (
                       // The stored value, the default as the placeholder: empty posts '' and the worker uses its default model.
                       <input {...control} type="text"
-                        value={formState.CLAUDE_MEM_OPENROUTER_MODEL ?? ''}
-                        onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_MODEL', e.target.value)}
-                        placeholder={interpolate(t('e.g., {model}'), { model: DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_MODEL })} />
+                        value={formState.CLAUDE_MEM_OPENROUTER_SLOT_MODEL ?? ''}
+                        onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_SLOT_MODEL', e.target.value)}
+                        placeholder={interpolate(t('e.g., {model}'), { model: DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_SLOT_MODEL })} />
                     )}
                   </FormField>
                   <FormField
-                    label={t('OpenRouter Base URL')}
+                    label={t('Slot `openrouter` endpoint (base URL)')}
                     help={<>
                       <p>{observerManagesBaseUrl
                         ? t('Managed by the claude-mem observer. Run npx claude-mem install to use your own endpoint.')
                         : t('Configured in settings.json or the worker environment. Empty uses openrouter.ai.')}</p>
                       <p>
-                        {t('Set')} <code>CLAUDE_MEM_OPENROUTER_BASE_URL</code>{' '}{t('in')}{' '}
+                        {t('Set')} <code>CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL</code>{' '}{t('in')}{' '}
                         <code>~/.claude-mem/settings.json</code>{' '}{t('or the worker environment. The viewer cannot change where your API key is sent.')}
                       </p>
+                      <p>{interpolate(t('Configured endpoint: {endpoint}'), { endpoint: openRouterEndpointLabel(configuredEndpointClass(formState.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL)) })}</p>
+                      <p>{t('The worker also honors OPENROUTER_BASE_URL; npx claude-mem doctor reports the effective endpoint class.')}</p>
                     </>}
                   >
-                    {control => <ReadOnlyInput control={control} value={formState.CLAUDE_MEM_OPENROUTER_BASE_URL || ''} placeholder="https://openrouter.ai/api/v1" />}
+                    {control => <ReadOnlyInput control={control} value={formState.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL || ''} placeholder="https://openrouter.ai/api/v1" />}
                   </FormField>
                   {!observerManagesBaseUrl && (
                     <FormField
@@ -715,8 +718,8 @@ export function SettingsPage({
                       help={t('openrouter.ai only. Empty (the default) sends reasoning off. Set an effort to opt back in. A custom gateway does not get this field until an empty length-truncated reply retries once.')}
                     >
                       {control => (
-                        <select {...control} value={formState.CLAUDE_MEM_OPENROUTER_REASONING_EFFORT || ''}
-                          onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_REASONING_EFFORT', e.target.value)}>
+                        <select {...control} value={formState.CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT || ''}
+                          onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT', e.target.value)}>
                           <option value="">{t('Off (default)')}</option>
                           <option value="none">{t('None (reasoning off)')}</option>
                           <option value="minimal">{t('Minimal')}</option>
@@ -727,19 +730,19 @@ export function SettingsPage({
                       )}
                     </FormField>
                   )}
-                  <FormField label={t('Site URL (Optional)')} help={t('Your site URL for OpenRouter analytics (optional)')}>
+                  <FormField label={t('Site URL (Optional)')} help={t('Your site URL sent as the HTTP-Referer attribution header to the configured endpoint host (optional).')}>
                     {control => (
-                      <input {...control} type="text" value={formState.CLAUDE_MEM_OPENROUTER_SITE_URL || ''}
-                        onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_SITE_URL', e.target.value)}
+                      <input {...control} type="text" value={formState.CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL || ''}
+                        onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL', e.target.value)}
                         placeholder="https://yoursite.com" />
                     )}
                   </FormField>
-                  <FormField label={t('App Name (Optional)')} help={t('Your app name for OpenRouter analytics (optional)')}>
+                  <FormField label={t('App Name (Optional)')} help={t('Your app name sent as the X-Title attribution header to the configured endpoint host (optional).')}>
                     {control => (
                       // The stored value, the default as the placeholder: empty posts '' and the worker uses its default name.
-                      <input {...control} type="text" value={formState.CLAUDE_MEM_OPENROUTER_APP_NAME ?? ''}
-                        onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_APP_NAME', e.target.value)}
-                        placeholder={DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_APP_NAME} />
+                      <input {...control} type="text" value={formState.CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME ?? ''}
+                        onChange={(e) => updateSetting('CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME', e.target.value)}
+                        placeholder={DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME} />
                     )}
                   </FormField>
                 </>

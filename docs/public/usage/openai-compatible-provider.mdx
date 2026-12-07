@@ -18,21 +18,24 @@ page is for bringing your own endpoint and key.
 
 ## Why this is separate from the OpenRouter provider
 
-`CLAUDE_MEM_OPENROUTER_BASE_URL` already lets the OpenRouter client talk to any
-OpenAI-compatible endpoint, and it keeps working — nothing on that path changed.
-But it carries three things that belong to openrouter.ai specifically:
+`CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` already lets the OpenRouter slot talk to
+any OpenAI-compatible endpoint — OpenRouter (the service) or a custom endpoint —
+and it keeps working — nothing on that path changed. But the slot carries three
+things that belong to openrouter.ai specifically:
 
 - **Attribution headers.** `HTTP-Referer` and `X-Title` are sent to whatever
   host the base URL names, so pointing it at NVIDIA announces claude-mem's
   OpenRouter identity to NVIDIA.
-- **`usage: { include: true }`**, gated on the URL containing `openrouter.ai`.
+- **`usage: { include: true }`**, gated on the request URL's host being exactly
+  `openrouter.ai`.
 - **The cmem.ai gateway's credential-pinning rules**, which decide when a
   persisted base URL pins a persisted key. Those rules exist so an
   account-delivered gateway credential is never sent somewhere else — correct,
   and irrelevant to an endpoint you configured yourself, but you still share
   the same three settings keys with them.
 
-This provider has its own settings keys. The request body is `model`,
+This provider has its own settings keys, so keys configured for the
+`openrouter` slot are never read here and vice versa. The request body is `model`,
 `messages`, `temperature`, `max_tokens`, and `reasoning: { enabled: false }`
 by default, so a reasoning model cannot spend the output cap thinking and
 return an empty observation. Set `CLAUDE_MEM_OPENAI_COMPAT_REASONING` to `on`

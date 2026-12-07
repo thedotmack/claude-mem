@@ -738,6 +738,10 @@ describe('observer auth method', () => {
         ...defaults,
         CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://openrouter.ai/api/v1',
       })).toBe('OpenRouter API key');
+      expect(describeObserverAuthMethod('openrouter', {
+        ...defaults,
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://api.deepseek.com/v1',
+      })).toBe('OpenRouter-compatible endpoint API key');
     } finally {
       if (previous === undefined) delete process.env.OPENROUTER_BASE_URL;
       else process.env.OPENROUTER_BASE_URL = previous;

@@ -8,6 +8,14 @@ import { DEFAULT_API_AGENT_LIMITS } from './api-agent-limits.js';
 import { parseJsonWithBom, stripUtf8Bom, writeJsonFileAtomic } from './atomic-json.js';
 import { isOpenRouterApiUrl } from './openrouter-base-url.js';
 import { settingsTarget, withoutStaleRootCopies } from './settings-document.js';
+import {
+  canonicalSettingKey,
+  resolveAliasedEnv,
+  withCanonicalAliases,
+  withLegacyMirrors,
+  withoutLegacyAliases,
+  OPENROUTER_SLOT_ALIASES,
+} from './settings-aliases.js';
 import { expandHome } from './expand-home.js';
 import { getDefaultServerPort, getDefaultWorkerPort } from './install-port.js';
 
@@ -72,6 +80,17 @@ export function coercePersistedSettingValue(value: unknown): unknown {
   return typeof value === 'boolean' ? String(value) : value;
 }
 
+// The alias helpers take and return plain records; SettingsDefaults declares
+// each key explicitly and has no index signature, so these local bridges keep
+// the type at the manager boundary without widening the pure helpers.
+function settingsRecord(settings: SettingsDefaults): Record<string, unknown> {
+  return settings as unknown as Record<string, unknown>;
+}
+
+function asSettingsDefaults(flat: Record<string, unknown>): SettingsDefaults {
+  return flat as unknown as SettingsDefaults;
+}
+
 // Model policy: claude-mem never pins a dated Claude model id. Defaults use
 // Claude Code's aliases (`haiku`, `sonnet`, `opus`), which resolve to the
 // newest model of that tier, because each new Anthropic release is cheaper or
@@ -111,13 +130,12 @@ function hasPinnedShippedHaiku(flatSettings: Record<string, any>, settingsPath: 
 }
 
 function hasRetiredOpenRouterDefault(flatSettings: Record<string, any>): boolean {
-  const model = flatSettings.CLAUDE_MEM_OPENROUTER_MODEL;
+  const model = flatSettings.CLAUDE_MEM_OPENROUTER_SLOT_MODEL ?? flatSettings.CLAUDE_MEM_OPENROUTER_MODEL;
   if (typeof model !== 'string' || !RETIRED_OPENROUTER_DEFAULT_MODELS.has(model.trim())) {
     return false;
   }
-  const baseUrl = typeof flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
-    ? flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
-    : '';
+  const rawBaseUrl = flatSettings.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL ?? flatSettings.CLAUDE_MEM_OPENROUTER_BASE_URL;
+  const baseUrl = typeof rawBaseUrl === 'string' ? rawBaseUrl.trim() : '';
   return baseUrl === '' || isOpenRouterApiUrl(baseUrl);
 }
 
@@ -283,14 +301,32 @@ export interface SettingsDefaults {
   CLAUDE_MEM_GEMINI_API_KEYS: string;
   CLAUDE_MEM_GEMINI_MODEL: string;
   CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_MODEL: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY: string;
+  CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_API_KEY` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_API_KEY: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_API_KEYS: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_MODEL` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_MODEL: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_BASE_URL: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_TEMPERATURE: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_SITE_URL: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_APP_NAME: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_EXTRA_BODY: string;
+  /** @deprecated Legacy spelling; read `CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT` and keep this as its mirror. */
   CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: string;
   CLAUDE_MEM_OPENAI_COMPAT_PRESET: string;
   CLAUDE_MEM_OPENAI_COMPAT_API_KEY: string;
@@ -632,23 +668,35 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_GEMINI_API_KEYS: '',  // Optional extra keys (newline/comma separated). Rotates on rate_limit/quota_exhausted/auth_invalid — see src/shared/api-key-pool.ts.
     CLAUDE_MEM_GEMINI_MODEL: 'gemini-flash-latest',  // Google-maintained alias → current GA Flash model (stays valid for new API keys)
     CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'true',  // Rate limiting ON by default for free tier users
-    CLAUDE_MEM_OPENROUTER_API_KEY: '',  // Empty by default, can be set via UI or env
-    CLAUDE_MEM_OPENROUTER_API_KEYS: '',  // Optional extra keys (newline/comma separated). Rotates on rate_limit/quota_exhausted/auth_invalid — see src/shared/api-key-pool.ts.
+    CLAUDE_MEM_OPENROUTER_API_KEY: '',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_API_KEY; empty by default, can be set via UI or env
+    CLAUDE_MEM_OPENROUTER_API_KEYS: '',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS; optional extra keys (newline/comma separated). Rotates on rate_limit/quota_exhausted/auth_invalid — see src/shared/api-key-pool.ts.
     // Default OpenRouter model (free tier). The same id is hard-coded in
     // src/ui/viewer/constants/settings.ts (DEFAULT_SETTINGS) and three times in
     // openclaw/install.sh (settings defaults, openrouter override, completion
     // summary); tests/shared/settings-defaults-manager.test.ts keeps them equal.
     // Changing it strands installs that were seeded with the old id: add that
     // id to RETIRED_OPENROUTER_DEFAULT_MODELS.
-    CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
-    CLAUDE_MEM_OPENROUTER_BASE_URL: '',  // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
-    CLAUDE_MEM_OPENROUTER_TEMPERATURE: '',
-    CLAUDE_MEM_OPENROUTER_SITE_URL: '',  // Optional: for OpenRouter analytics
-    CLAUDE_MEM_OPENROUTER_APP_NAME: 'claude-mem',  // App name for OpenRouter analytics
+    CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_MODEL
+    CLAUDE_MEM_OPENROUTER_BASE_URL: '',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL; #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL (e.g. https://api.deepseek.com, http://localhost:1234/v1). Empty = default OpenRouter endpoint.
+    CLAUDE_MEM_OPENROUTER_TEMPERATURE: '',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE
+    CLAUDE_MEM_OPENROUTER_SITE_URL: '',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL; optional: for OpenRouter analytics
+    CLAUDE_MEM_OPENROUTER_APP_NAME: 'claude-mem',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME; app name for OpenRouter analytics
     // JSON object of provider-specific request fields, e.g. {"reasoning":{"enabled":false}}.
     // Settings file or env only (never the HTTP settings API); never sent to the cmem gateway.
-    CLAUDE_MEM_OPENROUTER_EXTRA_BODY: '',
-    CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: '',  // none | minimal | low | medium | high. Empty disables reasoning on openrouter.ai and the cmem gateway. A set effort is openrouter.ai only.
+    CLAUDE_MEM_OPENROUTER_EXTRA_BODY: '',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY
+    CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: '',  // @deprecated Legacy mirror of CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT; none | minimal | low | medium | high. Empty disables reasoning on openrouter.ai and the cmem gateway. A set effort is openrouter.ai only.
+    // Canonical OpenRouter slot spellings. Same values as the legacy mirrors
+    // above; a fresh settings file seeds only these, and every read accepts
+    // either spelling with the canonical one winning.
+    CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: '',
+    CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS: '',
+    CLAUDE_MEM_OPENROUTER_SLOT_MODEL: 'cohere/north-mini-code:free',
+    CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: '',
+    CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE: '',
+    CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL: '',
+    CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME: 'claude-mem',
+    CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY: '',
+    CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT: '',
     CLAUDE_MEM_OPENAI_COMPAT_PRESET: '',  // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
     CLAUDE_MEM_OPENAI_COMPAT_API_KEY: '',  // Key for the openai-compatible provider. Never shares the OpenRouter key or its attribution headers.
     CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: '',  // Optional extra keys (newline/comma separated) for the openai-compatible provider.
@@ -942,7 +990,9 @@ export class SettingsDefaultsManager {
   }
 
   static get(key: keyof SettingsDefaults): string {
-    const value = process.env[key] ?? this.DEFAULTS[key];
+    const canonical = canonicalSettingKey(key);
+    const value = resolveAliasedEnv(canonical)
+      ?? this.DEFAULTS[canonical as keyof SettingsDefaults];
     if (key === 'CLAUDE_MEM_WORKER_HOST') {
       return this.normalizeWorkerHost(value);
     }
@@ -976,7 +1026,7 @@ export class SettingsDefaultsManager {
     if (dataDir && result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH === this.DEFAULTS.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH) {
       result.CLAUDE_MEM_TRANSCRIPTS_CONFIG_PATH = join(expandHome(dataDir), 'transcript-watch.json');
     }
-    return result;
+    return asSettingsDefaults(withLegacyMirrors(settingsRecord(result)));
   }
 
   static getInt(key: keyof SettingsDefaults): number {
@@ -987,11 +1037,18 @@ export class SettingsDefaultsManager {
   private static applyEnvOverrides(settings: SettingsDefaults): SettingsDefaults {
     const result = { ...settings };
     for (const key of Object.keys(this.DEFAULTS) as Array<keyof SettingsDefaults>) {
+      if (Object.hasOwn(OPENROUTER_SLOT_ALIASES, key)) continue;
       if (process.env[key] !== undefined) {
         result[key] = process.env[key]!;
       }
     }
-    return result;
+    for (const canonical of Object.values(OPENROUTER_SLOT_ALIASES)) {
+      const envValue = resolveAliasedEnv(canonical);
+      if (envValue !== undefined) {
+        result[canonical] = envValue;
+      }
+    }
+    return asSettingsDefaults(withLegacyMirrors(settingsRecord(result)));
   }
 
   static loadFromFile(
@@ -1005,7 +1062,7 @@ export class SettingsDefaultsManager {
       if (!existsSync(settingsPath)) {
         if (!options.readOnly) {
           try {
-            writeJsonFileAtomic(settingsPath, defaults, { mode: 0o600 });
+            writeJsonFileAtomic(settingsPath, withoutLegacyAliases(settingsRecord(defaults)), { mode: 0o600 });
             // A fresh file already holds the raised deadlines: nothing to move.
             for (const raised of CHANGED_SHIPPED_DEFAULTS) markRaisedDefaultDone(settingsPath, raised);
             // stderr, never stdout: this fires on the first boot in a fresh data
@@ -1024,8 +1081,9 @@ export class SettingsDefaultsManager {
 
       // Where claude-mem's keys live: the same rule every settings writer uses
       // (settings-document.ts), so a value written anywhere is read back here.
-      let flatSettings: Record<string, any> = settingsTarget(settings);
-      const hasNestedEnv = flatSettings !== settings;
+      const settingsDocument = settingsTarget(settings);
+      let flatSettings: Record<string, any> = withCanonicalAliases(settingsDocument);
+      const hasNestedEnv = settingsDocument !== settings;
       // Stale root CLAUDE_MEM_* copies beside a wrapped document are not the
       // user's peers: they are never kept, and never block the flatten below.
       const writableRoot = withoutStaleRootCopies(settings);
@@ -1095,11 +1153,15 @@ export class SettingsDefaultsManager {
       }
 
       if (hasRetiredOpenRouterDefault(flatSettings)) {
-        const retiredModel = String(flatSettings.CLAUDE_MEM_OPENROUTER_MODEL).trim();
-        flatSettings = {
+        const retiredModel = String(
+          flatSettings.CLAUDE_MEM_OPENROUTER_SLOT_MODEL ?? flatSettings.CLAUDE_MEM_OPENROUTER_MODEL,
+        ).trim();
+        const migratedSettings: Record<string, any> = {
           ...flatSettings,
-          CLAUDE_MEM_OPENROUTER_MODEL: this.DEFAULTS.CLAUDE_MEM_OPENROUTER_MODEL,
+          CLAUDE_MEM_OPENROUTER_SLOT_MODEL: this.DEFAULTS.CLAUDE_MEM_OPENROUTER_SLOT_MODEL,
         };
+        delete migratedSettings.CLAUDE_MEM_OPENROUTER_MODEL;
+        flatSettings = migratedSettings;
 
         if (!options.readOnly) {
           try {
@@ -1110,7 +1172,7 @@ export class SettingsDefaultsManager {
             );
             // stderr, never stdout — same JSON-on-stdout contract as above.
             warn(
-              `[SETTINGS] Migrated OpenRouter model off the retired default ${retiredModel} to ${this.DEFAULTS.CLAUDE_MEM_OPENROUTER_MODEL}:`,
+              `[SETTINGS] Migrated OpenRouter model off the retired default ${retiredModel} to ${this.DEFAULTS.CLAUDE_MEM_OPENROUTER_SLOT_MODEL}:`,
               settingsPath,
             );
           } catch (error: unknown) {

@@ -2,9 +2,9 @@
  * The openai-compatible endpoint presets, as the settings modal lists them.
  *
  * The viewer bundle cannot import src/shared/openai-compat-presets.ts (the
- * viewer compiles on its own root), so this is a copy of the fields the form
- * needs. tests/shared/openrouter-settings-surface.test.ts keeps the two in
- * step: add a preset there and here together.
+ * viewer compiles on its own root), so this is a deliberate copy of the fields
+ * the form needs. tests/shared/openrouter-settings-surface.test.ts keeps the
+ * two in step: add a preset there and here together.
  */
 export interface OpenAICompatPresetOption {
   id: string;

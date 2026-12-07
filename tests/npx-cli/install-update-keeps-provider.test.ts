@@ -33,6 +33,8 @@ const ENV_KEYS = [
   'CLAUDE_MEM_ENV_FILE',
   'CLAUDE_MEM_GEMINI_API_KEY', 'CLAUDE_MEM_GEMINI_API_KEYS',
   'CLAUDE_MEM_OPENROUTER_API_KEY', 'CLAUDE_MEM_OPENROUTER_API_KEYS', 'CLAUDE_MEM_OPENROUTER_BASE_URL',
+  'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY', 'CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS', 'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL',
+  'OPENROUTER_BASE_URL',
 ];
 
 /** The provider step of `npx claude-mem update`. */
@@ -144,6 +146,22 @@ describe('npx claude-mem update keeps the configured provider', () => {
     writeSettings({ CLAUDE_MEM_PROVIDER: 'gemini' });
 
     expect((await runUpdateProviderStep()).provider).toBe('gemini');
+  });
+
+  it('counts a canonical-only OpenRouter key exported in the environment', async () => {
+    const before = writeSettings({
+      ...ACCOUNT_SETTINGS,
+      CLAUDE_MEM_PROVIDER: 'openrouter',
+      CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+      CLAUDE_MEM_OPENROUTER_API_KEY: '',
+    });
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY = 'sk-or-canonical-export';
+
+    const { provider, options } = await runUpdateProviderStep();
+
+    expect(provider).toBe('openrouter');
+    expect(options.providerSource).toBe('persisted');
+    expect(readFileSync(USER_SETTINGS_PATH, 'utf-8')).toBe(before);
   });
 
   it('still refuses a personal provider with no key anywhere', async () => {

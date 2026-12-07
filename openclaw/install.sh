@@ -1167,6 +1167,21 @@ write_settings() {
     const apiKey = process.env.INSTALLER_AI_API_KEY || '';
     const settingsPath = process.env.INSTALLER_SETTINGS_FILE;
 
+    // The canonical slot names are what readers use. An existing file may still
+    // hold the legacy spellings; the merge below copies their values into the
+    // canonical keys, except where this run's provider override sets them.
+    const openRouterSlotAliases = {
+      CLAUDE_MEM_OPENROUTER_API_KEY: 'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY',
+      CLAUDE_MEM_OPENROUTER_API_KEYS: 'CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS',
+      CLAUDE_MEM_OPENROUTER_MODEL: 'CLAUDE_MEM_OPENROUTER_SLOT_MODEL',
+      CLAUDE_MEM_OPENROUTER_BASE_URL: 'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL',
+      CLAUDE_MEM_OPENROUTER_TEMPERATURE: 'CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE',
+      CLAUDE_MEM_OPENROUTER_SITE_URL: 'CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL',
+      CLAUDE_MEM_OPENROUTER_APP_NAME: 'CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME',
+      CLAUDE_MEM_OPENROUTER_EXTRA_BODY: 'CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY',
+      CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: 'CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT',
+    };
+
     // All defaults from SettingsDefaultsManager.ts
     const defaults = {
       CLAUDE_MEM_MODEL: 'claude-sonnet-5',
@@ -1179,10 +1194,10 @@ write_settings() {
       CLAUDE_MEM_GEMINI_API_KEY: '',
       CLAUDE_MEM_GEMINI_MODEL: 'gemini-2.5-flash-lite',
       CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'true',
-      CLAUDE_MEM_OPENROUTER_API_KEY: '',
-      CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
-      CLAUDE_MEM_OPENROUTER_SITE_URL: '',
-      CLAUDE_MEM_OPENROUTER_APP_NAME: 'claude-mem',
+      CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: '',
+      CLAUDE_MEM_OPENROUTER_SLOT_MODEL: 'cohere/north-mini-code:free',
+      CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL: '',
+      CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME: 'claude-mem',
       CLAUDE_MEM_DATA_DIR: path.join(homedir, '.claude-mem'),
       CLAUDE_MEM_LOG_LEVEL: 'INFO',
       CLAUDE_MEM_PYTHON_VERSION: '3.13',
@@ -1210,8 +1225,8 @@ write_settings() {
       overrides.CLAUDE_MEM_GEMINI_API_KEY = apiKey;
       overrides.CLAUDE_MEM_GEMINI_MODEL = 'gemini-2.5-flash-lite';
     } else if (provider === 'openrouter') {
-      overrides.CLAUDE_MEM_OPENROUTER_API_KEY = apiKey;
-      overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'cohere/north-mini-code:free';
+      overrides.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY = apiKey;
+      overrides.CLAUDE_MEM_OPENROUTER_SLOT_MODEL = 'cohere/north-mini-code:free';
     }
 
     const settings = Object.assign(defaults, overrides);
@@ -1232,6 +1247,17 @@ write_settings() {
         for (const key of Object.keys(existing)) {
           if (!(key in overrides)) {
             settings[key] = existing[key];
+          }
+        }
+        // The canonical defaults must not mask a legacy file's values: when the
+        // file has a legacy key and no canonical one, the legacy value becomes
+        // the canonical value too. The legacy key itself stays untouched, and a
+        // provider override (the installer's explicit purpose) still wins.
+        for (const [legacy, canonical] of Object.entries(openRouterSlotAliases)) {
+          if (Object.prototype.hasOwnProperty.call(existing, legacy)
+            && !Object.prototype.hasOwnProperty.call(existing, canonical)
+            && !Object.prototype.hasOwnProperty.call(overrides, canonical)) {
+            settings[canonical] = existing[legacy];
           }
         }
       } catch (e) {

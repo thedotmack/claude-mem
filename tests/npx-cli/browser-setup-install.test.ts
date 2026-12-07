@@ -50,7 +50,7 @@ delete process.env.CI;
 delete process.env.CLAUDE_MEM_ONLINE_OPTIN;
 const signupUrl = 'https://signup.example.test/waitlist';
 process.env.CLAUDE_MEM_SIGNUP_URL = signupUrl;
-for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_API_KEY']) delete process.env[key];
+for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_API_KEY', 'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY']) delete process.env[key];
 
 // A free loopback port for the fixture worker.
 const port = await new Promise<number>((resolve) => {
@@ -527,9 +527,9 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     // Paid checkout promotes the staged key to the active observer configuration.
     expect(readSettings()).toMatchObject({
       CLAUDE_MEM_PRO_TRIAL_STATE: 'active', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-token',
-      CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_API_KEY: 'pro-memory-key',
-      CLAUDE_MEM_OPENROUTER_BASE_URL: READY_BODY.memory_base_url,
-      CLAUDE_MEM_OPENROUTER_MODEL: READY_BODY.memory_model, CLAUDE_MEM_PRO_MEMORY_KEY: '',
+      CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: 'pro-memory-key',
+      CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: READY_BODY.memory_base_url,
+      CLAUDE_MEM_OPENROUTER_SLOT_MODEL: READY_BODY.memory_model, CLAUDE_MEM_PRO_MEMORY_KEY: '',
     });
     expect(JSON.parse(readFileSync(intentCredentialsPath, 'utf8'))).toEqual(intentCredentials);
 
@@ -812,7 +812,23 @@ describe('update keeps completed setup and asks only for missing requirements', 
     provision(settings);
     await runInstallCommand({ update: true });
     expect(questions).toEqual(['Paste your OpenRouter API key:']);
-    expect(readSettings()).toMatchObject({ ...settings, CLAUDE_MEM_OPENROUTER_API_KEY: 'new-provider-key' });
+    expect(readSettings()).toMatchObject({ ...settings, CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: 'new-provider-key' });
+    expect(pairingStarts).toEqual([]);
+  });
+
+  it('does not ask for an OpenRouter key exported under the canonical slot name', async () => {
+    const settings = { ...account, CLAUDE_MEM_PROVIDER: 'openrouter',
+      CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://personal.example.test/v1' };
+    provision(settings);
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY = 'sk-or-canonical-export';
+    try {
+      await runInstallCommand({ update: true });
+    } finally {
+      delete process.env.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY;
+    }
+    expect(questions).toEqual([]);
+    expect(readSettings()).toMatchObject(settings);
+    expect(readSettings().CLAUDE_MEM_OPENROUTER_SLOT_API_KEY).toBeUndefined();
     expect(pairingStarts).toEqual([]);
   });
 
@@ -839,7 +855,7 @@ describe('update keeps completed setup and asks only for missing requirements', 
     expect(setupRequests).toEqual([]);
     expect(pairingStarts).toHaveLength(1);
     expect(opened).toEqual([`${startOrigin}/login?next=${encodeURIComponent(`/api/pro/trial/claim?pairing=${pairingId}&login_only=1`)}`]);
-    expect(readSettings().CLAUDE_MEM_OPENROUTER_API_KEY).toBe('pro-memory-key');
+    expect(readSettings().CLAUDE_MEM_OPENROUTER_SLOT_API_KEY).toBe('pro-memory-key');
     expect(lines.join('\n')).toContain('OAuth login complete');
   });
 

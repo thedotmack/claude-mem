@@ -96,7 +96,6 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
     const secrets = {
       ...Object.fromEntries(SECRET_ENV_KEYS.map(key => [key, `${key}-secret-1234`])),
       CLAUDE_MEM_GEMINI_API_KEY: 'gemini-secret-1234',
-      CLAUDE_MEM_OPENROUTER_API_KEY: 'or-secret-5678',
       CLAUDE_MEM_CHROMA_API_KEY: 'chroma-secret-abcd',
       CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-token-wxyz',
       CLAUDE_MEM_WORKER_INGEST_TOKEN: 'spool-ingest-token-1234',
@@ -108,6 +107,10 @@ describe('SettingsRoutes — credential redaction (#3861)', () => {
       CLAUDE_MEM_ONLINE_SIGNUP_NOTE: 'onboarding a small team',
       CLAUDE_MEM_PRO_TRIAL_EMAIL: 'trial@example.com',
     };
+    // Readers mirror the canonical OpenRouter value into the legacy spelling, so
+    // both spellings must carry the same secret here; each one is masked.
+    secrets.CLAUDE_MEM_OPENROUTER_API_KEY = secrets.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY;
+    secrets.CLAUDE_MEM_OPENROUTER_API_KEYS = secrets.CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS;
     writeFileSync(settingsPath, JSON.stringify({
       ...secrets,
       // Observation TV was removed: its leftover token is no longer a setting, so GET never returns it.

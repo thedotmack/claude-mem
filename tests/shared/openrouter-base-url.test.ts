@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import {
   DEFAULT_OPENROUTER_API_URL,
   isHttpUrl,
   resolveOpenRouterChatCompletionsUrl,
 } from '../../src/shared/openrouter-base-url.js';
 import { isCmemGatewayUrl } from '../../src/shared/cmem-gateway.js';
+import { logger } from '../../src/utils/logger.js';
 
 const KEYED_BASE_URL = 'https://api.example.com/v1?key=abc';
 const KEYED_CHAT_COMPLETIONS_URL = 'https://api.example.com/v1/chat/completions?key=abc';
@@ -43,6 +44,26 @@ describe('resolveOpenRouterChatCompletionsUrl', () => {
     expect(isHttpUrl('ftp://example.com/v1')).toBe(false);
     expect(isHttpUrl('file:///tmp/openrouter')).toBe(false);
     expect(isHttpUrl('not a url')).toBe(false);
+  });
+
+  it('warns about a malformed base URL without echoing its raw value', () => {
+    const warn = spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      resolveOpenRouterChatCompletionsUrl('not a url?key=sk-secret-123');
+
+      const call = warn.mock.calls.find(entry => String(entry[1]).includes('not an http(s) URL'));
+      expect(call).toBeDefined();
+      expect(call![1]).toBe(
+        'The configured openrouter slot base URL is not an http(s) URL; requests to it will fail until it is fixed',
+      );
+      // The value can carry a query string, so neither the message nor its
+      // metadata may repeat it.
+      expect(call![2]).toBeUndefined();
+      expect(JSON.stringify(call)).not.toContain('sk-secret-123');
+      expect(JSON.stringify(call)).not.toContain('not a url');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
 });

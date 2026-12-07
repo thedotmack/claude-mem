@@ -573,7 +573,7 @@ const previewOf = (project: string, rows: number) => [
   const posts: Record<string, unknown>[] = [];
   const { server, ready } = serveSettingsFixture({
     settings: {
-      CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_MODEL: 'owned/model', CLAUDE_MEM_OPENROUTER_APP_NAME: 'owned-app',
+      CLAUDE_MEM_PROVIDER: 'openrouter', CLAUDE_MEM_OPENROUTER_SLOT_MODEL: 'owned/model', CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME: 'owned-app',
       CLAUDE_MEM_BACKUP_INTERVAL_HOURS: '48', CLAUDE_MEM_BACKUP_RETAIN_COUNT: '9', CLAUDE_MEM_WORKER_PORT: '41234',
     },
     post: async request => { posts.push(await request.json()); return Response.json({ success: true }); },
@@ -587,7 +587,7 @@ const previewOf = (project: string, rows: number) => [
     const input = (label: string) => `${field(label)}.querySelector('input')`;
     const cleared: Record<string, unknown> = {};
     for (const [section, label] of [['Backups', 'Interval (hours)'], ['Backups', 'Snapshots to keep'],
-      ['AI provider', 'OpenRouter Model'], ['AI provider', 'App Name (Optional)']] as const) {
+      ['AI provider', 'Slot `openrouter` model'], ['AI provider', 'App Name (Optional)']] as const) {
       await evaluate(showSection(section)); await settle();
       await evaluate(setValue(input(label), '')); await settle();
       cleared[label] = await evaluate(`({ value: ${input(label)}.value, placeholder: ${input(label)}.placeholder })`);
@@ -601,8 +601,8 @@ const previewOf = (project: string, rows: number) => [
       'Interval (hours)': { value: DEFAULT_SETTINGS.CLAUDE_MEM_BACKUP_INTERVAL_HOURS, placeholder: '' },
       'Snapshots to keep': { value: DEFAULT_SETTINGS.CLAUDE_MEM_BACKUP_RETAIN_COUNT, placeholder: '' },
       // A text field stays empty, with the default the worker will use as its placeholder.
-      'OpenRouter Model': { value: '', placeholder: `e.g., ${DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_MODEL}` },
-      'App Name (Optional)': { value: '', placeholder: DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_APP_NAME },
+      'Slot `openrouter` model': { value: '', placeholder: `e.g., ${DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_SLOT_MODEL}` },
+      'App Name (Optional)': { value: '', placeholder: DEFAULT_SETTINGS.CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME },
       // The Worker Port field is read-only now (bind-time setting, file/env only — see
       // FILE_ONLY_SETTING_KEYS), so it no longer belongs in a cleared-fields save test.
     });
@@ -610,8 +610,8 @@ const previewOf = (project: string, rows: number) => [
     expect(posts).toEqual([{
       CLAUDE_MEM_BACKUP_INTERVAL_HOURS: DEFAULT_SETTINGS.CLAUDE_MEM_BACKUP_INTERVAL_HOURS,
       CLAUDE_MEM_BACKUP_RETAIN_COUNT: DEFAULT_SETTINGS.CLAUDE_MEM_BACKUP_RETAIN_COUNT,
-      CLAUDE_MEM_OPENROUTER_MODEL: '',
-      CLAUDE_MEM_OPENROUTER_APP_NAME: '',
+      CLAUDE_MEM_OPENROUTER_SLOT_MODEL: '',
+      CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME: '',
     }]);
   } finally {
     page?.close(); await chrome?.close(); server.stop(true);

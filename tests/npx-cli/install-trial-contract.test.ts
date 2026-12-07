@@ -887,6 +887,7 @@ describe('installer trial-ready contract', () => {
       CLAUDE_MEM_PROVIDER: 'gemini',
       CLAUDE_MEM_GEMINI_API_KEY: 'personal-gemini-key',
       CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+      CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: '',
       CLAUDE_MEM_PRO_MEMORY_KEY: '',
       CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'SEAT_TOKEN_MUST_NOT_LEAK',
       CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'seat_user',
@@ -1004,8 +1005,8 @@ describe('browser checkout memory activation', () => {
       expect(JSON.parse(decoder.decode(result.stdout).trim())).toEqual({ first: 'openrouter', second: null });
       const settings = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8'));
       expect(settings.CLAUDE_MEM_PROVIDER).toBe('openrouter');
-      expect(settings.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('test-memory-key');
-      expect(settings.CLAUDE_MEM_OPENROUTER_MODEL).toBe('cmem-test');
+      expect(settings.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY).toBe('test-memory-key');
+      expect(settings.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBe('cmem-test');
     } finally { rmSync(dataDir, { recursive: true, force: true }); }
   });
 });

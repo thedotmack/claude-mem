@@ -145,7 +145,13 @@ describe('a viewer save is judged on what it changes', () => {
 // whose only source is the environment is neither checked nor written.
 describe('a viewer save never writes an environment override to settings.json', () => {
   const settingsPath = paths.settings();
-  const ENV_KEYS = ['CLAUDE_MEM_CODEX_REASONING_EFFORT', 'CLAUDE_MEM_OPENROUTER_MODEL', 'CLAUDE_MEM_OPENROUTER_API_KEY'];
+  const ENV_KEYS = [
+    'CLAUDE_MEM_CODEX_REASONING_EFFORT',
+    'CLAUDE_MEM_OPENROUTER_MODEL',
+    'CLAUDE_MEM_OPENROUTER_SLOT_MODEL',
+    'CLAUDE_MEM_OPENROUTER_API_KEY',
+    'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY',
+  ];
   let prior: string | undefined;
   let savedEnv: Record<string, string | undefined>;
 
@@ -192,6 +198,17 @@ describe('a viewer save never writes an environment override to settings.json', 
     expect(saveUnrelatedEdit().status()).toBe(200);
 
     expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_OPENROUTER_MODEL).toBeUndefined();
+  });
+
+  it('does not write a canonical value that only the environment sets', () => {
+    writeFileSync(settingsPath, JSON.stringify({}));
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_MODEL = 'env-only/canonical';
+
+    expect(saveUnrelatedEdit().status()).toBe(200);
+
+    const after = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+    expect(after.CLAUDE_MEM_OPENROUTER_SLOT_MODEL).toBeUndefined();
+    expect(after.CLAUDE_MEM_OPENROUTER_MODEL).toBeUndefined();
   });
 
   it('keeps the stored key when the environment overrides it (GET shows the masked environment key)', () => {

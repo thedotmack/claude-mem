@@ -261,7 +261,7 @@ describe('the viewer reasoning-effort select', () => {
 describe('the settings API validates the reasoning effort', () => {
   const validate = (value: string) => (new SettingsRoutes({} as never) as unknown as {
     validateSettings(settings: unknown): { valid: boolean; error?: string };
-  }).validateSettings({ CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: value });
+  }).validateSettings({ CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT: value });
 
   it('accepts empty and the documented values', () => {
     for (const value of ['', 'none', 'minimal', 'low', 'medium', 'high']) expect(validate(value).valid).toBe(true);

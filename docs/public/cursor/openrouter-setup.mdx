@@ -33,12 +33,12 @@ mkdir -p ~/.claude-mem
 cat > ~/.claude-mem/settings.json << 'EOF'
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "YOUR_OPENROUTER_API_KEY"
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "YOUR_OPENROUTER_API_KEY"
 }
 EOF
 ```
 
-Leave `CLAUDE_MEM_OPENROUTER_BASE_URL` unset for OpenRouter itself. Then re-run `npx claude-mem install` so Cursor hooks and the worker are in place. Do not restart a healthy worker.
+Leave `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` unset for OpenRouter itself. Then re-run `npx claude-mem install` so Cursor hooks and the worker are in place. Do not restart a healthy worker.
 
 ## Restart Cursor
 
@@ -50,22 +50,22 @@ Health: `curl -s "http://127.0.0.1:${CLAUDE_MEM_WORKER_PORT}/api/health"`. Open 
 
 ## Models
 
-Set `CLAUDE_MEM_OPENROUTER_MODEL` if you do not want the default. Free model ids on OpenRouter often end in `:free` — check the [model list](https://openrouter.ai/models?show_free=true).
+Set `CLAUDE_MEM_OPENROUTER_SLOT_MODEL` if you do not want the default. Free model ids on OpenRouter often end in `:free` — check the [model list](https://openrouter.ai/models?show_free=true).
 
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "your-key",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "poolside/laguna-xs-2.1:free"
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "your-key",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": "poolside/laguna-xs-2.1:free"
 }
 ```
 
 ## Other OpenAI-shaped servers
 
-The OpenRouter provider is a generic OpenAI-compatible client. Set `CLAUDE_MEM_OPENROUTER_BASE_URL` to DeepSeek, LM Studio, or any gateway that speaks `/chat/completions`. The model id is sent as-is.
+The OpenRouter provider is a generic OpenAI-compatible client. Set `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` to DeepSeek, LM Studio, or any gateway that speaks `/chat/completions`. The model id is sent as-is.
 
 <Info>
-**Base URL resolution:** When `CLAUDE_MEM_OPENROUTER_BASE_URL` is empty (default), requests go to OpenRouter unchanged. When set, claude-mem POSTs to `<base_url>/chat/completions` — you can supply either a base like `https://api.deepseek.com/v1` (the `/chat/completions` path is appended automatically) or a full `.../chat/completions` URL (kept as-is). Trailing slashes are normalized, and the base URL must be an `http`/`https` URL; a hand-edited value that is not one makes requests fail until it is fixed. A query string or fragment on the base URL is preserved while the `/chat/completions` suffix stays in the request path, so `https://my-gateway.example.com/v1?key=abc` resolves to `https://my-gateway.example.com/v1/chat/completions?key=abc`. Set the URL in `settings.json` or the worker environment; the settings UI displays it read-only and the HTTP settings API cannot change it. The environment variable `OPENROUTER_BASE_URL` is honored as a fallback. With the claude-mem observer the base URL is managed by `npx claude-mem install`.
+**Base URL resolution:** When `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL` is empty (default), requests go to OpenRouter unchanged. When set, claude-mem POSTs to `<base_url>/chat/completions` — you can supply either a base like `https://api.deepseek.com/v1` (the `/chat/completions` path is appended automatically) or a full `.../chat/completions` URL (kept as-is). Trailing slashes are normalized, and the base URL must be an `http`/`https` URL; a hand-edited value that is not one makes requests fail until it is fixed. A query string or fragment on the base URL is preserved while the `/chat/completions` suffix stays in the request path, so `https://my-gateway.example.com/v1?key=abc` resolves to `https://my-gateway.example.com/v1/chat/completions?key=abc`. Set the URL in `settings.json` or the worker environment; the settings UI displays it read-only and the HTTP settings API cannot change it. The environment variable `OPENROUTER_BASE_URL` is honored as a fallback. With the claude-mem observer the base URL is managed by `npx claude-mem install`.
 </Info>
 
 ### DeepSeek
@@ -73,9 +73,9 @@ The OpenRouter provider is a generic OpenAI-compatible client. Set `CLAUDE_MEM_O
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_BASE_URL": "https://api.deepseek.com",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "deepseek-chat",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "YOUR_DEEPSEEK_API_KEY"
+  "CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL": "https://api.deepseek.com",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": "deepseek-chat",
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "YOUR_DEEPSEEK_API_KEY"
 }
 ```
 
@@ -84,8 +84,8 @@ The OpenRouter provider is a generic OpenAI-compatible client. Set `CLAUDE_MEM_O
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_BASE_URL": "http://localhost:1234/v1",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "your-local-model-id"
+  "CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL": "http://localhost:1234/v1",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": "your-local-model-id"
 }
 ```
 
@@ -94,9 +94,9 @@ The OpenRouter provider is a generic OpenAI-compatible client. Set `CLAUDE_MEM_O
 ```json
 {
   "CLAUDE_MEM_PROVIDER": "openrouter",
-  "CLAUDE_MEM_OPENROUTER_BASE_URL": "https://api.intelligence.io.solutions/api/v1",
-  "CLAUDE_MEM_OPENROUTER_MODEL": "meta-llama/Llama-3.3-70B-Instruct",
-  "CLAUDE_MEM_OPENROUTER_API_KEY": "YOUR_IO_INTELLIGENCE_API_KEY"
+  "CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL": "https://api.intelligence.io.solutions/api/v1",
+  "CLAUDE_MEM_OPENROUTER_SLOT_MODEL": "meta-llama/Llama-3.3-70B-Instruct",
+  "CLAUDE_MEM_OPENROUTER_SLOT_API_KEY": "YOUR_IO_INTELLIGENCE_API_KEY"
 }
 ```
 

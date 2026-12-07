@@ -17,6 +17,15 @@ const ENV_KEYS = [
   'CLAUDE_MEM_OPENROUTER_API_KEY',
   'CLAUDE_MEM_OPENROUTER_BASE_URL',
   'CLAUDE_MEM_OPENROUTER_MODEL',
+  'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY',
+  'CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS',
+  'CLAUDE_MEM_OPENROUTER_SLOT_MODEL',
+  'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL',
+  'CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE',
+  'CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL',
+  'CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME',
+  'CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY',
+  'CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT',
   'OPENROUTER_BASE_URL',
   'CLAUDE_MEM_ENV_FILE',
   'CMEM_PRO_ORIGIN',
@@ -139,6 +148,57 @@ describe('OpenRouter credential tuple source coherence', () => {
       apiKey: 'custom-key',
       apiUrl: 'https://gateway.example/v1/chat/completions',
       model: 'custom-model',
+    });
+  });
+
+  it('reads the canonical slot variables exactly like the legacy ones', () => {
+    writeSettings({
+      CLAUDE_MEM_OPENROUTER_API_KEY: '',
+      CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+      CLAUDE_MEM_OPENROUTER_MODEL: '',
+    });
+    const tuple = () => {
+      const { apiKey, apiUrl, model } = resolveOpenRouterConfig(settingsPath);
+      return { apiKey, apiUrl, model };
+    };
+
+    process.env.CLAUDE_MEM_OPENROUTER_API_KEY = 'slot-key';
+    process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = 'https://gateway.example/v1';
+    process.env.CLAUDE_MEM_OPENROUTER_MODEL = 'slot-model';
+    const legacy = tuple();
+
+    delete process.env.CLAUDE_MEM_OPENROUTER_API_KEY;
+    delete process.env.CLAUDE_MEM_OPENROUTER_BASE_URL;
+    delete process.env.CLAUDE_MEM_OPENROUTER_MODEL;
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY = 'slot-key';
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL = 'https://gateway.example/v1';
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_MODEL = 'slot-model';
+
+    expect(tuple()).toEqual(legacy);
+    expect(legacy).toEqual({
+      apiKey: 'slot-key',
+      apiUrl: 'https://gateway.example/v1/chat/completions',
+      model: 'slot-model',
+    });
+  });
+
+  it('prefers the canonical variable when both spellings are set', () => {
+    writeSettings({
+      CLAUDE_MEM_OPENROUTER_API_KEY: '',
+      CLAUDE_MEM_OPENROUTER_BASE_URL: '',
+      CLAUDE_MEM_OPENROUTER_MODEL: '',
+    });
+    process.env.CLAUDE_MEM_OPENROUTER_API_KEY = 'legacy-key';
+    process.env.CLAUDE_MEM_OPENROUTER_BASE_URL = 'https://legacy.example/v1';
+    process.env.CLAUDE_MEM_OPENROUTER_MODEL = 'legacy-model';
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_API_KEY = 'canonical-key';
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL = 'https://canonical.example/v1';
+    process.env.CLAUDE_MEM_OPENROUTER_SLOT_MODEL = 'canonical-model';
+
+    expect(resolveOpenRouterConfig(settingsPath)).toMatchObject({
+      apiKey: 'canonical-key',
+      apiUrl: 'https://canonical.example/v1/chat/completions',
+      model: 'canonical-model',
     });
   });
 

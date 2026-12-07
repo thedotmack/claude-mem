@@ -2,6 +2,7 @@ import type { MediaManifest } from '../shared/media-contract.js';
 
 import type { Response } from 'express';
 import type { PaidSendBudget } from './worker/paid-send-budget.js';
+import type { OpenRouterEndpointClass } from '../shared/openrouter-endpoint-class.js';
 import type { ClaudeCredential } from '../shared/quota-cooldown.js';
 import type { MediaAttachmentRef, MediaFailureDescriptor } from '../shared/media-contract.js';
 
@@ -210,7 +211,7 @@ export interface ActiveSession {
   /** Billing posture of the observed Claude Code session (closed enum, see observed-billing.ts) — telemetry observed_billing. */
   observedBilling?: string;
   /** Whether the OpenRouter provider targets openrouter.ai or a custom OpenAI-compatible gateway — telemetry endpoint_class. */
-  endpointClass?: 'openrouter' | 'custom';
+  endpointClass?: OpenRouterEndpointClass;
   /**
    * The observer model's context window in tokens, resolved once per
    * generation at generator start (#3625). The generation budget and the

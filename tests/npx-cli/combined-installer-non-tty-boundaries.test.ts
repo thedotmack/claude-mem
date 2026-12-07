@@ -30,7 +30,9 @@ const keys = [
   'CLAUDE_MEM_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'CLAUDE_MEM_ENV_FILE',
   'PI_CODING_AGENT_DIR', 'DSH_HOME', 'PATH', 'CLAUDE_MEM_SERVER_DATABASE_URL',
   'CLAUDE_MEM_OPENROUTER_API_KEY', 'CLAUDE_MEM_OPENROUTER_API_KEYS',
-  'CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_GEMINI_API_KEY', 'CLAUDE_MEM_GEMINI_API_KEYS',
+  'CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY',
+  'CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS', 'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL',
+  'CLAUDE_MEM_GEMINI_API_KEY', 'CLAUDE_MEM_GEMINI_API_KEYS',
   'DO_NOT_TRACK', 'OPENCODE_CONFIG_DIR',
 ];
 const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
@@ -60,8 +62,8 @@ process.env.OPENCODE_CONFIG_DIR = openCodeDir;
 const settingsPath = join(data, 'settings.json');
 const personalSettings = {
   CLAUDE_MEM_PROVIDER: 'openrouter',
-  CLAUDE_MEM_OPENROUTER_API_KEY: 'owned-personal-openrouter-key',
-  CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://provider.example.invalid/api',
+  CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: 'owned-personal-openrouter-key',
+  CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: 'https://provider.example.invalid/api',
   CLAUDE_MEM_GEMINI_API_KEY: 'owned-personal-gemini-key',
   CLAUDE_MEM_RUNTIME: 'worker',
   CLAUDE_MEM_SERVER_URL: 'http://127.0.0.1:37878',
@@ -250,7 +252,7 @@ it('keeps a persisted OpenRouter account without making an OAuth request', async
   expect(httpCalls).toBe(0);
   expect(http).not.toHaveBeenCalled();
   const stored = JSON.parse(readFileSync(settingsPath, 'utf8')).env;
-  for (const key of ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_API_KEY', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN']) {
+  for (const key of ['CLAUDE_MEM_PROVIDER', 'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY', 'CLAUDE_MEM_CLOUD_SYNC_TOKEN']) {
     expect(stored[key]).toBe(personalSettings[key as keyof typeof personalSettings]);
   }
 });

@@ -1047,14 +1047,19 @@ describe('npx doctor observerProviderCheck (#5359)', () => {
       fragments: ['codex configured, but Codex CLI not found on PATH or at CLAUDE_MEM_CODEX_PATH'],
     },
     {
-      name: 'validates openrouter provider with and without API key: withKey',
-      input: { provider: 'openrouter', hasOpenRouterKey: true }, status: 'ok',
-      fragments: ['API key configured'],
+      name: 'openrouter blank endpoint',
+      input: { provider: 'openrouter', hasOpenRouterKey: true, openRouterBaseUrl: '' },
+      status: 'ok', detail: 'openrouter (API key configured; endpoint: openrouter.ai)',
     },
     {
-      name: 'validates openrouter provider with and without API key: withoutKey',
-      input: { provider: 'openrouter', hasOpenRouterKey: false }, status: 'warn',
-      fragments: ['no API key configured'],
+      name: 'openrouter custom endpoint',
+      input: { provider: 'openrouter', hasOpenRouterKey: true, openRouterBaseUrl: 'https://api.deepseek.com/v1' },
+      status: 'ok', detail: 'openrouter (API key configured; endpoint: custom)',
+    },
+    {
+      name: 'openrouter malformed endpoint',
+      input: { provider: 'openrouter', hasOpenRouterKey: false, openRouterBaseUrl: 'not a url' },
+      status: 'warn', fragments: ['endpoint: custom', 'CLAUDE_MEM_OPENROUTER_SLOT_API_KEY'],
     },
     {
       name: 'validates gemini provider with and without API key: withKey',
@@ -1137,6 +1142,21 @@ describe('npx doctor observerProviderCheck (#5359)', () => {
     expect(result).toMatchObject({ name: 'Observer provider', status, required: false });
     if (detail !== undefined) expect(result.detail).toBe(detail);
     for (const fragment of fragments ?? []) expect(result.detail).toContain(fragment);
+  });
+
+  it('shows only the endpoint class, never the key or the configured URL', () => {
+    for (const hasOpenRouterKey of [true, false]) {
+      const result = observerProviderCheck({
+        provider: 'openrouter',
+        claudeDetected: false,
+        codexDetected: false,
+        hasOpenRouterKey,
+        openRouterBaseUrl: 'https://gateway.example/v1?key=sk-secret-123',
+      });
+      expect(result.detail).toContain('endpoint: custom');
+      expect(result.detail).not.toContain('https://');
+      expect(result.detail).not.toContain('sk-');
+    }
   });
 
   it('reports a disabled implicit default without duplicating the resolver', () => {
@@ -1388,12 +1408,14 @@ describe('databaseFileCheck', () => {
 describe('npx doctor Host model row', () => {
   const scratchRoot = join(import.meta.dir, '..', '..', '.scratch', 'test-runs');
   const ANSI_STYLE = /\x1b\[[0-9;]*m/g;
-  const ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'PATH', 'CLAUDE_PLUGIN_ROOT', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME'] as const;
+  const ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'PATH', 'CLAUDE_PLUGIN_ROOT', 'OPENCODE_CONFIG', 'OPENCODE_CONFIG_DIR', 'XDG_CONFIG_HOME', 'OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL'] as const;
 
   let claudeConfigDirectory: string;
   let savedEnv: Record<string, string | undefined>;
   let savedExitCode: number | undefined;
   let hostModelSettings: ReturnType<typeof SettingsDefaultsManager.getAllDefaults>;
+  /** The on-disk (no environment overrides) view doctor reads for the cmem lock. */
+  let persistedSettingsOverride: Partial<ReturnType<typeof SettingsDefaultsManager.getAllDefaults>>;
 
   beforeEach(() => {
     mkdirSync(scratchRoot, { recursive: true });
@@ -1415,7 +1437,9 @@ describe('npx doctor Host model row', () => {
       ...SettingsDefaultsManager.getAllDefaults(),
       CLAUDE_MEM_OPENAI_COMPAT_PRESET: 'nvidia-nim',
     };
-    spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(() => hostModelSettings);
+    persistedSettingsOverride = { CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: '' };
+    spyOn(SettingsDefaultsManager, 'loadFromFile').mockImplementation(((_path: string, applyEnvOverrides = true) =>
+      applyEnvOverrides ? hostModelSettings : { ...hostModelSettings, ...persistedSettingsOverride }) as never);
   });
 
   afterEach(() => {
@@ -1513,6 +1537,31 @@ describe('npx doctor Host model row', () => {
     expect(row).toBeDefined();
     return row!;
   };
+
+  it('names the bare OPENROUTER_BASE_URL endpoint in the Observer provider row', async () => {
+    hostModelSettings = {
+      ...hostModelSettings,
+      CLAUDE_MEM_PROVIDER: 'openrouter',
+      CLAUDE_MEM_OPENROUTER_API_KEY: 'fixture-key',
+    };
+    process.env.OPENROUTER_BASE_URL = 'https://api.deepseek.com/v1';
+
+    const row = await providerRow();
+    expect(row).toContain('endpoint: custom');
+  });
+
+  it('treats a non-string slot base URL as unset instead of aborting doctor', async () => {
+    hostModelSettings = {
+      ...hostModelSettings,
+      CLAUDE_MEM_PROVIDER: 'openrouter',
+      CLAUDE_MEM_OPENROUTER_API_KEY: 'fixture-key',
+      CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: 123 as never,
+    };
+    persistedSettingsOverride = { CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: 123 as never };
+
+    const row = await providerRow();
+    expect(row).toContain('endpoint: openrouter.ai');
+  });
 
   it('none-with-usable-host-model-does-not-claim-capture-stopped', async () => {
     writeUsableHost();

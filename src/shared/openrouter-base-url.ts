@@ -33,6 +33,7 @@
  */
 
 import { logger } from '../utils/logger.js';
+import { classifyOpenRouterEndpoint } from './openrouter-endpoint-class.js';
 
 export const DEFAULT_OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 
@@ -54,7 +55,8 @@ let lastWarnedBaseUrl: string | null = null;
 function warnUnusableBaseUrl(value: string): void {
   if (lastWarnedBaseUrl === value) return;
   lastWarnedBaseUrl = value;
-  logger.warn('SDK', 'CLAUDE_MEM_OPENROUTER_BASE_URL is not an http(s) URL; requests to it will fail until it is fixed', { baseUrl: value });
+  // Never log the raw value: a base URL may carry a query string with a key.
+  logger.warn('SDK', 'The configured openrouter slot base URL is not an http(s) URL; requests to it will fail until it is fixed');
 }
 
 /**
@@ -113,13 +115,10 @@ export function resolveOpenRouterChatCompletionsUrl(baseUrl: string | undefined 
  * Path text and lookalike hosts must not inherit OpenRouter-only behavior —
  * the `models`/`usage` body fields (strict OpenAI-compatible gateways 400 on
  * those) or the retired-default settings migration. Malformed URLs fail closed
- * (treat as non-OpenRouter). Shared by the worker request body,
- * `session.endpointClass` and SettingsDefaultsManager so the sites cannot drift.
+ * (treat as non-OpenRouter). Delegates to `classifyOpenRouterEndpoint` so the
+ * worker request body, `session.endpointClass` and SettingsDefaultsManager
+ * cannot drift.
  */
 export function isOpenRouterApiUrl(apiUrl: string): boolean {
-  try {
-    return new URL(apiUrl).hostname.toLowerCase() === 'openrouter.ai';
-  } catch {
-    return false;
-  }
+  return classifyOpenRouterEndpoint(apiUrl) === 'openrouter';
 }

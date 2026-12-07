@@ -271,6 +271,9 @@ describe('npx claude-mem teambrain join', () => {
     const settings = readSettingsFile();
     expect(settings).toEqual({
       ...OWN_OBSERVER,
+      // The writer mirrors the legacy spellings it found into the canonical slot keys.
+      CLAUDE_MEM_OPENROUTER_SLOT_API_KEY: '',
+      CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL: '',
       CLAUDE_MEM_CLOUD_SYNC_TOKEN: MOCK_SEAT_SETUP_TOKEN,
       CLAUDE_MEM_CLOUD_SYNC_USER_ID: MOCK_SEAT_USER_ID,
       CLAUDE_MEM_CLOUD_SYNC_HUB_URL: MOCK_HUB_URL,

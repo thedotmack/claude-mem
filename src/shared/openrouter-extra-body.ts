@@ -50,7 +50,7 @@ export interface ParsedExtraBody {
  * string holding one (an environment variable is always a string). Never
  * throws. `setting` is the name a warning gives the value.
  */
-export function parseOpenRouterExtraBody(raw: unknown, setting: string = 'CLAUDE_MEM_OPENROUTER_EXTRA_BODY'): ParsedExtraBody {
+export function parseOpenRouterExtraBody(raw: unknown, setting: string = 'CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY'): ParsedExtraBody {
   let parsed: unknown = raw;
   if (raw === undefined || raw === null) return {};
   if (typeof raw === 'string') {

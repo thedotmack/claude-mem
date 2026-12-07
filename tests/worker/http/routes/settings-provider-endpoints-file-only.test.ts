@@ -5,6 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { SettingsRoutes, FILE_ONLY_SETTING_KEYS } from '../../../../src/services/worker/http/routes/SettingsRoutes.js';
 import { resolveOpenAICompatConfig } from '../../../../src/services/worker/OpenAICompatProvider.js';
 import { resolveOpenRouterConfig } from '../../../../src/services/worker/OpenRouterProvider.js';
+import { OPENROUTER_SLOT_ALIASES } from '../../../../src/shared/settings-aliases.js';
 import { paths } from '../../../../src/shared/paths.js';
 
 const stored = {
@@ -19,7 +20,12 @@ const redirected = {
   CLAUDE_MEM_OPENAI_COMPAT_PRESET: 'ollama',
   CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://untrusted.example/router',
 };
-const envKeys = [...Object.keys(stored), 'OPENROUTER_BASE_URL', 'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS'];
+const envKeys = [
+  ...Object.keys(stored),
+  ...Object.values(OPENROUTER_SLOT_ALIASES),
+  'OPENROUTER_BASE_URL',
+  'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS',
+];
 
 describe('provider endpoint settings stay under file/environment control', () => {
   const settingsPath = paths.settings();

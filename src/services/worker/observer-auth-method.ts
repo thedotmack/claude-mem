@@ -8,24 +8,24 @@
 
 import { isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import { getAuthMethodDescription } from '../../shared/EnvManager.js';
+import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-effective-base-url.js';
+import { configuredEndpointClass } from '../../shared/openrouter-endpoint-class.js';
 import { resolveOpenAICompatPreset } from '../../shared/openai-compat-presets.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 
 /**
- * The base URL resolveOpenRouterConfig will actually call. A persisted cmem
- * tuple stays pinned unless CLAUDE_MEM_OPENROUTER_BASE_URL is set in the
- * environment. Otherwise an empty settings URL falls through to
- * OPENROUTER_BASE_URL, the same fallback the provider sends to.
+ * The base URL resolveOpenRouterConfig will actually call. A hand-built
+ * (partial) settings object may carry only the previous spelling, so read the
+ * canonical value first and fall back to the legacy one; the shared resolver
+ * owns the persisted-cmem lock and the bare OPENROUTER_BASE_URL fallback.
  */
 function resolvedOpenRouterBaseUrl(settings: SettingsDefaults, persistedBaseUrl: string): string {
-  const persisted = persistedBaseUrl.trim();
-  const hasBaseOverride = Object.prototype.hasOwnProperty.call(process.env, 'CLAUDE_MEM_OPENROUTER_BASE_URL');
-  if (isCmemGatewayUrl(persisted) && !hasBaseOverride) return persisted;
-  const configured = typeof settings.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
-    ? settings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
-    : '';
-  return configured || process.env.OPENROUTER_BASE_URL?.trim() || '';
+  // Canonical first; the legacy spelling keeps hand-built (partial) settings
+  // objects readable while the aliases are retired.
+  const configured = String(settings.CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL ?? '').trim()
+    || String(settings.CLAUDE_MEM_OPENROUTER_BASE_URL ?? '').trim();
+  return resolveEffectiveOpenRouterBaseUrl(persistedBaseUrl, configured);
 }
 
 export function describeObserverAuthMethod(provider: string, settings?: SettingsDefaults): string {
@@ -35,16 +35,19 @@ export function describeObserverAuthMethod(provider: string, settings?: Settings
   // unit tests would depend on whatever settings.json this machine has.
   const persistedBaseUrl = settings
     ? ''
-    : String(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false).CLAUDE_MEM_OPENROUTER_BASE_URL ?? '');
+    : String(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false).CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL ?? '');
   switch (provider) {
     case 'codex':
       return 'Codex CLI subscription';
     case 'gemini':
       return 'Gemini API key';
-    case 'openrouter':
-      return isCmemGatewayUrl(resolvedOpenRouterBaseUrl(resolved, persistedBaseUrl))
-        ? 'cmem.ai gateway'
-        : 'OpenRouter API key';
+    case 'openrouter': {
+      const baseUrl = resolvedOpenRouterBaseUrl(resolved, persistedBaseUrl);
+      if (isCmemGatewayUrl(baseUrl)) return 'cmem.ai gateway';
+      return configuredEndpointClass(baseUrl) === 'openrouter'
+        ? 'OpenRouter API key'
+        : 'OpenRouter-compatible endpoint API key';
+    }
     case 'openai-compatible': {
       const preset = resolveOpenAICompatPreset(resolved.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
       return preset.id === 'custom'

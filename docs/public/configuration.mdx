@@ -194,18 +194,23 @@ Reinstalling without `--model` keeps the saved Codex model. On a first install t
 
 The worker uses an isolated `codex app-server` session for observations and summaries. Codex CLI authentication must be a file-backed ChatGPT login; API-key login is not accepted. Each request uses the shared `CLAUDE_MEM_LLM_TIMEOUT_MS` deadline. See `docs/codex-provider.md` in the repository for how failures pause and recover.
 
-### OpenRouter Provider Settings
+### OpenRouter slot settings
 
 | Setting                                      | Default                     | Description                           |
 |----------------------------------------------|-----------------------------|---------------------------------------|
-| `CLAUDE_MEM_OPENROUTER_API_KEY`              | —                           | OpenRouter API key ([get key](https://openrouter.ai/keys)) |
-| `CLAUDE_MEM_OPENROUTER_API_KEYS`             | —                           | Optional: more keys to rotate through when one is rate-limited, spent or refused ([Multi-Key Rotation](usage/multi-key-rotation)). Never used on the cmem.ai gateway |
-| `CLAUDE_MEM_OPENROUTER_MODEL`                | `cohere/north-mini-code:free` | Model identifier (supports 100+ models) |
-| `CLAUDE_MEM_OPENROUTER_BASE_URL`             | —                           | Optional: custom OpenAI-compatible base URL (DeepSeek, LM Studio, [IO Intelligence](https://io.net)). Settings file or environment only; the viewer displays it read-only |
-| `CLAUDE_MEM_OPENROUTER_SITE_URL`             | —                           | Optional: URL for analytics           |
-| `CLAUDE_MEM_OPENROUTER_REASONING_EFFORT`     | —                           | Optional: `none`, `minimal`, `low`, `medium` or `high`, openrouter.ai only ([details](usage/openrouter-provider#settings)) |
-| `CLAUDE_MEM_OPENROUTER_APP_NAME`             | `claude-mem`                | Optional: App name for analytics      |
-| `CLAUDE_MEM_OPENROUTER_EXTRA_BODY`           | —                           | Optional: JSON object of extra request fields, e.g. `{"reasoning":{"enabled":false}}` ([details](usage/openrouter-provider#extra-request-fields)) |
+| `CLAUDE_MEM_OPENROUTER_SLOT_API_KEY`              | —                           | OpenRouter API key, or the key your custom endpoint issued ([get key](https://openrouter.ai/keys)) |
+| `CLAUDE_MEM_OPENROUTER_SLOT_API_KEYS`             | —                           | Optional: more keys to rotate through when one is rate-limited, spent or refused ([Multi-Key Rotation](usage/multi-key-rotation)). Never used on the cmem.ai gateway |
+| `CLAUDE_MEM_OPENROUTER_SLOT_MODEL`                | `cohere/north-mini-code:free` | Model identifier; a custom endpoint expects the model id that endpoint serves |
+| `CLAUDE_MEM_OPENROUTER_SLOT_BASE_URL`             | —                           | Optional: custom endpoint base URL (DeepSeek, LM Studio, [IO Intelligence](https://io.net)). Settings file or environment only; the viewer displays it read-only |
+| `CLAUDE_MEM_OPENROUTER_SLOT_SITE_URL`             | —                           | Optional: URL for analytics           |
+| `CLAUDE_MEM_OPENROUTER_SLOT_REASONING_EFFORT`     | —                           | Optional: `none`, `minimal`, `low`, `medium` or `high`, openrouter.ai only ([details](usage/openrouter-provider#settings)) |
+| `CLAUDE_MEM_OPENROUTER_SLOT_APP_NAME`             | `claude-mem`                | Optional: App name for analytics      |
+| `CLAUDE_MEM_OPENROUTER_SLOT_TEMPERATURE`          | Unset (0.3)                 | Optional worker sampling temperature, e.g. `0.7` or `"0.7"` (0–2). Settings file or environment; environment takes precedence. Overrides extra-body temperature when set. Blank or invalid values preserve existing behavior |
+| `CLAUDE_MEM_OPENROUTER_SLOT_EXTRA_BODY`           | —                           | Optional: JSON object of extra request fields, e.g. `{"reasoning":{"enabled":false}}` ([details](usage/openrouter-provider#extra-request-fields)) |
+
+<Note>
+**The legacy** `CLAUDE_MEM_OPENROUTER_*` names (including `CLAUDE_MEM_OPENROUTER_BASE_URL`) remain accepted: within one source (the settings file or the environment), the canonical name wins when both are set, and an environment value wins over the settings file.
+</Note>
 
 See [OpenRouter Provider](usage/openrouter-provider) for detailed configuration, free model list, and usage guide.
 

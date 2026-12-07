@@ -25,6 +25,7 @@ import { ServerClassifiedProviderError } from '../generation/providers/shared/er
 import { GEMINI_API_URL, GeminiObservationProvider } from '../generation/providers/GeminiObservationProvider.js';
 import { OpenRouterObservationProvider } from '../generation/providers/OpenRouterObservationProvider.js';
 import { parseOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
+import { resolveAliasedEnv } from '../../shared/settings-aliases.js';
 import { keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
 import { buildServerGenerationPrompt } from '../generation/providers/shared/prompt-builder.js';
@@ -486,9 +487,12 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     return new GeminiObservationProvider(opts);
   }
   if (provider === 'openrouter') {
-    const configuredKey = process.env.OPENROUTER_API_KEY ?? process.env.CLAUDE_MEM_OPENROUTER_API_KEY ?? '';
+    const configuredKey = process.env.OPENROUTER_API_KEY
+      ?? resolveAliasedEnv('CLAUDE_MEM_OPENROUTER_API_KEY')
+      ?? '';
     // #2382/#2590/#2622/#2393 — optional OpenAI-compatible base URL.
-    const baseUrl = process.env.CLAUDE_MEM_OPENROUTER_BASE_URL ?? process.env.OPENROUTER_BASE_URL;
+    const baseUrl = resolveAliasedEnv('CLAUDE_MEM_OPENROUTER_BASE_URL')
+      ?? process.env.OPENROUTER_BASE_URL;
     // The shared cmem key lock: a cm_pro_ key only with the gateway, and the
     // gateway only with a cm_pro_ key.
     const [apiKey] = keysForEndpoint(resolveOpenRouterChatCompletionsUrl(baseUrl), configuredKey ? [configuredKey] : []);
@@ -501,7 +505,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     if (baseUrl) opts.baseUrl = baseUrl;
     const maxOutputTokens = resolveServerMaxOutputTokens();
     if (maxOutputTokens !== undefined) opts.maxOutputTokens = maxOutputTokens;
-    const { extraBody, warning } = parseOpenRouterExtraBody(process.env.CLAUDE_MEM_OPENROUTER_EXTRA_BODY);
+    const { extraBody, warning } = parseOpenRouterExtraBody(resolveAliasedEnv('CLAUDE_MEM_OPENROUTER_EXTRA_BODY'));
     if (warning) logger.warn('SYSTEM', `server: ${warning}`);
     if (extraBody) opts.extraBody = extraBody;
     return new OpenRouterObservationProvider(opts);

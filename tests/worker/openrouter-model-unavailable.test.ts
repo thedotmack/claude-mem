@@ -98,7 +98,7 @@ describe('OpenRouter model unavailable (#3659)', () => {
       const warning = renderObserverHealthWarning(readObserverHealth(healthPath)!);
 
       expect(warning).toContain('Latest error: OpenRouter model unavailable (status 404): This model has been deprecated.');
-      expect(warning).toContain('What to do: Set CLAUDE_MEM_OPENROUTER_MODEL in ~/.claude-mem/settings.json');
+      expect(warning).toContain('What to do: Set CLAUDE_MEM_OPENROUTER_SLOT_MODEL in ~/.claude-mem/settings.json');
       expect(warning).toContain('Link: https://openrouter.ai/models');
       expect(warning).not.toContain('spend limit');
       // Every restarted generator asks for the same retired model, so the
