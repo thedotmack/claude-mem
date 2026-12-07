@@ -31,13 +31,13 @@ for (const scenario of ['held', 'failed'] as const) {
             folded: details ? !details.open : null } : null;
         };
         const snapshot = (loaded = false) => ({ saveDisabled: save().disabled, saveDimmed: save().getAttribute('aria-disabled'),
-          inputDisabled: document.querySelector('fieldset.settings-column').disabled,
+          inputDisabled: document.querySelector('fieldset.settings-fields').disabled,
           ...(loaded ? { observations: observations()?.value } : {}), status: status(), failure: failure() });
         let blocked;
         (async () => {
           try {
             await fetch('/ready');
-            await until(() => save() && document.querySelector('fieldset.settings-column'), 'Settings render');
+            await until(() => save() && document.querySelector('fieldset.settings-fields'), 'Settings render');
             // The server now holds the first GET, or has answered it with a 500.
             await fetch('/first-load-seen');
             // Wait for the load status, but take the snapshot and click Save

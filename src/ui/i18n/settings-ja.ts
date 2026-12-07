@@ -346,4 +346,8 @@ export const settingsJa: Record<string, string> = {
   "Images not kept": "画像を保存しない",
   "Unavailable with the hosted claude-mem observer.": "ホスト型の claude-mem 記録係では利用できません。",
   "Could not refresh settings details. Showing the last loaded details.": "設定の詳細を更新できませんでした。前回読み込んだ詳細を表示しています。",
+  "Summarize long tool outputs": "長いツール出力の要約",
+  "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "長いツール出力を要約する AI の提供元では、オフにすると追加の呼び出しを省けますが、出力が切り詰められ、細部が失われます。",
+  "Tools excluded from recording": "記録から除外するツール",
+  "Enter tool names separated by commas.": "ツール名をカンマ区切りで入力してください。",
 };

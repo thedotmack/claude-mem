@@ -684,7 +684,7 @@ export function App() {
   } else if (route.view === 'settings') {
     content = (
       <SettingsPage
-        section={route.section}
+        route={route}
         settings={settings}
         isLoaded={settingsLoaded}
         loadError={settingsLoadError}
