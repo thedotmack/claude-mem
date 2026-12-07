@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+import { stripLeadingThinkBlock } from '../../../shared/assistant-text.js';
 import { resolveOpenRouterChatCompletionsUrl, isOpenRouterApiUrl } from '../../../shared/openrouter-base-url.js';
 import { openRouterAttributionHeaders, OPENROUTER_APP_URL, OPENROUTER_APP_TITLE } from '../../../shared/openrouter-attribution.js';
 import { withOpenRouterExtraBody } from '../../../shared/openrouter-extra-body.js';
@@ -86,6 +87,7 @@ export class OpenRouterObservationProvider implements ServerGenerationProvider {
       providerLabel: this.providerLabel,
       errorLabel: 'OpenRouter',
       model: this.model,
+      normalizeText: stripLeadingThinkBlock,
       buildBody: (prompt, forceReasoningOff) => this.buildChatBody(prompt, forceReasoningOff),
       postAndRead: (_prompt, _forceReasoningOff, body, abortSignal) =>
         postAndReadChatCompletion({

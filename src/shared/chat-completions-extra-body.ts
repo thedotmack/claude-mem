@@ -61,6 +61,23 @@ export function withoutReasoningExtraBody(
   return Object.keys(filtered).length > 0 ? filtered : undefined;
 }
 
+/**
+ * Strip `temperature` from an extra-body object while preserving all other
+ * fields, returning `undefined` when nothing remains.
+ */
+export function withoutTemperatureExtraBody(
+  extraBody: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!extraBody) return undefined;
+  if (!('temperature' in extraBody)) {
+    return Object.keys(extraBody).length > 0 ? extraBody : undefined;
+  }
+  const filtered = Object.fromEntries(
+    Object.entries(extraBody).filter(([key]) => key !== 'temperature'),
+  );
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
 export interface ParsedExtraBody {
   /** The usable fields, protected keys removed; undefined when unset or invalid. */
   extraBody?: Record<string, unknown>;
