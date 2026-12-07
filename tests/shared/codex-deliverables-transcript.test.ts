@@ -23,6 +23,10 @@ describe('Codex native Stop deliverables', () => {
     ['[Report](/workspace/report.pdf (Download the report))', '/workspace/report.pdf'],
     ['[Report](<sandbox:/workspace/report (v2).pdf> "Download the report")', '/workspace/report (v2).pdf'],
     ['[Report](C:\\workspace\\report.pdf)', 'C:\\workspace\\report.pdf'],
+    ['[Report](C:\\Users\\me\\.codex\\out\\report.pdf)', 'C:\\Users\\me\\.codex\\out\\report.pdf'],
+    ['[Report](C:\\work\\_build\\report.pdf)', 'C:\\work\\_build\\report.pdf'],
+    ['[Report](<C:\\work\\-drafts\\report (v2).pdf> "Download")', 'C:\\work\\-drafts\\report (v2).pdf'],
+    ['[Report](C:\\proj\\(v2)\\report.pdf)', 'C:\\proj\\(v2)\\report.pdf'],
     ['[Report](/workspace/report%28v2%29.pdf)', '/workspace/report(v2).pdf'],
   ])('retains the complete destination of %s', (link, path) => {
     expect(scan([turn('my-turn'), user('Make my report'), answer(link)]).writes.map(write => write.path)).toEqual([path]);

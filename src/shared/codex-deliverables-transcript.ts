@@ -10,10 +10,13 @@ function linkDestination(text: string, start: number): { value: string; end: num
   const angle = text[index] === '<';
   if (angle) index++;
   const valueStart = index;
+  // A Windows drive path uses `\` as its separator, so `C:\work\_build` must
+  // keep every backslash rather than read `\_` as a Markdown escape.
+  const windowsDrive = /^(?:sandbox:)?[A-Za-z]:\\/.test(text.slice(valueStart));
   let depth = 0;
   while (index < text.length) {
     const character = text[index];
-    if (character === '\\' && MARKDOWN_PUNCTUATION.test(text[index + 1] ?? '')) {
+    if (!windowsDrive && character === '\\' && MARKDOWN_PUNCTUATION.test(text[index + 1] ?? '')) {
       index += 2;
       continue;
     }
@@ -31,7 +34,8 @@ function linkDestination(text: string, start: number): { value: string; end: num
     index++;
   }
   if (depth !== 0 || (angle && text[index] !== '>')) return null;
-  const value = text.slice(valueStart, index).replace(/\\([!-~])/g, (escaped, character: string) =>
+  const rawValue = text.slice(valueStart, index);
+  const value = windowsDrive ? rawValue : rawValue.replace(/\\([!-~])/g, (escaped, character: string) =>
     MARKDOWN_PUNCTUATION.test(character) ? character : escaped);
   if (angle) index++;
   const valueEnd = index;
