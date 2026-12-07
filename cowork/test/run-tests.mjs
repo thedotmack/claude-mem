@@ -669,6 +669,13 @@ j = out.trim() ? JSON.parse(out) : null;
 check('slow cloud: notice still emitted within the budget', took < 12000 && j?.hookSpecificOutput?.additionalContext.includes("can't reach cmem.ai"), `${took}ms ${out.slice(0, 80)}`);
 mode = 'full';
 
+// the settings read must resolve under the same home as the spool, or an unset
+// HOME turns it into a cwd-relative .claude-mem/settings.json a repo could plant
+const hookSource = readFileSync(HOOK, 'utf8');
+check('settings path shares the spool HOME fallback (never cwd when HOME is unset)',
+  /const HOME_DIR = process\.env\.HOME \|\| homedir\(\)/.test(hookSource) &&
+  /join\(HOME_DIR, '\.claude-mem', 'settings\.json'\)/.test(hookSource));
+
 server.close();
 rmSync(TESTHOME, { recursive: true, force: true });
 console.log(`\n===== ${pass} passed, ${fail} failed =====`);

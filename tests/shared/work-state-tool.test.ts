@@ -1,6 +1,6 @@
 import { describe, it, expect } from "bun:test";
 import { readFileSync } from "node:fs";
-import { WORK_STATE_WRITE_TOOL, CLAUDE_MEM_TOOL, isClaudeMemTool } from "../../src/shared/work-state-tool";
+import { WORK_STATE_READ_TOOL, WORK_STATE_WRITE_TOOL, CLAUDE_MEM_TOOL, isClaudeMemTool } from "../../src/shared/work-state-tool";
 
 describe("shared claude-mem tool identity", () => {
   it("matches the real OpenCode V2 name and never work_state_read", () => {
@@ -38,10 +38,36 @@ describe("shared claude-mem tool identity", () => {
     }
   });
 
+  it("matches work_state_read in every namespace form and nothing else", () => {
+    for (const name of [
+      "work_state_read",
+      "claude-mem_work_state_read",
+      "claude-mem.work_state_read",
+      "claude_mem_work_state_read",
+      "mcp__plugin_claude-mem_mcp-search__work_state_read",
+    ]) {
+      expect(WORK_STATE_READ_TOOL.test(name)).toBe(true);
+    }
+    for (const name of [
+      "work_state_write",
+      "work_state_reader",
+      "my_work_state_read_extra",
+      "search",
+    ]) {
+      expect(WORK_STATE_READ_TOOL.test(name)).toBe(false);
+    }
+  });
+
+  it("accepts the '-' separator for both matchers", () => {
+    expect(WORK_STATE_READ_TOOL.test("claude-mem-work_state_read")).toBe(true);
+    expect(WORK_STATE_WRITE_TOOL.test("claude-mem-work_state_write")).toBe(true);
+  });
+
   it("leaves no second copy of the matcher in its two consumers", () => {
     for (const file of ["src/shared/deliverables-transcript.ts", "src/mods/auto-clear/controller.ts"]) {
       const source = readFileSync(file, "utf8");
       expect(source).not.toContain("/(?:^|__)work_state_write$/");
+      expect(source).not.toContain("/(?:^|__)work_state_read$/");
       expect(source).toContain("work-state-tool.js");
     }
     // register.ts imports the symbol from controller.ts; keep that export alive.
