@@ -396,14 +396,6 @@ export class SearchManager {
    * `obs_type` (merged with any explicit obs_type), and scope the search to
    * observations — the only category obs_type applies to.
    */
-  /** Trim repeated query values without splitting: a stored type may contain a comma. */
-  private obsTypeValues(value: any): string[] {
-    const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
-    return raw
-      .map((item) => (typeof item === 'string' ? item.trim() : String(item)))
-      .filter((item) => item.length > 0 && item !== ',');
-  }
-
   private resolveTypeFilters(type: any, obs_type: any): { category: any; effectiveObsType: any } {
     const CATEGORY_TYPES = ['all', 'observations', 'sessions', 'prompts'];
     const obsTypeValues = this.obsTypeValues(obs_type);
@@ -427,6 +419,14 @@ export class SearchManager {
     const mergedObsType = Array.from(new Set([...obsTypeValues, ...typeValues]));
 
     return { category: 'observations', effectiveObsType: mergedObsType };
+  }
+
+  /** Trim repeated query values without splitting: a stored type may contain a comma. */
+  private obsTypeValues(value: any): string[] {
+    const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
+    return raw
+      .map((item) => (typeof item === 'string' ? item.trim() : String(item)))
+      .filter((item) => !/^[\s,]*$/.test(item));
   }
 
   /**

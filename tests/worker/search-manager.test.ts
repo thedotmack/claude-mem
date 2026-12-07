@@ -1096,6 +1096,8 @@ describe('SearchManager obs_type category scope', () => {
   it('keeps a blank repeated obs_type as no filter', () => {
     expect(resolve(null, ['', ''])).toEqual({ category: null, effectiveObsType: ['', ''] });
     expect(resolve(null, [',', ''])).toEqual({ category: null, effectiveObsType: [',', ''] });
+    expect(resolve(null, [',,', ' '])).toEqual({ category: null, effectiveObsType: [',,', ' '] });
+    expect(resolve(null, ' , ')).toEqual({ category: null, effectiveObsType: ' , ' });
   });
 
   it('trims repeated obs_type values without splitting on commas', () => {
