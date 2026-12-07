@@ -1,0 +1,74 @@
+---
+title: OpenHands Agent Canvas
+description: Search, recall and explicitly save Claude-Mem memories from OpenHands Agent Canvas through its MCP server settings.
+---
+
+OpenHands Agent Canvas can run Claude-Mem's bundled stdio MCP server as a custom MCP server. This guide covers search, timeline, selected observation retrieval and explicit save. It adds no automatic capture and no context injection.
+
+Tested on macOS with Agent Canvas 1.48.0 (`npx @openhands/agent-canvas`, local backend) and its default OpenHands agent, against Claude-Mem 17.2.4 launched with Node.js v24.22.1. Not tested: Windows, Linux, the Canvas desktop app, the Docker image, cloud backends, and paths containing spaces. Official references: [Install Agent Canvas](https://docs.openhands.dev/openhands/usage/agent-canvas/setup) and [MCP settings](https://docs.openhands.dev/openhands/usage/settings/mcp-settings).
+
+The OpenHands CLI is not covered: its [install page](https://docs.openhands.dev/openhands/usage/cli/installation) says it is no longer actively maintained and points to Agent Canvas.
+
+## Requirements
+
+- Agent Canvas on a **local** backend, with a model configured in its own LLM settings. On a cloud backend, stdio servers start inside the conversation sandbox, where your local worker is not reachable.
+- A Claude-Mem worker. Without `CLAUDE_MEM_WORKER_URL`, the MCP server tries to start a local worker when it is not running. If you set `CLAUDE_MEM_WORKER_URL`, auto-start is off, so start that worker yourself first.
+- Node.js and the absolute path to Claude-Mem's `plugin/scripts/mcp-server.cjs`. A marketplace plugin install usually keeps it at `~/.claude/plugins/marketplaces/thedotmack/plugin/scripts/mcp-server.cjs`; use the path that exists on your machine, written out in full.
+- No CMEM Pro account, and no Claude-Mem credentials to enter in Agent Canvas: this connection talks to your local worker. Agent Canvas still needs its own model settings.
+
+## Connect
+
+In Agent Canvas, open **Customize → MCP Servers**. If a `claude-mem` entry already exists, select **Edit claude-mem** and update it; server names must be unique. Otherwise select **Add custom server** and fill in:
+
+| Field | Value |
+| --- | --- |
+| Server Type | `STDIO` |
+| Name | `claude-mem` |
+| Command | Absolute path to `node` (for example the output of `which node`) |
+| Command Arguments | Absolute path to `mcp-server.cjs` |
+| Environment Variables | Optional: `CLAUDE_MEM_WORKER_URL=http://127.0.0.1:<port>` when your worker is not at its default address |
+
+Select **Test connection**, then **Add Server**. In testing it reported `Connected — 21 tool(s) available`; the number depends on which Claude-Mem features are enabled. Agent Canvas stores the entry in its own settings for that backend; manage it from this page rather than editing the settings file. Changes apply to new conversations.
+
+The tested setup set `CLAUDE_MEM_WORKER_URL` to an isolated worker. Connecting through the default worker address without that variable was not tested.
+
+## Save and recall
+
+Start a new conversation and check the round trip, naming the tools and project explicitly. This saves one test memory in the project you name:
+
+> Use the claude-mem MCP tools only. Call `save_memory` with text "Restore must reject snapshots missing required tables." and project "memory-practice". Then call `search` with query "restore" and project "memory-practice", `timeline` with query "restore" and project "memory-practice", and `get_observations` with the ID that search returned.
+
+The check passes when `save_memory` returns a saved ID and `get_observations` returns that ID with the text you saved. Read the tool results themselves: in testing, the agent's summary once described a project filter that the tool had not applied.
+
+Agent Canvas rejected an argument that the tool's schema does not declare, so match the declared parameters:
+
+- `search` and `timeline` declare `project`. Pass it to scope the read.
+- `get_observations` in the current release declares only `ids` and `projectId`, and Agent Canvas rejects `project` on it as an extra input. Call it with `ids` alone. That read is not project-filtered, so only pass IDs you just picked from a project-scoped `search` or `timeline`.
+- Do not rely on `projectId` with a local worker: the worker does not apply it as a project filter. [#6791](https://github.com/thedotmack/claude-mem/pull/6791) proposes declaring `project` on `get_observations` and refusing `projectId` without `project` in the local runtime.
+
+## Data and access
+
+- Recalled memory becomes part of the Agent Canvas conversation, so it is sent to whichever model provider that conversation uses.
+- `save_memory` writes to your local worker. What happens to saved memory afterwards follows your existing Claude-Mem settings, such as cloud sync if you turned it on.
+- Project arguments restrict the query; they are not a multi-user authorization boundary. This local MCP connection can use the tools and data available to the worker owner.
+- To stop it, disable or delete the server as described in [Disconnect](#disconnect).
+
+## What works
+
+| Capability | Status |
+| --- | --- |
+| Search, timeline, `get_observations` | Yes, through MCP |
+| Explicit `save_memory` | Yes, through MCP |
+| Automatic capture of Agent Canvas conversations | No |
+| Automatic context injection | No |
+| Notifications or export | Not set up by this integration |
+
+## Troubleshooting
+
+- **Test connection fails:** check that both paths are absolute and that `node` runs from a terminal.
+- **Tool errors:** make sure the worker is running and read the tool's error text. If the worker is not at its default address, set `CLAUDE_MEM_WORKER_URL` in the server's environment variables.
+- **`Extra inputs are not permitted`:** the call passed an argument the tool does not declare, usually `project` on `get_observations`. See [Save and recall](#save-and-recall).
+
+## Disconnect
+
+In **Customize → MCP Servers**, turn off the switch on the `claude-mem` card to disable it, or select **Edit claude-mem** and then **Delete** to remove it. Start a new conversation afterwards; conversations that are already running keep their tools. Other servers keep their configuration. Saved memories remain in the worker.
