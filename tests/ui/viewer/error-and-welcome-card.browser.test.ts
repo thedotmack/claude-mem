@@ -121,7 +121,7 @@ const appBundle = () => compileBrowserFixture(`
     if (url.pathname === '/api/sessions') return Response.json({ sessions: [], hasMore: false });
     return Response.json({ items: [], hasMore: false, projects: [] });
   } });
-  const pageUrl = `${server.url.href}viewer#/settings/loading`;
+  const pageUrl = `${server.url.href}viewer#/settings/next-session`;
   let chrome: OwnedChrome | undefined;
   let page: DevToolsPage | undefined;
   try {
@@ -172,7 +172,7 @@ const appBundle = () => compileBrowserFixture(`
     await chooseShowWelcome();
     const again = await state();
 
-    expect(opened).toEqual({ hash: '#/settings/loading', entries: opened.entries, flag: 'true', question: null, welcome: false, welcomeFocused: false });
+    expect(opened).toEqual({ hash: '#/settings/next-session', entries: opened.entries, flag: 'true', question: null, welcome: false, welcomeFocused: false });
     expect(asked).toEqual({ ...opened, question: 'Leave without saving? Your 1 unsaved change will be lost.' });
     expect(cancelled).toEqual(opened);
     expect(discarded).toEqual({ hash: '#/', entries: opened.entries + 1, flag: null, question: null, welcome: true, welcomeFocused: true });
