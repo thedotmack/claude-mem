@@ -608,4 +608,30 @@ describe('observer state', () => {
       expect(warnings).toHaveLength(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  it('quarantines valid JSON that is not a chat map', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      writeFileSync(statePath, '[]');
+      const warnings: string[] = [];
+      const state = readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } });
+      expect(state).toEqual({ chats: {} });
+      expect(readdirSync(dir).filter(name => name.startsWith('state.json.corrupt-'))).toHaveLength(1);
+      expect(warnings).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('reads a valid chat map without quarantining it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      const chats = { 'chat-guid': { project: 'imessage-friends-abc123', name: 'Friends' } };
+      writeFileSync(statePath, JSON.stringify({ chats }));
+      const warnings: string[] = [];
+      expect(readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } })).toEqual({ chats });
+      expect(readdirSync(dir)).toEqual(['state.json']);
+      expect(warnings).toHaveLength(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });

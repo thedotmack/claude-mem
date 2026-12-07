@@ -80,25 +80,25 @@ export function projectNameFor(chat: ChatInfo): string {
   return `imessage-${slug}-${shortHash(chat.guid)}`;
 }
 
-export function readState(path: string, log?: SinkLog): StateFile {
+export function readState(path: string, log: SinkLog): StateFile {
   try {
     const parsed = parseJsonWithBom<StateFile>(readFileSync(path, 'utf8'));
-    return parsed && typeof parsed.chats === 'object' && parsed.chats ? parsed : { chats: {} };
-  } catch (error) {
-    quarantineState(path, log);
-    return { chats: {} };
+    if (parsed && typeof parsed.chats === 'object' && parsed.chats) return parsed;
+  } catch {
+    // Unreadable or not JSON: quarantined below, the same as a wrong shape.
   }
+  quarantineState(path, log);
+  return { chats: {} };
 }
 
 /** A chat map that cannot be read is kept as a sidecar instead of being dropped without a trace. */
-function quarantineState(path: string, log?: SinkLog): void {
+function quarantineState(path: string, log: SinkLog): void {
+  const backup = `${path}.corrupt-${Date.now()}`;
   try {
-    if (!existsSync(path)) return;
-    const backup = `${path}.corrupt-${Date.now()}`;
     copyFileSync(path, backup);
-    log?.warn(`iMessage observer state was unreadable; kept a copy at ${backup}`);
-  } catch {
-    // Best effort: the observer still starts with an empty map.
+    log.warn(`iMessage observer state was unreadable; kept a copy at ${backup} and started with an empty chat list.`);
+  } catch (error) {
+    log.warn(`iMessage observer state was unreadable and could not be copied to ${backup} (${error instanceof Error ? error.message : String(error)}); started with an empty chat list.`);
   }
 }
 
