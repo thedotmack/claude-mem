@@ -3,7 +3,7 @@
 import { assistantText } from '../../../../shared/assistant-text.js';
 import { readCappedErrorBody } from '../../../../shared/capped-error-body.js';
 import { fetchWithOpenRouterTokenCompatibility } from '../../../../shared/openrouter-token-compatibility.js';
-import { isTemperatureRejection } from '../../../../shared/temperature-compatibility.js';
+import { endpointRejectsTemperature, isTemperatureRejection, rememberEndpointRejectsTemperature } from '../../../../shared/temperature-compatibility.js';
 import {
   billedTokensAcrossRetry,
   isLengthTruncatedEmptyReply,
@@ -42,6 +42,11 @@ export interface PostAndReadChatCompletionOptions {
   onErrorText?: (status: number, bodyText: string) => void;
 }
 
+function stripTemperature(body: Record<string, unknown>): Record<string, unknown> {
+  const { temperature: _omitted, ...rest } = body;
+  return rest;
+}
+
 export async function postAndReadChatCompletion(
   options: PostAndReadChatCompletionOptions,
 ): Promise<ChatCompletionsServerResponse> {
@@ -57,13 +62,20 @@ export async function postAndReadChatCompletion(
     onErrorText,
   } = options;
 
+  const model = typeof body.model === 'string' ? body.model : undefined;
+  // A fixed-temperature endpoint already rejected this pair earlier in the
+  // process: omit the field up front instead of paying an extra 400 round-trip.
+  const effectiveBody = body.temperature !== undefined && model && endpointRejectsTemperature(apiUrl, model)
+    ? stripTemperature(body)
+    : body;
+
   let response: Response;
   try {
     response = await fetchWithOpenRouterTokenCompatibility(fetchImpl, apiUrl, {
       method: 'POST',
       headers,
       signal,
-    }, body, maxOutputTokens);
+    }, effectiveBody, maxOutputTokens);
   } catch (networkError) {
     const err = networkError instanceof Error ? networkError : new Error(String(networkError));
     throw classifyHttpProviderError({
@@ -74,13 +86,15 @@ export async function postAndReadChatCompletion(
 
   if (!response.ok) {
     const bodyText = await safeReadBody(response, errorLabel, logProvider);
-    if (response.status === 400 && body.temperature !== undefined && isTemperatureRejection(bodyText)) {
-      logger.warn('SDK', `${errorLabel} rejected temperature; resending without it`, {
-        url: apiUrl,
-        ...(typeof body.model === 'string' ? { model: body.model } : {}),
-      });
-      const { temperature: _omitted, ...bodyWithoutTemperature } = body;
-      return postAndReadChatCompletion({ ...options, body: bodyWithoutTemperature });
+    if (response.status === 400 && effectiveBody.temperature !== undefined && isTemperatureRejection(bodyText)) {
+      if (model) {
+        if (rememberEndpointRejectsTemperature(apiUrl, model)) {
+          logger.warn('SDK', `${errorLabel} rejected temperature; resending without it`, { url: apiUrl, model });
+        }
+      } else {
+        logger.warn('SDK', `${errorLabel} rejected temperature; resending without it`, { url: apiUrl });
+      }
+      return postAndReadChatCompletion({ ...options, body: stripTemperature(effectiveBody) });
     }
     onErrorText?.(response.status, bodyText);
     throw classifyHttpProviderError({

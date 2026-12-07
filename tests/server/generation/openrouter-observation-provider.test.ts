@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { OpenRouterObservationProvider } from '../../../src/server/generation/providers/OpenRouterObservationProvider.js';
 import { OpenAICompatObservationProvider } from '../../../src/server/generation/providers/OpenAICompatObservationProvider.js';
+import { resetTemperatureRejectionsForTesting } from '../../../src/shared/temperature-compatibility.js';
 import type { ServerGenerationContext } from '../../../src/server/generation/providers/shared/types.js';
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -66,6 +67,14 @@ function makeContext(): ServerGenerationContext {
 }
 
 describe('OpenRouterObservationProvider parity', () => {
+  beforeEach(() => {
+    resetTemperatureRejectionsForTesting();
+  });
+
+  afterEach(() => {
+    resetTemperatureRejectionsForTesting();
+  });
+
   it('strips leading <think> block before returning rawText', async () => {
     const provider = new OpenRouterObservationProvider({
       apiKey: 'fake',
@@ -117,6 +126,39 @@ describe('OpenRouterObservationProvider parity', () => {
     expect(seenBodies[0].temperature).toBe(0.7);
     expect('temperature' in seenBodies[1]).toBe(false);
     expect(seenBodies[1].top_p).toBe(0.9);
+  });
+
+  it('remembers a temperature rejection across server requests', async () => {
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const provider = new OpenRouterObservationProvider({
+      apiKey: 'fake',
+      model: 'fixed-temp-cached',
+      fetchImpl: async (_input, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        seenBodies.push(body);
+        if ('temperature' in body) {
+          return jsonResponse(400, {
+            error: { message: 'temperature: does not support non-default temperature' },
+          });
+        }
+        return jsonResponse(200, {
+          choices: [{
+            message: { content: '<observation><title>Ok</title></observation>' },
+            finish_reason: 'stop',
+          }],
+        });
+      },
+    });
+
+    const first = await provider.generate(makeContext());
+    const second = await provider.generate(makeContext());
+
+    expect(first.rawText).toBe('<observation><title>Ok</title></observation>');
+    expect(second.rawText).toBe('<observation><title>Ok</title></observation>');
+    expect(seenBodies).toHaveLength(3);
+    expect('temperature' in seenBodies[0]).toBe(true);
+    expect('temperature' in seenBodies[1]).toBe(false);
+    expect('temperature' in seenBodies[2]).toBe(false);
   });
 
   it('shares the one-shot HTTP 400 temperature retry with OpenAICompatObservationProvider', async () => {
