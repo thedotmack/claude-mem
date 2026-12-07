@@ -22,7 +22,11 @@
 import { randomUUID } from 'crypto';
 import type { OpenAICompatReasoningEffort } from '../../ui/provider-options.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
+import {
+  parseChatCompletionsExtraBody,
+  withChatCompletionsExtraBody,
+  withoutReasoningExtraBody,
+} from '../../shared/chat-completions-extra-body.js';
 import { DEFAULT_API_AGENT_LIMITS, type ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { paths } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
@@ -97,7 +101,7 @@ export function resolveSelectedApiProvider(settingsPath: string = paths.settings
 export function resolveApiTarget(settingsPath: string = paths.settings()): ApiTargetResolution {
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
   const provider = String(settings.CLAUDE_MEM_PROVIDER ?? '').trim();
-  const { extraBody, warning } = parseOpenRouterExtraBody(settings.CLAUDE_MEM_API_AGENT_EXTRA_BODY, 'CLAUDE_MEM_API_AGENT_EXTRA_BODY');
+  const { extraBody, warning } = parseChatCompletionsExtraBody(settings.CLAUDE_MEM_API_AGENT_EXTRA_BODY, 'CLAUDE_MEM_API_AGENT_EXTRA_BODY');
   if (warning) logger.warn('WORKER', warning);
   const extra = extraBody ? { extraBody } : {};
   if (OPENROUTER_PROVIDERS.has(provider)) {
@@ -200,8 +204,7 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
   // Fixed-temperature models (claude-haiku-5-5) 400 on any explicit value; the observer remembers that per endpoint+model.
   let includeTemperature = !endpointRejectsTemperature(target.url, model);
   // A legacy extra-body value must not overwrite the typed setting or restore it on a compatibility resend.
-  const extraBody = { ...target.extraBody };
-  if (target.reasoningEffort) delete extraBody.reasoning_effort;
+  const extraBody = target.reasoningEffort ? withoutReasoningExtraBody(target.extraBody) : target.extraBody;
   let useMaxCompletionTokens = false;
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -224,7 +227,7 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
     timeout: false,
     headers,
     // The extra body never sets reasoning or response_format (plainText: true): the retries below resend without them.
-    body: JSON.stringify(withOpenRouterExtraBody({
+    body: JSON.stringify(withChatCompletionsExtraBody({
       model,
       stream: false,
       ...(includeTemperature ? { temperature: TEMPERATURE } : {}),
