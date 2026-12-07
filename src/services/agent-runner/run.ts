@@ -37,7 +37,7 @@
  */
 
 import { randomBytes, randomUUID } from 'crypto';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { dirname, isAbsolute, join, relative, resolve } from 'path';
 import { query, type CanUseTool, type Options, type SdkPluginConfig } from '@anthropic-ai/claude-agent-sdk';
@@ -46,7 +46,7 @@ import { readOpenCodeHostConfig } from '../../shared/opencode-host-config.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { logger } from '../../utils/logger.js';
 import { runtimeReadRoots } from './runtime-read-roots.js';
-import { cutOutputText, detectUsableAgents, GEMINI_NO_MCP_SERVERS, runCommand, type CommandResult, type UsableAgent, type UsableAgentId } from './detect.js';
+import { cutOutputText, detectUsableAgents, GEMINI_NO_MCP_SERVERS, MAX_STREAM_CHARS, runCommand, type CommandResult, type UsableAgent, type UsableAgentId } from './detect.js';
 import { isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import type { ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { ApiProviderError, askApiTarget, resolveApiTarget } from './api-agent.js';
@@ -300,6 +300,21 @@ export function codexModelForLogin(step: StepModel | undefined, env: NodeJS.Proc
   return { model: namesake.slug, ...(keepsEffort ? { reasoningEffort: step.reasoningEffort } : {}) };
 }
 
+/**
+ * Codex writes its final message to the `-o` file. The read gets the same ceiling as the CLI streams, MAX_STREAM_CHARS
+ * (measured; see detect.ts): a UTF-8 byte count is never below its character count, and the measured `codex exec`
+ * final-message peak of 23,926 characters sits far under it. Above it the read fails loudly instead of loading the file.
+ */
+export const MAX_ANSWER_FILE_BYTES = MAX_STREAM_CHARS;
+
+export function readAnswerFileBounded(path: string, maxBytes = MAX_ANSWER_FILE_BYTES): string {
+  const { size } = statSync(path);
+  if (size > maxBytes) {
+    throw new Error(`Codex answer file is ${size} bytes, above the ${maxBytes}-byte cap`);
+  }
+  return readFileSync(path, 'utf8');
+}
+
 function codexAsk(agent: TaskAgent, task: AgentTask, dependencies: AgentRunnerDependencies): AskAgent {
   return async (prompt, models, answerSchema) => {
     const env = await dependencies.buildEnv(agent.id);
@@ -332,7 +347,7 @@ function codexAsk(agent: TaskAgent, task: AgentTask, dependencies: AgentRunnerDe
         }
         throw failure('codex exec', result);
       }
-      return readFileSync(answerPath, 'utf8');
+      return readAnswerFileBounded(answerPath);
     } finally {
       rmSync(answerPath, { force: true });
       if (schemaPath) rmSync(schemaPath, { force: true });
