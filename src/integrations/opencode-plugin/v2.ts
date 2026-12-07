@@ -261,10 +261,15 @@ async function waitForTrackedCall(
   }
 }
 
-/** Literal top-level `properties` only; an opaque schema yields no declared set. */
+/**
+ * Literal top-level `properties` only; an opaque schema yields no declared set.
+ * The host's Effect Schema form goes through `normalizeSchema` first, like the
+ * error guidance, so it is read the same way as a JSON Schema.
+ */
 function declaredKeys(schema: unknown): Set<string> | undefined {
-  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return undefined;
-  const properties = (schema as { properties?: unknown }).properties;
+  const normalized = normalizeSchema(schema);
+  if (!normalized || typeof normalized !== "object" || Array.isArray(normalized)) return undefined;
+  const properties = (normalized as { properties?: unknown }).properties;
   if (!properties || typeof properties !== "object" || Array.isArray(properties)) return undefined;
   return new Set(Object.keys(properties));
 }

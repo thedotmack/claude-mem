@@ -1517,6 +1517,31 @@ describe("OpenCode V2 dropped arguments", () => {
     expect(warnText()).not.toContain("two");
   });
 
+  it("names a dropped key when the host hands an Effect Schema instead of a JSON Schema", async () => {
+    // OpenCode 2.4.4 passes `info.input` as an Effect Schema constructor; the
+    // literal shape lives under `ast.propertySignatures`.
+    const effectSchema = Object.assign(() => {}, {
+      ast: {
+        _tag: "Objects",
+        propertySignatures: [
+          { name: "list", type: { _tag: "String" } },
+          { name: "fields", type: { _tag: "Objects", propertySignatures: [], indexSignatures: [] } },
+        ],
+        indexSignatures: [],
+      },
+    });
+    const host = await start();
+    sendCalled(host, { list: "probe", fields: { task: "one" }, items: [{ task: "two" }] });
+    const event = afterEvent({ info: { name: "work_state_write", input: effectSchema } });
+    await host.call("tool.execute.after", event);
+
+    expect(event.result.content[0]).toEqual({
+      type: "text",
+      text: "Ignored unknown argument(s): items",
+    });
+    expect(warnText()).not.toContain("two");
+  });
+
   it("leaves a successful call untouched when nothing was dropped", async () => {
     const host = await start();
     sendCalled(host, { list: "probe", fields: { task: "one" } });
