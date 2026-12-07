@@ -75,7 +75,10 @@ export const jevFocusJudge = (client) => ({ name: 'jev', pick: (request, areas) 
 
 /** The focus judge this install can use (Jev on a CMEM Pro or OpenRouter install), or null: the agent places alone. */
 export function configuredFocusJudge(settingsPath = USER_SETTINGS_PATH) {
-  const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
+  const client = jevClientFromSettings(
+    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
+    { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
+  );
   return client ? jevFocusJudge(client) : null;
 }
 
