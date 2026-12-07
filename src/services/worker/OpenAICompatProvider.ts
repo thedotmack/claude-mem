@@ -110,6 +110,7 @@ import {
   type ProviderQueryResult,
 } from './OpenAICompatibleProvider.js';
 import {
+  chatObserverUsage,
   extractPromptCacheUsage,
   type OpenAICompatUsagePayload,
 } from './observer-usage.js';
@@ -1286,6 +1287,7 @@ function noteFailoverTargetSwitch(primary: OpenAICompatConfig, selected: OpenAIC
 export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatConfig> {
   protected readonly providerName = 'OpenAI-compatible';
   protected readonly syntheticIdPrefix = 'openai-compat';
+  protected readonly observerUsageProvider = 'openai-compatible';
   // Match OpenRouter: forward the empty batch so the parser/recovery path sees
   // it, rather than dropping it the way Gemini does.
   protected readonly forwardEmptyMessageResponse = true;
@@ -1643,7 +1645,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
                 signal,
                 perAttemptTimeoutMs,
                 paidSendBudget,
-                label?.sessionId,
+                label,
               );
             },
           ),
@@ -1714,6 +1716,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     liveness: StreamLiveness | null,
     sessionId: string | undefined,
     reasoning: CompatReasoningBody | undefined,
+    onUsage: ObserverRequestLabel['onUsage'],
     forceReasoningOff: boolean = false,
   ): Promise<ChatCompletionExchange> {
     const label = config.preset.label;
@@ -1751,6 +1754,7 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       signal: attemptSignal,
       liveness,
       label,
+      onBilledFailure: (usage, model) => onUsage?.(chatObserverUsage(usage), model || config.model),
       classify: (input) => classifyOpenAICompatError({ ...input, endpointLabel: label, requestUrl: config.apiUrl, hostChosenModel: hostChosenModelOfRequest(config), sessionEndpointProvider: config.sessionEndpointProvider, summaryTurn: config.summaryTurn }),
     });
     let omitReasoning = initialOmitReasoning;
@@ -1813,10 +1817,10 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
     signal?: AbortSignal,
     perAttemptTimeoutMs?: number,
     paidSendBudget?: PaidSendBudget,
-    /** anonymousSessionId() of the observed session, for preset.sessionHeader. */
-    sessionId?: string,
+    requestLabel?: ObserverRequestLabel,
   ): Promise<ProviderQueryResult> {
     const messages = this.conversationToOpenAIMessages(history);
+    const sessionId = requestLabel?.sessionId;
     const label = config.preset.label;
     const clientAttemptId = paidSendBudget?.clientAttemptId ?? randomUUID();
     const maxOutputTokens = resolveObserverMaxOutputTokens();
@@ -1843,13 +1847,13 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
       ? resolveStreamLiveness(perAttemptTimeoutMs, this.streamIdleTimeoutMs ?? resolveStreamIdleTimeoutMs())
       : null;
     let data = await withRetry<ChatCompletionResponse>(async (attemptSignal) => {
-      const exchange = await this.requestChatCompletion(config, apiKey, messages, maxOutputTokens, clientAttemptId, attemptSignal, liveness, sessionId, reasoning);
+      const exchange = await this.requestChatCompletion(config, apiKey, messages, maxOutputTokens, clientAttemptId, attemptSignal, liveness, sessionId, reasoning, requestLabel?.onUsage);
       const responseData = exchange.body as ChatCompletionResponse;
 
       // Some gateways report failure in a 200 body (the case #3263 hit through
       // OpenRouter). Treat it exactly like the equivalent HTTP status.
       if (responseData.error) {
-        throw classifyOpenAICompatError({
+        const failure = classifyOpenAICompatError({
           status: exchange.status,
           bodyText: JSON.stringify(responseData),
           headers: exchange.headers,
@@ -1858,8 +1862,13 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
           hostChosenModel: hostChosenModelOfRequest(config),
           sessionEndpointProvider: config.sessionEndpointProvider,
         });
+        if (failure.paidSendOutcome === 'output_failure') {
+          requestLabel?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || config.model);
+        }
+        throw failure;
       }
 
+      requestLabel?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || config.model);
       return responseData;
     }, {
       label: `${label} ${config.model}`,
@@ -1918,11 +1927,11 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
         try {
           const retrySignal = deadline?.signal ?? signal ?? new AbortController().signal;
           const exchange = await this.requestChatCompletion(
-            config, apiKey, messages, maxOutputTokens, clientAttemptId, retrySignal, liveness, sessionId, reasoningOff, true,
+            config, apiKey, messages, maxOutputTokens, clientAttemptId, retrySignal, liveness, sessionId, reasoningOff, requestLabel?.onUsage, true,
           );
           const retryData = exchange.body as ChatCompletionResponse;
           if (retryData.error) {
-            throw classifyOpenAICompatError({
+            const failure = classifyOpenAICompatError({
               status: exchange.status,
               bodyText: JSON.stringify(retryData),
               headers: exchange.headers,
@@ -1931,7 +1940,12 @@ export class OpenAICompatProvider extends OpenAICompatibleProvider<OpenAICompatC
               hostChosenModel: hostChosenModelOfRequest(config),
               sessionEndpointProvider: config.sessionEndpointProvider,
             });
+            if (failure.paidSendOutcome === 'output_failure') {
+              requestLabel?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || config.model);
+            }
+            throw failure;
           }
+          requestLabel?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || config.model);
           data = withCombinedCompatUsage(firstUsage, retryData);
           choice = data.choices?.[0];
           content = stripLeadingThinkBlock(assistantText(choice?.message?.content));

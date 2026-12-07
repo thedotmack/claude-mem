@@ -348,4 +348,8 @@ export const settingsKo: Record<string, string> = {
   "Images not kept": "이미지 보관 안 함",
   "Unavailable with the hosted claude-mem observer.": "호스팅된 claude-mem 관찰기에서는 사용할 수 없습니다.",
   "Could not refresh settings details. Showing the last loaded details.": "설정 세부 정보를 새로 고치지 못했습니다. 마지막으로 불러온 정보를 표시합니다.",
+  "Summarize long tool outputs": "긴 도구 출력 요약",
+  "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "제공업체가 긴 도구 출력을 요약하는 경우 이 옵션을 끄면 추가 호출을 건너뛰고 출력을 잘라내므로 일부 세부 정보가 사라집니다.",
+  "Tools excluded from recording": "기록에서 제외할 도구",
+  "Enter tool names separated by commas.": "도구 이름을 쉼표로 구분해 입력하세요.",
 };

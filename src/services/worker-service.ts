@@ -44,6 +44,7 @@ import { isHookStdoutClosed } from '../shared/hook-io.js';
 import { ChromaMcpManager } from './sync/ChromaMcpManager.js';
 import { ChromaSync } from './sync/ChromaSync.js';
 import { openConfiguredSqliteDatabase } from './sqlite/connection.js';
+import { pruneExpiredObserverCallUsage } from './sqlite/observer-usage-store.js';
 import { configureSupervisorSignalHandlers, getSupervisor, startSupervisor } from '../supervisor/index.js';
 import { sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { isPidAlive, setRegistryDegradedReporter } from '../supervisor/process-registry.js';
@@ -228,6 +229,7 @@ import { MediaRoutes } from './worker/http/routes/MediaRoutes.js';
 import { AdvisorRoutes } from './worker/http/routes/AdvisorRoutes.js';
 import { WorkStateRoutes } from './worker/http/routes/WorkStateRoutes.js';
 import { SearchRoutes } from './worker/http/routes/SearchRoutes.js';
+import { ObserverUsageRoutes } from './worker/http/routes/ObserverUsageRoutes.js';
 import { SettingsRoutes } from './worker/http/routes/SettingsRoutes.js';
 import { LogsRoutes } from './worker/http/routes/LogsRoutes.js';
 import { MessagesTelemetryRoutes } from './worker/http/routes/MessagesTelemetryRoutes.js';
@@ -370,7 +372,7 @@ export class WorkerService implements WorkerRef {
   private isShuttingDown: boolean = false;
   private bootWatchdog: ReturnType<typeof setTimeout> | null = null;
   private pendingSessionResumeTimer: ReturnType<typeof setInterval> | null = null;
-  private logRetentionTimer: ReturnType<typeof setTimeout> | null = null;
+  private dailyRetentionTimer: ReturnType<typeof setTimeout> | null = null;
   private pluginCachePruneTimer: ReturnType<typeof setTimeout> | null = null;
   private pluginCachePruneInFlight = false;
   private autoUpdateTimer: ReturnType<typeof setTimeout> | null = null;
@@ -643,20 +645,23 @@ export class WorkerService implements WorkerRef {
   }
 
   /**
-   * Daily log retention (CLAUDE_MEM_LOG_RETENTION_DAYS). The first sweep waits
+   * Daily retention for logs and observer usage. The first sweep waits
    * 5 minutes, like BackupManager's first snapshot, so deleting a backlog of
    * old logs never competes with boot; then it runs once a day, because the
    * daemon can stay up for weeks and a start-only prune would never run for
    * it. Only the worker prunes; hooks and the MCP server never pay for it.
-   * Settings are re-read each sweep, and a failing sweep never reaches the
-   * worker: retention is housekeeping.
+   * The log sweep re-reads its retention setting and walks files asynchronously.
    */
-  private startLogRetention(): void {
-    if (this.logRetentionTimer != null || this.isShuttingDown) return;
-    // The sweep is async (fs/promises) so a large backlog never blocks the
-    // event loop that serves health checks and hook requests.
+  private startDailyRetention(): void {
+    if (this.dailyRetentionTimer != null || this.isShuttingDown) return;
     const sweep = async (): Promise<void> => {
       if (this.isShuttingDown) return;
+      try {
+        pruneExpiredObserverCallUsage(this.dbManager.getSessionStore().db, Date.now());
+      } catch (error) {
+        logger.warn('DB', 'Observer usage retention sweep failed', {},
+          error instanceof Error ? error : new Error(String(error)));
+      }
       try {
         const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
         await pruneOldLogs(paths.logsDir(), parseRetentionDays(settings.CLAUDE_MEM_LOG_RETENTION_DAYS));
@@ -665,23 +670,23 @@ export class WorkerService implements WorkerRef {
           error instanceof Error ? error : new Error(String(error)));
       }
     };
-    this.logRetentionTimer = setTimeout(() => {
+    this.dailyRetentionTimer = setTimeout(() => {
       void sweep();
       if (this.isShuttingDown) return;
-      this.logRetentionTimer = setInterval(() => void sweep(), 24 * 60 * 60 * 1000);
-      this.logRetentionTimer.unref?.();
+      this.dailyRetentionTimer = setInterval(() => void sweep(), 24 * 60 * 60 * 1000);
+      this.dailyRetentionTimer.unref?.();
     }, 5 * 60_000);
-    this.logRetentionTimer.unref?.();
+    this.dailyRetentionTimer.unref?.();
   }
 
-  private stopLogRetention(): void {
+  private stopDailyRetention(): void {
     // `!= null`: lifecycle tests build the worker with Object.create, where the
     // field initializer never ran and the timer is undefined, not null.
-    if (this.logRetentionTimer != null) {
+    if (this.dailyRetentionTimer != null) {
       // clearTimeout and clearInterval share one id space in Node and Bun.
-      clearTimeout(this.logRetentionTimer);
-      clearInterval(this.logRetentionTimer);
-      this.logRetentionTimer = null;
+      clearTimeout(this.dailyRetentionTimer);
+      clearInterval(this.dailyRetentionTimer);
+      this.dailyRetentionTimer = null;
     }
   }
 
@@ -920,7 +925,7 @@ export class WorkerService implements WorkerRef {
   }
 
   private stopAutoUpdateTimer(): void {
-    // `!= null` and both clears: the same reasons as stopLogRetention.
+    // `!= null` and both clears: the same reasons as stopDailyRetention.
     if (this.autoUpdateTimer != null) {
       clearTimeout(this.autoUpdateTimer);
       clearInterval(this.autoUpdateTimer);
@@ -1018,6 +1023,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new AdvisorRoutes(this.dbManager));
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
+    this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
     this.server.registerRoutes(new LogsRoutes());
     this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
@@ -1593,7 +1599,7 @@ export class WorkerService implements WorkerRef {
       // null when disabled — DatabaseManager gates construction). First run
       // lands ~5 minutes after start, then every backup interval.
       this.dbManager.getBackupManager()?.start();
-      this.startLogRetention();
+      this.startDailyRetention();
       this.startPluginCachePrune();
 
       const mcpServerPath = path.join(__dirname, 'mcp-server.cjs');
@@ -1778,7 +1784,7 @@ export class WorkerService implements WorkerRef {
         this.sharedWorkSync?.close();
         this.sharedWorkSync = null;
         this.stopPendingSessionResume();
-        this.stopLogRetention();
+        this.stopDailyRetention();
         this.stopPluginCachePrune();
         this.stopAutoUpdateTimer();
         this.hookSpoolDrainer.stop();

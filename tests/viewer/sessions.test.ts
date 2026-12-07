@@ -88,6 +88,9 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
       expect(correctedSettingsHash(`#/settings/${old}`)).toBe(settingsHash(group));
     }
     for (const section of SETTINGS_SECTIONS) expect(correctedSettingsHash(settingsHash(section))).toBeNull();
+    expect(correctedSettingsHash(settingsHash('record-and-summarize', 'CLAUDE_MEM_PROVIDER'))).toBeNull();
+    // An older category keeps the field it names.
+    expect(correctedSettingsHash('#/settings/provider?setting=CLAUDE_MEM_PROVIDER')).toBe(settingsHash('record-and-summarize', 'CLAUDE_MEM_PROVIDER'));
     for (const hash of [settingsHash(), timelineHash(), sessionsHash(), contextPreviewHash(), logsHash()]) expect(correctedSettingsHash(hash)).toBeNull();
   });
 
@@ -95,6 +98,7 @@ describe('view routes (design pass Phase 11: every Memory page has its own addre
     const routes: ViewRoute[] = [
       { view: 'timeline', find: null }, { view: 'timeline', find: 'a/b & c' }, { view: 'sessions' },
       { view: 'session', session: { platformSource: 'codex', contentSessionId: 'x y' } },
+      { view: 'settings', section: 'record-and-summarize', setting: 'CLAUDE_MEM_PROVIDER' },
       ...SETTINGS_SECTIONS.map(section => ({ view: 'settings', section }) as const), { view: 'context-preview' }, { view: 'logs' },
     ];
     for (const route of routes) expect(parseViewRoute(routeHash(route))).toEqual(route);

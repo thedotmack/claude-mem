@@ -3,7 +3,7 @@ export { CODEX_REASONING_EFFORTS, isCodexReasoningEffort } from '../../ui/provid
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
-import { OpenAICompatibleProvider, type ProviderQueryResult } from './OpenAICompatibleProvider.js';
+import { OpenAICompatibleProvider, type ObserverRequestLabel, type ProviderQueryResult } from './OpenAICompatibleProvider.js';
 import {
   CODEX_ISOLATION_UNATTESTED_CODE,
   CODEX_MALFORMED_OUTPUT_CODE,
@@ -272,6 +272,9 @@ function publishCodexFailure(error: ClassifiedProviderError): void {
 export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
   protected readonly providerName = 'Codex';
   protected readonly syntheticIdPrefix = 'codex';
+  protected readonly observerUsageProvider = 'codex';
+
+  protected observerUsageBilling() { return 'subscription' as const; }
   protected readonly forwardEmptyMessageResponse = true;
   /** Per session: app-server faults since its last served request (see query). */
   private readonly serverFaultsBySession = new Map<number, number>();
@@ -364,6 +367,7 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     signal?: AbortSignal,
     perAttemptTimeoutMs?: number,
     paidSendBudget?: PaidSendBudget,
+    label?: ObserverRequestLabel,
   ): Promise<ProviderQueryResult> {
     const abortSignal = config.signal && signal
       ? AbortSignal.any([config.signal, signal])
@@ -387,7 +391,7 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     }
     let result: CodexAppServerTurnResult;
     try {
-      result = await this.runTurnWithRetry(prompt, config, timeoutMs, abortSignal, paidSendBudget);
+      result = await this.runTurnWithRetry(prompt, config, timeoutMs, abortSignal, paidSendBudget, label?.onUsage);
     } catch (error) {
       this.noteServerFault(error, config.sessionDbId);
       // A completed turn with no agent message, or with malformed structured
@@ -435,6 +439,7 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
     timeoutMs: number,
     abortSignal: AbortSignal | undefined,
     paidSendBudget: PaidSendBudget | undefined,
+    onUsage: ObserverRequestLabel['onUsage'],
   ): Promise<CodexAppServerTurnResult> {
     return this.appServer.withClient((client, admittedSignal) => withRetry(async attemptSignal => {
       try {
@@ -444,6 +449,7 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
           reasoningEffort: config.reasoningEffort,
           timeoutMs,
           prompt,
+          onUsage,
           signal: attemptSignal,
           // Rechecked after the wait for the serialized app-server: the request
           // this one queued behind may have found setup broken or armed the

@@ -38,7 +38,8 @@ import { buildHardenedSdkOptions, resolveObserverThinkingOption } from '../../sd
 import { describeObserverOutputShape, formatEmptyOutputReason } from '../../sdk/output-classifier.js';
 import { ClassifiedProviderError, isClassified } from './provider-errors.js';
 import { resolveSummaryTierModel, resolveTierAlias } from './model-aliases.js';
-import { accumulateClaudeUsage, observerUsageLogFields } from './observer-usage.js';
+import { accumulateClaudeUsage, normalizeObserverCallUsage, observerCallRecorder, observerUsageLogFields, type ClaudeUsageSample } from './observer-usage.js';
+import { claudeCloudBackendOf } from '../../shared/observed-billing.js';
 import {
   shouldRecycleConversation,
   describeGenerationUsage,
@@ -341,6 +342,137 @@ export function observerCredentialOf(spawnEnv: Record<string, string | undefined
 /** Model name the Claude Code CLI puts on assistant messages it writes itself, such as an API error notice. */
 const SYNTHETIC_ASSISTANT_MODEL = '<synthetic>';
 
+type ClaudeCallFrame = { id?: string; model?: string; usage?: ClaudeUsageSample };
+const CLAUDE_USAGE_FIELDS = [
+  'input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens',
+] as const;
+
+/**
+ * Assistant frames may repeat while streaming; result.usage is per turn.
+ * Accounting is a local receipt: add() and finish() never throw, so a failure
+ * here cannot replace the turn's own error or skip the cleanup that follows
+ * them in the providers' finally blocks.
+ */
+function collectClaudeTurnUsage(record: ReturnType<typeof observerCallRecorder>) {
+  const calls = new Map<string, ClaudeCallFrame>();
+  let unidentifiedFrames = 0;
+  let unidentified: ClaudeCallFrame | undefined;
+  let sawSynthetic = false;
+
+  function mergeUsage(prior?: ClaudeUsageSample, latest?: ClaudeUsageSample): ClaudeUsageSample {
+    const merged = { ...prior };
+    for (const field of CLAUDE_USAGE_FIELDS) {
+      if (latest?.[field] != null) merged[field] = latest[field];
+    }
+    if (latest?.cache_creation !== undefined) merged.cache_creation = latest.cache_creation;
+    return merged;
+  }
+
+  function addFrame(frame: ClaudeCallFrame): void {
+    if (frame.model === SYNTHETIC_ASSISTANT_MODEL) {
+      sawSynthetic = true;
+      return;
+    }
+    if (frame.id) {
+      const prior = calls.get(frame.id);
+      calls.set(frame.id, {
+        model: frame.model || prior?.model,
+        usage: mergeUsage(prior?.usage, frame.usage),
+      });
+    } else {
+      unidentifiedFrames++;
+      unidentified = frame;
+    }
+  }
+
+  function recordTurn(usage?: ClaudeUsageSample, succeeded = false): void {
+    const observed = [...calls.values()];
+    const finalized = succeeded && usage?.output_tokens != null;
+    const reported = (sample?: ClaudeUsageSample) =>
+      CLAUDE_USAGE_FIELDS.some(field => (sample?.[field] ?? 0) > 0);
+    const mixedFrames = unidentifiedFrames > 0 && observed.length > 0;
+
+    if (observed.length <= 1 && !(mixedFrames && usage)) {
+      const frame = observed[0] ?? unidentified;
+      const ambiguous = unidentifiedFrames > 0 || observed.length === 0;
+      const snapshot = mergeUsage(frame?.usage, usage);
+      if ((succeeded && (frame || !sawSynthetic)) || reported(snapshot)) {
+        const normalized = normalizeObserverCallUsage(snapshot, 'disjoint-input');
+        record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && !ambiguous && finalized }, frame?.model);
+      }
+    } else {
+      // Opaque frames could duplicate a known reply. Only the finalized
+      // usage establishes additional tokens, and it cannot assign a model.
+      let reconciled = true;
+      const observedTotals: ClaudeUsageSample = {};
+      const remainder: ClaudeUsageSample = {};
+      for (const field of CLAUDE_USAGE_FIELDS) {
+        const missing = observed.filter(call => call.usage?.[field] == null);
+        const known = observed.reduce((sum, call) => sum + (call.usage?.[field] ?? 0), 0);
+        observedTotals[field] = known;
+        const final = usage?.[field];
+        if (final == null) continue;
+        if (mixedFrames && final >= known) {
+          remainder[field] = final - known;
+        } else if (!mixedFrames && missing.length === 1 && final >= known) {
+          missing[0].usage = { ...missing[0].usage, [field]: final - known };
+        } else if (final !== known) {
+          reconciled = false;
+        }
+      }
+      if (!reconciled) {
+        // Final totals replace provisional counts without assigning them to a model.
+        const normalized = normalizeObserverCallUsage(mergeUsage(observedTotals, usage), 'disjoint-input');
+        record({ ...normalized, hasReportedUsage: false, callCount: observed.length }, null);
+      } else {
+        const attributed = !mixedFrames || CLAUDE_USAGE_FIELDS.every(field => remainder[field] === 0);
+        for (const frame of observed) {
+          if (!succeeded && !reported(frame.usage)) continue;
+          const normalized = normalizeObserverCallUsage(frame.usage ?? {}, 'disjoint-input');
+          record({ ...normalized, hasReportedUsage: normalized.hasReportedUsage && finalized && attributed }, frame.model);
+        }
+        if (reported(remainder)) {
+          const normalized = normalizeObserverCallUsage(remainder, 'disjoint-input');
+          record({ ...normalized, hasReportedUsage: false }, null);
+        }
+      }
+    }
+  }
+
+  function warnAccountingFailure(step: 'add' | 'finish', error: unknown): void {
+    logger.warn('SDK', `Could not account observer usage (${step})`, {},
+      error instanceof Error ? error : new Error(String(error)));
+  }
+
+  return {
+    add(frame: ClaudeCallFrame): void {
+      try {
+        addFrame(frame);
+      } catch (error) {
+        warnAccountingFailure('add', error);
+      }
+    },
+    finish(usage?: ClaudeUsageSample, succeeded = false): void {
+      try {
+        recordTurn(usage, succeeded);
+      } catch (error) {
+        warnAccountingFailure('finish', error);
+      } finally {
+        calls.clear();
+        unidentified = undefined;
+        unidentifiedFrames = 0;
+        sawSynthetic = false;
+      }
+    },
+  };
+}
+
+function claudeUsageBilling(env: Record<string, string | undefined>) {
+  if (env.ANTHROPIC_BASE_URL || claudeCloudBackendOf(env)) return 'unknown' as const;
+  const credential = observerCredentialOf(env);
+  return credential === 'api-key' ? 'api' as const : credential ?? 'unknown';
+}
+
 export class ClaudeProvider {
   private dbManager: DatabaseManager;
   private sessionManager: SessionManager;
@@ -475,6 +607,7 @@ export class ClaudeProvider {
     // broken stream, so the catch below leaves it to the runner, which books
     // it in observer health.
     let responseProcessingThrew = false;
+    let turnUsage: ReturnType<typeof collectClaudeTurnUsage> | undefined;
     try {
       session.unusableClaudeLoginReason = null;
       const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
@@ -482,6 +615,10 @@ export class ClaudeProvider {
         onUnusableLogin: reason => { session.unusableClaudeLoginReason = reason; },
       }));
       session.observerAuth = observerCredentialOf(isolatedEnv);
+      turnUsage = collectClaudeTurnUsage(observerCallRecorder(() => this.dbManager.getSessionStore().db, {
+        sessionDbId: session.sessionDbId, provider: 'claude',
+        billing: claudeUsageBilling(isolatedEnv), model: modelId || null,
+      }));
       // A quota-fallback run is labelled by what it actually bills: the quota
       // guard protects a login it runs on, and never pauses a key.
       const authMethod = !session.claudeAuthOverride ? getAuthMethodDescription()
@@ -705,6 +842,7 @@ export class ClaudeProvider {
           const responseSize = textContent.length;
 
           const usage = message.message.usage;
+          if (!message.error || message.message.model === SYNTHETIC_ASSISTANT_MODEL) turnUsage.add(message.message);
           if (usage) {
             accumulateClaudeUsage(session, usage);
             if (computeFullContextTokens(usage) > 0) turnReportedInput = true;
@@ -818,12 +956,8 @@ export class ClaudeProvider {
           // between consecutive results. The assistant message's
           // usage.output_tokens is an early-streaming placeholder and must
           // never feed telemetry.
-          const resultUsage = (message as any).usage as {
-            input_tokens?: number;
-            cache_creation_input_tokens?: number;
-            cache_read_input_tokens?: number;
-            output_tokens?: number;
-          } | undefined;
+          const resultUsage: ClaudeUsageSample | undefined = message.usage;
+          turnUsage.finish(resultUsage, !message.is_error && message.subtype === 'success');
           // What this turn actually read feeds the generation budget (#2957):
           // the proxy history misses the SDK's system prompt and tool schemas.
           // An init turn's reading is not kept, so a budget smaller than the
@@ -1071,6 +1205,7 @@ export class ClaudeProvider {
     } finally {
       // Whatever ended the stream (throw, quota break, abort), nothing will
       // answer the feed's last prompt any more.
+      turnUsage?.finish();
       pacer.close();
       // Safety net for paths where the SDK never invoked the spawn factory;
       // a leaked reservation would occupy an agent slot until worker restart.
@@ -1151,6 +1286,7 @@ export class ClaudeProvider {
        * non-condense callers such as the Telegram wrap-up.
        */
       includePartialMessages?: boolean;
+      recordFieldCompressionUsage?: boolean;
       /**
        * Separate streaming hard caps for the condense call (#6503). When either
        * budget is exceeded while streaming, the child is signaled directly and
@@ -1165,6 +1301,12 @@ export class ClaudeProvider {
     claudePath: string,
   ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens' } | null> {
     const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, { standIn: context.standIn }));
+    const turnUsage = context.recordFieldCompressionUsage
+      ? collectClaudeTurnUsage(observerCallRecorder(() => this.dbManager.getSessionStore().db, {
+        sessionDbId: context.sessionDbId, provider: 'claude',
+        billing: claudeUsageBilling(isolatedEnv), model: modelId || null,
+      }))
+      : undefined;
     const controller = new AbortController();
     const abort = () => controller.abort();
     const signals = context.signals ?? [];
@@ -1251,7 +1393,13 @@ export class ClaudeProvider {
             }
           }
           if (message.type === 'stream_event') {
-            const event = (message as any).event;
+            const { event } = message;
+            if (event?.type === 'message_start') {
+              const { id, model, usage } = event.message;
+              // Keep the provider's input counts if a cap stops the stream
+              // before the complete assistant frame. Output is still provisional.
+              turnUsage?.add({ id, model, usage: { ...usage, output_tokens: undefined } });
+            }
             if (
               event?.type === 'content_block_delta' &&
               event.delta?.type === 'text_delta' &&
@@ -1266,15 +1414,18 @@ export class ClaudeProvider {
             }
           }
           if (message.type === 'assistant') {
+            const synthetic = message.message.model === SYNTHETIC_ASSISTANT_MODEL;
+            if (!message.error || synthetic) turnUsage?.add(message.message);
             // The CLI's own notices come as assistant messages from the '<synthetic>'
             // model. They are never model text: not condensed text, not a wrap-up.
-            if ((message as any).message.model === SYNTHETIC_ASSISTANT_MODEL) continue;
+            if (synthetic) continue;
             const content = (message as any).message.content;
             out += Array.isArray(content)
               ? content.filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n')
               : typeof content === 'string' ? content : '';
           }
           if (message.type === 'result') {
+            turnUsage?.finish(message.usage, !message.is_error && message.subtype === 'success');
             // Assistant text can be an API error or a partial answer. Only the
             // terminal result makes it a usable compression/wrap-up response.
             if (message.is_error || message.subtype !== 'success') {
@@ -1301,6 +1452,7 @@ export class ClaudeProvider {
       if (!completed) throw new Error('Claude standalone prompt ended without a result');
       return out ? { text: out, stopReason: 'end_turn' } : null;
     } finally {
+      turnUsage?.finish();
       for (const source of signals) source.removeEventListener('abort', abort);
     }
   }
@@ -1339,6 +1491,7 @@ export class ClaudeProvider {
         thinkingStripped: session.observerThinkingStripped,
         standIn: session.claudeAuthOverride ?? undefined,
         includePartialMessages: true,
+        recordFieldCompressionUsage: true,
         streamBudgets: {
           maxThinkingTokens: resolveFieldCondenseMaxThinkingTokens(),
           maxReplyChars: resolveFieldCondenseMaxReplyChars(),

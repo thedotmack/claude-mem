@@ -348,4 +348,8 @@ export const settingsZh: Record<string, string> = {
   "Images not kept": "不保留图像",
   "Unavailable with the hosted claude-mem observer.": "使用托管的 claude-mem 观察器时不可用。",
   "Could not refresh settings details. Showing the last loaded details.": "无法刷新设置详情。当前显示上次加载的详情。",
+  "Summarize long tool outputs": "总结过长的工具输出",
+  "For providers that summarize long tool outputs, turning this off skips the extra call and cuts those outputs, losing some details.": "如果当前提供商会总结过长的工具输出，关闭此项会跳过额外的调用并截断这些输出，从而丢失部分细节。",
+  "Tools excluded from recording": "不生成记录的工具",
+  "Enter tool names separated by commas.": "输入工具名称，用逗号分隔。",
 };

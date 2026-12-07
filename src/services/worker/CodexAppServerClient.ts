@@ -1,3 +1,4 @@
+import type { ObserverUsageSample } from './observer-usage.js';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import {
   chmodSync,
@@ -132,6 +133,7 @@ export interface CodexAppServerTurnOptions {
   prompt: string;
   timeoutMs: number;
   signal?: AbortSignal;
+  onUsage?: (sample: ObserverUsageSample, servedModel: string | undefined) => void;
   /** Recheck caller-owned admission after waiting in the serialized queue. */
   beforeSend?: () => void;
   /** Publish admission failures before releasing the queue to the next caller. */
@@ -465,7 +467,7 @@ function tokenNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function normalizeUsage(usage: JsonObject | null): Omit<CodexAppServerTurnResult, 'content'> {
+function normalizeUsage(usage: JsonObject | null): ObserverUsageSample {
   if (!usage) return {};
 
   const total = isObject(usage.total) ? usage.total : usage;
@@ -473,12 +475,12 @@ function normalizeUsage(usage: JsonObject | null): Omit<CodexAppServerTurnResult
   // breakdowns. Adding those details again inflates usage and context size.
   const inputTokens = tokenNumber(total.inputTokens ?? total.input_tokens);
   const outputTokens = tokenNumber(total.outputTokens ?? total.output_tokens);
-  const tokensUsed = inputTokens === undefined && outputTokens === undefined
-    ? undefined
-    : (inputTokens ?? 0) + (outputTokens ?? 0);
+  const cachedInputTokens = tokenNumber(total.cachedInputTokens ?? total.cached_input_tokens);
+  const tokensUsed = tokenNumber(total.totalTokens ?? total.total_tokens);
 
   return {
     ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(tokensUsed !== undefined ? { tokensUsed } : {}),
   };
@@ -634,6 +636,7 @@ export class CodexAppServerClient {
       complete,
     };
     this.activeTurn = active;
+    let completedUsage: ObserverUsageSample | undefined;
 
     try {
       options.beforeSend?.();
@@ -665,6 +668,7 @@ export class CodexAppServerClient {
       if (active.terminalTurn.status !== 'completed') {
         throw codexTurnError(`Codex app-server turn ${String(active.terminalTurn.status)}`, active.terminalTurn.error);
       }
+      completedUsage = normalizeUsage(active.tokenUsage);
       if (active.finalText === null) {
         throw Object.assign(
           new Error(`Codex app-server completed without a final agent message (${this.describeEmptyTurn(active)})`),
@@ -697,10 +701,25 @@ export class CodexAppServerClient {
           diagnostics: this.describeEmptyTurn(active),
         });
       }
-      return { content, ...normalizeUsage(active.tokenUsage) };
+      const { inputTokens, outputTokens } = completedUsage;
+      return {
+        content,
+        ...(inputTokens !== undefined ? { inputTokens } : {}),
+        ...(outputTokens !== undefined ? { outputTokens } : {}),
+        ...(inputTokens !== undefined || outputTokens !== undefined
+          ? { tokensUsed: (inputTokens ?? 0) + (outputTokens ?? 0) } : {}),
+      };
     } finally {
       if (this.activeTurn === active) this.activeTurn = null;
-      await this.request('thread/unsubscribe', { threadId }, INTERRUPT_TIMEOUT_MS).catch(() => undefined);
+      try {
+        const usage = completedUsage ?? normalizeUsage(active.tokenUsage);
+        if (completedUsage || Object.values(usage).some(value => value > 0)) {
+          const servedModel = threadResponse.model;
+          options.onUsage?.(usage, typeof servedModel === 'string' && servedModel ? servedModel : undefined);
+        }
+      } finally {
+        await this.request('thread/unsubscribe', { threadId }, INTERRUPT_TIMEOUT_MS).catch(() => undefined);
+      }
     }
   }
 
