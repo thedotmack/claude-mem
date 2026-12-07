@@ -241,6 +241,8 @@ import { CorpusRoutes } from './worker/http/routes/CorpusRoutes.js';
 import { ChromaRoutes } from './worker/http/routes/ChromaRoutes.js';
 import { CloudSyncRoutes } from './worker/http/routes/CloudSyncRoutes.js';
 import { SyncRecoveryRoutes } from './worker/http/routes/SyncRecoveryRoutes.js';
+import { ObserverCoverageRoutes } from './worker/http/routes/ObserverCoverageRoutes.js';
+import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
 import { BackupRoutes } from './worker/http/routes/BackupRoutes.js';
@@ -1455,6 +1457,7 @@ export class WorkerService implements WorkerRef {
       // unconfigured install answers {configured: false} instead of 404.
       this.server.registerRoutes(new CloudSyncRoutes(this.dbManager, this.viewerSync));
       this.server.registerRoutes(new SyncRecoveryRoutes(this.dbManager));
+      this.server.registerRoutes(new ObserverCoverageRoutes(this.dbManager, this.sessionManager));
       logger.info('WORKER', 'CloudSyncRoutes registered');
       this.viewerSync.start();
       // TeamBrain proxy for the team_* MCP tools, beside cloud sync because it
@@ -2533,6 +2536,13 @@ export async function main() {
       const subcommand = process.argv[3];
       const memoryResult = await runMemoryCommand(subcommand, process.argv.slice(4));
       process.exit(memoryResult);
+      break;
+    }
+
+    case 'observer': {
+      const subcommand = process.argv[3];
+      const observerResult = await runObserverCommand(subcommand, process.argv.slice(4));
+      process.exit(observerResult);
       break;
     }
 
