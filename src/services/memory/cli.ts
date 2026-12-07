@@ -6,11 +6,13 @@ import {
   type MemoryIngestReport,
 } from './ingest.js';
 import { spawnSync } from 'child_process';
-import { readFileSync, realpathSync } from 'fs';
+import { realpathSync } from 'fs';
 import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { ensureWorkerRunning, workerHttpRequest } from '../../shared/worker-utils.js';
 import { expandHome } from '../../shared/expand-home.js';
 import { cliFlagValue } from '../../shared/cli-flag-value.js';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { getPlatformTimeout } from '../infrastructure/ProcessManager.js';
 
 function getArgValue(args: string[], name: string): string | undefined {
   const value = cliFlagValue(args, name);
@@ -29,12 +31,6 @@ const USAGE =
   '  --dry-run:     zero-spend scan + count (do this first)\n' +
   '  --require-cwd: skip orphaned dirs whose cwd cannot be resolved';
 
-/**
- * Resolve the effective source dir from flags (default = the caller's repo
- * memory). The npx CLI runs this from the plugin root and passes the directory
- * the user ran it in as --cwd, as it does for adopt; process.cwd() is only the
- * fallback for a direct invocation. A relative --source is relative to it too.
- */
 /** Resolve symlinks so git's relative --git-common-dir is joined to the real dir. */
 function physicalCwd(cwd: string): string {
   try {
@@ -51,7 +47,7 @@ function physicalCwd(cwd: string): string {
  */
 export function mainCheckoutForCwd(cwd: string): string | undefined {
   const physical = physicalCwd(cwd);
-  const env = { ...process.env };
+  const env = sanitizeEnv({ ...process.env });
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) {
     delete env[key];
   }
@@ -59,7 +55,10 @@ export function mainCheckoutForCwd(cwd: string): string | undefined {
     cwd: physical,
     env,
     encoding: 'utf8',
-    timeout: 2000,
+    // A hung git must not hang the CLI. Same budget as ProcessManager's
+    // gitQuery (5s), doubled on Windows where process start is slower.
+    timeout: getPlatformTimeout(5000),
+    windowsHide: true,
   });
   if (result.status !== 0 || typeof result.stdout !== 'string') return undefined;
   const raw = result.stdout.trim();
@@ -75,32 +74,32 @@ export function mainCheckoutForCwd(cwd: string): string | undefined {
   }
 }
 
-function explicitMemorySource(cwd: string): string | undefined {
+/**
+ * Claude Code's documented override: <config dir>/projects/<name>. A custom
+ * autoMemoryDirectory is not read here: ingest only reads inside
+ * claudeProjectsDir(), so such a directory needs --source.
+ */
+function explicitMemorySource(): string | undefined {
   const projectName = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
-  if (projectName) return join(claudeProjectsDir(), projectName, 'memory');
-  for (const file of [join(cwd, '.claude/settings.json'), join(cwd, '.claude/settings.local.json')]) {
-    try {
-      const config = JSON.parse(readFileSync(file, 'utf8')) as { autoMemoryDirectory?: unknown };
-      const value = config.autoMemoryDirectory;
-      if (typeof value === 'string' && value.length > 0) {
-        return resolve(cwd, expandHome(value));
-      }
-    } catch {
-      // Missing/malformed settings do not block the default lookup.
-    }
-  }
-  return undefined;
+  return projectName ? join(claudeProjectsDir(), projectName, 'memory') : undefined;
 }
 
 /** The memory dir Claude Code uses for this checkout, not just this subdirectory. */
 export function memorySourceForCwd(cwd: string): string {
-  const explicit = explicitMemorySource(cwd);
+  const explicit = explicitMemorySource();
   if (explicit) return explicit;
-  // Keep the caller's spelling when there is no repo: Claude Code encodes the
-  // path it was given, and resolving a symlinked cwd would change the key.
+  // In a repo the key is the main checkout's real path. With no repo, keep the
+  // caller's spelling: Claude Code encodes the path it was given, and resolving
+  // a symlinked cwd would change the key.
   return memoryDirForCwd(mainCheckoutForCwd(cwd) ?? cwd);
 }
 
+/**
+ * Resolve the effective source dir from flags (default = the caller's repo
+ * memory). The npx CLI runs this from the plugin root and passes the directory
+ * the user ran it in as --cwd, as it does for adopt; process.cwd() is only the
+ * fallback for a direct invocation. A relative --source is relative to it too.
+ */
 function resolveSource(args: string[]): { source: string; all: boolean } {
   const explicit = getArgValue(args, '--source');
   const cwd = getArgValue(args, '--cwd');

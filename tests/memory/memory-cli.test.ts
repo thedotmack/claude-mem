@@ -6,7 +6,7 @@ import { join, resolve } from 'path';
 import * as workerUtils from '../../src/shared/worker-utils.js';
 import { cwdToDashed } from '../../src/services/context/ObservationCompiler.js';
 import { memorySourceForCwd, runMemoryCommand } from '../../src/services/memory/cli.js';
-import { memoryDirForCwd, type MemoryIngestReport } from '../../src/services/memory/ingest.js';
+import { claudeProjectsDir, memoryDirForCwd, type MemoryIngestReport } from '../../src/services/memory/ingest.js';
 
 describe('memory ingest CLI', () => {
   const spies: Array<{ mockRestore(): void }> = [];
@@ -54,6 +54,19 @@ describe('memory ingest CLI', () => {
       expect(memorySourceForCwd(worktree)).toBe(expected);
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  it('honors CLAUDE_CODE_PROJECT_DIR_NAME before any repository lookup', () => {
+    const saved = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+    const anyDir = mkdtempSync(join(tmpdir(), 'claude-mem-anydir-'));
+    process.env.CLAUDE_CODE_PROJECT_DIR_NAME = 'foo';
+    try {
+      expect(memorySourceForCwd(anyDir)).toBe(join(claudeProjectsDir(), 'foo', 'memory'));
+    } finally {
+      if (saved === undefined) delete process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+      else process.env.CLAUDE_CODE_PROJECT_DIR_NAME = saved;
+      rmSync(anyDir, { recursive: true, force: true });
     }
   });
 
