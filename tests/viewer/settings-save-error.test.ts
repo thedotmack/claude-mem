@@ -2,7 +2,7 @@ import { describe, it, expect, jest, spyOn } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { NO_SAVE_STATUS, SAVE_OUTCOMES, saveSettings, submitSettings, type SaveStatus } from '../../src/ui/viewer/hooks/useSettings';
-import { describeSaveFailure, SAVE_ERROR_MAX_CHARS } from '../../src/ui/viewer/utils/save-error';
+import { describeSaveFailure, readSettingsSaveFailure, SAVE_ERROR_MAX_CHARS } from '../../src/ui/viewer/utils/save-error';
 
 const REPRO_PATH = join(import.meta.dir, '../fixtures/settings-save-error-repro.json');
 const reproRaw = readFileSync(REPRO_PATH, 'utf-8').trim();
@@ -283,4 +283,28 @@ describe('describeSaveFailure', () => {
     const decoded = new TextDecoder().decode(encoded);
     expect(decoded).toBe(msgPart);
   });
+});
+
+it('reads a settings refusal once and filters malformed structured issues', async () => {
+  const key = 'CLAUDE_MEM_CONTEXT_OBSERVATIONS';
+  let reads = 0;
+  const result = await readSettingsSaveFailure({
+    status: 400, statusText: 'Bad Request',
+    text: async () => {
+      reads++;
+      return JSON.stringify({
+        error: 'The requested setting is invalid',
+        issues: [
+          { key, code: 'range', params: { min: 0, max: 200 } },
+          { key, code: 'unknown', params: {} },
+          { key, code: 'format', params: null },
+        ],
+      });
+    },
+  });
+  expect(result).toEqual({
+    reason: '✗ Error: The requested setting is invalid',
+    issues: [{ key, code: 'range', params: { min: 0, max: 200 } }],
+  });
+  expect(reads).toBe(1);
 });

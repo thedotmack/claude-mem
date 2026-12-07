@@ -203,15 +203,15 @@ describe('a viewer save never writes an environment override to settings.json', 
     expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_OPENROUTER_API_KEY).toBe('sk-or-v1-stored-key-1111');
   });
 
-  it('still checks and saves a field the user edits while the environment overrides it', () => {
+  it('refuses a field the user edits while the environment overrides it', () => {
     writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_CODEX_REASONING_EFFORT: 'low' }));
     process.env.CLAUDE_MEM_CODEX_REASONING_EFFORT = 'bogus';
     const routes = handlers();
     const shown = call(routes['GET /api/settings']).payload;
 
     expect(call(routes['POST /api/settings'], { ...shown, CLAUDE_MEM_CODEX_REASONING_EFFORT: 'also-bogus' }).status()).toBe(400);
-    expect(call(routes['POST /api/settings'], { ...shown, CLAUDE_MEM_CODEX_REASONING_EFFORT: 'high' }).status()).toBe(200);
-    expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_CODEX_REASONING_EFFORT).toBe('high');
+    expect(call(routes['POST /api/settings'], { ...shown, CLAUDE_MEM_CODEX_REASONING_EFFORT: 'high' }).status()).toBe(400);
+    expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).CLAUDE_MEM_CODEX_REASONING_EFFORT).toBe('low');
   });
 });
 

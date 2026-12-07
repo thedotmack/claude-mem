@@ -9,6 +9,49 @@ description: "Environment variables and settings for Claude-Mem"
 
 Settings are managed in `~/.claude-mem/settings.json`. The file is auto-created with defaults on first run. When `CLAUDE_MEM_DATA_DIR` is set, the file is `$CLAUDE_MEM_DATA_DIR/settings.json` instead, and `~/.claude-mem/settings.json` is not read.
 
+### Edit settings in the viewer
+
+Open **Settings** from the Memory viewer’s header menu. **Start** shows the saved
+provider, model and context limits. Use **Find a setting** to search by name,
+description or setting key in English or your display language. A result opens
+the matching category and focuses the field. If the field needs a different AI
+provider, the result shows the condition without switching providers.
+
+On **Start**, choose **Preview preset** to see which values Standard, Lower cost
+or Thorough would change. **Apply to draft** updates only the fields shown in
+the preview. Review the draft, then click **Save settings** to write the changes.
+The preset adjusts context counts and, for applicable HTTP providers, the reply
+token cap. An environment variable can lock a setting even when its value is
+empty. To change a locked value, update the worker environment. Fields marked
+**File only**, including worker paths and provider destinations, are configured
+outside the viewer.
+
+For search limits, backup settings and the log level, a saved change can
+require a restart. In the local viewer, select **Restart worker** after saving,
+then confirm on the restart page (`GET /restart`). Its button sends a
+same-origin `POST /api/admin/restart`, which requires a loopback connection.
+If local API token mode is on, the page uses the token already held by the tab
+or the one supplied as `/restart?token=<token>`.
+The settings page is read-only at a non-loopback address.
+
+### Settings API
+
+| Request | Response |
+|---------|----------|
+| `GET /api/settings` | Flat map of effective settings with credentials masked. |
+| `GET /api/settings/metadata` | `SettingsMetadata` for the editable settings. The response uses `Cache-Control: no-store` and is restricted to the worker's own browser page and direct clients. |
+| `POST /api/settings` | Submit changed fields. Success returns `success: true` and a message. A validation or environment-override refusal returns HTTP 400 with `success: false`, `error` and an optional `issues: SettingIssue[]` for clients that understand structured errors. |
+
+`SettingsMetadata` contains `defaults` for visible fields with credential defaults
+omitted, plus the key lists `envOverriddenKeys`, `fileOnlyKeys`,
+`restartRequiredKeys`, `configuredSecretKeys` and `restartPendingKeys`.
+The last list compares saved effective values to the running worker's startup
+values for settings you can edit here. `SettingIssue` contains a field `key`, an
+issue `code` and display `params` such as numeric bounds. If an edit conflicts
+with an environment override or fails validation, the worker leaves the whole
+file unchanged. Legacy clients may echo the effective environment values in a
+full-body save.
+
 ### Choose bundled skills
 
 All bundled skills are enabled by default. To hide unwanted skills from Claude
@@ -121,7 +164,7 @@ lock directory, and restart to finish applying the saved selection.
 | `CLAUDE_MEM_CODEX_SUBAGENT_INGESTION` | `false`                 | When `true`, capture the subagent threads Codex CLI spawns, which its native hooks never report, from their rollout files under `~/.codex/sessions`. Off by default: a busy Codex session spawns dozens of subagents a day, and every tool call they make is one more request to your observer provider. `CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS=true` keeps it off. Restart the worker after changing it. |
 | `CLAUDE_MEM_SKIP_AGENT_TYPES` | _(empty)_                       | Comma-separated subagent `agent_type` values to skip, e.g. `workflow-subagent,Explore,Plan`. Main-session observations are unaffected. |
 | `CLAUDE_MEM_CAPTURE_ADVISOR_CALLS` | `false`                    | When `true`, the Stop hook records each Claude Code `advisor` tool call (the advice text, the advisor model, and the turn's prompt) in the local database, readable at `GET /api/advisor-calls`. The advisor never fires PostToolUse, so the hook reads the end of the transcript for it. `<private>` content is removed before storage. Worker runtime only; nothing is generated, so it costs no tokens. |
-| `CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS` | `false` | **Settings → Images → Share file previews in Review Stack** adds small thumbnails to captured PNG, JPEG and WebP deliverables, including files saved before the setting was enabled. Shared My Work syncs the preview privately. Originals stay on the computer that produced them. Turning the setting off stops new conversions. |
+| `CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS` | `false` | **Settings → Privacy → Share file previews in Review Stack** adds small thumbnails to captured PNG, JPEG and WebP deliverables, including files saved before the setting was enabled. Shared My Work syncs the preview privately. Originals stay on the computer that produced them. Turning the setting off stops new conversions. |
 | `CLAUDE_MEM_DELIVERABLES_ENABLED` | `true`                       | When `true`, the Stop hook copies the turn's deliverables (files a `work_state_write` attached as `work_product`, and decks, documents, pages, images, video or spreadsheets written outside the source tree) into `~/.claude-mem/deliverables/<project>/`, records them, and My Work links them on the request's card. `false` turns the copy off; files already in the bucket stay. Worker runtime only, with the worker on this computer; a turn whose prompt is entirely `<private>` is never copied. |
 | `CLAUDE_MEM_REDACT_ENABLED`   | `false`                         | Opt-in auto-redaction: recognized secret patterns are replaced with `<redacted type='…'/>` markers before storage in tool input and output, prompts, summaries and server-runtime event bodies (not in server-runtime session metadata). See [Auto-Redaction](/usage/auto-redaction) for the built-in pattern list |
 | `CLAUDE_MEM_REDACT_GENERIC_ENABLED` | `false`                   | With redaction on, also redact credentials that have no vendor prefix: `password=`, `*_PWD=`, `*_TOKEN=`, `*_SECRET=`, `*_API_KEY=` values, bare `token=` / `secret=` / `api_key=` values in config-style positions (JSON keys, env assignments, CLI flags, yaml lines), and `Authorization: Bearer …`. Lower confidence than the 11 vendor patterns, so it is a separate opt-in |
@@ -850,37 +893,29 @@ See [Folder Context Files](usage/folder-context) for full documentation on how t
 
 ## Context Injection Configuration
 
-Claude-Mem injects past observations into each new session, giving Claude awareness of recent work. You can configure exactly what gets injected using the **Context Settings Modal**.
+Claude-Mem can pass past observations to a new session. Open **Settings → What the next session receives**
+to choose the context limits and display options. **Saved context preview**
+shows the saved configuration for a selected source and project. Choose **All
+sources** for the combined context. Save an edit before checking its effect in
+the preview.
 
-### Context Settings Modal
-
-Access the settings modal from the web viewer. The worker prints its URL on startup; the port comes from `CLAUDE_MEM_WORKER_PORT`.
-
-1. Click the **gear icon** in the header
-2. Adjust settings in the right panel
-3. See changes reflected live in the **Terminal Preview** on the left
-4. Click **Save** to keep your changes
-
-The Terminal Preview shows the selected project and source. Select **All sources** to preview a combined SessionStart context.
-
-### Loading Settings
-
-Control how many observations are injected:
+### Context limits
 
 | Setting | Default | Range | Description |
 |---------|---------|-------|-------------|
-| **Observations** | 50 | 1-200 | Total number of recent observations to include |
+| **Observations** | 50 | 0-200 | Total number of recent observations to include |
 | **Include all sources at session start** | Off | On/Off | Include observations from Claude, Codex, and other harnesses in startup context |
-| **Sessions** | 10 | 1-50 | Number of recent sessions to pull observations from |
+| **Sessions** | 10 | 0-50 | Number of recent sessions to pull observations from |
 
 **Considerations**:
 - **Higher values** = More context but slower SessionStart and more tokens used
 - **Lower values** = Faster SessionStart but less historical awareness
 - Default of 50 observations from 10 sessions balances context richness with performance
 
-### Filter Settings
+### Context filters
 
-Control which observation types and concepts are included:
+Set `CLAUDE_MEM_CONTEXT_OBSERVATION_TYPES` and `CLAUDE_MEM_CONTEXT_OBSERVATION_CONCEPTS`
+in the settings file to choose the observation types and concepts.
 
 **Types** (select any combination):
 - `bugfix` - Bug fixes and error resolutions
@@ -899,8 +934,6 @@ Control which observation types and concepts are included:
 - `pattern` - Recurring patterns
 - `trade-off` - Design trade-offs
 
-Use "All" or "None" buttons to quickly select/deselect all options.
-
 ### Display Settings
 
 Control how observations appear in the context:
@@ -908,10 +941,10 @@ Control how observations appear in the context:
 **Full Observations**:
 | Setting | Default | Options | Description |
 |---------|---------|---------|-------------|
-| **Count** | 0 | 0-20 | How many observations show expanded details |
+| **Full observations count** | 0 | 0-20 | How many observations show expanded details |
 | **Field** | narrative | narrative, facts | Which field to expand |
 
-The most recent N observations (set by Count) show their full narrative or facts. Remaining observations show only title, type, and token counts in a compact table format.
+The most recent observations selected by **Full observations count** show their full narrative or facts. Remaining observations show only title, type, and token counts in a compact table format.
 
 **Token Economics** (toggles):
 | Setting | Default | Description |
@@ -933,16 +966,13 @@ Read cost is an estimate at four characters per token, rounded up for each
 observation. It counts the stored title, subtitle, narrative and facts JSON once;
 missing fields add no content. The setup Token Savings page uses the same estimate.
 
-### Advanced Settings
+### Additional context options
 
 | Setting | Default | Description |
 |---------|---------|-------------|
-| **Model** | haiku | AI model for generating observations |
-| **Worker Port** | `37700 + (uid % 100)` | Port for background worker service (override with `CLAUDE_MEM_WORKER_PORT`) |
-| **MCP search server** | true | Enable Model Context Protocol search tools |
-| **Include last summary** | true | Add previous session's summary to context |
-| **Include last message** | false | Add previous session's final message |
-| **Block full-file reads** | true | Block whole-file Reads of code files of 32 KB and up that have observation history ([File Read Gate](/file-read-gate)) |
+| **Include last summary** | true | Add the previous session's summary to context |
+| **Include last message** | false | Add the previous session's final message |
+| **Block full-file reads** | true | Block whole-file reads of code files of 32 KB and up that have observation history ([File Read Gate](/file-read-gate)) |
 
 ### Manual Configuration
 
@@ -963,8 +993,6 @@ Settings are stored in `~/.claude-mem/settings.json`:
   "CLAUDE_MEM_CONTEXT_SHOW_LAST_MESSAGE": "false"
 }
 ```
-
-**Note**: The Context Settings Modal (in the web viewer) is the recommended way to configure these settings, as it provides live preview of changes.
 
 ## Customization
 

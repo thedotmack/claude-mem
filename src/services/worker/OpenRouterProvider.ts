@@ -1,3 +1,5 @@
+import { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort, type OpenRouterReasoningEffort } from '../../ui/provider-options.js';
+export { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort, type OpenRouterReasoningEffort } from '../../ui/provider-options.js';
 
 import { getCredential } from '../../shared/EnvManager.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
@@ -7,7 +9,7 @@ import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
 import { withoutReasoningExtraBody } from '../../shared/chat-completions-extra-body.js';
 import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { clearProFallbackOnGatewaySuccess, isCmemGatewayUrl, isKeyAllowedForEndpoint, keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { clearCmemCapProbe, cmemCapProbeAllowed, noteCmemCapExhausted } from '../../shared/cmem-cap-probe.js';
@@ -537,17 +539,6 @@ export interface OpenRouterConfig {
  * effort scale, the token-saving end of it). Unset leaves the body on its
  * default, which disables reasoning wherever the request reaches OpenRouter.
  */
-export const OPENROUTER_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'] as const;
-export type OpenRouterReasoningEffort = typeof OPENROUTER_REASONING_EFFORTS[number];
-
-/** The setting as an effort, or undefined when unset or not one of the values. */
-export function parseOpenRouterReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undefined {
-  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  return (OPENROUTER_REASONING_EFFORTS as readonly string[]).includes(value)
-    ? value as OpenRouterReasoningEffort
-    : undefined;
-}
-
 /**
  * OpenRouter's `reasoning` field for an effort. `none` is sent as
  * `{ enabled: false }`, the shape the wrap-up already uses. Every other effort
@@ -782,9 +773,15 @@ let lastWithheldCmemKeyUrl: string | null = null;
  */
 export function resolveOpenRouterConfig(
   settingsPath: string = USER_SETTINGS_PATH,
+  options: { readOnly?: boolean } = {},
 ): OpenRouterConfig {
-  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false);
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false, options);
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, options);
+  return resolveOpenRouterConfigFromSettings(persisted, settings);
+}
+
+/** Resolve the tuple from a saved document and its effective settings. */
+export function resolveOpenRouterConfigFromSettings(persisted: SettingsDefaults, settings: SettingsDefaults): OpenRouterConfig {
   const persistedBaseUrl = typeof persisted.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
     ? persisted.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
     : '';

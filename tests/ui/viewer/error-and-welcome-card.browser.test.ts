@@ -1,4 +1,5 @@
 import { expect, it } from 'bun:test';
+import { settingsMetadataResponse } from './settings-fixture';
 import {
   chromeExecutablePath, compileBrowserFixture, connectToPage, failOnCiWithoutChrome, htmlResponse, launchChrome,
   readViewerTemplateHtml, scriptResponse, UNTHROTTLED_TIMER_FLAGS, withTimeout, type DevToolsPage, type OwnedChrome,
@@ -114,11 +115,12 @@ const appBundle = () => compileBrowserFixture(`
       controller.enqueue(new TextEncoder().encode('data: {"type":"initial_load","projects":[]}\n\n'));
     } }), { headers: { 'Content-Type': 'text/event-stream' } });
     if (url.pathname === '/api/settings' && request.method === 'GET') return Response.json({ CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_CONTEXT_OBSERVATIONS: '40' });
+    if (url.pathname === '/api/settings/metadata') return settingsMetadataResponse();
     if (url.pathname === '/api/settings') return new Response('Saving is not part of this check', { status: 405 });
     if (url.pathname === '/api/sessions') return Response.json({ sessions: [], hasMore: false });
     return Response.json({ items: [], hasMore: false, projects: [] });
   } });
-  const pageUrl = `${server.url.href}viewer#/settings/loading`;
+  const pageUrl = `${server.url.href}viewer#/settings/next-session`;
   let chrome: OwnedChrome | undefined;
   let page: DevToolsPage | undefined;
   try {
@@ -169,7 +171,7 @@ const appBundle = () => compileBrowserFixture(`
     await chooseShowWelcome();
     const again = await state();
 
-    expect(opened).toEqual({ hash: '#/settings/loading', entries: opened.entries, flag: 'true', question: null, welcome: false, welcomeFocused: false });
+    expect(opened).toEqual({ hash: '#/settings/next-session', entries: opened.entries, flag: 'true', question: null, welcome: false, welcomeFocused: false });
     expect(asked).toEqual({ ...opened, question: 'Leave without saving? Your 1 unsaved change will be lost.' });
     expect(cancelled).toEqual(opened);
     expect(discarded).toEqual({ hash: '#/', entries: opened.entries + 1, flag: null, question: null, welcome: true, welcomeFocused: true });
