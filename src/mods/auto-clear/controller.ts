@@ -33,11 +33,8 @@
  * as register.ts adapts it, which keeps this file testable.
  */
 import type { AutoClearSettings } from './settings.js';
-import { WORK_STATE_WRITE_TOOL } from '../../shared/work-state-tool.js';
+import { WORK_STATE_READ_TOOL, WORK_STATE_WRITE_TOOL } from '../../shared/work-state-tool.js';
 export { WORK_STATE_WRITE_TOOL };
-
-/** Reading the work state back does not make a save stale. */
-const WORK_STATE_READ_TOOL = /(?:^|__)work_state_read$/;
 
 /** The text that starts a successful work_state_write result (WorkStateRoutes.handleWrite). */
 const SAVED_RESULT = /^Saved to "/;
@@ -185,6 +182,7 @@ export class AutoClearController {
       }
       return null;
     }
+    // Reading the work state back does not make a save stale.
     if (!WORK_STATE_READ_TOOL.test(call.tool)) this.saved = false;
     if (this.phase !== 'idle') return null;
 
