@@ -5,7 +5,9 @@ import {
   claudeProjectsDir,
   type MemoryIngestReport,
 } from './ingest.js';
-import { resolve } from 'path';
+import { spawnSync } from 'child_process';
+import { readFileSync, realpathSync } from 'fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'path';
 import { ensureWorkerRunning, workerHttpRequest } from '../../shared/worker-utils.js';
 import { expandHome } from '../../shared/expand-home.js';
 import { cliFlagValue } from '../../shared/cli-flag-value.js';
@@ -33,6 +35,72 @@ const USAGE =
  * the user ran it in as --cwd, as it does for adopt; process.cwd() is only the
  * fallback for a direct invocation. A relative --source is relative to it too.
  */
+/** Resolve symlinks so git's relative --git-common-dir is joined to the real dir. */
+function physicalCwd(cwd: string): string {
+  try {
+    return realpathSync(cwd);
+  } catch {
+    return cwd;
+  }
+}
+
+/**
+ * The main checkout for a repository, worktree, or subdirectory. Hooks can
+ * carry an inherited GIT_DIR that names another repository, so the lookup runs
+ * without the git environment overrides. A bare repository has no checkout.
+ */
+export function mainCheckoutForCwd(cwd: string): string | undefined {
+  const physical = physicalCwd(cwd);
+  const env = { ...process.env };
+  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE']) {
+    delete env[key];
+  }
+  const result = spawnSync('git', ['rev-parse', '--git-common-dir'], {
+    cwd: physical,
+    env,
+    encoding: 'utf8',
+    timeout: 2000,
+  });
+  if (result.status !== 0 || typeof result.stdout !== 'string') return undefined;
+  const raw = result.stdout.trim();
+  if (!raw) return undefined;
+  try {
+    const common = realpathSync(isAbsolute(raw) ? raw : resolve(physical, raw));
+    // Only a normal repository/worktree has a checkout beside .git; a bare
+    // repository named .git has no working tree to encode.
+    if (basename(common) !== '.git') return undefined;
+    return dirname(common);
+  } catch {
+    return undefined;
+  }
+}
+
+function explicitMemorySource(cwd: string): string | undefined {
+  const projectName = process.env.CLAUDE_CODE_PROJECT_DIR_NAME;
+  if (projectName) return join(claudeProjectsDir(), projectName, 'memory');
+  for (const file of [join(cwd, '.claude/settings.json'), join(cwd, '.claude/settings.local.json')]) {
+    try {
+      const config = JSON.parse(readFileSync(file, 'utf8')) as { autoMemoryDirectory?: unknown };
+      const value = config.autoMemoryDirectory;
+      if (typeof value === 'string' && value.length > 0) {
+        return resolve(cwd, expandHome(value));
+      }
+    } catch {
+      // Missing/malformed settings do not block the default lookup.
+    }
+  }
+  return undefined;
+}
+
+/** The memory dir Claude Code uses for this checkout, not just this subdirectory. */
+export function memorySourceForCwd(cwd: string): string {
+  const explicit = explicitMemorySource(cwd);
+  if (explicit) return explicit;
+  // Keep the caller's spelling when there is no repo: Claude Code encodes the
+  // path it was given, and resolving a symlinked cwd would change the key.
+  return memoryDirForCwd(mainCheckoutForCwd(cwd) ?? cwd);
+}
+
 function resolveSource(args: string[]): { source: string; all: boolean } {
   const explicit = getArgValue(args, '--source');
   const cwd = getArgValue(args, '--cwd');
@@ -40,7 +108,7 @@ function resolveSource(args: string[]): { source: string; all: boolean } {
   if (all) return { source: claudeProjectsDir(), all: true };
   const callerCwd = resolve(cwd ?? process.cwd());
   if (explicit) return { source: resolve(callerCwd, expandHome(explicit)), all: false };
-  return { source: memoryDirForCwd(callerCwd), all: false };
+  return { source: memorySourceForCwd(callerCwd), all: false };
 }
 
 export async function runMemoryCommand(subcommand: string | undefined, args: string[]): Promise<number> {
