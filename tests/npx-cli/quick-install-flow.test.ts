@@ -483,6 +483,37 @@ describe('quick install switch', () => {
     expect(JSON.parse(readFileSync(agentRecordPath, 'utf8'))).toEqual({ connected: ['pi', 'cursor'], detected: ['pi', 'dsh', 'cursor'], off: ['dsh'] });
   });
 
+  it('never records a guessed Claude Code the picker preselected and the person unticked as off', async () => {
+    rmSync(piDir, { recursive: true, force: true });
+    rmSync(dshDir, { recursive: true, force: true });
+    pickerAnswer = ['cursor'];
+    tasksMode = 'skip';
+    await runInstallCommand({ provider: 'claude' });
+    // Nothing was detected, so Claude Code was preselected only as a guess.
+    expect(pickerInitial).toEqual(['claude-code']);
+    const record = JSON.parse(readFileSync(agentRecordPath, 'utf8'));
+    expect(record.connected).toEqual(['cursor']);
+    expect(record.off).toBeUndefined();
+  });
+
+  it('does not say memory is on when the provider chosen this run is Claude with no sign-in', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode({ signedIn: false });
+    tasksMode = 'skip';
+    // Fresh machine, provider given on the command line: not a saved provider, so no repair ran.
+    await runInstallCommand({ provider: 'claude' });
+    expect(notes).not.toContain('Memory is on');
+    expect(notes).toContain('Next Steps');
+    expect(lines.join('\n')).toContain('Sign in to Claude Code to start memory: run `claude`, then /login.');
+  });
+
+  it('prints no quick-install-off line for the env opt-in with --choose-agents', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    await expect(runInstallCommand({ provider: 'claude', chooseAgents: true })).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(asked).toContain('Which agents do you use?');
+    expect(lines.join('\n')).not.toContain('Quick install is off');
+  });
+
   it('turns off a recorded agent left unticked in the picker, and a later quick install never reconnects it', async () => {
     mkdirSync(cursorDir, { recursive: true });
     markInstalled({ connected: ['pi', 'dsh', 'cursor'], detected: ['pi', 'dsh', 'cursor'] });

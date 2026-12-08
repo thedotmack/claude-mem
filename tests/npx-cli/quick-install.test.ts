@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  PROVIDER_GAP_WORDING,
   agentLabels,
   agentRecordFromSetup,
   agentRecordToWrite,
@@ -459,19 +460,19 @@ describe('hasSavedAccountSettings', () => {
 describe('quickInstallProvider', () => {
   it('keeps a saved provider whose credentials are present', () => {
     expect(quickInstallProvider({
-      persistedProvider: 'openrouter', persistedProviderUsable: true, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: true,
+      persistedProvider: 'openrouter', alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: true,
     })).toEqual({ provider: 'openrouter', source: 'persisted' });
   });
 
   it('uses the logged-in Claude account when Claude Code is installed and connected', () => {
     expect(quickInstallProvider({
-      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['claude-code', 'cursor'], claudeCodeDetected: true, claudeLoggedIn: true,
+      persistedProvider: null, alreadyInstalled: false, selectedAgents: ['claude-code', 'cursor'], claudeCodeDetected: true, claudeLoggedIn: true,
     })).toEqual({ provider: 'claude', source: 'default' });
   });
 
   it('keeps a saved provider missing its key and repairs only that, rather than switching it', () => {
     expect(quickInstallProvider({
-      persistedProvider: 'gemini', persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['cursor'], claudeCodeDetected: false, claudeLoggedIn: false,
+      persistedProvider: 'gemini', alreadyInstalled: false, selectedAgents: ['cursor'], claudeCodeDetected: false, claudeLoggedIn: false,
     })).toEqual({ provider: 'gemini', source: 'persisted' });
   });
 
@@ -479,7 +480,7 @@ describe('quickInstallProvider', () => {
     // The Claude branch would turn off Cloud Sync and blank the CMEM settings, so it is never chosen silently.
     for (const provider of ['gemini', 'openrouter', 'claude', 'codex']) {
       expect(quickInstallProvider({
-        persistedProvider: provider, persistedProviderUsable: false, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: true,
+        persistedProvider: provider, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: true,
       })).toEqual({ provider, source: 'persisted' });
     }
   });
@@ -502,23 +503,32 @@ describe('quickInstallProvider', () => {
 
   it('asks on an existing install that saved no provider, even with Claude Code installed', () => {
     expect(quickInstallProvider({
-      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: true,
+      persistedProvider: null, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: true,
     })).toBeNull();
   });
 
   it('asks when Claude Code is installed but not signed in', () => {
     expect(quickInstallProvider({
-      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: false,
+      persistedProvider: null, alreadyInstalled: false, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: false,
     })).toBeNull();
   });
 
   it('asks when there is no Claude Code login to fall back on', () => {
     expect(quickInstallProvider({
-      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['cursor', 'codex'], claudeCodeDetected: false, claudeLoggedIn: false,
+      persistedProvider: null, alreadyInstalled: false, selectedAgents: ['cursor', 'codex'], claudeCodeDetected: false, claudeLoggedIn: false,
     })).toBeNull();
     expect(quickInstallProvider({
-      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['claude-code'], claudeCodeDetected: false, claudeLoggedIn: false,
+      persistedProvider: null, alreadyInstalled: false, selectedAgents: ['claude-code'], claudeCodeDetected: false, claudeLoggedIn: false,
     })).toBeNull();
+  });
+});
+
+describe('PROVIDER_GAP_WORDING', () => {
+  it('words every provider gap, with a sign-in line only for the login gaps', () => {
+    const gaps = ['api-key', 'claude-login', 'anthropic-key', 'gateway-url', 'codex-login'] as const;
+    for (const gap of gaps) expect(PROVIDER_GAP_WORDING[gap].warning.length).toBeGreaterThan(0);
+    expect(gaps.filter(gap => PROVIDER_GAP_WORDING[gap].signIn)).toEqual(['claude-login', 'codex-login']);
+    expect(PROVIDER_GAP_WORDING['codex-login'].signIn).toContain('codex login');
   });
 });
 

@@ -513,6 +513,24 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     } finally { rmSync(cursorDir, { recursive: true, force: true }); rmSync(agentRecordPath, { force: true }); }
   });
 
+  it('never records a guessed Claude Code default the person unticked on the setup page as off', async () => {
+    const install = runInstallCommand({});
+    const waiting = await waitForInstall('waiting');
+    // Nothing is detected here, so the page ticks Claude Code only as a guess.
+    expect(waiting.install.catalog.agents.find((agent: { id: string }) => agent.id === 'claude-code')?.detected).toBe(false);
+    expect(waiting.install.catalog.defaults.agents).toEqual(['claude-code']);
+    expect((await browserPost('/api/setup/install', { ...waiting.install.catalog.defaults, agents: ['codex-cli'] })).status).toBe(200);
+    await waitForStage('waiting-for-choice');
+    await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+    await waitForStage('home-ready');
+    await browserPost('/api/setup/complete', {});
+    await install;
+    const record = JSON.parse(readFileSync(agentRecordPath, 'utf8'));
+    expect(record.connected).toEqual(['codex-cli']);
+    expect(record.off).toBeUndefined();
+    rmSync(agentRecordPath, { force: true });
+  });
+
   it('On The Go: a run that ends with the checkout abandoned does not record the provider as chosen', async () => {
     // A settings file whose provider is the default one, as a defaults file has.
     writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, CLAUDE_MEM_PROVIDER: 'claude' }, null, 2));

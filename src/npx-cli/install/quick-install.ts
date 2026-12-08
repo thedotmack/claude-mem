@@ -486,6 +486,24 @@ export type ProviderGap =
   | 'gateway-url'
   | 'codex-login';
 
+/**
+ * How each provider gap is worded: `warning` when the repair names it, `signIn` (login gaps only, which the
+ * installer cannot fix) repeated in the closing lines.
+ */
+export const PROVIDER_GAP_WORDING: Record<ProviderGap, { warning: string; signIn?: string }> = {
+  'api-key': { warning: 'The configured provider needs its missing API key to finish setup.' },
+  'claude-login': {
+    warning: 'Memory runs on your Claude account, which is not signed in here. Run `claude` and sign in (/login); memory starts after that.',
+    signIn: 'Sign in to Claude Code to start memory: run `claude`, then /login.',
+  },
+  'anthropic-key': { warning: 'The configured Claude provider uses an Anthropic API key, which is missing.' },
+  'gateway-url': { warning: 'The configured Claude provider uses a gateway whose URL is missing.' },
+  'codex-login': {
+    warning: 'Memory runs on Codex, which is not signed in here. Run `codex login` with your ChatGPT account; memory starts after that.',
+    signIn: 'Sign in to Codex to start memory: run `codex login` with your ChatGPT account.',
+  },
+};
+
 export function savedProviderReadiness(input: {
   provider: string;
   /** The update flow's missingProviderKey result for gemini / openrouter. */
@@ -563,7 +581,6 @@ export type QuickProviderDecision =
  */
 export function quickInstallProvider(input: {
   persistedProvider: string | null;
-  persistedProviderUsable: boolean;
   alreadyInstalled: boolean;
   selectedAgents: readonly string[];
   claudeCodeDetected: boolean;
