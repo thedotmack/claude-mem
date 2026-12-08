@@ -18,6 +18,7 @@ import {
   NON_INTERACTIVE_ACCOUNT_HELP,
   installTokenConfirmStep,
   installTokenLinkedHelp,
+  INSTALL_TOKEN_NOT_USED,
 } from '../../src/npx-cli/install/install-token.js';
 import { cloudSyncSource } from '../../src/shared/setup-state.js';
 
@@ -474,7 +475,8 @@ describe('connectWithInstallToken', () => {
     const run = runConnect({ exchange: { status: 410, body: { status: 'refused', reason: 'expired', error: 'This install command expired (they last 15 minutes). Copy a fresh one from https://cmem.ai/connect.' } } });
     expect(run.outcome).toBe('browser');
     expect(run.output).toContain('This install command expired');
-    expect(run.output).toContain('Signing in through the browser instead.');
+    expect(run.output).toContain(INSTALL_TOKEN_NOT_USED);
+    expect(run.output).not.toContain('Signing in through the browser instead');
     expect(run.seen.map(u => new URL(u).pathname)).toEqual(['/api/installer/token/exchange']);
     expect(run.output).not.toContain(TOKEN);
   });
@@ -626,8 +628,8 @@ describe('fifth pass', () => {
     expect(onTheGoWithExistingSetup({ ...base, tokenMemoryDelivered: true })).toBe('activate-token');
     // A hosted observer that was active before this run is kept.
     expect(onTheGoWithExistingSetup({ ...base, hostedObserverBeforeRun: true, alreadyPro: true, tokenMemoryDelivered: true })).toBe('keep');
-    // A Cloud Sync offer is never CMEM Pro memory.
-    expect(onTheGoWithExistingSetup({ ...base, alreadyPro: true, tokenMemoryDelivered: true, cloudSyncOffer: 'cloud_sync_monthly' })).toBe('keep');
+    // The page's default offer with an existing plan is no purchase: the token's memory is still switched on (final review).
+    expect(onTheGoWithExistingSetup({ ...base, alreadyPro: true, tokenMemoryDelivered: true, cloudSyncOffer: 'cloud_sync_monthly' })).toBe('activate-token');
     expect(onTheGoWithExistingSetup({ ...base, alreadyPro: true })).toBe('keep');
     expect(onTheGoWithExistingSetup(base)).toBe('pair');
     const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
@@ -1115,5 +1117,79 @@ describe('sixth review pass', () => {
     const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
     expect(install).toContain('log.error(`${SIGN_IN_FINISH_MESSAGES[signInPathOf(pairing)].timedOut}. ${rerun}.`);');
     expect(install).toContain("if (!pairing.preApproved) await captureCliEvent('installer_oauth_completed', { version });");
+  });
+});
+
+describe('final review', () => {
+  it('On The Go switches token memory on with the offer the setup page actually sends', async () => {
+    const { onTheGoWithExistingSetup, ON_THE_GO_EXISTING_SETUP } = await import('../../src/npx-cli/commands/install.ts');
+    const { setupCloudSyncOffer } = await import('../../src/shared/setup-funnel.js');
+    // What the page sends for an On The Go choice: memoryBilling 'existing', so the default offer, always.
+    const sent = setupCloudSyncOffer({ branch: 'go', memoryBilling: 'existing' });
+    expect(sent).toBe('cloud_sync_monthly');
+    const tokenRun = { hostedObserverBeforeRun: false, tokenMemoryDelivered: true, cloudSyncOffer: sent };
+    // The token's sign-in saved sync, so the page reports alreadyPro and shows "Keep your existing plan": no purchase.
+    expect(onTheGoWithExistingSetup({ ...tokenRun, alreadyPro: true })).toBe('activate-token');
+    // A page that reports no plan shows the paid Cloud Sync card and opens checkout: that purchase keeps 'pair'.
+    expect(onTheGoWithExistingSetup({ ...tokenRun, alreadyPro: false })).toBe('pair');
+    expect(onTheGoWithExistingSetup({ ...tokenRun, alreadyPro: false, cloudSyncOffer: 'cloud_sync_annual' })).toBe('pair');
+    // A hosted observer active before this run is kept, whatever the offer.
+    expect(onTheGoWithExistingSetup({ ...tokenRun, alreadyPro: true, hostedObserverBeforeRun: true })).toBe('keep');
+    expect([...ON_THE_GO_EXISTING_SETUP]).toEqual(['keep', 'activate-token', 'pair']);
+    // The page opens checkout only when it reports no existing plan.
+    const flow = readFileSync(join(import.meta.dir, '../../src/ui/my-work/src/setup/setup-flow.ts'), 'utf8');
+    expect(flow).toContain("return state.branch === 'go' && !state.alreadyPro");
+  });
+  it('the token pairing expires counting from the exchange answer, not from after the confirm', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: { status: 'authenticated', user_id: 'user-a', email: 'a@example.com' } } },
+      undefined, false, undefined, `
+        const pairing = await install.startOnTheGoPairing('test-version');
+        extra = { expiresAt: pairing.expiresAt, exchangedAt: globalThis.__exchangedAt };`, { before: `
+        const answer = globalThis.fetch;
+        globalThis.fetch = async (url, init) => {
+          const response = await answer(url, init);
+          if (String(url).endsWith('/api/installer/token/exchange')) globalThis.__exchangedAt = Date.now();
+          // The confirm (and the question before it) takes time: 1.5 s here.
+          if (String(url).endsWith('/api/installer/token/confirm')) await new Promise(r => setTimeout(r, 1500));
+          return response;
+        };` });
+    const { expiresAt, exchangedAt } = run.extra as { expiresAt: number; exchangedAt: number };
+    const fromExchange = expiresAt - exchangedAt - exchangeBody.expires_in * 1000;
+    expect(fromExchange).toBeGreaterThanOrEqual(-50);
+    expect(fromExchange).toBeLessThan(500);
+  });
+
+  it('a token step that fails at the poll leaves no "already linked" account behind', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: { status: 'expired' } } },
+      undefined, false, undefined, `
+        const opts = { provider: 'claude', providerSource: 'default' };
+        install.applyInstallTokenToDefaultProvider(opts);`);
+    expect(run.outcome).not.toBe('connected');
+    expect(run.output).not.toContain('Memory runs on your own Anthropic plan');
+    const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
+    const body = install.slice(install.indexOf('export async function connectWithInstallToken('), install.indexOf('export function noteDeviceCode'));
+    expect(body.indexOf('installTokenAccount = exchanged.account;')).toBeGreaterThan(body.indexOf('await completeInstallerOAuthLogin(pairing'));
+  });
+
+  it('every failed install-command step uses the one shared wording, true whether or not a sign-in follows', () => {
+    expect(INSTALL_TOKEN_NOT_USED).toBe("The install command could not be used; you'll be asked to sign in only if your memory provider needs an account.");
+    const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
+    expect(install).not.toContain('Signing in through the browser instead');
+    const body = install.slice(install.indexOf('export async function connectWithInstallToken('), install.indexOf('export function noteDeviceCode'));
+    expect(body.match(/\$\{INSTALL_TOKEN_NOT_USED\}/g)?.length).toBe(6);
+    const refused = runConnect({ exchange: { status: 500, body: {} } });
+    expect(refused.outcome).toBe('browser');
+    expect(refused.output).toContain(`cmem.ai answered HTTP 500. ${INSTALL_TOKEN_NOT_USED}`);
+  });
+
+  it('the state lists are const arrays whose types the code derives', async () => {
+    const install = await import('../../src/npx-cli/commands/install.ts');
+    expect([...install.INSTALL_TOKEN_OUTCOMES]).toEqual(['connected', 'browser', 'cancelled', 'refused']);
+    expect(Object.keys(install.ON_THE_GO_TOKEN_FAILURES).sort()).toEqual([...install.ON_THE_GO_TOKEN_FAILURE_KINDS].sort());
+    expect(Object.keys(install.TOKEN_DEFAULT_PROVIDER_NOTES).sort()).toEqual([...install.TOKEN_DEFAULT_PROVIDER_CASES].sort());
+    const source = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
+    expect(source).not.toMatch(/Record<'[a-z-]+' \|/);
+    expect(source).not.toMatch(/\): 'keep' \| 'activate-token' \| 'pair'/);
+    expect(source).not.toMatch(/export type InstallTokenOutcome = '/);
   });
 });

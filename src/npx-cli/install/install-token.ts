@@ -68,6 +68,12 @@ export const ACCOUNT_SIGN_IN_PATHS = ['token', 'browser'] as const;
 export type AccountSignInPath = (typeof ACCOUNT_SIGN_IN_PATHS)[number];
 
 /**
+ * After any failed install-command step. True either way: the rest of the install asks for a sign-in only when the
+ * memory provider it picks needs a claude-mem account (CMEM Pro or one that needs a key from cmem.ai).
+ */
+export const INSTALL_TOKEN_NOT_USED = "The install command could not be used; you'll be asked to sign in only if your memory provider needs an account.";
+
+/**
  * How a sign-in wait ends, in the words of its path: the install command never used a browser or OAuth, so its
  * lines name cmem.ai instead.
  */
