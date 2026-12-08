@@ -12,7 +12,12 @@ if (process.env.CLAUDE_MEM_QUICK_INSTALL_FIXTURE_CHILD !== import.meta.path) {
       const child = Bun.spawnSync({
         cmd: [process.execPath, 'test', '--timeout', '30000', import.meta.path],
         cwd: join(import.meta.dir, '..', '..'),
-        env: { ...process.env, CLAUDE_MEM_QUICK_INSTALL_FIXTURE_CHILD: import.meta.path },
+        // No Claude login or Anthropic setup from the host (ANTHROPIC_BASE_URL reads as a gateway): each case
+        // signs in explicitly, as on CI.
+        env: {
+          ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ANTHROPIC_') && key !== 'CLAUDE_CODE_OAUTH_TOKEN')),
+          CLAUDE_MEM_QUICK_INSTALL_FIXTURE_CHILD: import.meta.path,
+        },
         stdout: 'pipe', stderr: 'pipe', timeout: 180_000,
       });
       if (child.stdout) process.stdout.write(child.stdout);
@@ -216,6 +221,11 @@ afterAll(() => {
   rmSync(fixture, { recursive: true, force: true });
 });
 
+/** A Claude login with no `claude` on PATH, so Claude Code is not detected as an agent. */
+function signInClaude(): void {
+  mkdirSync(claudeDir, { recursive: true });
+  writeFileSync(join(claudeDir, '.credentials.json'), '{}');
+}
 function installClaudeCode(options: { signedIn?: boolean } = {}): void {
   writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   if (options.signedIn !== false) {
@@ -758,6 +768,7 @@ describe('quick install switch', () => {
 
   it('leaves any connected agent that is not installed out of the working list', async () => {
     process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    signInClaude();
     // Pi is kept from the record (its detection also looks on PATH) but is not installed here.
     rmSync(piDir, { recursive: true, force: true });
     markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
@@ -808,6 +819,7 @@ describe('quick install switch', () => {
 
   it('says memory is on once the worker is ready and the agents are set up', async () => {
     process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    signInClaude();
     tasksMode = 'skip';
     await runInstallCommand({ provider: 'claude' });
     expect(notes).toContain('Memory is on');
