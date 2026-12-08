@@ -1,0 +1,20 @@
+{
+  "name": "claude-mem-cloud",
+  "version": "17.3.1",
+  "description": "Search synced Claude-Mem memories from Cursor. Find project decisions, past work, and the context behind a handoff.",
+  "author": {
+    "name": "Alex Newman"
+  },
+  "homepage": "https://cmem.ai/connect",
+  "repository": "https://github.com/thedotmack/claude-mem",
+  "license": "Apache-2.0",
+  "keywords": [
+    "claude-mem",
+    "cmem",
+    "memory",
+    "cloud-sync",
+    "mcp"
+  ],
+  "logo": "assets/claude-mem-logo-mark.svg",
+  "mcpServers": "mcp.json"
+}

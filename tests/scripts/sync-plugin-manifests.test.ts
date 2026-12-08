@@ -19,6 +19,7 @@ const rootVersionManifests = [
   'plugin/.qoder-plugin/plugin.json',
   'plugin/.devin-plugin/plugin.json',
   'claude-mem-cursor/.cursor-plugin/plugin.json',
+  'claude-mem-cloud/.cursor-plugin/plugin.json',
   'claude-mem-grok-bot/.cursor-plugin/plugin.json',
 ];
 
@@ -40,7 +41,10 @@ describe('sync-plugin-manifests', () => {
         join(fixtureRoot, 'scripts', 'sync-plugin-manifests.js'),
       );
 
-      for (const manifestPath of [...rootVersionManifests, marketplacePath]) {
+      const brandLogo = 'docs/public/claude-mem-logo-mark.svg';
+      const connectorLogo = 'claude-mem-cloud/assets/claude-mem-logo-mark.svg';
+      mkdirSync(dirname(join(fixtureRoot, connectorLogo)), { recursive: true });
+      for (const manifestPath of [...rootVersionManifests, marketplacePath, brandLogo]) {
         const destination = join(fixtureRoot, manifestPath);
         mkdirSync(dirname(destination), { recursive: true });
         cpSync(join(projectRoot, manifestPath), destination);
@@ -63,6 +67,7 @@ describe('sync-plugin-manifests', () => {
         { cwd: fixtureRoot, encoding: 'utf8' },
       );
       expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(join(fixtureRoot, connectorLogo))).toEqual(readFileSync(join(projectRoot, brandLogo)));
 
       for (const manifestPath of rootVersionManifests) {
         const manifest = JSON.parse(readFileSync(join(fixtureRoot, manifestPath), 'utf8'));

@@ -21,6 +21,7 @@ const dshPackagePath = path.join(rootDir, 'dsh', 'package.json');
 const openClawPluginPath = path.join(rootDir, 'openclaw', 'openclaw.plugin.json');
 const cursorPluginPaths = [
   path.join(rootDir, 'claude-mem-cursor', '.cursor-plugin', 'plugin.json'),
+  path.join(rootDir, 'claude-mem-cloud', '.cursor-plugin', 'plugin.json'),
   path.join(rootDir, 'claude-mem-grok-bot', '.cursor-plugin', 'plugin.json'),
 ];
 
@@ -166,6 +167,11 @@ function main() {
   writeJson(dshPackagePath, syncVersionOnly(dshPackage, pkg));
   writeJson(openClawPluginPath, syncVersionOnly(openClawPlugin, pkg));
   cursorPluginPaths.forEach((filePath, index) => writeJson(filePath, syncCursorPlugin(cursorPlugins[index], pkg)));
+
+  fs.copyFileSync(
+    path.join(rootDir, 'docs', 'public', 'claude-mem-logo-mark.svg'),
+    path.join(rootDir, 'claude-mem-cloud', 'assets', 'claude-mem-logo-mark.svg'),
+  );
 
   console.log('✓ Synced plugin manifests from package.json');
 }

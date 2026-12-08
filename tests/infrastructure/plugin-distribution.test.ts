@@ -306,13 +306,29 @@ describe('Plugin Distribution - Codex Marketplace', () => {
 });
 
 describe('Plugin Distribution - Cursor Marketplace', () => {
-  it('ships independent Cursor and Grok Bot marketplace entries', () => {
+  it('ships independent Cursor capture, Grok Bot and cloud memory entries', () => {
     const marketplace = readJson('.cursor-plugin/marketplace.json');
     expect(marketplace.owner.name).toBe('Alex Newman');
     expect(marketplace.plugins.map((plugin: any) => plugin.name)).toEqual([
       'claude-mem-cursor',
       'claude-mem-grok-bot',
+      'claude-mem-cloud',
     ]);
+  });
+
+  it('connects the branded cloud plugin directly to the hosted OAuth server', () => {
+    const marketplace = readJson('.cursor-plugin/marketplace.json');
+    const entry = marketplace.plugins.find((plugin: { name: string }) => plugin.name === 'claude-mem-cloud');
+    const manifest = readJson(path.join(entry.source, '.cursor-plugin/plugin.json'));
+
+    expect(manifest.name).toBe(entry.name);
+    const logo = readFileSync(path.join(projectRoot, entry.source, manifest.logo));
+    expect(logo.equals(readFileSync(path.join(projectRoot, 'docs/public/claude-mem-logo-mark.svg')))).toBe(true);
+    expect(readJson(path.join(entry.source, manifest.mcpServers))).toEqual({
+      mcpServers: { 'Claude-Mem': { url: 'https://cmem.ai/api/mcp' } },
+    });
+    expect(manifest.hooks).toBeUndefined();
+    expect(manifest.variables).toBeUndefined();
   });
 
   it('wires Cursor hooks through the npx hook entrypoint', () => {
