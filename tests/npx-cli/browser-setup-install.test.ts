@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:tes
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
-import { cloudSyncKeptNote } from '../../src/shared/setup-funnel.js';
+import { cloudSyncKeptNote, type CloudSyncKeepDecision } from '../../src/shared/setup-funnel.js';
 
 // The installer's TTY flag and settings paths are read at import, so the cases run in a fresh Bun process
 // (the same pattern as combined-installer-boundaries.test.ts). The child drives the public install command through
@@ -480,7 +480,7 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     const sync = { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'keep-user',
       CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.example.test', CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'keep-device',
       CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: 'keep-laptop' };
-    const runAtHome = async (cloudSync?: 'keep' | 'turn-off') => {
+    const runAtHome = async (cloudSync?: CloudSyncKeepDecision) => {
       writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, ...sync }, null, 2));
       const install = runInstallCommand({});
       const waiting = await waitForStage('waiting-for-choice');

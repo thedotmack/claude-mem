@@ -29,7 +29,7 @@ import {
 } from '../install/setup-runtime.js';
 import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '../install/usage-summary.js';
 import { parseWebRef } from '../install/web-ref.js';
-import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, SWITCH_ACCOUNT_HELP, addInstallTokenOffer, describeInstallerAccount, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
+import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, SWITCH_ACCOUNT_HELP, addInstallTokenOffer, confirmInstallToken, describeInstallerAccount, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
 import { ErrorSeverity } from '../install/error-taxonomy.js';
@@ -65,7 +65,7 @@ import {
 } from '../cmem-memory-credentials.js';
 import { parseTeamBrainTeamRef, type TeamBrainTeamRef } from '../../shared/teambrain.js';
 import { relayedLine } from '../../shared/relayed-text.js';
-import { cloudSyncSource, endSetupSession, hasCloudSyncConnection, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
+import { cloudSyncSource, endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
 import { CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, CLOUD_SYNC_SETUP_CONTRACT, cloudSyncEnvNote, cloudSyncKeptNote, type CloudSyncKeepDecision, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
@@ -2420,6 +2420,9 @@ function sleepUnlessCancelled(ms: number, isCancelled: () => boolean): Promise<v
   });
 }
 
+/** True when the last waitForInstallerPairing ended on Ctrl-C, so a caller can tell a cancel from a failure. */
+let lastPairingWaitCancelled = false;
+
 export async function waitForInstallerPairing(
   pairing: InstallerOAuthPairing,
   phase: InstallerPairingPhase,
@@ -2458,6 +2461,7 @@ export async function waitForInstallerPairing(
   log.info(stageMessages[stage]);
 
   let cancelled = false;
+  lastPairingWaitCancelled = false;
   const onStdinData = (chunk: Buffer | string): void => {
     if (typeof chunk === 'string' ? chunk.includes('\x03') : chunk.includes(0x03)) cancelled = true;
   };
@@ -2526,6 +2530,7 @@ export async function waitForInstallerPairing(
     log.error(`Browser authorization timed out. ${rerun}.`);
     return null;
   } finally {
+    lastPairingWaitCancelled = cancelled;
     process.off('SIGINT', onSigint);
     if (useRawInput) {
       process.stdin.off('data', onStdinData);
@@ -2555,21 +2560,26 @@ function readyForPairing(pairing: InstallerOAuthPairing, ready: TrialReadyResult
  * The hub's independent work_state capability still gates every reserved record.
  */
 function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResult): boolean {
+  const saved = mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, workViewChoice(pairing, result));
+  if (saved) cloudSyncConnectedThisRun = true;
+  return saved;
+}
+
+/** The Work View setting the pairing's choice writes alongside a ready delivery (saveReadyPairing's mutator). */
+function workViewChoice(pairing: InstallerOAuthPairing, result: TrialReadyResult): (target: Record<string, unknown>) => void {
   // Callers pass readyForPairing's result, so on a Cloud-only pairing this is a sync connection with no hosted
   // memory key: Cloud Sync itself, or a Pro, trial or TeamBrain seat plan that includes it.
   const selectedWorkView = pairing.cloudSyncOffer && pairing.shareWorkView && !result.memory
     && (result.plan === 'cloud_sync' || result.plan === 'pro' || result.plan === 'trial' || result.plan === 'teambrain_seat');
   const canonicalHub = result.hubUrl.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL;
   const configuredHub = process.env.CLAUDE_MEM_CLOUD_SYNC_HUB_URL;
-  const saved = mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, target => {
+  return target => {
     if (selectedWorkView && canonicalHub && (configuredHub === undefined || configuredHub.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL)
       && process.env.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined
       && (target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined || target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === '')) {
       target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE = 'true';
     }
-  });
-  if (saved) cloudSyncConnectedThisRun = true;
-  return saved;
+  };
 }
 
 /**
@@ -2577,8 +2587,8 @@ function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResu
  *
  * `confirmAccount` asks about the account the poll named, before anything is saved: an account that already has
  * sync answers 'ready' with its credentials, and those are written only after a yes. A no returns false with nothing
- * saved (the caller's callback knows it said no). The token path confirmed the account at the exchange and passes
- * none. An answer with no readable email asks nothing.
+ * saved (the caller's callback knows it said no). The token path asked before its confirm step and passes none.
+ * An answer with no readable email asks nothing.
  */
 export async function completeInstallerOAuthLogin(
   pairing: InstallerOAuthPairing,
@@ -2801,6 +2811,7 @@ function installTokenSetupFlowId(): string | undefined {
 
 /** The sign-in start's install facts for the token exchange: install state, usage summary, and the setup id under consent. */
 function installTokenExchangeFields(): Record<string, unknown> {
+  // TODO: send install_id from installIdForSignIn() (src/services/telemetry/consent.ts, PR #6920) once that lands.
   const { webRef: _webRef, ...installFacts } = signupContext;
   const setupFlowId = readSetupTelemetryContext()?.setup_flow_id;
   const { source: _source, device_name: _deviceName, ...fields } = buildInstallerOAuthStartBody('npx-installer-token', hostname(), {
@@ -2813,21 +2824,18 @@ function installTokenExchangeFields(): Record<string, unknown> {
 export type InstallTokenOutcome = 'connected' | 'browser' | 'cancelled';
 
 /**
- * `npx claude-mem install --token <token>`: trade the one-time token for an
- * already-approved pairing, show the account, and finish the sign-in with no
- * browser and no device code. An account that already has sync gets its
- * credentials here (saved exactly as a browser sign-in's ready delivery is).
+ * `npx claude-mem install --token <token>`: trade the one-time token for a
+ * pairing that is not yet approved, show the account, and only after a yes
+ * (said, not asked, in an agent shell) confirm it on cmem.ai, which approves
+ * it. The sign-in then finishes with no browser and no device code. An account
+ * that already has sync gets its credentials here (saved exactly as a browser
+ * sign-in's ready delivery is); nothing is delivered before the confirm.
  *
  * 'browser': the token could not be used, or the person wants another account;
  * the install goes on and signs in through the browser wherever it would have.
  * 'cancelled': the person stopped the install.
  */
-export async function connectWithInstallToken(
-  token: string,
-  version: string,
-  /** True when the install named its provider: the account is connected, the provider is left to that flag. */
-  { keepProvider = false }: { keepProvider?: boolean } = {},
-): Promise<InstallTokenOutcome> {
+export async function connectWithInstallToken(token: string, version: string): Promise<InstallTokenOutcome> {
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Connecting with your install command…');
   let headers: Record<string, string>;
@@ -2852,10 +2860,19 @@ export async function connectWithInstallToken(
     log.warn('cmem.ai sent an answer this installer does not understand. Signing in through the browser instead.');
     return 'browser';
   }
-  pairing.preApproved = true;
   pairing.account = exchanged.account;
   spinner?.stop('Install command accepted.');
 
+  // The exchange connected nothing: cmem.ai approves the pairing only after a yes to the account it named, so a
+  // command someone else copied from their own account cannot quietly link this computer to it. An agent shell cannot
+  // be asked; the person running it is the one who copied it from their signed-in page, so the account is printed
+  // where it cannot be missed and confirmed. With no account to show, nothing is confirmed.
+  const shown = describeInstallerAccount(exchanged.account);
+  if (!exchanged.account.email || !shown) {
+    log.warn('cmem.ai did not say which account this install command is for, so nothing was connected. Signing in through the browser instead.');
+    return 'browser';
+  }
+  if (!isInteractive) log.warn(styleText('bold', `This install command connects claude-mem to ${shown}.`));
   const decision = await confirmInstallerAccount(exchanged.account, true);
   if (decision === 'cancel') {
     log.info(SWITCH_ACCOUNT_HELP.token);
@@ -2865,14 +2882,24 @@ export async function connectWithInstallToken(
     log.info('Nothing was connected. You will sign in through the browser instead; pick the account you want there.');
     return 'browser';
   }
-  if (!await completeInstallerOAuthLogin(pairing, version)) return 'browser';
-  // A Pro (or trial) account brings its hosted observer, as On The Go does,
-  // unless the install named a provider itself. A sync-only account keeps the
-  // observer it has. Either way the sync connection stays, whichever provider
-  // the rest of the install picks (buildAnthropicMaxLocalSettings keeps it).
-  const delivered = pairing.delivered;
-  if (delivered?.memory && !keepProvider) activateBrowserEnrollment(delivered);
-  if (delivered) log.success(`Connected as ${describeInstallerAccount(exchanged.account)}.`);
+  const setupFlowId = installTokenSetupFlowId();
+  const confirmed = await confirmInstallToken({
+    pairingId: pairing.pairingId,
+    secret: pairing.secret,
+    ...(setupFlowId ? { setupFlowId } : {}),
+    headers,
+  });
+  if (!confirmed.ok) {
+    log.warn(`${confirmed.message} Signing in through the browser instead.`);
+    return 'browser';
+  }
+  // Approved by the confirm: there is no device code to type.
+  pairing.preApproved = true;
+  if (!await completeInstallerOAuthLogin(pairing, version)) return lastPairingWaitCancelled ? 'cancelled' : 'browser';
+  // No provider changes here. A Pro (or trial) account's hosted observer is saved but switched on only when the
+  // setup choice is CMEM Pro or On The Go (completeCmemTrialPairing's callers); Cloud Sync and At Home keep the
+  // provider. The sync connection stays whichever provider the rest of the install picks.
+  if (pairing.delivered) log.success(`Connected as ${shown}.`);
   installTokenPairing = pairing;
   return 'connected';
 }
@@ -2912,7 +2939,14 @@ export async function completeCmemTrialPairing(
    */
   { opened = false, superseded }: { opened?: boolean; superseded?: () => Promise<boolean> } = {},
 ): Promise<TrialReadyResult | null> {
-  if (pairing.delivered) return readyForPairing(pairing, pairing.delivered);
+  if (pairing.delivered) {
+    // Delivered at the token sign-in, before the setup page chose Cloud Sync and Work View: apply that choice now.
+    const accepted = readyForPairing(pairing, pairing.delivered);
+    if (accepted && pairing.shareWorkView && !mergeSettings({}, USER_SETTINGS_PATH, workViewChoice(pairing, accepted))) {
+      log.warn('Could not save the Work View setting. Turn it on from My Work.');
+    }
+    return accepted;
+  }
 
   if (!opened) {
     // A token pairing was approved when it was made: there is no code to type.
@@ -3859,15 +3893,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
   }
 
-  // A pre-12.4.7 `alias claude-mem=` in the shell rc beats PATH, so it shadows
-  // the launcher and roots the CLI — and, through `start`, the worker — in
-  // the marketplace clone (#6228). Uninstall already strips it; install and
-  // update are the commands a user carrying the alias actually runs, so strip
-  // it here too. The strip runs only after the overwrite confirmation above:
-  // declining or cancelling a reinstall must leave the user's shell files
-  // exactly as they were. The strip prints one line per file it rewrites.
-  // With CLAUDE_MEM_SKIP_SHELL_RC set, no shell file is rewritten: the alias is
-  // reported and the person removes it.
   // An unknown --ide stops the run below; check it now so the token is not spent first.
   if (options.installToken && options.ide && !detectInstalledIDEs().some((i) => i.id === canonicalIntegrationId(options.ide!))) {
     log.error(`Unknown agent for --ide: ${options.ide}`);
@@ -3877,22 +3902,22 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // that can still stop the run (provider validation, --ide, the overwrite
   // question), so a stopped run never spends the token. It still comes before
   // any provider or setup decision, so an account that already has sync
-  // arrives configured and the steps below see it as an existing account.
+  // arrives configured and the steps below see it as an existing account. It
+  // changes no provider: that waits for the setup choice.
   if (options.installToken) {
-    // Only a provider named on the command line keeps a Pro account's hosted observer off; one read back from
-    // settings ('persisted') or defaulted by a non-interactive run ('default') does not.
-    const outcome = await connectWithInstallToken(options.installToken, version, { keepProvider: options.providerSource === 'flag' });
+    const outcome = await connectWithInstallToken(options.installToken, version);
     if (outcome === 'cancelled') exitCancelledSignIn();
-    if (outcome === 'connected' && (options.providerSource === 'persisted' || options.providerSource === 'default')) {
-      // The hosted observer may have replaced that provider: the rest of the run keeps what is saved now.
-      const saved = readPersistedInstallerSettings().CLAUDE_MEM_PROVIDER;
-      if (isPersistedProvider(saved) && saved !== options.provider) {
-        options.provider = saved;
-        options.providerSource = 'persisted';
-      }
-    }
   }
 
+  // A pre-12.4.7 `alias claude-mem=` in the shell rc beats PATH, so it shadows
+  // the launcher and roots the CLI — and, through `start`, the worker — in
+  // the marketplace clone (#6228). Uninstall already strips it; install and
+  // update are the commands a user carrying the alias actually runs, so strip
+  // it here too. The strip runs only after the overwrite confirmation above:
+  // declining or cancelling a reinstall must leave the user's shell files
+  // exactly as they were. The strip prints one line per file it rewrites.
+  // With CLAUDE_MEM_SKIP_SHELL_RC set, no shell file is rewritten: the alias is
+  // reported and the person removes it.
   stripLegacyClaudeMemAliasUnlessSkipped({ warn: log.warn });
 
   let selectedIDEs: string[];

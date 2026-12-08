@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, cloudSyncEnvNote, cloudSyncKeptNote } from '../../src/shared/setup-funnel.js';
+import { type CloudSyncKeepDecision, CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, cloudSyncEnvNote, cloudSyncKeptNote } from '../../src/shared/setup-funnel.js';
 import { CLOUD_SYNC_OFF_SETTINGS } from '../../src/npx-cli/cmem-memory-credentials.js';
 import {
   ACCOUNT_DECISIONS,
@@ -14,6 +14,7 @@ import {
   parseInstallToken,
   parseInstallerAccount,
   relayedWithoutToken,
+  INSTALL_TOKEN_CONFIRM_MESSAGES,
 } from '../../src/npx-cli/install/install-token.js';
 import { cloudSyncSource } from '../../src/shared/setup-state.js';
 
@@ -182,15 +183,16 @@ describe('exchangeInstallToken', () => {
  */
 type Route = { status: number; body: unknown };
 function runConnect(
-  routes: { exchange: Route; poll?: Route; offer?: Route | 'echo'; echoSetupFlow?: true },
-  initialSettings?: Record<string, string>, thenChooseClaudePlan = false, interactiveAnswer?: 'keep' | 'turn-off', then = '',
+  routes: { exchange: Route; poll?: Route; confirm?: Route | 'none'; offer?: Route | 'echo'; echoSetupFlow?: true },
+  initialSettings?: Record<string, string>, thenChooseClaudePlan = false, interactiveAnswer?: CloudSyncKeepDecision, then = '',
   opts: { before?: string; env?: Record<string, string> } = {},
 ) {
   const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-install-token-'));
   try {
     if (initialSettings) writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(initialSettings, null, 2));
     const script = `
-      const routes = ${JSON.stringify(routes)};
+      const routes = ${JSON.stringify({ confirm: { status: 200, body: { status: 'approved', entitled: false } }, ...routes })};
+      let confirmed = false;
       const seen = [];
       const bodies = [];
       let extra = null;
@@ -205,6 +207,15 @@ function runConnect(
           // cmem.ai's offer route: the claim URL for that offer, echoing the setup id it was sent.
           const query = new URLSearchParams({ pairing: body.pairing_id, ...(body.setup_flow_id ? { setup_flow_id: body.setup_flow_id } : {}), product: 'cloud_sync', offer: body.cloud_sync_offer });
           return answer(200, { checkout_url: 'https://cmem.ai/api/pro/trial/claim?' + query, cloud_sync_offer: body.cloud_sync_offer, cloud_sync_contract: body.cloud_sync_contract });
+        }
+        if (String(url).endsWith('/api/installer/token/confirm')) {
+          if (routes.confirm === 'none') return new Response('{}', { status: 599 });
+          if (routes.confirm.status === 200) confirmed = true;
+          return answer(routes.confirm.status, routes.confirm.body);
+        }
+        // cmem.ai delivers nothing to the poll of a token pairing that was never confirmed.
+        if (String(url).endsWith('/api/pro/trial/poll') && body && body.pairing_id === routes.exchange.body?.pairing_id && !confirmed) {
+          return answer(200, { status: 'authenticated', user_id: 'user-a' });
         }
         const route = String(url).endsWith('/api/installer/token/exchange') ? routes.exchange
           : String(url).endsWith('/api/pro/trial/poll') ? routes.poll
@@ -269,7 +280,7 @@ describe('connectWithInstallToken', () => {
     expect(run.outcome).toBe('connected');
     expect(run.output).toContain('Connecting as a@example.com (TeamBrain team: Acme Platform).');
     expect(run.output).not.toMatch(/Device code|Enter code|Open this URL/);
-    expect(run.seen.map(u => new URL(u).pathname)).toEqual(['/api/installer/token/exchange', '/api/pro/trial/poll']);
+    expect(run.seen.map(u => new URL(u).pathname)).toEqual(['/api/installer/token/exchange', '/api/installer/token/confirm', '/api/pro/trial/poll']);
     expect(run.output).not.toContain(TOKEN);
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '').toBe('');
   });
@@ -332,15 +343,60 @@ describe('connectWithInstallToken', () => {
     expect(run.settings.CLAUDE_MEM_PRO_MEMORY_KEY ?? '').toBe('');
   });
 
-  it('activates the hosted observer for a Pro account', () => {
-    const run = runConnect({
-      exchange: { status: 200, body: exchangeBody },
-      poll: { status: 200, body: { status: 'ready', user_id: 'user-a', setup_token: 'cm_pro_tok', hub_url: 'https://sync.cmem.ai',
-        memory_key: 'cm_pro_tok', memory_base_url: 'https://cmem.ai/api/inference/v1', memory_model: 'cmem-observer', plan: 'pro' } },
-    });
+  it('changes no provider at the token sign-in: a Pro account keeps the provider it had until the setup choice', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: proReady } },
+      { CLAUDE_MEM_PROVIDER: 'gemini' });
     expect(run.outcome).toBe('connected');
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('gemini');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
+  });
+
+  it('switches the hosted observer on only when the setup choice is CMEM Pro (On The Go)', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: proReady } },
+      { CLAUDE_MEM_PROVIDER: 'gemini' }, false, undefined, `
+        const pairing = await install.startOnTheGoPairing('test-version');
+        const delivered = await install.completeCmemTrialPairing(pairing, 'test-version');
+        extra = { provider: install.activateBrowserEnrollment(delivered) };
+      `);
+    expect(run.extra).toEqual({ provider: 'openrouter' });
     expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('openrouter');
     expect(run.settings.CLAUDE_MEM_OPENROUTER_BASE_URL).toBe('https://cmem.ai/api/inference/v1');
+  });
+
+  it('Cloud Sync with the current provider keeps that provider, and applies the Work View choice made after delivery', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: proReady } },
+      { CLAUDE_MEM_PROVIDER: 'gemini' }, false, undefined, `
+        const pairing = await install.startOnTheGoPairing('test-version', 'cloud_sync_monthly', true);
+        const delivered = await install.completeCmemTrialPairing(pairing, 'test-version');
+        extra = { memory: delivered.memory, shareWorkView: pairing.shareWorkView };
+      `);
+    expect(run.extra).toEqual({ memory: null, shareWorkView: true });
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('gemini');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
+    expect(run.settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE).toBe('true');
+  });
+
+  it('nothing is delivered or saved without the confirm, and a refused confirm falls back to the browser', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: proReady },
+      confirm: { status: 409, body: { status: 'refused', reason: 'wrong_account', error: 'x' } } });
+    expect(run.outcome).toBe('browser');
+    expect(run.output).toContain(INSTALL_TOKEN_CONFIRM_MESSAGES.wrong_account);
+    expect(run.seen.map(u => new URL(u).pathname)).toEqual(['/api/installer/token/exchange', '/api/installer/token/confirm']);
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '').toBe('');
+    expect(run.bodies[1]).toEqual({ pairing_id: pairingId, secret: exchangeBody.secret });
+  });
+
+  it('an agent shell prints the account where it cannot be missed, then confirms', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: syncReady } });
+    expect(run.output).toContain('This install command connects claude-mem to a@example.com (TeamBrain team: Acme Platform).');
+    expect(run.seen.map(u => new URL(u).pathname).slice(0, 2)).toEqual(['/api/installer/token/exchange', '/api/installer/token/confirm']);
+  });
+
+  it('Ctrl-C while the token sign-in finishes cancels the install instead of opening the browser', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: { status: 'pending', stage: 'awaiting_login' } } },
+      undefined, false, undefined, '', { before: `setTimeout(() => process.emit('SIGINT'), 150);` });
+    expect(run.outcome).toBe('cancelled');
+    expect(run.seen.map(u => new URL(u).pathname)).not.toContain('/api/installer/oauth/start');
   });
 
   it('falls back to the browser sign-in when the token is refused, without printing it', () => {
@@ -380,7 +436,7 @@ describe('connectWithInstallToken', () => {
   it('On The Go reuses the token pairing of an account the token already connected, with no new sign-in', () => {
     const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: syncReady } }, undefined, false, undefined, onTheGo('cloud_sync_monthly'));
     expect(run.extra).toEqual({ pairingId, offer: 'cloud_sync_monthly' });
-    expect(run.seen.map(u => new URL(u).pathname)).toEqual(['/api/installer/token/exchange', '/api/pro/trial/poll']);
+    expect(run.seen.map(u => new URL(u).pathname)).toEqual(['/api/installer/token/exchange', '/api/installer/token/confirm', '/api/pro/trial/poll']);
   });
 
   it('On The Go for CMEM Pro reuses a free account token pairing (same checkout, no offer)', () => {
@@ -398,8 +454,8 @@ describe('connectWithInstallToken', () => {
     const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: freePoll, offer: 'echo' }, undefined, false, undefined, onTheGo('cloud_sync_annual'));
     expect(run.extra).toEqual({ pairingId, offer: 'cloud_sync_annual' });
     const paths = run.seen.map(u => new URL(u).pathname);
-    expect(paths).toEqual(['/api/installer/token/exchange', '/api/pro/trial/poll', '/api/installer/token/offer']);
-    expect(run.bodies[2]).toEqual({ pairing_id: pairingId, secret: exchangeBody.secret, cloud_sync_offer: 'cloud_sync_annual', cloud_sync_contract: 1 });
+    expect(paths).toEqual(['/api/installer/token/exchange', '/api/installer/token/confirm', '/api/pro/trial/poll', '/api/installer/token/offer']);
+    expect(run.bodies[3]).toEqual({ pairing_id: pairingId, secret: exchangeBody.secret, cloud_sync_offer: 'cloud_sync_annual', cloud_sync_contract: 1 });
   });
 
   it('a server without the offer route (or a refusal) falls back to its own sign-in and says so', () => {
@@ -539,10 +595,16 @@ describe('the browser sign-in names its account too', () => {
     for (const after of calls) expect(after.slice(0, 120)).toMatch(/^\n\s+if \((pairing|signedIn) === 'cancelled'\) exitCancelledSignIn\(\);/);
   });
 
-  it('an interactive update --token activates a Pro account observer unless --provider was given', () => {
+  it('the token sign-in changes no provider, and sits before the alias strip and its comment', () => {
     const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
-    expect(install).toContain("connectWithInstallToken(options.installToken, version, { keepProvider: options.providerSource === 'flag' })");
-    expect(install).not.toContain('keepProvider: Boolean(options.provider)');
+    expect(install).toContain('const outcome = await connectWithInstallToken(options.installToken, version);');
+    expect(install).not.toContain('keepProvider');
+    const connect = install.slice(install.indexOf('export async function connectWithInstallToken'), install.indexOf('export function noteDeviceCode'));
+    expect(connect).not.toContain('activateBrowserEnrollment(');
+    const token = install.indexOf('if (options.installToken) {');
+    expect(token).toBeLessThan(install.indexOf('// A pre-12.4.7 `alias claude-mem=`'));
+    expect(install.indexOf('// A pre-12.4.7 `alias claude-mem=`')).toBeLessThan(install.indexOf('  stripLegacyClaudeMemAliasUnlessSkipped({ warn: log.warn });'));
+    expect(install).toMatch(/TODO: send install_id from installIdForSignIn\(\)/);
   });
 
   it('offers the account choices from their one definition', () => {
@@ -597,7 +659,7 @@ describe('the Claude plan without --token', () => {
  * "Keep Cloud Sync on?" in the terminal. The child has no TTY; `answer` stands in for an interactive terminal's
  * answer (setCloudSyncKeepPromptForTests), and without it the run is non-interactive.
  */
-function runClaudePlan(initial: Record<string, string>, answer?: 'keep' | 'turn-off', env: Record<string, string> = {}) {
+function runClaudePlan(initial: Record<string, string>, answer?: CloudSyncKeepDecision, env: Record<string, string> = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-keep-sync-'));
   try {
     writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(initial, null, 2));
@@ -680,7 +742,10 @@ describe('"Keep Cloud Sync on?" when the Claude plan is picked in the terminal',
     expect(cloudSyncSource(syncOn, {})).toBe('settings');
     expect(cloudSyncSource({}, syncEnv)).toBe('env');
     expect(cloudSyncSource(syncOn, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: '' })).toBe('off');
-    expect(cloudSyncSource({ ...syncOn, CLAUDE_MEM_CLOUD_SYNC_TOKEN: '' }, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'env-token' })).toBe('env');
+    // 'env' only when the environment alone keeps the connection: a token from env with the rest in the file is
+    // still ended by blanking the file.
+    expect(cloudSyncSource({ ...syncOn, CLAUDE_MEM_CLOUD_SYNC_TOKEN: '' }, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'env-token' })).toBe('settings');
+    expect(cloudSyncSource(syncOn, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'env-token' })).toBe('settings');
     const worker = readFileSync(join(process.cwd(), 'src/services/worker/http/routes/WorkViewRoutes.ts'), 'utf8');
     expect(worker).toContain("cloudSyncOn: cloudSyncSource(settings) !== 'off'");
   });
@@ -690,6 +755,14 @@ describe('"Keep Cloud Sync on?" when the Claude plan is picked in the terminal',
     expect(run.asked).toBe(1);
     expect(run.output).toContain(cloudSyncEnvNote(true));
     expect(run.output).not.toContain('Cloud Sync is off.');
+  });
+
+  it('a token from env with the account and hub in settings.json: a turn-off blanks the file and ends sync', () => {
+    const run = runClaudePlan(syncOn, 'turn-off', { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'env-token' });
+    expect(run.asked).toBe(1);
+    for (const key of Object.keys(CLOUD_SYNC_OFF_SETTINGS)) expect(run.settings[key]).toBe('');
+    expect(run.output).not.toContain(cloudSyncEnvNote(true));
+    expect(cloudSyncSource(run.settings, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'env-token' })).toBe('off');
   });
 
   it('sync from env vars, non-interactive: the note names the env vars, not settings.json', () => {

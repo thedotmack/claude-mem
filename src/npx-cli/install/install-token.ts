@@ -32,6 +32,12 @@ export const INSTALL_TOKEN_EXCHANGE_URL = new URL('/api/installer/token/exchange
 /** Adds a Cloud Sync offer to the token pairing (the exchange runs before the setup page picks one). */
 export const INSTALL_TOKEN_OFFER_URL = new URL('/api/installer/token/offer', CMEM_INSTALLER_OAUTH_START_URL).toString();
 
+/**
+ * Approves the token pairing once the person running the command said yes to the account the exchange named. The
+ * exchange approves, links and delivers nothing, so a command someone else minted connects nothing until this.
+ */
+export const INSTALL_TOKEN_CONFIRM_URL = new URL('/api/installer/token/confirm', CMEM_INSTALLER_OAUTH_START_URL).toString();
+
 /** Who the installer is about to connect as. */
 export interface InstallerAccount {
   email: string;
@@ -211,6 +217,62 @@ export async function addInstallTokenOffer(input: {
     return { ok: true, body: body as Record<string, unknown> };
   } catch (error: unknown) {
     return { ok: false, message: error instanceof Error && error.name === 'AbortError' ? 'cmem.ai did not answer in time.' : 'Could not reach cmem.ai.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Why a confirm did not go through, in the words the installer prints (one definition per outcome). */
+export const INSTALL_TOKEN_CONFIRM_FAILURES = ['wrong_account', 'not_available', 'account_closed', 'unavailable', 'network', 'timeout'] as const;
+export type InstallTokenConfirmFailure = (typeof INSTALL_TOKEN_CONFIRM_FAILURES)[number];
+export const INSTALL_TOKEN_CONFIRM_MESSAGES: Record<InstallTokenConfirmFailure, string> = {
+  wrong_account: 'This computer is already linked to a different claude-mem account, so nothing was connected.',
+  not_available: 'This install command can no longer be confirmed.',
+  account_closed: 'This account is closed or being deleted, so nothing was connected.',
+  unavailable: 'cmem.ai could not confirm the account right now.',
+  network: 'Could not reach cmem.ai to confirm the account.',
+  timeout: 'cmem.ai did not answer in time to confirm the account.',
+};
+
+export type InstallTokenConfirm =
+  | { ok: true; entitled: boolean }
+  | { ok: false; failure: InstallTokenConfirmFailure; message: string };
+
+/**
+ * POST the pairing id and secret (and the same install credential headers as the exchange) after the yes. Never
+ * throws. Only this approves the pairing on cmem.ai; nothing is delivered to the poll before it.
+ */
+export async function confirmInstallToken(input: {
+  pairingId: string;
+  secret: string;
+  setupFlowId?: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  url?: string;
+}): Promise<InstallTokenConfirm> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 15_000);
+  const failed = (failure: InstallTokenConfirmFailure): InstallTokenConfirm => ({ ok: false, failure, message: INSTALL_TOKEN_CONFIRM_MESSAGES[failure] });
+  try {
+    const response = await fetch(input.url ?? INSTALL_TOKEN_CONFIRM_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...input.headers },
+      body: JSON.stringify({
+        pairing_id: input.pairingId,
+        secret: input.secret,
+        ...(input.setupFlowId ? { setup_flow_id: input.setupFlowId } : {}),
+      }),
+      signal: controller.signal,
+    });
+    const body: unknown = await response.json().catch(() => null);
+    const fields = body && typeof body === 'object' ? body as Record<string, unknown> : {};
+    if (response.ok && fields.status === 'approved') return { ok: true, entitled: fields.entitled === true };
+    if (response.status === 409 && fields.reason === 'wrong_account') return failed('wrong_account');
+    if (response.status === 409) return failed('not_available');
+    if (response.status === 410) return failed('account_closed');
+    return failed('unavailable');
+  } catch (error: unknown) {
+    return failed(error instanceof Error && error.name === 'AbortError' ? 'timeout' : 'network');
   } finally {
     clearTimeout(timer);
   }
