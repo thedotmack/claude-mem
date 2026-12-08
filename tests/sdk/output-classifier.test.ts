@@ -405,7 +405,7 @@ describe('isTransportFailureObserverOutput (#3752)', () => {
     )).toBe(true);
   });
 
-  it('preserves queued work for the TLS failure reported in #6927', () => {
+  it('classifies the #6927 TLS verification failure as transport, not observer prose', () => {
     expect(isTransportFailureObserverOutput(
       'API Error: Unable to connect to API: SSL certificate verification failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE).'
     )).toBe(true);
