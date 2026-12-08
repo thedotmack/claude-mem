@@ -2998,6 +2998,8 @@ export function providerNeedsAccount(provider: InstallOptions['provider']): bool
 export interface InstallOptions {
   /** Agent shells can open human setup now, or leave it pending for the first GUI visit. */
   setup?: SetupMode;
+  /** `--token`: the one-time install token from cmem.ai/connect, already checked by parseInstallToken (install/install-token.ts). */
+  installToken?: string;
   /** Internal command purpose: updates keep configured choices and ask only for missing requirements. */
   update?: boolean;
   ide?: string;
@@ -3026,8 +3028,6 @@ export interface InstallOptions {
   serverUrl?: string;
   /** `--ref`: the website's anonymous trial code, already checked by parseWebRef (install/web-ref.ts). */
   webRef?: string;
-  /** `--token`: the one-time install token from cmem.ai/connect, already checked by parseInstallToken (install/install-token.ts). */
-  installToken?: string;
 }
 
 /** The worker stop's wait, as the abort messages state it. */
