@@ -53,6 +53,24 @@ export function setupCloudSyncOffer(choice: { branch: SetupBranch; memoryBilling
 }
 
 /**
+ * "Keep Cloud Sync on?": asked when someone whose Cloud Sync is on picks memory on this computer (At Home on the
+ * setup page, or the Claude plan in the terminal). Which AI writes memory and whether it syncs are separate choices,
+ * and memory leaving the machine must never change silently, so the page and the terminal ask in the same words.
+ */
+export const CLOUD_SYNC_KEEP_DECISIONS = ['keep', 'turn-off'] as const;
+export type CloudSyncKeepDecision = (typeof CLOUD_SYNC_KEEP_DECISIONS)[number];
+export const CLOUD_SYNC_KEEP_QUESTION = {
+  title: 'Keep Cloud Sync on?',
+  detail: 'Your memory runs on this computer either way. Cloud Sync copies it to your other machines.',
+} as const;
+export const CLOUD_SYNC_KEEP_LABELS: Record<CloudSyncKeepDecision, string> = {
+  keep: 'Keep syncing',
+  'turn-off': 'Turn off Cloud Sync',
+};
+/** Printed when a run cannot ask (no terminal, an agent shell, an older setup page): sync stays on. */
+export const CLOUD_SYNC_KEPT_NOTE = 'Cloud Sync stays on; turn it off any time by setting CLAUDE_MEM_CLOUD_SYNC_TOKEN to "" in ~/.claude-mem/settings.json, then running npx claude-mem restart.';
+
+/**
  * What the installer has done with the browser's choice. Phase 8 (checkout) picks up from `go-awaiting-checkout`:
  * the installer holds the started pairing in memory and waits for the checkout request.
  */

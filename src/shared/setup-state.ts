@@ -7,7 +7,7 @@ import { resolveDataDir } from './paths.js';
 import { randomUUID } from 'node:crypto';
 import type { SetupInstallState } from './setup-install.js';
 import {
-  isSetupId, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
+  isSetupId, type CloudSyncKeepDecision, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
   type SetupStatus, type SetupTelemetryContext,
 } from './setup-funnel.js';
 
@@ -20,6 +20,8 @@ export interface SetupChoice {
   cloudSyncOffer?: SetupCloudSyncOffer;
   /** The owner chose the standalone offer that includes sharing the Work View board. */
   shareWorkView?: true;
+  /** At Home with Cloud Sync on: the answer to "Keep Cloud Sync on?". Absent when the page did not ask. */
+  cloudSync?: CloudSyncKeepDecision;
   chosenAt: string;
 }
 export interface SetupInstallerReport { stage: SetupInstallerStage; error: string | null; updatedAt: string }
@@ -56,6 +58,8 @@ export interface SetupStateView extends Omit<SetupStateFile, 'checkout'> {
   checkout: SetupCheckoutServed | null;
   /** This machine already has a CMEM Pro configuration: On The Go is pre-selected and checkout is skipped. */
   alreadyPro: boolean;
+  /** Cloud Sync is connected on this machine (hasCloudSyncConnection): At Home asks whether to keep it. Older workers do not send it. */
+  cloudSyncOn?: boolean;
   /**
    * The observer already writes memories on cmem.ai (hasHostedObserver), the hosted half of `alreadyPro`. Work View's
    * hosted offer leaves these people out. Older workers do not send it.
@@ -175,10 +179,13 @@ export function hasHostedObserver(settings: Record<string, unknown>): boolean {
     && isCmemGatewayUrl(String(settings.CLAUDE_MEM_OPENROUTER_BASE_URL ?? ''));
 }
 
+/** Cloud Sync is connected: its token, account and hub are all saved. Blanking any one turns sync off. */
+export function hasCloudSyncConnection(settings: Record<string, unknown>): boolean {
+  return ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL']
+    .every((key) => filled(settings[key]));
+}
+
 /** CMEM Pro observer on the cmem.ai gateway, or a configured cloud sync connection. */
 export function hasProConfiguration(settings: Record<string, unknown>): boolean {
-  const proObserver = hasHostedObserver(settings);
-  const cloudSync = ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL']
-    .every((key) => filled(settings[key]));
-  return proObserver || cloudSync;
+  return hasHostedObserver(settings) || hasCloudSyncConnection(settings);
 }

@@ -332,7 +332,7 @@ describe('setup state endpoints', () => {
 
   it('start pending on a machine that never finished setup, with nothing pre-selected', async () => {
     await start();
-    expect(await state()).toEqual({ status: 'pending', choice: null, installer: null, checkout: null, tools: null, completedAt: null, alreadyPro: false, hostedObserver: false, history: { projects: 0, sessions: 0, observations: 0 }, memorySynced: false, historyImport: null, backgroundWorkRunning: [] });
+    expect(await state()).toEqual({ status: 'pending', choice: null, installer: null, checkout: null, tools: null, completedAt: null, alreadyPro: false, cloudSyncOn: false, hostedObserver: false, history: { projects: 0, sessions: 0, observations: 0 }, memorySynced: false, historyImport: null, backgroundWorkRunning: [] });
     expect(existsSync(statePath)).toBe(false);
   });
 
@@ -470,6 +470,8 @@ describe('setup state endpoints', () => {
     } }));
     await start();
     expect((await state()).alreadyPro).toBe(true);
+    // At Home asks "Keep Cloud Sync on?" only when this is true.
+    expect((await state()).cloudSyncOn).toBe(true);
     // Cloud Sync alone is not hosted memory writing: Work View may still offer that.
     expect((await state()).hostedObserver).toBe(false);
   });

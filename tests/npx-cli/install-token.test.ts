@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, CLOUD_SYNC_KEPT_NOTE } from '../../src/shared/setup-funnel.js';
+import { CLOUD_SYNC_OFF_SETTINGS } from '../../src/npx-cli/cmem-memory-credentials.js';
 import {
   ACCOUNT_DECISION_LABELS,
   INSTALL_TOKEN_EXCHANGE_URL,
@@ -231,7 +233,8 @@ describe('connectWithInstallToken', () => {
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('user-a');
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL).toBe('https://sync.cmem.ai');
-    expect(run.output).toContain('Cloud Sync stays connected.');
+    // The token run has no terminal to ask in: sync stays on and the run says how to turn it off.
+    expect(run.output).toContain(CLOUD_SYNC_KEPT_NOTE);
     expect(run.output).not.toContain('Disabled cloud sync');
   });
 
@@ -343,5 +346,90 @@ describe('the Claude plan without --token', () => {
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
+  });
+});
+
+/**
+ * "Keep Cloud Sync on?" in the terminal. The child has no TTY; `answer` stands in for an interactive terminal's
+ * answer (setCloudSyncKeepPromptForTests), and without it the run is non-interactive.
+ */
+function runClaudePlan(initial: Record<string, string>, answer?: 'keep' | 'turn-off') {
+  const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-keep-sync-'));
+  try {
+    writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(initial, null, 2));
+    const script = `
+      globalThis.fetch = async () => { throw new Error('no network expected'); };
+      const install = await import('./src/npx-cli/commands/install.ts');
+      let asked = 0;
+      if (${JSON.stringify(answer ?? null)}) install.setCloudSyncKeepPromptForTests(async () => { asked++; return ${JSON.stringify(answer ?? null)}; });
+      const provider = await install.promptProvider({ provider: 'claude', providerSource: 'flag' }, null, 'test-version');
+      console.log('__RESULT__=' + JSON.stringify({ provider, asked }));
+    `;
+    const result = Bun.spawnSync([process.execPath, '--eval', script], {
+      cwd: process.cwd(), env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEMETRY: '0' }, stdout: 'pipe', stderr: 'pipe',
+    });
+    const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+    expect(result.exitCode, output).toBe(0);
+    const marker = output.match(/__RESULT__=(.*)/);
+    expect(marker, output).not.toBeNull();
+    return {
+      output,
+      ...(JSON.parse(marker![1]) as { provider: string; asked: number }),
+      settings: JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')) as Record<string, string>,
+    };
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+describe('"Keep Cloud Sync on?" when the Claude plan is picked in the terminal', () => {
+  const syncOn = {
+    CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-existing',
+    CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-x',
+    CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai',
+    CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'device-1',
+    CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: 'laptop',
+    CLAUDE_MEM_PRO_PLAN: 'cloud_sync',
+  };
+
+  it('uses the owner wording, with Keep syncing first and the default', () => {
+    expect(CLOUD_SYNC_KEEP_QUESTION.title).toBe('Keep Cloud Sync on?');
+    expect(CLOUD_SYNC_KEEP_QUESTION.detail).toBe('Your memory runs on this computer either way. Cloud Sync copies it to your other machines.');
+    expect(CLOUD_SYNC_KEEP_DECISIONS.map(value => CLOUD_SYNC_KEEP_LABELS[value])).toEqual(['Keep syncing', 'Turn off Cloud Sync']);
+    const install = readFileSync(join(process.cwd(), 'src/npx-cli/commands/install.ts'), 'utf8');
+    expect(install).toMatch(/message: `\$\{CLOUD_SYNC_KEEP_QUESTION\.title\} \$\{CLOUD_SYNC_KEEP_QUESTION\.detail\}`/);
+    expect(install).toContain("initialValue: 'keep'");
+  });
+
+  it('sync on + keep: still syncing', () => {
+    const run = runClaudePlan(syncOn, 'keep');
+    expect(run.asked).toBe(1);
+    expect(run.provider).toBe('claude');
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('claude');
+    for (const [key, value] of Object.entries(syncOn)) expect(run.settings[key]).toBe(value);
+    expect(run.output).toContain('Cloud Sync stays on.');
+  });
+
+  it('sync on + turn off: blanks the sync connection (CLOUD_SYNC_OFF_SETTINGS) and nothing else', () => {
+    const run = runClaudePlan(syncOn, 'turn-off');
+    expect(run.asked).toBe(1);
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('claude');
+    for (const key of Object.keys(CLOUD_SYNC_OFF_SETTINGS)) expect(run.settings[key]).toBe('');
+    expect(run.settings.CLAUDE_MEM_PRO_PLAN).toBe('cloud_sync');
+    expect(run.output).toContain('Cloud Sync is off.');
+  });
+
+  it('sync off: no question', () => {
+    const run = runClaudePlan({ CLAUDE_MEM_CLOUD_SYNC_TOKEN: '', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-x' }, 'turn-off');
+    expect(run.asked).toBe(0);
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('user-x');
+    expect(run.output).not.toContain('Cloud Sync');
+  });
+
+  it('non-interactive: keeps sync and prints how to turn it off', () => {
+    const run = runClaudePlan(syncOn);
+    expect(run.asked).toBe(0);
+    for (const [key, value] of Object.entries(syncOn)) expect(run.settings[key]).toBe(value);
+    expect(run.output).toContain('Cloud Sync stays on; turn it off any time by setting CLAUDE_MEM_CLOUD_SYNC_TOKEN to "" in ~/.claude-mem/settings.json, then running npx claude-mem restart.');
   });
 });

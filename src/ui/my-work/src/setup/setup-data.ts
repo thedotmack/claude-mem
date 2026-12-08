@@ -6,7 +6,7 @@ import { choiceLocked } from './setup-flow'
 import { revealFromSnapshot, type SnapshotWithSetup, type WorkerExtraction } from './setup-reveal'
 import { noteFor, searchUrl, toMemoryResults, type MemoryResult, type WorkerSearchResult } from './setup-search'
 import { applySseFrame } from '../live/parse-sse-frame'
-import { HISTORY_IMPORT_RUN_STATES, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
+import { HISTORY_IMPORT_RUN_STATES, type CloudSyncKeepDecision, INTENT_MAX_UPLOAD_BYTES, type HistoryImportRunState, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupEvent, type SetupMemoryBilling, type SetupScanPhase, type SetupStatus } from '../../../../shared/setup-funnel.ts'
 import { hasPendingInstallSetup, type SetupInstallSelection, type SetupInstallState } from '../../../../shared/setup-install.ts'
 
 /** Mirrors the worker's SetupScanState (src/services/prompt-import/setup-scan.ts), trimmed to what the screen shows. */
@@ -122,6 +122,8 @@ export interface SetupData {
   /** `null` until an installer reports. */
   installer: SetupInstallerView | null
   alreadyPro: boolean
+  /** Cloud Sync is connected on this machine, so At Home asks "Keep Cloud Sync on?". Older workers do not send it. */
+  cloudSyncOn?: boolean
   /** Finish Setup tool ids found on this machine; they come pre-ticked. */
   detectedTools: string[]
   /** claude-mem observation history that could be imported. `null` for new installs. */
@@ -132,7 +134,7 @@ export interface SetupData {
 }
 
 /** The storage plan explicitly selected in the installer. */
-export interface SetupChoice { branch: SetupBranch; memoryBilling: SetupMemoryBilling; cloudSyncOffer?: SetupCloudSyncOffer; shareWorkView?: true }
+export interface SetupChoice { branch: SetupBranch; memoryBilling: SetupMemoryBilling; cloudSyncOffer?: SetupCloudSyncOffer; shareWorkView?: true; cloudSync?: CloudSyncKeepDecision }
 
 export interface SetupSource {
   readonly kind: 'local' | 'sample'
@@ -213,7 +215,7 @@ interface WorkerHistoryImport {
 interface WorkerSetupState {
   choice?: SetupData['choice']
   install?: SetupInstallState | null
-  status: SetupStatus; alreadyPro: boolean
+  status: SetupStatus; alreadyPro: boolean; cloudSyncOn?: boolean
   /** `deviceCodeWaiting`: the code itself is read from the origin-guarded route (readDeviceCode). */
   checkout?: { state: SetupCheckoutState; error: string | null; deviceCodeWaiting?: true } | null
   installer?: SetupInstallerView | null
@@ -352,6 +354,7 @@ export const localSetupSource: SetupSource = {
       choice: state.choice ?? null,
       install: state.install ?? null,
       alreadyPro: state.alreadyPro,
+      cloudSyncOn: state.cloudSyncOn === true,
       checkout: state.checkout ? { state: state.checkout.state, error: state.checkout.error, userCode, expiresAt } : null,
       installer: state.installer ? { stage: state.installer.stage, error: state.installer.error } : null,
       // Nothing to bring along on a new install: the import offer stays hidden.

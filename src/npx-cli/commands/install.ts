@@ -55,6 +55,7 @@ import { isPersistedCmemTupleLocked } from '../../shared/openrouter-endpoint.js'
 import { PRO_TRIAL_LABEL, proTrialUrl } from '../../shared/pro-promo.js';
 import {
   buildAnthropicMaxLocalSettings,
+  CLOUD_SYNC_OFF_SETTINGS,
   buildCmemActivationSettings,
   buildHostObserverSettings,
   buildNonInteractiveOpenRouterSettings,
@@ -64,8 +65,8 @@ import {
 } from '../cmem-memory-credentials.js';
 import { parseTeamBrainTeamRef, type TeamBrainTeamRef } from '../../shared/teambrain.js';
 import { relayedLine } from '../../shared/relayed-text.js';
-import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
-import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
+import { endSetupSession, hasCloudSyncConnection, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
+import { CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, CLOUD_SYNC_KEPT_NOTE, CLOUD_SYNC_SETUP_CONTRACT, type CloudSyncKeepDecision, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
 import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
@@ -1503,6 +1504,47 @@ export function openBrowser(url: string): void {
   }
 }
 
+/** At Home's answer to "Keep Cloud Sync on?" from the setup page; null when the page did not ask (sync off, older page). */
+let browserCloudSyncDecision: CloudSyncKeepDecision | null = null;
+
+let cloudSyncKeepPrompt: () => Promise<CloudSyncKeepDecision> = async () => {
+  const choice = await p.select<CloudSyncKeepDecision>({
+    message: `${CLOUD_SYNC_KEEP_QUESTION.title} ${CLOUD_SYNC_KEEP_QUESTION.detail}`,
+    options: CLOUD_SYNC_KEEP_DECISIONS.map(value => ({ value, label: CLOUD_SYNC_KEEP_LABELS[value] })),
+    initialValue: 'keep',
+  });
+  // Escaping the question changes nothing: sync stays as it was.
+  return p.isCancel(choice) ? 'keep' : choice;
+};
+let terminalCanAsk = (): boolean => isInteractive;
+/** Tests: answer "Keep Cloud Sync on?" as an interactive terminal would. */
+export function setCloudSyncKeepPromptForTests(prompt: () => Promise<CloudSyncKeepDecision>): void {
+  cloudSyncKeepPrompt = prompt;
+  terminalCanAsk = () => true;
+}
+
+/**
+ * Memory now runs on this computer (the Claude plan, or At Home). When Cloud Sync is on, the person decides whether
+ * it stays on: the setup page asked for At Home, an interactive terminal asks here. A run that cannot ask keeps sync
+ * and says how to turn it off. Turning it off blanks the same sync settings the Claude plan used to clear
+ * (CLOUD_SYNC_OFF_SETTINGS); nothing else changes.
+ */
+async function settleCloudSyncForLocalMemory(options: InstallOptions, settings: Record<string, unknown>): Promise<void> {
+  if (!hasCloudSyncConnection(settings)) return;
+  const decision = options.providerSource === 'browser'
+    ? browserCloudSyncDecision
+    : terminalCanAsk() ? await cloudSyncKeepPrompt() : null;
+  if (decision === 'turn-off') {
+    if (!mergeSettings(CLOUD_SYNC_OFF_SETTINGS)) {
+      p.cancel('Could not turn off Cloud Sync.');
+      process.exit(1);
+    }
+    log.info('Cloud Sync is off. Memory stays on this computer.');
+    return;
+  }
+  log.info(decision === 'keep' ? 'Cloud Sync stays on.' : CLOUD_SYNC_KEPT_NOTE);
+}
+
 /** Exported for tests: the provider step of `install` and `update`. */
 export async function promptProvider(
   options: InstallOptions,
@@ -1530,11 +1572,7 @@ export async function promptProvider(
       ANTHROPIC_BASE_URL: '',
       ANTHROPIC_AUTH_TOKEN: '',
     });
-    const syncKept = ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL']
-      .every(key => typeof persistedSettings[key] === 'string' && String(persistedSettings[key]).trim() !== '');
-    log.info(syncKept
-      ? 'Saved the Anthropic Max configuration. Cloud Sync stays connected.'
-      : 'Saved local Anthropic Max configuration.');
+    log.info('Saved local Anthropic Max configuration.');
     log.info('Configured claude-mem to use your logged-in Claude SDK account.');
   };
 
@@ -1642,6 +1680,7 @@ export async function promptProvider(
 
   if (selectedProvider === 'claude') {
     useSubscriptionAuth();
+    await settleCloudSyncForLocalMemory(options, persistedSettings);
     return 'claude';
   }
 
@@ -4023,6 +4062,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
             shareWorkView = choice.shareWorkView;
             if (choice.branch === 'home') {
               // At Home: the existing local branch (logged-in Claude SDK account, no claude-mem login).
+              browserCloudSyncDecision = choice.cloudSync ?? null;
               options.provider = 'claude';
               options.providerSource = 'browser';
               browserProvider = await promptProvider(options, null, version);

@@ -320,6 +320,19 @@ export function buildCmemActivationSettings(
 }
 
 /**
+ * Cloud Sync turned off: the sync settings the Anthropic plan blanked before
+ * December 2026, now written only when the person answers "Turn off Cloud
+ * Sync" to "Keep Cloud Sync on?". The plan and account settings stay.
+ */
+export const CLOUD_SYNC_OFF_SETTINGS: Readonly<Record<string, string>> = Object.freeze({
+  CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
+  CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
+  CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',
+  CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '',
+  CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: '',
+});
+
+/**
  * Run memory on the Anthropic plan, including on a reinstall after CMEM Pro.
  * Staged CMEM observer material and an active CMEM gateway key are removed so
  * no hosted observer stays active; unrelated personal OpenRouter credentials
@@ -328,8 +341,8 @@ export function buildCmemActivationSettings(
  * Cloud Sync is kept. Which AI runs memory and whether memory syncs are
  * independent choices (owner decision, December 2026): the sync connection is
  * its own credential (CLAUDE_MEM_CLOUD_SYNC_*), not the hosted observer key,
- * so picking this plan must not silently disconnect an account. Turning sync
- * off is its own explicit step.
+ * so picking this plan must not silently disconnect an account. When sync is
+ * on, the installer asks whether to keep it (CLOUD_SYNC_OFF_SETTINGS).
  */
 export function buildAnthropicMaxLocalSettings(
   settings: SettingsLike,
