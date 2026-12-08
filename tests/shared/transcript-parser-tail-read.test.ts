@@ -6,6 +6,7 @@ import {
   extractLastMessage,
   extractLastAssistantTurn,
   extractLastAssistantModel,
+  extractLastAssistantModelFromJsonl,
   findLastMessageInJsonl,
   TRANSCRIPT_TAIL_INITIAL_BYTES,
   TRANSCRIPT_TAIL_MAX_CHUNK_BYTES,
@@ -240,12 +241,16 @@ describe('transcript-parser tail read', () => {
       writeFileSync(path, whole);
 
       const expected = findLastMessageInJsonl(whole, 'assistant', false);
+      const expectedModel = extractLastAssistantModelFromJsonl(whole);
       expect(expected).toEqual({
         kind: 'synthesized',
         text: '[Session ended mid-task. Last tools used: Bash(ls)]',
       });
       expect(extractLastMessage(path, 'assistant', false, opts)).toBe(expected.text);
-      expect(extractLastAssistantTurn(path, false, opts).text).toBe(expected.text);
+      expect(extractLastAssistantTurn(path, false, opts)).toEqual({
+        text: expected.text,
+        model: expectedModel,
+      });
     }
   });
 
