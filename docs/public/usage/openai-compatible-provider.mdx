@@ -123,6 +123,7 @@ endpoint or model you pinned yourself.
 | `synap` | `https://synap402.com/v1` | yes |
 | `nodecode` | `https://api.nodecode.ai/v1` | yes |
 | `ruapi` | `https://www.ruapi.ai/v1` | yes |
+| `atlara` | `https://api.atlara.ai/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -940,6 +941,36 @@ settings.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "ruapi",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your RuAPI key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-flash"
+}
+```
+
+## Atlara
+
+[Atlara](https://atlara.ai) is a local-first, OpenAI-compatible AI API. The
+Atlara desktop app runs open models on your own computer, and the same API at
+`https://api.atlara.ai/v1` serves them in the cloud. Model ids are passed
+verbatim, such as `DeepSeek-V4.1-Flash` (the preset's default) or `GLM-5.3`.
+`GET https://api.atlara.ai/v1/model-catalogue` lists every id with its context
+window and prices, no key needed. Keys come from API Keys at
+[cloud.atlara.ai](https://cloud.atlara.ai); setup notes are in
+[the Atlara API docs](https://cloud.atlara.ai/docs).
+
+Atlara is operated by Saara Inc., a Delaware company, and its
+[terms](https://atlara.ai/terms) are governed by Delaware law. Cloud requests
+go to the model providers named in the
+[privacy policy](https://atlara.ai/privacy) (OpenRouter, DeepInfra and others),
+under their own policies; Atlara keeps request metadata (model, token counts,
+timing), not prompt text. Smaller open models can also be served by other
+people's computers on the Atlara network; to keep transcripts on hosted
+providers only, turn off "Other people's machines" under Inference → Routing in
+the dashboard. `DeepSeek-V4.1-Flash` is served by hosted providers either way.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "atlara",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Atlara key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "DeepSeek-V4.1-Flash"
 }
 ```
 
