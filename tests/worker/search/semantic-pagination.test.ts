@@ -3,7 +3,7 @@ import express from 'express';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
 import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
-import { SearchManager } from '../../../src/services/worker/SearchManager.js';
+import { SearchManager, type SearchTelemetryEnvelope } from '../../../src/services/worker/SearchManager.js';
 import { FormattingService } from '../../../src/services/worker/FormattingService.js';
 import { TimelineService } from '../../../src/services/worker/TimelineService.js';
 import { SearchRoutes } from '../../../src/services/worker/http/routes/SearchRoutes.js';
@@ -81,6 +81,16 @@ async function withSearchRoute(manager: SearchManager, check: (url: string) => P
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+}
+
+function textRowIds(text: string): string[] {
+  return [...text.matchAll(/^\| #([SP]?\d+) \|/gm)].map(match => match[1]);
+}
+
+async function fetchTextPage(url: string, params: Record<string, string>): Promise<string> {
+  const response = await fetch(`${url}?${new URLSearchParams({ project: 'auth-service', ...params })}`);
+  expect(response.status).toBe(200);
+  return (await response.json() as { content: Array<{ text: string }> }).content[0].text;
 }
 
 describe('semantic memory pagination', () => {
@@ -299,6 +309,191 @@ describe('semantic memory pagination', () => {
     chroma.queryChroma = async () => { throw new Error('Controlled vector outage'); };
     const result = await manager().search(args);
     for (const category of SEARCH_CATEGORIES) expect(result[category].map((row: { id: number }) => row.id)).toEqual([3, 4]);
+  });
+
+  // The MCP search tool and DSH mem_search read the text index, which merges
+  // every requested kind into one list. Its offset counts rows of that list:
+  // consecutive pages must walk it without skipping or repeating a row.
+  for (const vector of ['disabled', 'enabled'] as const) {
+    for (const orderBy of ['date_desc', 'date_asc', undefined] as const) {
+      for (const textQuery of vector === 'disabled' ? ['Authentication', ''] : ['']) {
+        it(`pages the mixed-kind text index without skipping rows (${vector}, ${orderBy ?? 'default order'}, ${textQuery ? 'query' : 'filter only'})`, async () => {
+          const { chroma, manager } = fixture();
+          let vectorCalls = 0;
+          chroma.queryChroma = async () => {
+            vectorCalls++;
+            throw new Error('Controlled vector outage');
+          };
+          const kinds = (n: number) => [`${n}`, `S${n}`, `P${n}`];
+          const newestFirst = [1, 2, 3, 4, 5, 6, 7, 8].flatMap(kinds);
+          const expected = orderBy === 'date_desc' ? newestFirst
+            : orderBy === 'date_asc' ? [8, 7, 6, 5, 4, 3, 2, 1].flatMap(kinds)
+              : undefined;
+          await withSearchRoute(manager(vector === 'enabled' ? chroma : null), async url => {
+            const page = async (offset: number, limit: number) => textRowIds(await fetchTextPage(url, {
+              query: textQuery, limit: String(limit), offset: String(offset), ...(orderBy ? { orderBy } : {}),
+            }));
+            // One page holding every row is the list the smaller pages must walk.
+            const whole = await page(0, 24);
+            expect(whole).toHaveLength(24);
+            if (expected) expect(whole).toEqual(expected);
+            const walked: string[] = [];
+            for (const offset of [0, 5, 10, 15, 20, 25]) walked.push(...await page(offset, 5));
+            // Relevance order shows a day's rows grouped by file within each
+            // page, so only date orders keep one display order across pages.
+            if (expected) expect(walked).toEqual(whole);
+            else expect([...walked].sort()).toEqual([...whole].sort());
+          });
+          expect(vectorCalls).toBe(0);
+        });
+      }
+    }
+  }
+
+  it('reports no matches on an exhausted mixed-kind keyword page', async () => {
+    const { manager } = fixture();
+    await withSearchRoute(manager(null), async url => {
+      const page = await fetchTextPage(url, { query: 'Authentication', orderBy: 'date_desc', limit: '5', offset: '25' });
+      expect(page).toBe('No results found matching "Authentication"');
+    });
+  });
+
+  it('counts only the rows displayed on a partial mixed-kind keyword page', async () => {
+    const { manager } = fixture();
+    await withSearchRoute(manager(null), async url => {
+      const page = await fetchTextPage(url, { query: 'Authentication', orderBy: 'date_desc', limit: '5', offset: '20' });
+      expect(page.split('\n')[0]).toBe('Found 4 result(s) matching "Authentication" (1 obs, 1 sessions, 2 prompts)');
+      expect(textRowIds(page)).toEqual(['P7', '8', 'S8', 'P8']);
+    });
+  });
+
+  it('uses the same default page size for page two of a filter-only mixed-kind search', async () => {
+    const { manager } = fixture();
+    await withSearchRoute(manager(), async url => {
+      const params = { orderBy: 'date_desc' };
+      const first = textRowIds(await fetchTextPage(url, params));
+      expect(first).toHaveLength(20);
+      expect(first.at(-1)).toBe('S7');
+      const second = textRowIds(await fetchTextPage(url, { ...params, offset: '20' }));
+      expect(second).toEqual(['P7', '8', 'S8', 'P8']);
+    });
+  });
+
+  for (const query of ['', 'Authentication']) {
+    it(`counts displayed rows on merged pages but preserves the first-page count (${query || 'filter only'})`, async () => {
+      const { manager } = fixture();
+      const searchManager = manager(null);
+      const cases = [
+        [0, 15, `Found 15 result(s) matching "${query}" (5 obs, 5 sessions, 5 prompts)`, ['1', 'S1', 'P1', '2', 'S2']],
+        [20, 4, `Found 4 result(s) matching "${query}" (1 obs, 1 sessions, 2 prompts)`, ['P7', '8', 'S8', 'P8']],
+        [25, 0, `No results found matching "${query}"`, []],
+      ] as const;
+      const pages = [];
+      for (const [offset] of cases) {
+        const telemetry: SearchTelemetryEnvelope = {};
+        const page = await searchManager.search({ query, project: 'auth-service', orderBy: 'date_desc', limit: 5, offset }, telemetry);
+        const text = page.content[0].text;
+        pages.push({ offset, resultCount: telemetry.result_count, header: text.split('\n')[0], ids: textRowIds(text) });
+      }
+      expect(pages).toEqual(cases.map(([offset, resultCount, header, ids]) => ({ offset, resultCount, header, ids })));
+    });
+  }
+
+  for (const vector of ['flapping', 'zero vectors'] as const) {
+    it(`preserves per-kind text pages with Chroma enabled (${vector})`, async () => {
+      const { chroma, manager } = fixture({ count: 24 });
+      const queryChroma = chroma.queryChroma;
+      let calls = 0;
+      chroma.queryChroma = async (...args) => {
+        calls++;
+        if (vector === 'zero vectors') return { ids: [], distances: [], metadatas: [] };
+        if (calls > 2) throw new Error('Controlled vector outage');
+        return queryChroma(...args);
+      };
+      const searchManager = manager();
+      const pages = [];
+      const expected = [];
+      for (const offset of [0, 5, 10, 15, 20]) {
+        const telemetry: SearchTelemetryEnvelope = {};
+        const page = await searchManager.search({ query: 'Authentication', project: 'auth-service', orderBy: 'date_desc', limit: 5, offset }, telemetry);
+        const text = page.content[0].text;
+        pages.push({ offset, ids: textRowIds(text), header: text.split('\n')[0], count: telemetry.result_count, fallback: telemetry.fallback_reason });
+        const id = offset + 1;
+        const count = Math.min(5, 24 - offset);
+        expected.push({
+          offset,
+          ids: [`${id}`, `S${id}`, `P${id}`, `${id + 1}`, `S${id + 1}`],
+          header: `Found ${count * 3} result(s) matching "Authentication" (${count} obs, ${count} sessions, ${count} prompts)`,
+          count: count * 3,
+          fallback: vector === 'zero vectors' ? 'chroma_zero_results' : offset >= 10 ? 'chroma_error' : 'none',
+        });
+      }
+      expect(pages).toEqual(expected);
+      expect(calls).toBe(5);
+    });
+  }
+
+  it('preserves the omitted-limit Chroma window and fused text pages', async () => {
+    const ranking = Array.from({ length: 80 }, (_, index) => 80 - index);
+    const { chroma, manager } = fixture({ count: 80, ranking });
+    const queryChroma = chroma.queryChroma;
+    const windows: number[] = [];
+    chroma.queryChroma = async (...args) => {
+      const [, limit, , progress] = args;
+      windows.push(limit);
+      const result = await queryChroma(...args);
+      if (progress) progress.exhausted = limit >= result.ids.length;
+      return { ids: result.ids.slice(0, limit), distances: result.distances.slice(0, limit), metadatas: result.metadatas.slice(0, limit) };
+    };
+    await withSearchRoute(manager(), async url => {
+      const params = { query: 'Authentication', orderBy: 'relevance' };
+      const first = textRowIds(await fetchTextPage(url, { ...params, offset: '0' }));
+      expect({ ids: first, windows }).toEqual({
+        ids: '80 78 76 74 72 70 68 66 64 62 2 60 4 58 6 8 56 10 54 79'.split(' '),
+        windows: [100, 200, 400],
+      });
+      windows.length = 0;
+      const second = textRowIds(await fetchTextPage(url, { ...params, offset: '20' }));
+      // Observation #12 needs a vote from below the 200-candidate prefix.
+      expect({ ids: second, windows }).toEqual({
+        ids: '12 52 14 50 16 48 18 46 20 44 22 42 24 40 26 38 28 36 77 75'.split(' '),
+        windows: [100, 200, 400],
+      });
+    });
+  });
+
+  it('preserves the non-overlapping main pages when a semantic-only date search widens', async () => {
+    const { chroma, manager } = fixture({ count: 39 });
+    // Sort the first prefix's summaries ahead of its observations and prompts.
+    for (const table of ['observations', 'user_prompts']) {
+      store.db.run(`UPDATE ${table} SET created_at_epoch = created_at_epoch - 60000,
+        created_at = strftime('%Y-%m-%dT%H:%M:%fZ', (created_at_epoch - 60000) / 1000.0, 'unixepoch') WHERE id >= 20`);
+    }
+    // The first 100 candidates hydrate 20 rows per kind; the other 40 IDs
+    // are stale. The wider prefix adds 19 observations newer than the summaries.
+    // Re-slicing that merged prefix would repeat 19 first-page summaries.
+    const candidates = [
+      ...Array.from({ length: 20 }, (_, index) => ['observation', 'session_summary', 'user_prompt']
+        .map(doc_type => ({ sqlite_id: index + 20, doc_type }))).flat(),
+      ...Array.from({ length: 40 }, (_, index) => ({ sqlite_id: index + 100, doc_type: 'observation' })),
+      ...Array.from({ length: 19 }, (_, index) => ({ sqlite_id: index + 1, doc_type: 'observation' })),
+    ];
+    const windows: number[] = [];
+    chroma.queryChroma = async (_query, limit, _where, progress) => {
+      windows.push(limit);
+      if (progress) progress.exhausted = limit >= candidates.length;
+      const metadatas = candidates.slice(0, limit);
+      return { ids: metadatas.map(row => row.sqlite_id), distances: metadatas.map(() => 0.1), metadatas };
+    };
+    await withSearchRoute(manager(), async url => {
+      const params = { query: 'SemanticOnly', orderBy: 'date_desc', limit: '20' };
+      const first = textRowIds(await fetchTextPage(url, { ...params, offset: '0' }));
+      const second = textRowIds(await fetchTextPage(url, { ...params, offset: '20' }));
+      expect(first).toEqual(Array.from({ length: 20 }, (_, index) => `S${index + 20}`));
+      expect(second.filter(id => first.includes(id))).toHaveLength(0);
+      expect(second).toEqual(Array.from({ length: 19 }, (_, index) => String(index + 21)));
+      expect(windows).toEqual([100, 100, 200]);
+    });
   });
 
   it('honors string limit/offset through the real HTTP search route', async () => {
