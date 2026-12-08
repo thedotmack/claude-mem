@@ -62,10 +62,10 @@ All user-controlled inputs are validated using whitelists and strict patterns:
 
 Claude-mem includes dual-tag system for content privacy:
 
-- `<private>content</private>` - User-level privacy (prevents storage)
+- `<private>content</private>` - User-level privacy (keeps content out of automatic capture)
 - `<claude-mem-context>content</claude-mem-context>` - System-level tag (prevents recursive storage)
 
-Tags are stripped at the hook layer before data reaches worker/database.
+Automatic capture strips these tags at the hook layer before captured data reaches the worker or database. On the local worker (the default runtime), explicit saves keep the text as sent, including `<private>` blocks; the server runtime strips the tags from explicitly saved memory items.
 
 ## Security Audit History
 
@@ -168,7 +168,7 @@ Claude-mem also invokes upstream model providers and optional integrations to do
 - **OAuth / keychain reads**: claude-mem reads the Claude Code OAuth token from the platform-native credential store at spawn time. The token is injected into worker subprocesses but is not transmitted by claude-mem.
 - **GitHub releases / npm registry**: version-check and self-update flows fetch metadata from public registries.
 
-Review your provider/Chroma configuration in `~/.claude-mem/settings.json` and `~/.claude-mem/.env` before sending sensitive content. Use `<private>...</private>` tags to keep specific content out of the local store.
+Review your provider/Chroma configuration in `~/.claude-mem/settings.json` and `~/.claude-mem/.env` before sending sensitive content. Use `<private>...</private>` tags to keep captured prompts, tool inputs and tool results out of the local store. On the local worker, explicit saves keep the text as sent; do not rely on the tags to redact a saved note.
 
 ## Permissions
 

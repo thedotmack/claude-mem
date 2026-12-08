@@ -1,0 +1,461 @@
+// SPDX-License-Identifier: Apache-2.0
+
+import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
+import { SessionManager } from '../../src/services/worker/SessionManager.js';
+import type { DatabaseManager } from '../../src/services/worker/DatabaseManager.js';
+import type { GeneratorRunnerDependencies } from '../../src/services/worker/session/GeneratorRunner.js';
+import { buildRecoveryManifest } from '../../src/services/sqlite/observer-coverage.js';
+import {
+  isRecoveryRunActive,
+  isRecoveryRunSuccessful,
+  ObserverRecoveryRunner,
+  RECOVERY_RUN_STATUS_LABELS,
+  RECOVERY_RUN_STATUSES,
+  type ObserverRecoveryRunnerDeps,
+} from '../../src/services/worker/observer-recovery.js';
+import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
+import { LIVE_OBSERVER_MAX_AGE_MS } from '../../src/shared/observer-work-policy.js';
+import { paidSendBudgetForClaimedBatch } from '../../src/services/worker/paid-send-budget.js';
+import type { ActiveSession } from '../../src/services/worker-types.js';
+import * as quotaCooldown from '../../src/shared/quota-cooldown.js';
+import * as providerDispatch from '../../src/services/worker/provider-dispatch.js';
+
+const SAVED_ENV = {
+  CLAUDE_MEM_PROVIDER: process.env.CLAUDE_MEM_PROVIDER,
+  CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL,
+  CLAUDE_MEM_OPENAI_COMPAT_API_KEY: process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY,
+  CLAUDE_MEM_OPENAI_COMPAT_MODEL: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL,
+  CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER,
+};
+
+function setOpenAICompatEnv() {
+  process.env.CLAUDE_MEM_PROVIDER = 'openai-compatible';
+  process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL = 'https://ep.example/v1';
+  process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY = 'sk-test';
+  process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL = 'beam';
+  process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER = 'off';
+}
+
+function restoreEnv() {
+  for (const [k, v] of Object.entries(SAVED_ENV)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+}
+
+function createRunnerHarness(onTurn?: (toolUseIds: string[], signal: AbortSignal, session: ActiveSession) => Promise<void>) {
+  const store = new SessionStore(':memory:');
+  const dbManager = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id) } as unknown as DatabaseManager;
+  const sessionManager = new SessionManager(dbManager);
+  const nowMs = 1_700_000_600_000;
+  const expiredMs = nowMs - LIVE_OBSERVER_MAX_AGE_MS - 60_000;
+  const sessionDbId = store.createSDKSession('sess-1', 'proj', 'p1', undefined, 'claude-code');
+  for (let p = 1; p <= 4; p++) {
+    store.saveUserPrompt('sess-1', p, `prompt ${p}`, sessionDbId);
+    store.db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, session_db_id, project, platform_source, tool_name, tool_input, tool_response, prompt_number, created_at, created_at_epoch) VALUES (?, 'sess-1', ?, 'proj', 'claude-code', 'Read', '{"f":"x"}', '{"r":"y"}', ?, '2026-12-05T00:00:00Z', ?)`).run(`tu-${p}`, sessionDbId, p, expiredMs + p);
+  }
+  const generatorDeps = { sessionManager } as unknown as GeneratorRunnerDependencies;
+  const recordedCalls: Array<{ session: ActiveSession; provider: string; source: string; quotaProbeClaimId: number | null; gatewayProbeClaimId: number | null; deps: GeneratorRunnerDependencies }> = [];
+  const startGenerator = mock(async (sess: ActiveSession, prov: string, src: string, qClaim: number | null, gClaim: number | null, gDeps: GeneratorRunnerDependencies) => {
+    recordedCalls.push({ session: sess, provider: prov, source: src, quotaProbeClaimId: qClaim, gatewayProbeClaimId: gClaim, deps: gDeps });
+    const ids: string[] = [];
+    const source = sess.transientMessageSource;
+    if (source) {
+      for await (const msg of source.getMessageIterator()) {
+        const budget = paidSendBudgetForClaimedBatch(sess);
+        if (budget && !budget.hasRemainingPaidSend()) break;
+        budget?.recordPaidSend();
+        if (msg.toolUseId) ids.push(msg.toolUseId);
+        if (onTurn) await onTurn(msg.toolUseId ? [msg.toolUseId] : [], sess.abortController.signal, sess);
+        if (msg.toolUseId) {
+          store.markCommittedToolUses({ platformSource: 'claude-code', contentSessionId: 'sess-1', toolUseIds: [msg.toolUseId] });
+        }
+        source.confirmClaimedMessages();
+      }
+    } else if (onTurn) {
+      await onTurn(ids, sess.abortController.signal, sess);
+    }
+    sess.generatorPromise = null;
+  });
+  const deps: ObserverRecoveryRunnerDeps = {
+    dbManager, sessionManager,
+    generatorDeps, startGenerator: startGenerator as never, now: () => nowMs,
+  };
+  return { store, sessionManager, sessionDbId, nowMs, deps, runner: new ObserverRecoveryRunner(deps), recordedCalls, getCalls: () => recordedCalls.length };
+}
+
+async function waitTerminal(runner: ObserverRecoveryRunner, runId: string) {
+  for (let i = 0; i < 100; i++) {
+    const snap = runner.getRun(runId);
+    if (snap && snap.status !== 'running') return snap;
+    await Bun.sleep(5);
+  }
+  throw new Error('recovery run did not settle');
+}
+
+afterEach(() => {
+  mock.restore();
+  restoreEnv();
+  quotaCooldown.resetQuotaCooldownsForTesting();
+});
+
+describe('ObserverRecoveryRunner', () => {
+  it('enforces stale_preview, live session collision (session_busy), and active quota breaker with 0 calls', async () => {
+    setOpenAICompatEnv();
+    const h = createRunnerHarness();
+    const settings = SettingsDefaultsManager.getAllDefaults();
+    const m = buildRecoveryManifest(h.store.db, settings, { platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs: h.nowMs });
+
+    expect(await h.runner.start({ platformSource: 'claude-code', contentSessionId: 'sess-1', previewToken: '0'.repeat(64) })).toEqual({ ok: false, code: 'stale_preview' });
+
+    h.sessionManager.initializeSession(h.sessionDbId, 'p1', 1);
+    expect(await h.runner.start({ platformSource: 'claude-code', contentSessionId: 'sess-1', previewToken: m.previewToken })).toEqual({ ok: false, code: 'session_busy' });
+    h.sessionManager.removeSessionImmediate(h.sessionDbId);
+
+    quotaCooldown.recordQuotaExhausted('openai-compatible', '429', 'rate_limit', h.nowMs);
+    expect(await h.runner.start({ platformSource: 'claude-code', contentSessionId: 'sess-1', previewToken: m.previewToken })).toEqual({ ok: false, code: 'no_servable_provider' });
+    expect(h.getCalls()).toBe(0);
+    h.store.close();
+  });
+
+  it('counts real provider requests via PaidSendBudget across a single turn with 5 tool uses and maxPaidSends=2', async () => {
+    setOpenAICompatEnv();
+    const store = new SessionStore(':memory:');
+    const dbManager = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id) } as unknown as DatabaseManager;
+    const sessionManager = new SessionManager(dbManager);
+    const nowMs = 1_700_000_600_000;
+    const expiredMs = nowMs - LIVE_OBSERVER_MAX_AGE_MS - 60_000;
+    const sessionDbId = store.createSDKSession('sess-multi', 'proj', 'p1', undefined, 'claude-code');
+    store.saveUserPrompt('sess-multi', 1, 'prompt with five tools', sessionDbId);
+    for (let i = 1; i <= 5; i++) {
+      store.db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, session_db_id, project, platform_source, tool_name, tool_input, tool_response, prompt_number, created_at, created_at_epoch) VALUES (?, 'sess-multi', ?, 'proj', 'claude-code', 'Read', '{"f":"x"}', '{"r":"y"}', 1, '2026-12-05T00:00:00Z', ?)`).run(`tu-m-${i}`, sessionDbId, expiredMs + i);
+    }
+
+    let providerCallCount = 0;
+    const runner = new ObserverRecoveryRunner({
+      dbManager,
+      sessionManager,
+      generatorDeps: { sessionManager } as unknown as GeneratorRunnerDependencies,
+      startGenerator: (async (sess: ActiveSession) => {
+        const source = sess.transientMessageSource;
+        expect(source).toBeDefined();
+        for await (const msg of source!.getMessageIterator()) {
+          const budget = paidSendBudgetForClaimedBatch(sess);
+          expect(budget).toBeDefined();
+          if (!budget!.hasRemainingPaidSend()) break;
+          budget!.recordPaidSend();
+          providerCallCount = providerCallCount + 1;
+          if (msg.toolUseId) {
+            store.markCommittedToolUses({ platformSource: 'claude-code', contentSessionId: 'sess-multi', toolUseIds: [msg.toolUseId] });
+          }
+          source!.confirmClaimedMessages();
+        }
+        sess.generatorPromise = null;
+      }) as never,
+      now: () => nowMs,
+    });
+
+    const settings = SettingsDefaultsManager.getAllDefaults();
+    const manifest = buildRecoveryManifest(store.db, settings, {
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-multi',
+      maxPaidSends: 2,
+      nowMs,
+    });
+    expect(manifest.candidateCount).toBe(5);
+
+    const started = await runner.start({
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-multi',
+      maxPaidSends: 2,
+      previewToken: manifest.previewToken,
+    });
+    expect(started.ok).toBe(true);
+    const snap = await waitTerminal(runner, started.ok ? started.run.runId : '');
+    expect(providerCallCount).toBe(2);
+    expect(snap.paidSends).toBe(2);
+    expect(snap.observed).toBe(2);
+    expect(snap.remainingGap).toBe(3);
+    expect(snap.status).toBe('budget_exhausted');
+    store.close();
+  });
+
+  it('runs recovery on a transient session off SessionManager with original created_at_epoch', async () => {
+    setOpenAICompatEnv();
+    const store = new SessionStore(':memory:');
+    const dbManager = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id) } as unknown as DatabaseManager;
+    const sessionManager = new SessionManager(dbManager);
+    const nowMs = 1_700_000_600_000;
+    const sixtyDaysAgoMs = nowMs - 60 * 24 * 60 * 60 * 1000;
+    const sessionDbId = store.createSDKSession('sess-old', 'proj', 'p1', undefined, 'claude-code');
+    store.saveUserPrompt('sess-old', 1, 'historical prompt', sessionDbId);
+    store.db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, session_db_id, project, platform_source, tool_name, tool_input, tool_response, prompt_number, created_at, created_at_epoch) VALUES ('tu-old-1', 'sess-old', ?, 'proj', 'claude-code', 'Read', '{"f":"x"}', '{"r":"y"}', 1, '2026-10-05T00:00:00Z', ?)`).run(sessionDbId, sixtyDaysAgoMs);
+
+    const enqueueSpy = spyOn(sessionManager.getMessageBuffer(), 'enqueue');
+    const seenTimestamps: number[] = [];
+    let sawTransientFlag = false;
+    let liveSessionDuringRun: ActiveSession | undefined;
+
+    const runner = new ObserverRecoveryRunner({
+      dbManager,
+      sessionManager,
+      generatorDeps: { sessionManager } as unknown as GeneratorRunnerDependencies,
+      startGenerator: (async (sess: ActiveSession) => {
+        sawTransientFlag = sess.isTransientRecovery === true;
+        liveSessionDuringRun = sessionManager.getSession(sessionDbId);
+        for await (const msg of sess.transientMessageSource!.getMessageIterator()) {
+          seenTimestamps.push(msg._originalTimestamp);
+          paidSendBudgetForClaimedBatch(sess)?.recordPaidSend();
+          store.markCommittedToolUses({ platformSource: 'claude-code', contentSessionId: 'sess-old', toolUseIds: [msg.toolUseId!] });
+          sess.transientMessageSource!.confirmClaimedMessages();
+        }
+        sess.generatorPromise = null;
+      }) as never,
+      now: () => nowMs,
+    });
+
+    const settings = SettingsDefaultsManager.getAllDefaults();
+    const manifest = buildRecoveryManifest(store.db, settings, {
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-old',
+      nowMs,
+    });
+    const started = await runner.start({
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-old',
+      previewToken: manifest.previewToken,
+    });
+    expect(started.ok).toBe(true);
+    const snap = await waitTerminal(runner, started.ok ? started.run.runId : '');
+    expect(snap.status).toBe('completed');
+    expect(sawTransientFlag).toBe(true);
+    expect(liveSessionDuringRun).toBeUndefined();
+    expect(sessionManager.getSession(sessionDbId)).toBeUndefined();
+    expect(enqueueSpy).not.toHaveBeenCalled();
+    expect(seenTimestamps).toEqual([sixtyDaysAgoMs]);
+    store.close();
+  });
+
+  it('aborts mid-run when a live session becomes active for the same contentSessionId', async () => {
+    setOpenAICompatEnv();
+    let turnsExecuted = 0;
+    const h = createRunnerHarness(async () => {
+      turnsExecuted += 1;
+      if (turnsExecuted === 1) {
+        h.sessionManager.initializeSession(h.sessionDbId, 'live prompt', 5);
+      }
+    });
+    const settings = SettingsDefaultsManager.getAllDefaults();
+    const manifest = buildRecoveryManifest(h.store.db, settings, {
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-1',
+      maxPaidSends: 4,
+      nowMs: h.nowMs,
+    });
+    const started = await h.runner.start({
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-1',
+      maxPaidSends: 4,
+      previewToken: manifest.previewToken,
+    });
+    expect(started.ok).toBe(true);
+    const snap = await waitTerminal(h.runner, started.ok ? started.run.runId : '');
+    expect(snap.status).toBe('aborted');
+    expect(turnsExecuted).toBe(1);
+    expect(h.sessionManager.getSession(h.sessionDbId)).toBeDefined();
+    h.store.close();
+  });
+
+  it('rejects unknown contentSessionId with unknown_session without creating an sdk_sessions row', async () => {
+    setOpenAICompatEnv();
+    const store = new SessionStore(':memory:');
+    const dbManager = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id) } as unknown as DatabaseManager;
+    const sessionManager = new SessionManager(dbManager);
+    const nowMs = 1_700_000_600_000;
+    const runner = new ObserverRecoveryRunner({
+      dbManager,
+      sessionManager,
+      generatorDeps: { sessionManager } as unknown as GeneratorRunnerDependencies,
+      now: () => nowMs,
+    });
+
+    const result = await runner.start({
+      platformSource: 'claude-code',
+      contentSessionId: 'never-registered-session',
+      previewToken: 'a'.repeat(64),
+    });
+    expect(result).toEqual({ ok: false, code: 'unknown_session' });
+    const countRow = store.db.prepare('SELECT COUNT(*) AS cnt FROM sdk_sessions').get() as { cnt: number };
+    expect(countRow.cnt).toBe(0);
+    store.close();
+  });
+
+  it('uses the platform-scoped sdk_sessions row for the live-session guard', async () => {
+    setOpenAICompatEnv();
+    const store = new SessionStore(':memory:');
+    const dbManager = { getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id) } as unknown as DatabaseManager;
+    const sessionManager = new SessionManager(dbManager);
+    const nowMs = 1_700_000_600_000;
+    const expiredMs = nowMs - LIVE_OBSERVER_MAX_AGE_MS - 60_000;
+    const otherPlatformId = store.createSDKSession('sess-dup', 'proj', 'other prompt', undefined, 'opencode');
+    const targetId = store.createSDKSession('sess-dup', 'proj', 'target prompt', undefined, 'claude-code');
+    expect(targetId).not.toBe(otherPlatformId);
+    store.saveUserPrompt('sess-dup', 1, 'target prompt', targetId);
+    store.db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, session_db_id, project, platform_source, tool_name, tool_input, tool_response, prompt_number, created_at, created_at_epoch)
+      VALUES ('tu-dup-1', 'sess-dup', ?, 'proj', 'claude-code', 'Read', '{"f":"x"}', '{"r":"y"}', 1, '2026-12-05T00:00:00Z', ?)`).run(targetId, expiredMs);
+    sessionManager.initializeSession(otherPlatformId, 'live on the other platform', 1);
+
+    const runner = new ObserverRecoveryRunner({
+      dbManager,
+      sessionManager,
+      generatorDeps: { sessionManager } as unknown as GeneratorRunnerDependencies,
+      startGenerator: (async (sess: ActiveSession) => {
+        for await (const msg of sess.transientMessageSource!.getMessageIterator()) {
+          paidSendBudgetForClaimedBatch(sess)?.recordPaidSend();
+          store.markCommittedToolUses({ platformSource: 'claude-code', contentSessionId: 'sess-dup', toolUseIds: [msg.toolUseId!] });
+          sess.transientMessageSource!.confirmClaimedMessages();
+        }
+        sess.generatorPromise = null;
+      }) as never,
+      now: () => nowMs,
+    });
+    const manifest = buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), {
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-dup',
+      nowMs,
+    });
+    const started = await runner.start({
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-dup',
+      previewToken: manifest.previewToken,
+    });
+    expect(started.ok).toBe(true);
+    const snap = await waitTerminal(runner, started.ok ? started.run.runId : '');
+    expect(snap.status).toBe('completed');
+    expect(sessionManager.getSession(otherPlatformId)).toBeDefined();
+    store.close();
+  });
+
+  it('marks the run failed and cleans up when setup throws outside the turn loop', async () => {
+    setOpenAICompatEnv();
+    const store = new SessionStore(':memory:');
+    const sessionManager = new SessionManager({ getSessionStore: () => store, getSessionById: (id: number) => store.getSessionById(id) } as unknown as DatabaseManager);
+    const nowMs = 1_700_000_600_000;
+    const expiredMs = nowMs - LIVE_OBSERVER_MAX_AGE_MS - 60_000;
+    const sessionDbId = store.createSDKSession('sess-setup', 'proj', 'p1', undefined, 'claude-code');
+    store.saveUserPrompt('sess-setup', 1, 'prompt 1', sessionDbId);
+    store.db.prepare(`INSERT INTO tool_uses (tool_use_id, content_session_id, session_db_id, project, platform_source, tool_name, tool_input, tool_response, prompt_number, created_at, created_at_epoch)
+      VALUES ('tu-setup', 'sess-setup', ?, 'proj', 'claude-code', 'Read', '{"f":"x"}', '{"r":"y"}', 1, '2026-12-05T00:00:00Z', ?)`).run(sessionDbId, expiredMs);
+    let storeCalls = 0;
+    const dbManager = {
+      getSessionStore: () => {
+        storeCalls += 1;
+        if (storeCalls === 2) throw new Error('simulated setup failure');
+        return store;
+      },
+      getSessionById: (id: number) => store.getSessionById(id),
+    } as unknown as DatabaseManager;
+    const runner = new ObserverRecoveryRunner({
+      dbManager,
+      sessionManager,
+      generatorDeps: { sessionManager } as unknown as GeneratorRunnerDependencies,
+      startGenerator: (async (sess: ActiveSession) => { sess.generatorPromise = null; }) as never,
+      now: () => nowMs,
+    });
+    const manifest = buildRecoveryManifest(store.db, SettingsDefaultsManager.getAllDefaults(), {
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-setup',
+      nowMs,
+    });
+    const started = await runner.start({
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-setup',
+      previewToken: manifest.previewToken,
+    });
+    expect(started.ok).toBe(true);
+    const snap = await waitTerminal(runner, started.ok ? started.run.runId : '');
+    expect(snap.status).toBe('failed');
+    expect(snap.finishedAtMs).not.toBeNull();
+
+    const retry = await runner.start({
+      platformSource: 'claude-code',
+      contentSessionId: 'sess-setup',
+      previewToken: manifest.previewToken,
+    });
+    expect(retry.ok).toBe(true);
+    store.close();
+  });
+
+  it('forwards quotaProbeClaimId, gatewayProbeClaimId, and generatorDeps to startGenerator and releases both probe claims in try/finally on error or rejection', async () => {
+    setOpenAICompatEnv();
+    const releaseQuotaSpy = spyOn(quotaCooldown, 'releaseQuotaProbe');
+    const releaseGatewaySpy = spyOn(providerDispatch, 'releaseCmemGatewayProbe');
+    spyOn(providerDispatch, 'selectProviderForGenerator').mockReturnValue({ provider: 'openai-compatible', gatewayProbeClaimId: 42 } as never);
+
+    const h = createRunnerHarness(async () => { throw new Error('simulated pre-start failure'); });
+    const expiredArmMs = h.nowMs - quotaCooldown.RATE_LIMIT_RECHECK_COOLDOWN_MS - 1_000;
+    quotaCooldown.recordQuotaExhausted('openai-compatible', '429', 'rate_limit', expiredArmMs);
+    const settings = SettingsDefaultsManager.getAllDefaults();
+    const m = buildRecoveryManifest(h.store.db, settings, { platformSource: 'claude-code', contentSessionId: 'sess-1', maxPaidSends: 1, nowMs: h.nowMs });
+
+    const started = await h.runner.start({ platformSource: 'claude-code', contentSessionId: 'sess-1', maxPaidSends: 1, previewToken: m.previewToken });
+    expect(started.ok).toBe(true);
+    const snap = await waitTerminal(h.runner, started.ok ? started.run.runId : '');
+    expect(snap.status).toBe('failed');
+    expect(h.recordedCalls).toHaveLength(1);
+    expect(h.recordedCalls[0].source).toBe('observer-recovery');
+    expect(typeof h.recordedCalls[0].quotaProbeClaimId).toBe('number');
+    expect(h.recordedCalls[0].gatewayProbeClaimId).toBe(42);
+    expect(h.recordedCalls[0].deps).toBe(h.deps.generatorDeps);
+    expect(releaseQuotaSpy).toHaveBeenCalledWith('openai-compatible', h.recordedCalls[0].quotaProbeClaimId);
+    expect(releaseGatewaySpy).toHaveBeenCalledWith(42);
+    expect(quotaCooldown.tryAdmitQuotaProbe('openai-compatible', h.nowMs).admitted).toBe(true);
+    h.store.close();
+  });
+
+  it('stops at maxPaidSends (budget_exhausted), skips legacy observation_id & committed rows (0 calls), and aborts cleanly via abortAll() without resuming on restart', async () => {
+    setOpenAICompatEnv();
+    const h = createRunnerHarness();
+    const settings = SettingsDefaultsManager.getAllDefaults();
+    h.store.db.prepare("UPDATE tool_uses SET observation_id = 77 WHERE tool_use_id = 'tu-1'").run();
+    const m = buildRecoveryManifest(h.store.db, settings, { platformSource: 'claude-code', contentSessionId: 'sess-1', maxPaidSends: 2, nowMs: h.nowMs });
+    expect(m.candidateCount).toBe(3);
+
+    const started = await h.runner.start({ platformSource: 'claude-code', contentSessionId: 'sess-1', maxPaidSends: 2, previewToken: m.previewToken });
+    expect(started.ok).toBe(true);
+    const snap = await waitTerminal(h.runner, started.ok ? started.run.runId : '');
+    expect(snap.status).toBe('budget_exhausted');
+    expect(snap.paidSends).toBe(2);
+    expect(snap.remainingGap).toBe(1);
+
+    let releaseBlock!: () => void;
+    const hAbort = createRunnerHarness(async () => { await new Promise<void>((r) => { releaseBlock = r; }); });
+    const mAbort = buildRecoveryManifest(hAbort.store.db, settings, { platformSource: 'claude-code', contentSessionId: 'sess-1', maxPaidSends: 4, nowMs: hAbort.nowMs });
+    const sAbort = await hAbort.runner.start({ platformSource: 'claude-code', contentSessionId: 'sess-1', maxPaidSends: 4, previewToken: mAbort.previewToken });
+    expect(sAbort.ok).toBe(true);
+    await Bun.sleep(10);
+    hAbort.runner.abortAll();
+    releaseBlock();
+    const abortedSnap = await waitTerminal(hAbort.runner, sAbort.ok ? sAbort.run.runId : '');
+    expect(abortedSnap.status).toBe('aborted');
+
+    const restarted = new ObserverRecoveryRunner(hAbort.deps);
+    expect(restarted.getRun(abortedSnap.runId)).toBeNull();
+    h.store.close();
+    hAbort.store.close();
+  });
+
+  it('defines a single wording label and status predicate for every RecoveryRunStatus', () => {
+    for (const status of RECOVERY_RUN_STATUSES) {
+      expect(typeof RECOVERY_RUN_STATUS_LABELS[status]).toBe('string');
+      expect(RECOVERY_RUN_STATUS_LABELS[status].length).toBeGreaterThan(0);
+    }
+    expect(isRecoveryRunActive('running')).toBe(true);
+    expect(isRecoveryRunActive('completed')).toBe(false);
+    expect(isRecoveryRunSuccessful('completed')).toBe(true);
+    expect(isRecoveryRunSuccessful('budget_exhausted')).toBe(true);
+    expect(isRecoveryRunSuccessful('failed')).toBe(false);
+    expect(isRecoveryRunSuccessful('aborted')).toBe(false);
+  });
+});

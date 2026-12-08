@@ -349,3 +349,7 @@ export function runMemoryIngestCommand(extraArgs: string[] = []): void {
 export function runObserverGapsCommand(extraArgs: string[] = []): void {
   spawnBunWorkerCommand('observer', ['gaps', ...extraArgs]);
 }
+
+export function runObserverSubcommand(subcommand: 'gaps' | 'recover', extraArgs: string[] = []): void {
+  spawnBunWorkerCommand('observer', [subcommand, ...extraArgs]);
+}
