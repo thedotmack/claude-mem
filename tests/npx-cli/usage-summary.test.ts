@@ -210,26 +210,35 @@ describe('installer output and wire body', () => {
 
   it('sends the install context set by the install command in the start request', async () => {
     const realFetch = globalThis.fetch;
+    const previousDnt = process.env.DO_NOT_TRACK;
+    const previousTelemetry = process.env.CLAUDE_MEM_TELEMETRY;
     const bodies: string[] = [];
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => {
       bodies.push(String(init?.body));
       return new Response('', { status: 503 });
     }) as typeof fetch;
     try {
+      delete process.env.DO_NOT_TRACK;
+      process.env.CLAUDE_MEM_TELEMETRY = 'on';
       const summary = buildUsageSummary([{ d: '2026-09-28', obs: 3, tokens: 9 }], NOW);
       setInstallerSignupContext({ installState: 'update', usageSummary: summary });
       await startInstallerOAuthPairing();
       setInstallerSignupContext({});
       await startInstallerOAuthPairing();
+      // Telemetry off: the install id must not leak into the body.
+      process.env.CLAUDE_MEM_TELEMETRY = 'off';
+      await startInstallerOAuthPairing();
     } finally {
       globalThis.fetch = realFetch;
       setInstallerSignupContext({});
+      if (previousDnt === undefined) delete process.env.DO_NOT_TRACK; else process.env.DO_NOT_TRACK = previousDnt;
+      if (previousTelemetry === undefined) delete process.env.CLAUDE_MEM_TELEMETRY; else process.env.CLAUDE_MEM_TELEMETRY = previousTelemetry;
     }
     const first = JSON.parse(bodies[0]);
     expect(first.install_state).toBe('update');
     expect(first.usage_summary).toMatchObject({ window_days: 28, active_days: 1, observations: 3, memory_tokens: 9 });
-    // install_id (the telemetry install id) is covered by tests/telemetry/install-id.test.ts.
-    expect(Object.keys(JSON.parse(bodies[1])).filter(key => key !== 'install_id').sort()).toEqual(['device_name', 'source']);
+    expect(Object.keys(JSON.parse(bodies[1])).sort()).toEqual(['device_name', 'install_id', 'source']);
+    expect(Object.keys(JSON.parse(bodies[2])).sort()).toEqual(['device_name', 'source']);
   });
 
   it('forwards a valid setup episode only while telemetry consent permits it', async () => {

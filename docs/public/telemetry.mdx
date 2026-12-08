@@ -12,7 +12,7 @@ with an explicit telemetry choice in the environment or config do not repeat it.
 
 Claude-mem includes anonymous usage analytics (via PostHog) to help prioritize fixes and features.
 
-**It is on by default (opt-out).** Events are anonymous, identified only by a random install UUID, and every analytics property passes a strict whitelist — see [What is collected](#what-is-collected) and [What is NEVER collected](#what-is-never-collected) below. Turning it off is one command:
+**It is on by default (opt-out).** Events are identified by a random install UUID, not by your name or email. If you sign in to cmem.ai from the installer with telemetry on, that UUID is linked to your cmem.ai account (see [Linking to your cmem.ai account](#linking-to-your-cmemai-account)), and every analytics property passes a strict whitelist — see [What is collected](#what-is-collected) and [What is NEVER collected](#what-is-never-collected) below. Turning it off is one command:
 
 ```bash
 npx claude-mem telemetry disable
@@ -33,7 +33,11 @@ So a single source of truth produces both the rich local log and the minimal, pr
 
 ## What is collected
 
-When enabled, events are anonymous and identified only by a random install UUID (`crypto.randomUUID()`, generated locally on first use).
+When enabled, events are identified by a random install UUID (`crypto.randomUUID()`, generated locally on first use).
+
+### Linking to your cmem.ai account
+
+When you sign in to cmem.ai from the installer (or `sync setup` / `teambrain join`) with telemetry on, the installer sends the install UUID in the sign-in request body (never a URL). cmem.ai stores it with that sign-in and links it to your account in its analytics, so the install's events (install, setup, usage counts) can be joined to your account's sign-in, device approval, first memory use and billing events. With telemetry off, the UUID is never sent and nothing is linked. See your UUID with `npx claude-mem telemetry status`.
 
 Low-volume lifecycle events (`install_*`, `uninstall_completed`, `worker_started`) build an analytics profile keyed to that random UUID so aggregate retention and cohort statistics are computable — the profile contains nothing beyond the whitelisted fields below (platform, version, IDE/provider choice). It is not, and cannot be, connected to you: there is no name, email, IP, hardware ID, or any other identifier. All high-volume activity is sent with `$process_person_profile: false` and builds no profile at all.
 
@@ -53,8 +57,8 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | Field | Example | Description |
 |---|---|---|
 | event name | `observer_turn_rollup` | Which of the events below occurred |
-| `distinct_id` | `7f3c…` (random UUID) | Anonymous install ID — not derived from you or your machine |
-| `install_id` | `7f3c…` (random UUID) | The same anonymous install ID, on every event. When you sign in to cmem.ai from the installer with telemetry on, it is also sent in the sign-in request body (never a URL) so your account's setup steps can be joined to this install |
+| `distinct_id` | `7f3c…` (random UUID) | Install ID (or a second random ID for profile-less events) — not derived from you or your machine |
+| `install_id` | `7f3c…` (random UUID) | Your install UUID, on every event (including error events). Not derived from you or your machine, but linked to your cmem.ai account if you sign in from the installer with telemetry on ([details](#linking-to-your-cmemai-account)) |
 | `version` | `13.4.2` | claude-mem version |
 | `os` | `darwin` | Operating system platform |
 | `os_version` | `10.0.22631` | OS kernel release string — distinguishes e.g. Windows 10 from 11 |

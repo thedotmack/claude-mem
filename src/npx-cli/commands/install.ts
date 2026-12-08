@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
-import { explainTelemetryConsent, getOrCreateInstallId, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
+import { explainTelemetryConsent, installIdForEvents, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
@@ -2103,7 +2103,9 @@ export async function startInstallerOAuthPairing(
     // The website's trial code follows the same consent rule as the setup id.
     ...(parseWebRef(webRef) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { webRef } : {}),
     // So does the install id: telemetry off means cmem.ai never learns it.
-    ...(resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { installId: getOrCreateInstallId() } : {}),
+    // installIdForEvents never throws: a locked or read-only telemetry.json
+    // leaves it out rather than failing the sign-in.
+    ...(resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { installId: installIdForEvents() ?? undefined } : {}),
   }, opts.teamInvite);
   if (opts.cloudSyncOffer) {
     startBody.cloud_sync_contract = CLOUD_SYNC_SETUP_CONTRACT;

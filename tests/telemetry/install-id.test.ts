@@ -1,14 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { postHogCaptureCalls } from '../preload';
-import { __resetTelemetryForTests, captureEvent } from '../../src/services/telemetry/telemetry';
+import { postHogCaptureCalls, postHogExceptionCalls } from '../preload';
+import { __resetTelemetryForTests, captureEvent, captureException } from '../../src/services/telemetry/telemetry';
 import { captureCliEvent } from '../../src/services/telemetry/cli-telemetry';
 import {
   getOrCreateAnonymousDistinctId,
   getOrCreateInstallId,
   getTelemetryConfigPath,
+  installIdForEvents,
   recordTelemetryDecision,
 } from '../../src/services/telemetry/consent';
 import { buildInstallerOAuthStartBody, startInstallerOAuthPairing } from '../../src/npx-cli/commands/install';
@@ -37,6 +38,7 @@ beforeEach(() => {
   delete process.env.CLAUDE_MEM_TELEMETRY_DEBUG;
   sent = [];
   postHogCaptureCalls.length = 0;
+  postHogExceptionCalls.length = 0;
   __resetTelemetryForTests();
   // Nothing in this file may reach PostHog or cmem.ai.
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
@@ -47,6 +49,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  try { chmodSync(directory, 0o700); } catch { /* already writable or gone */ }
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
     else process.env[key] = savedEnv[key];
@@ -124,5 +127,46 @@ describe('install_id in the sign-in start request', () => {
     expect(sent[0].url).not.toContain(installId);
     expect(sent[1].body).not.toHaveProperty('install_id');
     expect(sent[2].body).not.toHaveProperty('install_id');
+  });
+});
+
+describe('telemetry never fails sign-in or capture', () => {
+  it('signs in without install_id while another process holds the telemetry lock', async () => {
+    // No telemetry.json yet, so creating the id needs the lock; a held or stale lock throws inside.
+    mkdirSync(`${getTelemetryConfigPath()}.lock`);
+    expect(installIdForEvents()).toBeNull();
+    await startInstallerOAuthPairing();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).not.toHaveProperty('install_id');
+    expect(sent[0].body).toMatchObject({ source: 'npx-installer' });
+    // The start-failed event the installer sends next never throws either. (Without a saved
+    // config it cannot mint its distinct id under a held lock, so it is dropped, as before.)
+    await expect(captureCliEvent('installer_oauth_start_failed', { version: '1.0.0' })).resolves.toBeUndefined();
+  });
+
+  it('signs in without install_id when the data directory is read-only', async () => {
+    chmodSync(directory, 0o500);
+    expect(installIdForEvents()).toBeNull();
+    await expect(startInstallerOAuthPairing()).resolves.toBeNull();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].body).not.toHaveProperty('install_id');
+  });
+
+  it('reads the id once, then serves it from memory', () => {
+    const first = installIdForEvents();
+    expect(first).toMatch(UUID);
+    unlinkSync(getTelemetryConfigPath());
+    expect(installIdForEvents()).toBe(first);
+    __resetTelemetryForTests();
+    expect(installIdForEvents()).not.toBe(first);
+  });
+});
+
+describe('install_id on error events', () => {
+  it('rides on a captured exception', () => {
+    const installId = getOrCreateInstallId();
+    captureException(new Error('boom'));
+    expect(postHogExceptionCalls).toHaveLength(1);
+    expect(postHogExceptionCalls[0].additionalProperties?.install_id).toBe(installId);
   });
 });

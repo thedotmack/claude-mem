@@ -4,6 +4,8 @@ import {
   loadTelemetryConfig,
   getOrCreateInstallId,
   getOrCreateAnonymousDistinctId,
+  installIdForEvents,
+  __resetInstallIdCacheForTests,
   isErrorTelemetryEnabled,
 } from './consent.js';
 import { observeTelemetryVolume, telemetryVolumeIsImmediate, __resetTelemetryVolumeForTests, type PendingTelemetryEvent } from './daily-volume.js';
@@ -372,6 +374,8 @@ function errorBeforeSend(event: EventMessage | null): EventMessage | null {
     // attached BEFORE anything else, so even an early return can't leak.
     redactAutocapturedExceptionList(props);
     props.$process_person_profile = false;
+    const autoInstallId = installIdForEvents();
+    if (autoInstallId) props.install_id = autoInstallId;
     ev.properties = props;
 
     // Derive a fingerprint from the (now-redacted) attached data. posthog-node's
@@ -505,6 +509,7 @@ function captureExceptionInner(
     // No person profile for exceptions (anti-pattern guard) — same directive
     // as high-volume operational events in captureEvent.
     $process_person_profile: false,
+    ...installIdProperty(),
     // Redacted free-form error fields. These are NOT user-identifying and
     // bypass the property whitelist by design (error-scrub already redacted
     // home dir, paths, URLs, emails, keys, tokens).
@@ -608,7 +613,8 @@ function captureEventInner(
   // that property is what creates the person later events get billed against.
   // install_id is the same random install id the installer sends at sign-in,
   // carried as a property so events can be joined per install.
-  properties.install_id = getOrCreateInstallId();
+  const installId = installIdForEvents();
+  if (installId) properties.install_id = installId;
   if (opts?.person) {
     properties.$set = buildPersonSet(properties);
   } else {
@@ -638,6 +644,12 @@ function emitClosedTelemetry(closed: PendingTelemetryEvent[]): void {
   }
 }
 
+/** `{ install_id }` for an exception payload, or nothing when the id is unavailable. */
+function installIdProperty(): { install_id?: string } {
+  const installId = installIdForEvents();
+  return installId ? { install_id: installId } : {};
+}
+
 function emitStoredException(props: Record<string, unknown>): void {
   const message = typeof props.error_message === 'string' ? props.error_message : 'Error';
   const type = typeof props.error_type === 'string' ? props.error_type : 'Error';
@@ -648,6 +660,7 @@ function emitStoredException(props: Record<string, unknown>): void {
   const count = typeof props.count === 'number' ? props.count : 1;
   getClient().captureException(safeError, getOrCreateAnonymousDistinctId(), {
     $process_person_profile: false,
+    ...installIdProperty(),
     error_type: type,
     error_message: message,
     error_stack: safeError.stack,
@@ -671,6 +684,7 @@ export function __resetTelemetryForTests(): void {
   autocaptureEnabled = false;
   errorRateMap.clear();
   __resetTelemetryVolumeForTests();
+  __resetInstallIdCacheForTests();
 }
 
 /**

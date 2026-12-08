@@ -8,7 +8,7 @@
  * install ID as the worker transport (telemetry.ts).
  */
 
-import { resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId } from './consent.js';
+import { resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId, installIdForEvents } from './consent.js';
 import { scrubProperties } from './scrub.js';
 import { getTelemetryApiKey, getTelemetryHost, buildBaseProperties, buildPersonSet } from './common.js';
 import { observeTelemetryVolume } from './daily-volume.js';
@@ -42,13 +42,15 @@ export async function captureCliEvent(
     // The random install id rides on every event as a plain property, so the
     // onboarding funnel (install → sign-in → approval → connected → paid) can
     // be joined per install without giving profile-less events a person.
-    const installId = getOrCreateInstallId();
+    // Cached after the first read; null (left out) if telemetry.json is locked or read-only.
+    const installId = installIdForEvents();
+    const installIdProps = installId ? { install_id: installId } : {};
     if (!opts?.bypassVolume) {
       const decision = observeTelemetryVolume(event, properties);
       for (const closed of decision.closed) {
         posts.push(postCaptureEvent(getTelemetryApiKey(), closed.event, {
           ...closed.properties,
-          install_id: installId,
+          ...installIdProps,
           $process_person_profile: false,
         }, signal, getOrCreateAnonymousDistinctId()));
       }
@@ -61,7 +63,7 @@ export async function captureCliEvent(
     // powers retention and cohort insights. Worker and plugin events do not:
     // `$set` on the install id makes every later event for that id bill as
     // identified. See telemetry.ts.
-    properties.install_id = installId;
+    Object.assign(properties, installIdProps);
     if (opts?.person) {
       properties.$set = buildPersonSet(properties);
     } else {
@@ -76,7 +78,7 @@ export async function captureCliEvent(
         event,
         properties,
         signal,
-        opts?.person ? installId : getOrCreateAnonymousDistinctId(),
+        opts?.person ? (installId ?? getOrCreateInstallId()) : getOrCreateAnonymousDistinctId(),
       ));
     }
     await Promise.allSettled(posts);

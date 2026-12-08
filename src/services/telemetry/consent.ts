@@ -227,6 +227,33 @@ export function getOrCreateInstallId(): string {
   });
 }
 
+let installIdCache: { path: string; id: string } | null = null;
+
+/**
+ * The install id to stamp on events and send at sign-in: read (or created)
+ * once per data directory, then served from memory, so an event costs no
+ * extra read of telemetry.json. Returns null instead of throwing when the
+ * file cannot be read or written (a held or stale lock, EACCES, EROFS):
+ * telemetry must never fail an install or a sign-in.
+ */
+export function installIdForEvents(): string | null {
+  const path = getTelemetryConfigPath();
+  if (installIdCache?.path === path) return installIdCache.id;
+  try {
+    const id = getOrCreateInstallId();
+    if (!id) return null;
+    installIdCache = { path, id };
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+/** Test-only: forget the cached install id. */
+export function __resetInstallIdCacheForTests(): void {
+  installIdCache = null;
+}
+
 /**
  * Stable id for profile-less worker and plugin events. A second UUID, not the
  * install id, so `$set` on install/auth/trial/checkout/subscription cannot
