@@ -231,14 +231,20 @@ describe('install_id in the sign-in start request', () => {
     expect(INSTALL_SOURCE).not.toMatch(/requireInstallerOAuthLogin\(version\)/);
   });
 
-  it('cancels the sign-in (returns null to the caller) on Ctrl-C at the pre-sign-in question, and never fails on a save error', () => {
+  it('treats Esc or Ctrl-C at the pre-sign-in question as no answer and continues to sign in (final rule)', async () => {
     const login = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function requireInstallerOAuthLogin('));
     const cancelled = login.slice(0, login.indexOf('const spinner'));
-    expect(cancelled).toMatch(/=== 'cancelled'\) \{\s*log\.warn\('Sign-in cancelled\.'\);\s*return null;\s*\}/);
+    expect(cancelled).toContain("=== 'cancelled'");
+    expect(cancelled).toContain('cancelling it must never');
+    expect(cancelled).toContain('abort an install');
+    expect(cancelled).not.toContain('return null');
     expect(cancelled).not.toContain('process.exit(');
-    expect(cancelled).not.toContain('startInstallerOAuthPairing(');
-    // Callers already handle a null sign-in (requireInstallerOAuthLogin's other cancels return null too).
-    expect(login.slice(0, login.indexOf('\n}\n'))).toContain('return completed ? pairing : null;');
+    expect(cancelled).not.toContain('p.cancel(');
+    expect(login.indexOf('startInstallerOAuthPairing(')).toBeGreaterThan(cancelled.length);
+    // Nothing was saved, so the sign-in that follows carries no install_id.
+    delete process.env.CLAUDE_MEM_TELEMETRY;
+    await startInstallerOAuthPairing();
+    expect(sent[0].body).not.toHaveProperty('install_id');
     const prompt = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function promptTelemetryOptIn('));
     const body = prompt.slice(0, prompt.indexOf('\n}\n'));
     expect(body).toContain("if (p.isCancel(consent)) return 'cancelled';");
@@ -246,6 +252,9 @@ describe('install_id in the sign-in start request', () => {
     expect(body).toContain("if (!isInteractive || telemetryQuestionAsked) return 'skipped';");
     expect(body.indexOf('telemetryQuestionAsked = true;')).toBeLessThan(body.indexOf('await p.confirm('));
     expect(body.indexOf('telemetryQuestionAsked = true;')).toBeGreaterThan(body.indexOf("if (existing?.enabled !== undefined) return 'skipped';"));
+    // One question, the link named in the question itself.
+    expect(body).toContain("message: 'Share usage data with CMEM, and link it to your cmem.ai account when you sign in?',");
+    expect(body.match(/await p\.confirm\(/g)).toHaveLength(1);
     // DO_NOT_TRACK or CLAUDE_MEM_TELEMETRY already decide: never asked.
     expect(body).toContain("if (source === 'DO_NOT_TRACK' || source === 'env') return 'skipped';");
     expect(body).toMatch(/try \{\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*recordTelemetryDecision\(/);
@@ -265,20 +274,21 @@ describe('the browser setup telemetry checkbox', () => {
 
   const catalog = (telemetryEnabled: boolean, linkInstallId = false, telemetryLocked = false) => ({ telemetryLocked, defaults: { telemetryEnabled, linkInstallId } });
   const pick = (telemetryEnabled: boolean, linkInstallId?: boolean) => ({ telemetryEnabled, linkInstallId });
-  it('treats sharing and the link as two choices, each a decision only when the person changed it', () => {
-    expect(browserTelemetryDecision(pick(true, false), catalog(true))).toBeNull(); // both left as they were
-    expect(browserTelemetryDecision(pick(true, true), catalog(true, true))).toBeNull();
-    expect(browserTelemetryDecision(pick(false, false), catalog(false))).toBeNull();
-    // Sharing on stays on, the link box ticked: records the link.
+  it('always saves the sharing answer, and passes accountLink only when the link box changed', () => {
+    // Left as they were: the sharing value is still saved as the answer; the link is untouched.
+    expect(browserTelemetryDecision(pick(true, false), catalog(true))).toEqual({ enabled: true });
+    expect(browserTelemetryDecision(pick(true, true), catalog(true, true))).toEqual({ enabled: true });
+    expect(browserTelemetryDecision(pick(false, false), catalog(false))).toEqual({ enabled: false });
+    // The link box ticked: records the link.
     expect(browserTelemetryDecision(pick(true, true), catalog(true))).toEqual({ enabled: true, accountLink: true });
-    // Sharing turned on without the link box: on, no link.
-    expect(browserTelemetryDecision(pick(true, false), catalog(false))).toEqual({ enabled: true, accountLink: false });
-    // Sharing turned off records off, which clears any link, even if the page still sends the link box.
-    expect(browserTelemetryDecision(pick(false, true), catalog(true, true))).toEqual({ enabled: false, accountLink: false });
+    // Sharing turned on without the link box: on, link untouched (there was none).
+    expect(browserTelemetryDecision(pick(true, false), catalog(false))).toEqual({ enabled: true });
+    // Sharing turned off records off (recordTelemetryDecision(false) clears any link).
+    expect(browserTelemetryDecision(pick(false, true), catalog(true, true))).toEqual({ enabled: false });
     // Unticking an agreed link clears it and keeps sharing on.
     expect(browserTelemetryDecision(pick(true, false), catalog(true, true))).toEqual({ enabled: true, accountLink: false });
-    // An older page without the link box keeps the link as it was.
-    expect(browserTelemetryDecision(pick(true), catalog(true, true))).toBeNull();
+    // An older page without the link box never changes the link.
+    expect(browserTelemetryDecision(pick(true), catalog(true, true))).toEqual({ enabled: true });
     // Locked by DO_NOT_TRACK / env / CI: both boxes are locked.
     expect(browserTelemetryDecision(pick(false, true), catalog(true, false, true))).toBeNull();
   });
@@ -302,8 +312,22 @@ describe('the browser setup telemetry checkbox', () => {
     const ticked = browserTelemetryDecision(pick(true, true), start)!;
     recordTelemetryDecision(ticked.enabled, { accountLink: ticked.accountLink });
     expect(linkAllowed()).toBe(true);
-    // Agreed before: the link box starts checked, and leaving it is no new decision.
-    expect(browserTelemetryDecision(pick(true, true), catalog(true, linkAllowed()))).toBeNull();
+    // Agreed before: the link box starts checked, and leaving it keeps the link.
+    const kept = browserTelemetryDecision(pick(true, true), catalog(true, linkAllowed()))!;
+    expect(kept).toEqual({ enabled: true });
+    recordTelemetryDecision(kept.enabled, { accountLink: kept.accountLink });
+    expect(linkAllowed()).toBe(true);
+  });
+
+  it('records the unchanged sharing value, so the notice and terminal question do not come back', () => {
+    // The unasked default (no telemetry.json decision), browser setup left both boxes alone.
+    delete process.env.CLAUDE_MEM_TELEMETRY;
+    expect(loadTelemetryConfig()?.enabled).toBeUndefined();
+    const choice = browserTelemetryDecision(pick(true, false), catalog(true, false))!;
+    recordTelemetryDecision(choice.enabled, { accountLink: choice.accountLink });
+    expect(loadTelemetryConfig()?.enabled).toBe(true); // a recorded decision: promptTelemetryOptIn skips
+    expect(linkAllowed()).toBe(false); // but not a yes to the link
+    expect(INSTALL_SOURCE).toContain("if (existing?.enabled !== undefined) return 'skipped';");
   });
 
   it('is saved through browserTelemetryDecision, and a save error never fails setup', () => {
@@ -463,11 +487,49 @@ describe('telemetry wording', () => {
     expect(telemetryDoc).toContain('linked to your account at sign-in only after an explicit yes to linking');
     // DO_NOT_TRACK / CLAUDE_MEM_TELEMETRY=0 pause the link; they don't clear it.
     expect(telemetryDoc).toContain('`DO_NOT_TRACK` and `CLAUDE_MEM_TELEMETRY=0` only pause it');
+    expect(telemetryDoc).toContain('is no answer: nothing is saved, the install ID is not sent, and sign-in continues');
     expect(telemetryDoc).not.toMatch(/Turning telemetry off clears it/);
     const consentSource = readFileSync(join(ROOT, 'src/services/telemetry/consent.ts'), 'utf8');
     expect(consentSource).toContain('linked to your account at sign-in only after an explicit yes to linking');
     const telemetryCommand = readFileSync(join(ROOT, 'src/npx-cli/commands/telemetry.ts'), 'utf8');
     expect(telemetryCommand).toContain('Saying yes here is also an explicit yes to linking');
     expect(telemetryCommand).not.toContain('If you sign in to cmem.ai with telemetry on');
+  });
+});
+
+describe('one telemetry.json read per capture', () => {
+  const TELEMETRY_SOURCE = readFileSync(join(import.meta.dir, '..', '..', 'src', 'services', 'telemetry', 'telemetry.ts'), 'utf8');
+  it('takes consent, install id and distinct id from a single read', () => {
+    const inner = TELEMETRY_SOURCE.slice(TELEMETRY_SOURCE.indexOf('function captureEventInner('));
+    const body = inner.slice(0, inner.indexOf('\n}\n'));
+    expect(body.match(/loadTelemetryConfig\(\)/g)).toHaveLength(1);
+    expect(body).not.toContain('hasConsent()');
+    expect(body).toContain('const installId = config?.installId || installIdForEvents();');
+    expect(body).toContain('config.anonymousId');
+  });
+
+  it('needs no lock or write for an install that already has its ids', () => {
+    agreeToLink();
+    getOrCreateAnonymousDistinctId();
+    const config = loadTelemetryConfig()!;
+    mkdirSync(`${getTelemetryConfigPath()}.lock`); // any lock attempt would throw and drop the event
+    try {
+      captureEvent('install_completed', { version: '1.0.0' }, { person: true });
+      captureEvent('worker_started', { version: '1.0.0' });
+    } finally {
+      rmSync(`${getTelemetryConfigPath()}.lock`, { recursive: true, force: true });
+    }
+    expect(postHogCaptureCalls).toHaveLength(2);
+    expect(postHogCaptureCalls[0].distinctId).toBe(config.installId);
+    expect(postHogCaptureCalls[1].distinctId).toBe(config.anonymousId);
+    for (const call of postHogCaptureCalls) expect((call.properties as Record<string, unknown>).install_id).toBe(config.installId);
+  });
+
+  it('names the sign-in call site of installIdForSignIn and the #6921 follow-up', () => {
+    const consent = readFileSync(join(import.meta.dir, '..', '..', 'src', 'services', 'telemetry', 'consent.ts'), 'utf8');
+    const doc = consent.slice(consent.lastIndexOf('/**', consent.indexOf('export function installIdForSignIn(')), consent.indexOf('export function installIdForSignIn('));
+    expect(doc).toContain('startInstallerOAuthPairing in');
+    expect(doc).toContain('src/npx-cli/commands/install.ts');
+    expect(doc).toContain('#6921 should call it too, once both PRs are merged');
   });
 });

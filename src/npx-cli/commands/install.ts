@@ -2080,25 +2080,26 @@ export function buildInstallerOAuthStartBody(
 }
 
 /**
- * What the browser setup's two telemetry checkboxes decided, or null for no
- * decision. "Share usage data" starts at the real consent; the separate "Link
- * my install ID…" box starts checked only when the link was already agreed
- * (installIdLinkAllowed) and needs sharing on. Only a value the person changed
- * is a decision: ticking the link box records the link (accountLink: true),
- * unticking it clears the link (false), and turning sharing off records off,
- * which clears the link too. A locked preference (DO_NOT_TRACK, env, CI)
- * locks both boxes. An older page without linkInstallId keeps the link as is.
+ * What the browser setup's two telemetry checkboxes decided, or null when a
+ * locked preference (DO_NOT_TRACK, env, CI) decides instead.
+ *
+ * "Share usage data" is always saved as the answer, changed or not: the
+ * person saw it with its wording, so the first-session notice and the
+ * terminal question don't come back. The separate "Link my install ID…" box
+ * (checked only when the link was already agreed) passes accountLink only
+ * when it changed: true records the link, false clears it, absent keeps it.
+ * Turning sharing off clears the link anyway. An older page without
+ * linkInstallId never changes the link.
  */
 export function browserTelemetryDecision(
   selected: { telemetryEnabled: boolean; linkInstallId?: boolean },
   catalog: { telemetryLocked?: boolean; defaults: { telemetryEnabled: boolean; linkInstallId?: boolean } },
-): { enabled: boolean; accountLink: boolean } | null {
+): { enabled: boolean; accountLink?: boolean } | null {
   if (catalog.telemetryLocked) return null;
-  const hadLink = catalog.defaults.linkInstallId === true;
   const enabled = selected.telemetryEnabled;
-  const link = enabled && (selected.linkInstallId ?? hadLink);
-  if (enabled === catalog.defaults.telemetryEnabled && link === hadLink) return null;
-  return { enabled, accountLink: link };
+  const hadLink = catalog.defaults.linkInstallId === true;
+  const linkChanged = enabled && selected.linkInstallId !== undefined && selected.linkInstallId !== hadLink;
+  return linkChanged ? { enabled, accountLink: selected.linkInstallId } : { enabled };
 }
 
 /**
@@ -2595,12 +2596,14 @@ async function requireInstallerOAuthLogin(
 ): Promise<InstallerOAuthPairing | null> {
   // Ask the telemetry question before the first sign-in: the answer decides
   // whether the install id is sent and linked to the account. Asked once ever;
-  // `update` passes askTelemetry: false and never asks. Ctrl-C or Esc here
-  // cancels the sign-in like the other sign-in cancels: nothing is saved, no
-  // sign-in starts, and the caller's existing null handling takes over.
+  // `update` passes askTelemetry: false and never asks.
+  //
+  // Deliberate, and final: Esc or Ctrl-C here means "no answer". Nothing is
+  // saved, no install id is sent (installIdForSignIn needs a saved yes), and
+  // sign-in CONTINUES. The question is optional, so cancelling it must never
+  // abort an install: no exit, and no null returned to the sign-in callers.
   if (opts.askTelemetry !== false && await promptTelemetryOptIn() === 'cancelled') {
-    log.warn('Sign-in cancelled.');
-    return null;
+    log.info('No telemetry answer saved; continuing to sign in without linking this install.');
   }
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Starting secure OAuth login…');
@@ -2892,11 +2895,12 @@ async function promptTelemetryOptIn(): Promise<'asked' | 'skipped' | 'cancelled'
   telemetryQuestionAsked = true;
 
   p.log.message(styleText('dim', 
-    'Usage stats tagged with a random install ID. If you sign in, that ID is linked to your cmem.ai account.\n'
+    'Usage stats tagged with a random install ID. A yes also links that ID to your cmem.ai account when you sign in.\n'
     + 'Never prompts, file paths, code, or project names. Details: https://docs.claude-mem.ai/telemetry · Change anytime: claude-mem telemetry disable',
   ));
   const consent = await p.confirm({
-    message: 'Share usage data with CMEM? It is on by default and helps us make the product better.',
+    // One question, with the link in the question itself: a yes records both.
+    message: 'Share usage data with CMEM, and link it to your cmem.ai account when you sign in?',
     initialValue: true,
   });
   if (p.isCancel(consent)) return 'cancelled';

@@ -18,7 +18,7 @@ Claude-mem includes usage analytics (via PostHog) to help prioritize fixes and f
 npx claude-mem telemetry disable
 ```
 
-The standard [`DO_NOT_TRACK`](https://consoledonottrack.com) environment variable is also honored and overrides everything. The installer asks once — before you sign in to cmem.ai, or at the end of `npx claude-mem install` if you don't sign in (never during `update`) — so the default is never silent for new installs. Your answer (either way) is remembered and never re-asked, and the prompt is skipped entirely when `DO_NOT_TRACK` or `CLAUDE_MEM_TELEMETRY` is set or in CI/non-interactive installs. Pressing Ctrl-C or Esc at the question asked before sign-in cancels that sign-in and saves nothing.
+The standard [`DO_NOT_TRACK`](https://consoledonottrack.com) environment variable is also honored and overrides everything. The installer asks once — before you sign in to cmem.ai, or at the end of `npx claude-mem install` if you don't sign in (never during `update`) — so the default is never silent for new installs. Your answer (either way) is remembered and never re-asked, and the prompt is skipped entirely when `DO_NOT_TRACK` or `CLAUDE_MEM_TELEMETRY` is set or in CI/non-interactive installs. Pressing Ctrl-C or Esc at the question asked before sign-in is no answer: nothing is saved, the install ID is not sent, and sign-in continues. Browser setup saves its **Share usage data** value as your answer, so you aren't asked again.
 
 ## How instrumentation works
 

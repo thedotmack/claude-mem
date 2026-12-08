@@ -282,10 +282,14 @@ export function installIdForEvents(): string | null {
 }
 
 /**
- * The install id to put in a sign-in request body (OAuth start, and the
- * web-first token exchange), or null. Only with account-link consent
- * (installIdLinkAllowed); never throws. Every sign-in body that can link the
- * install to a cmem.ai account must get the id from here.
+ * The install id to put in a sign-in request body, or null. Only with
+ * account-link consent (installIdLinkAllowed); never throws. Every sign-in
+ * body that can link the install to a cmem.ai account must get the id here.
+ *
+ * Call site today: startInstallerOAuthPairing in
+ * src/npx-cli/commands/install.ts (the POST /api/installer/oauth/start body,
+ * `installId: installIdForSignIn() ?? undefined`). The web-first token
+ * exchange added by #6921 should call it too, once both PRs are merged.
  */
 export function installIdForSignIn(env: NodeJS.ProcessEnv = process.env): string | null {
   try {

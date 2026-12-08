@@ -602,7 +602,11 @@ function captureEventInner(
   // Once shutdown has flushed the client, late events (e.g. a request that
   // raced graceful stop) are dropped rather than queued in a new client
   // that would never be flushed.
-  if (isShutdown || !hasConsent()) {
+  // One telemetry.json read per capture: consent, the install id and the
+  // profile-less distinct id all come from it. Only a missing id is created
+  // (once per install, under the lock); an existing one needs no lock or write.
+  const config = loadTelemetryConfig();
+  if (isShutdown || !resolveTelemetryConsent(process.env, config)) {
     return;
   }
 
@@ -622,7 +626,7 @@ function captureEventInner(
   // that property is what creates the person later events get billed against.
   // install_id is the same random install id the installer sends at sign-in,
   // carried as a property so events can be joined per install.
-  const installId = installIdForEvents();
+  const installId = config?.installId || installIdForEvents();
   if (installId) properties.install_id = installId;
   if (opts?.person) {
     properties.$set = buildPersonSet(properties);
@@ -640,7 +644,9 @@ function captureEventInner(
 
   getClient().capture({
     // The same id as the install_id property: one read, so they always match.
-    distinctId: opts?.person ? (installId ?? getOrCreateInstallId()) : getOrCreateAnonymousDistinctId(),
+    distinctId: opts?.person
+      ? (installId || getOrCreateInstallId())
+      : (config?.anonymousId && config.anonymousId !== config.installId ? config.anonymousId : getOrCreateAnonymousDistinctId()),
     event,
     properties,
   });
