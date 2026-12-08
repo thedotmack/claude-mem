@@ -566,7 +566,8 @@ export class HookSpool {
       if (accepted === 'expired') {
         // Ingest's verdict: this entry can never succeed (it was not handed
         // off — no marker was written). Retire it the way the retry window
-        // does, to expired/, never silently deleted.
+        // does (to expired/), except a session_end, which carries nothing
+        // worth keeping and is deleted with a debug log.
         if (file.entry.kind === 'session_end') {
           // A session_end holds only the session id and platform: nothing
           // worth keeping once the init race is over.
