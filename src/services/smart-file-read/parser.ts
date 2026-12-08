@@ -225,6 +225,8 @@ ${FUNCTION_INITIALIZERS_QUERY}
 
   python: `
 (decorated_definition definition: (_) @decorated_inner) @decorated_outer
+(decorated_definition (decorator (identifier) @python_property_factory) definition: (function_definition) @python_accessor_definition)
+(decorated_definition (decorator (attribute attribute: (identifier) @python_property_accessor)) definition: (function_definition) @python_accessor_definition)
 (function_definition name: (identifier) @name type_parameters: (_)? @sig_end parameters: (_) @sig_end return_type: (_)? @sig_end body: (block) @body) @func
 (class_definition name: (identifier) @name type_parameters: (_)? @sig_end superclasses: (_)? @sig_end body: (block) @body) @cls
 (block . (expression_statement [(string) @python_docstring (concatenated_string (string) @python_docstring)])) @python_docstring_body
@@ -941,6 +943,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const decoratedRanges = new Map<string, RawCapture>();
   const unfoldWrappers = new Map<string, RawCapture>();
   const pythonDocstrings = new Map<string, RawCapture[]>();
+  const pythonAccessors = new Map<string, string>();
   const signatureTerminators = new Map<string, RawCapture>();
   const swiftParameters = new Map<string, string[]>();
   const swiftHeaders = new Map<string, { generics?: string; constraints?: string }>();
@@ -956,6 +959,15 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const initializerWrappers = new Map<string, RawCapture>();
 
   for (const match of matches) {
+    const pythonDefinition = match.captures.find(c => c.tag === "python_accessor_definition");
+    if (pythonDefinition) {
+      const factory = match.captures.find(c => c.tag === "python_property_factory");
+      const accessor = match.captures.find(c => c.tag === "python_property_accessor");
+      const decorator = accessor ? captureText(lines, accessor) : factory && captureText(lines, factory);
+      const keyword = factory ? (decorator === "property" ? "get" : undefined)
+        : decorator === "getter" ? "get" : decorator === "setter" ? "set" : decorator === "deleter" ? "delete" : undefined;
+      if (keyword) pythonAccessors.set(`${pythonDefinition.startRow}:${pythonDefinition.startCol}`, keyword);
+    }
     const initializerFunction = match.captures.find(c => c.tag === "initializer_function");
     const initializerBody = match.captures.find(c => c.tag === "initializer_body");
     if (initializerFunction && initializerBody) initializerBodies.set(captureKey(initializerFunction), initializerBody);
@@ -1103,8 +1115,9 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
       ? kindCapture.endRow - 1
       : kindCapture.endRow;
     const accessor = match.captures.find(c => c.tag === "accessor");
-    const accessorKeyword = accessor && captureText(lines, accessor);
-    const kind = accessorKeyword === "get" ? "getter" : accessorKeyword === "set" ? "setter" : KIND_MAP[kindCapture.tag];
+    const accessorKeyword = accessor ? captureText(lines, accessor) : pythonAccessors.get(`${startRow}:${kindCapture.startCol}`);
+    const kind = accessorKeyword === "get" ? "getter" : accessorKeyword === "set" ? "setter"
+      : accessorKeyword === "delete" ? "method" : KIND_MAP[kindCapture.tag];
     // The CLI prints `text` only for one-row captures and cuts it at the first
     // backtick, so names come from the source range. A zero-width MISSING node
     // from error recovery leaves nothing to read and stays `anonymous`.
