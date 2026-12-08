@@ -6,6 +6,7 @@ import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { applyConfiguredSkillSelection, readDisabledSkills, skillSelectionFailureMessage } from '../../shared/skill-selection.js';
+import { applyConfiguredHooksModuleSelection, hooksModuleSelectionFailureMessage } from '../../shared/hooks-module-selection.js';
 import { RUNTIME_REQUIRED_SKILLS } from '../../shared/runtime-skills.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupMode } from '../../shared/setup-install.js';
 import { readProjectAttribution, replaceOwnedFiles } from '../../shared/owned-file-install.js';
@@ -1084,6 +1085,7 @@ export function copyPluginToMarketplace(): void {
   writeTrimmedMarketplacePackageJson(packageRoot, marketplaceDir);
   writeTrimmedMarketplaceManifest(marketplaceDir);
   applyInstalledSkillSelection(join(marketplaceDir, 'plugin'));
+  applyInstalledHooksModuleSelection(join(marketplaceDir, 'plugin'));
 }
 
 /**
@@ -1150,6 +1152,16 @@ function applyInstalledSkillSelection(pluginRoot: string): void {
   for (const warning of result.warnings) log.warn(warning);
 }
 
+/** CLAUDE_MEM_HOOKS_MODULE_DISABLED, applied the same fail-open way as the skill selection. */
+function applyInstalledHooksModuleSelection(pluginRoot: string): void {
+  try {
+    applyConfiguredHooksModuleSelection(pluginRoot);
+  } catch (error) {
+    // [ANTI-PATTERN IGNORED]: surfaced to the user via log.warn; the hooks module selection is optional and install must finish.
+    log.warn(hooksModuleSelectionFailureMessage(error));
+  }
+}
+
 export async function copyPluginToCache(version: string): Promise<void> {
   const sourcePluginDirectory = npmPackagePluginDirectory();
   const cachePath = pluginCacheDirectory(version);
@@ -1158,6 +1170,7 @@ export async function copyPluginToCache(version: string): Promise<void> {
   ensureDirectoryExists(cachePath);
   cpSync(sourcePluginDirectory, cachePath, { recursive: true, force: true });
   applyInstalledSkillSelection(cachePath);
+  applyInstalledHooksModuleSelection(cachePath);
 
   // Prune superseded versions now that the new one has landed. Without this the
   // cache grew one directory per release forever, and every retained directory
@@ -4304,6 +4317,7 @@ async function runRepairCommandInner(summary: InstallSummary): Promise<void> {
           await copyPluginToCache(version);
         }
         applyInstalledSkillSelection(cacheDir);
+        applyInstalledHooksModuleSelection(cacheDir);
         message('Reinstalling plugin dependencies…');
         const { bunPath } = bun;
         await installPluginDependencies(cacheDir, bunPath);
