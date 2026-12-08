@@ -186,6 +186,7 @@ import { isInstallRunByAutoUpdate } from '../../shared/auto-update-install-run.j
 import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
 import { detectInstalledIDEs } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
+import { agentLabels, connectingAgentsLine, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider } from '../install/quick-install.js';
 import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
@@ -2895,6 +2896,10 @@ export interface InstallOptions {
   serverUrl?: string;
   /** `--ref`: the website's anonymous trial code, already checked by parseWebRef (install/web-ref.ts). */
   webRef?: string;
+  /** `--quick`: the zero-question interactive install (also CLAUDE_MEM_QUICK_INSTALL=1). See install/quick-install.ts. */
+  quick?: boolean;
+  /** `--choose-agents`: show the agent picker on the quick path (also CLAUDE_MEM_CHOOSE_AGENTS=1). */
+  chooseAgents?: boolean;
 }
 
 /** The worker stop's wait, as the abort messages state it. */
@@ -3466,6 +3471,36 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
   }
   const resumeSetup = options.setup === 'resume';
+  // Quick install (off by default): an interactive install or reinstall that asks nothing it can safely default.
+  // Updates and explicit --setup runs keep their own flows. A machine saved on the server runtime keeps the
+  // ordinary flow, because re-running the server bootstrap can replace its saved URL or key.
+  const persistedRuntime = readPersistedInstallerSettings().CLAUDE_MEM_RUNTIME;
+  const quick = quickInstallEnabled({ interactive: isInteractive, flag: options.quick })
+    && !options.update && !options.setup
+    && (options.runtime === undefined || normalizeRuntimeFlag(options.runtime) === 'worker')
+    && (persistedRuntime === undefined || normalizeRuntimeFlag(String(persistedRuntime)) === 'worker');
+  let quickAgentIds: string[] | null = null;
+  if (quick) {
+    options.runtime ??= 'worker';
+    const ides = detectInstalledIDEs();
+    const quickAgents = quickInstallAgents(ides, savedSetup.install?.selection?.agents ?? []);
+    quickAgentIds = options.ide ? [canonicalIntegrationId(options.ide)] : quickAgents.agents;
+    if (!options.provider) {
+      const persisted = readPersistedInstallerSettings();
+      const saved = isPersistedProvider(persisted.CLAUDE_MEM_PROVIDER) ? persisted.CLAUDE_MEM_PROVIDER : null;
+      const decision = quickInstallProvider({
+        persistedProvider: saved,
+        persistedProviderUsable: saved !== null && !missingProviderKey(saved, persisted),
+        selectedAgents: quickAgentIds,
+        claudeCodeDetected: ides.some(ide => ide.id === 'claude-code' && ide.detected),
+      });
+      if (decision) {
+        options.provider = decision.provider as ProviderId;
+        options.providerSource = decision.source;
+      }
+    }
+    if (!options.ide && quickInstallChooseAgents({ flag: options.chooseAgents })) quickAgentIds = null;
+  }
   const defaultDeferredSetup = !isInteractive && !options.update && !options.provider && !options.ide && !options.noAutoStart
     && (!options.runtime || options.runtime === 'worker') && !isInstallRunByAutoUpdate();
   const deferSetup = options.setup === 'defer' || (!options.setup && defaultDeferredSetup);
@@ -3532,16 +3567,20 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   if (claudeCodeTooOldWarning) log.warn(claudeCodeTooOldWarning);
 
   const setupComplete = savedSetup.status === 'complete';
-  const browserSetup = deferSetup || resumeSetup || options.setup === 'browser' || shouldUseBrowserSetup({
+  // The quick path never opens the browser setup page: its questions are the ones quick install answers itself.
+  const browserSetup = !quick && (deferSetup || resumeSetup || options.setup === 'browser' || shouldUseBrowserSetup({
     interactive: isInteractive, provider: options.provider, noAutoStart: options.noAutoStart,
     runtime: normalizeRuntimeFlag(options.runtime ?? 'worker') ?? 'worker', setupComplete, update: options.update,
-  });
+  }));
   const resumedState = resumeSetup ? readSetupState() : null;
   if (resumeSetup && !resumedState?.install) throw new Error('There is no deferred setup to resume.');
-  if (!options.update && !deferSetup && !resumeSetup) await promptEmailOptIn(version);
+  // The quick path asks no email or note: those move to the web, after people have seen memory work.
+  if (!options.update && !deferSetup && !resumeSetup && !quick) await promptEmailOptIn(version);
   const installCatalog = resumedState?.install?.catalog ?? (browserSetup ? browserInstallCatalog(options, alreadyInstalled) : null);
 
-  if (alreadyInstalled && !browserSetup && !options.update) {
+  // The quick path updates in place: the provider saved on this machine is kept (above), and the agent list
+  // and settings are refreshed, not reset, so nothing the confirmation guarded is lost.
+  if (alreadyInstalled && !browserSetup && !options.update && !quick) {
     if (process.stdin.isTTY) {
       const shouldContinue = await p.confirm({
         message: 'Overwrite existing installation?',
@@ -3589,6 +3628,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       if (existsSync(getInstalledPluginPath())) selectedIDEs.push('opencode');
     }
     options.dshProfile ??= savedSetup.install?.selection?.dshProfile;
+  } else if (quickAgentIds) {
+    selectedIDEs = quickAgentIds;
+    const ides = detectInstalledIDEs();
+    log.info(`${connectingAgentsLine(agentLabels(selectedIDEs, ides))}…`);
+    if (!ides.some(ide => ide.detected)) {
+      log.warn(`No supported agents detected. Connecting Claude Code; install it with: ${claudeCodeInstallCommand()}`);
+    }
   } else if (process.stdin.isTTY) {
     selectedIDEs = await promptForIDESelection();
   } else {
@@ -3756,7 +3802,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // Four-state so the summary can distinguish "wrote", "already set", "left enabled",
   // and "failed". A boolean would conflate the error path with a deliberate no-op.
   let autoMemoryStatus: 'disabled' | 'already-disabled' | 'left-enabled' | 'failed' | null = null;
-  const autoMemoryChoice = browserSetup ? 'not-applicable' : await resolveClaudeAutoMemoryChoice(selectedIDEs, options);
+  // The quick path keeps the recommended default (native auto-memory left on) without asking, and on a
+  // reinstall leaves whatever the person chose before untouched. --disable-auto-memory still applies.
+  const autoMemoryChoice = browserSetup
+    ? 'not-applicable'
+    : quick && !options.disableAutoMemory
+      ? !alreadyInstalled && selectedIDEs.includes('claude-code') ? 'leave-enabled' : 'not-applicable'
+      : await resolveClaudeAutoMemoryChoice(selectedIDEs, options);
   if (autoMemoryChoice === 'disable') {
     try {
       const wrote = disableClaudeAutoMemory();
@@ -3972,7 +4024,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     };
     const selectedProvider = await promptProvider(options, oauthPairing, version, signInForCmem);
     if (selectedProvider === 'claude') {
-      await promptClaudeModel(options, isInteractive && !(options.update && options.providerSource === 'persisted'));
+      // The quick path keeps the default model (haiku) or a saved one; --model and settings still change it.
+      await promptClaudeModel(options, isInteractive && !quick && !(options.update && options.providerSource === 'persisted'));
     }
     return selectedProvider;
   };
@@ -4194,7 +4247,20 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   ];
 
   if (isInteractive) {
-    p.note(nextSteps.join('\n'), 'Next Steps');
+    if (quick) {
+      // The quick path ends on what is now true, not on a manual.
+      const workerOk = !workerFailedToStart && !autoStartSkipped && workerAlive;
+      const closing = quickInstallClosingLines({
+        agentLabels: agentLabels(selectedIDEs, detectInstalledIDEs()),
+        workerHeadline: nextStepsHeadline,
+        workerOk,
+        cloudSyncConfigured,
+        cloudSyncTrialUrl: 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal',
+      });
+      p.note(closing.join('\n'), workerOk ? 'Memory is on' : 'Next Steps');
+    } else {
+      p.note(nextSteps.join('\n'), 'Next Steps');
+    }
     // Deliberately the last interaction of the flow: consent is asked after
     // the product is installed and working, never as a gate in front of it.
     if (!browserSetup && !options.update) await promptTelemetryOptIn();
