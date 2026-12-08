@@ -1194,7 +1194,7 @@ export class SessionSearch {
       params.push(JSON.stringify(includeIds));
     }
     if (excludingIds) {
-      idClauses.push('o.id NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL)');
+      idClauses.push('o.id NOT IN (SELECT value FROM json_each(?))');
       params.push(JSON.stringify(excludeIds));
     }
     params.push(...pathPatterns, ...pathPatterns);
@@ -1277,7 +1277,7 @@ export class SessionSearch {
       SELECT s.*, s.discovery_tokens
       FROM session_summaries s
       WHERE ${baseConditions.join(' AND ')}
-      ORDER BY s.created_at_epoch ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}, s.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}
+      ORDER BY s.created_at_epoch ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}
       ${paginationSql}
     `;
 

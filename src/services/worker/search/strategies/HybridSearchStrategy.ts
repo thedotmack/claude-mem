@@ -138,13 +138,7 @@ export class HybridSearchStrategy {
             { ...options.baseFilters, limit: remainingLimit, offset: unrankedOffset },
             { excludeIds: rankedIds },
           );
-          const seen = new Set(pageIds);
-          for (const obs of unrankedPage.observations) {
-            if (!seen.has(obs.id)) {
-              seen.add(obs.id);
-              pageIds.push(obs.id);
-            }
-          }
+          pageIds.push(...unrankedPage.observations.map(obs => obs.id));
         }
       }
 

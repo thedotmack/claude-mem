@@ -131,9 +131,9 @@ describe('file search paginates across semantic ranking before metadata fallback
     const expectedObservationOrder = [
       r2.observation,
       r1.observation,
+      r3.observation,
       r5.observation,
       r4.observation,
-      r3.observation,
     ];
     const expectedSummaryOrder = [
       r5.summary,
@@ -144,8 +144,8 @@ describe('file search paginates across semantic ranking before metadata fallback
     ];
 
     const chroma = stubChroma(async () => ({
-      ids: [r2.observation, r1.observation],
-      distances: [0.1, 0.2],
+      ids: [r2.observation, r1.observation, r3.observation],
+      distances: [0.1, 0.2, 0.3],
       metadatas: [],
     }));
     const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
@@ -203,7 +203,7 @@ describe('file search paginates across semantic ranking before metadata fallback
     const outOfWindowRanked = seed(1000, { title: 'Too old', withToolError: true });
     const noErrorRanked = seed(1500, { title: 'In window but no tool error', withToolError: false });
     const validOlderRanked = seed(2000, { title: 'In window with tool error', withToolError: true });
-    const newerUnrankedA = seed(3000, { title: 'Newer unranked A', withToolError: true });
+    seed(3000, { title: 'Newer unranked A', withToolError: true });
     const newerUnrankedB = seed(4000, { title: 'Newer unranked B', withToolError: true });
 
     const chroma = stubChroma(async () => ({
@@ -226,7 +226,6 @@ describe('file search paginates across semantic ranking before metadata fallback
       { id: validOlderRanked.observation, title: 'In window with tool error' },
       { id: newerUnrankedB.observation, title: 'Newer unranked B' },
     ]);
-    expect(newerUnrankedA.observation).not.toBe(validOlderRanked.observation);
   });
 
   it('serves summary-only trailing pages without consulting Chroma when observation offset is exhausted', async () => {
@@ -254,7 +253,7 @@ describe('file search paginates across semantic ranking before metadata fallback
     expect(trailingPage.sessions.map(s => s.id)).toEqual([olderSummary]);
   });
 
-  it('keeps SQLite row materialization bounded by page size on deep offsets instead of loading skipped pages', async () => {
+  it('does not materialize skipped observation or summary pages on deep offsets', async () => {
     store = new SessionStore(':memory:');
     const rows: Array<{ observation: number; summary: number }> = [];
     for (let i = 1; i <= 40; i++) {
