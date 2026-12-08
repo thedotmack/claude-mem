@@ -2,7 +2,7 @@ import { ArrowRightIcon, CheckIcon } from 'lucide-react'
 import { useState, type FormEvent } from 'react'
 import { interpolate, useI18n } from '@/lib/i18n'
 import { CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, CLOUD_SYNC_OFFER_TERMS, DEFAULT_CLOUD_SYNC_OFFER, type CloudSyncKeepDecision, SETUP_CLOUD_SYNC_OFFERS, type SetupCloudSyncOffer } from '../../../../../shared/setup-funnel.ts'
-import type { MemoryBranch } from '../setup-flow'
+import { choiceCloudSync, type MemoryBranch } from '../setup-flow'
 import { money } from '../format'
 import atHome from '../assets/at-home-modern-computer.webp'
 import onTheGo from '../assets/on-the-go-iphone-feed.webp'
@@ -36,14 +36,15 @@ const OFFER_LABELS: Record<SetupCloudSyncOffer, string> = {
  * Step 3: At Home / On The Go (PROTO #route-choice). People already on Pro arrive with On The Go selected. The cards
  * are real radio buttons with four plain looks (E13: rest, hover, keyboard focus, selected), so the pointer light is gone.
  */
-export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, alreadyPro = false, cloudSyncOn = false, saving = false, back, onChoose }: { branch: MemoryBranch; cloudSyncOffer?: SetupCloudSyncOffer; alreadyPro?: boolean; cloudSyncOn?: boolean; saving?: boolean; back?: SetupBack | null; onChoose: (branch: MemoryBranch, cloudSyncOffer: SetupCloudSyncOffer, cloudSync?: CloudSyncKeepDecision) => void }) {
+export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER, alreadyPro = false, cloudSyncOn = false, savedCloudSync, saving = false, back, onChoose }: { branch: MemoryBranch; cloudSyncOffer?: SetupCloudSyncOffer; alreadyPro?: boolean; cloudSyncOn?: boolean; savedCloudSync?: CloudSyncKeepDecision; saving?: boolean; back?: SetupBack | null; onChoose: (branch: MemoryBranch, cloudSyncOffer: SetupCloudSyncOffer, cloudSync?: CloudSyncKeepDecision) => void }) {
   const { t } = useI18n()
   const [selected, setSelected] = useState<MemoryBranch>(branch)
   const [offer, setOffer] = useState<SetupCloudSyncOffer>(cloudSyncOffer)
   // At Home with Cloud Sync on asks whether to keep it; keeping is the default (shared wording with the terminal).
-  const [syncDecision, setSyncDecision] = useState<CloudSyncKeepDecision>('keep')
+  // Coming Back to this screen starts from the answer already saved for this run.
+  const [syncDecision, setSyncDecision] = useState<CloudSyncKeepDecision>(savedCloudSync ?? 'keep')
   const asksAboutSync = selected === 'home' && cloudSyncOn
-  const submit = (event: FormEvent) => { event.preventDefault(); onChoose(selected, offer, asksAboutSync ? syncDecision : undefined) }
+  const submit = (event: FormEvent) => { event.preventDefault(); onChoose(selected, offer, choiceCloudSync(selected, cloudSyncOn, syncDecision, savedCloudSync)) }
   const goTools = interpolate(t('Also works with {names} and {count} more'), { names: ORBIT.slice(0, ORBIT_NAMED).map(([name]) => name).join(', '), count: ORBIT.length - ORBIT_NAMED })
   return (
     <section aria-labelledby="choice-title">

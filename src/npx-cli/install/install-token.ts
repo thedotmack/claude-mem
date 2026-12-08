@@ -54,10 +54,17 @@ export function describeInstallerAccount(account: InstallerAccount): string {
   return account.team ? `${account.email} (TeamBrain team: ${account.team.name})` : account.email;
 }
 
-/** What a person who signed in with the wrong account does next. */
-export const SWITCH_ACCOUNT_HELP =
-  'To use a different account, sign out at https://cmem.ai, sign in with the right one, '
-  + 'and copy a new install command from https://cmem.ai/connect.';
+/** How the account was signed in: the one-time install command, or the browser sign-in. */
+export const ACCOUNT_SIGN_IN_PATHS = ['token', 'browser'] as const;
+export type AccountSignInPath = (typeof ACCOUNT_SIGN_IN_PATHS)[number];
+
+/** What a person who signed in with the wrong account does next, in the words of the path they used. */
+export const SWITCH_ACCOUNT_HELP: Record<AccountSignInPath, string> = {
+  token: 'Nothing was connected. To use a different account, sign out at https://cmem.ai, sign in with the right one, '
+    + 'and copy a new install command from https://cmem.ai/connect.',
+  browser: 'Nothing was connected. To use a different account, sign out at https://cmem.ai, '
+    + 'then run this command again and sign in with the right one.',
+};
 
 export type InstallTokenFailure = 'refused' | 'http_error' | 'network' | 'timeout' | 'bad_body';
 
@@ -73,6 +80,11 @@ export type InstallTokenExchange =
 export async function exchangeInstallToken(input: {
   token: string;
   deviceName: string;
+  /**
+   * The same install facts the sign-in start sends (install_state, usage_summary, setup_flow_id, and a Cloud Sync
+   * offer with its contract when one is known), so a token pairing is stored and reported like a browser one.
+   */
+  fields?: Record<string, unknown>;
   headers?: Record<string, string>;
   timeoutMs?: number;
   url?: string;
@@ -83,7 +95,7 @@ export async function exchangeInstallToken(input: {
     const response = await fetch(input.url ?? INSTALL_TOKEN_EXCHANGE_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...input.headers },
-      body: JSON.stringify({ token: input.token, device_name: input.deviceName }),
+      body: JSON.stringify({ ...input.fields, token: input.token, device_name: input.deviceName }),
       signal: controller.signal,
     });
     let body: unknown = null;
@@ -122,7 +134,9 @@ export async function exchangeInstallToken(input: {
   }
 }
 
-export type AccountDecision = 'connect' | 'switch' | 'cancel';
+/** The choices the account check offers, in the order it shows them. */
+export const ACCOUNT_DECISIONS = ['connect', 'switch', 'cancel'] as const;
+export type AccountDecision = (typeof ACCOUNT_DECISIONS)[number];
 
 /** The words for each choice the account check offers. */
 export const ACCOUNT_DECISION_LABELS: Record<AccountDecision, string> = {

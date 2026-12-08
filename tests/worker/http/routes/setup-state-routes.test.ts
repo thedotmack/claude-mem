@@ -494,6 +494,24 @@ describe('setup state endpoints', () => {
     expect((await state()).choice).toBeNull();
   });
 
+  it('accept At Home again after Back once sync was turned off, when the page resends the saved answer', async () => {
+    writeFileSync(settingsPath, JSON.stringify({ env: {
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'token', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user', CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://hub.example',
+    } }));
+    await start();
+    await post('/api/setup/installer', { stage: 'waiting-for-choice' });
+    const home = { branch: 'home', memoryBilling: 'existing', cloudSync: 'turn-off' };
+    expect((await post('/api/setup/choice', home)).status).toBe(200);
+    // The installer applies it: sync is off, so the page no longer shows the question.
+    writeFileSync(settingsPath, JSON.stringify({ env: { CLAUDE_MEM_CLOUD_SYNC_TOKEN: '', CLAUDE_MEM_CLOUD_SYNC_USER_ID: '', CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '' } }));
+    await post('/api/setup/installer', { stage: 'home-ready' });
+    expect((await state()).cloudSyncOn).toBe(false);
+    // Back, then "Use this computer" again: the saved answer is resent (choiceCloudSync) and accepted.
+    expect((await post('/api/setup/choice', home)).status).toBe(200);
+    // Dropping it is a different choice, which the worker refuses for this run.
+    expect((await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' })).status).toBe(409);
+  });
+
   it('defaults own-provider Cloud Sync to monthly, persists annual, and locks the chosen offer', async () => {
     await start();
     await post('/api/setup/installer', { stage: 'waiting-for-choice' });

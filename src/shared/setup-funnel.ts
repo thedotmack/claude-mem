@@ -67,8 +67,13 @@ export const CLOUD_SYNC_KEEP_LABELS: Record<CloudSyncKeepDecision, string> = {
   keep: 'Keep syncing',
   'turn-off': 'Turn off Cloud Sync',
 };
-/** Printed when a run cannot ask (no terminal, an agent shell, an older setup page): sync stays on. */
-export const CLOUD_SYNC_KEPT_NOTE = 'Cloud Sync stays on; turn it off any time by setting CLAUDE_MEM_CLOUD_SYNC_TOKEN to "" in ~/.claude-mem/settings.json, then running npx claude-mem restart.';
+/**
+ * Printed when a run cannot ask (no terminal, an agent shell, an older setup page): sync stays on. `settingsPath` is
+ * the real settings file (USER_SETTINGS_PATH), which CLAUDE_MEM_DATA_DIR can move away from ~/.claude-mem.
+ */
+export function cloudSyncKeptNote(settingsPath: string): string {
+  return `Cloud Sync stays on; turn it off any time by setting CLAUDE_MEM_CLOUD_SYNC_TOKEN to "" in ${settingsPath}, then running npx claude-mem restart.`;
+}
 
 /**
  * What the installer has done with the browser's choice. Phase 8 (checkout) picks up from `go-awaiting-checkout`:

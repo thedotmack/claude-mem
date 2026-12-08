@@ -2,7 +2,7 @@ import { afterAll, beforeEach, describe, expect, it, mock, spyOn } from 'bun:tes
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { join } from 'node:path';
-import { CLOUD_SYNC_KEPT_NOTE } from '../../src/shared/setup-funnel.js';
+import { cloudSyncKeptNote } from '../../src/shared/setup-funnel.js';
 
 // The installer's TTY flag and settings paths are read at import, so the cases run in a fresh Bun process
 // (the same pattern as combined-installer-boundaries.test.ts). The child drives the public install command through
@@ -512,7 +512,9 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     it('a page that did not ask (an older page): sync stays on and the run says how to turn it off', async () => {
       const output = await runAtHome();
       expect(readSettings()).toMatchObject(sync);
-      expect(output).toContain(CLOUD_SYNC_KEPT_NOTE);
+      // The note names the settings file this install really uses (CLAUDE_MEM_DATA_DIR moved it), not ~/.claude-mem.
+      expect(output).toContain(cloudSyncKeptNote(settingsPath));
+      expect(output).not.toContain('~/.claude-mem/settings.json');
     });
 
     it('sync off: the page is told there is nothing to ask', async () => {

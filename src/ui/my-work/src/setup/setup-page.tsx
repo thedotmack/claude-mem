@@ -360,7 +360,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       skipped={flow.scanSkipped && !scanComplete} back={savingChoice ? null : back} busy={savingChoice}
       onStartTrial={!flow.alreadyPro && !data.choice ? () => void submitChoice('go', DEFAULT_CLOUD_SYNC_OFFER) : undefined}
       onContinue={() => update({ revealContinued: true }, 'choice')} />,
-    choice: () => <ChoiceScreen branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} cloudSyncOn={data.cloudSyncOn === true} saving={savingChoice} back={back} onChoose={(branch, offer, cloudSync) => void submitChoice(branch, offer, cloudSync)} />,
+    choice: () => <ChoiceScreen branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} cloudSyncOn={data.cloudSyncOn === true} savedCloudSync={data.choice?.cloudSync} saving={savingChoice} back={back} onChoose={(branch, offer, cloudSync) => void submitChoice(branch, offer, cloudSync)} />,
     // A paid checkout reached by Back goes on to Finish Setup without asking for checkout again.
     checkout: () => <CheckoutScreen checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} setupFlowId={setupFlowId} asked={checkoutAsked} installerStopped={installerFailed} back={back}
       onOpen={() => void openCheckout()} onContinue={() => setRequested('finish-setup')} />,
