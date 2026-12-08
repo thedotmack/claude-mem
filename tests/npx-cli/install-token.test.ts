@@ -152,7 +152,7 @@ describe('exchangeInstallToken', () => {
  * connectWithInstallToken in a child process (no TTY, so the account is said,
  * not asked), with fetch answering for cmem.ai and a throwaway data dir.
  */
-function runConnect(routes: { exchange: { status: number; body: unknown }; poll?: { status: number; body: unknown } }, initialSettings?: Record<string, string>, thenChooseClaudePlan = false) {
+function runConnect(routes: { exchange: { status: number; body: unknown }; poll?: { status: number; body: unknown } }, initialSettings?: Record<string, string>, thenChooseClaudePlan = false, interactiveAnswer?: 'keep' | 'turn-off') {
   const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-install-token-'));
   try {
     if (initialSettings) writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(initialSettings, null, 2));
@@ -166,13 +166,15 @@ function runConnect(routes: { exchange: { status: number; body: unknown }; poll?
         if (!route) return new Response('{}', { status: 599 });
         return new Response(JSON.stringify(route.body), { status: route.status, headers: { 'content-type': 'application/json' } });
       };
-      const { connectWithInstallToken, promptProvider } = await import('./src/npx-cli/commands/install.ts');
+      const { connectWithInstallToken, promptProvider, setCloudSyncKeepPromptForTests } = await import('./src/npx-cli/commands/install.ts');
+      let asked = 0;
+      if (${JSON.stringify(interactiveAnswer ?? null)}) setCloudSyncKeepPromptForTests(async () => { asked++; return ${JSON.stringify(interactiveAnswer ?? null)}; });
       const outcome = await connectWithInstallToken(${JSON.stringify(TOKEN)}, 'test-version');
       if (${JSON.stringify(thenChooseClaudePlan)}) {
         // The rest of the install then picks the Claude plan (--provider claude, or At Home in the setup page).
         await promptProvider({ provider: 'claude', providerSource: 'flag' }, null, 'test-version');
       }
-      console.log('__OUTCOME__=' + JSON.stringify({ outcome, seen }));
+      console.log('__OUTCOME__=' + JSON.stringify({ outcome, seen, asked }));
     `;
     const result = Bun.spawnSync([process.execPath, '--eval', script], {
       cwd: process.cwd(),
@@ -187,7 +189,7 @@ function runConnect(routes: { exchange: { status: number; body: unknown }; poll?
     const settingsPath = join(dataDir, 'settings.json');
     return {
       output,
-      ...(JSON.parse(marker![1]) as { outcome: string; seen: string[] }),
+      ...(JSON.parse(marker![1]) as { outcome: string; seen: string[]; asked: number }),
       settings: existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, string> : {},
     };
   } finally {
@@ -233,9 +235,28 @@ describe('connectWithInstallToken', () => {
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('user-a');
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL).toBe('https://sync.cmem.ai');
-    // The token run has no terminal to ask in: sync stays on and the run says how to turn it off.
-    expect(run.output).toContain(CLOUD_SYNC_KEPT_NOTE);
+    // Sync was connected by this same run, so it is kept without the question or the how-to-turn-off note.
+    expect(run.output).toContain('Cloud Sync stays on.');
     expect(run.output).not.toContain('Disabled cloud sync');
+  });
+
+  it('does not ask "Keep Cloud Sync on?" for sync connected earlier in the same run, even in a terminal', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: syncReady } }, undefined, true, 'turn-off');
+    expect(run.asked).toBe(0);
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('claude');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('user-a');
+    expect(run.output).toContain('Cloud Sync stays on.');
+    expect(run.output).not.toContain(CLOUD_SYNC_KEPT_NOTE);
+  });
+
+  it('still asks in a terminal when the token account had no sync and sync was already on', () => {
+    const run = runConnect({
+      exchange: { status: 200, body: exchangeBody },
+      poll: { status: 200, body: { status: 'authenticated', user_id: 'user-a', email: 'a@example.com' } },
+    }, { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'earlier', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-a', CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai' }, true, 'keep');
+    expect(run.asked).toBe(1);
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('earlier');
   });
 
   it('a Pro account that picks the Claude plan keeps sync but no active hosted observer key', () => {

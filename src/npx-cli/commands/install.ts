@@ -1506,6 +1506,11 @@ export function openBrowser(url: string): void {
 
 /** At Home's answer to "Keep Cloud Sync on?" from the setup page; null when the page did not ask (sync off, older page). */
 let browserCloudSyncDecision: CloudSyncKeepDecision | null = null;
+/**
+ * This install run saved a sync connection (saveReadyPairing: `--token`, or a sign-in that delivered sync). The
+ * person just chose sync, so "Keep Cloud Sync on?" is not asked again in the same run.
+ */
+let cloudSyncConnectedThisRun = false;
 
 let cloudSyncKeepPrompt: () => Promise<CloudSyncKeepDecision> = async () => {
   const choice = await p.select<CloudSyncKeepDecision>({
@@ -1526,14 +1531,15 @@ export function setCloudSyncKeepPromptForTests(prompt: () => Promise<CloudSyncKe
 /**
  * Memory now runs on this computer (the Claude plan, or At Home). When Cloud Sync is on, the person decides whether
  * it stays on: the setup page asked for At Home, an interactive terminal asks here. A run that cannot ask keeps sync
- * and says how to turn it off. Turning it off blanks the same sync settings the Claude plan used to clear
+ * and says how to turn it off. Sync connected earlier in this same run is kept without asking. Turning it off blanks the same sync settings the Claude plan used to clear
  * (CLOUD_SYNC_OFF_SETTINGS); nothing else changes.
  */
 async function settleCloudSyncForLocalMemory(options: InstallOptions, settings: Record<string, unknown>): Promise<void> {
   if (!hasCloudSyncConnection(settings)) return;
+  // An answer the page gave is the person's own; otherwise sync connected in this same run is kept without asking.
   const decision = options.providerSource === 'browser'
-    ? browserCloudSyncDecision
-    : terminalCanAsk() ? await cloudSyncKeepPrompt() : null;
+    ? browserCloudSyncDecision ?? (cloudSyncConnectedThisRun ? 'keep' : null)
+    : cloudSyncConnectedThisRun ? 'keep' : terminalCanAsk() ? await cloudSyncKeepPrompt() : null;
   if (decision === 'turn-off') {
     if (!mergeSettings(CLOUD_SYNC_OFF_SETTINGS)) {
       p.cancel('Could not turn off Cloud Sync.');
@@ -2547,13 +2553,15 @@ function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResu
     && (result.plan === 'cloud_sync' || result.plan === 'pro' || result.plan === 'trial' || result.plan === 'teambrain_seat');
   const canonicalHub = result.hubUrl.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL;
   const configuredHub = process.env.CLAUDE_MEM_CLOUD_SYNC_HUB_URL;
-  return mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, target => {
+  const saved = mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, target => {
     if (selectedWorkView && canonicalHub && (configuredHub === undefined || configuredHub.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL)
       && process.env.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined
       && (target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined || target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === '')) {
       target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE = 'true';
     }
   });
+  if (saved) cloudSyncConnectedThisRun = true;
+  return saved;
 }
 
 /** Required account step. OAuth completes before provider choice and never chooses a paid provider. */
