@@ -64,6 +64,7 @@ import {
 } from './CanonicalContent.js';
 import { SYNC_CAPABILITIES, SYNC_CAPABILITIES_HEADER } from './sync-capabilities.js';
 import { PROMPT_TEXT_COLUMNS_SQL, clampPromptTextForSync } from './prompt-text-clamp.js';
+import { decodeLegacyListValue } from './string-list-field.js';
 import { SyncHistoryScopeReader } from './SyncHistoryScopeReader.js';
 import { SyncQueueEvidenceReader, type SyncQueueEvidenceSnapshot, type SyncQueueFlags } from './SyncQueueEvidence.js';
 import { SyncRecovery, type RecoveryItem } from './SyncRecovery.js';
@@ -329,16 +330,20 @@ function decimalPayload(value: unknown, name: string, nullable = false): string 
   return String(value);
 }
 
-function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'object'): unknown {
+function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'object' | 'observation-list'): unknown {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string') {
     throw new Error(`cloud sync canonical payload: ${name} must be stored JSON text`);
   }
   let parsed: unknown;
   try { parsed = JSON.parse(value); } catch {
+    if (expected === 'observation-list') return decodeLegacyListValue(value);
     throw new Error(`cloud sync canonical payload: ${name} is not valid JSON`);
   }
-  if (expected === 'array' && !Array.isArray(parsed)) {
+  if (expected === 'observation-list' && !Array.isArray(parsed)) {
+    return decodeLegacyListValue(value, parsed);
+  }
+  if (expected !== 'object' && !Array.isArray(parsed)) {
     throw new Error(`cloud sync canonical payload: ${name} must decode to an array`);
   }
   if (expected === 'object' && (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))) {
@@ -375,9 +380,9 @@ const contentKindSpecs = (accountSql?: string): KindSpec[] => [
       type: r.type ?? null,
       title: r.title ?? null,
       subtitle: r.subtitle ?? null,
-      facts: jsonPayloadColumn(r.facts, 'facts', 'array'),
+      facts: jsonPayloadColumn(r.facts, 'facts', 'observation-list'),
       narrative: r.narrative ?? null,
-      concepts: jsonPayloadColumn(r.concepts, 'concepts', 'array'),
+      concepts: jsonPayloadColumn(r.concepts, 'concepts', 'observation-list'),
       files_read: jsonPayloadColumn(r.files_read, 'files_read', 'array'),
       files_modified: jsonPayloadColumn(r.files_modified, 'files_modified', 'array'),
       prompt_number: decimalPayload(r.prompt_number, 'prompt_number', true),
