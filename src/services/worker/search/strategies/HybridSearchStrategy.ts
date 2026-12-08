@@ -47,8 +47,9 @@ export class HybridSearchStrategy {
       return { observations: metadataResults.observations, sessions: metadataResults.sessions, usedChroma: false };
     }
 
-    const requestedLimit = typeof limit === 'boolean' ? NaN : Number(limit);
-    const requestedOffset = typeof offset === 'boolean' ? NaN : Number(offset ?? 0);
+    const isBlankString = (value: unknown): boolean => typeof value === 'string' && value.trim() === '';
+    const requestedLimit = typeof limit === 'boolean' || isBlankString(limit) ? NaN : Number(limit);
+    const requestedOffset = typeof offset === 'boolean' || isBlankString(offset) ? NaN : Number(offset ?? 0);
     if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 0 || !Number.isSafeInteger(requestedOffset)) {
       const metadataResults = this.sessionSearch.findByFile(filePath, { ...baseFilters, limit, offset });
       return { observations: metadataResults.observations, sessions: metadataResults.sessions, usedChroma: false };
@@ -59,31 +60,31 @@ export class HybridSearchStrategy {
     if (pageLimit === 0) {
       return { observations: [], sessions: [], usedChroma: false };
     }
-    const pageEnd = pageOffset + pageLimit;
 
-    const metadataResults = this.sessionSearch.findByFile(filePath, { ...baseFilters, limit: pageEnd, offset: 0 });
-    const sessions = pageOffset === 0 && metadataResults.sessions.length <= pageEnd
-      ? metadataResults.sessions
-      : metadataResults.sessions.slice(pageOffset, pageEnd);
-    if (metadataResults.observations.length === 0) {
+    // Read only the requested SQLite page up front. Because semantic ranking is
+    // a permutation of the matching observations, an empty observation page at
+    // `pageOffset` means total matching observations <= pageOffset, so no
+    // semantic ordering can populate this page either.
+    const initialPage = this.sessionSearch.findByFile(filePath, { ...baseFilters, limit: pageLimit, offset: pageOffset });
+    const sessions = initialPage.sessions;
+    if (initialPage.observations.length === 0) {
       return { observations: [], sessions, usedChroma: false };
     }
 
     return await this.rankAndHydrateForFile(
       filePath,
-      metadataResults.observations,
-      { pageOffset, pageLimit, pageEnd, readKeys, platformSource, orderBy, baseFilters, hasToolError },
+      initialPage.observations,
+      { pageOffset, pageLimit, readKeys, platformSource, orderBy, baseFilters, hasToolError },
       sessions,
     );
   }
 
   private async rankAndHydrateForFile(
     filePath: string,
-    fallbackObservations: ObservationSearchResult[],
+    initialObservations: ObservationSearchResult[],
     options: {
       pageOffset: number;
       pageLimit: number;
-      pageEnd: number;
       readKeys: string[];
       platformSource?: string;
       orderBy?: StrategySearchOptions['orderBy'];
@@ -99,12 +100,13 @@ export class HybridSearchStrategy {
       this.buildObservationWhereFilter(options.readKeys, options.platformSource)
     );
 
-    const metadataIds = fallbackObservations.map(obs => obs.id);
-    const matchedIds = new Set(metadataIds);
-    if (fallbackObservations.length >= options.pageEnd && chromaResults.ids.length > 0) {
+    const initialIds = initialObservations.map(obs => obs.id);
+    const matchedIds = new Set(initialIds);
+    const initialCoversAllMatches = options.pageOffset === 0 && initialObservations.length < options.pageLimit;
+    if (!initialCoversAllMatches && chromaResults.ids.length > 0) {
       const unseenIds = [...new Set(chromaResults.ids.filter(id => !matchedIds.has(id)))];
       if (unseenIds.length > 0) {
-        const verified = this.sessionSearch.findByFile(filePath, options.baseFilters, unseenIds);
+        const verified = this.sessionSearch.findByFile(filePath, options.baseFilters, { includeIds: unseenIds });
         for (const obs of verified.observations) {
           matchedIds.add(obs.id);
         }
@@ -114,15 +116,38 @@ export class HybridSearchStrategy {
     const rankedIds = this.intersectWithRanking(matchedIds, chromaResults.ids);
 
     if (rankedIds.length > 0) {
-      const rankedSet = new Set(rankedIds);
-      for (const id of metadataIds) {
-        if (!rankedSet.has(id)) {
-          rankedSet.add(id);
-          rankedIds.push(id);
+      const pageEnd = options.pageOffset + options.pageLimit;
+      const rankedPageIds = rankedIds.slice(options.pageOffset, pageEnd);
+      const remainingLimit = options.pageLimit - rankedPageIds.length;
+      const pageIds = [...rankedPageIds];
+
+      if (remainingLimit > 0) {
+        if (options.pageOffset === 0) {
+          const seen = new Set(rankedIds);
+          for (const id of initialIds) {
+            if (!seen.has(id)) {
+              seen.add(id);
+              pageIds.push(id);
+              if (pageIds.length === options.pageLimit) break;
+            }
+          }
+        } else {
+          const unrankedOffset = Math.max(0, options.pageOffset - rankedIds.length);
+          const unrankedPage = this.sessionSearch.findByFile(
+            filePath,
+            { ...options.baseFilters, limit: remainingLimit, offset: unrankedOffset },
+            { excludeIds: rankedIds },
+          );
+          const seen = new Set(pageIds);
+          for (const obs of unrankedPage.observations) {
+            if (!seen.has(obs.id)) {
+              seen.add(obs.id);
+              pageIds.push(obs.id);
+            }
+          }
         }
       }
 
-      const pageIds = rankedIds.slice(options.pageOffset, options.pageEnd);
       if (pageIds.length === 0) {
         return { observations: [], sessions, usedChroma: true };
       }
@@ -142,7 +167,7 @@ export class HybridSearchStrategy {
     }
 
     return {
-      observations: this.sortMetadataFallback(fallbackObservations, options.pageOffset, options.pageLimit, options.orderBy),
+      observations: this.sortMetadataFallback(initialObservations, options.pageLimit, options.orderBy),
       sessions,
       usedChroma: false
     };
@@ -150,7 +175,6 @@ export class HybridSearchStrategy {
 
   private sortMetadataFallback(
     observations: ObservationSearchResult[],
-    offset: number,
     limit: number,
     orderBy: StrategySearchOptions['orderBy'] = 'date_desc'
   ): ObservationSearchResult[] {
@@ -162,7 +186,7 @@ export class HybridSearchStrategy {
       const idDelta = a.id - b.id;
       return orderBy === 'date_asc' ? idDelta : -idDelta;
     });
-    return sorted.slice(offset, offset + limit);
+    return sorted.slice(0, limit);
   }
 
   private buildObservationWhereFilter(readKeys: string[], platformSource?: string): Record<string, any> {

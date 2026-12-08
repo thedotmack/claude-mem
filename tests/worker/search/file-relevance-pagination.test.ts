@@ -1,11 +1,20 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 import { SessionSearch } from '../../../src/services/sqlite/SessionSearch.js';
+import { ChromaSync } from '../../../src/services/sync/ChromaSync.js';
 import { SearchOrchestrator } from '../../../src/services/worker/search/SearchOrchestrator.js';
 
 describe('file search paginates across semantic ranking before metadata fallback', () => {
   let store: SessionStore;
   afterEach(() => store?.close());
+
+  function stubChroma(
+    impl: (query: string, limit: number) => Promise<{ ids: number[]; distances: number[]; metadatas: Record<string, unknown>[] }>,
+  ): ChromaSync {
+    const chroma = new ChromaSync('project');
+    spyOn(chroma, 'queryChroma').mockImplementation((query, limit) => impl(query, limit));
+    return chroma;
+  }
 
   function seed(
     epoch: number,
@@ -14,16 +23,14 @@ describe('file search paginates across semantic ranking before metadata fallback
       title?: string;
       project?: string;
       platformSource?: string;
-      withSummary?: boolean;
       withToolError?: boolean;
     } = {},
-  ): { observation: number; summary?: number } {
+  ): { observation: number } {
     const {
       path = 'src/file.ts',
       title = `obs-${epoch}`,
       project = 'project',
       platformSource = 'claude',
-      withSummary = false,
       withToolError = false,
     } = options;
     const memoryId = `memory-${project}-${platformSource}-${epoch}-${path}`;
@@ -49,26 +56,34 @@ describe('file search paginates across semantic ranking before metadata fallback
       );
     }
 
-    let summary: number | undefined;
-    if (withSummary) {
-      summary = store.importSessionSummary({
-        memory_session_id: memoryId,
-        project,
-        request: `summary-${epoch}`,
-        investigated: null,
-        learned: null,
-        completed: null,
-        next_steps: null,
-        notes: null,
-        files_read: JSON.stringify([path]),
-        files_edited: null,
-        prompt_number: 1,
-        discovery_tokens: 0,
-        created_at: new Date(epoch).toISOString(),
-        created_at_epoch: epoch,
-      }).id;
-    }
+    return { observation };
+  }
 
+  function seedSummaryOnly(epoch: number, path = 'src/file.ts', project = 'project'): number {
+    const memoryId = `summary-only-${project}-${epoch}-${path}`;
+    const sdkId = store.createSDKSession(`content-${memoryId}`, project, 'prompt');
+    store.ensureMemorySessionIdRegistered(sdkId, memoryId);
+    return store.importSessionSummary({
+      memory_session_id: memoryId,
+      project,
+      request: `summary-${epoch}`,
+      investigated: null,
+      learned: null,
+      completed: null,
+      next_steps: null,
+      notes: null,
+      files_read: JSON.stringify([path]),
+      files_edited: null,
+      prompt_number: 1,
+      discovery_tokens: 0,
+      created_at: new Date(epoch).toISOString(),
+      created_at_epoch: epoch,
+    }).id;
+  }
+
+  function seedWithSummary(epoch: number, title = `obs-${epoch}`): { observation: number; summary: number } {
+    const { observation } = seed(epoch, { title });
+    const summary = seedSummaryOnly(epoch);
     return { observation, summary };
   }
 
@@ -81,17 +96,15 @@ describe('file search paginates across semantic ranking before metadata fallback
       seed(4000, { title: 'Update header comment' });
       const otherFile = seed(5000, { path: 'src/other.ts', title: 'Unrelated file' });
 
-      const chroma = {
-        queryChroma: async (_query: string, nResults: number) => {
-          const full = [otherFile.observation, 999999, oldestHit.observation, secondHit.observation];
-          return {
-            ids: full.slice(0, nResults),
-            distances: full.slice(0, nResults).map((_, idx) => 0.05 * (idx + 1)),
-            metadatas: [],
-          };
-        },
-      };
-      const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma as any);
+      const chroma = stubChroma(async (_query, nResults) => {
+        const full = [otherFile.observation, 999999, oldestHit.observation, secondHit.observation];
+        return {
+          ids: full.slice(0, nResults),
+          distances: full.slice(0, nResults).map((_, idx) => 0.05 * (idx + 1)),
+          metadatas: [],
+        };
+      });
+      const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
 
       const page1 = await orchestrator.findByFile('src/file.ts', {
         project: 'project',
@@ -109,13 +122,12 @@ describe('file search paginates across semantic ranking before metadata fallback
 
   it('partitions ranked and unranked file observations across offset pages without drops or duplicates', async () => {
     store = new SessionStore(':memory:');
-    const r1 = seed(1000, { title: 'obs-1000', withSummary: true });
-    const r2 = seed(2000, { title: 'obs-2000', withSummary: true });
-    const r3 = seed(3000, { title: 'obs-3000', withSummary: true });
-    const r4 = seed(4000, { title: 'obs-4000', withSummary: true });
-    const r5 = seed(5000, { title: 'obs-5000', withSummary: true });
+    const r1 = seedWithSummary(1000);
+    const r2 = seedWithSummary(2000);
+    const r3 = seedWithSummary(3000);
+    const r4 = seedWithSummary(4000);
+    const r5 = seedWithSummary(5000);
 
-    // Ranked prefix: [r2, r1]; unranked remainder by date_desc: [r5, r4, r3]
     const expectedObservationOrder = [
       r2.observation,
       r1.observation,
@@ -124,21 +136,19 @@ describe('file search paginates across semantic ranking before metadata fallback
       r3.observation,
     ];
     const expectedSummaryOrder = [
-      r5.summary!,
-      r4.summary!,
-      r3.summary!,
-      r2.summary!,
-      r1.summary!,
+      r5.summary,
+      r4.summary,
+      r3.summary,
+      r2.summary,
+      r1.summary,
     ];
 
-    const chroma = {
-      queryChroma: async () => ({
-        ids: [r2.observation, r1.observation],
-        distances: [0.1, 0.2],
-        metadatas: [],
-      }),
-    };
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma as any);
+    const chroma = stubChroma(async () => ({
+      ids: [r2.observation, r1.observation],
+      distances: [0.1, 0.2],
+      metadatas: [],
+    }));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
 
     const p1 = await orchestrator.findByFile('src/file.ts', { project: 'project', limit: 2, offset: 0 });
     const p2 = await orchestrator.findByFile('src/file.ts', { project: 'project', limit: '2', offset: '2' });
@@ -163,14 +173,12 @@ describe('file search paginates across semantic ranking before metadata fallback
     const newerDirectA = seed(3000, { path: 'src/a.ts', title: 'Newer direct A' });
     const newerDirectB = seed(4000, { path: 'src/b.ts', title: 'Newer direct B' });
 
-    const chroma = {
-      queryChroma: async () => ({
-        ids: [nestedDescendant.observation, olderDirect.observation],
-        distances: [0.05, 0.1],
-        metadatas: [],
-      }),
-    };
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma as any);
+    const chroma = stubChroma(async () => ({
+      ids: [nestedDescendant.observation, olderDirect.observation],
+      distances: [0.05, 0.1],
+      metadatas: [],
+    }));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
 
     const page1 = await orchestrator.findByFile('src', {
       project: 'project',
@@ -198,14 +206,12 @@ describe('file search paginates across semantic ranking before metadata fallback
     const newerUnrankedA = seed(3000, { title: 'Newer unranked A', withToolError: true });
     const newerUnrankedB = seed(4000, { title: 'Newer unranked B', withToolError: true });
 
-    const chroma = {
-      queryChroma: async () => ({
-        ids: [outOfWindowRanked.observation, noErrorRanked.observation, validOlderRanked.observation],
-        distances: [0.05, 0.08, 0.1],
-        metadatas: [],
-      }),
-    };
-    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma as any);
+    const chroma = stubChroma(async () => ({
+      ids: [outOfWindowRanked.observation, noErrorRanked.observation, validOlderRanked.observation],
+      distances: [0.05, 0.08, 0.1],
+      metadatas: [],
+    }));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
 
     const page1 = await orchestrator.findByFile('src/file.ts', {
       project: 'project',
@@ -221,5 +227,87 @@ describe('file search paginates across semantic ranking before metadata fallback
       { id: newerUnrankedB.observation, title: 'Newer unranked B' },
     ]);
     expect(newerUnrankedA.observation).not.toBe(validOlderRanked.observation);
+  });
+
+  it('serves summary-only trailing pages without consulting Chroma when observation offset is exhausted', async () => {
+    store = new SessionStore(':memory:');
+    seed(1000, { title: 'Only observation' });
+    const olderSummary = seedSummaryOnly(1000);
+    seedSummaryOnly(2000);
+
+    let chromaCalls = 0;
+    const chroma = stubChroma(async () => {
+      chromaCalls++;
+      throw new Error('Chroma unavailable');
+    });
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+
+    const trailingPage = await orchestrator.findByFile('src/file.ts', {
+      project: 'project',
+      limit: 1,
+      offset: 1,
+    });
+
+    expect(chromaCalls).toBe(0);
+    expect(trailingPage.usedChroma).toBe(false);
+    expect(trailingPage.observations).toEqual([]);
+    expect(trailingPage.sessions.map(s => s.id)).toEqual([olderSummary]);
+  });
+
+  it('keeps SQLite row materialization bounded by page size on deep offsets instead of loading skipped pages', async () => {
+    store = new SessionStore(':memory:');
+    const rows: Array<{ observation: number; summary: number }> = [];
+    for (let i = 1; i <= 40; i++) {
+      rows.push(seedWithSummary(i * 1000, `obs-${i}`));
+    }
+    const chroma = stubChroma(async () => ({
+      ids: [rows[0].observation, rows[1].observation],
+      distances: [0.05, 0.1],
+      metadatas: [],
+    }));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+
+    let materializedRows = 0;
+    const originalPrepare = store.db.prepare.bind(store.db);
+    const prepareSpy = spyOn(store.db, 'prepare').mockImplementation((sql: string) => {
+      const stmt = originalPrepare(sql);
+      if (sql.includes('FROM observations o') || sql.includes('FROM session_summaries s')) {
+        const originalAll = stmt.all.bind(stmt);
+        stmt.all = ((...params: Parameters<typeof stmt.all>) => {
+          const out = originalAll(...params);
+          materializedRows += out.length;
+          return out;
+        }) as typeof stmt.all;
+      }
+      return stmt;
+    });
+
+    try {
+      const deepPage = await orchestrator.findByFile('src/file.ts', {
+        project: 'project',
+        limit: 2,
+        offset: 30,
+      });
+
+      // Full sequence: [rows[0], rows[1], rows[39], rows[38], ..., rows[2]]
+      // At offset 30, unranked index is 28 => rows[39 - 28] = rows[11] and rows[10].
+      expect(deepPage.usedChroma).toBe(true);
+      expect(deepPage.observations.map(o => o.id)).toEqual([rows[11].observation, rows[10].observation]);
+      expect(deepPage.sessions.map(s => s.id)).toEqual([rows[9].summary, rows[8].summary]);
+      expect(materializedRows).toBeLessThanOrEqual(12);
+    } finally {
+      prepareSpy.mockRestore();
+    }
+  });
+
+  it('delegates blank string limits to SQLite rather than coercing them to zero', async () => {
+    store = new SessionStore(':memory:');
+    seed(1000, { title: 'obs-1000' });
+    const chroma = stubChroma(async () => ({ ids: [], distances: [], metadatas: [] }));
+    const orchestrator = new SearchOrchestrator(new SessionSearch(store.db), store, chroma);
+
+    await expect(
+      orchestrator.findByFile('src/file.ts', { project: 'project', limit: '' as unknown as number }),
+    ).rejects.toThrow();
   });
 });

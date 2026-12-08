@@ -1158,15 +1158,23 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
-  /** An ID scope verifies ranked observations only, since Chroma does not rank the file's summaries. */
-  findByFile(filePath: string, options: SearchOptions = {}, observationIds?: number[]): {
+  /** An ID filter either verifies ranked candidates or pages the unranked remainder without re-reading summaries. */
+  findByFile(
+    filePath: string,
+    options: SearchOptions = {},
+    idFilter?: { includeIds?: number[]; excludeIds?: number[] },
+  ): {
     observations: ObservationSearchResult[];
     sessions: SessionSummarySearchResult[];
   } {
-    const verifyingIds = observationIds !== undefined;
-    if (verifyingIds && observationIds.length === 0) {
+    const includeIds = idFilter?.includeIds;
+    const verifyingIds = includeIds !== undefined;
+    if (verifyingIds && includeIds.length === 0) {
       return { observations: [], sessions: [] };
     }
+    const excludeIds = idFilter?.excludeIds;
+    const excludingIds = excludeIds !== undefined && excludeIds.length > 0;
+    const skipSessions = idFilter !== undefined;
 
     const params: any[] = [];
     const { limit = 50, offset = 0, orderBy = 'date_desc', isFolder = false, ...filters } = options;
@@ -1180,12 +1188,19 @@ export class SessionSearch {
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
 
     const filterClause = this.buildFilterClause(filters, params, 'o');
-    const idClause = verifyingIds ? 'o.id IN (SELECT value FROM json_each(?))' : '';
-    if (verifyingIds) params.push(JSON.stringify(observationIds));
+    const idClauses: string[] = [];
+    if (verifyingIds) {
+      idClauses.push('o.id IN (SELECT value FROM json_each(?))');
+      params.push(JSON.stringify(includeIds));
+    }
+    if (excludingIds) {
+      idClauses.push('o.id NOT IN (SELECT value FROM json_each(?) WHERE value IS NOT NULL)');
+      params.push(JSON.stringify(excludeIds));
+    }
     params.push(...pathPatterns, ...pathPatterns);
     const whereClause = [
       filterClause,
-      idClause,
+      ...idClauses,
       SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
@@ -1217,6 +1232,10 @@ export class SessionSearch {
         )
       : observationStatement.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>
     ).map(row => SessionSearch.projectObservationRow(row));
+
+    if (skipSessions) {
+      return { observations, sessions: [] };
+    }
 
     const sessionParams: any[] = [];
     const sessionFilters = { ...filters };
