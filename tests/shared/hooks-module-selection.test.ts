@@ -122,6 +122,13 @@ describe('applying the opt-out to an installed plugin', () => {
     expect(() => applyHooksModuleSelection(root, true)).toThrow('symbolic link');
     expect(JSON.parse(readFileSync(join(outside, 'hooks', 'hooks.json'), 'utf-8')).modules).toEqual(['./hooks-module.js']);
   });
+  it('stays quiet for a linked hooks directory when nothing has to change', () => {
+    const outside = join(scratch, 'checkout', 'plugin');
+    makePlugin(outside);
+    rmSync(join(root, 'hooks'), { recursive: true });
+    symlinkSync(join(outside, 'hooks'), join(root, 'hooks'), 'junction');
+    expect(applyHooksModuleSelection(root, false)).toBe('unchanged');
+  });
   // A file symbolic link needs a privilege Windows test runners usually lack.
   it.skipIf(process.platform === 'win32')('refuses a hooks.json that is a symbolic link out of the installed copy', () => {
     const outside = join(scratch, 'checkout', 'plugin');
@@ -134,7 +141,7 @@ describe('applying the opt-out to an installed plugin', () => {
   it('refuses to change a plugin outside the installed cache or marketplace copy', () => {
     const checkout = join(scratch, 'checkout', 'plugin');
     makePlugin(checkout);
-    expect(() => applyHooksModuleSelection(checkout, true)).toThrow();
+    expect(() => applyHooksModuleSelection(checkout, true)).toThrow('only modifies an installed');
     expect(JSON.parse(readFileSync(join(checkout, 'hooks', 'hooks.json'), 'utf-8')).modules).toEqual(['./hooks-module.js']);
   });
 });

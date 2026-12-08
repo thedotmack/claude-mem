@@ -57,10 +57,10 @@ export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean)
   const hooksJsonPath = join(pluginRoot, 'hooks', 'hooks.json');
   if (!existsSync(hooksJsonPath)) return 'unchanged';
   // The atomic writer follows a symbolic link at the target, so a linked hooks/
-  // or hooks.json would carry the write out of the installed copy. Check before
-  // reading, so the content written back never comes from a linked file either.
-  refuseLink(join(pluginRoot, 'hooks'), 'directory');
-  refuseLink(hooksJsonPath, 'file');
+  // or hooks.json would carry the write out of the installed copy. Note it
+  // before reading: a linked file is only ever read, never written back, and
+  // a linked development checkout with nothing to change stays quiet.
+  const linked = isLink(join(pluginRoot, 'hooks')) || isLink(hooksJsonPath);
   const raw = readFileSync(hooksJsonPath, 'utf-8');
   const document = parseJsonWithBom<unknown>(raw);
   if (!document || typeof document !== 'object' || Array.isArray(document)) {
@@ -97,6 +97,7 @@ export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean)
   } else {
     return 'unchanged';
   }
+  if (linked) throw new Error(`Refusing a symbolic link in ${join(pluginRoot, 'hooks')}`);
   checkInstalledRoot(pluginRoot, 'Hooks module selection');
   // An install, update or repair may have replaced hooks.json (or the whole
   // version folder) since it was read. Write only over the content this
@@ -108,6 +109,10 @@ export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean)
   if (readFileSync(hooksJsonPath, 'utf-8') !== raw) return 'unchanged';
   writeJsonFileAtomic(hooksJsonPath, next);
   return result;
+}
+
+function isLink(path: string): boolean {
+  return lstatSync(path).isSymbolicLink();
 }
 
 function refuseLink(path: string, kind: 'directory' | 'file'): void {
