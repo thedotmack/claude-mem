@@ -38,7 +38,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem install')}              Interactive install (also puts the claude-mem hook launcher on PATH)
   Installing for a user who is available? Run npx claude-mem install --setup browser and keep it running.
   User unavailable? Use --setup defer to leave their choices for the first visit to the web GUI.
-  ${styleText('cyan', 'npx claude-mem install --token <token>')}   Connect your cmem.ai account with the one-time command from cmem.ai/connect (no browser sign-in or device code)
+  ${styleText('cyan', 'npx claude-mem install --token <token> --account <email>')}   Connect your cmem.ai account with the one-time command from cmem.ai/connect (no browser sign-in or device code; an agent shell needs --account)
   ${styleText('cyan', 'npx claude-mem install --setup browser|defer')}   Open web setup now, or save it for later (works from agent shells)
   ${styleText('cyan', 'npx claude-mem install --ide <id>')}   Install for specific IDE
   ${styleText('cyan', 'npx claude-mem install --ide dsh --dsh-profile <name>')}   Install DeepSeek Harness (default profile: web)
@@ -134,6 +134,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
       'dsh-profile': { type: 'string' },
       ref: { type: 'string' },
       token: { type: 'string' },
+      account: { type: 'string' },
       'no-auto-start': { type: 'boolean' },
       'disable-auto-memory': { type: 'boolean' },
     },
@@ -170,6 +171,14 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     console.error('That --token is not a valid install command token. Copy the whole command again from https://cmem.ai/connect.');
     process.exit(1);
   }
+  // `--account <email>`: the account the --token command is for. An agent shell
+  // connects only when it matches the token's account (cmem.ai/connect puts it
+  // in the command); in a terminal a match skips the question.
+  const installAccount = flag('account')?.trim() || undefined;
+  if (installAccount !== undefined && !installToken) {
+    console.error('--account goes with --token. Copy the whole command from https://cmem.ai/connect.');
+    process.exit(1);
+  }
   const ide = flag('ide');
   let resolvedProvider = provider as InstallOptions['provider'];
   // Non-TTY grok-bot: CMEM Pro is the user default. The 'cmem' sentinel is
@@ -197,6 +206,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     dshProfile: flag('dsh-profile'),
     webRef: parseWebRef(flag('ref')),
     installToken,
+    installAccount,
   };
 }
 

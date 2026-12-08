@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
@@ -29,7 +30,7 @@ import {
 } from '../install/setup-runtime.js';
 import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '../install/usage-summary.js';
 import { parseWebRef } from '../install/web-ref.js';
-import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, SWITCH_ACCOUNT_HELP, addInstallTokenOffer, confirmInstallToken, describeInstallerAccount, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
+import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, NON_INTERACTIVE_ACCOUNT_HELP, SWITCH_ACCOUNT_HELP, addInstallTokenOffer, confirmInstallToken, describeInstallerAccount, installTokenConfirmStep, type InstallTokenConfirmedBy, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
 import { ErrorSeverity } from '../install/error-taxonomy.js';
@@ -2448,14 +2449,17 @@ export async function waitForInstallerPairing(
       ? 'Waiting for you to sign in in the browser…'
       : pairing.preApproved ? 'Connecting your account…' : 'Waiting for OAuth login in the browser…',
     awaiting_checkout: phase === 'login'
-      ? 'Waiting for the browser to finish signing you in…'
+      ? pairing.preApproved ? 'Connecting your account…' : 'Waiting for the browser to finish signing you in…'
       : phase === 'teambrain_join'
         ? 'Waiting for the browser to finish joining the team…'
         : pairing.cloudSyncOffer ? 'Waiting for Cloud Sync setup in the browser…' : 'Waiting for CMEM Pro setup in the browser…',
-    // A join's invite is redeemed at device approval, on a page that names the team.
-    awaiting_approval: phase === 'teambrain_join'
-      ? `Approve this device on the page (code ${pairing.userCode}) to join the team…`
-      : `Enter code ${pairing.userCode} in the browser to approve this device…`,
+    // A join's invite is redeemed at device approval, on a page that names the team. A pre-approved (install token)
+    // pairing has no code to enter: cmem.ai approved it when the account was confirmed.
+    awaiting_approval: pairing.preApproved
+      ? 'Finishing the connection to your account…'
+      : phase === 'teambrain_join'
+        ? `Approve this device on the page (code ${pairing.userCode}) to join the team…`
+        : `Enter code ${pairing.userCode} in the browser to approve this device…`,
   };
   let stage: InstallerPollStage = phase === 'enrollment' ? 'awaiting_checkout' : 'awaiting_login';
   log.info(stageMessages[stage]);
@@ -2803,17 +2807,29 @@ async function takeInstallTokenPairing(cloudSyncOffer?: SetupCloudSyncOffer): Pr
   return pairing;
 }
 
-/** The setup id the token exchange sends (under consent), so an echo of it is recognised on every answer. */
+/**
+ * The setup id made before the token step when this run goes on to browser setup: the exchange sends it (under
+ * consent) and startSetupSession later reuses it, so the funnel, the exchange, the confirm and the offer share one id.
+ */
+let preparedSetupFlowId: string | undefined;
+export function prepareInstallTokenSetupFlowId(): string {
+  preparedSetupFlowId ??= randomUUID();
+  return preparedSetupFlowId;
+}
+
+/** The setup id the token exchange actually sent, stored then and reused for the confirm and the offer. */
+let installTokenSentSetupFlowId: string | undefined;
+
+/** The setup id the token exchange sent (under consent), so an echo of it is recognised on every answer. */
 function installTokenSetupFlowId(): string | undefined {
-  const sent = installTokenExchangeFields().setup_flow_id;
-  return typeof sent === 'string' ? sent : undefined;
+  return installTokenSentSetupFlowId;
 }
 
 /** The sign-in start's install facts for the token exchange: install state, usage summary, and the setup id under consent. */
 function installTokenExchangeFields(): Record<string, unknown> {
   // TODO: send install_id from installIdForSignIn() (src/services/telemetry/consent.ts, PR #6920) once that lands.
   const { webRef: _webRef, ...installFacts } = signupContext;
-  const setupFlowId = readSetupTelemetryContext()?.setup_flow_id;
+  const setupFlowId = preparedSetupFlowId ?? readSetupTelemetryContext()?.setup_flow_id;
   const { source: _source, device_name: _deviceName, ...fields } = buildInstallerOAuthStartBody('npx-installer-token', hostname(), {
     ...installFacts,
     ...(isSetupId(setupFlowId) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { setupFlowId } : {}),
@@ -2821,7 +2837,7 @@ function installTokenExchangeFields(): Record<string, unknown> {
   return fields;
 }
 
-export type InstallTokenOutcome = 'connected' | 'browser' | 'cancelled';
+export type InstallTokenOutcome = 'connected' | 'browser' | 'cancelled' | 'refused';
 
 /**
  * `npx claude-mem install --token <token>`: trade the one-time token for a
@@ -2833,9 +2849,15 @@ export type InstallTokenOutcome = 'connected' | 'browser' | 'cancelled';
  *
  * 'browser': the token could not be used, or the person wants another account;
  * the install goes on and signs in through the browser wherever it would have.
- * 'cancelled': the person stopped the install.
+ * 'cancelled': the person stopped the install. 'refused': a run that cannot ask
+ * had no matching `--account`; nothing was connected and the install stops with status 1.
  */
-export async function connectWithInstallToken(token: string, version: string): Promise<InstallTokenOutcome> {
+export async function connectWithInstallToken(
+  token: string,
+  version: string,
+  /** `--account`: the account the command is for. Required (and checked) when the run cannot ask. */
+  account?: string,
+): Promise<InstallTokenOutcome> {
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Connecting with your install command…');
   let headers: Record<string, string>;
@@ -2847,6 +2869,7 @@ export async function connectWithInstallToken(token: string, version: string): P
     return 'browser';
   }
   const fields = installTokenExchangeFields();
+  installTokenSentSetupFlowId = typeof fields.setup_flow_id === 'string' ? fields.setup_flow_id : undefined;
   const exchanged = await exchangeInstallToken({ token, deviceName: hostname(), headers, fields });
   if (!exchanged.ok) {
     spinner?.stop(styleText('red', 'Could not use the install command.'));
@@ -2863,29 +2886,43 @@ export async function connectWithInstallToken(token: string, version: string): P
   pairing.account = exchanged.account;
   spinner?.stop('Install command accepted.');
 
-  // The exchange connected nothing: cmem.ai approves the pairing only after a yes to the account it named, so a
-  // command someone else copied from their own account cannot quietly link this computer to it. An agent shell cannot
-  // be asked; the person running it is the one who copied it from their signed-in page, so the account is printed
-  // where it cannot be missed and confirmed. With no account to show, nothing is confirmed.
+  // The exchange connected nothing: cmem.ai approves the pairing only after the person running the command confirms
+  // the account it named, so a command copied from someone else's account cannot quietly link this computer to it.
+  // In a terminal they are asked (a matching --account skips the question). A run that cannot ask (an agent shell)
+  // connects only with an --account that matches; otherwise it names the account and stops. With no account to
+  // show, nothing is confirmed.
   const shown = describeInstallerAccount(exchanged.account);
   if (!exchanged.account.email || !shown) {
     log.warn('cmem.ai did not say which account this install command is for, so nothing was connected. Signing in through the browser instead.');
     return 'browser';
   }
-  if (!isInteractive) log.warn(styleText('bold', `This install command connects claude-mem to ${shown}.`));
-  const decision = await confirmInstallerAccount(exchanged.account, true);
-  if (decision === 'cancel') {
-    log.info(SWITCH_ACCOUNT_HELP.token);
-    return 'cancelled';
-  }
-  if (decision === 'switch') {
-    log.info('Nothing was connected. You will sign in through the browser instead; pick the account you want there.');
-    return 'browser';
+  let confirmedBy: InstallTokenConfirmedBy;
+  const step = installTokenConfirmStep(account, exchanged.account, isInteractive);
+  if (step === 'flag') {
+    log.info(`Connecting as ${shown} (--account matches).`);
+    confirmedBy = 'flag';
+  } else if (step !== 'ask') {
+    log.error(NON_INTERACTIVE_ACCOUNT_HELP[step](shown, exchanged.account.email));
+    return 'refused';
+  } else {
+    if (account?.trim()) log.warn(`--account does not match: this install command is for ${shown}.`);
+    const decision = await confirmInstallerAccount(exchanged.account, true);
+    if (decision === 'cancel') {
+      log.info(SWITCH_ACCOUNT_HELP.token);
+      return 'cancelled';
+    }
+    if (decision === 'switch') {
+      log.info('Nothing was connected. You will sign in through the browser instead; pick the account you want there.');
+      return 'browser';
+    }
+    confirmedBy = 'interactive';
   }
   const setupFlowId = installTokenSetupFlowId();
   const confirmed = await confirmInstallToken({
     pairingId: pairing.pairingId,
     secret: pairing.secret,
+    confirmedBy,
+    ...(confirmedBy === 'flag' && account ? { account: account.trim() } : {}),
     ...(setupFlowId ? { setupFlowId } : {}),
     headers,
   });
@@ -3196,6 +3233,8 @@ export interface InstallOptions {
   setup?: SetupMode;
   /** `--token`: the one-time install token from cmem.ai/connect, already checked by parseInstallToken (install/install-token.ts). */
   installToken?: string;
+  /** `--account`: the account the --token command is for (an agent shell connects only when it matches). */
+  installAccount?: string;
   /** Internal command purpose: updates keep configured choices and ask only for missing requirements. */
   update?: boolean;
   ide?: string;
@@ -3803,7 +3842,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
   }
   const resumeSetup = options.setup === 'resume';
+  // A --token run is not deferred by default: deferring returns before the sign-in the token made is used, and a later
+  // resumed run would have to sign in again.
   const defaultDeferredSetup = !isInteractive && !options.update && !options.provider && !options.ide && !options.noAutoStart
+    && !options.installToken
     && (!options.runtime || options.runtime === 'worker') && !isInstallRunByAutoUpdate();
   const deferSetup = options.setup === 'defer' || (!options.setup && defaultDeferredSetup);
   if (!deferSetup && options.setup !== 'browser' && !resumeSetup) validateNonInteractiveProvider(options, summary);
@@ -3905,8 +3947,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // arrives configured and the steps below see it as an existing account. It
   // changes no provider: that waits for the setup choice.
   if (options.installToken) {
-    const outcome = await connectWithInstallToken(options.installToken, version);
+    // Made now when browser setup follows, so the exchange, confirm, offer and setup funnel share one setup id.
+    if (browserSetup) prepareInstallTokenSetupFlowId();
+    const outcome = await connectWithInstallToken(options.installToken, version, options.installAccount);
     if (outcome === 'cancelled') exitCancelledSignIn();
+    if (outcome === 'refused') process.exit(1);
   }
 
   // A pre-12.4.7 `alias claude-mem=` in the shell rc beats PATH, so it shadows
@@ -4163,7 +4208,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   let browserOutcome: BrowserSetupOutcome | null = null;
   let settingsBeforeBrowserSetup: string | null = null;
   if (browserSetup) {
-    startSetupSession(undefined, hasProConfiguration(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }) as unknown as Record<string, unknown>));
+    startSetupSession(undefined, hasProConfiguration(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }) as unknown as Record<string, unknown>), preparedSetupFlowId);
     const setupStateBeforeBrowser = readSetupState();
     try {
       // Mark this GUI setup before the worker's first refresh tick: its scan uses hosted extraction,

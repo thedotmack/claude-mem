@@ -71,8 +71,11 @@ export type AccountSignInPath = (typeof ACCOUNT_SIGN_IN_PATHS)[number];
 export const SWITCH_ACCOUNT_HELP: Record<AccountSignInPath, string> = {
   token: 'Nothing was connected. To use a different account, sign out at https://cmem.ai, sign in with the right one, '
     + 'and copy a new install command from https://cmem.ai/connect.',
-  browser: 'Nothing was connected. To use a different account, sign out at https://cmem.ai, '
-    + 'then run this command again and sign in with the right one.',
+  // The browser sign-in already linked this computer's install to that account on cmem.ai (that cannot be undone
+  // from here), so this says so instead of claiming nothing was connected.
+  browser: 'Nothing was saved on this computer, but the browser sign-in already linked it to that account on cmem.ai. '
+    + 'To use a different account, sign out at https://cmem.ai, then run this command again and sign in with the right one. '
+    + 'If cmem.ai then says this computer is linked to another account, email support@cmem.ai to unlink it.',
 };
 
 /** Shortest piece of the token treated as the token when a cut leaves only part of it. */
@@ -223,10 +226,11 @@ export async function addInstallTokenOffer(input: {
 }
 
 /** Why a confirm did not go through, in the words the installer prints (one definition per outcome). */
-export const INSTALL_TOKEN_CONFIRM_FAILURES = ['wrong_account', 'not_available', 'account_closed', 'unavailable', 'network', 'timeout'] as const;
+export const INSTALL_TOKEN_CONFIRM_FAILURES = ['wrong_account', 'account_mismatch', 'not_available', 'account_closed', 'unavailable', 'network', 'timeout'] as const;
 export type InstallTokenConfirmFailure = (typeof INSTALL_TOKEN_CONFIRM_FAILURES)[number];
 export const INSTALL_TOKEN_CONFIRM_MESSAGES: Record<InstallTokenConfirmFailure, string> = {
   wrong_account: 'This computer is already linked to a different claude-mem account, so nothing was connected.',
+  account_mismatch: 'cmem.ai says --account is not the account this install command belongs to, so nothing was connected.',
   not_available: 'This install command can no longer be confirmed.',
   account_closed: 'This account is closed or being deleted, so nothing was connected.',
   unavailable: 'cmem.ai could not confirm the account right now.',
@@ -242,9 +246,44 @@ export type InstallTokenConfirm =
  * POST the pairing id and secret (and the same install credential headers as the exchange) after the yes. Never
  * throws. Only this approves the pairing on cmem.ai; nothing is delivered to the poll before it.
  */
+/** How the account was confirmed: the person answered the question, or `--account` named it (cmem.ai records which). */
+export const INSTALL_TOKEN_CONFIRMED_BY = ['interactive', 'flag'] as const;
+export type InstallTokenConfirmedBy = (typeof INSTALL_TOKEN_CONFIRMED_BY)[number];
+
+/** Whether `--account` names the account the exchange reported (trimmed, any case). */
+export function installAccountMatches(named: string | undefined, account: InstallerAccount): boolean {
+  return Boolean(named?.trim()) && named!.trim().toLowerCase() === account.email.trim().toLowerCase();
+}
+
+/**
+ * How the account is confirmed: a matching `--account` confirms as 'flag' (no question); a terminal asks ('ask', then
+ * 'interactive'); a run that cannot ask refuses, because the `--account` is missing or names another account.
+ */
+export function installTokenConfirmStep(named: string | undefined, account: InstallerAccount, interactive: boolean):
+  'flag' | 'ask' | NonInteractiveAccountRefusal {
+  if (installAccountMatches(named, account)) return 'flag';
+  if (interactive) return 'ask';
+  return named?.trim() ? 'mismatch' : 'missing';
+}
+
+/** Why a run that cannot ask did not connect (one definition per case). */
+export const NON_INTERACTIVE_ACCOUNT_REFUSALS = ['missing', 'mismatch'] as const;
+export type NonInteractiveAccountRefusal = (typeof NON_INTERACTIVE_ACCOUNT_REFUSALS)[number];
+export const NON_INTERACTIVE_ACCOUNT_HELP: Record<NonInteractiveAccountRefusal, (shown: string, email: string) => string> = {
+  missing: (shown, email) => `This install command is for ${shown}. Nothing was connected: a run that cannot ask needs `
+    + `--account to say whose command it is. If it is yours, copy a new command from https://cmem.ai/connect (it includes `
+    + `--account ${email}), or run this command in a terminal to answer the question.`,
+  mismatch: (shown, email) => `This install command is for ${shown}, not the --account given. Nothing was connected. `
+    + `If ${email} is your account, copy a new command from https://cmem.ai/connect and run it with --account ${email}, `
+    + 'or run it in a terminal to answer the question.',
+};
+
 export async function confirmInstallToken(input: {
   pairingId: string;
   secret: string;
+  confirmedBy: InstallTokenConfirmedBy;
+  /** With 'flag': the `--account` given, which cmem.ai checks against the pairing's account. */
+  account?: string;
   setupFlowId?: string;
   headers?: Record<string, string>;
   timeoutMs?: number;
@@ -260,6 +299,8 @@ export async function confirmInstallToken(input: {
       body: JSON.stringify({
         pairing_id: input.pairingId,
         secret: input.secret,
+        confirmed_by: input.confirmedBy,
+        ...(input.confirmedBy === 'flag' && input.account ? { account: input.account } : {}),
         ...(input.setupFlowId ? { setup_flow_id: input.setupFlowId } : {}),
       }),
       signal: controller.signal,
@@ -268,6 +309,7 @@ export async function confirmInstallToken(input: {
     const fields = body && typeof body === 'object' ? body as Record<string, unknown> : {};
     if (response.ok && fields.status === 'approved') return { ok: true, entitled: fields.entitled === true };
     if (response.status === 409 && fields.reason === 'wrong_account') return failed('wrong_account');
+    if (response.status === 409 && fields.reason === 'account_mismatch') return failed('account_mismatch');
     if (response.status === 409) return failed('not_available');
     if (response.status === 410) return failed('account_closed');
     return failed('unavailable');

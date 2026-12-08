@@ -81,7 +81,7 @@ export function ChoiceScreen({ branch, cloudSyncOffer = DEFAULT_CLOUD_SYNC_OFFER
               <span className="card-title">{t(BRANCH_NAMES.home)}</span>
               <span className="card-price">{t('Free')}</span>
               <span className="card-gets">
-                <span><CheckIcon aria-hidden="true" />{t('Memory stays on this computer')}</span>
+                <span><CheckIcon aria-hidden="true" />{cloudSyncOn ? t('Memory runs on this computer') : t('Memory stays on this computer')}</span>
                 <span><CheckIcon aria-hidden="true" />{t('Your Claude account writes the memories')}</span>
                 <span><CheckIcon aria-hidden="true" />{t('No claude-mem account needed')}</span>
               </span>

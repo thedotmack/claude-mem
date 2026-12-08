@@ -92,8 +92,9 @@ export function setupSessionPath(statePath: string = setupStatePath()): string {
   return join(dirname(statePath), 'setup-session.json');
 }
 
-export function startSetupSession(statePath: string = setupStatePath(), alreadyPro = false): void {
-  writeJsonAtomically(setupSessionPath(statePath), { pid: process.pid, setup_flow_id: randomUUID(), already_pro: alreadyPro });
+/** `setupFlowId`: an id this installer already sent (the install-token exchange made it first); a new one otherwise. */
+export function startSetupSession(statePath: string = setupStatePath(), alreadyPro = false, setupFlowId?: string): void {
+  writeJsonAtomically(setupSessionPath(statePath), { pid: process.pid, setup_flow_id: setupFlowId ?? randomUUID(), already_pro: alreadyPro });
 }
 
 /** One non-secret episode id per live installer, never the worker's persistent identity. */

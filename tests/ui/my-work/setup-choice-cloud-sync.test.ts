@@ -53,3 +53,23 @@ describe('the choice screen after Back', () => {
     expect(choiceCloudSync('go', false, 'keep', 'turn-off')).toBeUndefined();
   });
 });
+
+describe('the At Home card while Cloud Sync is on', () => {
+  const { renderChoice } = fixture();
+  it('does not claim memory stays on this computer when sync copies it', () => {
+    expect(renderChoice({ cloudSyncOn: true })).toContain('Memory runs on this computer');
+    expect(renderChoice({ cloudSyncOn: true })).not.toContain('Memory stays on this computer');
+    expect(renderChoice({ cloudSyncOn: false })).toContain('Memory stays on this computer');
+  });
+});
+
+describe('"Keep Cloud Sync on?" in every setup catalog', () => {
+  it('translates the question, its answers and the At Home line', async () => {
+    const { CLOUD_SYNC_KEEP_QUESTION, CLOUD_SYNC_KEEP_LABELS } = await import('../../../src/shared/setup-funnel.ts');
+    const words = [CLOUD_SYNC_KEEP_QUESTION.title, CLOUD_SYNC_KEEP_QUESTION.detail, ...Object.values(CLOUD_SYNC_KEEP_LABELS), 'Memory runs on this computer'];
+    const catalogs = await Promise.all(['fr', 'ja', 'ko', 'pt-BR', 'ru', 'zh'].map(async locale =>
+      Object.values(await import(`../../../src/ui/i18n/setup-${locale}.ts`))[0] as Record<string, string>));
+    expect(catalogs).toHaveLength(6);
+    for (const catalog of catalogs) for (const word of words) expect(catalog[word], word).toBeTruthy();
+  });
+});
