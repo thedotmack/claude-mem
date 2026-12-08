@@ -506,6 +506,11 @@ var init_paths = __esm({
 // src/utils/logger.ts
 import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync2, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
 import { dirname as dirname3, join as join6 } from "path";
+function parseLogLevel(value) {
+  const name = (value || "INFO").toString().toUpperCase();
+  const level = LogLevel[name];
+  return typeof level === "number" ? level : 1 /* INFO */;
+}
 function escapeLineBreaks(value) {
   return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
 }
@@ -612,8 +617,7 @@ var init_logger = __esm({
             const settingsPath = paths.settings();
             if (existsSync5(settingsPath)) {
               const settings2 = settingsTarget(readJsonFileWithBom(settingsPath));
-              const envLevel = (settings2.CLAUDE_MEM_LOG_LEVEL || "INFO").toString().toUpperCase();
-              this.level = LogLevel[envLevel] ?? 1 /* INFO */;
+              this.level = parseLogLevel(settings2.CLAUDE_MEM_LOG_LEVEL);
             } else {
               this.level = 1 /* INFO */;
             }
@@ -1148,6 +1152,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENROUTER_EXTRA_BODY: "",
         CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: "",
         // none | minimal | low | medium | high. Empty disables reasoning on openrouter.ai and the cmem gateway. A set effort is openrouter.ai only.
+        CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: "1",
+        // Queued same-context events per OpenRouter observer prompt (1-32); opt-in.
         CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
         // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
         CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
@@ -1172,14 +1178,34 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: "",
         CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: "1",
         // Queued same-context events per observer prompt (1-32); opt-in.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: "",
+        // Opt-in ordered same-endpoint fallback models (comma/newline separated); file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET: "",
+        // Opt-in secondary openai-compatible preset; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: "",
+        // Opt-in secondary openai-compatible base URL; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: "",
+        // Opt-in secondary openai-compatible model id; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: "",
+        // Opt-in secondary openai-compatible API key; never inherits primary key; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: "",
+        // Opt-in secondary openai-compatible API key pool; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_PROFILES: "",
+        // JSON map of named openai-compatible profiles (no raw credentials); file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: "",
+        // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for primary endpoint; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: "",
+        // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for secondary failover; file/env only.
         CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: "claude",
         // 'claude' (the Anthropic plan; '' means this too) | 'codex' (the local Codex CLI's ChatGPT login) | 'gemini' | 'openrouter' | 'openai-compatible' | 'off': where observer work goes while the selected provider cannot serve (spent allowance, rate limit or over capacity past its retries, outage, repeated unusable replies). Claude is used only when a Claude login or key exists; Codex only when a ChatGPT login exists. Values: QUOTA_FALLBACK_OPTIONS in src/ui/provider-options.ts
         CLAUDE_MEM_QUOTA_FALLBACK_MODEL: "",
         // Claude model for a Claude fallback run; '' = CLAUDE_MEM_MODEL and tier routing. Ignored for other fallbacks (only ClaudeProvider reads modelOverride)
         CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: "",
         // '' (off) | 'subscription' | 'api-key': the Claude credential to run on while the primary one is held for quota. 'subscription': the Claude Code login, for a spent ANTHROPIC_API_KEY. 'api-key': ANTHROPIC_FALLBACK_API_KEY from .env, for a login that is spent or paused by the quota guard. Tried before CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER
+        CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: "false",
+        // Opt-in: when Claude's current rate-limit event confirms extra usage, the subscription observer skips the included windows (five-hour, weekly); the overage window's threshold and refusal still apply
         CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: "0.95",
-        // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it
+        // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it, unless CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE is on and Claude confirms extra usage
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: "0.92",
@@ -4857,6 +4883,15 @@ var init_env_sanitizer = __esm({
   }
 });
 
+// src/shared/observed-billing.ts
+var init_observed_billing = __esm({
+  "src/shared/observed-billing.ts"() {
+    "use strict";
+    init_logger();
+    init_atomic_json();
+  }
+});
+
 // src/shared/oauth-token.ts
 import { execFile } from "child_process";
 import { promisify } from "util";
@@ -4911,6 +4946,7 @@ var init_EnvManager = __esm({
     init_paths();
     init_atomic_json();
     init_SettingsDefaultsManager();
+    init_observed_billing();
     init_oauth_token();
     CREDENTIAL_KEYS = [
       "ANTHROPIC_API_KEY",
