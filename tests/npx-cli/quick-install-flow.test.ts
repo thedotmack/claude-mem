@@ -333,12 +333,70 @@ describe('quick install switch', () => {
       CLAUDE_MEM_PROVIDER: 'gemini',
       CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token',
     });
-    const options: { provider?: string } = {};
+    const options: { provider?: string; providerSource?: string } = {};
     await expect(runInstallCommand(options)).rejects.toThrow('OWNED_TASK_BOUNDARY');
-    expect(options.provider).toBeUndefined();
+    // Kept, to be repaired: never switched to the Claude account.
+    expect(options).toMatchObject({ provider: 'gemini', providerSource: 'persisted' });
     const env = savedEnv();
     expect(env.CLAUDE_MEM_PROVIDER).toBe('gemini');
     expect(env.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('keep-sync-token');
+  });
+
+  it('asks only for the missing key of a saved provider, never the provider list, and keeps Cloud Sync', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode();
+    markInstalled({ connected: ['claude-code', 'pi', 'dsh'], detected: ['claude-code', 'pi', 'dsh'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'gemini', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token' });
+    tasksMode = 'skip';
+    await runInstallCommand({});
+    expect(asked.filter(question => question !== 'Share anonymous usage data?' && !/telemetry|usage/i.test(question)))
+      .toEqual(['Paste your Gemini API key:']);
+    const env = savedEnv();
+    expect(env).toMatchObject({ CLAUDE_MEM_PROVIDER: 'gemini', CLAUDE_MEM_GEMINI_API_KEY: 'never-used', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token' });
+  });
+
+  it('asks only for the missing Anthropic key of a saved API-key Claude setup', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode();
+    markInstalled({ connected: ['claude-code', 'pi', 'dsh'], detected: ['claude-code', 'pi', 'dsh'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token' });
+    tasksMode = 'skip';
+    await runInstallCommand({});
+    expect(asked).toContain('Paste your Anthropic API key:');
+    expect(asked).not.toContain('Which agents do you use?');
+    expect(asked.some(question => question.startsWith('Select Provider'))).toBe(false);
+    expect(readFileSync(envFilePath, 'utf8')).toContain('ANTHROPIC_API_KEY=never-used');
+    expect(savedEnv()).toMatchObject({ CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token' });
+  });
+
+  it('keeps a saved Codex provider with no Codex login and names `codex login`, asking nothing', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    process.env.CODEX_HOME = join(fixture, 'codex-home');
+    try {
+      markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
+      writeSettings({ CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token' });
+      tasksMode = 'skip';
+      const options: { provider?: string; providerSource?: string } = {};
+      await runInstallCommand(options);
+      expect(options).toMatchObject({ provider: 'codex', providerSource: 'persisted' });
+      expect(asked.some(question => question.startsWith('Select Provider'))).toBe(false);
+      expect(lines.join('\n')).toContain('Run `codex login`');
+      expect(savedEnv()).toMatchObject({ CLAUDE_MEM_PROVIDER: 'codex', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token' });
+    } finally { delete process.env.CODEX_HOME; }
+  });
+
+  it('keeps a saved Claude subscription setup whose login is missing and names the sign-in, asking nothing', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode({ signedIn: false });
+    markInstalled({ connected: ['claude-code', 'pi', 'dsh'], detected: ['claude-code', 'pi', 'dsh'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-1' });
+    tasksMode = 'skip';
+    const options: { provider?: string; providerSource?: string } = {};
+    await runInstallCommand(options);
+    expect(options).toMatchObject({ provider: 'claude', providerSource: 'persisted' });
+    expect(asked.some(question => question.startsWith('Select Provider'))).toBe(false);
+    expect(lines.join('\n')).toContain('which is not signed in here');
+    expect(savedEnv().CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('keep-sync-token');
   });
 
   it('honors the agent record when the plugin files are gone', async () => {
@@ -390,6 +448,15 @@ describe('quick install switch', () => {
     expect(output).toContain('Skipping Cursor: no longer installed');
     expect(output).toContain('No agents to connect. To pick some, run: npx claude-mem install --quick --choose-agents');
     expect(JSON.parse(readFileSync(agentRecordPath, 'utf8')).connected).toEqual(['cursor']);
+  });
+
+  it('never counts an agent that was only ticked, never detected, as uninstalled', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    markInstalled({ connected: ['pi', 'dsh', 'cursor'], detected: ['pi', 'dsh'] });
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    const output = lines.join('\n');
+    expect(output).toContain('Connecting Pi, DeepSeek Harness and Cursor…');
+    expect(output).not.toContain('Skipping');
   });
 
   it('keeps a recorded agent detected through PATH, even when a thin PATH hides it', async () => {
@@ -543,6 +610,21 @@ describe('quick install switch', () => {
     expect(detections).toBe(1);
   });
 
+  it('update refreshes nothing, with no Claude Code guess, for a record that names no agent', async () => {
+    markInstalled({ connected: [], detected: ['claude-code'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+    tasksMode = 'skip';
+    await runInstallCommand({ update: true });
+    expect(taskTitles.some(title => title.startsWith('Claude Code'))).toBe(false);
+  });
+
+  it('says why --quick does not apply to update', async () => {
+    markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+    await expect(runInstallCommand({ update: true, quick: true })).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(lines.join('\n')).toContain('Quick install is off for this run: `update` keeps its own flow.');
+  });
+
   it('update runs no detection when no recorded agent can be counted as gone', async () => {
     markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
     writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
@@ -640,7 +722,10 @@ describe('quick install switch', () => {
 
   for (const [name, setup] of [
     ['an Anthropic API key in ~/.claude-mem/.env', () => writeFileSync(envFilePath, 'ANTHROPIC_API_KEY=keep-anthropic-key\n')],
-    ['a gateway auth method in settings', () => writeSettings({ CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'gateway' })],
+    ['a gateway auth method in settings', () => {
+      writeSettings({ CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'gateway' });
+      writeFileSync(envFilePath, 'ANTHROPIC_BASE_URL=https://gateway.example.invalid\n');
+    }],
   ] as const) {
     it(`never runs the Claude subscription default over ${name}`, async () => {
       process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
@@ -673,6 +758,7 @@ describe('quick install switch', () => {
     writeSettings({ CLAUDE_MEM_RUNTIME: 'server' });
     await expect(runInstallCommand({ provider: 'claude' })).rejects.toThrow();
     expect(asked).toContain('Which agents do you use?');
+    expect(lines.join('\n')).toContain('Quick install is off for this run: this machine uses the server runtime');
   });
 });
 

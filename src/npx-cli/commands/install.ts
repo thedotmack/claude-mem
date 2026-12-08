@@ -187,7 +187,7 @@ import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
 import { detectInstalledIDEs, type IDEInfo } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
 import { hasClaudeSubscriptionLogin } from '../../shared/claude-fallback-readiness.js';
-import { agentLabels, agentRecordFromSetup, agentRecordToWrite, guessedAgentRefresh, recordedAgentRefresh, type AgentRefresh, readConfirmedProvider, savedProviderChoice, recordedAgentsNotPreselected, hasOwnMarkerAgent, hasSavedAnthropicCredentials, writeConfirmedProvider, alsoConnectingLine, connectingAgentsLine, hasSavedAccountSettings, nextAgentRecord, notConnectingMissingLine, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider, readAgentRecord, writeAgentRecord } from '../install/quick-install.js';
+import { agentLabels, agentRecordFromSetup, agentRecordToWrite, guessedAgentRefresh, recordedAgentRefresh, type AgentRefresh, readConfirmedProvider, savedProviderChoice, savedProviderReadiness, quickInstallRejectedReason, type ProviderGap, recordedAgentsNotPreselected, hasOwnMarkerAgent, hasSavedAnthropicCredentials, writeConfirmedProvider, alsoConnectingLine, connectingAgentsLine, hasSavedAccountSettings, nextAgentRecord, notConnectingMissingLine, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider, readAgentRecord, writeAgentRecord } from '../install/quick-install.js';
 import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
@@ -3156,11 +3156,22 @@ function missingProviderKey(provider: ProviderId, persisted: Record<string, unkn
   return hasKey ? null : { keyName, cmemGateway };
 }
 
-/** An update repairs only the missing credential; it never switches a saved provider on cancellation. */
-async function completeUpdateProviderSetup(options: InstallOptions, version: string): Promise<InstallerOAuthPairing | null> {
-  if (!options.update || options.providerSource !== 'persisted' || !options.provider) return null;
+/**
+ * An update, or a quick install keeping a saved provider that cannot run (`repairGap`), repairs only the missing
+ * credential: it never offers another provider, never switches the saved one on cancellation, and never touches
+ * Cloud Sync. A missing Claude or Codex login cannot be completed here, so it is named with the command to run.
+ */
+async function completeUpdateProviderSetup(
+  options: InstallOptions,
+  version: string,
+  repairGap: ProviderGap | null = null,
+): Promise<InstallerOAuthPairing | null> {
+  if (!(options.update || repairGap) || options.providerSource !== 'persisted' || !options.provider) return null;
   const missing = missingProviderKey(options.provider, readPersistedInstallerSettings());
-  if (!missing) return null;
+  if (!missing) {
+    if (repairGap) await repairClaudeOrCodexProvider(repairGap);
+    return null;
+  }
   if (!isInteractive) throw new Error('Provider credentials are missing. Run npx claude-mem update in an interactive terminal to finish setup.');
   log.info(`The configured ${options.provider} provider needs its missing API key to finish setup.`);
   if (missing.cmemGateway) {
@@ -3184,6 +3195,41 @@ async function completeUpdateProviderSetup(options: InstallOptions, version: str
     throw new Error('Could not save the missing provider API key.');
   }
   return null;
+}
+
+/** The Claude and Codex half of completeUpdateProviderSetup's repair: the saved provider is kept either way. */
+async function repairClaudeOrCodexProvider(gap: ProviderGap): Promise<void> {
+  const kept = 'Your existing provider configuration was kept.';
+  if (gap === 'claude-login') {
+    log.warn('Memory runs on your Claude account, which is not signed in here. Run `claude` and sign in (/login); memory starts after that.');
+    return;
+  }
+  if (gap === 'codex-login') {
+    log.warn('Memory runs on Codex, which is not signed in here. Run `codex login` with your ChatGPT account; memory starts after that.');
+    return;
+  }
+  if (gap === 'anthropic-key') {
+    log.info('The configured Claude provider uses an Anthropic API key, which is missing.');
+    const apiKey = await p.password({
+      message: 'Paste your Anthropic API key:',
+      mask: '*',
+      validate: (value?: string) => value?.trim() ? undefined : 'API key required',
+    });
+    if (p.isCancel(apiKey) || !String(apiKey).trim()) throw new Error(`Provider setup cancelled. ${kept}`);
+    saveClaudeMemEnv({ ANTHROPIC_API_KEY: String(apiKey).trim() });
+    return;
+  }
+  if (gap === 'gateway-url') {
+    log.info('The configured Claude provider uses a gateway whose URL is missing.');
+    const url = await p.text({
+      message: 'Your gateway base URL:',
+      validate: (value?: string) => {
+        try { return /^https?:$/.test(new URL(String(value).trim()).protocol) ? undefined : 'Enter an http(s) URL'; } catch { return 'Enter an http(s) URL'; }
+      },
+    });
+    if (p.isCancel(url) || !String(url).trim()) throw new Error(`Provider setup cancelled. ${kept}`);
+    saveClaudeMemEnv({ ANTHROPIC_BASE_URL: String(url).trim() });
+  }
 }
 
 /** Exported for the non-interactive contract tests; not part of the CLI surface. */
@@ -3531,6 +3577,16 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   } else {
     console.log(options.update ? 'claude-mem update' : 'claude-mem install');
   }
+  const quickRejected = quickInstallRejectedReason({
+    quickRequested: quickInstallEnabled({ interactive: true, flag: options.quick }),
+    chooseAgentsRequested: quickInstallChooseAgents({ flag: options.chooseAgents }),
+    interactive: isInteractive,
+    update: options.update === true,
+    setup: Boolean(options.setup),
+    serverRuntime: (options.runtime !== undefined && normalizeRuntimeFlag(options.runtime) !== 'worker')
+      || (persistedRuntime !== undefined && normalizeRuntimeFlag(String(persistedRuntime)) !== 'worker'),
+  });
+  if (quickRejected) log.info(quickRejected);
   // After the banner, so the first thing on screen is not a pause while agents are detected.
   if (quick) {
     const quickAgents = quickInstallAgents(detectedIdes(), { alreadyInstalled: quickAlreadyInstalled, record: priorAgentRecord });
@@ -3667,6 +3723,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     const checkGone = !isInstallRunByAutoUpdate() && hasOwnMarkerAgent(recorded);
     selectedIDEs = useRefresh(recordedAgentRefresh({
       recorded,
+      // A record (or a saved setup) is a choice: with nothing named it refreshes nothing, never the Claude Code guess.
+      recordedDetected: priorAgentRecord?.detected ?? null,
       ides: checkGone ? detectedIdes() : null,
       openCodeInstalled: existsSync(getInstalledPluginPath()),
     }));
@@ -3703,6 +3761,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     selectedIDEs = useRefresh(guessedAgentRefresh(false));
   }
 
+  /** A saved provider the quick path keeps but that cannot run yet: only this is repaired (completeUpdateProviderSetup). */
+  let quickProviderGap: ProviderGap | null = null;
   // The quick provider default is decided on the final agent list, after any picker, so unticking Claude Code
   // there also drops the Claude-account default and the provider question is asked.
   if (quick && !options.provider) {
@@ -3716,15 +3776,30 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       accountInstalled: quickAlreadyInstalled && hasSavedAccountSettings(persisted),
       claudeCredentials: hasSavedAnthropicCredentials(persisted, loadClaudeMemEnv()),
     }) as ProviderId | null;
+    const claudeSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
+    const anthropicEnv = loadClaudeMemEnv();
+    const holds = (key: 'ANTHROPIC_API_KEY' | 'ANTHROPIC_AUTH_TOKEN' | 'ANTHROPIC_BASE_URL') =>
+      [anthropicEnv[key], persisted[key]].some(value => typeof value === 'string' && value.trim().length > 0);
+    // The observer's own Codex check, loaded only when Codex is the saved provider.
+    const codexLoggedIn = saved === 'codex'
+      && (await import('../../services/worker/CodexAppServerClient.js')).hasCodexChatGptLogin();
+    quickProviderGap = saved && savedProviderReadiness({
+      provider: saved,
+      missingKey: Boolean(missingProviderKey(saved, persisted)),
+      claudeAuthMethod: resolveClaudeAuthMethod(),
+      claudeLoggedIn: () => hasClaudeSubscriptionLogin(claudeSettings),
+      anthropic: { apiKey: holds('ANTHROPIC_API_KEY'), authToken: holds('ANTHROPIC_AUTH_TOKEN'), baseUrl: holds('ANTHROPIC_BASE_URL') },
+      codexLoggedIn: () => codexLoggedIn,
+    });
     const decision = quickInstallProvider({
       persistedProvider: saved,
-      persistedProviderUsable: saved !== null && !missingProviderKey(saved, persisted),
+      persistedProviderUsable: saved !== null && !quickProviderGap,
       alreadyInstalled: quickAlreadyInstalled,
       selectedAgents: selectedIDEs,
       claudeCodeDetected: detectedIdes().some(ide => ide.id === 'claude-code' && ide.detected),
       // A `claude` binary alone is not enough: memory would run on an account that is not signed in.
       // Read-only, so a fresh machine does not get a defaults settings.json from this check.
-      claudeLoggedIn: hasClaudeSubscriptionLogin(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true })),
+      claudeLoggedIn: hasClaudeSubscriptionLogin(claudeSettings),
     });
     if (decision) {
       options.provider = decision.provider as ProviderId;
@@ -4098,7 +4173,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // The terminal flow: non-TTY (agent-run) installs, --provider, --no-auto-start,
   // the server runtime, and machines that already finished the funnel.
   const terminalAccountAndProvider = async (): Promise<ProviderId> => {
-    oauthPairing = await completeUpdateProviderSetup(options, version);
+    oauthPairing = await completeUpdateProviderSetup(options, version, quickProviderGap);
     // Login runs up front for an install that named an account-backed provider.
     // An install that named a provider needing no claude-mem account skips it.
     // `--provider claude` (or the non-interactive default to claude) runs memory on the user's own Anthropic

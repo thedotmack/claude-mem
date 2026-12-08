@@ -843,8 +843,9 @@ describe('update keeps completed setup and asks only for missing requirements', 
   });
 
   it('skips a saved agent that is no longer installed and names it', async () => {
+    // The saved setup's catalog saw Cursor installed; only an agent a detection once saw can be counted as gone.
     const state = { ...complete, status: 'pending', completedAt: null,
-      install: { status: 'ready', selection: { agents: ['cursor'], dshProfile: 'saved-profile' } }, tools: ['codex'] };
+      install: { status: 'ready', catalog: { agents: [{ id: 'cursor', detected: true }] }, selection: { agents: ['cursor'], dshProfile: 'saved-profile' } }, tools: ['codex'] };
     provision({ CLAUDE_MEM_PROVIDER: 'claude' }, state);
     await withInstalledAgents(['codex'], () => runInstallCommand({ update: true }));
     expect(offeredTasks).not.toContain('Cursor: installing hooks + MCP');

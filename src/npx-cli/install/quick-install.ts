@@ -100,6 +100,7 @@ export function writeAgentRecord(record: AgentRecord, path: string = agentRecord
  * `exact`: the run chose the whole set (picker, setup page, quick install), so an agent it left out is off.
  * Otherwise (`--ide`, `update`) it only adds to what was connected before.
  * Detection only grows: an agent turned off stays off even after it is uninstalled and installed again.
+ * `detected` holds only what a detection saw, never an agent that was only ticked: recordedAgentGone relies on it.
  */
 export function nextAgentRecord(
   prior: AgentRecord | null,
@@ -108,7 +109,7 @@ export function nextAgentRecord(
   const connected = run.exact ? [...run.connected] : [...(prior?.connected ?? []), ...run.connected];
   return {
     connected: [...new Set(connected)],
-    detected: [...new Set([...(prior?.detected ?? []), ...run.detected, ...run.connected])],
+    detected: [...new Set([...(prior?.detected ?? []), ...run.detected])],
   };
 }
 
@@ -155,8 +156,10 @@ export function agentRecordFromSetup(install: {
  * or on another agent, so it is never read as uninstalled.
  */
 const OWN_MARKER_AGENTS = new Set([
-  'openclaw', 'windsurf', 'zcode', 'kiro', 'muse-code', 'cursor', 'roo-code',
+  'openclaw', 'windsurf', 'zcode', 'kiro', 'muse-code', 'cursor',
 ]);
+// Not Roo Code either: it is found in ~/.vscode/extensions only, while VS Code Insiders, Cursor and VSCodium keep
+// their extensions elsewhere.
 // Not here, though detected by a folder: Codex CLI (CODEX_HOME), T3 Code (its settings path follows env vars) and
 // Copilot in VS Code (COPILOT_HOME, and hidden whenever the Copilot CLI is on PATH). A run without the variable the
 // person installed under would look in the wrong place, so they are never counted as gone.
@@ -167,12 +170,13 @@ export function hasOwnMarkerAgent(ids: readonly string[]): boolean {
 }
 
 /**
- * Whether a recorded agent is definitely uninstalled: its own fixed install marker or config folder is gone.
- * Agents detected through PATH, through another agent, through an env-var path, or with no reliable marker are
- * never counted as gone: they are kept and refreshed.
+ * Whether a recorded agent is definitely uninstalled: a detection once saw it (it is in the record's `detected`, which
+ * holds only what a detection saw) and its own fixed install marker or config folder is gone now. An agent that was
+ * only ticked, never detected, is never gone. Agents detected through PATH, through another agent, through an
+ * env-var path, or with no reliable marker are never counted as gone either: they are kept and refreshed.
  */
-export function recordedAgentGone(id: string, ides: readonly IDEInfo[]): boolean {
-  if (!OWN_MARKER_AGENTS.has(id)) return false;
+export function recordedAgentGone(id: string, ides: readonly IDEInfo[], recordedDetected: readonly string[]): boolean {
+  if (!OWN_MARKER_AGENTS.has(id) || !recordedDetected.includes(id)) return false;
   const ide = ides.find(candidate => candidate.id === id);
   return ide !== undefined && !ide.detected;
 }
@@ -249,7 +253,7 @@ export function quickInstallAgents(
     const turnedOff = new Set(record.detected.filter(id => !record.connected.includes(id)));
     // Agents still installed are set up again; one definitely uninstalled since is named and left for a later run.
     const recorded = record.connected.filter(id => known.has(id));
-    const missing = recorded.filter(id => recordedAgentGone(id, ides));
+    const missing = recorded.filter(id => recordedAgentGone(id, ides, record.detected));
     const kept = recorded.filter(id => !missing.includes(id));
     const seen = withDetectionGroups([...record.detected, ...record.connected]);
     const added = detected.filter(id => !seen.has(id));
@@ -335,11 +339,16 @@ export function guessedAgentRefresh(openCodeInstalled: boolean, missing: string[
  * What `update` refreshes: the recorded agents, minus those definitely uninstalled (recordedAgentGone), which are
  * reported as missing and stay in the record. Claude Code and agents detected through PATH or another agent are
  * always kept: an auto-update shell may trim PATH. Ids the catalog does not know are dropped.
- * A record whose agents are all gone refreshes nothing: it is a choice, so the Claude Code guess is not used.
- * Only with no known recorded agent at all is it the guessed refresh.
+ * A record refreshes only what it names: with its agents all gone, or none named at all, it refreshes nothing. It
+ * is a choice, so the Claude Code guess is not used. Only a machine with no record is given the guessed refresh.
  */
 export function recordedAgentRefresh(input: {
   recorded: readonly string[];
+  /**
+   * The record's `detected` list when the agents come from a record (installed-agents.json or a saved setup), or null
+   * when this machine has no record at all.
+   */
+  recordedDetected: readonly string[] | null;
   /**
    * This run's detection, or null when it was skipped (an auto-update run, or a record with no agent that can be
    * counted as gone). Then every recorded agent is refreshed as before; setupIDEs skips an id it does not know.
@@ -350,9 +359,12 @@ export function recordedAgentRefresh(input: {
   const { ides } = input;
   const known = ides ? new Set(ides.map(ide => ide.id)) : null;
   const recorded = [...new Set(input.recorded)].filter(id => !known || known.has(id));
-  if (!recorded.length) return guessedAgentRefresh(input.openCodeInstalled);
+  if (!recorded.length) {
+    return input.recordedDetected ? { agents: [], missing: [], guessed: false } : guessedAgentRefresh(input.openCodeInstalled);
+  }
   if (!ides) return { agents: recorded, missing: [], guessed: false };
-  const missing = recorded.filter(id => recordedAgentGone(id, ides));
+  const recordedDetected = input.recordedDetected ?? [];
+  const missing = recorded.filter(id => recordedAgentGone(id, ides, recordedDetected));
   return { agents: recorded.filter(id => !missing.includes(id)), missing, guessed: false };
 }
 
@@ -441,11 +453,72 @@ export function savedProviderChoice(input: {
   return input.confirmedProvider === input.fileProvider ? input.fileProvider : null;
 }
 
+/**
+ * What a saved provider is missing before it can run, or null when it can run.
+ * - claude: subscription auth needs a Claude Code login; api-key auth an Anthropic key (or token); gateway auth its
+ *   base URL (a gateway may take no token).
+ * - codex: a Codex CLI ChatGPT login, the same check the observer makes.
+ * - gemini / openrouter: their API key (missingKey, from the update flow's check).
+ * - Anything else needs nothing the installer can check.
+ */
+export type ProviderGap =
+  | 'api-key'
+  | 'claude-login'
+  | 'anthropic-key'
+  | 'gateway-url'
+  | 'codex-login';
+
+export function savedProviderReadiness(input: {
+  provider: string;
+  /** The update flow's missingProviderKey result for gemini / openrouter. */
+  missingKey: boolean;
+  claudeAuthMethod: 'subscription' | 'api-key' | 'gateway';
+  claudeLoggedIn: () => boolean;
+  /** Anthropic credentials from ~/.claude-mem/.env and settings, read without writing. */
+  anthropic: { apiKey: boolean; authToken: boolean; baseUrl: boolean };
+  codexLoggedIn: () => boolean;
+}): ProviderGap | null {
+  if (input.missingKey) return 'api-key';
+  if (input.provider === 'claude') {
+    if (input.claudeAuthMethod === 'gateway') return input.anthropic.baseUrl ? null : 'gateway-url';
+    if (input.claudeAuthMethod === 'api-key') return input.anthropic.apiKey || input.anthropic.authToken ? null : 'anthropic-key';
+    return input.claudeLoggedIn() ? null : 'claude-login';
+  }
+  if (input.provider === 'codex') return input.codexLoggedIn() ? null : 'codex-login';
+  return null;
+}
+
+/**
+ * Why a run that asked for the quick path (`--quick`, `--choose-agents` or CLAUDE_MEM_QUICK_INSTALL) does not take
+ * it, or null when it does or was not asked for.
+ */
+export function quickInstallRejectedReason(input: {
+  /** `--quick` or CLAUDE_MEM_QUICK_INSTALL. */
+  quickRequested: boolean;
+  /** `--choose-agents` or CLAUDE_MEM_CHOOSE_AGENTS. */
+  chooseAgentsRequested: boolean;
+  interactive: boolean;
+  update: boolean;
+  setup: boolean;
+  serverRuntime: boolean;
+}): string | null {
+  if (!input.quickRequested && !input.chooseAgentsRequested) return null;
+  const why = !input.interactive ? 'this is not an interactive terminal'
+    : input.update ? '`update` keeps its own flow'
+      : input.setup ? '--setup keeps its own flow'
+        : input.serverRuntime ? 'this machine uses the server runtime, whose setup can replace its saved URL or key'
+          : !input.quickRequested ? '--choose-agents applies only with --quick or CLAUDE_MEM_QUICK_INSTALL=1'
+            : null;
+  return why && `Quick install is off for this run: ${why}.`;
+}
+
 /** InstallOptions' provider sources; Extract below turns a source that no longer exists there into a type error. */
 type ProviderSource = NonNullable<InstallOptions['providerSource']>;
 
 export type QuickProviderDecision =
   | { provider: string; source: Extract<ProviderSource, 'persisted'>; reason: 'kept-saved-provider' }
+  /** Kept, but it cannot run yet: the installer asks only for its missing key or login (never another provider). */
+  | { provider: string; source: Extract<ProviderSource, 'persisted'>; reason: 'repair-saved-provider' }
   | { provider: 'claude'; source: Extract<ProviderSource, 'default'>; reason: 'claude-code-login' }
   | null;
 
@@ -455,8 +528,9 @@ export type QuickProviderDecision =
  * - A provider already saved on this machine, with its credentials present, is
  *   kept: re-running must not reset a working setup (the Claude branch of the
  *   provider step blanks Cloud Sync and a CMEM Pro key).
- * - A saved provider that cannot run (its key is missing) is never swapped for
- *   another silently: the question is asked.
+ * - A saved provider that cannot run (its key or login is missing, see
+ *   savedProviderReadiness) is kept too, and only its missing key or login is
+ *   asked for. It is never swapped for another, and Cloud Sync is never touched.
  * - An existing install with no saved provider (older installers did not save
  *   one) is asked too, for the same reason: it may hold sync or CMEM settings.
  * - Otherwise, on a fresh install where Claude Code is installed, signed in and
@@ -477,9 +551,11 @@ export function quickInstallProvider(input: {
   claudeLoggedIn: boolean;
 }): QuickProviderDecision {
   if (input.persistedProvider) {
-    return input.persistedProviderUsable
-      ? { provider: input.persistedProvider, source: 'persisted', reason: 'kept-saved-provider' }
-      : null;
+    return {
+      provider: input.persistedProvider,
+      source: 'persisted',
+      reason: input.persistedProviderUsable ? 'kept-saved-provider' : 'repair-saved-provider',
+    };
   }
   if (input.alreadyInstalled) return null;
   if (input.claudeCodeDetected && input.claudeLoggedIn && input.selectedAgents.includes('claude-code')) {
