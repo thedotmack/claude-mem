@@ -8,6 +8,8 @@ export type MemorySearchMatch = typeof MEMORY_SEARCH_MATCHES[number];
 
 export const MEMORY_SEARCH_CAPABILITY = { memorySearch: true } as const;
 
+export const MEMORY_SEARCH_TOOL_ERROR_PARAM = 'hasToolError' as const;
+
 /**
  * How long one search waits on Chroma in total before it falls back to
  * SQLite/FTS5 (#6323).

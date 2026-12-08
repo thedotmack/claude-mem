@@ -77,6 +77,7 @@ async function spooled() {
 }
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
+let loggedDataIn: string[] = [];
 let tempSpool: ReturnType<typeof useTempHookSpoolDataDir>;
 
 beforeEach(() => {
@@ -90,12 +91,15 @@ beforeEach(() => {
     CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS: 'false',
     CLAUDE_MEM_SKIP_AGENT_TYPES: '',
   };
+  loggedDataIn = [];
   loggerSpies = [
     spyOn(logger, 'info').mockImplementation(() => {}),
     spyOn(logger, 'debug').mockImplementation(() => {}),
     spyOn(logger, 'warn').mockImplementation(() => {}),
     spyOn(logger, 'error').mockImplementation(() => {}),
-    spyOn(logger, 'dataIn').mockImplementation(() => {}),
+    spyOn(logger, 'dataIn').mockImplementation((...args: unknown[]) => {
+      loggedDataIn.push(String(args[1]));
+    }),
   ];
 });
 
@@ -271,6 +275,13 @@ describe('observationHandler — subagent observation filtering (#2736)', () => 
     expect(recordEventLog).toHaveLength(1);
     expect(recordEventLog[0]?.options).toEqual({ timeoutMs: 2_000 });
     expect(await spooled()).toHaveLength(1);
+  });
+
+  it('keeps <private> tool input out of the INFO log', async () => {
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+    await observationHandler.execute(baseInput({ toolInput: { command: 'echo <private>canary</private>' } }));
+
+    expect(loggedDataIn.join('\n')).not.toContain('canary');
   });
 
   it('honors CLAUDE_MEM_SKIP_TOOLS on the server runtime (worker ingest never sees server events)', async () => {

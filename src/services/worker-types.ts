@@ -362,6 +362,9 @@ export interface Observation {
   created_at_epoch: number;
   /** Validated `metadata.cmem_media_v1` refs; absent for image-free rows (see media/feed.ts). */
   media?: MediaManifest;
+  /** Privacy-safe tool-error qualification projected from `observations.metadata`. */
+  hasToolError?: boolean;
+  validationIssueCount?: number;
 }
 
 export interface Summary {

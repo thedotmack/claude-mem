@@ -12,7 +12,7 @@
 
 import { Database } from 'bun:sqlite';
 import { existsSync } from 'fs';
-import { SettingsDefaultsManager } from '../shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../shared/SettingsDefaultsManager.js';
 import { formatHostForUrl } from '../shared/worker-url.js';
 import { paths } from '../shared/paths.js';
 import { logger } from '../utils/logger.js';
@@ -34,6 +34,11 @@ import {
 export const RECOVERY_POLL_INTERVAL_MS = 500;
 /** Bounds CLI wait time for a recovery run so a stalled worker never hangs the terminal; exits with code 1 on timeout. */
 export const RECOVERY_POLL_TIMEOUT_MS = 120_000;
+
+const OBSERVATION_BATCH_SIZE_SETTING_BY_PROVIDER: Partial<Record<string, keyof SettingsDefaults>> = {
+  'openai-compatible': 'CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE',
+  openrouter: 'CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE',
+};
 
 export interface ObserverCommandDeps {
   dbPath?: string;
@@ -303,13 +308,10 @@ export async function runObserverCommand(
       for (const s of summary.sessions) {
         process.stdout.write(`  - ${s.contentSessionId} (${s.platformSource}, ${s.project || 'unknown'}): ${s.gapCount} gap(s)\n`);
       }
-      if (
-        summary.totalGapCount > 0
-        && settings.CLAUDE_MEM_PROVIDER === 'openai-compatible'
-        && settings.CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE === '1'
-      ) {
+      const batchSettingKey = OBSERVATION_BATCH_SIZE_SETTING_BY_PROVIDER[settings.CLAUDE_MEM_PROVIDER];
+      if (summary.totalGapCount > 0 && batchSettingKey && settings[batchSettingKey] === '1') {
         process.stdout.write(
-          'Tip: CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE is 1; raising it (e.g. 4-8) reduces per-tool request rate and rate-limit gaps.\n',
+          `Tip: ${batchSettingKey} is 1; raising it (e.g. 4-8) reduces per-tool request rate and rate-limit gaps.\n`,
         );
       }
     }

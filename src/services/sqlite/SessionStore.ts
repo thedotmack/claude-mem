@@ -9,6 +9,7 @@ import type { ProjectExclusionCatalog } from '../../shared/project-list.js';
 import { projectReadKeys, projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql, type SearchProjectScope } from './search-project-scope.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
+import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 import {
   TableColumnInfo,
   IndexInfo,
@@ -3731,11 +3732,11 @@ export class SessionStore {
 
   getObservationsByIds(
     ids: number[],
-    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[] } = {}
+    options: SearchProjectScope & { orderBy?: 'date_desc' | 'date_asc' | 'relevance'; limit?: number; platformSource?: string; type?: string | string[]; concepts?: string | string[]; files?: string | string[]; hasToolError?: boolean; omitMetadata?: boolean } = {}
   ): ObservationSearchResult[] {
     if (ids.length === 0) return [];
 
-    const { orderBy = 'date_desc', platformSource, type, concepts, files } = options;
+    const { orderBy = 'date_desc', platformSource, type, concepts, files, hasToolError, omitMetadata } = options;
     const limit = positiveIntegerRowLimit(options.limit);
     const preserveIdOrder = orderBy === 'relevance';
     const direction = orderBy === 'date_asc' ? 'ASC' : 'DESC';
@@ -3799,6 +3800,10 @@ export class SessionStore {
       }
     }
 
+    if (hasToolError === true) {
+      additionalConditions.push(toolErrorMetadataSqlPredicate('o'));
+    }
+
     const whereClause = additionalConditions.length > 0
       ? `WHERE o.id IN (SELECT value FROM json_each(?)) AND ${additionalConditions.join(' AND ')}`
       : `WHERE o.id IN (SELECT value FROM json_each(?))`;
@@ -3813,7 +3818,14 @@ export class SessionStore {
       ${limitClause}
     `);
 
-    const rows = stmt.all(...params) as ObservationSearchResult[];
+    const rows: ObservationSearchResult[] = (stmt.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>).map(row => {
+      const qualification = projectToolErrorQualification(row.metadata);
+      if (omitMetadata) {
+        const { metadata, ...rest } = row;
+        return { ...rest, ...qualification };
+      }
+      return { ...row, ...qualification };
+    });
     if (!preserveIdOrder) return rows;
 
     const rowMap = new Map(rows.map(r => [r.id, r]));

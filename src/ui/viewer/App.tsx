@@ -6,7 +6,7 @@ import { Feed, type FeedEmptyHint } from './components/Feed';
 import { CategoryFilter } from './components/CategoryFilter';
 import { ProjectPicker } from './components/ProjectPicker';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { MemorySearchDateFilter, MemorySearchInput, useMemorySearchKeys } from './components/MemorySearchControls';
+import { MemorySearchDateFilter, MemorySearchInput, MemorySearchToolErrorFilter, useMemorySearchKeys } from './components/MemorySearchControls';
 import { MemorySearchResults } from './components/MemorySearchResults';
 import { ViewTabs } from './components/ViewTabs';
 import { SessionList } from './components/SessionList';
@@ -86,6 +86,7 @@ export function App() {
   });
   const timelineSearchRef = useRef<HTMLInputElement>(null);
   const [searchDates, setSearchDates] = useState<MemorySearchDates>({ start: '', end: '' });
+  const [searchToolErrorsOnly, setSearchToolErrorsOnly] = useState(false);
   const healthSupportsMemorySearch = useMemorySearchCapability();
   const clearSearch = useCallback(() => setTimelineQuery(''), []);
   // "Show welcome card" in the bar's menu brought the panel back: it takes focus, so it is seen wherever the page was.
@@ -151,7 +152,7 @@ export function App() {
   });
   const supportsMemorySearch = healthSupportsMemorySearch || streamSupportsMemorySearch;
   const searchUrl = supportsMemorySearch && route.view === 'timeline'
-    ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates) : null;
+    ? memorySearchUrl(searchQuery, currentFilter, timelineKinds, searchDates, searchToolErrorsOnly) : null;
   const memorySearch = useMemorySearch(searchUrl);
   useMemorySearchKeys(supportsMemorySearch && route.view === 'timeline', timelineQuery, timelineSearchRef, clearSearch);
   const {
@@ -353,7 +354,7 @@ export function App() {
   );
 
   const timelineCounts = useMemo(() => countByCategory(feedItems), [feedItems]);
-  const timelineFiltered = !!searchUrl || timelineKinds.size > 0 || searchQuery !== '';
+  const timelineFiltered = !!searchUrl || timelineKinds.size > 0 || searchQuery !== '' || searchToolErrorsOnly;
   const loadedQuery = supportsMemorySearch ? '' : timelineQuery;
   const loadedFiltered = timelineKinds.size > 0 || loadedQuery.trim() !== '';
   const plan = settings.CLAUDE_MEM_PRO_PLAN?.trim() || 'none';
@@ -364,8 +365,11 @@ export function App() {
   // The kinds and the search. The feed applies them after folding prompt repeats over the whole timeline (G2), so
   // "<n> times in a row" stays true under a search; the counts below are the memories that match.
   const timelineMatches = useMemo(() => loadedFiltered
-    ? (item: FeedItem) => (timelineKinds.size === 0 || timelineKinds.has(categoryOf(item))) && matchesSearch(item, loadedQuery)
-    : undefined, [timelineKinds, loadedQuery, loadedFiltered]);
+    ? (item: FeedItem) =>
+        (timelineKinds.size === 0 || timelineKinds.has(categoryOf(item)))
+        && (!searchToolErrorsOnly || (item.itemType === 'observation' && item.hasToolError === true))
+        && matchesSearch(item, loadedQuery)
+    : undefined, [timelineKinds, searchToolErrorsOnly, loadedQuery, loadedFiltered]);
   const timelineItems = useMemo(() => timelineMatches ? feedItems.filter(timelineMatches) : feedItems, [feedItems, timelineMatches]);
   const toggleTimelineKind = useCallback((kind: Category) => {
     setTimelineKinds(previous => {
@@ -378,6 +382,7 @@ export function App() {
     setTimelineKinds(new Set());
     setTimelineQuery('');
     setSearchDates({ start: '', end: '' });
+    setSearchToolErrorsOnly(false);
   }, []);
 
   const visibleSessions = useMemo(() => {
@@ -622,6 +627,12 @@ export function App() {
           wholeMemory={!!searchUrl}
         />
         {supportsMemorySearch && <MemorySearchDateFilter dates={searchDates} onChange={setSearchDates} />}
+        {supportsMemorySearch && (
+          <MemorySearchToolErrorFilter
+            active={searchToolErrorsOnly}
+            onToggle={() => setSearchToolErrorsOnly(current => !current)}
+          />
+        )}
       </div>
       {supportsMemorySearch && gift}
       {/* Under a search or a type: how many loaded memories match, and that older ones are not looked at yet. */}

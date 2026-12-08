@@ -32,6 +32,7 @@ import { projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { searchProjectScopeSql } from './search-project-scope.js';
 import { pageMatchingRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
+import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 
 /**
  * The sync triggers each external-content index depends on. SQLite drops a
@@ -431,6 +432,10 @@ export class SessionSearch {
       }
     }
 
+    if (filters.hasToolError === true && tableAlias === 'o') {
+      conditions.push(toolErrorMetadataSqlPredicate(tableAlias));
+    }
+
     // An explicit project is a criterion. The viewer's default exclusion only narrows a search.
     const scope = searchProjectScopeSql(tableAlias, {
       ...filters,
@@ -737,6 +742,18 @@ export class SessionSearch {
     }
   }
 
+  private static projectObservationRow(
+    row: ObservationSearchResult & { metadata?: unknown },
+    keepMetadata = false,
+  ): ObservationSearchResult {
+    const { metadata, ...rest } = row;
+    return {
+      ...rest,
+      ...(keepMetadata ? { metadata } : {}),
+      ...projectToolErrorQualification(metadata),
+    };
+  }
+
   private searchObservationsBySubstring(
     query: string,
     filters: SearchFilters,
@@ -757,9 +774,9 @@ export class SessionSearch {
       ${this.buildOrderClause(orderBy, false, undefined, viewerSearch ? asMs('o.created_at_epoch') : undefined)}
     `;
 
-    return pageMemorySubstringMatches<ObservationSearchResult>(this.db, {
+    return pageMemorySubstringMatches<ObservationSearchResult & { metadata?: unknown }>(this.db, {
       idsSql, params: [...match.params, ...filterParams], source: 'observations o', alias: 'o', projection: 'o.*',
-    }, match, limit, offset).rows;
+    }, match, limit, offset).rows.map(row => SessionSearch.projectObservationRow(row));
   }
 
   private searchSessionsBySubstring(
@@ -818,7 +835,8 @@ export class SessionSearch {
       `;
 
       params.push(limit, offset);
-      return this.db.prepare(sql).all(...params) as ObservationSearchResult[];
+      return (this.db.prepare(sql).all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>)
+        .map(row => SessionSearch.projectObservationRow(row));
     }
 
     if (SessionSearch.UNSEGMENTED_SCRIPT.test(query) || (viewerSearch && viewerRecordIdText(query) !== undefined)) {
@@ -843,22 +861,23 @@ export class SessionSearch {
 
       if (viewerSearch) {
         const match = indexedMemorySubstringClause(this.db, 'observations', 'o', query, true);
-        return this.searchFtsWithSubstrings<ObservationSearchResult>(
+        const rows = this.searchFtsWithSubstrings<ObservationSearchResult & { metadata?: unknown }>(
           'observations_fts', 'observations o', 'o', match,
           filterClause, params, orderBy === 'relevance' ? undefined : orderClause, limit, offset,
-        ) ?? this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? [];
+        ) ?? this.searchFtsAnyTerm<ObservationSearchResult & { metadata?: unknown }>(sql, query, params, limit, offset, 'observations_fts') ?? [];
+        return rows.map(row => SessionSearch.projectObservationRow(row));
       }
 
-      let rows: ObservationSearchResult[];
+      let rows: Array<ObservationSearchResult & { metadata?: unknown }>;
       try {
-        rows = this.db.prepare(sql).all(...params, limit, offset) as ObservationSearchResult[];
+        rows = this.db.prepare(sql).all(...params, limit, offset) as Array<ObservationSearchResult & { metadata?: unknown }>;
       } catch (error) {
         logger.warn('DB', 'FTS5 observation search failed', {}, error instanceof Error ? error : undefined);
         throw error;
       }
       // An empty page past the end of real FTS matches stays empty.
       if (rows.length > 0 || (offset > 0 && this.db.prepare(sql).all(...params, 1, 0).length > 0)) {
-        return rows;
+        return rows.map(row => SessionSearch.projectObservationRow(row));
       }
       // No FTS match at all. unicode61 folds a Latin run glued to ideographs (`payload优先使用LLM`)
       // into one token that no FTS term can reach, so answer by substring, the same way queries in
@@ -868,7 +887,8 @@ export class SessionSearch {
         return substringRows;
       }
       // No row holds every term, as a token or as a substring: widen to any term, ranked by bm25.
-      return this.searchFtsAnyTerm<ObservationSearchResult>(sql, query, params, limit, offset, 'observations_fts') ?? substringRows;
+      const anyTermRows = this.searchFtsAnyTerm<ObservationSearchResult & { metadata?: unknown }>(sql, query, params, limit, offset, 'observations_fts');
+      return anyTermRows ? anyTermRows.map(row => SessionSearch.projectObservationRow(row)) : substringRows;
     }
 
     return this.searchObservationsBySubstring(query, filters, orderBy, limit, offset);
@@ -1053,7 +1073,8 @@ export class SessionSearch {
 
     params.push(limit, offset);
 
-    return this.db.prepare(sql).all(...params) as ObservationSearchResult[];
+    return (this.db.prepare(sql).all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>)
+      .map(row => SessionSearch.projectObservationRow(row, true));
   }
 
   private hasDirectChildFile(obs: ObservationSearchResult, folderPath: string): boolean {
@@ -1171,14 +1192,15 @@ export class SessionSearch {
     if (!isFolder) params.push(limit, offset);
 
     const observationStatement = this.db.prepare(observationsSql);
-    const observations = isFolder
-      ? pageMatchingRows<ObservationSearchResult>(
+    const observations = (isFolder
+      ? pageMatchingRows<ObservationSearchResult & { metadata?: unknown }>(
           observationStatement,
           params,
           obs => this.hasDirectChildFile(obs, filePath),
           { limit, offset },
         )
-      : observationStatement.all(...params) as ObservationSearchResult[];
+      : observationStatement.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>
+    ).map(row => SessionSearch.projectObservationRow(row));
 
     const sessionParams: any[] = [];
     const sessionFilters = { ...filters };
@@ -1236,7 +1258,7 @@ export class SessionSearch {
         )
       : sessionStatement.all(...sessionParams) as SessionSummarySearchResult[];
 
-    return { observations, sessions };
+    return { observations, sessions: filters.hasToolError === true ? [] : sessions };
   }
 
   findByType(
@@ -1260,7 +1282,8 @@ export class SessionSearch {
 
     params.push(limit, offset);
 
-    return this.db.prepare(sql).all(...params) as ObservationSearchResult[];
+    return (this.db.prepare(sql).all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>)
+      .map(row => SessionSearch.projectObservationRow(row, true));
   }
 
   searchUserPrompts(query: string | undefined, options: SearchOptions = {}): UserPromptSearchResult[] {

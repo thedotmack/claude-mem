@@ -59,7 +59,9 @@ import {
   resolveEffectiveOpenRouterBaseUrl,
   type OpenRouterEndpointClass,
 } from '../../shared/openrouter-endpoint.js';
-import { resolveOpenAICompatPreset, resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
+import { resolvePresetDefaultModel } from '../../shared/openai-compat-presets.js';
+import { resolveOpenAICompatEffectiveEndpoint, selectProfileKeys } from '../../shared/openai-compat-profiles.js';
+import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
 import { diagnoseHostModel, HOST_MODEL_STATUS_WORDS } from '../../shared/openai-compat-host-diagnosis.js';
 import { findLegacyClaudeMemAlias, type LegacyClaudeMemAliasFile } from './uninstall.js';
 import { treeSitterCliBinaryPath } from '../../services/smart-file-read/tree-sitter-cli-provision.js';
@@ -995,6 +997,10 @@ export interface OpenAICompatCheckStatus {
   hostServedModel?: string;
   endpointUrl?: string;
   model?: string;
+  /** Active named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES, when one resolved. */
+  profileName?: string;
+  /** Aggregated parser or selector warning when the primary profile did not resolve cleanly. */
+  profileWarning?: string;
 }
 
 export interface DoctorOpenRouterCheckState {
@@ -1240,17 +1246,18 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
 
   if (provider === 'openai-compatible') {
     const compat = options.openaiCompat;
+    const profileWarning = compat?.profileWarning ? `\n${compat.profileWarning}` : '';
     if (!compat || !compat.hasEndpoint) {
       return {
         name,
         status: 'warn',
-        detail: 'openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)',
+        detail: `openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)${profileWarning}`,
         required: false,
       };
     }
-    const missingKeyDetail = compat.keyWithheld
+    const missingKeyDetail = (compat.keyWithheld
       ? 'openai-compatible configured, but the configured cm_pro_ key was withheld by the cmem.ai key lock (a cm_pro_ key cannot be sent to a third-party openai-compatible endpoint; set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)'
-      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)';
+      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)') + profileWarning;
     if (!compat.hasModel) {
       // `none` removes only implicit defaults. A usable host id is still sent
       // by the worker, but not without the endpoint's credentials.
@@ -1261,16 +1268,16 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
         return {
           name,
           status: 'ok',
-          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)`,
+          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)${profileWarning}`,
           required: false,
         };
       }
       return {
         name,
         status: 'warn',
-        detail: compat.defaultDisabled
+        detail: (compat.defaultDisabled
           ? 'openai-compatible configured, but CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL=none disables the implicit default; the provider stays selected and stops without sending (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json to capture with this endpoint)'
-          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)',
+          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)') + profileWarning,
         required: false,
       };
     }
@@ -1280,7 +1287,9 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
     return {
       name,
       status: 'ok',
-      detail: `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`,
+      detail: (compat.profileName
+        ? `openai-compatible (profile: ${compat.profileName}, ${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`
+        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`) + profileWarning,
       required: false,
     };
   }
@@ -1480,8 +1489,9 @@ export async function runDoctorCommand(): Promise<void> {
   const persistedDoctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, false, { readOnly: true });
   const doctorSettings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true });
   checks.push(settingsFileCheck(USER_SETTINGS_PATH, doctorSettings));
-  const compatPreset = resolveOpenAICompatPreset(doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
-  const compatConfiguredModel = (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim();
+  const compatEffective = resolveOpenAICompatEffectiveEndpoint(doctorSettings);
+  const compatPreset = compatEffective.preset;
+  const compatConfiguredModel = compatEffective.model;
   // One resolution, shared by the Host model row and the observer provider row:
   // an explicit model wins, `none` removes the implicit default, and anything
   // else replaces it. Never fall back to the raw preset default here.
@@ -1510,7 +1520,7 @@ export async function runDoctorCommand(): Promise<void> {
       ? 'none'
       : undefined,
     hostOptions: { cwd: process.cwd() },
-    apiUrl: (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim() || compatPreset.baseUrl,
+    apiUrl: compatEffective.baseUrl,
   });
   // The worker still sends on a usable host id when the implicit default is
   // disabled; the provider row must report that id, not a stopped capture.
@@ -1606,15 +1616,16 @@ export async function runDoctorCommand(): Promise<void> {
     doctorSettings.CLAUDE_MEM_GEMINI_API_KEYS || getCredential('GEMINI_API_KEYS') || '',
   );
 
-  const compatConfiguredBaseUrl = (doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim();
-  const compatBaseUrl = compatConfiguredBaseUrl || compatPreset.baseUrl;
-  const compatRequiresApiKey = compatConfiguredBaseUrl
-    ? !isLocalEndpointUrl(compatConfiguredBaseUrl)
+  const compatBaseUrl = compatEffective.baseUrl;
+  const compatRequiresApiKey = compatEffective.hasExplicitBaseUrl
+    ? !isLocalEndpointUrl(compatBaseUrl)
     : compatPreset.requiresApiKey;
-  const rawCompatKeys = buildKeyPool(
-    doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEY || getCredential('OPENAI_COMPAT_API_KEY') || '',
-    doctorSettings.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS || getCredential('OPENAI_COMPAT_API_KEYS') || '',
-  );
+  const compatPool = configuredOpenAICompatKeyPool(doctorSettings);
+  // Mirror the provider: a named profile only receives the pool positions it
+  // names, and refuses to rotate unrelated keys when it names none.
+  const rawCompatKeys = compatEffective.fromProfile
+    ? selectProfileKeys(compatPool, compatEffective.keyIndexes).keys
+    : compatPool;
   const compatKeyState = resolveDoctorOpenAICompatKeys(compatBaseUrl, rawCompatKeys);
 
   checks.push(observerProviderCheck({
@@ -1640,6 +1651,10 @@ export async function runDoctorCommand(): Promise<void> {
       hostServedModel,
       endpointUrl: compatBaseUrl,
       model: compatModel,
+      ...(compatEffective.fromProfile && compatEffective.profileName
+        ? { profileName: compatEffective.profileName }
+        : {}),
+      ...(compatEffective.warning ? { profileWarning: compatEffective.warning } : {}),
     },
   }));
 
