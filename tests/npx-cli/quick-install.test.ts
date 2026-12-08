@@ -6,6 +6,11 @@ import {
   agentLabels,
   agentRecordFromSetup,
   agentRecordToWrite,
+  guessedAgentRefresh,
+  readConfirmedProvider,
+  recordedAgentRefresh,
+  savedProviderChoice,
+  writeConfirmedProvider,
   hasSavedAccountSettings,
   notConnectingMissingLine,
   alsoConnectingLine,
@@ -94,6 +99,13 @@ describe('quickInstallAgents', () => {
     expect(notConnectingMissingLine(['Gemini CLI'])).toContain('Skipping Gemini CLI: no longer installed');
   });
 
+  it('does not report Claude Code as skipped when the fallback connects it', () => {
+    const nothingInstalled = IDES.map(ide => ({ ...ide, detected: false }));
+    const record = { connected: ['claude-code', 'gemini-cli'], detected: ['claude-code', 'gemini-cli'] };
+    expect(quickInstallAgents(nothingInstalled, { alreadyInstalled: true, record }))
+      .toEqual({ agents: ['claude-code'], added: [], missing: ['gemini-cli'], fallback: true, needsPicker: false });
+  });
+
   it('falls through to the default when every recorded agent is uninstalled', () => {
     const nothingInstalled = IDES.map(ide => ({ ...ide, detected: false }));
     const record = { connected: ['gemini-cli'], detected: ['gemini-cli'] };
@@ -119,6 +131,62 @@ describe('quickInstallAgents', () => {
 
   it('asks once on a reinstall with no record, rather than guessing what was turned off', () => {
     expect(quickInstallAgents(IDES, { alreadyInstalled: true, record: null }).needsPicker).toBe(true);
+  });
+});
+
+describe('agent refresh for update and non-interactive runs', () => {
+  it('refreshes only recorded agents still installed, and keeps the rest as missing', () => {
+    expect(recordedAgentRefresh({ recorded: ['cursor', 'codex', 'cursor'], installedNow: new Set(['cursor']), openCodeInstalled: false }))
+      .toEqual({ agents: ['cursor'], missing: ['codex'], guessed: false });
+  });
+
+  it('always keeps Claude Code, whose step only registers the shared plugin', () => {
+    expect(recordedAgentRefresh({ recorded: ['claude-code'], installedNow: new Set(), openCodeInstalled: false }))
+      .toEqual({ agents: ['claude-code'], missing: [], guessed: false });
+  });
+
+  it('falls back to the guessed refresh when nothing recorded is installed, marked as a guess', () => {
+    expect(recordedAgentRefresh({ recorded: ['codex'], installedNow: new Set(), openCodeInstalled: true }))
+      .toEqual({ agents: ['claude-code', 'opencode'], missing: ['codex'], guessed: true });
+  });
+
+  it('marks the non-interactive default as a guess, so it is never recorded as connected', () => {
+    const refresh = guessedAgentRefresh(false);
+    expect(refresh).toEqual({ agents: ['claude-code'], missing: [], guessed: true });
+    const prior = { connected: ['cursor'], detected: ['cursor', 'claude-code'] };
+    expect(agentRecordToWrite({ prior, selected: refresh.agents, missing: refresh.missing, detected: [], offered: false, guessed: refresh.guessed })).toBeNull();
+  });
+});
+
+describe('saved provider choice', () => {
+  const defaults = { defaultProvider: 'claude' };
+
+  it('counts a non-default provider as chosen', () => {
+    expect(savedProviderChoice({ ...defaults, fileProvider: 'gemini', confirmedProvider: null })).toBe('gemini');
+  });
+
+  it('does not count the default provider from a defaults file', () => {
+    expect(savedProviderChoice({ ...defaults, fileProvider: 'claude', confirmedProvider: null })).toBeNull();
+    expect(savedProviderChoice({ ...defaults, fileProvider: 'claude', confirmedProvider: 'gemini' })).toBeNull();
+    expect(savedProviderChoice({ ...defaults, fileProvider: null, confirmedProvider: 'claude' })).toBeNull();
+  });
+
+  it('counts the default provider once the installer recorded finishing it', () => {
+    expect(savedProviderChoice({ ...defaults, fileProvider: 'claude', confirmedProvider: 'claude' })).toBe('claude');
+  });
+
+  it('round-trips the marker and ignores one it cannot read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cmem-provider-marker-'));
+    try {
+      const path = join(dir, 'installer-provider.json');
+      expect(readConfirmedProvider(path)).toBeNull();
+      expect(writeConfirmedProvider('claude', path)).toBe(true);
+      expect(readConfirmedProvider(path)).toBe('claude');
+      writeFileSync(path, 'not json');
+      expect(readConfirmedProvider(path)).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

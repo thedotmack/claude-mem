@@ -782,16 +782,38 @@ describe('update keeps completed setup and asks only for missing requirements', 
     });
   }
 
+  // Update refreshes saved agents that are still installed (Cursor and Codex are detected by their home folders).
+  const withInstalledAgents = async (agents: Array<'cursor' | 'codex'>, run: () => Promise<void>) => {
+    const priorCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = join(hostHome, '.codex');
+    const dirs = { cursor: join(hostHome, '.cursor'), codex: join(hostHome, '.codex') };
+    for (const agent of agents) mkdirSync(dirs[agent], { recursive: true });
+    try { await run(); } finally {
+      for (const dir of Object.values(dirs)) rmSync(dir, { recursive: true, force: true });
+      if (priorCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = priorCodexHome;
+    }
+  };
+
   it('refreshes the saved agent selection and preserves unfinished browser progress', async () => {
     const state = { ...complete, status: 'pending', completedAt: null,
       install: { status: 'ready', selection: { agents: ['cursor'], dshProfile: 'saved-profile' } }, tools: ['codex'] };
     provision({ CLAUDE_MEM_PROVIDER: 'claude' }, state);
-    await runInstallCommand({ update: true });
+    await withInstalledAgents(['cursor', 'codex'], () => runInstallCommand({ update: true }));
     expectPureUpdate();
     expect(offeredTasks).toContain('Cursor: installing hooks + MCP');
     expect(offeredTasks.some(title => title.startsWith('Codex'))).toBe(true);
     expect(questions).not.toContain('Which agents do you use?');
     expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual(state);
+  });
+
+  it('skips a saved agent that is no longer installed and names it', async () => {
+    const state = { ...complete, status: 'pending', completedAt: null,
+      install: { status: 'ready', selection: { agents: ['cursor'], dshProfile: 'saved-profile' } }, tools: ['codex'] };
+    provision({ CLAUDE_MEM_PROVIDER: 'claude' }, state);
+    await withInstalledAgents(['codex'], () => runInstallCommand({ update: true }));
+    expect(offeredTasks).not.toContain('Cursor: installing hooks + MCP');
+    expect(offeredTasks.some(title => title.startsWith('Codex'))).toBe(true);
+    expect(lines.join('\n')).toContain('Skipping Cursor: no longer installed');
   });
 
   it('asks only for the missing Gemini key and keeps the rest of the configuration', async () => {

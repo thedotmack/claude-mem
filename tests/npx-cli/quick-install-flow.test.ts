@@ -38,7 +38,7 @@ mock.module('node:os', () => scopedOs);
 const keys = ['CLAUDE_MEM_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'DSH_HOME', 'PATH',
   'CODEX_HOME', 'KIMI_CODE_HOME', 'OPENCODE_CONFIG_DIR', 'GROK_BOT_AGENT_DATA',
   'CLAUDE_MEM_QUICK_INSTALL', 'CLAUDE_MEM_CHOOSE_AGENTS', 'CI', 'CLAUDE_MEM_ONLINE_OPTIN',
-  'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_MEM_ENV_FILE'];
+  'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_MEM_ENV_FILE', 'CLAUDE_MEM_WORKER_PORT'];
 const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 delete process.env.CODEX_HOME;
 delete process.env.KIMI_CODE_HOME;
@@ -65,6 +65,8 @@ process.env.PI_CODING_AGENT_DIR = piDir;
 process.env.DSH_HOME = dshDir;
 process.env.GROK_BOT_AGENT_DATA = join(fixture, 'grok-bot');
 process.env.CLAUDE_MEM_ENV_FILE = join(fixture, 'claude-mem.env');
+// A port no real worker uses, so nothing here can reach one running on this machine.
+process.env.CLAUDE_MEM_WORKER_PORT = '47391';
 process.env.PATH = bin + (process.platform === 'win32' ? ';' + previous.PATH : ':/usr/bin:/bin');
 
 const childProcess = await import('node:child_process');
@@ -95,27 +97,44 @@ const readVersion = spyOn(cliPaths, 'readPluginVersion').mockReturnValue(package
 let asked: string[] = [];
 /** What the agent picker answers; null keeps its preselection. */
 let pickerAnswer: string[] | null = null;
+/** Runs while the agent picker is open (the picker can install Claude Code). */
+let duringPicker: (() => void) | null = null;
 /** What the agent picker preselected, the last time it was shown. */
 let pickerInitial: string[] | null = null;
 /** How many times the installer ran agent detection. */
 let detections = 0;
+/** 'boundary' stops the run at its first task batch; 'skip' lets it continue past every batch without running it. */
+let tasksMode: 'boundary' | 'skip' = 'boundary';
+/** Answer the provider question by cancelling it. */
+let cancelProvider = false;
+/** Whether the fake worker answers its health check. */
+let workerUp = false;
+/** Note titles, in order. */
+const notes: string[] = [];
 let browserSetupRuns = 0;
 const lines: string[] = [];
 const reachedTasks = new Error('OWNED_TASK_BOUNDARY');
 mock.module('@clack/prompts', () => ({
   ...prompts,
   intro: () => {},
-  note: (message: string) => lines.push(message),
+  note: (message: string, title?: string) => { lines.push(message); notes.push(title ?? ''); },
   multiselect: async (options: { message: string; initialValues: string[] }) => {
     asked.push(options.message);
+    if (options.message !== 'Which agents do you use?') return cancelProvider ? null : options.initialValues;
     pickerInitial = [...options.initialValues];
+    duringPicker?.();
     return pickerAnswer ?? options.initialValues;
   },
   select: async (options: { message: string; initialValue: unknown }) => { asked.push(options.message); return options.initialValue; },
   text: async (options: { message: string }) => { asked.push(options.message); return ''; },
   password: async (options: { message: string }) => { asked.push(options.message); return 'never-used'; },
   confirm: async (options: { message: string }) => { asked.push(options.message); return true; },
-  tasks: async () => { throw reachedTasks; },
+  tasks: async (batch: Array<{ title: string }>) => {
+    if (tasksMode === 'boundary') throw reachedTasks;
+    // The worker "starts" with the run's worker batch; before that no worker answers, so the pre-install stop
+    // has nothing to wait for.
+    if (batch.some(task => task.title.startsWith('Starting worker'))) workerUp = true;
+  },
   log: Object.fromEntries(['info', 'success', 'warn', 'error', 'message', 'step'].map(key => [key, (value: string) => lines.push(value)])),
 }));
 mock.module('../../src/npx-cli/banner.js', () => ({ ...banner, playBanner: async () => {} }));
@@ -125,7 +144,13 @@ mock.module('../../src/npx-cli/install/browser-setup.js', () => ({
   ...browserSetup,
   runBrowserSetup: async () => { browserSetupRuns++; throw new Error('BROWSER_SETUP_OPENED'); },
 }));
-const http = spyOn(globalThis, 'fetch').mockImplementation(async () => { throw new Error('Unexpected HTTP from quick install test'); });
+// The only HTTP a run may make here is the worker health check, answered as a ready worker.
+const http = spyOn(globalThis, 'fetch').mockImplementation(async (input: string | URL | Request) => {
+  if (workerUp && String(input instanceof Request ? input.url : input).endsWith('/api/health')) {
+    return new Response(JSON.stringify({ port: 47391 }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+  }
+  throw new Error('Unexpected HTTP from quick install test');
+});
 const exit = spyOn(process, 'exit').mockImplementation((code?: string | number | null): never => {
   throw new Error('EXIT_' + code);
 });
@@ -151,9 +176,11 @@ beforeEach(() => {
   rmSync(join(bin, 'claude'), { force: true });
   rmSync(join(claudeDir, 'plugins'), { recursive: true, force: true });
   rmSync(agentRecordPath, { force: true });
+  rmSync(join(data, 'installer-provider.json'), { force: true });
   rmSync(join(claudeDir, '.credentials.json'), { force: true });
   delete process.env.CLAUDE_MEM_QUICK_INSTALL;
   delete process.env.CLAUDE_MEM_CHOOSE_AGENTS;
+  tasksMode = 'boundary'; cancelProvider = false; notes.length = 0; workerUp = false; duringPicker = null;
   asked = []; browserSetupRuns = 0; lines.length = 0; pickerAnswer = null; pickerInitial = null; detections = 0;
   writeSettings({});
 });
@@ -374,6 +401,82 @@ describe('quick install switch', () => {
     writeSettings({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_RUNTIME: 'server' });
     await expect(runInstallCommand({ update: true })).rejects.toThrow('EXIT_1');
     expect(lines.join('\n')).toContain('require --runtime worker');
+  });
+
+  it('asks the provider question again after a fresh run was cancelled there', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    rmSync(settingsPath, { force: true });
+    tasksMode = 'skip';
+    cancelProvider = true;
+    await expect(runInstallCommand({})).rejects.toThrow('EXIT_1');
+    const providerQuestion = asked[asked.length - 1];
+    expect(providerQuestion).not.toBe('Which agents do you use?');
+    // The run left settings.json behind; its default provider is not a choice.
+    asked = [];
+    await expect(runInstallCommand({})).rejects.toThrow('EXIT_1');
+    expect(asked).toContain(providerQuestion);
+  });
+
+  it('does not treat a defaults settings file as a saved provider choice', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    const { SettingsDefaultsManager } = await import('../../src/shared/SettingsDefaultsManager.js');
+    markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
+    writeSettings({ ...SettingsDefaultsManager.getAllDefaults(), CLAUDE_MEM_WORKER_PORT: '47391' });
+    const options: { provider?: string } = {};
+    await expect(runInstallCommand(options)).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(options.provider).toBeUndefined();
+    // Once a run records finishing the Claude choice, it is kept.
+    writeFileSync(join(data, 'installer-provider.json'), JSON.stringify({ provider: 'claude' }));
+    const again: { provider?: string; providerSource?: string } = {};
+    await expect(runInstallCommand(again)).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(again).toMatchObject({ provider: 'claude', providerSource: 'persisted' });
+  });
+
+  it('detects again after the picker, which can install Claude Code', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    process.env.CLAUDE_MEM_CHOOSE_AGENTS = '1';
+    pickerAnswer = ['claude-code'];
+    duringPicker = () => installClaudeCode();
+    const options: { provider?: string } = {};
+    await expect(runInstallCommand(options)).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(options.provider).toBe('claude');
+    expect(detections).toBe(2);
+  });
+
+  it('leaves auto-memory alone on an earlier setup whose plugin files are gone', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode();
+    writeFileSync(agentRecordPath, JSON.stringify({ connected: ['claude-code'], detected: ['claude-code'] }));
+    tasksMode = 'skip';
+    await runInstallCommand({ provider: 'claude' });
+    expect(lines.join('\n')).not.toContain('leaving native auto-memory enabled');
+  });
+
+  it('update skips a recorded agent that was uninstalled and names it', async () => {
+    rmSync(dshDir, { recursive: true, force: true });
+    markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+    await expect(runInstallCommand({ update: true })).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(lines.join('\n')).toContain('Skipping DeepSeek Harness: no longer installed');
+  });
+
+  it('does not call a Claude Code fallback working when Claude Code is not installed', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    rmSync(piDir, { recursive: true, force: true });
+    rmSync(dshDir, { recursive: true, force: true });
+    tasksMode = 'skip';
+    await runInstallCommand({ provider: 'claude' });
+    expect(lines.join('\n')).not.toContain('Your memory is working in Claude Code');
+    expect(notes).not.toContain('Memory is on');
+    expect(notes).toContain('Next Steps');
+  });
+
+  it('says memory is on once the worker is ready and the agents are set up', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    tasksMode = 'skip';
+    await runInstallCommand({ provider: 'claude' });
+    expect(notes).toContain('Memory is on');
+    expect(lines.join('\n')).toContain('Your memory is working in Pi and DeepSeek Harness.');
   });
 
   it('leaves a machine saved on the server runtime on the ordinary flow', async () => {

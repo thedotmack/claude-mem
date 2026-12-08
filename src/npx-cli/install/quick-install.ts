@@ -193,7 +193,8 @@ export function quickInstallAgents(
     // Nothing recorded is installed now and nothing new is here. Claude Code is the fallback unless it was turned
     // off; then there is nothing safe to pick, so ask.
     if (turnedOff.has('claude-code')) return { ...none, missing, needsPicker: true };
-    return { agents: ['claude-code'], added: [], missing, fallback: true, needsPicker: false };
+    // Claude Code is being connected, so it is not also reported as skipped.
+    return { agents: ['claude-code'], added: [], missing: missing.filter(id => id !== 'claude-code'), fallback: true, needsPicker: false };
   }
   if (input.alreadyInstalled) return { ...none, needsPicker: true };
   if (detected.length) return { agents: detected, added: [], missing: [], fallback: false, needsPicker: false };
@@ -213,6 +214,39 @@ export function hasSavedAccountSettings(settings: Record<string, unknown>): bool
   return Object.entries(settings).some(([key, value]) =>
     (key.startsWith('CLAUDE_MEM_CLOUD_SYNC_') || key.startsWith('CLAUDE_MEM_PRO_MEMORY_'))
     && typeof value === 'string' && value.trim().length > 0);
+}
+
+/** A list of agents to set up, and whether it is a guess rather than a recorded choice. */
+export interface AgentRefresh {
+  agents: string[];
+  /** Recorded agents no longer installed: not set up, named, and kept in the record. */
+  missing: string[];
+  /** True for a fallback list: agentRecordToWrite then writes nothing, so a guess never becomes a choice. */
+  guessed: boolean;
+}
+
+/**
+ * The fallback when a run has no recorded agents: refresh the shared Claude Code plugin (and an existing OpenCode
+ * copy). Always marked as a guess. Every guessed list goes through here so no branch can forget the mark.
+ */
+export function guessedAgentRefresh(openCodeInstalled: boolean, missing: string[] = []): AgentRefresh {
+  return { agents: openCodeInstalled ? ['claude-code', 'opencode'] : ['claude-code'], missing, guessed: true };
+}
+
+/**
+ * What `update` refreshes: the recorded agents still installed. One uninstalled since is left out and reported as
+ * missing (it stays in the record). Claude Code is exempt: its step only registers the shared plugin, never fails
+ * on a missing binary, and an auto-update shell may not have `claude` on PATH. Nothing left: the guessed refresh.
+ */
+export function recordedAgentRefresh(input: {
+  recorded: readonly string[];
+  installedNow: ReadonlySet<string>;
+  openCodeInstalled: boolean;
+}): AgentRefresh {
+  const recorded = [...new Set(input.recorded)];
+  const agents = recorded.filter(id => id === 'claude-code' || input.installedNow.has(id));
+  const missing = recorded.filter(id => !agents.includes(id));
+  return agents.length ? { agents, missing, guessed: false } : guessedAgentRefresh(input.openCodeInstalled, missing);
 }
 
 export function alsoConnectingLine(labels: readonly string[]): string {
@@ -236,6 +270,56 @@ export function connectingAgentsLine(labels: readonly string[]): string {
 
 export function memoryWorkingLine(labels: readonly string[]): string {
   return `Your memory is working in ${formatAgentList(labels)}.`;
+}
+
+/**
+ * The provider the installer last finished setting up, kept in <data dir>/installer-provider.json.
+ *
+ * settings.json cannot answer "did the person choose this provider": a settings read on a fresh machine
+ * writes the defaults file, and the default provider (`claude`, subscription auth) is exactly what the Claude
+ * choice writes. So a run cancelled at the provider question would look, next time, like a saved Claude
+ * choice. This marker is written only once the provider step has finished.
+ */
+export function providerMarkerPath(dataDir: string = resolveDataDir()): string {
+  return join(dataDir, 'installer-provider.json');
+}
+
+export function readConfirmedProvider(path: string = providerMarkerPath()): string | null {
+  if (!existsSync(path)) return null;
+  try {
+    const value = (JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>).provider;
+    return typeof value === 'string' && value ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeConfirmedProvider(provider: string, path: string = providerMarkerPath()): boolean {
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(temp, `${JSON.stringify({ provider }, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    renameSync(temp, path);
+    return true;
+  } catch {
+    try { unlinkSync(temp); } catch { /* the temp may not exist */ }
+    return false;
+  }
+}
+
+/**
+ * The provider in settings.json that counts as the person's choice, or null. A non-default provider can only have
+ * been chosen. The default one counts only when the installer recorded finishing it (readConfirmedProvider);
+ * otherwise it may just be the defaults file, and the question is asked again.
+ */
+export function savedProviderChoice(input: {
+  fileProvider: string | null;
+  confirmedProvider: string | null;
+  defaultProvider: string;
+}): string | null {
+  if (!input.fileProvider) return null;
+  if (input.fileProvider !== input.defaultProvider) return input.fileProvider;
+  return input.confirmedProvider === input.fileProvider ? input.fileProvider : null;
 }
 
 export type QuickProviderDecision =
