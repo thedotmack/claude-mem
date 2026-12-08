@@ -1158,10 +1158,16 @@ export class SessionSearch {
     return `(${columns.map(column => `EXISTS (SELECT 1 FROM json_each(${SessionSearch.fileArrayJson(column)}) WHERE ${anyPattern})`).join(' OR ')})`;
   }
 
-  findByFile(filePath: string, options: SearchOptions = {}): {
+  /** An ID scope verifies ranked observations only, since Chroma does not rank the file's summaries. */
+  findByFile(filePath: string, options: SearchOptions = {}, observationIds?: number[]): {
     observations: ObservationSearchResult[];
     sessions: SessionSummarySearchResult[];
   } {
+    const verifyingIds = observationIds !== undefined;
+    if (verifyingIds && observationIds.length === 0) {
+      return { observations: [], sessions: [] };
+    }
+
     const params: any[] = [];
     const { limit = 50, offset = 0, orderBy = 'date_desc', isFolder = false, ...filters } = options;
     // filePath is the file filter; a caller's own `files` filter is not added on top.
@@ -1170,13 +1176,16 @@ export class SessionSearch {
     // Folder matching removes nested descendants, so a folder query pages the
     // matching rows (pageMatchingRows), not a guessed multiple of the broader
     // SQL candidates.
-    const paginationSql = isFolder ? '' : 'LIMIT ? OFFSET ?';
+    const paginationSql = isFolder || verifyingIds ? '' : 'LIMIT ? OFFSET ?';
     const pathPatterns = SessionSearch.filePathPatterns(filePath, isFolder);
 
     const filterClause = this.buildFilterClause(filters, params, 'o');
+    const idClause = verifyingIds ? 'o.id IN (SELECT value FROM json_each(?))' : '';
+    if (verifyingIds) params.push(JSON.stringify(observationIds));
     params.push(...pathPatterns, ...pathPatterns);
     const whereClause = [
       filterClause,
+      idClause,
       SessionSearch.jsonArrayLikeClause(['o.files_read', 'o.files_modified'], pathPatterns.length),
     ].filter(Boolean).join(' AND ');
     const orderClause = `${this.buildOrderClause(orderBy, false)}, o.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}`;
@@ -1189,9 +1198,16 @@ export class SessionSearch {
       ${paginationSql}
     `;
 
-    if (!isFolder) params.push(limit, offset);
+    if (!isFolder && !verifyingIds) params.push(limit, offset);
 
     const observationStatement = this.db.prepare(observationsSql);
+    if (verifyingIds) {
+      const observations = (observationStatement.all(...params) as Array<ObservationSearchResult & { metadata?: unknown }>)
+        .filter(obs => !isFolder || this.hasDirectChildFile(obs, filePath))
+        .map(row => SessionSearch.projectObservationRow(row));
+      return { observations, sessions: [] };
+    }
+
     const observations = (isFolder
       ? pageMatchingRows<ObservationSearchResult & { metadata?: unknown }>(
           observationStatement,
@@ -1242,7 +1258,7 @@ export class SessionSearch {
       SELECT s.*, s.discovery_tokens
       FROM session_summaries s
       WHERE ${baseConditions.join(' AND ')}
-      ORDER BY s.created_at_epoch ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}
+      ORDER BY s.created_at_epoch ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}, s.id ${orderBy === 'date_asc' ? 'ASC' : 'DESC'}
       ${paginationSql}
     `;
 
