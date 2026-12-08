@@ -246,6 +246,7 @@ import { ChromaRoutes } from './worker/http/routes/ChromaRoutes.js';
 import { CloudSyncRoutes } from './worker/http/routes/CloudSyncRoutes.js';
 import { SyncRecoveryRoutes } from './worker/http/routes/SyncRecoveryRoutes.js';
 import { ObserverCoverageRoutes } from './worker/http/routes/ObserverCoverageRoutes.js';
+import { ObserverRecoveryRunner } from './worker/observer-recovery.js';
 import { runObserverCommand } from '../cli/observer-gaps.js';
 import { ViewerSyncService, ViewerActivity } from './sync/ViewerSyncService.js';
 import { TeamBrainRoutes } from './worker/http/routes/TeamBrainRoutes.js';
@@ -400,6 +401,8 @@ export class WorkerService implements WorkerRef {
   private searchRoutes: SearchRoutes | null = null;
   private corpusRoutes: CorpusRoutes | null = null;
   private workViewRoutes: WorkViewRoutes | null = null;
+  private observerRecoveryRunner: ObserverRecoveryRunner | null = null;
+  private sessionRoutes: SessionRoutes | null = null;
   /**
    * My Work's turns and opens, once the database is ready. Kept apart from workViewRoutes, which shutdown drops at its
    * first step: the shutdown waits for these commands after that, and force-stops any still running before it exits.
@@ -1013,6 +1016,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new ViewerRoutes(this.sseBroadcaster, this.dbManager, this.sessionManager,
       () => this.viewerSync.getSnapshot()));
     const sessionRoutes = new SessionRoutes(this.sessionManager, this.dbManager, this.sdkAgent, this.geminiAgent, this.openRouterAgent, this.sessionEventBroadcaster, this, this.completionHandler, this.codexAgent, this.openAICompatAgent);
+    this.sessionRoutes = sessionRoutes;
     this.server.registerRoutes(sessionRoutes);
     this.startPendingSessionResume(sessionRoutes);
     attachIngestGeneratorStarter((sessionDbId, source) =>
@@ -1467,7 +1471,24 @@ export class WorkerService implements WorkerRef {
       // unconfigured install answers {configured: false} instead of 404.
       this.server.registerRoutes(new CloudSyncRoutes(this.dbManager, this.viewerSync));
       this.server.registerRoutes(new SyncRecoveryRoutes(this.dbManager));
-      this.server.registerRoutes(new ObserverCoverageRoutes(this.dbManager, this.sessionManager));
+      this.observerRecoveryRunner = new ObserverRecoveryRunner({
+        dbManager: this.dbManager,
+        sessionManager: this.sessionManager,
+        generatorDeps: {
+          sessionManager: this.sessionManager,
+          sdkAgent: this.sdkAgent,
+          geminiAgent: this.geminiAgent,
+          openRouterAgent: this.openRouterAgent,
+          codexAgent: this.codexAgent,
+          openAICompatAgent: this.openAICompatAgent,
+          workerService: this,
+          completionHandler: this.completionHandler,
+          ensureGeneratorRunning: (sessionDbId, source) =>
+            this.sessionRoutes ? this.sessionRoutes.ensureGeneratorRunning(sessionDbId, source) : Promise.resolve(),
+          maybeSelfHealStaleClaudeSpawn: () => false,
+        },
+      });
+      this.server.registerRoutes(new ObserverCoverageRoutes(this.dbManager, this.sessionManager, this.observerRecoveryRunner));
       logger.info('WORKER', 'CloudSyncRoutes registered');
       this.viewerSync.start();
       // TeamBrain proxy for the team_* MCP tools, beside cloud sync because it
@@ -1784,6 +1805,8 @@ export class WorkerService implements WorkerRef {
         void this.deepSearchClient.close();
         this.workViewRoutes?.close();
         this.workViewRoutes = null;
+        this.observerRecoveryRunner?.abortAll();
+        this.observerRecoveryRunner = null;
         this.stopDeliverableReviewMaintenance?.();
         this.sharedWorkSync?.close();
         this.sharedWorkSync = null;

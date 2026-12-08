@@ -274,6 +274,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     signal: AbortSignal,
     deadlineMs?: number,
     label?: ObserverRequestLabel,
+    paidSendBudget?: PaidSendBudget,
   ): Promise<CompressedField | null> {
     if (!isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) {
       return null;
@@ -286,7 +287,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       config,
       signal,
       deadlineMs,
-      undefined,
+      paidSendBudget,
       label,
     );
     if (!result.content) return null;
@@ -505,7 +506,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       try {
         session.lastPromptSentAt = Date.now();
         session.lastGeneratorSource = 'init';
-        const initResponse = await this.queryObserverTurn(session, config, undefined, 'init');
+        const initResponse = await this.queryObserverTurn(session, config, paidSendBudgetForClaimedBatch(session), 'init');
         this.handleInitResponse(initResponse, session, model);
       } catch (error: unknown) {
         if (await this.recycleOnContextOverflow(error, session, worker)) return;
@@ -557,7 +558,10 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
     // the retire threshold before the next request is built.
     let budgetModel: string | undefined = session.lastModelId;
 
-    for await (const message of this.sessionManager.getMessageIterator(session.sessionDbId)) {
+    const messageIterator = session.transientMessageSource
+      ? session.transientMessageSource.getMessageIterator()
+      : this.sessionManager.getMessageIterator(session.sessionDbId);
+    for await (const message of messageIterator) {
       session.pendingAgentId = message.agentId ?? null;
       session.pendingAgentType = message.agentType ?? null;
 
@@ -639,7 +643,9 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       // The first event keeps its normal condensation/rendering path: the
       // batch budget only bounds the events appended after it.
       firstPrompt: renderObservationPrompt(prompt),
-      claim: accepts => this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
+      claim: accepts => session.transientMessageSource
+        ? session.transientMessageSource.claimNextObservation(accepts)
+        : this.sessionManager.claimNextObservation(session.sessionDbId, accepts),
       render: candidate => buildObservationPrompt({
         id: candidate._persistentId,
         tool_name: candidate.tool_name!,
@@ -709,7 +715,7 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
       { toolInput: message.tool_input, toolOutput: message.tool_response },
       (text, budgetChars, signal, deadlineMs) => this.compressField(
         text, budgetChars, config, AbortSignal.any([signal, session.abortController.signal]),
-        deadlineMs, this.observerRequestLabel(session, 'field_compression', config),
+        deadlineMs, this.observerRequestLabel(session, 'field_compression', config), session.fixedPaidSendBudget,
       ),
       { sessionDbId: session.sessionDbId, toolName: message.tool_name },
       fieldMaxChars,
@@ -881,7 +887,9 @@ export abstract class OpenAICompatibleProvider<TConfig extends { apiKey: string;
 
   private async stopIfCaptureDisabled(session: ActiveSession): Promise<boolean> {
     if (isObserverCaptureEnabled(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))) return false;
-    const discarded = await this.sessionManager.clearPendingForSession(session.sessionDbId);
+    const discarded = session.transientMessageSource
+      ? session.transientMessageSource.dropRemaining()
+      : await this.sessionManager.clearPendingForSession(session.sessionDbId);
     logger.info('SESSION', 'Observer capture disabled before provider send; discarding buffered work', {
       sessionId: session.sessionDbId,
       discarded,
