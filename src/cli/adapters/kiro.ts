@@ -1,14 +1,14 @@
 import type { HookResult, NormalizedHookInput, PlatformAdapter } from '../types.js';
 import { AdapterRejectedInput, isValidCwd } from './errors.js';
+import { normalizeMemoryMcpToolName } from './memory-mcp-tool-name.js';
 
 function stringOrUndefined(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 // Kiro IDE sends its internal snake_case tool ids (tests/fixtures/hosts/kiro-hooks.json).
-// Capture keys on the Claude Code names, so only tools with a direct Claude Code
-// counterpart are mapped; the rest (and `mcp_<server>_<tool>`) pass through.
-// `execute_pwsh` is PowerShell, not Bash.
+// Map built-ins with a direct Claude Code counterpart; `execute_pwsh` is not Bash.
+// Known memory MCP IDs, such as `mcp_claude_mem_search`, are normalized separately.
 const KIRO_TOOL_NAMES: Record<string, string> = {
   read_file: 'Read',
   fs_write: 'Write',
@@ -53,13 +53,15 @@ export const kiroAdapter: PlatformAdapter = {
       throw new AdapterRejectedInput('missing_session_id');
     }
     const rawToolName = stringOrUndefined(r.tool_name);
-    const mapped = rawToolName !== undefined && Object.hasOwn(KIRO_TOOL_NAMES, rawToolName);
+    const memoryTool = normalizeMemoryMcpToolName(rawToolName);
+    const toolName = memoryTool !== rawToolName ? memoryTool
+      : rawToolName && Object.hasOwn(KIRO_TOOL_NAMES, rawToolName) ? KIRO_TOOL_NAMES[rawToolName] : rawToolName;
     return {
       sessionId,
       cwd,
       prompt: stringOrUndefined(r.prompt),
-      toolName: mapped ? KIRO_TOOL_NAMES[rawToolName] : rawToolName,
-      nativeToolName: mapped ? rawToolName : undefined,
+      toolName,
+      nativeToolName: toolName !== rawToolName ? rawToolName : undefined,
       toolInput: normalizeToolInput(rawToolName, r.tool_input),
       // A plain string on Kiro; kept as is.
       toolResponse: r.tool_response,

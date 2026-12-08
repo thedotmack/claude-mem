@@ -829,6 +829,11 @@ export class SearchRoutes extends BaseRouteHandler {
     } else {
       delete searchArgs.projects;
     }
+    if (searchArgs.hasToolError === 'true') {
+      searchArgs.hasToolError = true;
+    } else {
+      delete searchArgs.hasToolError;
+    }
     SearchRoutes.assertValidPagination(searchArgs);
     return searchArgs;
   }

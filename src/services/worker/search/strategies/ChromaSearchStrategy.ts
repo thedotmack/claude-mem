@@ -54,6 +54,7 @@ export class ChromaSearchStrategy {
       obsType,
       concepts,
       files,
+      hasToolError,
       limit = SEARCH_CONSTANTS.DEFAULT_LIMIT,
       offset = 0,
       project,
@@ -72,8 +73,8 @@ export class ChromaSearchStrategy {
     }
 
     const searchObservations = isCategoryRequested(searchType, 'observations');
-    const searchSessions = isCategoryRequested(searchType, 'sessions');
-    const searchPrompts = isCategoryRequested(searchType, 'prompts');
+    const searchSessions = !hasToolError && isCategoryRequested(searchType, 'sessions');
+    const searchPrompts = !hasToolError && isCategoryRequested(searchType, 'prompts');
 
     // Chroma's metadata filter uses stored spellings. SQLite applies the
     // viewer's direct project scope to the current rows before paging.
@@ -85,7 +86,7 @@ export class ChromaSearchStrategy {
 
     return await this.executeChromaSearch(query, whereFilter, {
       searchObservations, searchSessions, searchPrompts,
-      obsType, concepts, files, orderBy, limit, offset, project,
+      obsType, concepts, files, hasToolError, orderBy, limit, offset, project,
       projects: candidateProjects.length > 0 ? candidateProjects : undefined,
       platformSource, dateRange, ignoreDefaultRecencyWindow, keepCandidateWindow, fixedCandidateWindow, viewerSearch,
     }, deadlineMs);
@@ -101,6 +102,7 @@ export class ChromaSearchStrategy {
       obsType?: string | string[];
       concepts?: string | string[];
       files?: string | string[];
+      hasToolError?: boolean;
       orderBy: 'relevance' | 'date_desc' | 'date_asc';
       limit: number;
       offset: number;
@@ -156,7 +158,7 @@ export class ChromaSearchStrategy {
       const categorized = this.categorizeByDocType(chromaResults, options);
       results = {
         observations: this.hydrateCandidates(categorized.obsIds, observationCache, ids =>
-          this.sessionStore.getObservationsByIds(ids, { ...sqlOptions, type: options.obsType, concepts: options.concepts, files: options.files }), options.orderBy, acceptsDate, readEpoch),
+          this.sessionStore.getObservationsByIds(ids, { ...sqlOptions, type: options.obsType, concepts: options.concepts, files: options.files, hasToolError: options.hasToolError, omitMetadata: true }), options.orderBy, acceptsDate, readEpoch),
         sessions: this.hydrateCandidates(categorized.sessionIds, sessionCache, ids =>
           this.sessionStore.getSessionSummariesByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
         prompts: this.hydrateCandidates(categorized.promptIds, promptCache, ids =>

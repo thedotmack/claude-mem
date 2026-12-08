@@ -314,4 +314,8 @@ export const viewerJa: Record<string, string> = {
   '{count} memories loaded': '記憶{count}件を読み込み済み',
   '{count} fact': '要点{count}件',
   '{count} facts': '要点{count}件',
+  'Tool error': 'ツールエラー',
+  'Tool error ({count} validation issue)': 'ツールエラー（検証エラー{count}件）',
+  'Tool error ({count} validation issues)': 'ツールエラー（検証エラー{count}件）',
+  'Tool errors': 'ツールエラー',
 };

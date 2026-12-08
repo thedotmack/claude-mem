@@ -46,6 +46,10 @@ async function compileSetupPage() {
     import { LaunchScreen } from './src/ui/my-work/src/setup/screens/launch-screen';
     import { InstallScreen } from './src/ui/my-work/src/setup/screens/install-screen';
     window.React = React;
+    // Record the actual click's outbound navigation without ever reaching
+    // production or creating a subscription in a browser fixture.
+    window.trialTabs = [];
+    window.open = (url, target, features) => { window.trialTabs.push({url, target, features}); return null; };
     // The install screen alone with DeepSeek Harness picked, which the sample's catalog has not: the profile field.
     window.mountInstall = () => {
       const host = document.createElement('div');
@@ -282,7 +286,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
   };
 }
 
-(chromeExecutablePath ? it : it.skip)('one monthly trial click on the reveal opens checkout and uses the original scan after activation', async () => {
+(chromeExecutablePath ? it : it.skip)('one monthly trial click opens account signup before optional device pairing and uses the original scan after activation', async () => {
   const worker = fakeWorker(uploadRun({ state: 'idle' }), { alreadyPro: false });
   await withSetupPage('', { width: 390, height: 844, phone: true }, async page => {
     await page.atStep('reveal');
@@ -290,7 +294,16 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(copy).toContain('No card needed for your first 30 days. Continue for $12/month if you choose.');
     await page.browser.evaluate(`(() => { const button = document.querySelector('.reveal-trial .primary'); button.click(); button.click(); })()`);
     await page.atStep('checkout');
-    expect(worker.choices()).toEqual([{ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', shareWorkView: true, openCheckout: true }]);
+    expect(worker.choices()).toEqual([{ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_monthly', shareWorkView: true }]);
+    expect(await page.browser.evaluate('window.trialTabs')).toEqual([{
+      url: 'https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&flow=account_first&trial_entry=installer_terminal&setup_flow_id=0f8fad5b-d9cb-469f-a165-70867728950e',
+      target: '_blank', features: 'noopener,noreferrer',
+    }]);
+    expect(worker.state().checkout).toBeNull();
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
+    worker.reportSetup({ checkout: { state: 'failed', error: 'Device unavailable' } });
+    await page.until(`document.querySelector('.setup-error')?.textContent.includes('Cloud Sync setup didn’t finish')`, 'optional device failure');
+    expect(await page.browser.evaluate(`document.querySelector('.setup-actions a.primary').href`)).toContain('flow=account_first');
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     worker.reportSetup({ checkout: { state: 'paid', error: null }, alreadyPro: true });
     // The confirmed trial goes straight on to Finish Setup: the hosted offer waits for Work View.
@@ -337,6 +350,7 @@ function fakeWorker(initialRun: object, setupChanges: object = {}, scanChanges: 
     expect(receipt).not.toContain('30 days');
     expect(receipt).not.toContain('$30');
     expect(worker.choices()).toEqual([{ branch: 'go', memoryBilling: 'existing', cloudSyncOffer: 'cloud_sync_annual', shareWorkView: true, openCheckout: true }]);
+    expect(await page.browser.evaluate('window.trialTabs')).toEqual([]);
     expect(await page.browser.evaluate(`!!document.querySelector('a[href="https://cmem.ai/hosted-tokens"]')`)).toBe(false);
     worker.reportSetup({ checkout: { state: 'failed', error: 'Checkout cancelled' } });
     await page.until(`document.querySelector('.setup-error')?.textContent.includes('Checkout didn’t finish')`, 'the failed checkout');

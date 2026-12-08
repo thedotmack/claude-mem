@@ -80,7 +80,8 @@ describe('raw-tool search is an explicit deeper tier', () => {
   });
 
   for (const filters of [{ type: 'sessions' }, { obs_type: 'bugfix' }, { concepts: ['how-it-works'] },
-    { files: 'src/file.ts' }, { contentSessionId: 'session' }, { query: undefined }]) {
+    { files: 'src/file.ts' }, { contentSessionId: 'session' }, { query: undefined },
+    { hasToolError: true }, { hasToolError: 'true' }]) {
     it(`does not silently discard unsupported deep-search filters ${JSON.stringify(filters)}`, async () => {
       const probe = spyOn(search, 'searchToolUses');
       expect((await manager.search({ ...args, ...filters })).deep.status).toBe('not_applicable');

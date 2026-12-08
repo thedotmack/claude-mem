@@ -17,6 +17,7 @@ import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
+import { sanitizeToolErrorMetadataForExport } from '../../shared/tool-error-qualification.js';
 import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
 import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
 import { epochMs } from '../../ui/epoch-ms.js';
@@ -387,6 +388,12 @@ export class SearchManager {
     }
     delete normalized.platform_source;
 
+    if (normalized.hasToolError === true || normalized.hasToolError === 'true') {
+      normalized.hasToolError = true;
+    } else {
+      delete normalized.hasToolError;
+    }
+
     return normalized;
   }
 
@@ -504,11 +511,11 @@ export class SearchManager {
     const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, chromaDeadlineMs);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
-    const { query, type, obs_type, concepts, files, format, ...options } = normalized;
+    const { query, type, obs_type, concepts, files, hasToolError, format, ...options } = normalized;
     const { effectiveObsType } = this.resolveTypeFilters(type, obs_type);
     // Existing search has no session/tool predicate. Do not silently discard a
     // filter that the raw tier cannot apply with the same observation semantics.
-    const unmapped = effectiveObsType || concepts?.length || files?.length
+    const unmapped = effectiveObsType || concepts?.length || files?.length || hasToolError === true
       || ['contentSessionId', 'sessionDbId', 'memorySessionId', 'session', 'toolName', 'agentId']
         .some(key => normalized[key] !== undefined);
     let raw: DeepSearchResult;
@@ -543,7 +550,7 @@ export class SearchManager {
     chromaDeadlineMs?: number
   ): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { query, type, obs_type, concepts, files, format, ...options } = normalized;
+    const { query, type, obs_type, concepts, files, hasToolError, format, ...options } = normalized;
     // Match the timeline's direct project scope in the viewer. Checkout
     // searches read historical keys too, so they can reach pre-re-key rows.
     const projects = viewer ? requestedSearchProjects(options.project, options.projects)
@@ -580,11 +587,12 @@ export class SearchManager {
       obsType: effectiveObsType,
       concepts,
       files,
+      hasToolError,
     });
 
     const searchObservations = isCategoryRequested(category, 'observations');
-    const searchSessions = isCategoryRequested(category, 'sessions');
-    const searchPrompts = isCategoryRequested(category, 'prompts');
+    const searchSessions = !hasToolError && isCategoryRequested(category, 'sessions');
+    const searchPrompts = !hasToolError && isCategoryRequested(category, 'prompts');
     const idText = viewer ? viewerRecordIdText(query) : undefined;
     const recordId = Number(idText);
     const exactId = Number.isSafeInteger(recordId);
@@ -603,7 +611,7 @@ export class SearchManager {
 
     if (!textSearch) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
-      const obsOptions = { ...options, type: effectiveObsType, concepts, files };
+      const obsOptions = { ...options, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
       if (searchObservations) {
         observations = this.sessionSearch.searchObservations(undefined, obsOptions);
       }
@@ -642,6 +650,7 @@ export class SearchManager {
           obsType: effectiveObsType,
           concepts,
           files,
+          hasToolError,
           orderBy: options.orderBy ?? 'relevance',
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
@@ -679,6 +688,7 @@ export class SearchManager {
           obsType: effectiveObsType,
           concepts,
           files,
+          hasToolError,
           orderBy: options.orderBy ?? 'relevance',
         };
         const supplemented = fusedWithKeywords
@@ -698,7 +708,7 @@ export class SearchManager {
           query,
           options.orderBy,
           { observations, sessions, prompts },
-          { ...candidateOptions, type: effectiveObsType, concepts, files },
+          { ...candidateOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) },
           candidateOptions,
           { searchObservations, searchSessions, searchPrompts }
         ));
@@ -720,9 +730,10 @@ export class SearchManager {
         const keywordOptions = recencyWindow && !options.dateRange && this.searchRecencyWindowMs > 0
           ? { ...options, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : options;
         if (searchObservations) {
+          const obsKeywordOptions = { ...keywordOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
           observations = this.contextReader
-            ? await this.contextReader.searchObservations(query, { ...keywordOptions, type: effectiveObsType, concepts, files })
-            : this.sessionSearch.searchObservations(query, { ...keywordOptions, type: effectiveObsType, concepts, files });
+            ? await this.contextReader.searchObservations(query, obsKeywordOptions)
+            : this.sessionSearch.searchObservations(query, obsKeywordOptions);
         }
         if (searchSessions) {
           sessions = this.contextReader
@@ -750,7 +761,7 @@ export class SearchManager {
         [...exact, ...text.filter(row => row.id !== exact[0]?.id)].slice(pageOffset, pageOffset + pageLimit);
       if (searchObservations) {
         observations = pageWithExact(this.sessionSearch.searchObservations(undefined, {
-          ...exactOptions, type: effectiveObsType, concepts, files,
+          ...exactOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}),
         }), observations);
       }
       if (searchSessions) {
@@ -805,7 +816,23 @@ export class SearchManager {
     }
 
     if (format === 'json' || format === 'export') {
-      if (!viewer) return { observations, sessions, prompts, totalResults, query: query || '' };
+      if (!viewer) {
+        // Interactive JSON search and the viewer omit the raw metadata column so
+        // tool-error messages never leave the worker. The explicit exporter is a
+        // full round-trip archive: rehydrate metadata (media refs, line anchors,
+        // provenance) for it, and only for it.
+        const exportedObservations = format === 'export'
+          ? this.sessionStore.getObservationsByIds(observations.map(observation => observation.id), { orderBy: 'relevance' })
+            .map(observation => {
+              const metadata = (observation as { metadata?: unknown }).metadata;
+              return {
+                ...observation,
+                metadata: sanitizeToolErrorMetadataForExport(typeof metadata === 'string' ? metadata : null),
+              };
+            })
+          : observations;
+        return { observations: exportedObservations, sessions, prompts, totalResults, query: query || '' };
+      }
 
       const rows = hydrateViewerSearchRows(this.sessionStore.db, { observations, sessions, prompts });
       let meaningSearch: MeaningSearchState | undefined;
@@ -895,19 +922,26 @@ export class SearchManager {
       lines.push(`### ${day}`);
       lines.push('');
 
-      const resultsByFile = new Map<string, CombinedResult[]>();
+      const dateOrdered = options.orderBy === 'date_asc' || options.orderBy === 'date_desc';
+      const fileGroups: Array<{ file: string; rows: CombinedResult[] }> = [];
+      const groupsByFile = new Map<string, (typeof fileGroups)[number]>();
       for (const result of dayResults) {
         let file = 'General';
         if (result.type === 'observation') {
           file = extractFirstFile(result.data.files_modified, cwd, result.data.files_read);
         }
-        if (!resultsByFile.has(file)) {
-          resultsByFile.set(file, []);
+        // A date-ordered result can revisit a file. Only combine adjacent rows
+        // in that case, or the file heading would pull a later row out of order.
+        let group = dateOrdered ? fileGroups.at(-1) : groupsByFile.get(file);
+        if (group?.file !== file) {
+          group = { file, rows: [] };
+          fileGroups.push(group);
+          if (!dateOrdered) groupsByFile.set(file, group);
         }
-        resultsByFile.get(file)!.push(result);
+        group.rows.push(result);
       }
 
-      for (const [file, fileResults] of resultsByFile) {
+      for (const { file, rows: fileResults } of fileGroups) {
         lines.push(`**${file}**`);
         lines.push(this.formatter.formatSearchTableHeader());
 

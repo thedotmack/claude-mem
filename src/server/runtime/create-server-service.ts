@@ -31,7 +31,12 @@ import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-bas
 import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { resolveChatCompletionsUrl } from '../../shared/chat-completions-url.js';
 import { parseChatCompletionsExtraBody } from '../../shared/chat-completions-extra-body.js';
-import { resolveOpenAICompatPreset } from '../../shared/openai-compat-presets.js';
+import { buildKeyPool } from '../../shared/api-key-pool.js';
+import {
+  describeProfileKeySelectionProblem,
+  resolveOpenAICompatEffectiveEndpoint,
+  selectProfileKeys,
+} from '../../shared/openai-compat-profiles.js';
 import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { resolveOpenAICompatReasoning, resolveOpenAICompatReasoningEffort } from '../../services/worker/reasoning-budget.js';
 import { buildServerGenerationPrompt } from '../generation/providers/shared/prompt-builder.js';
@@ -329,11 +334,11 @@ export function resolveServerMaxOutputTokens(): number | undefined {
 
 // Helpers handed to a CLAUDE_MEM_CUSTOM_PROVIDER_MODULE factory (see
 // loadCustomServerGenerationProvider below) so a custom provider can reuse
-// this server's own Anthropic HTTP client, prompt construction, and error
-// classification instead of reimplementing them — all three are internal,
-// unexported implementation details of this codebase, not a published
-// library surface, so a custom provider module has no other way to reach
-// them. ServerClassifiedProviderError matters beyond convenience: the retry
+// this server's built-in HTTP provider clients, prompt construction, and error
+// classification instead of reimplementing them — all are internal, unexported
+// implementation details of this codebase, not a published library surface, so
+// a custom provider module has no other way to reach them.
+// ServerClassifiedProviderError matters beyond convenience: the retry
 // pipeline (ProviderObservationGenerator) only treats an error as retryable
 // when it's `instanceof ServerClassifiedProviderError` with `kind`
 // `'rate_limit'`, or `'transient'` (ambiguous: resent only within
@@ -342,17 +347,23 @@ export function resolveServerMaxOutputTokens(): number | undefined {
 //
 // These helpers are internal code, not a published library, and they do change
 // (buildServerGenerationPrompt gained a summary variant and a byte budget in
-// #4029/#4030). `apiVersion` is bumped whenever a helper's contract changes, so
-// a module can refuse to run against helpers it was not written for.
+// #4029/#4030). Purely additive properties keep the current `apiVersion` so
+// existing modules checking `helpers.apiVersion === 1` stay compatible;
+// `apiVersion` is bumped whenever an existing helper's contract changes in a
+// breaking way, so a module can refuse to run against helpers it was not
+// written for.
 export const CUSTOM_PROVIDER_HELPERS_API_VERSION = 1;
 
 export interface CustomServerGenerationProviderHelpers {
-  apiVersion: number;
-  buildServerGenerationPrompt: typeof buildServerGenerationPrompt;
-  ClaudeObservationProvider: typeof ClaudeObservationProvider;
-  ServerClassifiedProviderError: typeof ServerClassifiedProviderError;
+  readonly apiVersion: number;
+  readonly buildServerGenerationPrompt: typeof buildServerGenerationPrompt;
+  readonly ClaudeObservationProvider: typeof ClaudeObservationProvider;
+  readonly GeminiObservationProvider: typeof GeminiObservationProvider;
+  readonly OpenRouterObservationProvider: typeof OpenRouterObservationProvider;
+  readonly OpenAICompatObservationProvider: typeof OpenAICompatObservationProvider;
+  readonly ServerClassifiedProviderError: typeof ServerClassifiedProviderError;
   /** CLAUDE_MEM_SERVER_MAX_OUTPUT_TOKENS, resolved exactly as the built-in providers read it. */
-  maxOutputTokens: number | undefined;
+  readonly maxOutputTokens: number | undefined;
 }
 
 type CustomServerGenerationProviderFactory = (
@@ -407,13 +418,16 @@ export async function loadCustomServerGenerationProvider(): Promise<ServerGenera
     logger.warn('SYSTEM', 'server: CLAUDE_MEM_CUSTOM_PROVIDER_MODULE does not export a createProvider(helpers) factory', { modulePath });
     return null;
   }
-  return factory({
+  return factory(Object.freeze({
     apiVersion: CUSTOM_PROVIDER_HELPERS_API_VERSION,
     buildServerGenerationPrompt,
     ClaudeObservationProvider,
+    GeminiObservationProvider,
+    OpenRouterObservationProvider,
+    OpenAICompatObservationProvider,
     ServerClassifiedProviderError,
     maxOutputTokens: resolveServerMaxOutputTokens(),
-  });
+  }));
 }
 
 /**
@@ -514,26 +528,49 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     return new OpenRouterObservationProvider(opts);
   }
   if (provider === 'openai-compatible') {
-    const preset = resolveOpenAICompatPreset(process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
-    const configuredBaseUrl = (process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim();
-    const baseUrl = configuredBaseUrl || preset.baseUrl;
+    const effective = resolveOpenAICompatEffectiveEndpoint({
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: process.env.CLAUDE_MEM_OPENAI_COMPAT_PROFILES,
+      CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: process.env.CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE,
+      CLAUDE_MEM_OPENAI_COMPAT_PRESET: process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET,
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL,
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL,
+      CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: process.env.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY,
+    });
+    if (effective.warning) logger.warn('SYSTEM', `server: ${effective.warning}`);
+    const preset = effective.preset;
+    const baseUrl = effective.baseUrl;
     if (!baseUrl) {
-      logger.warn('SYSTEM', 'server: openai-compatible provider requires CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or a preset with a base URL');
+      logger.warn('SYSTEM', 'server: openai-compatible provider requires CLAUDE_MEM_OPENAI_COMPAT_BASE_URL, CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE, or a preset with a base URL');
       return null;
     }
     const model =
       (process.env.CLAUDE_MEM_SERVER_MODEL ?? '').trim() ||
-      (process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim() ||
+      effective.model ||
       preset.defaultModel;
     if (!model) {
       logger.warn('SYSTEM', `server: openai-compatible provider (${preset.id}) requires CLAUDE_MEM_SERVER_MODEL or CLAUDE_MEM_OPENAI_COMPAT_MODEL`);
       return null;
     }
-    const requiresApiKey = configuredBaseUrl ? !isLocalEndpointUrl(configuredBaseUrl) : preset.requiresApiKey;
+    const requiresApiKey = effective.hasExplicitBaseUrl ? !isLocalEndpointUrl(baseUrl) : preset.requiresApiKey;
     const configuredKey = (process.env.OPENAI_COMPAT_API_KEY ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim();
+    // Without a profile the server reads only the single key, as it always has.
+    // A profile picks its keyIndexes positions from the single key followed by
+    // the OPENAI_COMPAT_API_KEYS pool.
+    let selectedKeys: string[] = configuredKey ? [configuredKey] : [];
+    if (effective.fromProfile) {
+      const keyPool = buildKeyPool(
+        configuredKey,
+        process.env.OPENAI_COMPAT_API_KEYS ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS ?? '',
+      );
+      const selection = selectProfileKeys(keyPool, effective.keyIndexes);
+      if (selection.problem) {
+        logger.warn('SYSTEM', `server: CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${effective.profileName ?? ''}" ${describeProfileKeySelectionProblem(selection.problem, keyPool.length)}`);
+      }
+      selectedKeys = selection.keys;
+    }
     const apiUrl = resolveChatCompletionsUrl(baseUrl, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' });
-    const [apiKey] = keysForEndpoint(apiUrl, configuredKey ? [configuredKey] : []);
-    if (configuredKey && !apiKey) {
+    const [apiKey] = keysForEndpoint(apiUrl, selectedKeys);
+    if (selectedKeys.length > 0 && !apiKey) {
       logger.warn('SYSTEM', 'server: withholding the OpenAI-compatible key: a cmem.ai memory key (cm_pro_) only goes to the cmem gateway, and the gateway only takes one');
       return null;
     }
@@ -544,11 +581,15 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     const maxOutputTokens = resolveServerMaxOutputTokens();
     const reasoningMode = resolveOpenAICompatReasoning(process.env.CLAUDE_MEM_OPENAI_COMPAT_REASONING);
     const reasoningEffort = resolveOpenAICompatReasoningEffort(process.env.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT);
-    const { extraBody, warning } = parseChatCompletionsExtraBody(
-      process.env.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY,
-      'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
-    );
-    if (warning) logger.warn('SYSTEM', `server: ${warning}`);
+    let extraBody = effective.fromProfile && effective.extraBody ? effective.extraBody : undefined;
+    if (!extraBody) {
+      const parsedExtra = parseChatCompletionsExtraBody(
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY,
+        'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
+      );
+      if (parsedExtra.warning) logger.warn('SYSTEM', `server: ${parsedExtra.warning}`);
+      extraBody = parsedExtra.extraBody;
+    }
     return new OpenAICompatObservationProvider({
       apiKey: apiKey || undefined,
       baseUrl,
@@ -559,7 +600,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
       reasoningOff: preset.reasoningOff,
       reasoningMode,
       reasoningEffort,
-      endpointLabel: preset.label,
+      endpointLabel: effective.profileName ?? preset.label,
     });
   }
   if (provider === 'custom') {

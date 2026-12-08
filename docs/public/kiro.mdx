@@ -44,7 +44,9 @@ Kiro runs hooks only in a trusted workspace, and this includes the global hooks 
 
 The hooks have no `matcher`, so every tool is sent. Use `CLAUDE_MEM_SKIP_TOOLS` to skip tools. On the first prompt of a chat, Kiro fires `UserPromptSubmit` just before `SessionStart`.
 
-Kiro sends its own tool names. Claude-Mem maps the ones that have a Claude Code counterpart (`read_file` to `Read`, `fs_write` to `Write`, `str_replace` to `Edit`, `execute_bash` to `Bash`, `grep_search` to `Grep`, `file_search` to `Glob`, `web_fetch` to `WebFetch`, `remote_web_search` to `WebSearch`). Other tools, including MCP tools (`mcp_<server>_<tool>`) and `execute_pwsh`, keep their Kiro name.
+Kiro sends its own tool names. Claude-Mem maps the ones that have a Claude Code counterpart (`read_file` to `Read`, `fs_write` to `Write`, `str_replace` to `Edit`, `execute_bash` to `Bash`, `grep_search` to `Grep`, `file_search` to `Glob`, `web_fetch` to `WebFetch`, `remote_web_search` to `WebSearch`). `execute_pwsh` keeps its Kiro name.
+
+Kiro's [hook documentation](https://kiro.dev/docs/hooks/types/) describes MCP tool names as sanitized internal tool IDs. For example, Kiro identifies `search` on the installed `claude-mem` server as `mcp_claude_mem_search`. Claude-Mem recognizes these IDs so recall results and explicit memory write results do not feed the observer. MCP tools outside the recognized memory server prefixes keep their Kiro names.
 
 ### Not wired
 

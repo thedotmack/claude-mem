@@ -27,73 +27,141 @@ export class HybridSearchStrategy {
     sessions: SessionSummarySearchResult[];
     usedChroma: boolean;
   }> {
-    const { limit = SEARCH_CONSTANTS.DEFAULT_LIMIT, offset, project, projects, platformSource, dateRange, orderBy, isFolder } = options;
+    const { limit = SEARCH_CONSTANTS.DEFAULT_LIMIT, offset, project, projects, platformSource, dateRange, orderBy, isFolder, hasToolError } = options;
     // The keys SearchManager scopes by, resolved once: the SQLite lookup that
     // decides which rows match the file, the Chroma ranking and the hydration
     // all read the same projects.
     const readKeys = projectReadKeysFor(this.sessionStore, project, projects);
     const projectScope = readKeys.length > 0 ? { projects: readKeys } : {};
-    const filterOptions = { limit, offset, ...projectScope, platformSource, dateRange, orderBy, isFolder };
+    const baseFilters = {
+      ...projectScope, platformSource, dateRange, orderBy, isFolder,
+      ...(hasToolError === true ? { hasToolError: true } : {}),
+    };
 
     logger.debug('SEARCH', 'HybridSearchStrategy: findByFile', { filePath });
 
-    const metadataResults = this.sessionSearch.findByFile(filePath, filterOptions);
-    const sessions = metadataResults.sessions;
-
-    // SQLite already selected the requested date-ordered page. Its rows and
-    // order cannot benefit from semantic ranking, so do not make this lookup
-    // wait for (or fail with) an unrelated embedding service.
-    if (metadataResults.observations.length === 0 || orderBy === 'date_asc' || orderBy === 'date_desc') {
-      return { observations: metadataResults.observations, sessions, usedChroma: false };
+    // SQLite directly serves explicit date-ordered pages without waiting on or
+    // failing with an unrelated embedding service.
+    if (orderBy === 'date_asc' || orderBy === 'date_desc') {
+      const metadataResults = this.sessionSearch.findByFile(filePath, { ...baseFilters, limit, offset });
+      return { observations: metadataResults.observations, sessions: metadataResults.sessions, usedChroma: false };
     }
 
-    const ids = metadataResults.observations.map(obs => obs.id);
+    const isBlankString = (value: unknown): boolean => typeof value === 'string' && value.trim() === '';
+    const requestedLimit = typeof limit === 'boolean' || isBlankString(limit) ? NaN : Number(limit);
+    const requestedOffset = typeof offset === 'boolean' || isBlankString(offset) ? NaN : Number(offset ?? 0);
+    if (!Number.isSafeInteger(requestedLimit) || requestedLimit < 0 || !Number.isSafeInteger(requestedOffset)) {
+      const metadataResults = this.sessionSearch.findByFile(filePath, { ...baseFilters, limit, offset });
+      return { observations: metadataResults.observations, sessions: metadataResults.sessions, usedChroma: false };
+    }
 
-    return await this.rankAndHydrateForFile(filePath, ids, metadataResults.observations, { limit, readKeys, platformSource, orderBy }, sessions);
+    const pageLimit = requestedLimit;
+    const pageOffset = Math.max(0, requestedOffset);
+    if (pageLimit === 0) {
+      return { observations: [], sessions: [], usedChroma: false };
+    }
+
+    // Read only the requested SQLite page up front. Because semantic ranking is
+    // a permutation of the matching observations, an empty observation page at
+    // `pageOffset` means total matching observations <= pageOffset, so no
+    // semantic ordering can populate this page either.
+    const initialPage = this.sessionSearch.findByFile(filePath, { ...baseFilters, limit: pageLimit, offset: pageOffset });
+    const sessions = initialPage.sessions;
+    if (initialPage.observations.length === 0) {
+      return { observations: [], sessions, usedChroma: false };
+    }
+
+    return await this.rankAndHydrateForFile(
+      filePath,
+      initialPage.observations,
+      { pageOffset, pageLimit, readKeys, platformSource, orderBy, baseFilters, hasToolError },
+      sessions,
+    );
   }
 
   private async rankAndHydrateForFile(
     filePath: string,
-    metadataIds: number[],
-    fallbackObservations: ObservationSearchResult[],
-    options: { limit: number; readKeys: string[]; platformSource?: string; orderBy?: StrategySearchOptions['orderBy'] },
+    initialObservations: ObservationSearchResult[],
+    options: {
+      pageOffset: number;
+      pageLimit: number;
+      readKeys: string[];
+      platformSource?: string;
+      orderBy?: StrategySearchOptions['orderBy'];
+      baseFilters: Record<string, unknown>;
+      hasToolError?: boolean;
+    },
     sessions: SessionSummarySearchResult[]
   ): Promise<{ observations: ObservationSearchResult[]; sessions: SessionSummarySearchResult[]; usedChroma: boolean }> {
     const chromaResults = await this.chromaSync.queryChroma(
       filePath,
-      Math.min(metadataIds.length, SEARCH_CONSTANTS.CHROMA_BATCH_SIZE),
-      // Ranks only: the file matches came from SQLite, scoped by the same keys.
+      SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
+      // Ranks across the project scope; SQLite verifies which candidates match the file.
       this.buildObservationWhereFilter(options.readKeys, options.platformSource)
     );
 
-    const rankedIds = this.intersectWithRanking(metadataIds, chromaResults.ids);
+    const initialIds = initialObservations.map(obs => obs.id);
+    const matchedIds = new Set(initialIds);
+    const initialCoversAllMatches = options.pageOffset === 0 && initialObservations.length < options.pageLimit;
+    if (!initialCoversAllMatches && chromaResults.ids.length > 0) {
+      const unseenIds = [...new Set(chromaResults.ids.filter(id => !matchedIds.has(id)))];
+      if (unseenIds.length > 0) {
+        const verified = this.sessionSearch.findByFile(filePath, options.baseFilters, { includeIds: unseenIds });
+        for (const obs of verified.observations) {
+          matchedIds.add(obs.id);
+        }
+      }
+    }
+
+    const rankedIds = this.intersectWithRanking(matchedIds, chromaResults.ids);
 
     if (rankedIds.length > 0) {
-      const rankedSet = new Set(rankedIds);
-      for (const id of metadataIds) {
-        if (!rankedSet.has(id)) {
-          rankedSet.add(id);
-          rankedIds.push(id);
+      const pageEnd = options.pageOffset + options.pageLimit;
+      const rankedPageIds = rankedIds.slice(options.pageOffset, pageEnd);
+      const remainingLimit = options.pageLimit - rankedPageIds.length;
+      const pageIds = [...rankedPageIds];
+
+      if (remainingLimit > 0) {
+        if (options.pageOffset === 0) {
+          const seen = new Set(rankedIds);
+          for (const id of initialIds) {
+            if (!seen.has(id)) {
+              seen.add(id);
+              pageIds.push(id);
+              if (pageIds.length === options.pageLimit) break;
+            }
+          }
+        } else {
+          const unrankedOffset = Math.max(0, options.pageOffset - rankedIds.length);
+          const unrankedPage = this.sessionSearch.findByFile(
+            filePath,
+            { ...options.baseFilters, limit: remainingLimit, offset: unrankedOffset },
+            { excludeIds: rankedIds },
+          );
+          pageIds.push(...unrankedPage.observations.map(obs => obs.id));
         }
       }
 
-      const dateOrder = options.orderBy === 'date_asc' || options.orderBy === 'date_desc' ? options.orderBy : undefined;
-      const observations = this.sessionStore.getObservationsByIds(rankedIds, {
-        orderBy: dateOrder ?? 'relevance',
-        limit: options.limit,
-        ...(options.readKeys.length > 0 ? { projects: options.readKeys } : {}),
-        platformSource: options.platformSource
-      });
-      if (!dateOrder) {
-        const rankById = new Map(rankedIds.map((id, index) => [id, index]));
-        observations.sort((a, b) => (rankById.get(a.id) ?? -1) - (rankById.get(b.id) ?? -1));
+      if (pageIds.length === 0) {
+        return { observations: [], sessions, usedChroma: true };
       }
+
+      const observations = this.sessionStore.getObservationsByIds(pageIds, {
+        orderBy: 'relevance',
+        limit: options.pageLimit,
+        ...(options.readKeys.length > 0 ? { projects: options.readKeys } : {}),
+        platformSource: options.platformSource,
+        ...(options.hasToolError === true ? { hasToolError: true } : {}),
+        omitMetadata: true
+      });
+      const rankById = new Map(pageIds.map((id, index) => [id, index]));
+      observations.sort((a, b) => (rankById.get(a.id) ?? -1) - (rankById.get(b.id) ?? -1));
 
       return { observations, sessions, usedChroma: true };
     }
 
     return {
-      observations: this.sortMetadataFallback(fallbackObservations, options.limit, options.orderBy),
+      observations: this.sortMetadataFallback(initialObservations, options.pageLimit, options.orderBy),
       sessions,
       usedChroma: false
     };
@@ -126,13 +194,12 @@ export class HybridSearchStrategy {
     return filters.length === 1 ? filters[0] : { $and: filters };
   }
 
-  private intersectWithRanking(metadataIds: number[], chromaIds: number[]): number[] {
-    const metadataSet = new Set(metadataIds);
+  private intersectWithRanking(matchedIds: ReadonlySet<number>, chromaIds: number[]): number[] {
     const rankedIds: number[] = [];
     const seen = new Set<number>();
 
     for (const chromaId of chromaIds) {
-      if (metadataSet.has(chromaId) && !seen.has(chromaId)) {
+      if (matchedIds.has(chromaId) && !seen.has(chromaId)) {
         seen.add(chromaId);
         rankedIds.push(chromaId);
       }
