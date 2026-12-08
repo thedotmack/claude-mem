@@ -3378,19 +3378,21 @@ async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudS
   const setupFlowId = readSetupTelemetryContext()?.setup_flow_id;
   const pairing = await startInstallerOAuthPairing({ setupFlowId, cloudSyncOffer });
   if (!pairing) {
-    await captureCliEvent('installer_oauth_start_failed', {
+    const failureTelemetry = captureCliEvent('installer_oauth_start_failed', {
       version,
       outcome: lastOAuthStartFailure() ?? 'network',
       interactive: isInteractive,
       phase: 'enrollment',
     });
+    // A device failure must not delay the account-first recovery link.
+    if (cloudSyncOffer === 'cloud_sync_monthly') void failureTelemetry.catch(() => {});
+    else await failureTelemetry;
     spinner?.stop(styleText('red', `Could not start the ${product} sign-in.`));
     if (cloudSyncOffer === 'cloud_sync_monthly') {
       const trialUrl = independentCloudSyncTrialUrl(
         resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? setupFlowId : undefined,
       );
       log.info(`Start your free Cloud Sync trial independently: ${trialUrl}`);
-      openBrowser(trialUrl);
       throw new Error('This computer could not connect yet. Your free trial can start in the browser without a device code. Reopen Cloud Sync setup when you are ready to connect.');
     }
     throw new Error(lastOAuthStartErrorMessage()

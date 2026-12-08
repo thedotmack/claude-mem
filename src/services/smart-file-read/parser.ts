@@ -776,6 +776,10 @@ function extractSignatureFromLines(lines: string[], startRow: number, endRow: nu
 // private field or a shebang.
 const HASH_COMMENT_LANGUAGES = new Set(["python", "ruby", "bash", "php", "toml", "yaml"]);
 
+function isHashComment(trimmed: string, row: number, language: string): boolean {
+  return HASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("#") && !(row === 0 && trimmed.startsWith("#!"));
+}
+
 // Languages whose decorators sit above the captured declaration. Java, Kotlin,
 // Swift and Scala annotations belong to the declaration itself; a Ruby `@` line
 // assigns an instance or class variable and a CSS one is an at-rule.
@@ -808,7 +812,7 @@ function findCommentAbove(lines: string[], startRow: number, language: string): 
     }
     if (trimmed.startsWith("/**") || trimmed.startsWith("*") || trimmed.startsWith("*/") ||
         trimmed.startsWith("//") || trimmed.startsWith("///") || trimmed.startsWith("//!") ||
-        (HASH_COMMENT_LANGUAGES.has(language) && trimmed.startsWith("#") && !(i === 0 && trimmed.startsWith("#!"))) ||
+        isHashComment(trimmed, i, language) ||
         (DECORATOR_LANGUAGES.has(language) && trimmed.startsWith("@"))) {
       commentLines.unshift(lines[i]);
       foundComment = true;
@@ -1928,12 +1932,25 @@ export function unfoldSymbol(content: string, filePath: string, symbolName: stri
     // another declaration does not precede it on the same line.
     if (!Buffer.from(lines[start]).subarray(0, startCol).toString().trim()) {
       startCol = 0;
+      // As in findCommentAbove, every line inside a /* ... */ block is comment
+      // text, whatever it starts with. A block opened after code on the same
+      // line ends the scan below that line, so the code stays out.
+      let inBlockComment = false;
       if (includeComments) for (let i = start - 1; i >= 0; i--) {
         const trimmed = lines[i].trim();
+        if (inBlockComment) {
+          if (!trimmed.startsWith("/*") && !trimmed.startsWith("*") && trimmed.includes("/*")) break;
+          start = i;
+          if (trimmed.startsWith("/*")) inBlockComment = false;
+          continue;
+        }
         if (trimmed === "" || trimmed.startsWith("*") || trimmed.startsWith("/**") ||
             trimmed.startsWith("///") || trimmed.startsWith("//") ||
-            (file.language !== "rust" && trimmed.startsWith("#")) || trimmed.startsWith("@") || trimmed === "*/") start = i;
-        else break;
+            isHashComment(trimmed, i, file.language) || trimmed.startsWith("@") || trimmed === "*/") {
+          start = i;
+          if (trimmed.endsWith("*/") && !trimmed.startsWith("/*") &&
+              !trimmed.startsWith("//") && !trimmed.startsWith("#")) inBlockComment = true;
+        } else break;
       }
     }
     const captured = captureLines(lines, { ...range, startRow: start, startCol });
