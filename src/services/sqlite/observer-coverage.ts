@@ -259,6 +259,8 @@ export function inspectSessionObserverCoverage(
     contentSessionId: string;
     fromPrompt?: number;
     toPrompt?: number;
+    project?: string;
+    sinceEpochMs?: number;
     limit?: number;
     nowMs?: number;
     inFlightToolUseIds?: ReadonlySet<string>;
@@ -296,6 +298,14 @@ export function inspectSessionObserverCoverage(
   if (query.toPrompt !== undefined) {
     clauses.push('t.prompt_number <= ?');
     params.push(query.toPrompt);
+  }
+  if (query.project) {
+    clauses.push('t.project = ?');
+    params.push(query.project);
+  }
+  if (query.sinceEpochMs !== undefined) {
+    clauses.push('t.created_at_epoch >= ?');
+    params.push(query.sinceEpochMs);
   }
 
   const sql = hasSdkSessions
@@ -420,9 +430,12 @@ export function summarizeObserverGaps(
   let truncated = false;
 
   for (const s of sessionRows) {
+    // The filters that chose this session also choose the rows counted in it.
     const report = inspectSessionObserverCoverage(db, settings, {
       platformSource: s.platform_source,
       contentSessionId: s.content_session_id,
+      ...(query.project ? { project: query.project } : {}),
+      ...(query.sinceEpochMs !== undefined ? { sinceEpochMs: query.sinceEpochMs } : {}),
       nowMs,
       inFlightToolUseIds: query.inFlightToolUseIds,
     });

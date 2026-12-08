@@ -420,6 +420,17 @@ export class CorpusRoutes extends BaseRouteHandler {
     usage: CorpusUsageInput,
   ): Promise<CorpusOutcome> {
     const { name, description, project, types, concepts, files, query, limit } = body;
+    // The worker holds the per-name operation lock through the builder's write.
+    if (this.corpusStore.exists(name)) {
+      return {
+        status: 409,
+        body: {
+          code: 'CORPUS_ALREADY_EXISTS',
+          error: `Corpus "${name}" already exists`,
+          fix: 'Use rebuild_corpus to refresh the corpus with its saved filter, or choose a new name.',
+        },
+      };
+    }
 
     const filter: CorpusFilter = {};
     if (project) filter.project = project;
