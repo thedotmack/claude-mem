@@ -64,6 +64,8 @@ const settingsPath = join(data, 'settings.json');
 const statePath = join(data, 'setup-state.json');
 const sessionPath = join(data, 'setup-session.json');
 const intentCredentialsPath = join(data, 'intent-install.json');
+const providerMarkerPath = join(data, 'installer-provider.json');
+const agentRecordPath = join(data, 'installed-agents.json');
 const intentCredentials = { install_id: '1'.repeat(32), intent_token: '2'.repeat(64) };
 // The worker is managed "externally" so the installer never tries to stop it: the fixture owns its lifecycle.
 const baseSettings = { CLAUDE_MEM_WORKER_PORT: String(port), CLAUDE_MEM_WORKER_AUTOSTART: 'false' };
@@ -259,6 +261,7 @@ beforeEach(async () => {
   rmSync(statePath, { force: true });
   rmSync(sessionPath, { force: true });
   rmSync(intentCredentialsPath, { force: true });
+  rmSync(providerMarkerPath, { force: true });
   writeFileSync(settingsPath, JSON.stringify(baseSettings, null, 2));
   lines.length = 0; questions.length = 0; ranTasks.length = 0; offeredTasks.length = 0; opened.length = 0;
   textAnswers.length = 0; questionsAtOpen.length = 0; signupRequests.length = 0;
@@ -471,6 +474,37 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(existsSync(sessionPath)).toBe(false);
     expect(ranTasks).toContain('Claude Code: registering plugin');
     expect(unexpected).toEqual([]);
+    // The At Home branch set the provider, so it is recorded as chosen.
+    expect(JSON.parse(readFileSync(providerMarkerPath, 'utf8'))).toEqual({ provider: 'claude' });
+  });
+
+  it('keeps a recorded agent the setup page could not show as installed connected, not turned off', async () => {
+    // Cursor is detected by ~/.cursor, which this machine no longer has.
+    writeFileSync(agentRecordPath, JSON.stringify({ connected: ['claude-code', 'cursor'], detected: ['claude-code', 'cursor'] }));
+    try {
+      const install = runInstallCommand({});
+      await waitForStage('waiting-for-choice');
+      await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+      await waitForStage('home-ready');
+      await browserPost('/api/setup/complete', {});
+      await install;
+      expect(JSON.parse(readFileSync(agentRecordPath, 'utf8')).connected).toEqual(['claude-code', 'cursor']);
+    } finally { rmSync(agentRecordPath, { force: true }); }
+  });
+
+  it('On The Go: a run that ends with the checkout abandoned does not record the provider as chosen', async () => {
+    // A settings file whose provider is the default one, as a defaults file has.
+    writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, CLAUDE_MEM_PROVIDER: 'claude' }, null, 2));
+    writeFileSync(intentCredentialsPath, JSON.stringify(intentCredentials), { mode: 0o600 });
+    const install = runInstallCommand({});
+    await waitForStage('waiting-for-choice');
+    await browserPost('/api/setup/choice', { branch: 'go', memoryBilling: 'hosted' });
+    await waitForStage('go-awaiting-checkout');
+    // The checkout is never paid; setup is marked finished elsewhere (another run, or by hand), ending this one.
+    writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, 'utf8')), status: 'complete', completedAt: 'later' }));
+    await install;
+    expect(readSettings().CLAUDE_MEM_PROVIDER).toBe('claude');
+    expect(existsSync(providerMarkerPath)).toBe(false);
   });
 
   it('clears an interrupted GUI hand-off before the worker starts', async () => {

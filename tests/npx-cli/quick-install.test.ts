@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,8 @@ import {
   savedProviderChoice,
   writeConfirmedProvider,
   hasSavedAccountSettings,
+  recordedAgentGone,
+  undetectedRecordedAgents,
   notConnectingMissingLine,
   alsoConnectingLine,
   nextAgentRecord,
@@ -32,7 +34,9 @@ const IDES: IDEInfo[] = [
   { id: 'claude-code', label: 'Claude Code', detected: true },
   { id: 'cursor', label: 'Cursor', detected: true },
   { id: 'codex', label: 'Codex', detected: true },
-  { id: 'gemini-cli', label: 'Gemini CLI', detected: false },
+  { id: 'windsurf', label: 'Windsurf', detected: false },
+  // Detected through PATH only: never read as uninstalled.
+  { id: 'copilot-cli', label: 'Copilot CLI', detected: false },
 ];
 
 describe('quickInstallEnabled', () => {
@@ -93,24 +97,25 @@ describe('quickInstallAgents', () => {
   });
 
   it('does not set up a recorded agent that is no longer installed, and names it instead', () => {
-    const record = { connected: ['claude-code', 'gemini-cli', 'retired-agent'], detected: ['gemini-cli', 'retired-agent', 'claude-code', 'cursor', 'codex'] };
+    const record = { connected: ['claude-code', 'windsurf', 'retired-agent'], detected: ['windsurf', 'retired-agent', 'claude-code', 'cursor', 'codex'] };
     expect(quickInstallAgents(IDES, { alreadyInstalled: true, record }))
-      .toEqual({ agents: ['claude-code'], added: [], missing: ['gemini-cli'], fallback: false, needsPicker: false });
-    expect(notConnectingMissingLine(['Gemini CLI'])).toContain('Skipping Gemini CLI: no longer installed');
+      .toEqual({ agents: ['claude-code'], added: [], missing: ['windsurf'], fallback: false, needsPicker: false });
+    expect(notConnectingMissingLine(['Gemini CLI'])).toBe('Skipping Gemini CLI: no longer installed. It reconnects when you install it again and rerun this installer.');
+    expect(notConnectingMissingLine(['Cursor', 'Windsurf'])).toBe('Skipping Cursor and Windsurf: no longer installed. They reconnect when you install them again and rerun this installer.');
   });
 
-  it('does not report Claude Code as skipped when the fallback connects it', () => {
+  it('keeps a recorded Claude Code, detected only through PATH, and does not report it as skipped', () => {
     const nothingInstalled = IDES.map(ide => ({ ...ide, detected: false }));
-    const record = { connected: ['claude-code', 'gemini-cli'], detected: ['claude-code', 'gemini-cli'] };
+    const record = { connected: ['claude-code', 'windsurf'], detected: ['claude-code', 'windsurf'] };
     expect(quickInstallAgents(nothingInstalled, { alreadyInstalled: true, record }))
-      .toEqual({ agents: ['claude-code'], added: [], missing: ['gemini-cli'], fallback: true, needsPicker: false });
+      .toEqual({ agents: ['claude-code'], added: [], missing: ['windsurf'], fallback: false, needsPicker: false });
   });
 
   it('falls through to the default when every recorded agent is uninstalled', () => {
     const nothingInstalled = IDES.map(ide => ({ ...ide, detected: false }));
-    const record = { connected: ['gemini-cli'], detected: ['gemini-cli'] };
+    const record = { connected: ['windsurf'], detected: ['windsurf'] };
     expect(quickInstallAgents(nothingInstalled, { alreadyInstalled: true, record }))
-      .toEqual({ agents: ['claude-code'], added: [], missing: ['gemini-cli'], fallback: true, needsPicker: false });
+      .toEqual({ agents: ['claude-code'], added: [], missing: ['windsurf'], fallback: true, needsPicker: false });
   });
 
   it('never falls back to a turned-off agent when everything recorded is gone', () => {
@@ -118,9 +123,22 @@ describe('quickInstallAgents', () => {
     const record = { connected: ['retired-agent'], detected: ['retired-agent', 'cursor'] };
     expect(quickInstallAgents(onlyCursor, { alreadyInstalled: true, record }))
       .toEqual({ agents: ['claude-code'], added: [], missing: [], fallback: true, needsPicker: false });
-    // With Claude Code turned off too, there is nothing safe to pick: ask.
+    // With Claude Code turned off too and nothing recorded to name, there is nothing safe to pick: ask.
     const claudeOff = { connected: ['retired-agent'], detected: ['retired-agent', 'cursor', 'claude-code'] };
     expect(quickInstallAgents(onlyCursor, { alreadyInstalled: true, record: claudeOff }).needsPicker).toBe(true);
+  });
+
+  it('connects nothing and names the gone agents, with no picker, when they are all gone and Claude Code is off', () => {
+    const onlyCursor = IDES.map(ide => ({ ...ide, detected: ide.id === 'cursor' }));
+    const record = { connected: ['windsurf'], detected: ['windsurf', 'cursor', 'claude-code'] };
+    expect(quickInstallAgents(onlyCursor, { alreadyInstalled: true, record }))
+      .toEqual({ agents: [], added: [], missing: ['windsurf'], fallback: false, needsPicker: false });
+  });
+
+  it('keeps and refreshes a recorded agent detected only through PATH, even when not detected now', () => {
+    const record = { connected: ['claude-code', 'copilot-cli'], detected: ['claude-code', 'copilot-cli', 'cursor', 'codex'] };
+    expect(quickInstallAgents(IDES, { alreadyInstalled: true, record }))
+      .toEqual({ agents: ['claude-code', 'copilot-cli'], added: [], missing: [], fallback: false, needsPicker: false });
   });
 
   it('honors the record when the plugin files are gone (uninstall, deleted clone)', () => {
@@ -135,19 +153,30 @@ describe('quickInstallAgents', () => {
 });
 
 describe('agent refresh for update and non-interactive runs', () => {
-  it('refreshes only recorded agents still installed, and keeps the rest as missing', () => {
-    expect(recordedAgentRefresh({ recorded: ['cursor', 'codex', 'cursor'], installedNow: new Set(['cursor']), openCodeInstalled: false }))
-      .toEqual({ agents: ['cursor'], missing: ['codex'], guessed: false });
+  it('refreshes recorded agents, leaving out only those whose own folder is gone, and drops unknown ids', () => {
+    expect(recordedAgentRefresh({ recorded: ['cursor', 'windsurf', 'cursor', 'retired-agent'], ides: IDES, openCodeInstalled: false }))
+      .toEqual({ agents: ['cursor'], missing: ['windsurf'], guessed: false });
   });
 
   it('always keeps Claude Code, whose step only registers the shared plugin', () => {
-    expect(recordedAgentRefresh({ recorded: ['claude-code'], installedNow: new Set(), openCodeInstalled: false }))
+    const nothing = IDES.map(ide => ({ ...ide, detected: false }));
+    expect(recordedAgentRefresh({ recorded: ['claude-code'], ides: nothing, openCodeInstalled: false }))
       .toEqual({ agents: ['claude-code'], missing: [], guessed: false });
   });
 
-  it('falls back to the guessed refresh when nothing recorded is installed, marked as a guess', () => {
-    expect(recordedAgentRefresh({ recorded: ['codex'], installedNow: new Set(), openCodeInstalled: true }))
-      .toEqual({ agents: ['claude-code', 'opencode'], missing: ['codex'], guessed: true });
+  it('keeps agents detected through PATH or another agent, which a thin auto-update PATH can hide', () => {
+    expect(recordedAgentRefresh({ recorded: ['copilot-cli'], ides: IDES, openCodeInstalled: false }))
+      .toEqual({ agents: ['copilot-cli'], missing: [], guessed: false });
+  });
+
+  it('refreshes nothing, with no Claude Code guess, when every recorded agent is gone', () => {
+    expect(recordedAgentRefresh({ recorded: ['windsurf'], ides: IDES, openCodeInstalled: true }))
+      .toEqual({ agents: [], missing: ['windsurf'], guessed: false });
+  });
+
+  it('uses the guessed refresh only when nothing known is recorded, marked as a guess', () => {
+    expect(recordedAgentRefresh({ recorded: ['retired-agent'], ides: IDES, openCodeInstalled: true }))
+      .toEqual({ agents: ['claude-code', 'opencode'], missing: [], guessed: true });
   });
 
   it('marks the non-interactive default as a guess, so it is never recorded as connected', () => {
@@ -155,6 +184,37 @@ describe('agent refresh for update and non-interactive runs', () => {
     expect(refresh).toEqual({ agents: ['claude-code'], missing: [], guessed: true });
     const prior = { connected: ['cursor'], detected: ['cursor', 'claude-code'] };
     expect(agentRecordToWrite({ prior, selected: refresh.agents, missing: refresh.missing, detected: [], offered: false, guessed: refresh.guessed })).toBeNull();
+  });
+});
+
+describe('recordedAgentGone', () => {
+  it('counts an agent gone only when its own folder is', () => {
+    expect(recordedAgentGone('windsurf', IDES)).toBe(true);
+    expect(recordedAgentGone('cursor', IDES)).toBe(false);
+    // PATH-only, the shared Claude Code plugin, and agents the catalog does not know are never gone.
+    expect(recordedAgentGone('copilot-cli', IDES)).toBe(false);
+    expect(recordedAgentGone('claude-code', IDES.map(ide => ({ ...ide, detected: false })))).toBe(false);
+    expect(recordedAgentGone('retired-agent', IDES)).toBe(false);
+  });
+
+  it('checks Copilot in VS Code by its own folder, not its detection, which the Copilot CLI hides', () => {
+    const home = mkdtempSync(join(tmpdir(), 'quick-install-copilot-'));
+    try {
+      const vscode: IDEInfo[] = [{ id: 'copilot-vscode', label: 'Copilot in VS Code', detected: false }];
+      expect(recordedAgentGone('copilot-vscode', vscode, { home, env: {} })).toBe(true);
+      mkdirSync(join(home, '.copilot'));
+      expect(recordedAgentGone('copilot-vscode', vscode, { home, env: {} })).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('undetectedRecordedAgents', () => {
+  it('keeps recorded agents the picker or setup page could not show as installed', () => {
+    const prior = { connected: ['claude-code', 'windsurf', 'cursor'], detected: ['claude-code', 'windsurf', 'cursor'] };
+    expect(undetectedRecordedAgents(prior, IDES, ['claude-code'])).toEqual(['windsurf']);
+    expect(undetectedRecordedAgents(null, IDES, ['claude-code'])).toEqual([]);
   });
 });
 
@@ -169,6 +229,11 @@ describe('saved provider choice', () => {
     expect(savedProviderChoice({ ...defaults, fileProvider: 'claude', confirmedProvider: null })).toBeNull();
     expect(savedProviderChoice({ ...defaults, fileProvider: 'claude', confirmedProvider: 'gemini' })).toBeNull();
     expect(savedProviderChoice({ ...defaults, fileProvider: null, confirmedProvider: 'claude' })).toBeNull();
+  });
+
+  it('counts the default provider on an installed machine whose settings hold an account (pre-marker installs)', () => {
+    expect(savedProviderChoice({ ...defaults, fileProvider: 'claude', confirmedProvider: null, accountInstalled: true })).toBe('claude');
+    expect(savedProviderChoice({ ...defaults, fileProvider: 'claude', confirmedProvider: null, accountInstalled: false })).toBeNull();
   });
 
   it('counts the default provider once the installer recorded finishing it', () => {
@@ -206,8 +271,8 @@ describe('agent record', () => {
   });
 
   it('records an offered choice exactly and keeps uninstalled agents connected', () => {
-    expect(agentRecordToWrite({ ...run, offered: true, missing: ['gemini-cli'] }))
-      .toEqual({ connected: ['claude-code', 'gemini-cli'], detected: ['claude-code', 'cursor', 'gemini-cli'] });
+    expect(agentRecordToWrite({ ...run, offered: true, missing: ['windsurf'] }))
+      .toEqual({ connected: ['claude-code', 'windsurf'], detected: ['claude-code', 'cursor', 'windsurf'] });
   });
 
   it('records a full choice exactly, so a left-out agent reads as turned off', () => {
@@ -264,6 +329,17 @@ describe('hasSavedAccountSettings', () => {
     expect(hasSavedAccountSettings({ CLAUDE_MEM_CLOUD_SYNC_TOKEN: '' , CLAUDE_MEM_MODEL: 'haiku' })).toBe(false);
     expect(hasSavedAccountSettings({ CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'token' })).toBe(true);
     expect(hasSavedAccountSettings({ CLAUDE_MEM_PRO_MEMORY_KEY: 'cm_pro_x' })).toBe(true);
+    expect(hasSavedAccountSettings({ CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'device' })).toBe(true);
+  });
+
+  it('does not count a defaults file, whose other sync settings are not empty', () => {
+    expect(hasSavedAccountSettings({
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: '', CLAUDE_MEM_CLOUD_SYNC_USER_ID: '', CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',
+      CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '', CLAUDE_MEM_PRO_MEMORY_KEY: '',
+      CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: 'laptop', CLAUDE_MEM_CLOUD_SYNC_WS: 'true', CLAUDE_MEM_CLOUD_SYNC_KEEP_PULLING: 'false',
+      CLAUDE_MEM_CLOUD_SYNC_CONTENT_BATCH_SIZE: '40', CLAUDE_MEM_CLOUD_SYNC_REQUEST_TIMEOUT_MS: '90000',
+      CLAUDE_MEM_PRO_MEMORY_BASE_URL: 'https://x.test',
+    })).toBe(false);
   });
 });
 

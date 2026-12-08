@@ -23,6 +23,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveDataDir } from '../../shared/paths.js';
 import type { IDEInfo } from '../commands/ide-detection.js';
@@ -148,6 +149,48 @@ export function agentRecordFromSetup(install: {
   return { connected: [...new Set(connected)], detected: agents.filter(agent => agent.detected).map(agent => agent.id) };
 }
 
+/**
+ * Agents whose detection is their own install marker or config folder and nothing else, so "not detected" means
+ * that folder is gone. Every other agent's detection depends on PATH (which an auto-update or agent shell may trim)
+ * or on another agent, so it is never read as uninstalled.
+ */
+const OWN_MARKER_AGENTS = new Set([
+  'openclaw', 'windsurf', 'codex-cli', 't3code', 'zcode', 'kiro', 'muse-code', 'cursor', 'roo-code',
+]);
+
+/**
+ * Whether a recorded agent is definitely uninstalled: its own install marker or config folder is gone. Agents
+ * detected through PATH or another agent, and agents with no reliable marker, are never counted as gone: they are
+ * kept and refreshed. Copilot in VS Code is reported undetected whenever the Copilot CLI is on PATH (they share
+ * ~/.copilot), so its own folder is checked instead of its detection.
+ */
+export function recordedAgentGone(
+  id: string,
+  ides: readonly IDEInfo[],
+  input: { home?: string; env?: NodeJS.ProcessEnv } = {},
+): boolean {
+  if (id === 'copilot-vscode') {
+    const env = input.env ?? process.env;
+    return !existsSync(env.COPILOT_HOME || join(input.home ?? homedir(), '.copilot'));
+  }
+  if (!OWN_MARKER_AGENTS.has(id)) return false;
+  const ide = ides.find(candidate => candidate.id === id);
+  return ide !== undefined && !ide.detected;
+}
+
+/**
+ * Recorded as connected, not detected now, and not chosen this run: an agent the picker or setup page could not
+ * offer as installed. It stays in the record's connected list so it is not read as turned off.
+ */
+export function undetectedRecordedAgents(
+  prior: AgentRecord | null,
+  agents: ReadonlyArray<{ id: string; detected: boolean }>,
+  selected: readonly string[],
+): string[] {
+  if (!prior) return [];
+  return prior.connected.filter(id => !selected.includes(id) && agents.some(agent => agent.id === id && !agent.detected));
+}
+
 export interface QuickAgentSelection {
   /** Agent ids to connect, in detection order (kept agents first on a reinstall). */
   agents: string[];
@@ -167,14 +210,16 @@ export interface QuickAgentSelection {
 /**
  * The agents a quick install connects.
  * - A record exists (whether or not the plugin files are still in place, e.g. after an uninstall or a deleted
- *   clone): what it connected, plus agents detected now that it never saw. An agent it saw and did not connect
- *   is turned off and is never connected again here, not even as a fallback.
+ *   clone): what it connected, minus agents definitely uninstalled since (recordedAgentGone), plus agents detected
+ *   now that it never saw. An agent it saw and did not connect is turned off and is never connected again here,
+ *   not even as a fallback. When every recorded agent is gone and Claude Code is turned off, nothing is connected:
+ *   the gone agents are named instead of showing a picker with nothing ticked.
  * - No record, existing install: needsPicker, because "turned off" cannot be told apart from "new".
  * - No record, fresh install: every detected agent; with none detected, Claude Code (the picker's own fallback).
  */
 export function quickInstallAgents(
   ides: IDEInfo[],
-  input: { alreadyInstalled: boolean; record: AgentRecord | null },
+  input: { alreadyInstalled: boolean; record: AgentRecord | null; home?: string; env?: NodeJS.ProcessEnv },
 ): QuickAgentSelection {
   const known = new Set(ides.map(ide => ide.id));
   const detected = ides.filter(ide => ide.detected).map(ide => ide.id);
@@ -183,16 +228,17 @@ export function quickInstallAgents(
   const { record } = input;
   if (record) {
     const turnedOff = new Set(record.detected.filter(id => !record.connected.includes(id)));
-    // Only agents still installed are set up again; one uninstalled since is named and left for a later run.
-    const kept = record.connected.filter(id => detectedNow.has(id));
-    const missing = record.connected.filter(id => known.has(id) && !detectedNow.has(id));
+    // Agents still installed are set up again; one definitely uninstalled since is named and left for a later run.
+    const recorded = record.connected.filter(id => known.has(id));
+    const missing = recorded.filter(id => recordedAgentGone(id, ides, input));
+    const kept = recorded.filter(id => !missing.includes(id));
     const seen = new Set([...record.detected, ...record.connected]);
     const added = detected.filter(id => !seen.has(id));
     const agents = [...new Set([...kept, ...added])];
     if (agents.length) return { agents, added: kept.length ? added : [], missing, fallback: false, needsPicker: false };
     // Nothing recorded is installed now and nothing new is here. Claude Code is the fallback unless it was turned
     // off; then there is nothing safe to pick, so ask.
-    if (turnedOff.has('claude-code')) return { ...none, missing, needsPicker: true };
+    if (turnedOff.has('claude-code')) return { ...none, missing, needsPicker: missing.length === 0 };
     // Claude Code is being connected, so it is not also reported as skipped.
     return { agents: ['claude-code'], added: [], missing: missing.filter(id => id !== 'claude-code'), fallback: true, needsPicker: false };
   }
@@ -202,18 +248,31 @@ export function quickInstallAgents(
 }
 
 export function notConnectingMissingLine(labels: readonly string[]): string {
-  return `Skipping ${formatAgentList(labels)}: no longer installed. It reconnects when you install it again and rerun this installer.`;
+  const reconnect = labels.length === 1 ? 'It reconnects' : 'They reconnect';
+  return `Skipping ${formatAgentList(labels)}: no longer installed. ${reconnect} when you install ${labels.length === 1 ? 'it' : 'them'} again and rerun this installer.`;
 }
+
+/** Settings only an account connection writes. Other CLOUD_SYNC_* keys have non-empty defaults. */
+const ACCOUNT_SETTING_KEYS = [
+  'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
+  'CLAUDE_MEM_CLOUD_SYNC_USER_ID',
+  'CLAUDE_MEM_CLOUD_SYNC_HUB_URL',
+  'CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID',
+  'CLAUDE_MEM_PRO_MEMORY_KEY',
+] as const;
 
 /**
  * Whether saved settings show an earlier claude-mem setup even with the plugin files gone: a Cloud Sync
  * connection or a CMEM Pro memory key. Such a machine is never treated as fresh, so the Claude default
  * (which turns off sync and blanks the Pro settings) is never applied to it without asking.
+ * `settings` must be the file as written, not merged with defaults; only the account keys count, and only
+ * when non-empty, so a plain defaults file (device name, WS, batch size…) does not.
  */
 export function hasSavedAccountSettings(settings: Record<string, unknown>): boolean {
-  return Object.entries(settings).some(([key, value]) =>
-    (key.startsWith('CLAUDE_MEM_CLOUD_SYNC_') || key.startsWith('CLAUDE_MEM_PRO_MEMORY_'))
-    && typeof value === 'string' && value.trim().length > 0);
+  return ACCOUNT_SETTING_KEYS.some(key => {
+    const value = settings[key];
+    return typeof value === 'string' && value.trim().length > 0;
+  });
 }
 
 /** A list of agents to set up, and whether it is a guess rather than a recorded choice. */
@@ -234,19 +293,24 @@ export function guessedAgentRefresh(openCodeInstalled: boolean, missing: string[
 }
 
 /**
- * What `update` refreshes: the recorded agents still installed. One uninstalled since is left out and reported as
- * missing (it stays in the record). Claude Code is exempt: its step only registers the shared plugin, never fails
- * on a missing binary, and an auto-update shell may not have `claude` on PATH. Nothing left: the guessed refresh.
+ * What `update` refreshes: the recorded agents, minus those definitely uninstalled (recordedAgentGone), which are
+ * reported as missing and stay in the record. Claude Code and agents detected through PATH or another agent are
+ * always kept: an auto-update shell may trim PATH. Ids the catalog does not know are dropped.
+ * A record whose agents are all gone refreshes nothing: it is a choice, so the Claude Code guess is not used.
+ * Only with no known recorded agent at all is it the guessed refresh.
  */
 export function recordedAgentRefresh(input: {
   recorded: readonly string[];
-  installedNow: ReadonlySet<string>;
+  ides: readonly IDEInfo[];
   openCodeInstalled: boolean;
+  home?: string;
+  env?: NodeJS.ProcessEnv;
 }): AgentRefresh {
-  const recorded = [...new Set(input.recorded)];
-  const agents = recorded.filter(id => id === 'claude-code' || input.installedNow.has(id));
-  const missing = recorded.filter(id => !agents.includes(id));
-  return agents.length ? { agents, missing, guessed: false } : guessedAgentRefresh(input.openCodeInstalled, missing);
+  const known = new Set(input.ides.map(ide => ide.id));
+  const recorded = [...new Set(input.recorded)].filter(id => known.has(id));
+  if (!recorded.length) return guessedAgentRefresh(input.openCodeInstalled);
+  const missing = recorded.filter(id => recordedAgentGone(id, input.ides, input));
+  return { agents: recorded.filter(id => !missing.includes(id)), missing, guessed: false };
 }
 
 export function alsoConnectingLine(labels: readonly string[]): string {
@@ -316,9 +380,16 @@ export function savedProviderChoice(input: {
   fileProvider: string | null;
   confirmedProvider: string | null;
   defaultProvider: string;
+  /**
+   * An existing install whose settings file holds a Cloud Sync or CMEM Pro account (hasSavedAccountSettings).
+   * A defaults file never has those, so its default provider is a real choice, made before the marker existed.
+   * Asking again would let the Claude answer blank that account.
+   */
+  accountInstalled?: boolean;
 }): string | null {
   if (!input.fileProvider) return null;
   if (input.fileProvider !== input.defaultProvider) return input.fileProvider;
+  if (input.accountInstalled) return input.fileProvider;
   return input.confirmedProvider === input.fileProvider ? input.fileProvider : null;
 }
 
