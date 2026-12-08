@@ -495,9 +495,10 @@ describe('SettingsDefaultsManager', () => {
       });
     });
 
-    // Older installs had the dated Haiku 4.5 id written in by the default or the
-    // installer. Model policy (CLAUDE.md): the note-taker follows the newest Haiku.
-    describe('pinned Haiku note-taker migration', () => {
+    // Older installs had a shipped Claude id (dated Haiku 4.5, or Sonnet 4.5/4.6)
+    // written in by the default or the installer. Model policy (CLAUDE.md): the
+    // note-taker follows the newest model of its tier through the alias.
+    describe('pinned shipped Claude model migration', () => {
       function migrationWarnings(warnings: string[]): string[] {
         return warnings.filter((line) => line.includes('Migrated Claude model off the pinned'));
       }
@@ -540,6 +541,45 @@ describe('SettingsDefaultsManager', () => {
         const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
         expect(second.value.CLAUDE_MEM_MODEL).toBe('haiku');
         expect(migrationWarnings(second.warnings)).toEqual([]);
+      });
+
+      // claude-sonnet-4-5 (until b81281fd6) and claude-sonnet-4-6 (until 9e2973059)
+      // were the shipped default before Haiku; the API now rejects them (#6927).
+      // They move to the Sonnet alias so the install keeps the tier it had.
+      it.each(['claude-sonnet-4-5', 'claude-sonnet-4-6'])('moves a saved shipped %s to sonnet once', (pinned) => {
+        writeFileSync(settingsPath, JSON.stringify({
+          CLAUDE_MEM_PROVIDER: 'claude',
+          CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription',
+          CLAUDE_MEM_MODEL: pinned,
+        }));
+
+        const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+
+        expect(first.value.CLAUDE_MEM_MODEL).toBe('sonnet');
+        const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+        expect(parsed.CLAUDE_MEM_MODEL).toBe('sonnet');
+        expect(parsed.CLAUDE_MEM_CLAUDE_AUTH_METHOD).toBe('subscription');
+        const [logLine, ...extra] = migrationWarnings(first.warnings);
+        expect(extra).toEqual([]);
+        expect(logLine).toContain(`${pinned} to sonnet`);
+
+        const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+        expect(second.value.CLAUDE_MEM_MODEL).toBe('sonnet');
+        expect(migrationWarnings(second.warnings)).toEqual([]);
+      });
+
+      it('never moves a shipped Sonnet pin on a gateway install', () => {
+        const raw = JSON.stringify({
+          CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'gateway',
+          CLAUDE_MEM_MODEL: 'claude-sonnet-4-5',
+        });
+        writeFileSync(settingsPath, raw);
+
+        const { value, warnings } = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+
+        expect(value.CLAUDE_MEM_MODEL).toBe('claude-sonnet-4-5');
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(raw);
+        expect(migrationWarnings(warnings)).toEqual([]);
       });
 
       it('keeps a model the user chose', () => {
