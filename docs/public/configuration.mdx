@@ -111,7 +111,7 @@ lock directory, and restart to finish applying the saved selection.
 
 claude-mem's Claude Code plugin loads a hooks module (`hooks/hooks-module.js`)
 that draws the session-start card and runs auto-clear. On Team and Enterprise
-accounts, Claude Code's security default passes two of its handlers by and prints
+accounts, Claude Code's security default passes two of the module's handlers by and prints
 `its classic.SessionStart hook was skipped` and the same line for `session.append`
 at every session start (see [Hook architecture](/hooks-architecture)). To stop
 loading the module, and with it those two lines, set:
@@ -128,7 +128,7 @@ value counts as `false`. Like the skill list, the setting is applied to the inst
 version cache and marketplace copy on install, update and repair, and again by the
 SessionStart hook after marketplace updates and settings changes: it drops
 `./hooks-module.js` from the `modules` list of the installed `hooks/hooks.json`, and
-puts it back when you set it to `false`, so it replaces editing the installed
+puts it back as the first entry when you set it to `false`, so it replaces editing the installed
 `hooks.json` by hand: an entry removed that way comes back while the setting is
 `false`. The published package and the source
 checkout keep the module. When the hook reports that the selection changed, restart

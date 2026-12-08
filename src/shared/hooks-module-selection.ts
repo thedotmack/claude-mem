@@ -56,7 +56,13 @@ export function readHooksModuleDisabled(): boolean {
 export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean): HooksModuleSelectionResult {
   const hooksJsonPath = join(pluginRoot, 'hooks', 'hooks.json');
   if (!existsSync(hooksJsonPath)) return 'unchanged';
-  const document = parseJsonWithBom<unknown>(readFileSync(hooksJsonPath, 'utf-8'));
+  // The atomic writer follows a symbolic link at the target, so a linked hooks/
+  // or hooks.json would carry the write out of the installed copy. Check before
+  // reading, so the content written back never comes from a linked file either.
+  refuseLink(join(pluginRoot, 'hooks'), 'directory');
+  refuseLink(hooksJsonPath, 'file');
+  const raw = readFileSync(hooksJsonPath, 'utf-8');
+  const document = parseJsonWithBom<unknown>(raw);
   if (!document || typeof document !== 'object' || Array.isArray(document)) {
     throw new Error(`${hooksJsonPath} must hold a JSON object`);
   }
@@ -92,10 +98,14 @@ export function applyHooksModuleSelection(pluginRoot: string, disabled: boolean)
     return 'unchanged';
   }
   checkInstalledRoot(pluginRoot, 'Hooks module selection');
-  // The atomic writer follows a symbolic link at the target, so a linked hooks/
-  // or hooks.json would carry the write out of the installed copy.
+  // An install, update or repair may have replaced hooks.json (or the whole
+  // version folder) since it was read. Write only over the content this
+  // decision was made from; otherwise leave it to the next session start.
+  // The writer creates missing parent folders, so a folder removed in the
+  // meantime must stop the write here rather than be recreated half-empty.
   refuseLink(join(pluginRoot, 'hooks'), 'directory');
   refuseLink(hooksJsonPath, 'file');
+  if (readFileSync(hooksJsonPath, 'utf-8') !== raw) return 'unchanged';
   writeJsonFileAtomic(hooksJsonPath, next);
   return result;
 }
