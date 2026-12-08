@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'fs';
 import { randomUUID } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -11,16 +11,23 @@ import {
   getOrCreateInstallId,
   getTelemetryConfigPath,
   installIdForEvents,
+  installIdLinkAllowed,
+  loadTelemetryConfig,
   readInstallId,
   recordTelemetryDecision,
 } from '../../src/services/telemetry/consent';
-import { buildInstallerOAuthStartBody, installIdConsentGiven, startInstallerOAuthPairing } from '../../src/npx-cli/commands/install';
+import { browserTelemetryDecision, buildInstallerOAuthStartBody, installIdConsentGiven, startInstallerOAuthPairing } from '../../src/npx-cli/commands/install';
+
+const INSTALL_SOURCE = readFileSync(join(import.meta.dir, '..', '..', 'src', 'npx-cli', 'commands', 'install.ts'), 'utf8');
+/** The person said yes to the wording that names the account link. */
+const agreeToLink = () => recordTelemetryDecision(true, { accountLink: true });
 
 /**
  * The onboarding funnel (install → sign-in → device approval → connected →
  * paid) is joined on one random install id: the CLI keeps it across runs,
  * stamps it on every event, and sends it to cmem.ai in the sign-in request
- * body only after an explicit telemetry yes (never on the unasked default).
+ * body only with account-link consent: telemetry.json `accountLink` v2+,
+ * recorded only by a yes to wording that names the link.
  */
 
 const ENV_KEYS = ['CLAUDE_MEM_DATA_DIR', 'CLAUDE_MEM_TELEMETRY', 'CLAUDE_MEM_TELEMETRY_DEBUG', 'CLAUDE_MEM_TELEMETRY_IMMEDIATE', 'DO_NOT_TRACK'];
@@ -116,6 +123,7 @@ describe('install_id in the sign-in start request', () => {
   });
 
   it('carries the persisted id with consent, in the body and never the URL, and is dropped without consent', async () => {
+    agreeToLink();
     const installId = getOrCreateInstallId();
     await startInstallerOAuthPairing();
     process.env.DO_NOT_TRACK = '1';
@@ -131,27 +139,102 @@ describe('install_id in the sign-in start request', () => {
     expect(sent[2].body).not.toHaveProperty('install_id');
   });
 
-  it('is left out on the unasked default, and sent once the person says yes', async () => {
+  it('is left out on the unasked default, and sent once the person agrees to the link', async () => {
     // Browser setup, --update and non-TTY installs never ask: telemetry is on
     // by default, but that is not a choice to link the install to an account.
     delete process.env.CLAUDE_MEM_TELEMETRY;
     expect(installIdConsentGiven()).toBe(false);
     await startInstallerOAuthPairing();
     expect(sent[0].body).not.toHaveProperty('install_id');
-    recordTelemetryDecision(true); // the installer's question, or `telemetry enable`
+    agreeToLink(); // the pre-sign-in question, `telemetry enable`, or the checkbox turned on
+    expect(loadTelemetryConfig()?.accountLink?.version).toBe(2);
     expect(installIdConsentGiven()).toBe(true);
     await startInstallerOAuthPairing();
     expect(sent[1].body.install_id).toBe(getOrCreateInstallId());
+    // Turning telemetry off clears the link; turning it back on must agree again.
     recordTelemetryDecision(false);
+    expect(loadTelemetryConfig()?.accountLink).toBeUndefined();
+    recordTelemetryDecision(true);
     expect(installIdConsentGiven()).toBe(false);
   });
 
-  it('asks the telemetry question before the installer starts its sign-in', () => {
-    const source = readFileSync(join(import.meta.dir, '..', '..', 'src', 'npx-cli', 'commands', 'install.ts'), 'utf8');
-    const login = source.slice(source.indexOf('async function requireInstallerOAuthLogin('));
-    const asked = login.indexOf('await promptTelemetryOptIn();');
+  it('never counts the environment variable alone, or a plain yes, as account-link consent', async () => {
+    process.env.CLAUDE_MEM_TELEMETRY = 'on';
+    expect(installIdConsentGiven()).toBe(false);
+    recordTelemetryDecision(true);
+    expect(installIdConsentGiven()).toBe(false);
+    await startInstallerOAuthPairing();
+    expect(sent[0].body).not.toHaveProperty('install_id');
+    // DO_NOT_TRACK still wins over a recorded link.
+    agreeToLink();
+    process.env.DO_NOT_TRACK = '1';
+    expect(installIdConsentGiven()).toBe(false);
+  });
+
+  it('treats a yes saved under older wording as no link', async () => {
+    // telemetry.json from a release before the account-link wording.
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(getTelemetryConfigPath(), JSON.stringify({ enabled: true, installId: '7f3c2a10-1b2c-4d3e-8f40-5a6b7c8d9e0f', decidedAt: '2026-01-01T00:00:00.000Z' }));
+    delete process.env.CLAUDE_MEM_TELEMETRY;
+    await startInstallerOAuthPairing();
+    expect(sent[0].body).not.toHaveProperty('install_id');
+    expect(installIdLinkAllowed(process.env, loadTelemetryConfig())).toBe(false);
+    // Version 1 is not enough either.
+    writeFileSync(getTelemetryConfigPath(), JSON.stringify({ enabled: true, installId: '7f3c2a10-1b2c-4d3e-8f40-5a6b7c8d9e0f', decidedAt: '', accountLink: { version: 1, at: '2026-01-01' } }));
+    expect(installIdConsentGiven()).toBe(false);
+  });
+
+  it('keeps the account link when other writers update telemetry.json', () => {
+    agreeToLink();
+    getOrCreateAnonymousDistinctId();
+    expect(loadTelemetryConfig()?.accountLink?.version).toBe(2);
+    expect(installIdConsentGiven()).toBe(true);
+  });
+
+  it('asks the telemetry question before the installer starts its sign-in, and not during update', () => {
+    const login = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function requireInstallerOAuthLogin('));
+    const asked = login.indexOf('await promptTelemetryOptIn({ beforeSignIn: true })');
     expect(asked).toBeGreaterThan(0);
     expect(asked).toBeLessThan(login.indexOf('startInstallerOAuthPairing('));
+    // Only the pre-sign-in yes records the account link.
+    expect(INSTALL_SOURCE).toContain("recordTelemetryDecision(consent === true, { accountLink: consent === true && opts.beforeSignIn === true })");
+    // The update repair path passes askTelemetry: false; the other sign-ins skip it during update.
+    const update = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function completeUpdateProviderSetup('));
+    expect(update.slice(0, update.indexOf('\n}\n'))).toContain('requireInstallerOAuthLogin(version, { askTelemetry: false })');
+    expect(INSTALL_SOURCE.match(/requireInstallerOAuthLogin\(version, \{ askTelemetry: !options\.update \}\)/g)).toHaveLength(2);
+    expect(INSTALL_SOURCE).not.toMatch(/requireInstallerOAuthLogin\(version\)/);
+  });
+
+  it('cancels the install on Ctrl-C at the pre-sign-in question, and never fails on a save error', () => {
+    const login = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function requireInstallerOAuthLogin('));
+    const cancelled = login.slice(0, login.indexOf('const spinner'));
+    expect(cancelled).toContain("=== 'cancelled'");
+    expect(cancelled).toContain("p.cancel('Installation cancelled.');");
+    expect(cancelled).toContain('process.exit(0);');
+    const prompt = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function promptTelemetryOptIn('));
+    const body = prompt.slice(0, prompt.indexOf('\n}\n'));
+    expect(body).toContain("if (p.isCancel(consent)) return 'cancelled';");
+    expect(body).toMatch(/try \{\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*recordTelemetryDecision\(/);
+    expect(body).toMatch(/catch \(error\) \{[\s\S]*log\.warn\(`Could not save your telemetry choice/);
+  });
+});
+
+describe('the browser setup telemetry checkbox', () => {
+  const catalog = (telemetryEnabled: boolean, telemetryLocked = false) => ({ telemetryLocked, defaults: { telemetryEnabled } });
+  it('is a decision only when the person changed it, and records the link only when turned on', () => {
+    expect(browserTelemetryDecision(true, catalog(true))).toBeNull(); // left at the default: no decision, no link
+    expect(browserTelemetryDecision(false, catalog(false))).toBeNull();
+    expect(browserTelemetryDecision(true, catalog(false))).toEqual({ enabled: true, accountLink: true });
+    expect(browserTelemetryDecision(false, catalog(true))).toEqual({ enabled: false, accountLink: false });
+    expect(browserTelemetryDecision(false, catalog(true, true))).toBeNull(); // locked by DO_NOT_TRACK / env / CI
+  });
+
+  it('is saved through browserTelemetryDecision, and a save error never fails setup', () => {
+    const at = INSTALL_SOURCE.indexOf('const telemetryChoice = browserTelemetryDecision(selection.telemetryEnabled, installCatalog!);');
+    expect(at).toBeGreaterThan(0);
+    const block = INSTALL_SOURCE.slice(at, at + 500);
+    expect(block).toMatch(/try \{\s*recordTelemetryDecision\(telemetryChoice\.enabled, \{ accountLink: telemetryChoice\.accountLink \}\);\s*\} catch/);
+    expect(INSTALL_SOURCE).not.toContain('recordTelemetryDecision(selection.telemetryEnabled)');
   });
 });
 
@@ -198,11 +281,23 @@ describe('telemetry never fails sign-in or capture', () => {
 });
 
 describe('install_id on setup funnel events', () => {
-  it('rides on setup events', () => {
-    const installId = getOrCreateInstallId();
-    captureSetupEvent({ event: 'setup_step_viewed', event_id: randomUUID(), setup_flow_id: randomUUID(), already_pro: false,
-      setup_funnel_version: 1, visit_id: randomUUID(), step: 'scan', branch: 'go', branch_confirmed: false, occurred_at: Date.now() });
+  // cmem.ai aliases setup_flow_id to the account at sign-in, so install_id on a
+  // setup event would link the install: only with account-link consent.
+  const setupEvent = () => captureSetupEvent({ event: 'setup_step_viewed', event_id: randomUUID(), setup_flow_id: randomUUID(), already_pro: false,
+    setup_funnel_version: 1, visit_id: randomUUID(), step: 'scan', branch: 'go', branch_confirmed: false, occurred_at: Date.now() });
+
+  it('is left off without account-link consent; the setup event itself is still sent', () => {
+    getOrCreateInstallId();
+    setupEvent();
     expect(postHogCaptureCalls).toHaveLength(1);
+    expect(postHogCaptureCalls[0].properties).not.toHaveProperty('install_id');
+    expect((postHogCaptureCalls[0].properties as Record<string, unknown>).setup_flow_id).toMatch(UUID);
+  });
+
+  it('rides on setup events with account-link consent', () => {
+    agreeToLink();
+    const installId = getOrCreateInstallId();
+    setupEvent();
     expect((postHogCaptureCalls[0].properties as Record<string, unknown>).install_id).toBe(installId);
   });
 });

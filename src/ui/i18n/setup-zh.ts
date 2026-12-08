@@ -291,7 +291,7 @@ export const setupZh: Record<string, string> = {
   'Turn off Claude Code’s built-in auto-memory': '关闭 Claude Code 内置的自动记忆',
   'Use claude-mem for cross-session memory. Leave unchecked to keep both.': '使用 claude-mem 记录跨会话记忆。不勾选则同时保留两者。',
   'Share usage data': '分享使用数据',
-  'Helps improve claude-mem. Tagged with a random install ID, linked to your cmem.ai account when you sign in. No prompts, code, or memory content.': '帮助改进 claude-mem。附带一个随机安装 ID，登录后会关联到你的 cmem.ai 账户。不包含提示词、代码或记忆内容。',
+  'Helps improve claude-mem. Tagged with a random install ID. If you turn this on and sign in, that ID is linked to your cmem.ai account. No prompts, code, or memory content.': '帮助改进 claude-mem。附带一个随机安装 ID。如果你开启此项并登录，该 ID 会关联到你的 cmem.ai 账户。不包含提示词、代码或记忆内容。',
   'Update my existing installation with these choices.': '使用这些选项更新现有安装。',
   'Starting installation…': '正在开始安装…',
   'Try installation again': '重新尝试安装',

@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
-import { explainTelemetryConsent, installIdForEvents, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
+import { explainTelemetryConsent, installIdForEvents, installIdLinkAllowed, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
@@ -2078,10 +2078,27 @@ export function buildInstallerOAuthStartBody(
  * the CLI. The only email the CLI ever sends is the optional opt-in
  * (promptEmailOptIn), which goes to the waitlist and is never used to sign in.
  */
-/** Whether the person explicitly chose telemetry on, so the install id may be linked at sign-in. */
+/**
+ * What the browser setup's telemetry checkbox decided, or null for no decision.
+ * The checkbox starts at the current consent (often the unasked default) in a
+ * closed section, so only a value the person changed is a decision, and only a
+ * change to on, next to the account-link wording, records the account link.
+ */
+export function browserTelemetryDecision(
+  selected: boolean,
+  catalog: { telemetryLocked?: boolean; defaults: { telemetryEnabled: boolean } },
+): { enabled: boolean; accountLink: boolean } | null {
+  if (catalog.telemetryLocked || selected === catalog.defaults.telemetryEnabled) return null;
+  return { enabled: selected, accountLink: selected };
+}
+
+/**
+ * Whether the install id may go in the sign-in request: telemetry is on and the
+ * person said yes to wording that names the account link (telemetry.json
+ * accountLink, version 2+). Never the unasked default or an older decision.
+ */
 export function installIdConsentGiven(env: NodeJS.ProcessEnv = process.env): boolean {
-  const consent = explainTelemetryConsent(env, loadTelemetryConfig());
-  return consent.enabled && consent.source !== 'default';
+  return installIdLinkAllowed(env, loadTelemetryConfig());
 }
 
 export async function startInstallerOAuthPairing(
@@ -2109,8 +2126,7 @@ export async function startInstallerOAuthPairing(
     // The website's trial code follows the same consent rule as the setup id.
     ...(parseWebRef(webRef) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { webRef } : {}),
     // The install id is stricter: cmem.ai links it to the account, so it is
-    // sent only after an explicit yes (the installer's question, `telemetry
-    // enable`, or CLAUDE_MEM_TELEMETRY=1), never on the unasked default.
+    // sent only with the explicit account-link consent (installIdConsentGiven).
     // installIdForEvents never throws: a locked or read-only telemetry.json
     // leaves it out rather than failing the sign-in.
     ...(installIdConsentGiven() ? { installId: installIdForEvents() ?? undefined } : {}),
@@ -2569,10 +2585,17 @@ export async function waitForReturnToOpenBrowser(message: string): Promise<void>
   });
 }
 
-async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAuthPairing | null> {
+async function requireInstallerOAuthLogin(
+  version: string,
+  opts: { askTelemetry?: boolean } = {},
+): Promise<InstallerOAuthPairing | null> {
   // Ask the telemetry question before the first sign-in: the answer decides
-  // whether the install id is sent and linked to the account. Asked once ever.
-  await promptTelemetryOptIn();
+  // whether the install id is sent and linked to the account. Asked once ever;
+  // `update` passes askTelemetry: false and never asks.
+  if (opts.askTelemetry !== false && await promptTelemetryOptIn({ beforeSignIn: true }) === 'cancelled') {
+    p.cancel('Installation cancelled.');
+    process.exit(0);
+  }
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Starting secure OAuth login…');
   const pairing = await startInstallerOAuthPairing();
@@ -2845,13 +2868,13 @@ export async function promptEmailOptIn(version: string): Promise<void> {
  * as a decision. Respects DO_NOT_TRACK (skip entirely: they already answered),
  * CI, and non-TTY. See docs/public/telemetry.mdx for what is/isn't collected.
  */
-async function promptTelemetryOptIn(): Promise<void> {
-  if (!isInteractive) return;
-  if (process.env.CI) return;
+async function promptTelemetryOptIn(opts: { beforeSignIn?: boolean } = {}): Promise<'asked' | 'skipped' | 'cancelled'> {
+  if (!isInteractive) return 'skipped';
+  if (process.env.CI) return 'skipped';
   const dnt = process.env.DO_NOT_TRACK;
-  if (dnt !== undefined && dnt !== '' && dnt !== '0' && dnt !== 'false') return;
+  if (dnt !== undefined && dnt !== '' && dnt !== '0' && dnt !== 'false') return 'skipped';
   const existing = loadTelemetryConfig();
-  if (existing?.enabled !== undefined) return;
+  if (existing?.enabled !== undefined) return 'skipped';
 
   p.log.message(styleText('dim', 
     'Usage stats tagged with a random install ID. If you sign in, that ID is linked to your cmem.ai account.\n'
@@ -2861,10 +2884,20 @@ async function promptTelemetryOptIn(): Promise<void> {
     message: 'Share usage data with CMEM? It is on by default and helps us make the product better.',
     initialValue: true,
   });
-  if (p.isCancel(consent)) return;
+  if (p.isCancel(consent)) return 'cancelled';
 
-  recordTelemetryDecision(consent === true);
+  try {
+    // Only the pre-sign-in yes records the account link: that question is the
+    // one answered right before the install id would be linked.
+    recordTelemetryDecision(consent === true, { accountLink: consent === true && opts.beforeSignIn === true });
+  } catch (error) {
+    // A locked or read-only telemetry.json must never stop the install or the
+    // sign-in: go on without saving (nothing is linked without a saved yes).
+    log.warn(`Could not save your telemetry choice (${error instanceof Error ? error.message : String(error)}); continuing without it.`);
+    return 'asked';
+  }
   log.success(consent ? 'Thanks! Usage sharing is on.' : 'No problem — telemetry is off.');
+  return 'asked';
 }
 
 /**
@@ -3160,7 +3193,7 @@ async function completeUpdateProviderSetup(options: InstallOptions, version: str
   if (!isInteractive) throw new Error('Provider credentials are missing. Run npx claude-mem update in an interactive terminal to finish setup.');
   log.info(`The configured ${options.provider} provider needs its missing API key to finish setup.`);
   if (missing.cmemGateway) {
-    const pairing = await requireInstallerOAuthLogin(version);
+    const pairing = await requireInstallerOAuthLogin(version, { askTelemetry: false });
     const enrollment = pairing && await completeCmemTrialPairing(pairing, version);
     if (!enrollment || !enrollment.memory || !activateBrowserEnrollment(enrollment)) {
       throw new Error('CMEM Pro credentials are still missing. Run npx claude-mem install to finish account setup.');
@@ -3889,7 +3922,14 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
                   : 'left-enabled';
                 if (!selection.disableAutoMemory) enableClaudeAutoMemory();
               }
-              if (!installCatalog!.telemetryLocked) recordTelemetryDecision(selection.telemetryEnabled);
+              const telemetryChoice = browserTelemetryDecision(selection.telemetryEnabled, installCatalog!);
+              if (telemetryChoice) {
+                try {
+                  recordTelemetryDecision(telemetryChoice.enabled, { accountLink: telemetryChoice.accountLink });
+                } catch (error) {
+                  log.warn(`Could not save your telemetry choice (${error instanceof Error ? error.message : String(error)}); continuing without it.`);
+                }
+              }
               if (resumedState?.install?.catalog.emailEnabled) await applyLegacyBrowserEmail(selection, version);
             },
           },
@@ -3970,7 +4010,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     } else if (isInteractive && !options.provider) {
       // Sign-in waits for the provider prompt (CMEM Pro only).
     } else if (providerNeedsAccount(options.provider)) {
-      oauthPairing = await requireInstallerOAuthLogin(version);
+      oauthPairing = await requireInstallerOAuthLogin(version, { askTelemetry: !options.update });
       if (!oauthPairing) {
         if (isInteractive) p.cancel('OAuth login is required to finish installation.');
         else console.error('OAuth login is required to finish installation.');
@@ -3985,7 +4025,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       log.info(`Skipping claude-mem login: ${skipReason}`);
     }
     const signInForCmem = async (): Promise<InstallerOAuthPairing | null> => {
-      oauthPairing = await requireInstallerOAuthLogin(version);
+      oauthPairing = await requireInstallerOAuthLogin(version, { askTelemetry: !options.update });
       return oauthPairing;
     };
     const selectedProvider = await promptProvider(options, oauthPairing, version, signInForCmem);

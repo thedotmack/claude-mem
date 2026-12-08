@@ -13,6 +13,7 @@ import { styleText } from 'node:util';
 import {
   explainTelemetryConsent,
   loadTelemetryConfig,
+  installIdLinkAllowed,
   recordTelemetryDecision,
   getTelemetryConfigPath,
   type TelemetryConsentSource,
@@ -21,7 +22,7 @@ import {
 const DOCS_URL = 'https://docs.claude-mem.ai/telemetry';
 
 const COLLECTED_FIELDS = [
-  'install_id       your random install UUID (see npx claude-mem telemetry status); linked to your cmem.ai account when you sign in with telemetry on',
+  'install_id       your random install UUID (see npx claude-mem telemetry status); if you turn telemetry on and sign in, it is linked to your cmem.ai account',
   'version          claude-mem version (e.g. 13.4.2)',
   'os               platform (darwin / linux / win32)',
   'os_version       OS kernel release (e.g. 10.0.22631)',
@@ -170,12 +171,15 @@ function runTelemetryStatus(): void {
   console.log(`${styleText('bold', 'Telemetry:')} ${state}`);
   console.log(`${styleText('bold', 'Decided by:')} ${SOURCE_LABELS[source]}`);
   if (config?.installId) {
-    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID; linked to your cmem.ai account if you sign in with telemetry on)')}`);
+    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID; if you turn telemetry on and sign in, it is linked to your cmem.ai account)')}`);
   } else if (config) {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none recorded')}`);
   } else {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none (no telemetry config has been written)')}`);
   }
+  console.log(`${styleText('bold', 'Account link:')} ${installIdLinkAllowed(process.env, config)
+    ? `allowed (you agreed ${config?.accountLink?.at ?? ''}); the install ID is sent when you sign in`
+    : 'not allowed; the install ID is not sent when you sign in (run telemetry enable to agree)'}`);
   console.log(`${styleText('bold', 'Config file:')} ${getTelemetryConfigPath()}`);
   console.log(`${styleText('bold', 'Docs:')} ${DOCS_URL}`);
 }
@@ -228,7 +232,8 @@ async function runTelemetryEnable(): Promise<void> {
     return;
   }
 
-  recordTelemetryDecision(true);
+  // This notice names the account link, so the yes records it (telemetry.json accountLink).
+  recordTelemetryDecision(true, { accountLink: true });
 
   p.log.success(`Telemetry enabled. Config: ${getTelemetryConfigPath()}`);
   p.outro(`Change your mind anytime: ${styleText('cyan', 'npx claude-mem telemetry disable')}`);

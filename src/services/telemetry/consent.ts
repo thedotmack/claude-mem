@@ -19,7 +19,17 @@ export type TelemetryConfig = {
   decidedAt: string;
   /** First-session disclosure only; displaying it is not a consent decision. */
   noticeShownAt?: string;
+  /**
+   * The person said yes to wording that names account linking (version 2+),
+   * so the install id may be sent at sign-in and linked to their cmem.ai
+   * account. Absent for the unasked default and for decisions saved under
+   * older wording. See installIdLinkAllowed.
+   */
+  accountLink?: { version: number; at: string };
 };
+
+/** The consent wording version that names account linking. */
+export const ACCOUNT_LINK_VERSION = 2;
 
 const TELEMETRY_CONFIG_FILENAME = 'telemetry.json';
 
@@ -129,7 +139,21 @@ export function loadTelemetryConfig(): TelemetryConfig | null {
     ...(typeof raw.anonymousId === 'string' && raw.anonymousId ? { anonymousId: raw.anonymousId } : {}),
     decidedAt: typeof raw.decidedAt === 'string' ? raw.decidedAt : '',
     ...(typeof raw.noticeShownAt === 'string' && raw.noticeShownAt ? { noticeShownAt: raw.noticeShownAt } : {}),
+    ...(raw.accountLink && typeof raw.accountLink === 'object'
+      && Number.isInteger(raw.accountLink.version) && typeof raw.accountLink.at === 'string'
+      ? { accountLink: { version: raw.accountLink.version, at: raw.accountLink.at } } : {}),
   };
+}
+
+/**
+ * Whether the install id may be sent at sign-in and linked to the cmem.ai
+ * account: telemetry is on AND the person said yes to wording that names the
+ * link (accountLink version 2+). The unasked default, decisions saved under
+ * older wording, and a browser checkbox left at its starting value never
+ * qualify. Pure — no I/O.
+ */
+export function installIdLinkAllowed(env: NodeJS.ProcessEnv, config: TelemetryConfig | null): boolean {
+  return resolveTelemetryConsent(env, config) && (config?.accountLink?.version ?? 0) >= ACCOUNT_LINK_VERSION;
 }
 
 /** Serialize the entire read/modify/write, including explicit consent changes. */
@@ -191,7 +215,7 @@ export function consumeTelemetryNotice(): string | null {
     if (!eligible(loadTelemetryConfig())) return null;
   }
   return '[claude-mem] Telemetry is on by default: feature-usage, performance and token-count statistics, plus redacted error messages and stack traces, tagged with a random install ID. '
-    + 'If you sign in to cmem.ai, that ID is linked to your account. '
+    + 'If you turn telemetry on and sign in, that ID is linked to your cmem.ai account. '
     + 'Turn it off: npx claude-mem telemetry disable, DO_NOT_TRACK=1, or CLAUDE_MEM_TELEMETRY=0. '
     + 'Details: https://docs.claude-mem.ai/telemetry';
 }
@@ -199,15 +223,25 @@ export function consumeTelemetryNotice(): string | null {
 /**
  * Records an explicit opt-in or opt-out and keeps every ID already saved.
  * Enabling creates an install ID when none exists; disabling never does.
+ *
+ * `accountLink: true` records that the yes was given to wording that names
+ * account linking (the installer's pre-sign-in question, `telemetry enable`,
+ * a browser checkbox the person turned on). Only those callers pass it.
+ * Disabling clears it, so turning telemetry back on must agree again.
  */
-export function recordTelemetryDecision(enabled: boolean): void {
+export function recordTelemetryDecision(enabled: boolean, opts: { accountLink?: boolean } = {}): void {
   withTelemetryConfigLock(() => {
     const existing = loadTelemetryConfig();
+    const { accountLink: previousLink, ...rest } = existing ?? { installId: '', decidedAt: '' };
+    const now = new Date().toISOString();
+    const accountLink = !enabled ? undefined
+      : opts.accountLink ? { version: ACCOUNT_LINK_VERSION, at: now } : previousLink;
     writeTelemetryConfig({
-      ...existing,
+      ...rest,
       enabled,
       installId: existing?.installId || (enabled ? randomUUID() : ''),
-      decidedAt: new Date().toISOString(),
+      decidedAt: now,
+      ...(accountLink ? { accountLink } : {}),
     });
   });
 }

@@ -268,7 +268,7 @@ export const setupKo: Record<string, string> = {
   'Turn off Claude Code’s built-in auto-memory': 'Claude Code의 기본 자동 메모리 끄기',
   'Use claude-mem for cross-session memory. Leave unchecked to keep both.': '세션 간 메모리에 claude-mem을 사용합니다. 둘 다 유지하려면 선택하지 마세요.',
   'Share usage data': '사용 데이터 공유',
-  'Helps improve claude-mem. Tagged with a random install ID, linked to your cmem.ai account when you sign in. No prompts, code, or memory content.': 'claude-mem 개선에 도움이 됩니다. 무작위 설치 ID가 붙으며, 로그인하면 cmem.ai 계정에 연결됩니다. 프롬프트, 코드, 메모리 내용은 포함되지 않습니다.',
+  'Helps improve claude-mem. Tagged with a random install ID. If you turn this on and sign in, that ID is linked to your cmem.ai account. No prompts, code, or memory content.': 'claude-mem 개선에 도움이 됩니다. 무작위 설치 ID가 붙습니다. 이 옵션을 켜고 로그인하면 이 ID가 cmem.ai 계정에 연결됩니다. 프롬프트, 코드, 메모리 내용은 포함되지 않습니다.',
   'Update my existing installation with these choices.': '이 선택 사항으로 기존 설치를 업데이트합니다.',
   'Starting installation…': '설치를 시작하는 중…',
   'Try installation again': '설치 다시 시도',

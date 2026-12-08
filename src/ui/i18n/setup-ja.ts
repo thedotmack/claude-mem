@@ -262,7 +262,7 @@ export const setupJa: Record<string, string> = {
   'Turn off Claude Code’s built-in auto-memory': 'Claude Code 標準の自動記憶を無効にする',
   'Use claude-mem for cross-session memory. Leave unchecked to keep both.': 'セッションをまたぐ記憶には claude-mem を使います。両方を使う場合はチェックを外してください。',
   'Share usage data': '利用データを共有',
-  'Helps improve claude-mem. Tagged with a random install ID, linked to your cmem.ai account when you sign in. No prompts, code, or memory content.': 'claude-mem の改善に役立ちます。ランダムなインストール ID が付き、サインインすると cmem.ai アカウントに紐づけられます。プロンプト、コード、記憶の内容は含まれません。',
+  'Helps improve claude-mem. Tagged with a random install ID. If you turn this on and sign in, that ID is linked to your cmem.ai account. No prompts, code, or memory content.': 'claude-mem の改善に役立ちます。ランダムなインストール ID が付きます。これをオンにしてサインインすると、その ID が cmem.ai アカウントに紐づけられます。プロンプト、コード、記憶の内容は含まれません。',
   'Update my existing installation with these choices.': '現在のインストールにこの選択内容を適用する',
   'Starting installation…': 'インストールを開始しています…',
   'Try installation again': 'インストールを再試行',

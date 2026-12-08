@@ -5,6 +5,7 @@ import {
   getOrCreateInstallId,
   getOrCreateAnonymousDistinctId,
   installIdForEvents,
+  installIdLinkAllowed,
   readInstallId,
   isErrorTelemetryEnabled,
 } from './consent.js';
@@ -38,9 +39,14 @@ export function hasTelemetryConsent(): boolean { return hasConsent(); }
 export function captureSetupEvent(value: SetupEvent): void {
   try {
     const safe = parseSetupEvent(value);
-    if (!safe || isShutdown || !resolveTelemetryConsent(process.env, loadTelemetryConfig())) return;
+    const config = loadTelemetryConfig();
+    if (!safe || isShutdown || !resolveTelemetryConsent(process.env, config)) return;
     const { event, occurred_at, ...fields } = safe;
-    const properties = { ...scrubProperties(buildBaseProperties()), ...fields, ...installIdProperty(), $process_person_profile: false };
+    // cmem.ai aliases this setup_flow_id to the account at sign-in, so a setup
+    // event's install_id would link the install to the account. Carry it only
+    // with the explicit account-link consent (installIdLinkAllowed).
+    const linkable = installIdLinkAllowed(process.env, config) ? installIdProperty() : {};
+    const properties = { ...scrubProperties(buildBaseProperties()), ...fields, ...linkable, $process_person_profile: false };
     if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
       process.stderr.write('[telemetry] ' + JSON.stringify({ event, properties }) + '\n');
       return;

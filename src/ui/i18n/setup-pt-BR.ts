@@ -265,7 +265,7 @@ export const setupPtBr: Record<string, string> = {
   'Turn off Claude Code’s built-in auto-memory': 'Desativar a memória automática integrada do Claude Code',
   'Use claude-mem for cross-session memory. Leave unchecked to keep both.': 'Use o claude-mem para manter memórias entre sessões. Deixe a opção desmarcada para manter os dois recursos.',
   'Share usage data': 'Compartilhar dados de uso',
-  'Helps improve claude-mem. Tagged with a random install ID, linked to your cmem.ai account when you sign in. No prompts, code, or memory content.': 'Ajuda a melhorar o claude-mem. Identificados por um ID de instalação aleatório, vinculado à sua conta cmem.ai quando você entra. Não inclui prompts, código nem conteúdo das memórias.',
+  'Helps improve claude-mem. Tagged with a random install ID. If you turn this on and sign in, that ID is linked to your cmem.ai account. No prompts, code, or memory content.': 'Ajuda a melhorar o claude-mem. Identificados por um ID de instalação aleatório. Se você ativar esta opção e entrar, esse ID é vinculado à sua conta cmem.ai. Não inclui prompts, código nem conteúdo das memórias.',
   'Update my existing installation with these choices.': 'Atualizar minha instalação atual com estas opções.',
   'Starting installation…': 'Iniciando a instalação…',
   'Try installation again': 'Tentar instalar novamente',

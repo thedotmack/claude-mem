@@ -12,13 +12,13 @@ with an explicit telemetry choice in the environment or config do not repeat it.
 
 Claude-mem includes usage analytics (via PostHog) to help prioritize fixes and features.
 
-**It is on by default (opt-out).** Events are identified by a random install UUID, not by your name or email. If you sign in to cmem.ai after choosing telemetry on, that UUID is linked to your cmem.ai account (see [Linking to your cmem.ai account](#linking-to-your-cmemai-account)), and every analytics property passes a strict whitelist — see [What is collected](#what-is-collected) and [What is NEVER collected](#what-is-never-collected) below. Turning it off is one command:
+**It is on by default (opt-out).** Events are identified by a random install UUID, not by your name or email. If you turn telemetry on and sign in to cmem.ai, that UUID is linked to your cmem.ai account (see [Linking to your cmem.ai account](#linking-to-your-cmemai-account)), and every analytics property passes a strict whitelist — see [What is collected](#what-is-collected) and [What is NEVER collected](#what-is-never-collected) below. Turning it off is one command:
 
 ```bash
 npx claude-mem telemetry disable
 ```
 
-The standard [`DO_NOT_TRACK`](https://consoledonottrack.com) environment variable is also honored and overrides everything. The installer asks once — before you sign in to cmem.ai, or at the end of `npx claude-mem install` if you don't sign in — so the default is never silent for new installs. Your answer (either way) is remembered and never re-asked, and the prompt is skipped entirely when `DO_NOT_TRACK` is set or in CI/non-interactive installs.
+The standard [`DO_NOT_TRACK`](https://consoledonottrack.com) environment variable is also honored and overrides everything. The installer asks once — before you sign in to cmem.ai, or at the end of `npx claude-mem install` if you don't sign in (never during `update`) — so the default is never silent for new installs. Your answer (either way) is remembered and never re-asked, and the prompt is skipped entirely when `DO_NOT_TRACK` is set or in CI/non-interactive installs.
 
 ## How instrumentation works
 
@@ -37,7 +37,9 @@ When enabled, events are identified by a random install UUID (`crypto.randomUUID
 
 ### Linking to your cmem.ai account
 
-When you sign in to cmem.ai from the installer (or `sync setup` / `teambrain join`) after choosing telemetry on — answering yes to the installer's question, running `npx claude-mem telemetry enable`, or setting `CLAUDE_MEM_TELEMETRY=1` — the installer sends the install UUID in the sign-in request body (never a URL). cmem.ai stores it with that sign-in and links it to your account in its analytics, so the install's events (install, setup, usage counts) can be joined to your account's sign-in, device approval, first memory use and billing events. With telemetry off, or on only by default because you were never asked (browser setup, `update`, non-interactive installs), the UUID is not sent and nothing is linked. See your UUID with `npx claude-mem telemetry status`.
+If you turn telemetry on and sign in to cmem.ai from the installer (or `sync setup` / `teambrain join`), the installer sends the install UUID in the sign-in request body (never a URL). cmem.ai stores it with that sign-in and links it to your account in its analytics, so the install's events (install, setup, usage counts) can be joined to your account's sign-in, device approval, first memory use and billing events. See your UUID, and whether linking is allowed, with `npx claude-mem telemetry status`.
+
+The link needs a yes to wording that names it, recorded as `accountLink` in `telemetry.json`. Only three answers record it: yes to the installer's question (asked just before you sign in), yes to `npx claude-mem telemetry enable`, or turning the browser setup checkbox on yourself. Without it — telemetry off, the unasked default, a checkbox left as it was, or a yes given to older wording — the UUID is not sent at sign-in and setup events don't carry it, so nothing is linked. Turning telemetry off clears it.
 
 Low-volume lifecycle events (`install_*`, `uninstall_completed`, `worker_started`) build an analytics profile keyed to that random UUID so aggregate retention and cohort statistics are computable — the profile contains nothing beyond the whitelisted fields below (platform, version, IDE/provider choice). The profile itself holds no name, email, IP, hardware ID, or any other identifier; the only link to you is the account link above, made when you sign in with telemetry on. All high-volume activity is sent with `$process_person_profile: false` and builds no profile at all.
 
