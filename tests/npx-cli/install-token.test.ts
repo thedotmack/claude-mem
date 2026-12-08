@@ -150,7 +150,7 @@ describe('exchangeInstallToken', () => {
  * connectWithInstallToken in a child process (no TTY, so the account is said,
  * not asked), with fetch answering for cmem.ai and a throwaway data dir.
  */
-function runConnect(routes: { exchange: { status: number; body: unknown }; poll?: { status: number; body: unknown } }, initialSettings?: Record<string, string>) {
+function runConnect(routes: { exchange: { status: number; body: unknown }; poll?: { status: number; body: unknown } }, initialSettings?: Record<string, string>, thenChooseClaudePlan = false) {
   const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-install-token-'));
   try {
     if (initialSettings) writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(initialSettings, null, 2));
@@ -164,8 +164,12 @@ function runConnect(routes: { exchange: { status: number; body: unknown }; poll?
         if (!route) return new Response('{}', { status: 599 });
         return new Response(JSON.stringify(route.body), { status: route.status, headers: { 'content-type': 'application/json' } });
       };
-      const { connectWithInstallToken } = await import('./src/npx-cli/commands/install.ts');
+      const { connectWithInstallToken, promptProvider } = await import('./src/npx-cli/commands/install.ts');
       const outcome = await connectWithInstallToken(${JSON.stringify(TOKEN)}, 'test-version');
+      if (${JSON.stringify(thenChooseClaudePlan)}) {
+        // The rest of the install then picks the Claude plan (--provider claude, or At Home in the setup page).
+        await promptProvider({ provider: 'claude', providerSource: 'flag' }, null, 'test-version');
+      }
       console.log('__OUTCOME__=' + JSON.stringify({ outcome, seen }));
     `;
     const result = Bun.spawnSync([process.execPath, '--eval', script], {
@@ -213,9 +217,32 @@ describe('connectWithInstallToken', () => {
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
     expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('user-a');
     expect(run.settings.CLAUDE_MEM_PRO_PLAN).toBe('cloud_sync');
-    // A sync-only account keeps a local observer, recorded so a later non-interactive step keeps the connection.
-    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('claude');
     expect(run.output).not.toContain(TOKEN);
+  });
+
+  const syncReady = { status: 'ready', user_id: 'user-a', setup_token: 'cm_pro_tok', hub_url: 'https://sync.cmem.ai', plan: 'cloud_sync' };
+  const proReady = { status: 'ready', user_id: 'user-a', setup_token: 'cm_pro_tok', hub_url: 'https://sync.cmem.ai',
+    memory_key: 'cm_pro_tok', memory_base_url: 'https://cmem.ai/api/inference/v1', memory_model: 'cmem-observer', plan: 'pro' };
+
+  it('keeps sync when the install then picks the Claude plan', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: syncReady } }, undefined, true);
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('claude');
+    expect(run.settings.CLAUDE_MEM_CLAUDE_AUTH_METHOD).toBe('subscription');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('user-a');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL).toBe('https://sync.cmem.ai');
+    expect(run.output).toContain('Cloud Sync stays connected.');
+    expect(run.output).not.toContain('Disabled cloud sync');
+  });
+
+  it('a Pro account that picks the Claude plan keeps sync but no active hosted observer key', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: proReady } }, undefined, true);
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('claude');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
+    // The hosted CMEM key must not stay active (or staged) under the Claude plan.
+    expect(run.settings.CLAUDE_MEM_OPENROUTER_API_KEY ?? '').toBe('');
+    expect(run.settings.CLAUDE_MEM_OPENROUTER_BASE_URL ?? '').toBe('');
+    expect(run.settings.CLAUDE_MEM_PRO_MEMORY_KEY ?? '').toBe('');
   });
 
   it('activates the hosted observer for a Pro account', () => {
@@ -278,5 +305,43 @@ describe('the browser sign-in names its account too', () => {
     const login = install.slice(install.indexOf('async function requireInstallerOAuthLogin'), install.indexOf('/** Overridable in tests'));
     expect(login).toMatch(/if \(pairing\.account\) \{\n\s+const decision = await confirmInstallerAccount\(pairing\.account, false\);/);
     expect(install).toMatch(/if \(!pairing\.preApproved\) noteDeviceCode\(pairing\);/);
+  });
+});
+
+describe('the Claude plan without --token', () => {
+  it('keeps an existing sync connection on every install path (no token involved)', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-install-token-'));
+    try {
+      writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({
+        CLAUDE_MEM_PROVIDER: 'openrouter',
+        CLAUDE_MEM_OPENROUTER_API_KEY: 'cm_pro_existing',
+        CLAUDE_MEM_OPENROUTER_BASE_URL: 'https://cmem.ai/api/inference/v1',
+        CLAUDE_MEM_OPENROUTER_MODEL: 'cmem-observer',
+        CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'sync-existing',
+        CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-x',
+        CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai',
+        CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'device-1',
+      }, null, 2));
+      const script = `
+        globalThis.fetch = async () => { throw new Error('no network expected'); };
+        const { promptProvider } = await import('./src/npx-cli/commands/install.ts');
+        console.log('__PROVIDER__=' + await promptProvider({ provider: 'claude', providerSource: 'flag' }, null, 'test-version'));
+      `;
+      const result = Bun.spawnSync([process.execPath, '--eval', script], {
+        cwd: process.cwd(), env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEMETRY: '0' }, stdout: 'pipe', stderr: 'pipe',
+      });
+      const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+      expect(result.exitCode, output).toBe(0);
+      expect(output).toContain('__PROVIDER__=claude');
+      const settings = JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8')) as Record<string, string>;
+      expect(settings.CLAUDE_MEM_PROVIDER).toBe('claude');
+      expect(settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('sync-existing');
+      expect(settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('user-x');
+      expect(settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID).toBe('device-1');
+      expect(settings.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('');
+      expect(settings.CLAUDE_MEM_OPENROUTER_BASE_URL).toBe('');
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });

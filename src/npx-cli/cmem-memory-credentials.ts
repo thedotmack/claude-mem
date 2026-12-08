@@ -320,10 +320,16 @@ export function buildCmemActivationSettings(
 }
 
 /**
- * Make the Anthropic Max choice genuinely local, including on a reinstall
- * after CMEM Pro. Cloud credentials and staged CMEM material are removed. An
- * active CMEM gateway key is removed too, while unrelated personal OpenRouter
- * credentials are left untouched for a future explicit provider switch.
+ * Run memory on the Anthropic plan, including on a reinstall after CMEM Pro.
+ * Staged CMEM observer material and an active CMEM gateway key are removed so
+ * no hosted observer stays active; unrelated personal OpenRouter credentials
+ * are left untouched for a future explicit provider switch.
+ *
+ * Cloud Sync is kept. Which AI runs memory and whether memory syncs are
+ * independent choices (owner decision, December 2026): the sync connection is
+ * its own credential (CLAUDE_MEM_CLOUD_SYNC_*), not the hosted observer key,
+ * so picking this plan must not silently disconnect an account. Turning sync
+ * off is its own explicit step.
  */
 export function buildAnthropicMaxLocalSettings(
   settings: SettingsLike,
@@ -334,11 +340,6 @@ export function buildAnthropicMaxLocalSettings(
   return {
     CLAUDE_MEM_PROVIDER: 'claude',
     CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription',
-    CLAUDE_MEM_CLOUD_SYNC_TOKEN: '',
-    CLAUDE_MEM_CLOUD_SYNC_USER_ID: '',
-    CLAUDE_MEM_CLOUD_SYNC_HUB_URL: '',
-    CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: '',
-    CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME: '',
     CLAUDE_MEM_PRO_MEMORY_KEY: '',
     CLAUDE_MEM_PRO_MEMORY_BASE_URL: '',
     CLAUDE_MEM_PRO_MEMORY_MODEL: '',

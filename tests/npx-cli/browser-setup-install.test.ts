@@ -459,7 +459,9 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     await install;
 
     // useSubscriptionAuth(): local, logged-in Claude SDK account; no claude-mem login at all.
-    expect(readSettings()).toMatchObject({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription', CLAUDE_MEM_CLOUD_SYNC_TOKEN: '' });
+    expect(readSettings()).toMatchObject({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription' });
+    // A fresh install has no sync connection; At Home neither adds nor removes one.
+    expect(readSettings().CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '').toBe('');
     expect(pairingStarts).toEqual([]);
     // Enter skips signup and goes on to the browser, where the person chooses how to use memory.
     expect(questionsAtOpen).toEqual([[emailPrompt]]);

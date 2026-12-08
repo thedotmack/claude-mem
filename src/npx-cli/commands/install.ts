@@ -1530,13 +1530,17 @@ export async function promptProvider(
       ANTHROPIC_BASE_URL: '',
       ANTHROPIC_AUTH_TOKEN: '',
     });
-    log.info('Disabled cloud sync and saved local Anthropic Max configuration.');
+    const syncKept = ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL']
+      .every(key => typeof persistedSettings[key] === 'string' && String(persistedSettings[key]).trim() !== '');
+    log.info(syncKept
+      ? 'Saved the Anthropic Max configuration. Cloud Sync stays connected.'
+      : 'Saved local Anthropic Max configuration.');
     log.info('Configured claude-mem to use your logged-in Claude SDK account.');
   };
 
   // A provider reused from settings on an update or non-interactive run is already
   // configured. Re-running the claude branch would call useSubscriptionAuth(),
-  // which blanks cloud-sync and the Pro memory key — a persisted Pro config
+  // which blanks the Pro memory key — a persisted Pro config
   // must survive a non-TTY `npx claude-mem update` untouched.
   if (options.providerSource === 'persisted' && options.provider) {
     return options.provider;
@@ -2702,14 +2706,10 @@ export async function connectWithInstallToken(
   if (!await completeInstallerOAuthLogin(pairing, version)) return 'browser';
   // A Pro (or trial) account brings its hosted observer, as On The Go does,
   // unless the install named a provider itself. A sync-only account keeps the
-  // observer it has; record that choice so a non-interactive run keeps the
-  // sync connection instead of resetting to a local-only default.
+  // observer it has. Either way the sync connection stays, whichever provider
+  // the rest of the install picks (buildAnthropicMaxLocalSettings keeps it).
   const delivered = pairing.delivered;
-  if (delivered?.memory && !keepProvider) {
-    activateBrowserEnrollment(delivered);
-  } else if (delivered && !keepProvider && !isPersistedProvider(readPersistedInstallerSettings().CLAUDE_MEM_PROVIDER)) {
-    mergeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
-  }
+  if (delivered?.memory && !keepProvider) activateBrowserEnrollment(delivered);
   if (delivered) log.success(`Connected as ${describeInstallerAccount(exchanged.account)}.`);
   installTokenPairing = pairing;
   return 'connected';
