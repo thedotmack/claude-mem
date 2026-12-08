@@ -116,6 +116,12 @@ const installedPluginJson = join(claudeDir, 'plugins', 'marketplaces', 'thedotma
 function writeSettings(env: Record<string, string>): void {
   writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_WORKER_AUTOSTART: "false", ...env }, null, 2) + "\n");
 }
+const agentRecordPath = join(data, 'installed-agents.json');
+function markInstalled(record?: { connected: string[]; detected: string[] }): void {
+  mkdirSync(join(installedPluginJson, '..'), { recursive: true });
+  writeFileSync(installedPluginJson, JSON.stringify({ version: '0.0.1' }));
+  if (record) writeFileSync(agentRecordPath, JSON.stringify(record));
+}
 function savedEnv(): Record<string, string> {
   return existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, "utf8")) : {};
 }
@@ -124,6 +130,7 @@ beforeEach(() => {
   for (const root of [piDir, dshDir]) { rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true }); }
   rmSync(join(bin, 'claude'), { force: true });
   rmSync(join(claudeDir, 'plugins'), { recursive: true, force: true });
+  rmSync(agentRecordPath, { force: true });
   delete process.env.CLAUDE_MEM_QUICK_INSTALL;
   delete process.env.CLAUDE_MEM_CHOOSE_AGENTS;
   asked = []; browserSetupRuns = 0; lines.length = 0;
@@ -180,8 +187,7 @@ describe('quick install switch', () => {
 
   it('updates an existing install in place, keeping its saved provider and key, without the overwrite question', async () => {
     process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
-    mkdirSync(join(installedPluginJson, '..'), { recursive: true });
-    writeFileSync(installedPluginJson, JSON.stringify({ version: '0.0.1' }));
+    markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
     writeSettings({
       CLAUDE_MEM_PROVIDER: 'openrouter',
       CLAUDE_MEM_OPENROUTER_API_KEY: 'owned-personal-provider-key',
@@ -192,6 +198,43 @@ describe('quick install switch', () => {
     const env = savedEnv();
     expect(env.CLAUDE_MEM_PROVIDER).toBe('openrouter');
     expect(env.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('owned-personal-provider-key');
+  });
+
+  it('connects an agent installed since the last install, and says so', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    markInstalled({ connected: ['pi'], detected: ['pi'] });
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(asked).toEqual([]);
+    const output = lines.join('\n');
+    expect(output).toContain('Connecting Pi…');
+    expect(output).toContain('Also connecting DeepSeek Harness…');
+  });
+
+  it('keeps an agent the person turned off turned off', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    markInstalled({ connected: ['pi'], detected: ['pi', 'dsh'] });
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(asked).toEqual([]);
+    const output = lines.join('\n');
+    expect(output).toContain('Connecting Pi…');
+    expect(output).not.toContain('DeepSeek Harness');
+  });
+
+  it('reinstalls with nothing new exactly as before', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(asked).toEqual([]);
+    const output = lines.join('\n');
+    expect(output).toContain('Connecting Pi and DeepSeek Harness…');
+    expect(output).not.toContain('Also connecting');
+  });
+
+  it('asks once on a reinstall made before the record existed, instead of guessing', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    markInstalled();
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(asked).toEqual(['Which agents do you use?']);
   });
 
   it('leaves a machine saved on the server runtime on the ordinary flow', async () => {

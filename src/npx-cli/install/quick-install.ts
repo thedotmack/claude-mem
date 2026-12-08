@@ -8,6 +8,7 @@
  * With it on, a typical `npx claude-mem install`:
  *  - connects every detected agent, printing the list instead of a multiselect
  *    (`--choose-agents` or `CLAUDE_MEM_CHOOSE_AGENTS=1` brings the picker back);
+ *    a reinstall also connects agents installed since, never one turned off (AgentRecord);
  *  - asks for no email or "what are you working on" note;
  *  - keeps the default runtime (worker), observer model and Claude Code
  *    auto-memory setting, all still changeable with flags and settings;
@@ -20,6 +21,10 @@
  * The telemetry consent question is not part of this: it is asked exactly as before.
  */
 
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { resolveDataDir } from '../../shared/paths.js';
 import type { IDEInfo } from '../commands/ide-detection.js';
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
@@ -43,26 +48,122 @@ export function quickInstallChooseAgents(input: { flag?: boolean; env?: NodeJS.P
   return input.flag === true || envFlag((input.env ?? process.env).CLAUDE_MEM_CHOOSE_AGENTS);
 }
 
-export interface QuickAgentSelection {
-  /** Agent ids to connect, in detection order. */
-  agents: string[];
-  /** True when nothing was detected and Claude Code was chosen as the fallback. */
-  fallback: boolean;
+/**
+ * Which agents this machine connected, and which it saw installed, as of the last install that chose agents.
+ * An agent in `detected` but not in `connected` was offered and left out (unticked in the picker or the setup
+ * page), so it counts as turned off. An agent in neither was not installed then, so it counts as new.
+ * Kept in <data dir>/installed-agents.json; written by every installer path that connects agents.
+ */
+export interface AgentRecord {
+  connected: string[];
+  detected: string[];
+}
+
+export function agentRecordPath(dataDir: string = resolveDataDir()): string {
+  return join(dataDir, 'installed-agents.json');
+}
+
+function stringList(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every(item => typeof item === 'string') ? [...new Set(value as string[])] : null;
+}
+
+/** The saved record, or null when there is none or it cannot be read (then nothing is assumed). */
+export function readAgentRecord(path: string = agentRecordPath()): AgentRecord | null {
+  if (!existsSync(path)) return null;
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>;
+    const connected = stringList(value.connected);
+    const detected = stringList(value.detected);
+    return connected && detected ? { connected, detected } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Best effort: a record that cannot be written only means the next quick reinstall asks once. */
+export function writeAgentRecord(record: AgentRecord, path: string = agentRecordPath()): boolean {
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(temp, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+    renameSync(temp, path);
+    return true;
+  } catch {
+    try { unlinkSync(temp); } catch { /* the temp may not exist */ }
+    return false;
+  }
 }
 
 /**
- * The agents a quick install connects. An existing install keeps the agents it
- * recorded, so a re-run never connects an agent the person turned off before.
- * A fresh install connects every detected agent; with none detected it falls
- * back to Claude Code, the same fallback the picker preselects.
+ * The record after an install connected `connected` while `detected` were installed.
+ * `exact`: the run chose the whole set (picker, setup page, quick install), so an agent it left out is off.
+ * Otherwise (`--ide`, `update`) it only adds to what was connected before.
+ * Detection only grows: an agent turned off stays off even after it is uninstalled and installed again.
  */
-export function quickInstallAgents(ides: IDEInfo[], savedAgents: readonly string[] = []): QuickAgentSelection {
+export function nextAgentRecord(
+  prior: AgentRecord | null,
+  run: { connected: readonly string[]; detected: readonly string[]; exact: boolean },
+): AgentRecord {
+  const connected = run.exact ? [...run.connected] : [...(prior?.connected ?? []), ...run.connected];
+  return {
+    connected: [...new Set(connected)],
+    detected: [...new Set([...(prior?.detected ?? []), ...run.detected, ...run.connected])],
+  };
+}
+
+/** A browser setup saved by an older installer carries the same facts: its catalog's detection and its selection. */
+export function agentRecordFromSetup(install: {
+  catalog?: { agents?: Array<{ id: string; detected: boolean }> };
+  selection?: { agents?: string[] } | null;
+} | null | undefined): AgentRecord | null {
+  const connected = install?.selection?.agents;
+  const agents = install?.catalog?.agents;
+  if (!connected?.length || !agents) return null;
+  return { connected: [...new Set(connected)], detected: agents.filter(agent => agent.detected).map(agent => agent.id) };
+}
+
+export interface QuickAgentSelection {
+  /** Agent ids to connect, in detection order (kept agents first on a reinstall). */
+  agents: string[];
+  /** Agents detected now that this machine had never been offered: connected, and named ("Also connecting …"). */
+  added: string[];
+  /** True when nothing was detected and Claude Code was chosen as the fallback. */
+  fallback: boolean;
+  /**
+   * A reinstall with no record of what was turned off (an install made before the record existed). The quick
+   * path then shows the agent picker once instead of guessing, and the record is written from that answer.
+   */
+  needsPicker: boolean;
+}
+
+/**
+ * The agents a quick install connects.
+ * - Fresh install: every detected agent; with none detected, Claude Code (the picker's own fallback).
+ * - Reinstall with a record: what it connected, plus agents detected now that it never saw. An agent it saw and
+ *   did not connect is turned off and is never connected again here.
+ * - Reinstall without a record: needsPicker, because "turned off" cannot be told apart from "new".
+ */
+export function quickInstallAgents(
+  ides: IDEInfo[],
+  input: { alreadyInstalled: boolean; record: AgentRecord | null },
+): QuickAgentSelection {
   const known = new Set(ides.map(ide => ide.id));
-  const saved = savedAgents.filter(id => known.has(id));
-  if (saved.length) return { agents: [...new Set(saved)], fallback: false };
   const detected = ides.filter(ide => ide.detected).map(ide => ide.id);
-  if (detected.length) return { agents: detected, fallback: false };
-  return { agents: ['claude-code'], fallback: true };
+  if (input.alreadyInstalled) {
+    if (!input.record) return { agents: [], added: [], fallback: false, needsPicker: true };
+    const kept = input.record.connected.filter(id => known.has(id));
+    const seen = new Set([...input.record.detected, ...input.record.connected]);
+    const added = detected.filter(id => !seen.has(id));
+    const agents = [...new Set([...kept, ...added])];
+    if (agents.length) return { agents, added: kept.length ? added : [], fallback: false, needsPicker: false };
+    // Everything recorded is gone and nothing new is here: the same fallback a fresh install uses.
+  }
+  if (detected.length) return { agents: detected, added: [], fallback: false, needsPicker: false };
+  return { agents: ['claude-code'], added: [], fallback: true, needsPicker: false };
+}
+
+export function alsoConnectingLine(labels: readonly string[]): string {
+  return `Also connecting ${formatAgentList(labels)}`;
 }
 
 /** "Claude Code", "Claude Code and Cursor", "Claude Code, Cursor and Codex". */
@@ -141,7 +242,7 @@ export function quickInstallClosingLines(input: {
     '  npx claude-mem import chats --workspace   (run in a project folder; free preview, add --apply to import)',
   ];
   if (!input.cloudSyncConfigured) {
-    lines.push('', `Sync across devices: ${input.cloudSyncTrialUrl}`);
+    lines.push('', `Optional: Cloud Sync brings this memory to your other machines. ${input.cloudSyncTrialUrl}`);
   }
   return lines;
 }
