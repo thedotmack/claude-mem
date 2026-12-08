@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runWorkStateRecoverCli } from '../../src/services/recovery/cli.js';
+import { WORK_STATE_RECOVERY_SKIP_LABELS } from '../../src/services/recovery/types.js';
 
 const tempDirs: string[] = [];
 
@@ -116,6 +117,35 @@ describe('runWorkStateRecoverCli', () => {
     expect(applyCode).toBe(0);
     expect(applyOut).toContain('"entryId":');
     expect(applyOut).toContain('Applied 1');
+  });
+
+  test('prints_skip_reasons_with_their_labels_in_text_output', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const localDb = join(dir, 'claude-mem.db');
+    const settingsPath = join(dir, 'settings.json');
+    writeFileSync(settingsPath, JSON.stringify({ CLAUDE_MEM_RUNTIME: 'worker', CLAUDE_MEM_WORKER_URL: '' }));
+    createHostDb(hostDb);
+    const db = new Database(hostDb);
+    try {
+      db.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?)').run(
+        'msg_cli',
+        2,
+        'tool',
+        JSON.stringify({ type: 'tool', tool: 'execute', state: { status: 'error', input: { code: 'run()' } } }),
+      );
+    } finally {
+      db.close();
+    }
+
+    let out = '';
+    const code = await runWorkStateRecoverCli(
+      ['--from', 'opencode', '--db', hostDb, '--project', 'cli-proj'],
+      { stdout: s => { out += s + '\n'; }, dbPath: localDb, settingsPath },
+    );
+    expect(code).toBe(0);
+    expect(out).toContain(`${WORK_STATE_RECOVERY_SKIP_LABELS.codemode_execute_unsupported}: 1`);
+    expect(out).not.toContain('codemode_execute_unsupported=');
   });
 
   test('blocks_apply_when_remote_server_runtime_configured', async () => {

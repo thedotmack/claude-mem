@@ -171,6 +171,25 @@ export function scanOpenCodeWorkStateCalls(options: RecoverySourceScanOptions = 
         earliestEpochMs = earliestEpochMs === null ? eventEpoch : Math.min(earliestEpochMs, eventEpoch);
         latestEpochMs = latestEpochMs === null ? eventEpoch : Math.max(latestEpochMs, eventEpoch);
 
+        // Only direct work_state_write parts may produce a per-part skip object.
+        // Everything else (unrelated tools, Code Mode execute scripts, and parts
+        // whose JSON cannot be read, so no tool name is known) is only counted,
+        // so a long or forked session cannot grow the report one object per part.
+        const parsed = parseJsonObject(row.data);
+        if (!parsed) {
+          incrementCountedSkip(countedSkips, 'empty_input');
+          continue;
+        }
+
+        const toolName = typeof parsed.tool === 'string' ? parsed.tool : '';
+        if (!WORK_STATE_WRITE_TOOL.test(toolName)) {
+          incrementCountedSkip(
+            countedSkips,
+            CODE_MODE_EXECUTE_TOOL.test(toolName) ? 'codemode_execute_unsupported' : 'non_work_state_tool',
+          );
+          continue;
+        }
+
         if (row.forkInherited) {
           skips.push({
             source: 'opencode',
@@ -184,45 +203,11 @@ export function scanOpenCodeWorkStateCalls(options: RecoverySourceScanOptions = 
           continue;
         }
 
-        const parsed = parseJsonObject(row.data);
-        if (!parsed) {
-          skips.push({
-            source: 'opencode',
-            sessionId: row.sessionId,
-            messageId: row.messageId,
-            storageOrder: row.storageOrder,
-            ordinal: row.ordinal,
-            reason: 'empty_input',
-            detail: 'Malformed tool part JSON',
-          });
-          continue;
-        }
-
-        const toolName = typeof parsed.tool === 'string' ? parsed.tool : '';
         const state = parsed.state && typeof parsed.state === 'object' && !Array.isArray(parsed.state)
           ? (parsed.state as Record<string, unknown>)
           : null;
         const status = typeof state?.status === 'string' ? state.status : '';
         const input = state?.input;
-
-        const isDirectWorkState = WORK_STATE_WRITE_TOOL.test(toolName);
-        const isCodeModeExecute = CODE_MODE_EXECUTE_TOOL.test(toolName);
-        if (isCodeModeExecute) {
-          skips.push({
-            source: 'opencode',
-            sessionId: row.sessionId,
-            messageId: row.messageId,
-            storageOrder: row.storageOrder,
-            ordinal: row.ordinal,
-            reason: 'codemode_execute_unsupported',
-            detail: `Tool ${toolName} is a Code Mode execute script; only direct work_state_write calls are recovered`,
-          });
-          continue;
-        }
-        if (!isDirectWorkState) {
-          incrementCountedSkip(countedSkips, 'non_work_state_tool');
-          continue;
-        }
 
         if (!allowedStatuses.has(status)) {
           incrementCountedSkip(countedSkips, 'status_filtered');

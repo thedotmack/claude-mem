@@ -139,7 +139,8 @@ describe('opencode-source & recovery registry', () => {
 
     const result = scanOpenCodeWorkStateCalls({ dbPath });
     expect(result.candidates).toEqual([]);
-    expect(result.skips.map(s => s.reason)).toEqual(['codemode_execute_unsupported']);
+    expect(result.skips).toEqual([]);
+    expect(result.countedSkips.codemode_execute_unsupported).toBe(1);
     expect(result.countedSkips.non_work_state_tool).toBe(25);
   });
 

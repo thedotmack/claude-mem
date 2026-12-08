@@ -5,7 +5,7 @@ import { loadDocument } from '../../shared/settings-document.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import { runWorkStateRecovery } from './engine.js';
 import { getRecoverySource, listRecoverySourceIds } from './sources.js';
-import type { RecoveryToolStatus } from './types.js';
+import { WORK_STATE_RECOVERY_SKIP_LABELS, type RecoveryToolStatus, type WorkStateRecoverySkipReason } from './types.js';
 
 export interface RecoveryCliIo {
   stdout?: (line: string) => void;
@@ -133,9 +133,12 @@ export async function runWorkStateRecoverCli(args: string[], io: RecoveryCliIo =
       );
       stdout(`Spend scope: inferenceCalls=${report.spendScope.inferenceCalls}, httpRequests=${report.spendScope.httpRequests}`);
 
-      const skipEntries = Object.entries(report.skipsByReason);
+      const skipEntries = Object.entries(report.skipsByReason) as Array<[WorkStateRecoverySkipReason, number]>;
       if (skipEntries.length > 0) {
-        stdout(`Skips: ${skipEntries.map(([reason, count]) => `${reason}=${count}`).join(', ')}`);
+        stdout('Skipped:');
+        for (const [reason, count] of skipEntries) {
+          stdout(`  ${WORK_STATE_RECOVERY_SKIP_LABELS[reason]}: ${count}`);
+        }
       }
 
       if (values.proof) {

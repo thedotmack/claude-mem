@@ -312,6 +312,56 @@ cat | grep -q '"alias-seed"' && echo '{"allowed":false,"reason":"blocked via ali
     }
   });
 
+  test('keeps_report_bounded_for_code_mode_and_forked_sessions', async () => {
+    const dir = createTempDir();
+    const hostDb = join(dir, 'opencode.db');
+    const localDb = join(dir, 'claude-mem.db');
+    const executeParts = 2_000;
+    const inheritedUnrelatedParts = 300;
+    const db = new Database(hostDb);
+    try {
+      db.run('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, directory TEXT NOT NULL, parent_id TEXT, fork_session_id TEXT, time_created INTEGER NOT NULL)');
+      db.run('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, time_created INTEGER NOT NULL, data TEXT NOT NULL)');
+      db.run('CREATE TABLE session_part (message_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, data TEXT NOT NULL)');
+      // A forked session: messages older than the fork's creation are inherited history.
+      db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?)').run('ses_fork', '/workspace/demo-proj', 'ses_parent', 'ses_parent', 1_700_000_050_000);
+      db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run('msg_inherited', 'ses_fork', 'assistant', 1_700_000_010_000, '{}');
+      db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?)').run('msg_new', 'ses_fork', 'assistant', 1_700_000_060_000, '{}');
+      const insertPart = db.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?)');
+      const toolPart = (tool: string, status: string, input: Record<string, unknown>) =>
+        JSON.stringify({ type: 'tool', tool, state: { status, input } });
+      let ordinal = 0;
+      for (let i = 0; i < inheritedUnrelatedParts; i++) {
+        insertPart.run('msg_inherited', ordinal++, 'tool', toolPart('bash', 'error', { command: `echo ${i}` }));
+      }
+      // An inherited direct write is still reported on its own.
+      insertPart.run('msg_inherited', ordinal++, 'tool', toolPart('claude_mem_work_state_write', 'error', { list: 'sprint', fields: { task: 'old', status: 'todo' } }));
+      for (let i = 0; i < executeParts; i++) {
+        insertPart.run('msg_new', ordinal++, 'tool', toolPart('execute', 'error', { code: `await run(${i})` }));
+      }
+      // Valid JSON that is not a tool object (no tool name can be read from it).
+      insertPart.run('msg_new', ordinal++, 'tool', '[1, 2]');
+      insertPart.run('msg_new', ordinal++, 'tool', toolPart('claude_mem_work_state_write', 'error', { list: 'sprint', fields: { task: 'lost', status: 'todo' } }));
+    } finally {
+      db.close();
+    }
+
+    const store = new SessionStore(localDb);
+    try {
+      const report = await runWorkStateRecovery({ source: 'opencode', dbPath: hostDb, apply: false, store });
+      expect(report.totals.planned).toBe(1);
+      expect(report.skipsByReason.codemode_execute_unsupported).toBe(executeParts);
+      expect(report.skipsByReason.non_work_state_tool).toBe(inheritedUnrelatedParts);
+      expect(report.skipsByReason.empty_input).toBe(1);
+      expect(report.skipsByReason.fork_inherited).toBe(1);
+      const skippedOutcomes = report.outcomes.filter(outcome => outcome.kind === 'skipped');
+      expect(skippedOutcomes.map(outcome => outcome.kind === 'skipped' && outcome.skip.reason)).toEqual(['fork_inherited']);
+      expect(report.outcomes).toHaveLength(2);
+    } finally {
+      store.close();
+    }
+  });
+
   test('respects_limit_and_project_override', async () => {
     const dir = createTempDir();
     const hostDb = join(dir, 'opencode.db');
