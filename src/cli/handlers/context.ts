@@ -107,16 +107,19 @@ export function sessionStartBannerHeader(
 
 const ANSI_ESCAPE = /\x1b\[[0-9;]*m/g;
 /**
- * A timeline row, opening with its id (digits, or a server's hex display ref):
- * the colored preview's `  #<id>  <time> …` or summary `#S<id> …`, or the
- * plain block's `<id> <time> …`, `S<id> …` or `**<id>** …` (antigravity-cli
- * shows the model's block). A `### <day>` heading has no id, so it is not one.
+ * HumanFormatter marks an observation ID in dim text and a summary ID in
+ * yellow. Keep that marker when counting the colored preview so filenames
+ * and Markdown inside a summary cannot be mistaken for rows.
  */
-const TERMINAL_TIMELINE_ROW = /^(?:\s*#|\*\*)?S?[0-9a-f][0-9a-f-]*(?:\*\*)? /;
+const COLORED_TIMELINE_ROW = /^(?: {2}\x1b\[2m#|\x1b\[33m#S)[0-9a-f][0-9a-f-]*\x1b\[0m /;
+// Some hosts show the plain model block, with no styled IDs.
+const PLAIN_TIMELINE_ROW = /^(?:\s*#|\*\*)?S?[0-9a-f][0-9a-f-]*(?:\*\*)? /;
 
 /** How many timeline rows a terminal preview shows. */
-export function countTerminalTimelineRows(preview: string): number {
-  return preview.split('\n').filter(line => TERMINAL_TIMELINE_ROW.test(line.replace(ANSI_ESCAPE, ''))).length;
+export function countTerminalTimelineRows(preview: string, coloredPreview = false): number {
+  return preview.split('\n').filter(line => coloredPreview
+    ? COLORED_TIMELINE_ROW.test(line)
+    : PLAIN_TIMELINE_ROW.test(line.replace(ANSI_ESCAPE, ''))).length;
 }
 
 /**
@@ -145,13 +148,14 @@ export function composeSessionStartSystemMessage(
   bannerHeader: string,
   viewerUrl: string,
   userNotice: string | null,
+  coloredPreview = false,
   limit: number = CONTEXT_OUTPUT_LIMIT,
 ): string | undefined {
   if (preview === null) return userNotice ?? undefined;
   const top = [userNotice, bannerHeader].filter(Boolean).map(part => `${part}\n\n`).join('');
   let fittedPreview = preview.replace(/^\n+/, '').trimEnd();
   // Measured with every row counted; cutting rows only shortens the count.
-  const longestBottom = `\n\n${sessionStartBannerFooter(viewerUrl, countTerminalTimelineRows(fittedPreview))}`;
+  const longestBottom = `\n\n${sessionStartBannerFooter(viewerUrl, countTerminalTimelineRows(fittedPreview, coloredPreview))}`;
   const previewRoom = limit - top.length - longestBottom.length;
   if (fittedPreview.length > previewRoom) {
     // The kept text starts after the first line break at or after the char just
@@ -166,7 +170,7 @@ export function composeSessionStartSystemMessage(
     });
     fittedPreview = keptPreview;
   }
-  const footer = sessionStartBannerFooter(viewerUrl, countTerminalTimelineRows(fittedPreview));
+  const footer = sessionStartBannerFooter(viewerUrl, countTerminalTimelineRows(fittedPreview, coloredPreview));
   const systemMessage = `${top}${fittedPreview ? `${fittedPreview}\n\n` : ''}${footer}`;
   if (systemMessage.length > limit) {
     logger.warn('HOOK', 'SessionStart systemMessage is over the field cap even with no preview', {
@@ -200,8 +204,9 @@ export function composeSessionStartCardSystemMessage(
   viewerUrl: string,
   userNotice: string | null,
   teamBrainDiscoveryLine: string | null,
+  coloredPreview: boolean,
 ): string {
-  const footer = sessionStartBannerFooter(viewerUrl, countTerminalTimelineRows(preview));
+  const footer = sessionStartBannerFooter(viewerUrl, countTerminalTimelineRows(preview, coloredPreview));
   return [userNotice, teamBrainDiscoveryLine, footer].filter(Boolean).join('\n\n');
 }
 
@@ -674,7 +679,8 @@ export const contextHandler: EventHandler = {
     const sessionParam = showLastMessage && input.sessionId ? `&sessionId=${encodeURIComponent(input.sessionId)}` : '';
     const noticeBudgetParam = noticeReserveChars ? `&reserveChars=${noticeReserveChars}` : '';
     const apiPath = `/api/context/inject?${projectsQuery}${platformSourceParam}&cwd=${encodeURIComponent(cwd)}${sessionParam}${noticeBudgetParam}`;
-    const colorApiPath = input.platform === 'claude-code' ? `${apiPath}&colors=true` : apiPath;
+    const coloredPreview = input.platform === 'claude-code';
+    const colorApiPath = coloredPreview ? `${apiPath}&colors=true` : apiPath;
 
     const serverRender = serverRuntime
       ? await renderSessionStartFromServer(
@@ -686,7 +692,7 @@ export const contextHandler: EventHandler = {
             ...(platformSourceParam ? { platformSource: normalizedPlatformSource } : {}),
             reserveChars: teamBriefReserveChars(settings) + noticeReserveChars,
           },
-          showTerminalOutput && input.platform === 'claude-code',
+          showTerminalOutput && coloredPreview,
           settings.CLAUDE_MEM_MODE,
           input.platform,
         )
@@ -744,16 +750,15 @@ export const contextHandler: EventHandler = {
 
     let coloredTimeline = '';
     if (showTerminalOutput && hasTimelineScope) {
-      const colors = input.platform === 'claude-code';
       try {
         const colorResult = serverRender
           ? serverRender.terminal
-          : (showLastMessage ? null : readCachedRender(colors))
+          : (showLastMessage ? null : readCachedRender(coloredPreview))
             ?? await executeWithWorkerFallback<string>(colorApiPath, 'GET', undefined, workerOptions);
         if (!isWorkerFallback(colorResult) && typeof colorResult === 'string') {
           coloredTimeline = colorResult.trim();
         } else if (showLastMessage && isWorkerFallback(colorResult)) {
-          coloredTimeline = readCachedRender(colors)?.trim() ?? '';
+          coloredTimeline = readCachedRender(coloredPreview)?.trim() ?? '';
         }
       } catch (error) {
         if (input.platform !== 'claude-code' || !isWorkerUnavailableError(error)) throw error;
@@ -823,12 +828,13 @@ export const contextHandler: EventHandler = {
         sessionStartCardText(displayContent, sessionStartBannerHeader(trialDaysLine, null, settings.CLAUDE_MEM_PRO_PLAN)),
       );
     const systemMessage = cardDrawsBanner
-      ? composeSessionStartCardSystemMessage(displayContent, viewerUrl, notice, teamBrainDiscoveryLine)
+      ? composeSessionStartCardSystemMessage(displayContent, viewerUrl, notice, teamBrainDiscoveryLine, coloredPreview)
       : composeSessionStartSystemMessage(
         showsBanner ? displayContent : null,
         sessionStartBannerHeader(trialDaysLine, teamBrainDiscoveryLine, settings.CLAUDE_MEM_PRO_PLAN),
         viewerUrl,
         notice,
+        coloredPreview,
       );
 
     return {

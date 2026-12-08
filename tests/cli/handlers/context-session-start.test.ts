@@ -29,7 +29,11 @@ import * as realSetupState from '../../../src/shared/setup-state.js';
 import type { SetupStateFile } from '../../../src/shared/setup-state.js';
 import * as runtimeSelector from '../../../src/services/hooks/runtime-selector.js';
 import * as contextBuilder from '../../../src/services/context/ContextBuilder.js';
+import { loadContextConfig } from '../../../src/services/context/ContextConfigLoader.js';
+import { queryObservationsMulti, querySummariesMulti } from '../../../src/services/context/ObservationCompiler.js';
+import { ModeManager } from '../../../src/services/domain/ModeManager.js';
 import { ServerClient } from '../../../src/services/hooks/server-client.js';
+import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
 
 /**
  * Snapshot the real namespaces EAGERLY, before the mock.module calls below.
@@ -789,6 +793,52 @@ describe('contextHandler SessionStart path', () => {
       expect(`${text}\n\n${result.systemMessage}`).toBe(whole.systemMessage!);
       // The model's block is the same either way.
       expect(result.hookSpecificOutput).toEqual(whole.hookSpecificOutput);
+    });
+
+    it.each([
+      ['full banner', false],
+      ['card', true],
+    ] as const)('counts rendered entries with Markdown in the summary on the %s', async (_layout, withCard) => {
+      const store = new SessionStore(':memory:');
+      const project = 'repo-project';
+      const cwd = '/tmp/repo';
+      const mode = ModeManager.getInstance();
+      const previousMode = Reflect.get(mode, 'activeMode');
+      const previousModeId = Reflect.get(mode, 'activeModeId');
+      const issueLine = '#123 Preserve the previous result';
+      try {
+        mode.loadMode('code');
+        const config = loadContextConfig();
+        const id = store.createSDKSession('content', project, 'Review the migration');
+        store.ensureMemorySessionIdRegistered(id, 'memory');
+        store.storeObservation('memory', project, {
+          type: 'discovery', title: 'Reviewed the migration', subtitle: null,
+          facts: [], narrative: null, concepts: ['how-it-works'],
+          files_read: ['a notes.md'], files_modified: [],
+        }, 1, 0, Date.UTC(2026, 10, 6));
+        store.storeSummary('memory', project, {
+          request: 'Review the migration', investigated: '', learned: '',
+          completed: `Followed up on two reports.\n${issueLine}`, next_steps: '', notes: null,
+        }, 1, 0, Date.UTC(2026, 10, 7));
+        const rows = {
+          observations: queryObservationsMulti(store, [project], config, 'claude'),
+          summaries: querySummariesMulti(store, [project], config, 'claude'),
+        };
+        workerModelContext = contextBuilder.renderContextFromRows(rows, undefined, false, { config, cwd }).text;
+        workerContext = contextBuilder.renderContextFromRows(rows, undefined, true, { config, cwd }).text;
+
+        const slotFile = withCard ? slotFileOf('markdown-summary') : undefined;
+        const result = await start('markdown-summary', slotFile);
+        const preview = slotFile ? JSON.parse(readFileSync(slotFile, 'utf8')).text : result.systemMessage;
+        expect(preview).toContain('a notes.md');
+        expect(preview).toContain(issueLine);
+        expect(result.hookSpecificOutput?.additionalContext).toContain(issueLine);
+        expect(result.systemMessage?.split('\n').at(-1)).toMatch(/^View Observations Live @ \S+ · 2 lines$/);
+      } finally {
+        store.close();
+        Reflect.set(mode, 'activeMode', previousMode);
+        Reflect.set(mode, 'activeModeId', previousModeId);
+      }
     });
 
     it('keeps a notice in the message, above the closing line, and out of the card', async () => {
