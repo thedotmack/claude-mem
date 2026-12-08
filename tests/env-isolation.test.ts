@@ -857,6 +857,7 @@ describe('Issue #5400: observer spawn inherits proxy env from Claude settings', 
     'NODE_USE_ENV_PROXY',
     'node_use_env_proxy',
     'NODE_EXTRA_CA_CERTS',
+    'NODE_TLS_REJECT_UNAUTHORIZED',
   ] as const;
   const originalProxy = new Map<string, string | undefined>(
     PROXY_KEYS.map(key => [key, process.env[key]]),
