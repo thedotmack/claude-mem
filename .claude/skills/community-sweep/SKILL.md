@@ -15,9 +15,9 @@ This is the protocol from the 2026-09-30 open-PR merge sweep, which took 257 ope
 2. **Finish, don't reject.** If the intent is right but the fix is partial or buggy, finish it on the contributor's branch, or land only its additive piece (a trim). Either way the credit stays with them.
 3. **No band-aids, but no bleeding.** A fix walks the issue down to its root cause. A band-aid that stops active user harm ships only with a written post-plan: the root-cause follow-up, specified well enough to execute.
 4. **The contributor is the author.** A merge that puts the maintainer's name on someone else's work is a failed merge.
-5. **Respect the hosted-service boundary** (step 2). A PR may not change how cmem.ai cloud sync or the gateway's sign-in and trial path behave. You decide: trim or rework that part out and land the rest, or decline it with the reason.
+5. **Respect the hosted-service boundary and the onboarding silo** (step 2). A PR may not change how cmem.ai cloud sync or the gateway's sign-in and trial path behave. You decide: trim or rework that part out and land the rest, or decline it with the reason. Contributor changes to onboarding land only when the owner approves them.
 6. **Security and privacy regressions block a merge.** That covers secrets in logs, data sent to third parties, and injection.
-7. **Critical bug fixes ship now.** A PR that fixes a break users are hitting goes out right away, so nobody's service stays interrupted: sign-in or activation that errors, a worker that won't start, hooks that fail, capture or search that stops working, data loss. It lands first in the run and a patch release follows (step 3). It never waits for the owner, including when the broken path is cmem.ai sign-in, sync or the gateway. The boundary in step 2 covers changes to how those paths behave, not fixes that make them work again. On 2026-11-07 the owner was wrongly asked about #5455, which fixed Pro sign-in returning 500 on every install.
+7. **Critical bug fixes ship now.** A PR that fixes a break users are hitting goes out right away, so nobody's service stays interrupted: sign-in or activation that errors, a worker that won't start, hooks that fail, capture or search that stops working, data loss. It lands first in the run and a patch release follows (step 3). It never waits for the owner, including when the broken path is cmem.ai sign-in, sync or the gateway. The boundary in step 2 covers changes to how those paths behave, not fixes that make them work again. On 2026-11-07 the owner was wrongly asked about #5455, which fixed Pro sign-in returning 500 on every install. The one exception is a contributor's fix to onboarding: it goes to the silo, not out the door.
 8. **Nothing needs the owner.** The owner set this on 2026-11-07. Every PR and issue in a sweep gets decided and carried through by you: merge, close, release, X post. The report says what you decided and why. It never asks the owner a question or lists decisions for them.
 
 Count humans, not tools. A PR written with Claude, Codex, Cursor or Copilot is credited to the human who opened it. Bot PRs (PostHog, Copilot agent, Dependabot) land on merit, but they never go on the roster.
@@ -29,8 +29,12 @@ Run state lives in the main checkout's gitignored `.scratch/`, so every worktree
 ```bash
 MAIN_CHECKOUT="$(cd "$(git rev-parse --git-common-dir)/.." && pwd)"
 STATE="$MAIN_CHECKOUT/.scratch/community"
-RUN_ID="CS-$(date -u +%F)"; RUN="$STATE/runs/$RUN_ID"; mkdir -p "$RUN"
+RUN_ID="CS-$(date -u +%F)"; n=1
+while [ -e "$STATE/runs/$RUN_ID" ]; do n=$((n+1)); RUN_ID="CS-$(date -u +%F)-$n"; done
+RUN="$STATE/runs/$RUN_ID"; mkdir -p "$RUN"
 ```
+
+A new run always gets a fresh folder. Two runs on 10-25 and 12-07 shared one and overwrote each other's snapshots. Executors and a resumed run reuse the orchestrator's `RUN_ID`.
 
 | File | What it is |
 |---|---|
@@ -44,11 +48,13 @@ To append a ledger row (tab-separated; PR and issue numbers share one namespace)
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date -u +%FT%TZ)" <number> "$RUN_ID" <action> <merge_sha|-> <author> <coauthors|-> "<one-line note>" >> "$STATE/ledger.tsv"
 ```
 
-- **Actions for PRs:** `merged`, `closed`, `blocked`, `skipped`; for the owner's PRs, also `experimental`, and `approved`, which the owner writes to take a PR out of experimental. Older runs also wrote `held`, and `approved` for owner sign-offs.
+- **Actions for PRs:** `merged`, `closed`, `blocked`, `skipped`, `siloed`; for the owner's PRs, also `experimental`, and `approved`, which the owner writes to take a PR out of experimental. Older runs also wrote `held`, and `approved` for owner sign-offs.
 - **Actions for issues:** `issue-closed`, `issue-answered`, `issue-routed`. Older runs also wrote `issue-held`.
 - **New ledger:** if `ledger.tsv` doesn't exist, create it with the header `ts pr phase action merge_sha pr_author coauthors note` (tab-separated).
 
 ## 1. Take stock
+
+If the previous run's folder has no `REPORT.md`, it stopped early (four runs did). Finish it first from its ledger rows: its roster section and its report.
 
 ```bash
 gh pr list --repo thedotmack/claude-mem --state open --limit 500 --json number,title,author,isDraft,createdAt,updatedAt,mergeable,mergeStateStatus,maintainerCanModify,headRefName,headRepositoryOwner,baseRefName,additions,deletions > "$RUN/open-prs.json"
@@ -61,7 +67,8 @@ Put every open PR in exactly one bucket, using its last ledger row. Use the firs
 |---|---|---|
 | Experimental | the owner's PR, last row is `experimental` | Leave it alone. Report any new activity. |
 | Held | last row is `held` (written before 2026-11-07) | Triage it from scratch this run and settle it yourself, like a new PR. |
-| Approved | last row is `approved` (the owner took it out of experimental, or an older run recorded an owner sign-off) | Triage it from scratch this run, like a new PR. |
+| Siloed | last row is `siloed` | Leave it alone. Report any new activity. |
+| Approved | last row is `approved` (the owner took it out of experimental or the silo, or an older run recorded an owner sign-off) | Triage it from scratch this run, like a new PR. |
 | Blocked | last row is `blocked` | Re-triage only if the author pushed or replied after that row. |
 | Done | last row is `merged` or `closed` | It shouldn't be open, so find out why. |
 | New | no row | Triage it (step 2). |
@@ -117,6 +124,7 @@ Read main's code with `git show origin/main:<path>`. Leave generated bundles out
 | `TRIM` | Only part of it is additive | Keep that part on their branch and land it as their PR. Say what was dropped and why. |
 | `CONSOLIDATE→#M` | Overlaps #M | Prefer landing the additive piece as its own trimmed PR. Otherwise fold it into #M with credit (step 4). |
 | `SUPERSEDED` | `main` already fixes it | Cite the commit or `file:line`. Close with precise credit. |
+| `SILOED` | Its value is a change to onboarding | Leave it open for the owner (the silo, below). |
 | `BOUNDARY` | Crosses the hosted-service boundary as written | Trim or rework the boundary-crossing part out on their branch and land the rest, or decline it with the reason if nothing else is left. |
 | `DECLINE` | Wrong direction, harmful, not worth finishing, or does nothing (a no-op change) | Close with thanks and the reason yourself. Never hand the owner a decision to not merge something useless. |
 | `SPAM` / `EMPTY` | Unrelated to claude-mem, or no code. This includes rewrites of SECURITY.md, README or LICENSE with someone else's details, and CLAUDE.md or AGENTS.md replaced with a tool's generated output | Close with one neutral line. |
@@ -141,7 +149,22 @@ claude-mem is open source. cmem.ai is the hosted service: cloud sync, plus the i
 6. Changes cloud-sync semantics: data loss, a weaker ack contract, or sync without entitlement (`src/services/sync/`, `services/sync-api/`).
 7. Adds a new default-on path that spends model tokens, such as extra observer calls, backfills or new ingestion. The same feature as an opt-in that defaults off is fine.
 
-These are not conflicts, so judge them on merit: opt-in bring-your-own providers, hosts and knobs that leave the gateway path first; token-spend optimizations; correct fixes to our own sync client; IDE and host integrations; and fixes to the self-hosted server runtime. Supporting a new IDE or host is never a product call: the goal is to support every IDE, so a new adapter or `install --ide <host>` gets judged on merit, and an issue asking for one gets a go-ahead. A new provider preset never goes above cmem.ai and never edits the installer, sign-in or cost files. A fix that makes a broken boundary path work again (sign-in that 500s, sync that stalls, a gateway call that crashes) is not a boundary change: it is a critical fix (philosophy 7), so land it. If the fix also changes what the path does (different steps, defaults, notices or entitlement), land the fix and trim that change. If you're unsure, take the reading that leaves cmem.ai's path unchanged, land it, and say in the report what you decided.
+These are not conflicts, so judge them on merit: opt-in bring-your-own providers, hosts and knobs that leave the gateway path first; token-spend optimizations; correct fixes to our own sync client; IDE and host integrations; and fixes to the self-hosted server runtime. Supporting a new IDE or host is never a product call: the goal is to support every IDE, so a new adapter or `install --ide <host>` gets judged on merit, and an issue asking for one gets a go-ahead. A new provider preset never goes above cmem.ai and never edits the installer, sign-in or cost files. A fix that makes a broken boundary path work again (sign-in that 500s, sync that stalls, a gateway call that crashes) is not a boundary change: it is a critical fix (philosophy 7), so land it, unless it touches an onboarding path (the silo, below). If the fix also changes what the path does (different steps, defaults, notices or entitlement), land the fix and trim that change. If you're unsure, take the reading that leaves cmem.ai's path unchanged, land it, and say in the report what you decided.
+
+### The onboarding silo (verdict `SILOED`)
+
+Onboarding is the path a new user takes from `npx claude-mem install` to a started trial: the installer, provider choice, sign-in, the browser setup page, checkout, and the code that opens the browser. The owner siloed it on 2026-12-07. #6536 was a community fix that switched Windows to `explorer.exe`. It was merged on 11-29 and shipped as critical in v17.1.1 without a real Windows test. `explorer.exe` silently drops the long checkout link, so the checkout tab never opened on Windows. The 12-04 rollback (#6771) kept the change because it was labelled security, so trials didn't recover.
+
+The sweep never lands a change to these paths unless the owner wrote it:
+- `src/npx-cli/commands/install.ts`, `src/npx-cli/install/**`, `src/npx-cli/installer-provider-choice.ts`, `src/npx-cli/cmem-memory-credentials.ts`, `src/npx-cli/cmem-pro-costs.ts`, `src/npx-cli/commands/sync-setup.ts`, `src/npx-cli/utils/browser-url.ts`
+- `src/ui/my-work/src/setup/**`, `src/ui/i18n/setup-*.ts`, `src/services/setup/**`, `src/shared/setup-*.ts`, `src/shared/pro-promo.ts`
+
+- This covers fixes too, including ones labelled security or critical.
+- If the PR has other value, trim the onboarding hunks out on their branch and land the rest (`TRIM`).
+- A new IDE adapter may add its own `case '<host>'` and agent icon in these files, as long as it only adds lines for its own host.
+- Otherwise the verdict is `SILOED`. Add the label (`gh label create onboarding --repo thedotmack/claude-mem --force` once, then `gh pr edit <N> --add-label onboarding`). Comment once: thank them and say onboarding is maintained in-house, so this one waits for the maintainer. Ledger it `siloed` and list it under "Siloed" in the report. That is a status, not a question.
+- An issue about an onboarding bug gets an answer with the root cause and the `onboarding` label, ledgered `issue-routed`. Don't fix it in our own PR.
+- To send a siloed PR through, the owner writes an `approved` row. That lifts the silo for that PR: triage it without the silo, and land it only after the changed path works end to end on the platform it changes. If you can't run that platform, write no new row (it stays approved for the next run) and say in the report what is missing.
 
 ### The live-only observer rule (never `MERGE` as-is)
 
@@ -168,8 +191,8 @@ git merge --no-edit origin/main                                   # a merge comm
 - `plugin/scripts/{worker-service,hook-service,server-service,mcp-server,context-generator,context-read-worker,work-view-read-worker,transcript-watcher,claude-mem-launcher,ensure-launcher}.cjs` and their `.map` files;
 - `plugin/sqlite/**`;
 - `plugin/ui/viewer-bundle.js`, `plugin/ui/viewer.html`, `plugin/ui/work-view/**` (the Vite build of `src/ui/my-work`), and the fonts and icons copied into `plugin/ui/`;
-- `plugin/package.json`;
-- `plugin/skills/request-progress/scripts/request-groups.mjs`.
+- `plugin/package.json`, `plugin/hooks/hooks-module.js`;
+- `plugin/skills/request-progress/scripts/request-groups.mjs`, `plugin/skills/how-it-works/onboarding-explainer.md` (a copy of `src/services/worker/onboarding-explainer.md`).
 
 If the PR changed any of them, restore them with `git checkout origin/main -- <paths>` (or `git rm` any the PR added) and commit `chore: drop generated bundles (rebuilt at release)`. If the PR edited only a copy (say `plugin/ui/viewer.html`), move the edit to its source under `src/`. Hand-written files under `plugin/` stay: `plugin/scripts/{bun-runner.js,statusline-counts.js,version-check.js,worker-wrapper.cjs,qoder-hook-launcher.cjs}`, hooks, skills, modes and manifests.
 
@@ -209,7 +232,7 @@ If the push is rejected as non-fast-forward, they pushed meanwhile. Run `git pul
 - Rerun a flake once (`gh run rerun <id> --failed`). Fix a real failure.
 - If a draft is ready by your verdict, run `gh pr ready <N>`.
 
-**Merge one PR at a time:**
+**Merge one PR at a time, and only when every check on the exact head is green.** Five merges went in before CI, the trial merge or the suite finished.
 1. Run `git fetch origin`.
 2. If main moved, do a trial `git merge --no-edit origin/main` locally, then run typecheck and the PR's targeted tests again. Push only if the merge needed a conflict resolution.
 3. Merge:
@@ -219,7 +242,7 @@ If the push is rejected as non-fast-forward, they pushed meanwhile. Run `git pul
    git fetch origin && git log -1 --format='%H | %an <%ae> | %s' origin/main
    ```
 
-   Add `--subject "<type>(<scope>): <summary> (#<N>)"` only when the PR title would mislead, for example on a trimmed or re-scoped PR.
+   Add `--subject "<type>(<scope>): <summary> (#<N>)"` on every `REWORK`, `TRIM` or `CONSOLIDATE` merge, and on any PR with a single commit. The repo's squash title is `COMMIT_OR_PR_TITLE`, so a single-commit PR otherwise lands under its commit message. Skipping this left a misleading title on main six times.
 
 The author on main must be the contributor. If it isn't, stop merging and record it as an incident in the report. Then comment (step 6), ledger the merge with the full SHA, and close any issue the PR fixed that GitHub didn't auto-close (step 5).
 
@@ -249,7 +272,7 @@ git log origin/main --oneline --grep="#<N>\b"
 | `FIXED` | A merged PR fixes it. Prove it on main with `file:line`. | Comment, then `gh issue close <N> --reason completed`. Comment even when a merge already auto-closed it, because the auto-close says nothing. |
 | `HAS-PR` | An open PR addresses it. | Triage and land that PR this run, then close the issue as `FIXED`. If the PR can't land yet, comment once linking it so the reporter can try it. |
 | `PLAN` | It's a symptom of an open plan master. | Route it with the `oh-my-issues` skill, Mode 2: a Round-N comment on the master, then the standard redirect. |
-| `CONFIRMED` | A real bug on main with no PR. | Reply with the root cause (`file:line` on main) and invite a PR ("happy to help land it"). Alternatively, fix it in our own PR that credits the reporter. If it interrupts service (philosophy 7), don't wait for a contributor: fix it in our own PR this run and ship it. |
+| `CONFIRMED` | A real bug on main with no PR. | Reply with the root cause (`file:line` on main) and invite a PR ("happy to help land it"). Outside onboarding (the silo), you can instead fix it in our own PR that credits the reporter, and if it interrupts service (philosophy 7), don't wait for a contributor: fix it in our own PR this run and ship it. |
 | `NEEDS-INFO` | Can't be reproduced or located from the report. | Ask once for exactly what's missing: version, OS, the log lines. |
 | `DUPLICATE→#M` | The same defect as #M. | Comment "Duplicate of #M", then close it as not planned. |
 | `PRODUCT` | Billing, cmem.ai, the roadmap, or a product question. A break in a cmem.ai path such as sign-in that 500s is not one: that is `CONFIRMED` or `HAS-PR`, handled as a critical fix. | Answer it yourself from the docs, the code and the owner's past decisions in memory, or route it to the plan master it belongs to. |
@@ -278,7 +301,7 @@ Make them warm, specific and short: name the person, and say what changed for us
 2. **Roster.** Add new merged human authors to `$STATE/ROSTER.md`: login, public name (the squash commit's author), PRs and short SHAs. Add co-author-only credits from `Co-authored-by` trailers, then recount the totals. One person can have two git identities; map them to one login.
 3. **Gate.** After the run's last merge, verify in a fresh `origin/main` worktree:
    - typecheck, build, and the fast lane against the baseline;
-   - `git log <run-start>..origin/main --format='%h %an %s' -- 'plugin/scripts/*.cjs' 'plugin/scripts/*.map' plugin/sqlite plugin/ui plugin/package.json plugin/skills/request-progress/scripts/request-groups.mjs CHANGELOG.md` lists no contributor PR. A hand-written `.cjs` like `worker-wrapper.cjs` is fine, and so are the owner's own UI builds.
+   - `git log <run-start>..origin/main --format='%h %an %s' -- 'plugin/scripts/*.cjs' 'plugin/scripts/*.map' plugin/sqlite plugin/ui plugin/package.json plugin/hooks/hooks-module.js plugin/skills/request-progress/scripts/request-groups.mjs plugin/skills/how-it-works/onboarding-explainer.md CHANGELOG.md` lists no contributor PR. A hand-written `.cjs` like `worker-wrapper.cjs` is fine, and so are the owner's own UI builds.
    - `git log <run-start>..origin/main --format='%an' | sort | uniq -c` shows contributors, not only the maintainer.
 
    Fix any regression forward in our own PR, test-first.
@@ -286,12 +309,13 @@ Make them warm, specific and short: name the person, and say what changed for us
    - a table of outcomes `| # | author | verdict | outcome | merge SHA | author on main | note |`;
    - the issue actions;
    - **what you decided:** every boundary or product call, with one line on why, and new activity on experimental PRs;
+   - siloed onboarding PRs, with any new activity;
    - post-plans owed, follow-ups, incidents;
    - the roster delta (new authors, new PRs, totals).
 
 ## Scaling up (more than about 8 PRs)
 
-- **Triage in parallel** with read-only subagents, about 5 PRs each, grouped by area. Give each one step 2 of this skill and its PR list. Its only writable file is `$RUN/triage/<group>.md`, and it returns a compact table: `| # | author | verdict | conf | one-line reason | canModify | mergeable | CI |`.
+- **Triage in parallel** with read-only subagents, about 5 PRs each, grouped by area. Give each one step 2 of this skill and its PR list. Its only writable file is `$RUN/triage/<group>.md`, and it returns a compact table: `| # | author | verdict | conf | one-line reason | canModify | mergeable | CI |`. If an agent has written nothing for 30 minutes, it is stuck: stop it and split its group. Twice an agent sat for about 2 hours, and the split halves finished in about 6 minutes each.
 - **Land in parallel** with executor subagents (`isolation: "worktree"`), one per group. Merges into main stay serialized by a lock:
 
   ```bash
@@ -310,6 +334,8 @@ Make them warm, specific and short: name the person, and say what changed for us
 ## Never
 
 - Force-push, rebase, or rewrite a contributor's commits.
+- Land a contributor's onboarding change the owner hasn't approved, whatever it is labelled (the silo). An IDE adapter adding only its own host is fine.
+- Kill processes or delete branches or worktrees by pattern. Stop only a PID you started, and delete only branches and worktrees you created, by exact name. Broad `pkill` and `branch -D` globs hit other executors and the owner's own worker five times.
 - Override the squash author or body: no `--admin`, `--body` or `--author-email`.
 - Commit generated bundles or `CHANGELOG.md` from a PR. Bump the version or publish only through the release skill (step 3).
 - Ask the owner a question or hand them a decision. Decide, do it, and report it.
