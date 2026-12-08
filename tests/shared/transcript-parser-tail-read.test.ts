@@ -6,6 +6,7 @@ import {
   extractLastMessage,
   extractLastAssistantTurn,
   extractLastAssistantModel,
+  extractLastAssistantModelFromJsonl,
   findLastMessageInJsonl,
   TRANSCRIPT_TAIL_INITIAL_BYTES,
   TRANSCRIPT_TAIL_MAX_CHUNK_BYTES,
@@ -221,6 +222,46 @@ describe('transcript-parser tail read', () => {
     expect(expected).toBe('');
     expect(extractLastMessage(path, 'assistant', false, opts)).toBe(expected);
     expect(extractLastAssistantTurn(path, false, opts).text).toBe(expected);
+  });
+
+  it('a skipped assistant record in the newest chunk does not latch blank over an older tool-only synthesis', () => {
+    const skippedVariants = [
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: 'claude-sonnet-4-5', content: null } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: 'claude-sonnet-4-5' } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', model: 'claude-sonnet-4-5', content: { unexpected: true } } }),
+      JSON.stringify({ type: 'PLANNER_RESPONSE', content: null }),
+    ];
+    const opts = { initialBytes: 256, maxChunkBytes: 1024 };
+
+    for (const skipped of skippedVariants) {
+      expect(findLastMessageInJsonl(skipped, 'assistant', false)).toEqual({ kind: 'none', text: '' });
+
+      const lines = [userLine('go'), toolOnlyAssistantLine('Bash', 'claude-opus-4-1'), toolResultLine(3000), skipped];
+      const whole = lines.join('\n') + '\n';
+      writeFileSync(path, whole);
+
+      const expected = findLastMessageInJsonl(whole, 'assistant', false);
+      const expectedModel = extractLastAssistantModelFromJsonl(whole);
+      expect(expected).toEqual({
+        kind: 'synthesized',
+        text: '[Session ended mid-task. Last tools used: Bash(ls)]',
+      });
+      expect(extractLastMessage(path, 'assistant', false, opts)).toBe(expected.text);
+      expect(extractLastAssistantTurn(path, false, opts)).toEqual({
+        text: expected.text,
+        model: expectedModel,
+      });
+    }
+  });
+
+  it('returns kind none when every matching-role record in a transcript has missing or unknown content', () => {
+    const onlySkipped = [
+      userLine('hello'),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: null } }),
+      JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 42 } }),
+    ].join('\n') + '\n';
+
+    expect(findLastMessageInJsonl(onlySkipped, 'assistant', false)).toEqual({ kind: 'none', text: '' });
   });
 
   it('keeps walking for the model when the newest assistant entries carry none, exactly like a whole-file read', () => {
