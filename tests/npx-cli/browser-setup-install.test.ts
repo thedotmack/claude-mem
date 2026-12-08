@@ -262,6 +262,8 @@ beforeEach(async () => {
   rmSync(sessionPath, { force: true });
   rmSync(intentCredentialsPath, { force: true });
   rmSync(providerMarkerPath, { force: true });
+  // Each case starts with no agent record; a full install in an earlier case writes one.
+  rmSync(agentRecordPath, { force: true });
   writeFileSync(settingsPath, JSON.stringify(baseSettings, null, 2));
   lines.length = 0; questions.length = 0; ranTasks.length = 0; offeredTasks.length = 0; opened.length = 0;
   textAnswers.length = 0; questionsAtOpen.length = 0; signupRequests.length = 0;

@@ -187,7 +187,7 @@ import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
 import { detectInstalledIDEs, type IDEInfo } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
 import { hasClaudeSubscriptionLogin } from '../../shared/claude-fallback-readiness.js';
-import { agentLabels, agentRecordFromSetup, agentRecordToWrite, guessedAgentRefresh, recordedAgentRefresh, type AgentRefresh, readConfirmedProvider, savedProviderChoice, recordedAgentsNotPreselected, hasSavedAnthropicCredentials, writeConfirmedProvider, alsoConnectingLine, connectingAgentsLine, hasSavedAccountSettings, nextAgentRecord, notConnectingMissingLine, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider, readAgentRecord, writeAgentRecord } from '../install/quick-install.js';
+import { agentLabels, agentRecordFromSetup, agentRecordToWrite, guessedAgentRefresh, recordedAgentRefresh, type AgentRefresh, readConfirmedProvider, savedProviderChoice, recordedAgentsNotPreselected, hasOwnMarkerAgent, hasSavedAnthropicCredentials, writeConfirmedProvider, alsoConnectingLine, connectingAgentsLine, hasSavedAccountSettings, nextAgentRecord, notConnectingMissingLine, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider, readAgentRecord, writeAgentRecord } from '../install/quick-install.js';
 import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
@@ -1510,9 +1510,8 @@ export function openBrowser(url: string): void {
   }
 }
 
-/** Exported for tests: the provider step of `install` and `update`. */
 /**
- * The provider step and whether it wrote a provider to settings. `wrote` is false when it kept what was there: a
+ * Exported for tests: the provider step of `install` and `update`, and whether it wrote a provider to settings. `wrote` is false when it kept what was there: a
  * provider reused from settings, or a sync-only account that leaves the current provider in place.
  */
 export async function runProviderStep(
@@ -1743,7 +1742,7 @@ export async function runProviderStep(
   return { provider: selectedProvider, wrote };
 }
 
-/** The provider step (runProviderStep), returning only the provider. */
+/** Exported for tests: the provider step of `install` and `update` (runProviderStep), returning only the provider. */
 export async function promptProvider(
   ...args: Parameters<typeof runProviderStep>
 ): Promise<ProviderId> {
@@ -3662,9 +3661,13 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     const savedAgents = priorAgentRecord?.connected ?? savedSetup.install?.selection?.agents ?? [];
     const savedTools = (savedSetup.tools ?? []).map(tool => FINISH_SETUP_LOCAL_TOOL_IDES[tool]).filter(Boolean);
     // Recorded agents still installed; with none left, the shared plugin and any existing OpenCode copy.
+    const recorded = [...savedAgents, ...savedTools].map(canonicalIntegrationId);
+    // Detection (seconds on Windows) runs only when a recorded agent could be counted as gone, and never for the
+    // auto-updater: its shell may lack what the person's has, and it should refresh what is recorded.
+    const checkGone = !isInstallRunByAutoUpdate() && hasOwnMarkerAgent(recorded);
     selectedIDEs = useRefresh(recordedAgentRefresh({
-      recorded: [...savedAgents, ...savedTools].map(canonicalIntegrationId),
-      ides: detectedIdes(),
+      recorded,
+      ides: checkGone ? detectedIdes() : null,
       openCodeInstalled: existsSync(getInstalledPluginPath()),
     }));
     options.dshProfile ??= savedSetup.install?.selection?.dshProfile;
@@ -3683,7 +3686,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         ? `No supported agents detected. Connecting Claude Code; install it with: ${claudeCodeInstallCommand()}`
         : `Claude Code is not on PATH. Its memory starts once it is; install it with: ${claudeCodeInstallCommand()}`);
     }
-    if (!selectedIDEs.length) log.info('No agents to connect. To pick some, run: npx claude-mem install --choose-agents');
+    if (!selectedIDEs.length) log.info('No agents to connect. To pick some, run: npx claude-mem install --quick --choose-agents');
   } else if (process.stdin.isTTY) {
     const pickerIdes = detectedIdes();
     const preselected = (quick ? quickPickerInitial : undefined) ?? initialIDESelection(pickerIdes);

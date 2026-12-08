@@ -23,7 +23,6 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveDataDir } from '../../shared/paths.js';
 import type { IDEInfo } from '../commands/ide-detection.js';
@@ -156,27 +155,41 @@ export function agentRecordFromSetup(install: {
  * or on another agent, so it is never read as uninstalled.
  */
 const OWN_MARKER_AGENTS = new Set([
-  'openclaw', 'windsurf', 'codex-cli', 't3code', 'zcode', 'kiro', 'muse-code', 'cursor', 'roo-code',
+  'openclaw', 'windsurf', 'zcode', 'kiro', 'muse-code', 'cursor', 'roo-code',
 ]);
+// Not here, though detected by a folder: Codex CLI (CODEX_HOME), T3 Code (its settings path follows env vars) and
+// Copilot in VS Code (COPILOT_HOME, and hidden whenever the Copilot CLI is on PATH). A run without the variable the
+// person installed under would look in the wrong place, so they are never counted as gone.
+
+/** Whether any of these recorded agents can be counted as gone, so detection is worth running for them. */
+export function hasOwnMarkerAgent(ids: readonly string[]): boolean {
+  return ids.some(id => OWN_MARKER_AGENTS.has(id));
+}
 
 /**
- * Whether a recorded agent is definitely uninstalled: its own install marker or config folder is gone. Agents
- * detected through PATH or another agent, and agents with no reliable marker, are never counted as gone: they are
- * kept and refreshed. Copilot in VS Code is reported undetected whenever the Copilot CLI is on PATH (they share
- * ~/.copilot), so its own folder is checked instead of its detection.
+ * Whether a recorded agent is definitely uninstalled: its own fixed install marker or config folder is gone.
+ * Agents detected through PATH, through another agent, through an env-var path, or with no reliable marker are
+ * never counted as gone: they are kept and refreshed.
  */
-export function recordedAgentGone(
-  id: string,
-  ides: readonly IDEInfo[],
-  input: { home?: string; env?: NodeJS.ProcessEnv } = {},
-): boolean {
-  if (id === 'copilot-vscode') {
-    const env = input.env ?? process.env;
-    return !existsSync(env.COPILOT_HOME || join(input.home ?? homedir(), '.copilot'));
-  }
+export function recordedAgentGone(id: string, ides: readonly IDEInfo[]): boolean {
   if (!OWN_MARKER_AGENTS.has(id)) return false;
   const ide = ides.find(candidate => candidate.id === id);
   return ide !== undefined && !ide.detected;
+}
+
+/**
+ * Agents that share one detection: Copilot CLI and Copilot in VS Code both live in ~/.copilot, and VS Code reads as
+ * detected whenever `copilot` is not on PATH. Either one seen counts as both seen, so a run with a thinner PATH
+ * never adds Copilot in VS Code as new while the Copilot CLI is recorded (or the reverse).
+ */
+const DETECTION_GROUPS: ReadonlyArray<readonly string[]> = [['copilot-cli', 'copilot-vscode']];
+
+function withDetectionGroups(ids: Iterable<string>): Set<string> {
+  const seen = new Set(ids);
+  for (const group of DETECTION_GROUPS) {
+    if (group.some(id => seen.has(id))) for (const id of group) seen.add(id);
+  }
+  return seen;
 }
 
 /**
@@ -225,7 +238,7 @@ export interface QuickAgentSelection {
  */
 export function quickInstallAgents(
   ides: IDEInfo[],
-  input: { alreadyInstalled: boolean; record: AgentRecord | null; home?: string; env?: NodeJS.ProcessEnv },
+  input: { alreadyInstalled: boolean; record: AgentRecord | null },
 ): QuickAgentSelection {
   const known = new Set(ides.map(ide => ide.id));
   const detected = ides.filter(ide => ide.detected).map(ide => ide.id);
@@ -236,9 +249,9 @@ export function quickInstallAgents(
     const turnedOff = new Set(record.detected.filter(id => !record.connected.includes(id)));
     // Agents still installed are set up again; one definitely uninstalled since is named and left for a later run.
     const recorded = record.connected.filter(id => known.has(id));
-    const missing = recorded.filter(id => recordedAgentGone(id, ides, input));
+    const missing = recorded.filter(id => recordedAgentGone(id, ides));
     const kept = recorded.filter(id => !missing.includes(id));
-    const seen = new Set([...record.detected, ...record.connected]);
+    const seen = withDetectionGroups([...record.detected, ...record.connected]);
     const added = detected.filter(id => !seen.has(id));
     const agents = [...new Set([...kept, ...added])];
     if (agents.length) return { agents, added: kept.length ? added : [], missing, fallback: false, needsPicker: false };
@@ -327,15 +340,19 @@ export function guessedAgentRefresh(openCodeInstalled: boolean, missing: string[
  */
 export function recordedAgentRefresh(input: {
   recorded: readonly string[];
-  ides: readonly IDEInfo[];
+  /**
+   * This run's detection, or null when it was skipped (an auto-update run, or a record with no agent that can be
+   * counted as gone). Then every recorded agent is refreshed as before; setupIDEs skips an id it does not know.
+   */
+  ides: readonly IDEInfo[] | null;
   openCodeInstalled: boolean;
-  home?: string;
-  env?: NodeJS.ProcessEnv;
 }): AgentRefresh {
-  const known = new Set(input.ides.map(ide => ide.id));
-  const recorded = [...new Set(input.recorded)].filter(id => known.has(id));
+  const { ides } = input;
+  const known = ides ? new Set(ides.map(ide => ide.id)) : null;
+  const recorded = [...new Set(input.recorded)].filter(id => !known || known.has(id));
   if (!recorded.length) return guessedAgentRefresh(input.openCodeInstalled);
-  const missing = recorded.filter(id => recordedAgentGone(id, input.ides, input));
+  if (!ides) return { agents: recorded, missing: [], guessed: false };
+  const missing = recorded.filter(id => recordedAgentGone(id, ides));
   return { agents: recorded.filter(id => !missing.includes(id)), missing, guessed: false };
 }
 

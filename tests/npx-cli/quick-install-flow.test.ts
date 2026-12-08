@@ -376,7 +376,7 @@ describe('quick install switch', () => {
     const output = lines.join('\n');
     expect(asked).toEqual([]);
     expect(output).toContain('Skipping Cursor: no longer installed');
-    expect(output).toContain('No agents to connect');
+    expect(output).toContain('No agents to connect. To pick some, run: npx claude-mem install --quick --choose-agents');
     expect(output).not.toContain('Connecting');
   });
 
@@ -388,7 +388,7 @@ describe('quick install switch', () => {
     const output = lines.join('\n');
     expect(asked).not.toContain('Which agents do you use?');
     expect(output).toContain('Skipping Cursor: no longer installed');
-    expect(output).toContain('No agents to connect');
+    expect(output).toContain('No agents to connect. To pick some, run: npx claude-mem install --quick --choose-agents');
     expect(JSON.parse(readFileSync(agentRecordPath, 'utf8')).connected).toEqual(['cursor']);
   });
 
@@ -540,6 +540,53 @@ describe('quick install switch', () => {
     writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
     await expect(runInstallCommand({ update: true })).rejects.toThrow('OWNED_TASK_BOUNDARY');
     expect(lines.join('\n')).toContain('Skipping Cursor: no longer installed');
+    expect(detections).toBe(1);
+  });
+
+  it('update runs no detection when no recorded agent can be counted as gone', async () => {
+    markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+    await expect(runInstallCommand({ update: true })).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(detections).toBe(0);
+  });
+
+  it('an auto-update run skips the gone check and detection, and refreshes what is recorded', async () => {
+    markInstalled({ connected: ['pi', 'cursor'], detected: ['pi', 'cursor'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+    process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE = '1';
+    try {
+      await expect(runInstallCommand({ update: true })).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    } finally { delete process.env.CLAUDE_MEM_INSTALL_RUN_BY_AUTO_UPDATE; }
+    expect(lines.join('\n')).not.toContain('Skipping');
+    expect(detections).toBe(0);
+  });
+
+  it('update never counts an agent whose folder follows an env var (Codex CLI) as gone', async () => {
+    markInstalled({ connected: ['pi', 'codex-cli', 'cursor'], detected: ['pi', 'codex-cli', 'cursor'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+    await expect(runInstallCommand({ update: true })).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    const output = lines.join('\n');
+    expect(output).toContain('Skipping Cursor: no longer installed');
+    expect(output).not.toContain('Codex');
+  });
+
+  it('never adds Copilot in VS Code as new while the Copilot CLI is recorded', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    // `copilot` is not on PATH in this run, so ~/.copilot makes Copilot in VS Code read as detected.
+    const copilotHome = join(hostHome, '.copilot');
+    const priorCopilotHome = process.env.COPILOT_HOME;
+    delete process.env.COPILOT_HOME;
+    mkdirSync(copilotHome, { recursive: true });
+    try {
+      markInstalled({ connected: ['pi', 'dsh', 'copilot-cli'], detected: ['pi', 'dsh', 'copilot-cli'] });
+      await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    } finally {
+      rmSync(copilotHome, { recursive: true, force: true });
+      if (priorCopilotHome !== undefined) process.env.COPILOT_HOME = priorCopilotHome;
+    }
+    const output = lines.join('\n');
+    expect(output).toContain('Connecting Pi, DeepSeek Harness and Copilot CLI…');
+    expect(output).not.toContain('Copilot in VS Code');
   });
 
   it('update refreshes nothing, and does not guess Claude Code, when every recorded agent is gone', async () => {

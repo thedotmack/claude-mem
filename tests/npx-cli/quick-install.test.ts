@@ -13,6 +13,7 @@ import {
   writeConfirmedProvider,
   hasSavedAccountSettings,
   recordedAgentGone,
+  hasOwnMarkerAgent,
   recordedAgentsNotPreselected,
   hasSavedAnthropicCredentials,
   notConnectingMissingLine,
@@ -148,6 +149,18 @@ describe('quickInstallAgents', () => {
       .toEqual({ agents: ['claude-code', 'copilot-cli'], added: [], missing: [], fallback: false, needsPicker: false });
   });
 
+  it('never adds Copilot in VS Code as new while the Copilot CLI is recorded (they share one detection)', () => {
+    // A thinner PATH this run: `copilot` is not found, so Copilot in VS Code reads as detected.
+    const ides: IDEInfo[] = [
+      { id: 'claude-code', label: 'Claude Code', detected: true },
+      { id: 'copilot-cli', label: 'Copilot CLI', detected: false },
+      { id: 'copilot-vscode', label: 'Copilot in VS Code', detected: true },
+    ];
+    const record = { connected: ['claude-code', 'copilot-cli'], detected: ['claude-code', 'copilot-cli'] };
+    expect(quickInstallAgents(ides, { alreadyInstalled: true, record }))
+      .toEqual({ agents: ['claude-code', 'copilot-cli'], added: [], missing: [], fallback: false, needsPicker: false });
+  });
+
   it('honors the record when the plugin files are gone (uninstall, deleted clone)', () => {
     const record = { connected: ['claude-code'], detected: ['claude-code', 'cursor'] };
     expect(quickInstallAgents(IDES, { alreadyInstalled: false, record }))
@@ -181,6 +194,13 @@ describe('agent refresh for update and non-interactive runs', () => {
       .toEqual({ agents: [], missing: ['windsurf'], guessed: false });
   });
 
+  it('refreshes every recorded agent as before when detection was skipped', () => {
+    expect(recordedAgentRefresh({ recorded: ['cursor', 'windsurf', 'cursor'], ides: null, openCodeInstalled: false }))
+      .toEqual({ agents: ['cursor', 'windsurf'], missing: [], guessed: false });
+    expect(recordedAgentRefresh({ recorded: [], ides: null, openCodeInstalled: false }))
+      .toEqual({ agents: ['claude-code'], missing: [], guessed: true });
+  });
+
   it('uses the guessed refresh only when nothing known is recorded, marked as a guess', () => {
     expect(recordedAgentRefresh({ recorded: ['retired-agent'], ides: IDES, openCodeInstalled: true }))
       .toEqual({ agents: ['claude-code', 'opencode'], missing: [], guessed: true });
@@ -204,16 +224,15 @@ describe('recordedAgentGone', () => {
     expect(recordedAgentGone('retired-agent', IDES)).toBe(false);
   });
 
-  it('checks Copilot in VS Code by its own folder, not its detection, which the Copilot CLI hides', () => {
-    const home = mkdtempSync(join(tmpdir(), 'quick-install-copilot-'));
-    try {
-      const vscode: IDEInfo[] = [{ id: 'copilot-vscode', label: 'Copilot in VS Code', detected: false }];
-      expect(recordedAgentGone('copilot-vscode', vscode, { home, env: {} })).toBe(true);
-      mkdirSync(join(home, '.copilot'));
-      expect(recordedAgentGone('copilot-vscode', vscode, { home, env: {} })).toBe(false);
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
+  it('never counts an agent whose folder can move with an env var as gone', () => {
+    // CODEX_HOME, T3 Code's settings path and COPILOT_HOME: a run without the variable looks in the wrong place.
+    const undetected: IDEInfo[] = ['codex-cli', 't3code', 'copilot-vscode'].map(id => ({ id, label: id, detected: false }));
+    for (const ide of undetected) expect(recordedAgentGone(ide.id, undetected)).toBe(false);
+  });
+
+  it('says whether a record holds an agent that can be counted as gone', () => {
+    expect(hasOwnMarkerAgent(['pi', 'cursor'])).toBe(true);
+    expect(hasOwnMarkerAgent(['claude-code', 'pi', 'codex-cli', 'copilot-vscode'])).toBe(false);
   });
 });
 
