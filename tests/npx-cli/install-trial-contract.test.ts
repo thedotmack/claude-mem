@@ -912,7 +912,7 @@ describe('installer trial-ready contract', () => {
         CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.cmem.ai',
       }, null, 2);
       writeFileSync(USER_SETTINGS_PATH, before);
-      const { parseTrialReadyBody, promptProvider } = await import('./src/npx-cli/commands/install.ts');
+      const { parseTrialReadyBody, runProviderStep } = await import('./src/npx-cli/commands/install.ts');
       const delivered = parseTrialReadyBody({
         status: 'ready', user_id: 'seat_user', setup_token: 'seat_setup_token',
         hub_url: 'https://sync.cmem.ai', plan: '${plan}',
@@ -922,8 +922,10 @@ describe('installer trial-ready contract', () => {
         authorizationUrl: 'https://cmem.ai/login', checkoutUrl: 'https://cmem.ai/api/pro/trial/claim?pairing=p&trial=7',
         delivered,
       };
-      const provider = await promptProvider({ provider: 'cmem', providerSource: 'flag' }, pairing, 'test-version');
-      console.log('__PROVIDER__=' + provider);
+      const step = await runProviderStep({ provider: 'cmem', providerSource: 'flag' }, pairing, 'test-version');
+      console.log('__PROVIDER__=' + step.provider);
+      // Keeping the current provider is not writing one, so the installer does not record it as chosen.
+      console.log('__WROTE__=' + String(step.wrote));
       console.log('__UNCHANGED__=' + String(readFileSync(USER_SETTINGS_PATH, 'utf-8') === before));
     `;
     const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-installer-seat-'));
@@ -938,6 +940,7 @@ describe('installer trial-ready contract', () => {
       const output = decoder.decode(result.stdout) + decoder.decode(result.stderr);
       expect(result.exitCode, output).toBe(0);
       expect(output).toContain('__PROVIDER__=gemini');
+      expect(output).toContain('__WROTE__=false');
       expect(output).toContain('__UNCHANGED__=true');
       if (plan === 'cloud_sync') {
         expect(output).toContain('Cloud Sync is connected');

@@ -27,6 +27,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { resolveDataDir } from '../../shared/paths.js';
 import type { IDEInfo } from '../commands/ide-detection.js';
+import type { InstallOptions } from '../commands/install.js';
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
@@ -179,16 +180,18 @@ export function recordedAgentGone(
 }
 
 /**
- * Recorded as connected, not detected now, and not chosen this run: an agent the picker or setup page could not
- * offer as installed. It stays in the record's connected list so it is not read as turned off.
+ * Recorded as connected, but not shown preselected in the picker or setup page that chose this run's agents (it
+ * was not installed, so it was offered unticked) and not ticked there either. It stays in the record's connected
+ * list so it is not read as turned off. A recorded agent that was shown preselected and unticked is turned off,
+ * so it is not returned.
  */
-export function undetectedRecordedAgents(
+export function recordedAgentsNotPreselected(
   prior: AgentRecord | null,
-  agents: ReadonlyArray<{ id: string; detected: boolean }>,
-  selected: readonly string[],
+  input: { known: readonly string[]; preselected: readonly string[]; selected: readonly string[] },
 ): string[] {
   if (!prior) return [];
-  return prior.connected.filter(id => !selected.includes(id) && agents.some(agent => agent.id === id && !agent.detected));
+  return prior.connected.filter(id =>
+    input.known.includes(id) && !input.preselected.includes(id) && !input.selected.includes(id));
 }
 
 export interface QuickAgentSelection {
@@ -198,7 +201,10 @@ export interface QuickAgentSelection {
   added: string[];
   /** Recorded as connected but no longer installed: not set up this run, named, and kept in the record. */
   missing: string[];
-  /** True when nothing was detected and Claude Code was chosen as the fallback. */
+  /**
+   * True when nothing was detected and Claude Code was chosen as the fallback. The fallback is a guess, not a
+   * choice, so it is never written into the record (agentRecordToWrite's `guessed`).
+   */
   fallback: boolean;
   /**
    * A reinstall with no record of what was turned off (an install made before the record existed). The quick
@@ -212,8 +218,8 @@ export interface QuickAgentSelection {
  * - A record exists (whether or not the plugin files are still in place, e.g. after an uninstall or a deleted
  *   clone): what it connected, minus agents definitely uninstalled since (recordedAgentGone), plus agents detected
  *   now that it never saw. An agent it saw and did not connect is turned off and is never connected again here,
- *   not even as a fallback. When every recorded agent is gone and Claude Code is turned off, nothing is connected:
- *   the gone agents are named instead of showing a picker with nothing ticked.
+ *   not even as a fallback. When every recorded agent is gone, nothing is connected: the gone agents are named
+ *   instead of guessing Claude Code or showing a picker with nothing ticked.
  * - No record, existing install: needsPicker, because "turned off" cannot be told apart from "new".
  * - No record, fresh install: every detected agent; with none detected, Claude Code (the picker's own fallback).
  */
@@ -236,11 +242,13 @@ export function quickInstallAgents(
     const added = detected.filter(id => !seen.has(id));
     const agents = [...new Set([...kept, ...added])];
     if (agents.length) return { agents, added: kept.length ? added : [], missing, fallback: false, needsPicker: false };
-    // Nothing recorded is installed now and nothing new is here. Claude Code is the fallback unless it was turned
-    // off; then there is nothing safe to pick, so ask.
-    if (turnedOff.has('claude-code')) return { ...none, missing, needsPicker: missing.length === 0 };
-    // Claude Code is being connected, so it is not also reported as skipped.
-    return { agents: ['claude-code'], added: [], missing: missing.filter(id => id !== 'claude-code'), fallback: true, needsPicker: false };
+    // Every recorded agent is uninstalled and nothing new is here: name them and connect nothing. A Claude Code
+    // fallback would only be a guess on a machine whose choice is on record.
+    if (missing.length) return { ...none, missing, needsPicker: false };
+    // The record names no agent the catalog knows. Claude Code is the fallback (a guess, never recorded) unless it
+    // was turned off; then there is nothing safe to pick, so ask.
+    if (turnedOff.has('claude-code')) return { ...none, missing, needsPicker: true };
+    return { agents: ['claude-code'], added: [], missing: [], fallback: true, needsPicker: false };
   }
   if (input.alreadyInstalled) return { ...none, needsPicker: true };
   if (detected.length) return { agents: detected, added: [], missing: [], fallback: false, needsPicker: false };
@@ -273,6 +281,24 @@ export function hasSavedAccountSettings(settings: Record<string, unknown>): bool
     const value = settings[key];
     return typeof value === 'string' && value.trim().length > 0;
   });
+}
+
+const ANTHROPIC_CREDENTIAL_KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'] as const;
+
+/**
+ * Whether this machine holds a saved Anthropic API-key or gateway setup for the Claude provider: an auth method
+ * other than subscription in settings, or an Anthropic key, base URL or token in ~/.claude-mem/.env or settings.
+ * The Claude subscription default (useSubscriptionAuth) blanks all of these, so such a machine counts as an
+ * existing setup with a saved Claude choice. Both inputs must be read without writing (file as written, .env read).
+ */
+export function hasSavedAnthropicCredentials(
+  settings: Record<string, unknown>,
+  env: Partial<Record<(typeof ANTHROPIC_CREDENTIAL_KEYS)[number], string>>,
+): boolean {
+  const method = settings.CLAUDE_MEM_CLAUDE_AUTH_METHOD;
+  if (typeof method === 'string' && method.trim() && method.trim() !== 'subscription') return true;
+  return ANTHROPIC_CREDENTIAL_KEYS.some(key => [env[key], settings[key]].some(value =>
+    typeof value === 'string' && value.trim().length > 0));
 }
 
 /** A list of agents to set up, and whether it is a guess rather than a recorded choice. */
@@ -386,16 +412,24 @@ export function savedProviderChoice(input: {
    * Asking again would let the Claude answer blank that account.
    */
   accountInstalled?: boolean;
+  /**
+   * A saved Anthropic API-key or gateway setup (hasSavedAnthropicCredentials). It is a Claude choice even with no
+   * provider in the file (older installers), and the Claude subscription default would wipe it.
+   */
+  claudeCredentials?: boolean;
 }): string | null {
-  if (!input.fileProvider) return null;
+  if (!input.fileProvider) return input.claudeCredentials ? 'claude' : null;
   if (input.fileProvider !== input.defaultProvider) return input.fileProvider;
-  if (input.accountInstalled) return input.fileProvider;
+  if (input.accountInstalled || input.claudeCredentials) return input.fileProvider;
   return input.confirmedProvider === input.fileProvider ? input.fileProvider : null;
 }
 
+/** InstallOptions' provider sources; Extract below turns a source that no longer exists there into a type error. */
+type ProviderSource = NonNullable<InstallOptions['providerSource']>;
+
 export type QuickProviderDecision =
-  | { provider: string; source: 'persisted'; reason: 'kept-saved-provider' }
-  | { provider: 'claude'; source: 'default'; reason: 'claude-code-login' }
+  | { provider: string; source: Extract<ProviderSource, 'persisted'>; reason: 'kept-saved-provider' }
+  | { provider: 'claude'; source: Extract<ProviderSource, 'default'>; reason: 'claude-code-login' }
   | null;
 
 /**
@@ -450,6 +484,8 @@ export function quickInstallClosingLines(input: {
   agentLabels: readonly string[];
   /** Agents whose setup failed: named on their own line, never as working. */
   failedAgentLabels?: readonly string[];
+  /** Connected but not installed on this machine yet: never named as working. */
+  pendingAgentLabels?: readonly string[];
   workerHeadline: string;
   /** The worker answered ready (not merely starting). */
   workerOk: boolean;
@@ -457,9 +493,13 @@ export function quickInstallClosingLines(input: {
   cloudSyncTrialUrl: string;
 }): string[] {
   const failed = input.failedAgentLabels ?? [];
-  const failedLine = failed.length
-    ? [`Setup did not finish for ${formatAgentList(failed)}; see the warning above, then run npx claude-mem install again.`]
-    : [];
+  const pending = input.pendingAgentLabels ?? [];
+  const failedLine = [
+    ...(failed.length
+      ? [`Setup did not finish for ${formatAgentList(failed)}; see the warning above, then run npx claude-mem install again.`]
+      : []),
+    ...(pending.length ? [`${formatAgentList(pending)} ${pending.length === 1 ? 'connects' : 'connect'} once installed.`] : []),
+  ];
   const privacy = input.cloudSyncConfigured
     ? 'Saved memories sync across your connected agents and devices.'
     : 'Everything stays in ~/.claude-mem on this machine; cmem.ai receives nothing unless you sign in. Telemetry is separate: npx claude-mem telemetry.';

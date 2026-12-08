@@ -13,7 +13,8 @@ import {
   writeConfirmedProvider,
   hasSavedAccountSettings,
   recordedAgentGone,
-  undetectedRecordedAgents,
+  recordedAgentsNotPreselected,
+  hasSavedAnthropicCredentials,
   notConnectingMissingLine,
   alsoConnectingLine,
   nextAgentRecord,
@@ -111,11 +112,17 @@ describe('quickInstallAgents', () => {
       .toEqual({ agents: ['claude-code'], added: [], missing: ['windsurf'], fallback: false, needsPicker: false });
   });
 
-  it('falls through to the default when every recorded agent is uninstalled', () => {
+  it('connects nothing and names them, with no Claude Code guess, when every recorded agent is uninstalled', () => {
     const nothingInstalled = IDES.map(ide => ({ ...ide, detected: false }));
     const record = { connected: ['windsurf'], detected: ['windsurf'] };
     expect(quickInstallAgents(nothingInstalled, { alreadyInstalled: true, record }))
-      .toEqual({ agents: ['claude-code'], added: [], missing: ['windsurf'], fallback: true, needsPicker: false });
+      .toEqual({ agents: [], added: [], missing: ['windsurf'], fallback: false, needsPicker: false });
+  });
+
+  it('marks the Claude Code fallback as a guess, which is never written into the record', () => {
+    const fallback = quickInstallAgents(IDES.map(ide => ({ ...ide, detected: false })), { alreadyInstalled: false, record: null });
+    expect(fallback.fallback).toBe(true);
+    expect(agentRecordToWrite({ prior: null, selected: fallback.agents, missing: fallback.missing, detected: [], offered: true, guessed: fallback.fallback })).toBeNull();
   });
 
   it('never falls back to a turned-off agent when everything recorded is gone', () => {
@@ -210,11 +217,34 @@ describe('recordedAgentGone', () => {
   });
 });
 
-describe('undetectedRecordedAgents', () => {
-  it('keeps recorded agents the picker or setup page could not show as installed', () => {
-    const prior = { connected: ['claude-code', 'windsurf', 'cursor'], detected: ['claude-code', 'windsurf', 'cursor'] };
-    expect(undetectedRecordedAgents(prior, IDES, ['claude-code'])).toEqual(['windsurf']);
-    expect(undetectedRecordedAgents(null, IDES, ['claude-code'])).toEqual([]);
+describe('recordedAgentsNotPreselected', () => {
+  const known = IDES.map(ide => ide.id);
+  it('keeps recorded agents the picker or setup page showed unticked, and leaves out one the person unticked', () => {
+    const prior = { connected: ['claude-code', 'windsurf', 'cursor', 'copilot-cli', 'retired-agent'], detected: ['claude-code', 'windsurf', 'cursor'] };
+    // Cursor and Copilot CLI were shown ticked (Copilot CLI kept from the record) and unticked: turned off.
+    expect(recordedAgentsNotPreselected(prior, { known, preselected: ['claude-code', 'cursor', 'copilot-cli'], selected: ['claude-code'] }))
+      .toEqual(['windsurf']);
+    expect(recordedAgentsNotPreselected(null, { known, preselected: [], selected: ['claude-code'] })).toEqual([]);
+  });
+});
+
+describe('hasSavedAnthropicCredentials', () => {
+  it('counts an API-key or gateway auth method, or an Anthropic key, URL or token in .env or settings', () => {
+    expect(hasSavedAnthropicCredentials({}, {})).toBe(false);
+    expect(hasSavedAnthropicCredentials({ CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription' }, {})).toBe(false);
+    expect(hasSavedAnthropicCredentials({ CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key' }, {})).toBe(true);
+    expect(hasSavedAnthropicCredentials({ CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'gateway' }, {})).toBe(true);
+    expect(hasSavedAnthropicCredentials({}, { ANTHROPIC_API_KEY: 'sk-ant-x' })).toBe(true);
+    expect(hasSavedAnthropicCredentials({}, { ANTHROPIC_BASE_URL: 'https://gw.example.test' })).toBe(true);
+    expect(hasSavedAnthropicCredentials({}, { ANTHROPIC_AUTH_TOKEN: 'tok' })).toBe(true);
+    expect(hasSavedAnthropicCredentials({ ANTHROPIC_API_KEY: 'sk-ant-x' }, {})).toBe(true);
+    expect(hasSavedAnthropicCredentials({ ANTHROPIC_API_KEY: '' }, { ANTHROPIC_BASE_URL: ' ' })).toBe(false);
+  });
+
+  it('makes a saved Anthropic setup a saved Claude choice, even with no provider in the file', () => {
+    expect(savedProviderChoice({ defaultProvider: 'claude', fileProvider: null, confirmedProvider: null, claudeCredentials: true })).toBe('claude');
+    expect(savedProviderChoice({ defaultProvider: 'claude', fileProvider: 'claude', confirmedProvider: null, claudeCredentials: true })).toBe('claude');
+    expect(savedProviderChoice({ defaultProvider: 'claude', fileProvider: 'gemini', confirmedProvider: null, claudeCredentials: true })).toBe('gemini');
   });
 });
 
@@ -432,6 +462,15 @@ describe('quickInstallClosingLines', () => {
     expect(lines[1]).toContain('Setup did not finish for Cursor');
     const none = quickInstallClosingLines({ ...base, agentLabels: [], failedAgentLabels: ['Cursor'], workerOk: true, cloudSyncConfigured: true });
     expect(none.join('\n')).not.toContain('Your memory is working');
+  });
+
+  it('lists agents connected but not installed yet as connecting once installed, never as working', () => {
+    const lines = quickInstallClosingLines({ ...base, agentLabels: ['Cursor'], pendingAgentLabels: ['Claude Code'], workerOk: true, cloudSyncConfigured: true });
+    expect(lines[0]).toBe('Your memory is working in Cursor.');
+    expect(lines).toContain('Claude Code connects once installed.');
+    const two = quickInstallClosingLines({ ...base, agentLabels: [], pendingAgentLabels: ['Claude Code', 'Pi'], workerOk: true, cloudSyncConfigured: true });
+    expect(two).toContain('Claude Code and Pi connect once installed.');
+    expect(two.join('\n')).not.toContain('Your memory is working');
   });
 
   it('does not claim memory works when the worker is not running', () => {

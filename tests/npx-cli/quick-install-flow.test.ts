@@ -169,6 +169,7 @@ function writeSettings(env: Record<string, string>): void {
 const agentRecordPath = join(data, 'installed-agents.json');
 /** Cursor is detected only by its own folder, so its absence means it is uninstalled (Pi and DSH also look on PATH). */
 const cursorDir = join(hostHome, '.cursor');
+const envFilePath = join(fixture, 'claude-mem.env');
 function markInstalled(record?: { connected: string[]; detected: string[] }): void {
   mkdirSync(join(installedPluginJson, '..'), { recursive: true });
   writeFileSync(installedPluginJson, JSON.stringify({ version: '0.0.1' }));
@@ -185,6 +186,7 @@ beforeEach(() => {
   rmSync(agentRecordPath, { force: true });
   rmSync(join(data, 'installer-provider.json'), { force: true });
   rmSync(join(claudeDir, '.credentials.json'), { force: true });
+  rmSync(envFilePath, { force: true });
   delete process.env.CLAUDE_MEM_QUICK_INSTALL;
   delete process.env.CLAUDE_MEM_CHOOSE_AGENTS;
   tasksMode = 'boundary'; cancelProvider = false; notes.length = 0; workerUp = false; duringPicker = null;
@@ -378,6 +380,18 @@ describe('quick install switch', () => {
     expect(output).not.toContain('Connecting');
   });
 
+  it('does not guess Claude Code, or record it, when every recorded agent is gone', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    markInstalled({ connected: ['cursor'], detected: ['cursor', 'pi', 'dsh'] });
+    tasksMode = 'skip';
+    await runInstallCommand({ provider: 'claude' });
+    const output = lines.join('\n');
+    expect(asked).not.toContain('Which agents do you use?');
+    expect(output).toContain('Skipping Cursor: no longer installed');
+    expect(output).toContain('No agents to connect');
+    expect(JSON.parse(readFileSync(agentRecordPath, 'utf8')).connected).toEqual(['cursor']);
+  });
+
   it('keeps a recorded agent detected through PATH, even when a thin PATH hides it', async () => {
     process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
     rmSync(piDir, { recursive: true, force: true });
@@ -545,9 +559,59 @@ describe('quick install switch', () => {
     tasksMode = 'skip';
     await runInstallCommand({ provider: 'claude' });
     expect(lines.join('\n')).not.toContain('Your memory is working in Claude Code');
+    expect(lines.join('\n')).toContain('Claude Code connects once installed.');
     expect(notes).not.toContain('Memory is on');
     expect(notes).toContain('Next Steps');
+    // The fallback is a guess, so it is not written into the record as a choice.
+    expect(existsSync(agentRecordPath)).toBe(false);
   });
+
+  it('leaves any connected agent that is not installed out of the working list', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    // Pi is kept from the record (its detection also looks on PATH) but is not installed here.
+    rmSync(piDir, { recursive: true, force: true });
+    markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
+    tasksMode = 'skip';
+    await runInstallCommand({ provider: 'claude' });
+    const output = lines.join('\n');
+    expect(output).toContain('Your memory is working in DeepSeek Harness.');
+    expect(output).toContain('Pi connects once installed.');
+  });
+
+  it('keeps an agent the person unticked in a picker preselected from the record turned off', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    process.env.CLAUDE_MEM_CHOOSE_AGENTS = '1';
+    // Pi is not installed but kept (PATH-detected), so it is shown ticked; Cursor is gone, so it is shown unticked.
+    rmSync(piDir, { recursive: true, force: true });
+    markInstalled({ connected: ['pi', 'dsh', 'cursor'], detected: ['pi', 'dsh', 'cursor'] });
+    pickerAnswer = ['dsh'];
+    tasksMode = 'skip';
+    await runInstallCommand({ provider: 'claude' });
+    expect(pickerInitial).toEqual(['pi', 'dsh']);
+    expect(JSON.parse(readFileSync(agentRecordPath, 'utf8')).connected).toEqual(['dsh', 'cursor']);
+  });
+
+  for (const [name, setup] of [
+    ['an Anthropic API key in ~/.claude-mem/.env', () => writeFileSync(envFilePath, 'ANTHROPIC_API_KEY=keep-anthropic-key\n')],
+    ['a gateway auth method in settings', () => writeSettings({ CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'gateway' })],
+  ] as const) {
+    it(`never runs the Claude subscription default over ${name}`, async () => {
+      process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+      installClaudeCode();
+      setup();
+      writeFileSync(agentRecordPath, JSON.stringify({ connected: ['claude-code', 'pi', 'dsh'], detected: ['claude-code', 'pi', 'dsh'] }));
+      const settingsBefore = readFileSync(settingsPath, 'utf8');
+      const envBefore = existsSync(envFilePath) ? readFileSync(envFilePath, 'utf8') : null;
+      tasksMode = 'skip';
+      const options: { provider?: string; providerSource?: string } = {};
+      await runInstallCommand(options);
+      expect(asked).toEqual([]);
+      expect(options).toMatchObject({ provider: 'claude', providerSource: 'persisted' });
+      expect(existsSync(envFilePath) ? readFileSync(envFilePath, 'utf8') : null).toBe(envBefore);
+      expect(savedEnv().CLAUDE_MEM_CLAUDE_AUTH_METHOD).toBe(JSON.parse(settingsBefore).CLAUDE_MEM_CLAUDE_AUTH_METHOD);
+      expect(lines.join('\n')).not.toContain('Disabled cloud sync and saved local Anthropic Max configuration');
+    });
+  }
 
   it('says memory is on once the worker is ready and the agents are set up', async () => {
     process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
