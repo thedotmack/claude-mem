@@ -467,7 +467,6 @@ function findLastMessageInChunk(
   kimiStep: KimiAssistantStep,
   isFirstChunkOfFile: boolean,
 ): LastMessageHit {
-  let foundMatchingRole = false;
   let lastEmptyText: string | null = null;
   let lastEmptyKind: 'synthesized' | 'blank' = 'blank';
 
@@ -481,7 +480,6 @@ function findLastMessageInChunk(
       : undefined;
     const lineRole = kimiRole ?? antigravityRole ?? line.type ?? line.role;
     if (lineRole !== role) continue;
-    foundMatchingRole = true;
 
     let text: string;
     let msgContent: unknown;
@@ -528,10 +526,10 @@ function findLastMessageInChunk(
     }
   }
 
-  if (!foundMatchingRole) {
+  if (lastEmptyText === null) {
     return { kind: 'none', text: '' };
   }
-  return { kind: lastEmptyKind, text: lastEmptyText ?? '' };
+  return { kind: lastEmptyKind, text: lastEmptyText };
 }
 
 /**
