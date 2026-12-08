@@ -195,8 +195,8 @@ Content-Type: application/json
 </CodeGroup>
 
 <Info>
-**Privacy Check:** Skips if user prompt was entirely wrapped in `<private>` tags.
-**Tag Stripping:** Removes `<private>` and `<claude-mem-context>` tags before storage.
+**Privacy Check:** Skips this request if the user prompt was entirely wrapped in `<private>` tags.
+**Tag Stripping:** Removes `<private>` and `<claude-mem-context>` tags from this request before storage.
 **Auto-Start:** Ensures SDK agent generator is running to process the queue.
 </Info>
 
@@ -949,11 +949,13 @@ async function isWorkerHealthy(): Promise<boolean> {
 ### Privacy Tag Handling
 
 <Info>
-The worker automatically strips privacy tags before storage:
+Automatic capture strips privacy tags before storage:
 - `<private>content</private>` - User-level privacy control
 - `<claude-mem-context>content</claude-mem-context>` - System-level tag (prevents recursive storage)
 
 **Privacy Check:** Observations/summaries are skipped if the entire user prompt was wrapped in `<private>` tags.
+
+**Explicit saves:** `save_memory`, `POST /api/memory/save`, `claude-mem import`, `claude-mem memory ingest` and `work_state_write` store the text as sent, including `<private>` blocks.
 </Info>
 
 ### Custom Error Classes
@@ -1478,12 +1480,14 @@ Workers process observations/summaries asynchronously. Results appear in the dat
 <Info>
 ### Privacy Tags
 
-Always wrap sensitive content in `<private>` tags to prevent storage:
+To keep content out of automatic capture, wrap it in `<private>` tags:
 
 ```typescript
 const userMessage = '<private>API key: sk-1234567890</private>';
 // This observation will be skipped (entire prompt is private)
 ```
+
+Explicit saves keep the text as sent, including `<private>` blocks.
 </Info>
 
 ## Additional Resources
