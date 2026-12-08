@@ -186,7 +186,7 @@ import { isInstallRunByAutoUpdate } from '../../shared/auto-update-install-run.j
 import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
 import { detectInstalledIDEs } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
-import { isSafeBrowserUrl } from '../utils/browser-url.js';
+import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
 import { claudeCodeVersionTooOldWarning, detectClaudeCodeVersion } from '../install/claude-code-version.js';
@@ -1491,17 +1491,10 @@ async function bootstrapAndPersistServerApiKey(): Promise<void> {
  * user clicks it themselves.
  */
 export function openBrowser(url: string): void {
-  if (!isSafeBrowserUrl(url)) return;
+  const opener = browserOpenCommand(url);
+  if (!opener) return;
   try {
-    if (process.platform === 'darwin') {
-      spawnSync('open', [url], { stdio: 'ignore' });
-    } else if (process.platform === 'win32') {
-      // explorer.exe receives the URL as one argument and does not re-parse it
-      // as a shell command, so an `&` in the URL cannot start a second command.
-      spawnSync('explorer.exe', [url], { stdio: 'ignore' });
-    } else {
-      spawnSync('xdg-open', [url], { stdio: 'ignore' });
-    }
+    spawnSync(opener.command, opener.args, { stdio: 'ignore' });
   } catch {
     // [ANTI-PATTERN IGNORED]: opening a browser is a convenience, not a step of the
     // install; the recovery is the URL already printed above this call, which the
@@ -3372,19 +3365,21 @@ async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudS
   const setupFlowId = readSetupTelemetryContext()?.setup_flow_id;
   const pairing = await startInstallerOAuthPairing({ setupFlowId, cloudSyncOffer });
   if (!pairing) {
-    await captureCliEvent('installer_oauth_start_failed', {
+    const failureTelemetry = captureCliEvent('installer_oauth_start_failed', {
       version,
       outcome: lastOAuthStartFailure() ?? 'network',
       interactive: isInteractive,
       phase: 'enrollment',
     });
+    // A device failure must not delay the account-first recovery link.
+    if (cloudSyncOffer === 'cloud_sync_monthly') void failureTelemetry.catch(() => {});
+    else await failureTelemetry;
     spinner?.stop(styleText('red', `Could not start the ${product} sign-in.`));
     if (cloudSyncOffer === 'cloud_sync_monthly') {
       const trialUrl = independentCloudSyncTrialUrl(
         resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? setupFlowId : undefined,
       );
       log.info(`Start your free Cloud Sync trial independently: ${trialUrl}`);
-      openBrowser(trialUrl);
       throw new Error('This computer could not connect yet. Your free trial can start in the browser without a device code. Reopen Cloud Sync setup when you are ready to connect.');
     }
     throw new Error(lastOAuthStartErrorMessage()

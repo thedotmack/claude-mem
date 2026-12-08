@@ -38,6 +38,13 @@ const SECRET_SETTING_KEYS = new Set<string>([
   'CLAUDE_MEM_GEMINI_API_KEYS',
   'CLAUDE_MEM_OPENROUTER_API_KEYS',
   'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
+  // The profile registry can receive a credential pasted into a profile, and
+  // the selectors can receive one pasted as a name. The parser drops unknown
+  // profile fields at use time, but this unauthenticated GET reads settings.json
+  // directly, so the raw values must be masked here too.
+  'CLAUDE_MEM_OPENAI_COMPAT_PROFILES',
+  'CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE',
   'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
   'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS',
   'CLAUDE_MEM_CHROMA_API_KEY',
@@ -125,10 +132,13 @@ export const FILE_ONLY_SETTING_KEYS = new Set<string>([
   'CLAUDE_MEM_WORKER_HOST',
   'CLAUDE_MEM_AUTO_UPDATE',
   'CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL',
-  // The per-session endpoint map is a destination (and a model translation)
-  // setting, like the two above: the viewer and POST /api/settings may not
-  // point a session's observer at another host or id. File/env only.
+  // The per-session endpoint map and named profile registry/selectors choose
+  // where requests and pool keys go: the viewer and POST /api/settings may not
+  // repoint endpoints or profile roles over HTTP. File/env only.
   'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS',
+  'CLAUDE_MEM_OPENAI_COMPAT_PROFILES',
+  'CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE',
   'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
   'CLAUDE_MEM_OPENROUTER_EXTRA_BODY',
   'CLAUDE_MEM_API_AGENT_EXTRA_BODY',

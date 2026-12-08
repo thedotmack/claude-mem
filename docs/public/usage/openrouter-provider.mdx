@@ -162,7 +162,7 @@ For example, IO Intelligence:
 }
 ```
 
-Model ids are org/name pairs from the [IO Intelligence model list](https://api.intelligence.io.solutions/api/v1/models), for example `deepseek-ai/DeepSeek-R1-0528` or `zai-org/GLM-4.6`. A trailing slash on the base URL is fine; `/chat/completions` is appended automatically.
+Model ids are org/name pairs from the [IO Intelligence model list](https://api.intelligence.io.solutions/api/v1/models), for example `deepseek-ai/DeepSeek-R1-0528` or `zai-org/GLM-4.6`. A trailing slash on the base URL is fine; `/chat/completions` is appended automatically. Fixed-temperature models that reject `temperature` with HTTP 400 are retried automatically without it (and remembered for the `(endpoint, model)` pair), and leading `<think>…</think>` blocks emitted inline by reasoning models are stripped before parsing.
 
 ### Extra request fields
 

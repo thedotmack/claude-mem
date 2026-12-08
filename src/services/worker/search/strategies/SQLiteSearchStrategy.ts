@@ -21,6 +21,7 @@ export class SQLiteSearchStrategy {
       obsType,
       concepts,
       files,
+      hasToolError,
       viewerSearch,
       limit = SEARCH_CONSTANTS.DEFAULT_LIMIT,
       offset = 0,
@@ -32,8 +33,8 @@ export class SQLiteSearchStrategy {
     } = options;
 
     const searchObservations = isCategoryRequested(searchType, 'observations');
-    const searchSessions = isCategoryRequested(searchType, 'sessions');
-    const searchPrompts = isCategoryRequested(searchType, 'prompts');
+    const searchSessions = !hasToolError && isCategoryRequested(searchType, 'sessions');
+    const searchPrompts = !hasToolError && isCategoryRequested(searchType, 'prompts');
 
     let observations: ObservationSearchResult[] = [];
     let sessions: SessionSummarySearchResult[] = [];
@@ -49,7 +50,7 @@ export class SQLiteSearchStrategy {
     });
 
     const obsOptions = searchObservations ? {
-      ...baseOptions, type: obsType, concepts, files,
+      ...baseOptions, type: obsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}),
     } : null;
 
     try {
@@ -93,7 +94,10 @@ export class SQLiteSearchStrategy {
     observations: ObservationSearchResult[];
     sessions: SessionSummarySearchResult[];
   } {
-    const { limit = SEARCH_CONSTANTS.DEFAULT_LIMIT, offset, project, projects, platformSource, dateRange, orderBy = 'date_desc', isFolder } = options;
-    return this.sessionSearch.findByFile(filePath, { limit, offset, project, projects, platformSource, dateRange, orderBy, isFolder });
+    const { limit = SEARCH_CONSTANTS.DEFAULT_LIMIT, offset, project, projects, platformSource, dateRange, orderBy = 'date_desc', isFolder, hasToolError } = options;
+    return this.sessionSearch.findByFile(filePath, {
+      limit, offset, project, projects, platformSource, dateRange, orderBy, isFolder,
+      ...(hasToolError === true ? { hasToolError: true } : {}),
+    });
   }
 }

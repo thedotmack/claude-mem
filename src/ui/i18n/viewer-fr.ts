@@ -318,4 +318,8 @@ export const viewerFr: Record<string, string> = {
   '{count} memories loaded': '{count} mémoires chargées',
   '{count} fact': '{count} fait',
   '{count} facts': '{count} faits',
+  'Tool error': 'Erreur d’outil',
+  'Tool error ({count} validation issue)': 'Erreur d’outil ({count} erreur de validation)',
+  'Tool error ({count} validation issues)': 'Erreur d’outil ({count} erreurs de validation)',
+  'Tool errors': 'Erreurs d’outil',
 };

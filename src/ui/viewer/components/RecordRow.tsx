@@ -263,6 +263,21 @@ export function RecordRow({ item, open, onToggle, showProject = true, repeats = 
           <span className="mem-row-title" id={titleId}>{search?.title ?? title}</span>
           <span className="mem-row-meta">
             <span>{kindWords(item, t)}</span>
+            {item.itemType === 'observation' && item.hasToolError === true && (
+              <>
+                <span className="mem-sep" aria-hidden="true">·</span>
+                <span className="mem-tool-error-badge" data-testid="tool-error-badge">
+                  {(item.validationIssueCount ?? 0) > 0
+                    ? interpolate(
+                        t(item.validationIssueCount === 1
+                          ? 'Tool error ({count} validation issue)'
+                          : 'Tool error ({count} validation issues)'),
+                        { count: formatCount(item.validationIssueCount!) },
+                      )
+                    : t('Tool error')}
+                </span>
+              </>
+            )}
             {showProject && <><span className="mem-sep" aria-hidden="true">·</span><span className="mem-record-project">{item.project}</span></>}
             {search?.match && <><span className="mem-sep" aria-hidden="true">·</span><span>{search.match}</span></>}
             {repeats.length > 0 && (

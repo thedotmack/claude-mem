@@ -1,4 +1,4 @@
-import { MEMORY_SEARCH_MATCHES, type MemorySearchMatch } from '../../memory-search-contract';
+import { MEMORY_SEARCH_MATCHES, MEMORY_SEARCH_TOOL_ERROR_PARAM, type MemorySearchMatch } from '../../memory-search-contract';
 import { isMeaningSearchState } from '../../meaning-search-state';
 import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
 import type { FeedItem, Observation, Summary, UserPrompt } from '../types';
@@ -37,10 +37,16 @@ export function memorySearchDateBound(value: string, end: boolean): string | und
   return date.toISOString();
 }
 
-export function memorySearchUrl(query: string, project: string, kinds: ReadonlySet<Category>, dates: MemorySearchDates): string | null {
+export function memorySearchUrl(
+  query: string,
+  project: string,
+  kinds: ReadonlySet<Category>,
+  dates: MemorySearchDates,
+  hasToolError = false,
+): string | null {
   const start = memorySearchDateBound(dates.start, false);
   const end = memorySearchDateBound(dates.end, true);
-  if (!query && !start && !end) return null;
+  if (!query && !start && !end && !hasToolError) return null;
   const params = new URLSearchParams({ query, format: 'json', viewer: 'true' });
   if (project) params.set('project', project);
   if (kinds.size) {
@@ -56,6 +62,7 @@ export function memorySearchUrl(query: string, project: string, kinds: ReadonlyS
   }
   if (start) params.set('dateStart', start);
   if (end) params.set('dateEnd', end);
+  if (hasToolError) params.set(MEMORY_SEARCH_TOOL_ERROR_PARAM, 'true');
   return `/api/search?${params}`;
 }
 

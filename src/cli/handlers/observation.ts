@@ -6,6 +6,7 @@ import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js'
 import { spoolHookEvent } from '../spool-hook-event.js';
 import { logger } from '../../utils/logger.js';
 import { redactForLog } from '../../utils/redaction.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-observation.js';
@@ -64,7 +65,11 @@ export const observationHandler: EventHandler = {
     }
 
     // A Bash command line or URL can carry a secret; logs get the redacted form.
-    const toolStr = redactForLog(logger.formatTool(toolName, scanMediaFields(toolInput, undefined, 'disabled').toolInput));
+    // Redact before stripping so a tag inside a secret cannot join its two
+    // halves and defeat the boundary-sensitive patterns.
+    const toolStr = stripMemoryTags(
+      redactForLog(logger.formatTool(toolName, scanMediaFields(toolInput, undefined, 'disabled').toolInput)),
+    );
 
     logger.dataIn('HOOK', `PostToolUse: ${toolStr}`, {});
 

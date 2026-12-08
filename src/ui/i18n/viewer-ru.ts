@@ -320,4 +320,8 @@ export const viewerRu: Record<string, string> = {
   '{count} memories loaded': 'Записей памяти загружено: {count}',
   '{count} fact': 'Фактов: {count}',
   '{count} facts': 'Фактов: {count}',
+  'Tool error': 'Ошибка инструмента',
+  'Tool error ({count} validation issue)': 'Ошибка инструмента (проблем валидации: {count})',
+  'Tool error ({count} validation issues)': 'Ошибка инструмента (проблем валидации: {count})',
+  'Tool errors': 'Ошибки инструментов',
 };

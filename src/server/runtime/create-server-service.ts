@@ -31,7 +31,12 @@ import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-bas
 import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { resolveChatCompletionsUrl } from '../../shared/chat-completions-url.js';
 import { parseChatCompletionsExtraBody } from '../../shared/chat-completions-extra-body.js';
-import { resolveOpenAICompatPreset } from '../../shared/openai-compat-presets.js';
+import { buildKeyPool } from '../../shared/api-key-pool.js';
+import {
+  describeProfileKeySelectionProblem,
+  resolveOpenAICompatEffectiveEndpoint,
+  selectProfileKeys,
+} from '../../shared/openai-compat-profiles.js';
 import { isLocalEndpointUrl } from '../../shared/local-endpoint-url.js';
 import { resolveOpenAICompatReasoning, resolveOpenAICompatReasoningEffort } from '../../services/worker/reasoning-budget.js';
 import { buildServerGenerationPrompt } from '../generation/providers/shared/prompt-builder.js';
@@ -523,26 +528,49 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     return new OpenRouterObservationProvider(opts);
   }
   if (provider === 'openai-compatible') {
-    const preset = resolveOpenAICompatPreset(process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET);
-    const configuredBaseUrl = (process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL ?? '').trim();
-    const baseUrl = configuredBaseUrl || preset.baseUrl;
+    const effective = resolveOpenAICompatEffectiveEndpoint({
+      CLAUDE_MEM_OPENAI_COMPAT_PROFILES: process.env.CLAUDE_MEM_OPENAI_COMPAT_PROFILES,
+      CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: process.env.CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE,
+      CLAUDE_MEM_OPENAI_COMPAT_PRESET: process.env.CLAUDE_MEM_OPENAI_COMPAT_PRESET,
+      CLAUDE_MEM_OPENAI_COMPAT_BASE_URL: process.env.CLAUDE_MEM_OPENAI_COMPAT_BASE_URL,
+      CLAUDE_MEM_OPENAI_COMPAT_MODEL: process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL,
+      CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: process.env.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY,
+    });
+    if (effective.warning) logger.warn('SYSTEM', `server: ${effective.warning}`);
+    const preset = effective.preset;
+    const baseUrl = effective.baseUrl;
     if (!baseUrl) {
-      logger.warn('SYSTEM', 'server: openai-compatible provider requires CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or a preset with a base URL');
+      logger.warn('SYSTEM', 'server: openai-compatible provider requires CLAUDE_MEM_OPENAI_COMPAT_BASE_URL, CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE, or a preset with a base URL');
       return null;
     }
     const model =
       (process.env.CLAUDE_MEM_SERVER_MODEL ?? '').trim() ||
-      (process.env.CLAUDE_MEM_OPENAI_COMPAT_MODEL ?? '').trim() ||
+      effective.model ||
       preset.defaultModel;
     if (!model) {
       logger.warn('SYSTEM', `server: openai-compatible provider (${preset.id}) requires CLAUDE_MEM_SERVER_MODEL or CLAUDE_MEM_OPENAI_COMPAT_MODEL`);
       return null;
     }
-    const requiresApiKey = configuredBaseUrl ? !isLocalEndpointUrl(configuredBaseUrl) : preset.requiresApiKey;
+    const requiresApiKey = effective.hasExplicitBaseUrl ? !isLocalEndpointUrl(baseUrl) : preset.requiresApiKey;
     const configuredKey = (process.env.OPENAI_COMPAT_API_KEY ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEY ?? '').trim();
+    // Without a profile the server reads only the single key, as it always has.
+    // A profile picks its keyIndexes positions from the single key followed by
+    // the OPENAI_COMPAT_API_KEYS pool.
+    let selectedKeys: string[] = configuredKey ? [configuredKey] : [];
+    if (effective.fromProfile) {
+      const keyPool = buildKeyPool(
+        configuredKey,
+        process.env.OPENAI_COMPAT_API_KEYS ?? process.env.CLAUDE_MEM_OPENAI_COMPAT_API_KEYS ?? '',
+      );
+      const selection = selectProfileKeys(keyPool, effective.keyIndexes);
+      if (selection.problem) {
+        logger.warn('SYSTEM', `server: CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE "${effective.profileName ?? ''}" ${describeProfileKeySelectionProblem(selection.problem, keyPool.length)}`);
+      }
+      selectedKeys = selection.keys;
+    }
     const apiUrl = resolveChatCompletionsUrl(baseUrl, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_BASE_URL' });
-    const [apiKey] = keysForEndpoint(apiUrl, configuredKey ? [configuredKey] : []);
-    if (configuredKey && !apiKey) {
+    const [apiKey] = keysForEndpoint(apiUrl, selectedKeys);
+    if (selectedKeys.length > 0 && !apiKey) {
       logger.warn('SYSTEM', 'server: withholding the OpenAI-compatible key: a cmem.ai memory key (cm_pro_) only goes to the cmem gateway, and the gateway only takes one');
       return null;
     }
@@ -553,11 +581,15 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
     const maxOutputTokens = resolveServerMaxOutputTokens();
     const reasoningMode = resolveOpenAICompatReasoning(process.env.CLAUDE_MEM_OPENAI_COMPAT_REASONING);
     const reasoningEffort = resolveOpenAICompatReasoningEffort(process.env.CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT);
-    const { extraBody, warning } = parseChatCompletionsExtraBody(
-      process.env.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY,
-      'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
-    );
-    if (warning) logger.warn('SYSTEM', `server: ${warning}`);
+    let extraBody = effective.fromProfile && effective.extraBody ? effective.extraBody : undefined;
+    if (!extraBody) {
+      const parsedExtra = parseChatCompletionsExtraBody(
+        process.env.CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY,
+        'CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY',
+      );
+      if (parsedExtra.warning) logger.warn('SYSTEM', `server: ${parsedExtra.warning}`);
+      extraBody = parsedExtra.extraBody;
+    }
     return new OpenAICompatObservationProvider({
       apiKey: apiKey || undefined,
       baseUrl,
@@ -568,7 +600,7 @@ export async function instantiateServerGenerationProvider(provider: string): Pro
       reasoningOff: preset.reasoningOff,
       reasoningMode,
       reasoningEffort,
-      endpointLabel: preset.label,
+      endpointLabel: effective.profileName ?? preset.label,
     });
   }
   if (provider === 'custom') {
