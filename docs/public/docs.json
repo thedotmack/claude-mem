@@ -150,6 +150,7 @@
           "autogen-integration",
           "claude-agent-sdk",
           "crewai-integration",
+          "dify-integration",
           "elizaos",
           "google-adk-integration",
           "haystack",

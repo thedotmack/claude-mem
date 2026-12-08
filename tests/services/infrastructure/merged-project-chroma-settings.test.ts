@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import * as realChromaMcpManager from '../../../src/services/sync/ChromaMcpManager.js';
@@ -44,6 +44,7 @@ import {
   type ProjectMergeResult
 } from '../../../src/services/infrastructure/ProjectMerge.js';
 import { SessionStore } from '../../../src/services/sqlite/SessionStore.js';
+import { removeTempDir } from '../../helpers/temp-dir.js';
 
 const sourceProject = 'parent-repo/feature-worktree';
 const targetProject = 'parent-repo';
@@ -57,10 +58,14 @@ beforeEach(() => {
   chromaCalls.length = 0;
 });
 
-afterEach(() => {
+afterEach(async () => {
   if (savedChromaEnabled === undefined) delete process.env.CLAUDE_MEM_CHROMA_ENABLED;
   else process.env.CLAUDE_MEM_CHROMA_ENABLED = savedChromaEnabled;
-  if (tempRoot) rmSync(tempRoot, { recursive: true, force: true });
+  if (tempRoot) {
+    // Unfinalized SQLite statements keep the files open on Windows until GC.
+    Bun.gc(true);
+    await removeTempDir(tempRoot);
+  }
   tempRoot = undefined;
 });
 

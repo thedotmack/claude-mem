@@ -13,7 +13,10 @@ import { createLoopbackRequestMock } from './loopback-request-mock.js';
 
 function mountGapRoutes(store: SessionStore) {
   const routes: Record<string, Array<(req: Request, res: Response, next: () => void) => unknown>> = {};
-  const app = { get: (path: string, ...stack: any[]) => { routes[`GET ${path}`] = stack; } };
+  const app = {
+    get: (path: string, ...stack: any[]) => { routes[`GET ${path}`] = stack; },
+    post: (path: string, ...stack: any[]) => { routes[`POST ${path}`] = stack; },
+  };
   new ObserverCoverageRoutes({ getSessionStore: () => store } as never).setupRoutes(app as never);
   return async (key: string, opts: { query?: Record<string, string>; headers?: Record<string, string>; remoteAddress?: string } = {}) => {
     let status = 200;

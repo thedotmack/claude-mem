@@ -189,18 +189,20 @@ export function parseOpenAICompatSessionEndpoints(raw: unknown): ParsedOpenAICom
         continue;
       }
       const trimmedBaseUrl = entry.baseUrl.trim();
-      let url: URL;
-      try {
-        url = new URL(trimmedBaseUrl);
-      } catch {
-        report(providerID, 'ignored');
-        continue;
+      if (trimmedBaseUrl !== '') {
+        let url: URL;
+        try {
+          url = new URL(trimmedBaseUrl);
+        } catch {
+          report(providerID, 'ignored');
+          continue;
+        }
+        if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '') {
+          report(providerID, 'ignored');
+          continue;
+        }
+        baseUrl = trimmedBaseUrl;
       }
-      if ((url.protocol !== 'http:' && url.protocol !== 'https:') || url.username !== '' || url.password !== '') {
-        report(providerID, 'ignored');
-        continue;
-      }
-      baseUrl = trimmedBaseUrl;
     }
 
     let profile: string | undefined;
@@ -219,6 +221,11 @@ export function parseOpenAICompatSessionEndpoints(raw: unknown): ParsedOpenAICom
         continue;
       }
       profile = trimmedProfile;
+    }
+
+    if (!baseUrl && !profile) {
+      report(providerID, 'ignored');
+      continue;
     }
 
     if (Object.keys(entry).some((field) => field !== 'baseUrl' && field !== 'profile' && field !== 'modelMap' && field !== 'keyIndexes')) {

@@ -300,6 +300,26 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from Console > API Keys at ruapi.ai; model ids such as deepseek-flash or claude-haiku-5-5, listed at ruapi.ai/pricing and by GET www.ruapi.ai/v1/models for your key.',
   },
   {
+    id: 'inference',
+    label: 'Inference.net (inference.net)',
+    baseUrl: 'https://api.inference.net/v1',
+    // A fast, low-cost model suited for high-volume memory extraction.
+    // Model ids are passed verbatim as returned by GET /v1/models.
+    defaultModel: 'deepseek-v4.1-flash-1017',
+    requiresApiKey: true,
+    hint: 'Key from inference.net/dashboard/api-keys; default model deepseek-v4.1-flash-1017 (1.04M context, prompt caching), live catalog with prices at GET api.inference.net/v1/models, no key needed.',
+  },
+  {
+    id: 'atlara',
+    label: 'Atlara (atlara.ai)',
+    baseUrl: 'https://api.atlara.ai/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are passed verbatim.
+    defaultModel: 'DeepSeek-V4.1-Flash',
+    requiresApiKey: true,
+    hint: 'Key from API Keys at cloud.atlara.ai; model ids such as DeepSeek-V4.1-Flash or GLM-5.3, listed with prices by GET api.atlara.ai/v1/model-catalogue, no key needed.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',

@@ -20,7 +20,7 @@ import { SetupStepBar } from './screens/step-bar'
 import { prefersReducedMotion } from './format'
 import { WorkspaceScreen } from './screens/workspace-screen'
 import { connectSetupTelemetry, createSetupTracker, sendSetupEvent } from './setup-telemetry'
-import { DEFAULT_CLOUD_SYNC_OFFER, historyImportRunning, setupCloudSyncOffer, type SetupError as SetupErrorCode } from '../../../../shared/setup-funnel.ts'
+import { DEFAULT_CLOUD_SYNC_OFFER, historyImportRunning, independentCloudSyncTrialUrl, setupCloudSyncOffer, type SetupError as SetupErrorCode } from '../../../../shared/setup-funnel.ts'
 import './setup.css'
 
 const PARAMS = new URLSearchParams(window.location.search)
@@ -267,10 +267,19 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     const selected = { ...flow, branch, cloudSyncOffer, memoryBilling: 'existing' as const, choiceContinued: true, checkoutReviewed: false }
     const offer = setupCloudSyncOffer(selected)
     const next = nextAfterChoice(selected)
-    const open = next === 'checkout'
+    // Open the account-level trial from the user's click, before any local
+    // handoff or device request. The checkout screen always has a real link
+    // if a browser blocks this tab. Never launch a live URL in sample mode.
+    const accountFirst = source.kind === 'local' && next === 'checkout' && offer === 'cloud_sync_monthly' && !flow.alreadyPro
+    const open = next === 'checkout' && !accountFirst
     telemetry.action('choose_memory', { branch, branch_confirmed: false }, offer)
     try {
-      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(open ? { shareWorkView: true } : {}), ...(cloudSync ? { cloudSync, ...(data.cloudSyncSource ? { cloudSyncSource: data.cloudSyncSource } : {}) } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer, cloudSync))
+      if (accountFirst) {
+        // Some embedded browsers throw instead of returning null. In either
+        // case, the local choice still succeeds and shows the direct link.
+        try { window.open(independentCloudSyncTrialUrl(setupFlowId), '_blank', 'noopener,noreferrer') } catch { /* use the link on checkout */ }
+      }
+      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(next === 'checkout' ? { shareWorkView: true } : {}), ...(cloudSync ? { cloudSync, ...(data.cloudSyncSource ? { cloudSyncSource: data.cloudSyncSource } : {}) } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer, cloudSync))
       if (!success) return
       const committed = { branch, branch_confirmed: true }
       setBranchConfirmed(true)
@@ -328,7 +337,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     await handOff(async () => {
       await source.resume()
       const offer = setupCloudSyncOffer(flow)
-      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}), ...(data.choice?.cloudSync ? { cloudSync: data.choice.cloudSync, ...(data.choice.cloudSyncSource ? { cloudSyncSource: data.choice.cloudSyncSource } : {}) } : {}) }, !!offer && !flow.alreadyPro)
+      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}), ...(data.choice?.cloudSync ? { cloudSync: data.choice.cloudSync, ...(data.choice.cloudSyncSource ? { cloudSyncSource: data.choice.cloudSyncSource } : {}) } : {}) }, !!offer && !flow.alreadyPro && (offer !== 'cloud_sync_monthly' || source.kind !== 'local'))
     }, 'choice_failed', 'Couldn’t restart setup.')
     setRetryingSetup(false)
   }
