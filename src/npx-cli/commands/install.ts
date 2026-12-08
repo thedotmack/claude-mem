@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
-import { explainTelemetryConsent, installIdForSignIn, installIdLinkAllowed, keepTelemetryOffForThisProcess, loadTelemetryConfig, recordAccountLink, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
+import { explainTelemetryConsent, installIdForSignIn, installIdLinkAllowed, keepTelemetryOffForThisProcess, loadTelemetryConfig, recordAccountLink, recordLinkDeclined, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
@@ -2121,10 +2121,11 @@ export function browserTelemetryDecision(
  * whether it was saved. A link-only answer (sharing decided by the
  * environment) goes through recordAccountLink instead.
  */
-export function saveTelemetryAnswer(answer: { enabled?: boolean; accountLink?: boolean }): boolean {
+export function saveTelemetryAnswer(answer: { enabled?: boolean; accountLink?: boolean; linkDeclined?: boolean }): boolean {
   if (answer.enabled === false) keepTelemetryOffForThisProcess();
   const save = () => answer.enabled === undefined
-    ? (answer.accountLink === undefined ? undefined : recordAccountLink(answer.accountLink))
+    ? (answer.linkDeclined ? recordLinkDeclined()
+      : answer.accountLink === undefined ? undefined : recordAccountLink(answer.accountLink))
     : recordTelemetryDecision(answer.enabled, { accountLink: answer.accountLink });
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -2932,8 +2933,11 @@ async function promptTelemetryOptIn(opts: { beforeSignIn?: boolean } = {}): Prom
   const existing = loadTelemetryConfig();
   const { source, enabled } = explainTelemetryConsent(process.env, existing);
   if (source === 'DO_NOT_TRACK' || (source === 'env' && !enabled)) return 'skipped';
-  if (existing?.enabled !== undefined) return 'skipped';
   const sharingForced = source === 'env';
+  // Under CLAUDE_MEM_TELEMETRY=1 the link question is answered once: a yes
+  // (accountLink) or a no (linkDeclinedAt) means it is never asked again.
+  if (sharingForced && (existing?.accountLink || existing?.linkDeclinedAt)) return 'skipped';
+  if (existing?.enabled !== undefined) return 'skipped';
   if (sharingForced && !opts.beforeSignIn) return 'skipped';
   telemetryQuestionAsked = true;
 
@@ -2962,7 +2966,7 @@ async function promptTelemetryOptIn(opts: { beforeSignIn?: boolean } = {}): Prom
     link = linkAnswer === true;
   }
 
-  saveTelemetryAnswer(sharingForced ? { accountLink: link } : { enabled: consent, ...(link ? { accountLink: true } : {}) });
+  saveTelemetryAnswer(sharingForced ? (link ? { accountLink: true } : { linkDeclined: true }) : { enabled: consent, ...(link ? { accountLink: true } : {}) });
   log.success(!consent ? 'No problem — telemetry is off.'
     : link ? 'Thanks! Usage sharing is on, and this install will be linked when you sign in.'
       : 'Thanks! Usage sharing is on. This install is not linked to your account.');

@@ -26,6 +26,12 @@ export type TelemetryConfig = {
    * older wording. See installIdLinkAllowed.
    */
   accountLink?: { version: number; at: string };
+  /**
+   * When the person said no to the link question while the environment
+   * decides sharing (CLAUDE_MEM_TELEMETRY=1). Marks the question answered so
+   * it isn't asked again; never clears an existing accountLink.
+   */
+  linkDeclinedAt?: string;
 };
 
 /** The consent wording version that names account linking. */
@@ -144,6 +150,7 @@ export function loadTelemetryConfig(): TelemetryConfig | null {
     ...(raw.accountLink && typeof raw.accountLink === 'object'
       && Number.isInteger(raw.accountLink.version) && typeof raw.accountLink.at === 'string'
       ? { accountLink: { version: raw.accountLink.version, at: raw.accountLink.at } } : {}),
+    ...(typeof raw.linkDeclinedAt === 'string' && raw.linkDeclinedAt ? { linkDeclinedAt: raw.linkDeclinedAt } : {}),
   };
 }
 
@@ -255,6 +262,24 @@ export function recordAccountLink(link: boolean): void {
       installId: existing?.installId || randomUUID(),
       decidedAt: existing?.decidedAt ?? '',
       ...(link ? { accountLink: { version: ACCOUNT_LINK_VERSION, at: new Date().toISOString() } } : {}),
+    });
+  });
+}
+
+/**
+ * Records a no to the link question (linkDeclinedAt) so it is not asked
+ * again. Leaves everything else as it is: an existing link is never cleared
+ * by accepting the default.
+ */
+export function recordLinkDeclined(): void {
+  withTelemetryConfigLock(() => {
+    const existing = loadTelemetryConfig();
+    if (existing?.accountLink) return;
+    writeTelemetryConfig({
+      ...(existing ?? {}),
+      installId: existing?.installId || randomUUID(),
+      decidedAt: existing?.decidedAt ?? '',
+      linkDeclinedAt: new Date().toISOString(),
     });
   });
 }

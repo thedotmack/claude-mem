@@ -250,15 +250,17 @@ async function runTelemetryEnable(): Promise<void> {
     return;
   }
 
-  // The link is its own explicit yes (default no). A cancel here is no link;
-  // telemetry is still enabled.
+  // The link is its own explicit yes (default no). A cancel here enables
+  // telemetry and leaves the saved link unchanged.
   const link = await p.confirm({
     message: 'Also link your install ID to your cmem.ai account when you sign in?',
     initialValue: false,
   });
-  recordTelemetryDecision(true, { accountLink: link === true });
+  // Ctrl-C or Esc at the link question: enable, and leave any saved link as it was.
+  const linkCancelled = p.isCancel(link);
+  recordTelemetryDecision(true, linkCancelled ? {} : { accountLink: link === true });
 
-  p.log.success(`Telemetry enabled${link === true ? ', and linked at sign-in' : ' (not linked to your account)'}. Config: ${getTelemetryConfigPath()}`);
+  p.log.success(`Telemetry enabled${linkCancelled ? '. Linking was left unchanged' : link === true ? ', and linked at sign-in' : ' (not linked to your account)'}. Config: ${getTelemetryConfigPath()}`);
   p.outro(`Change your mind anytime: ${styleText('cyan', 'npx claude-mem telemetry disable')}`);
 }
 

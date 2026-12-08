@@ -259,14 +259,43 @@ describe('install_id in the sign-in start request', () => {
     expect(body).toMatch(/if \(consent && opts\.beforeSignIn\) \{\s*const linkAnswer = await p\.confirm\(\{\s*message: 'Also link your install ID to your cmem\.ai account when you sign in\?',\s*initialValue: false,/);
     expect(body).toContain('link = linkAnswer === true;'); // a cancel is no link, and the install goes on
     expect(body).not.toMatch(/isCancel\(linkAnswer\)\) return/);
-    expect(body).toContain("saveTelemetryAnswer(sharingForced ? { accountLink: link } : { enabled: consent, ...(link ? { accountLink: true } : {}) });");
+    expect(body).toContain("saveTelemetryAnswer(sharingForced ? (link ? { accountLink: true } : { linkDeclined: true }) : { enabled: consent, ...(link ? { accountLink: true } : {}) });");
     // DO_NOT_TRACK or CLAUDE_MEM_TELEMETRY=0 decide: never asked. CLAUDE_MEM_TELEMETRY=1 still asks the link.
     expect(body).toContain("if (source === 'DO_NOT_TRACK' || (source === 'env' && !enabled)) return 'skipped';");
     expect(body).toContain("if (sharingForced && !opts.beforeSignIn) return 'skipped';");
     // telemetry enable: the same two questions.
     const enable = readFileSync(join(import.meta.dir, '..', '..', 'src', 'npx-cli', 'commands', 'telemetry.ts'), 'utf8');
     expect(enable).toContain("message: 'Enable usage telemetry?',");
-    expect(enable).toMatch(/const link = await p\.confirm\(\{\s*message: 'Also link your install ID to your cmem\.ai account when you sign in\?',\s*initialValue: false,\s*\}\);\s*recordTelemetryDecision\(true, \{ accountLink: link === true \}\);/);
+    expect(enable).toMatch(/const link = await p\.confirm\(\{\s*message: 'Also link your install ID to your cmem\.ai account when you sign in\?',\s*initialValue: false,\s*\}\);/);
+  });
+
+  it('telemetry enable: Esc at the link question enables and leaves the saved link unchanged', () => {
+    const enable = readFileSync(join(import.meta.dir, '..', '..', 'src', 'npx-cli', 'commands', 'telemetry.ts'), 'utf8');
+    expect(enable).toContain('const linkCancelled = p.isCancel(link);');
+    expect(enable).toContain('recordTelemetryDecision(true, linkCancelled ? {} : { accountLink: link === true });');
+    expect(enable).toContain("'. Linking was left unchanged'");
+    // What that call does: no accountLink key keeps an earlier link.
+    agreeToLink();
+    recordTelemetryDecision(true, {});
+    expect(linkAllowed()).toBe(true);
+  });
+
+  it('under CLAUDE_MEM_TELEMETRY=1 asks the link question once, and a default No never clears a Yes', () => {
+    const prompt = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function promptTelemetryOptIn('));
+    const body = prompt.slice(0, prompt.indexOf('\n}\n'));
+    const skip = body.indexOf("if (sharingForced && (existing?.accountLink || existing?.linkDeclinedAt)) return 'skipped';");
+    expect(skip).toBeGreaterThan(0);
+    expect(skip).toBeLessThan(body.indexOf('telemetryQuestionAsked = true;'));
+    // A No records that the question was answered, without a sharing decision.
+    expect(saveTelemetryAnswer({ linkDeclined: true })).toBe(true);
+    expect(loadTelemetryConfig()?.linkDeclinedAt).toBeTruthy();
+    expect(loadTelemetryConfig()?.enabled).toBeUndefined();
+    expect(linkAllowed()).toBe(false);
+    // An earlier Yes survives a later default No.
+    expect(saveTelemetryAnswer({ accountLink: true })).toBe(true);
+    expect(saveTelemetryAnswer({ linkDeclined: true })).toBe(true);
+    expect(linkAllowed()).toBe(true);
+    expect(loadTelemetryConfig()?.accountLink?.version).toBe(2);
   });
 });
 
@@ -477,6 +506,15 @@ describe('install_id on error events', () => {
     expect(after.properties.install_id).toBe(installId);
   });
 
+  it('reads the id for stored-exception rollups without creating one', () => {
+    const source = readFileSync(join(import.meta.dir, '..', '..', 'src', 'services', 'telemetry', 'telemetry.ts'), 'utf8');
+    const emit = source.slice(source.indexOf('function emitStoredException('));
+    const body = emit.slice(0, emit.indexOf('\n}\n'));
+    expect(body).toContain('const installId = readInstallId();');
+    expect(body).not.toContain('installIdProperty()');
+    expect(body).not.toContain('installIdForEvents');
+  });
+
   it('drops an autocaptured exception after the person opts out, and creates no id', () => {
     process.env.CLAUDE_MEM_TELEMETRY = 'off';
     expect(__errorBeforeSendForTests(autocaptured())).toBeNull();
@@ -524,6 +562,12 @@ describe('telemetry wording', () => {
   it('keeps the plugin copy of the onboarding explainer in step with its source', () => {
     expect(readFileSync(join(ROOT, 'plugin/skills/how-it-works/onboarding-explainer.md'), 'utf8'))
       .toBe(readFileSync(join(ROOT, 'src/services/worker/onboarding-explainer.md'), 'utf8'));
+  });
+
+  it('says the prompt is skipped only for DO_NOT_TRACK and CLAUDE_MEM_TELEMETRY=0, and =1 still asks the link', () => {
+    const doc = readFileSync(join(ROOT, 'docs/public/telemetry.mdx'), 'utf8');
+    expect(doc).toContain('the prompt is skipped entirely when `DO_NOT_TRACK` or `CLAUDE_MEM_TELEMETRY=0` is set');
+    expect(doc).toContain('With `CLAUDE_MEM_TELEMETRY=1` sharing is already on, so only the link question is asked, once, before sign-in');
   });
 
   it('never calls the install-tagged telemetry anonymous', () => {

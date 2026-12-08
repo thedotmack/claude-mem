@@ -674,9 +674,11 @@ function emitStoredException(props: Record<string, unknown>): void {
   safeError.name = type;
   safeError.stack = stack || `${type}: ${message}`;
   const count = typeof props.count === 'number' ? props.count : 1;
+  // Autocapture path: read the id, never create one.
+  const installId = readInstallId();
   getClient().captureException(safeError, getOrCreateAnonymousDistinctId(), {
     $process_person_profile: false,
-    ...installIdProperty(),
+    ...(installId ? { install_id: installId } : {}),
     error_type: type,
     error_message: message,
     error_stack: safeError.stack,
