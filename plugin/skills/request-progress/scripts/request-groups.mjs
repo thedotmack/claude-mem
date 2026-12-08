@@ -956,13 +956,14 @@ function envFileSetsAnthropicBaseUrl(settingsPath) {
     return true;
   }
 }
-function hasPinnedShippedHaiku(flatSettings, settingsPath) {
+function aliasForPinnedShippedModel(flatSettings, settingsPath) {
   const model = flatSettings.CLAUDE_MEM_MODEL;
-  if (typeof model !== "string" || !PINNED_SHIPPED_HAIKU_MODELS.has(model.trim())) {
-    return false;
-  }
+  if (typeof model !== "string") return null;
+  const trimmed = model.trim();
+  const alias = PINNED_SHIPPED_HAIKU_MODELS.has(trimmed) ? "haiku" : PINNED_SHIPPED_SONNET_MODELS.has(trimmed) ? "sonnet" : null;
+  if (alias === null) return null;
   const authMethod = typeof flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD === "string" ? flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD.trim() : "";
-  return authMethod !== "gateway" && !envFileSetsAnthropicBaseUrl(settingsPath);
+  return authMethod !== "gateway" && !envFileSetsAnthropicBaseUrl(settingsPath) ? alias : null;
 }
 function hasRetiredOpenRouterDefault(flatSettings) {
   const model = flatSettings.CLAUDE_MEM_OPENROUTER_MODEL;
@@ -998,7 +999,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1019,6 +1020,10 @@ var init_SettingsDefaultsManager = __esm({
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
       "claude-haiku-4-5"
+    ]);
+    PINNED_SHIPPED_SONNET_MODELS = /* @__PURE__ */ new Set([
+      "claude-sonnet-4-5",
+      "claude-sonnet-4-6"
     ]);
     DEFAULT_LLM_TIMEOUT_MS = 18e4;
     CHANGED_SHIPPED_DEFAULTS = [
@@ -1043,6 +1048,8 @@ var init_SettingsDefaultsManager = __esm({
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
+        // 'true' drops ./hooks-module.js from the installed hooks.json (hooks-module-selection.ts).
+        CLAUDE_MEM_HOOKS_MODULE_DISABLED: "false",
         CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: "true",
         CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "true",
         // Explicit JSON [{path, project, platformSource?}]. Empty means no files imported.
@@ -1696,11 +1703,12 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
-          if (hasPinnedShippedHaiku(flatSettings, settingsPath)) {
+          const pinnedModelAlias = aliasForPinnedShippedModel(flatSettings, settingsPath);
+          if (pinnedModelAlias !== null) {
             const pinnedModel = String(flatSettings.CLAUDE_MEM_MODEL).trim();
             flatSettings = {
               ...flatSettings,
-              CLAUDE_MEM_MODEL: this.DEFAULTS.CLAUDE_MEM_MODEL
+              CLAUDE_MEM_MODEL: pinnedModelAlias
             };
             if (!options.readOnly) {
               try {
@@ -1710,7 +1718,7 @@ var init_SettingsDefaultsManager = __esm({
                   { mode: 384 }
                 );
                 warn(
-                  `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${this.DEFAULTS.CLAUDE_MEM_MODEL}:`,
+                  `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${pinnedModelAlias}:`,
                   settingsPath
                 );
               } catch (error62) {
@@ -4833,7 +4841,11 @@ var init_env_sanitizer = __esm({
       // load those settings, so the flag has to travel with the other proxy vars
       // (#5400). The lowercase spelling matches the http_proxy family.
       "NODE_USE_ENV_PROXY",
-      "node_use_env_proxy"
+      "node_use_env_proxy",
+      // The observer reaches the provider through the same TLS-intercepting proxy
+      // as Claude Code, but does not load the user's settings, so it also needs
+      // the CA bundle that makes that proxy's certificate trusted.
+      "NODE_EXTRA_CA_CERTS"
     ]);
     ENV_PRESERVE = /* @__PURE__ */ new Set([
       "CLAUDE_CODE_OAUTH_TOKEN",
