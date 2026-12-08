@@ -89,6 +89,22 @@ describe('quickInstallAgents', () => {
     expect(quickInstallAgents(IDES, { alreadyInstalled: true, record }).agents).toEqual(['gemini-cli']);
   });
 
+  it('never falls back to a turned-off agent when everything recorded is gone', () => {
+    const onlyCursor = IDES.map(ide => ({ ...ide, detected: ide.id === 'cursor' }));
+    const record = { connected: ['retired-agent'], detected: ['retired-agent', 'cursor'] };
+    expect(quickInstallAgents(onlyCursor, { alreadyInstalled: true, record }))
+      .toEqual({ agents: ['claude-code'], added: [], fallback: true, needsPicker: false });
+    // With Claude Code turned off too, there is nothing safe to pick: ask.
+    const claudeOff = { connected: ['retired-agent'], detected: ['retired-agent', 'cursor', 'claude-code'] };
+    expect(quickInstallAgents(onlyCursor, { alreadyInstalled: true, record: claudeOff }).needsPicker).toBe(true);
+  });
+
+  it('honors the record when the plugin files are gone (uninstall, deleted clone)', () => {
+    const record = { connected: ['claude-code'], detected: ['claude-code', 'cursor'] };
+    expect(quickInstallAgents(IDES, { alreadyInstalled: false, record }))
+      .toEqual({ agents: ['claude-code', 'codex'], added: ['codex'], fallback: false, needsPicker: false });
+  });
+
   it('asks once on a reinstall with no record, rather than guessing what was turned off', () => {
     expect(quickInstallAgents(IDES, { alreadyInstalled: true, record: null }).needsPicker).toBe(true);
   });
@@ -146,28 +162,43 @@ describe('agent wording', () => {
 describe('quickInstallProvider', () => {
   it('keeps a saved provider whose credentials are present', () => {
     expect(quickInstallProvider({
-      persistedProvider: 'openrouter', persistedProviderUsable: true, selectedAgents: ['claude-code'], claudeCodeDetected: true,
+      persistedProvider: 'openrouter', persistedProviderUsable: true, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true,
     })).toEqual({ provider: 'openrouter', source: 'persisted', reason: 'kept-saved-provider' });
   });
 
   it('uses the logged-in Claude account when Claude Code is installed and connected', () => {
     expect(quickInstallProvider({
-      persistedProvider: null, persistedProviderUsable: false, selectedAgents: ['claude-code', 'cursor'], claudeCodeDetected: true,
+      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['claude-code', 'cursor'], claudeCodeDetected: true,
     })).toEqual({ provider: 'claude', source: 'default', reason: 'claude-code-login' });
   });
 
   it('asks when a saved provider is missing its key, rather than silently switching it', () => {
     expect(quickInstallProvider({
-      persistedProvider: 'gemini', persistedProviderUsable: false, selectedAgents: ['cursor'], claudeCodeDetected: false,
+      persistedProvider: 'gemini', persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['cursor'], claudeCodeDetected: false,
+    })).toBeNull();
+  });
+
+  it('asks, even with Claude Code installed, when the saved provider is missing its key', () => {
+    // The Claude branch would turn off Cloud Sync and blank the CMEM settings, so it is never chosen silently.
+    for (const provider of ['gemini', 'openrouter']) {
+      expect(quickInstallProvider({
+        persistedProvider: provider, persistedProviderUsable: false, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true,
+      })).toBeNull();
+    }
+  });
+
+  it('asks on an existing install that saved no provider, even with Claude Code installed', () => {
+    expect(quickInstallProvider({
+      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true,
     })).toBeNull();
   });
 
   it('asks when there is no Claude Code login to fall back on', () => {
     expect(quickInstallProvider({
-      persistedProvider: null, persistedProviderUsable: false, selectedAgents: ['cursor', 'codex'], claudeCodeDetected: false,
+      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['cursor', 'codex'], claudeCodeDetected: false,
     })).toBeNull();
     expect(quickInstallProvider({
-      persistedProvider: null, persistedProviderUsable: false, selectedAgents: ['claude-code'], claudeCodeDetected: false,
+      persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['claude-code'], claudeCodeDetected: false,
     })).toBeNull();
   });
 });
@@ -194,6 +225,14 @@ describe('quickInstallClosingLines', () => {
   it('drops the Cloud Sync line once sync is on', () => {
     const lines = quickInstallClosingLines({ ...base, workerOk: true, cloudSyncConfigured: true });
     expect(lines.join('\n')).not.toContain(base.cloudSyncTrialUrl);
+  });
+
+  it('names agents whose setup failed separately, never as working', () => {
+    const lines = quickInstallClosingLines({ ...base, agentLabels: ['Claude Code'], failedAgentLabels: ['Cursor'], workerOk: true, cloudSyncConfigured: true });
+    expect(lines[0]).toBe('Your memory is working in Claude Code.');
+    expect(lines[1]).toContain('Setup did not finish for Cursor');
+    const none = quickInstallClosingLines({ ...base, agentLabels: [], failedAgentLabels: ['Cursor'], workerOk: true, cloudSyncConfigured: true });
+    expect(none.join('\n')).not.toContain('Your memory is working');
   });
 
   it('does not claim memory works when the worker is not running', () => {

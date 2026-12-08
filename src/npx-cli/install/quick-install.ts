@@ -138,10 +138,11 @@ export interface QuickAgentSelection {
 
 /**
  * The agents a quick install connects.
- * - Fresh install: every detected agent; with none detected, Claude Code (the picker's own fallback).
- * - Reinstall with a record: what it connected, plus agents detected now that it never saw. An agent it saw and
- *   did not connect is turned off and is never connected again here.
- * - Reinstall without a record: needsPicker, because "turned off" cannot be told apart from "new".
+ * - A record exists (whether or not the plugin files are still in place, e.g. after an uninstall or a deleted
+ *   clone): what it connected, plus agents detected now that it never saw. An agent it saw and did not connect
+ *   is turned off and is never connected again here, not even as a fallback.
+ * - No record, existing install: needsPicker, because "turned off" cannot be told apart from "new".
+ * - No record, fresh install: every detected agent; with none detected, Claude Code (the picker's own fallback).
  */
 export function quickInstallAgents(
   ides: IDEInfo[],
@@ -149,15 +150,20 @@ export function quickInstallAgents(
 ): QuickAgentSelection {
   const known = new Set(ides.map(ide => ide.id));
   const detected = ides.filter(ide => ide.detected).map(ide => ide.id);
-  if (input.alreadyInstalled) {
-    if (!input.record) return { agents: [], added: [], fallback: false, needsPicker: true };
-    const kept = input.record.connected.filter(id => known.has(id));
-    const seen = new Set([...input.record.detected, ...input.record.connected]);
+  const { record } = input;
+  if (record) {
+    const turnedOff = new Set(record.detected.filter(id => !record.connected.includes(id)));
+    const kept = record.connected.filter(id => known.has(id));
+    const seen = new Set([...record.detected, ...record.connected]);
     const added = detected.filter(id => !seen.has(id));
     const agents = [...new Set([...kept, ...added])];
     if (agents.length) return { agents, added: kept.length ? added : [], fallback: false, needsPicker: false };
-    // Everything recorded is gone and nothing new is here: the same fallback a fresh install uses.
+    // Everything recorded is gone and nothing new is here. Claude Code is the fallback unless it was turned off;
+    // then there is nothing safe to pick, so ask.
+    if (turnedOff.has('claude-code')) return { agents: [], added: [], fallback: false, needsPicker: true };
+    return { agents: ['claude-code'], added: [], fallback: true, needsPicker: false };
   }
+  if (input.alreadyInstalled) return { agents: [], added: [], fallback: false, needsPicker: true };
   if (detected.length) return { agents: detected, added: [], fallback: false, needsPicker: false };
   return { agents: ['claude-code'], added: [], fallback: true, needsPicker: false };
 }
@@ -196,21 +202,31 @@ export type QuickProviderDecision =
  * - A provider already saved on this machine, with its credentials present, is
  *   kept: re-running must not reset a working setup (the Claude branch of the
  *   provider step blanks Cloud Sync and a CMEM Pro key).
- * - Otherwise, when Claude Code is installed and being connected, memory runs on
- *   the person's logged-in Claude account: no key, no claude-mem account. This is
- *   the same default non-interactive installs already use.
+ * - A saved provider that cannot run (its key is missing) is never swapped for
+ *   another silently: the question is asked.
+ * - An existing install with no saved provider (older installers did not save
+ *   one) is asked too, for the same reason: it may hold sync or CMEM settings.
+ * - Otherwise, on a fresh install where Claude Code is installed and being
+ *   connected, memory runs on the person's logged-in Claude account: no key, no
+ *   claude-mem account. This is the same default non-interactive installs use.
  * - Otherwise there is no safe zero-question default (Codex, Gemini, OpenRouter
  *   and CMEM Pro all need a sign-in or a key), so the existing question stays.
+ *
+ * `selectedAgents` must be the final selection, after any picker.
  */
 export function quickInstallProvider(input: {
   persistedProvider: string | null;
   persistedProviderUsable: boolean;
+  alreadyInstalled: boolean;
   selectedAgents: readonly string[];
   claudeCodeDetected: boolean;
 }): QuickProviderDecision {
-  if (input.persistedProvider && input.persistedProviderUsable) {
-    return { provider: input.persistedProvider, source: 'persisted', reason: 'kept-saved-provider' };
+  if (input.persistedProvider) {
+    return input.persistedProviderUsable
+      ? { provider: input.persistedProvider, source: 'persisted', reason: 'kept-saved-provider' }
+      : null;
   }
+  if (input.alreadyInstalled) return null;
   if (input.claudeCodeDetected && input.selectedAgents.includes('claude-code')) {
     return { provider: 'claude', source: 'default', reason: 'claude-code-login' };
   }
@@ -226,15 +242,24 @@ export function quickInstallProvider(input: {
  * take minutes, so it is the person's call.
  */
 export function quickInstallClosingLines(input: {
+  /** Agents whose setup succeeded. */
   agentLabels: readonly string[];
+  /** Agents whose setup failed: named on their own line, never as working. */
+  failedAgentLabels?: readonly string[];
   workerHeadline: string;
+  /** The worker answered ready (not merely starting). */
   workerOk: boolean;
   cloudSyncConfigured: boolean;
   cloudSyncTrialUrl: string;
 }): string[] {
-  if (!input.workerOk) return [input.workerHeadline];
+  const failed = input.failedAgentLabels ?? [];
+  const failedLine = failed.length
+    ? [`Setup did not finish for ${formatAgentList(failed)}; see the warning above, then run npx claude-mem install again.`]
+    : [];
+  if (!input.workerOk || !input.agentLabels.length) return [input.workerHeadline, ...failedLine];
   const lines = [
     memoryWorkingLine(input.agentLabels),
+    ...failedLine,
     'It builds as you work; from your next session in a project, your agent starts with what it learned.',
     input.workerHeadline,
     '',

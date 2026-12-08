@@ -80,6 +80,8 @@ const readVersion = spyOn(cliPaths, 'readPluginVersion').mockReturnValue(package
 
 /** Every question the installer asks, by its message. */
 let asked: string[] = [];
+/** What the agent picker answers; null keeps its preselection. */
+let pickerAnswer: string[] | null = null;
 let browserSetupRuns = 0;
 const lines: string[] = [];
 const reachedTasks = new Error('OWNED_TASK_BOUNDARY');
@@ -89,7 +91,7 @@ mock.module('@clack/prompts', () => ({
   note: (message: string) => lines.push(message),
   multiselect: async (options: { message: string; initialValues: string[] }) => {
     asked.push(options.message);
-    return options.initialValues;
+    return pickerAnswer ?? options.initialValues;
   },
   select: async (options: { message: string; initialValue: unknown }) => { asked.push(options.message); return options.initialValue; },
   text: async (options: { message: string }) => { asked.push(options.message); return ''; },
@@ -133,7 +135,7 @@ beforeEach(() => {
   rmSync(agentRecordPath, { force: true });
   delete process.env.CLAUDE_MEM_QUICK_INSTALL;
   delete process.env.CLAUDE_MEM_CHOOSE_AGENTS;
-  asked = []; browserSetupRuns = 0; lines.length = 0;
+  asked = []; browserSetupRuns = 0; lines.length = 0; pickerAnswer = null;
   writeSettings({});
 });
 afterAll(() => {
@@ -155,6 +157,10 @@ afterAll(() => {
   }
   rmSync(fixture, { recursive: true, force: true });
 });
+
+function installClaudeCode(): void {
+  writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+}
 
 describe('quick install switch', () => {
   it('is off by default: a plain interactive install still asks for an email on its way to browser setup', async () => {
@@ -235,6 +241,61 @@ describe('quick install switch', () => {
     markInstalled();
     await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
     expect(asked).toEqual(['Which agents do you use?']);
+  });
+
+  it('defaults a fresh install to the Claude account when Claude Code is installed and connected', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode();
+    const options = {};
+    await expect(runInstallCommand(options)).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(asked).toEqual([]);
+    expect(options).toMatchObject({ provider: 'claude', providerSource: 'default' });
+  });
+
+  it('decides the provider after the picker: unticking Claude Code drops the Claude default', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    process.env.CLAUDE_MEM_CHOOSE_AGENTS = '1';
+    installClaudeCode();
+    pickerAnswer = ['pi'];
+    const options: { provider?: string } = {};
+    await expect(runInstallCommand(options)).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(asked).toEqual(['Which agents do you use?']);
+    expect(options.provider).toBeUndefined();
+  });
+
+  it('never swaps a saved provider missing its key for the Claude account', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode();
+    markInstalled({ connected: ['claude-code', 'pi', 'dsh'], detected: ['claude-code', 'pi', 'dsh'] });
+    writeSettings({
+      CLAUDE_MEM_PROVIDER: 'gemini',
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token',
+    });
+    const options: { provider?: string } = {};
+    await expect(runInstallCommand(options)).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(options.provider).toBeUndefined();
+    const env = savedEnv();
+    expect(env.CLAUDE_MEM_PROVIDER).toBe('gemini');
+    expect(env.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('keep-sync-token');
+  });
+
+  it('honors the agent record when the plugin files are gone', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    writeFileSync(agentRecordPath, JSON.stringify({ connected: ['pi'], detected: ['pi', 'dsh'] }));
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(asked).toEqual([]);
+    const output = lines.join('\n');
+    expect(output).toContain('Connecting Pi…');
+    expect(output).not.toContain('DeepSeek Harness');
+  });
+
+  it('warns about a missing Claude Code only for the fallback, not when recorded agents are kept', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    rmSync(piDir, { recursive: true, force: true });
+    rmSync(dshDir, { recursive: true, force: true });
+    markInstalled({ connected: ['pi'], detected: ['pi'] });
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(lines.join('\n')).not.toContain('No supported agents detected');
   });
 
   it('leaves a machine saved on the server runtime on the ordinary flow', async () => {
