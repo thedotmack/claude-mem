@@ -20,6 +20,7 @@ import {
 const DOCS_URL = 'https://docs.claude-mem.ai/telemetry';
 
 const COLLECTED_FIELDS = [
+  'install_id       the random install UUID below (also sent at cmem.ai sign-in)',
   'version          claude-mem version (e.g. 13.4.2)',
   'os               platform (darwin / linux / win32)',
   'os_version       OS kernel release (e.g. 10.0.22631)',

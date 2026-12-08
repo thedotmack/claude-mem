@@ -95,6 +95,7 @@ describe('web_ref in the sign-in start request', () => {
     process.env.CLAUDE_MEM_TELEMETRY = 'on';
     setInstallerSignupContext({ installState: 'update' });
     await startInstallerOAuthPairing();
-    expect(Object.keys(bodies[0]).sort()).toEqual(['device_name', 'install_state', 'source']);
+    // install_id is the telemetry install id (tests/telemetry/install-id.test.ts).
+    expect(Object.keys(bodies[0]).sort()).toEqual(['device_name', 'install_id', 'install_state', 'source']);
   });
 });

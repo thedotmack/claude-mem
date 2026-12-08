@@ -9,6 +9,10 @@ import { redactText } from './error-scrub.js';
  */
 export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'version',
+  // The random install UUID from telemetry.json (never derived from the
+  // machine or the person). Stamped on every event after scrubbing; listed
+  // here so a rollup that stored it keeps it.
+  'install_id',
   'os',
   // os_version is the kernel release string (e.g. "10.0.22631"), is_wsl a
   // boolean — platform facts for diagnosing install→worker funnel dropoff.

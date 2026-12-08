@@ -39,11 +39,16 @@ export async function captureCliEvent(
     // feature and tool) still finishes within CAPTURE_TIMEOUT_MS.
     const signal = AbortSignal.timeout(CAPTURE_TIMEOUT_MS);
     const posts: Promise<void>[] = [];
+    // The random install id rides on every event as a plain property, so the
+    // onboarding funnel (install → sign-in → approval → connected → paid) can
+    // be joined per install without giving profile-less events a person.
+    const installId = getOrCreateInstallId();
     if (!opts?.bypassVolume) {
       const decision = observeTelemetryVolume(event, properties);
       for (const closed of decision.closed) {
         posts.push(postCaptureEvent(getTelemetryApiKey(), closed.event, {
           ...closed.properties,
+          install_id: installId,
           $process_person_profile: false,
         }, signal, getOrCreateAnonymousDistinctId()));
       }
@@ -56,6 +61,7 @@ export async function captureCliEvent(
     // powers retention and cohort insights. Worker and plugin events do not:
     // `$set` on the install id makes every later event for that id bill as
     // identified. See telemetry.ts.
+    properties.install_id = installId;
     if (opts?.person) {
       properties.$set = buildPersonSet(properties);
     } else {
@@ -70,7 +76,7 @@ export async function captureCliEvent(
         event,
         properties,
         signal,
-        opts?.person ? getOrCreateInstallId() : getOrCreateAnonymousDistinctId(),
+        opts?.person ? installId : getOrCreateAnonymousDistinctId(),
       ));
     }
     await Promise.allSettled(posts);

@@ -54,6 +54,7 @@ Every event property passes through a strict whitelist scrubber — any key not 
 |---|---|---|
 | event name | `observer_turn_rollup` | Which of the events below occurred |
 | `distinct_id` | `7f3c…` (random UUID) | Anonymous install ID — not derived from you or your machine |
+| `install_id` | `7f3c…` (random UUID) | The same anonymous install ID, on every event. When you sign in to cmem.ai from the installer with telemetry on, it is also sent in the sign-in request body (never a URL) so your account's setup steps can be joined to this install |
 | `version` | `13.4.2` | claude-mem version |
 | `os` | `darwin` | Operating system platform |
 | `os_version` | `10.0.22631` | OS kernel release string — distinguishes e.g. Windows 10 from 11 |

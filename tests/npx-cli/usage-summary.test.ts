@@ -228,7 +228,8 @@ describe('installer output and wire body', () => {
     const first = JSON.parse(bodies[0]);
     expect(first.install_state).toBe('update');
     expect(first.usage_summary).toMatchObject({ window_days: 28, active_days: 1, observations: 3, memory_tokens: 9 });
-    expect(Object.keys(JSON.parse(bodies[1])).sort()).toEqual(['device_name', 'source']);
+    // install_id (the telemetry install id) is covered by tests/telemetry/install-id.test.ts.
+    expect(Object.keys(JSON.parse(bodies[1])).filter(key => key !== 'install_id').sort()).toEqual(['device_name', 'source']);
   });
 
   it('forwards a valid setup episode only while telemetry consent permits it', async () => {

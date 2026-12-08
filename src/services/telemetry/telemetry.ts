@@ -606,6 +606,9 @@ function captureEventInner(
   // $-prefixed PostHog directives are not user data and bypass the whitelist;
   // they are added AFTER scrubbing. Profile-less events never carry `$set`:
   // that property is what creates the person later events get billed against.
+  // install_id is the same random install id the installer sends at sign-in,
+  // carried as a property so events can be joined per install.
+  properties.install_id = getOrCreateInstallId();
   if (opts?.person) {
     properties.$set = buildPersonSet(properties);
   } else {

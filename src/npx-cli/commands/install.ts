@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
-import { explainTelemetryConsent, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
+import { explainTelemetryConsent, getOrCreateInstallId, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
@@ -2055,7 +2055,7 @@ export function setInstallerSignupContext(ctx: { installState?: InstallState; us
 export function buildInstallerOAuthStartBody(
   source: string,
   deviceName: string,
-  ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; setupFlowId?: string; webRef?: string } = {},
+  ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; setupFlowId?: string; webRef?: string; installId?: string } = {},
   teamInvite?: string,
 ): Record<string, unknown> {
   const webRef = parseWebRef(ctx.webRef);
@@ -2066,6 +2066,9 @@ export function buildInstallerOAuthStartBody(
     ...(ctx.usageSummary ? { usage_summary: ctx.usageSummary } : {}),
     ...(isSetupId(ctx.setupFlowId) ? { setup_flow_id: ctx.setupFlowId } : {}),
     ...(webRef ? { web_ref: webRef } : {}),
+    // The random telemetry install id, so cmem.ai can join its sign-in,
+    // approval and conversion events to this install. Body only, never a URL.
+    ...(isSetupId(ctx.installId) ? { install_id: ctx.installId } : {}),
     ...(teamInvite ? { team_invite: teamInvite } : {}),
   };
 }
@@ -2099,6 +2102,8 @@ export async function startInstallerOAuthPairing(
     ...(isSetupId(opts.setupFlowId) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { setupFlowId: opts.setupFlowId } : {}),
     // The website's trial code follows the same consent rule as the setup id.
     ...(parseWebRef(webRef) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { webRef } : {}),
+    // So does the install id: telemetry off means cmem.ai never learns it.
+    ...(resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { installId: getOrCreateInstallId() } : {}),
   }, opts.teamInvite);
   if (opts.cloudSyncOffer) {
     startBody.cloud_sync_contract = CLOUD_SYNC_SETUP_CONTRACT;
