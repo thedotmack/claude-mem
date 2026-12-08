@@ -494,6 +494,25 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     } finally { rmSync(agentRecordPath, { force: true }); }
   });
 
+  it('records an agent the setup page showed ticked and the person unticked as off', async () => {
+    // Cursor is installed (~/.cursor), so the page ticks it; waitForStage submits Claude Code alone.
+    const cursorDir = join(hostHome, '.cursor');
+    mkdirSync(cursorDir, { recursive: true });
+    try {
+      const install = runInstallCommand({});
+      const waiting = await waitForInstall('waiting');
+      expect(waiting.install.catalog.defaults.agents).toContain('cursor');
+      await waitForStage('waiting-for-choice');
+      await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+      await waitForStage('home-ready');
+      await browserPost('/api/setup/complete', {});
+      await install;
+      const record = JSON.parse(readFileSync(agentRecordPath, 'utf8'));
+      expect(record.connected).not.toContain('cursor');
+      expect(record.off).toEqual(['cursor']);
+    } finally { rmSync(cursorDir, { recursive: true, force: true }); rmSync(agentRecordPath, { force: true }); }
+  });
+
   it('On The Go: a run that ends with the checkout abandoned does not record the provider as chosen', async () => {
     // A settings file whose provider is the default one, as a defaults file has.
     writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, CLAUDE_MEM_PROVIDER: 'claude' }, null, 2));

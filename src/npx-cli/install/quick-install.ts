@@ -27,6 +27,10 @@ import { dirname, join } from 'node:path';
 import { resolveDataDir } from '../../shared/paths.js';
 import type { IDEInfo } from '../commands/ide-detection.js';
 import type { InstallOptions } from '../commands/install.js';
+import type { ClaudeAuthMethod } from '../../ui/provider-options.js';
+
+/** The CLAUDE_MEM_CLAUDE_AUTH_METHOD values the installer sets up ('cli' is not one), from the shared definition. */
+export type InstallerClaudeAuthMethod = Exclude<ClaudeAuthMethod, 'cli'>;
 
 const TRUTHY = new Set(['1', 'true', 'yes', 'on']);
 
@@ -58,6 +62,12 @@ export function quickInstallChooseAgents(input: { flag?: boolean; env?: NodeJS.P
 export interface AgentRecord {
   connected: string[];
   detected: string[];
+  /**
+   * Agents a picker or setup page showed ticked and the person unticked, whether or not they were installed. Quick
+   * installs never connect one again; ticking it again removes it. Optional: records written before it existed
+   * have none.
+   */
+  off?: string[];
 }
 
 export function agentRecordPath(dataDir: string = resolveDataDir()): string {
@@ -75,7 +85,9 @@ export function readAgentRecord(path: string = agentRecordPath()): AgentRecord |
     const value = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>;
     const connected = stringList(value.connected);
     const detected = stringList(value.detected);
-    return connected && detected ? { connected, detected } : null;
+    const off = value.off === undefined ? [] : stringList(value.off);
+    if (!connected || !detected || !off) return null;
+    return off.length ? { connected, detected, off } : { connected, detected };
   } catch {
     return null;
   }
@@ -104,13 +116,16 @@ export function writeAgentRecord(record: AgentRecord, path: string = agentRecord
  */
 export function nextAgentRecord(
   prior: AgentRecord | null,
-  run: { connected: readonly string[]; detected: readonly string[]; exact: boolean },
+  run: { connected: readonly string[]; detected: readonly string[]; exact: boolean; off?: readonly string[] },
 ): AgentRecord {
-  const connected = run.exact ? [...run.connected] : [...(prior?.connected ?? []), ...run.connected];
-  return {
-    connected: [...new Set(connected)],
-    detected: [...new Set([...(prior?.detected ?? []), ...run.detected])],
-  };
+  const connected = [...new Set(run.exact ? [...run.connected] : [...(prior?.connected ?? []), ...run.connected])];
+  // A detected agent that shares a detection with a connected one (Copilot CLI / Copilot in VS Code) was not left
+  // out by the person, so it is not recorded as detected, which would read as turned off.
+  const sharesConnectedDetection = (id: string) =>
+    !connected.includes(id) && DETECTION_GROUPS.some(group => group.includes(id) && group.some(mate => connected.includes(mate)));
+  const detected = [...new Set([...(prior?.detected ?? []), ...run.detected])].filter(id => !sharesConnectedDetection(id));
+  const off = [...new Set([...(prior?.off ?? []), ...(run.off ?? [])])].filter(id => !connected.includes(id));
+  return off.length ? { connected, detected, off } : { connected, detected };
 }
 
 /**
@@ -129,6 +144,8 @@ export function agentRecordToWrite(input: {
   detected: readonly string[];
   offered: boolean;
   guessed: boolean;
+  /** Agents the picker showed ticked that were left unticked (preselected minus selected). */
+  off?: readonly string[];
 }): AgentRecord | null {
   if (input.guessed) return null;
   if (!input.offered && !input.prior) return null;
@@ -136,6 +153,7 @@ export function agentRecordToWrite(input: {
     connected: [...input.selected, ...input.missing],
     detected: input.offered ? input.detected : [],
     exact: input.offered,
+    off: input.offered ? input.off : [],
   });
 }
 
@@ -250,13 +268,13 @@ export function quickInstallAgents(
   const none = { agents: [], added: [], missing: [], fallback: false };
   const { record } = input;
   if (record) {
-    const turnedOff = new Set(record.detected.filter(id => !record.connected.includes(id)));
+    const turnedOff = new Set([...record.detected.filter(id => !record.connected.includes(id)), ...(record.off ?? [])]);
     // Agents still installed are set up again; one definitely uninstalled since is named and left for a later run.
     const recorded = record.connected.filter(id => known.has(id));
     const missing = recorded.filter(id => recordedAgentGone(id, ides, record.detected));
     const kept = recorded.filter(id => !missing.includes(id));
     const seen = withDetectionGroups([...record.detected, ...record.connected]);
-    const added = detected.filter(id => !seen.has(id));
+    const added = detected.filter(id => !seen.has(id) && !turnedOff.has(id));
     const agents = [...new Set([...kept, ...added])];
     if (agents.length) return { agents, added: kept.length ? added : [], missing, fallback: false, needsPicker: false };
     // Every recorded agent is uninstalled and nothing new is here: name them and connect nothing. A Claude Code
@@ -472,7 +490,7 @@ export function savedProviderReadiness(input: {
   provider: string;
   /** The update flow's missingProviderKey result for gemini / openrouter. */
   missingKey: boolean;
-  claudeAuthMethod: 'subscription' | 'api-key' | 'gateway';
+  claudeAuthMethod: InstallerClaudeAuthMethod;
   claudeLoggedIn: () => boolean;
   /** Anthropic credentials from ~/.claude-mem/.env and settings, read without writing. */
   anthropic: { apiKey: boolean; authToken: boolean; baseUrl: boolean };
@@ -515,11 +533,13 @@ export function quickInstallRejectedReason(input: {
 /** InstallOptions' provider sources; Extract below turns a source that no longer exists there into a type error. */
 type ProviderSource = NonNullable<InstallOptions['providerSource']>;
 
+/**
+ * A saved provider is always kept as `persisted`; one that cannot run yet is repaired (completeUpdateProviderSetup
+ * with the ProviderGap), never switched. The Claude default is `default`.
+ */
 export type QuickProviderDecision =
-  | { provider: string; source: Extract<ProviderSource, 'persisted'>; reason: 'kept-saved-provider' }
-  /** Kept, but it cannot run yet: the installer asks only for its missing key or login (never another provider). */
-  | { provider: string; source: Extract<ProviderSource, 'persisted'>; reason: 'repair-saved-provider' }
-  | { provider: 'claude'; source: Extract<ProviderSource, 'default'>; reason: 'claude-code-login' }
+  | { provider: string; source: Extract<ProviderSource, 'persisted'> }
+  | { provider: 'claude'; source: Extract<ProviderSource, 'default'> }
   | null;
 
 /**
@@ -551,15 +571,11 @@ export function quickInstallProvider(input: {
   claudeLoggedIn: boolean;
 }): QuickProviderDecision {
   if (input.persistedProvider) {
-    return {
-      provider: input.persistedProvider,
-      source: 'persisted',
-      reason: input.persistedProviderUsable ? 'kept-saved-provider' : 'repair-saved-provider',
-    };
+    return { provider: input.persistedProvider, source: 'persisted' };
   }
   if (input.alreadyInstalled) return null;
   if (input.claudeCodeDetected && input.claudeLoggedIn && input.selectedAgents.includes('claude-code')) {
-    return { provider: 'claude', source: 'default', reason: 'claude-code-login' };
+    return { provider: 'claude', source: 'default' };
   }
   return null;
 }
@@ -579,6 +595,8 @@ export function quickInstallClosingLines(input: {
   failedAgentLabels?: readonly string[];
   /** Connected but not installed on this machine yet: never named as working. */
   pendingAgentLabels?: readonly string[];
+  /** The saved provider still needs a sign-in the installer cannot do: memory is not working until it is done. */
+  signInLine?: string;
   workerHeadline: string;
   /** The worker answered ready (not merely starting). */
   workerOk: boolean;
@@ -596,7 +614,8 @@ export function quickInstallClosingLines(input: {
   const privacy = input.cloudSyncConfigured
     ? 'Saved memories sync across your connected agents and devices.'
     : 'Everything stays in ~/.claude-mem on this machine; cmem.ai receives nothing unless you sign in. Telemetry is separate: npx claude-mem telemetry.';
-  if (!input.workerOk || !input.agentLabels.length) return [input.workerHeadline, ...failedLine, '', privacy];
+  const signIn = input.signInLine ? [input.signInLine] : [];
+  if (!input.workerOk || !input.agentLabels.length || signIn.length) return [input.workerHeadline, ...signIn, ...failedLine, '', privacy];
   const lines = [
     memoryWorkingLine(input.agentLabels),
     ...failedLine,

@@ -187,7 +187,7 @@ import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
 import { detectInstalledIDEs, type IDEInfo } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
 import { hasClaudeSubscriptionLogin } from '../../shared/claude-fallback-readiness.js';
-import { agentLabels, agentRecordFromSetup, agentRecordToWrite, guessedAgentRefresh, recordedAgentRefresh, type AgentRefresh, readConfirmedProvider, savedProviderChoice, savedProviderReadiness, quickInstallRejectedReason, type ProviderGap, recordedAgentsNotPreselected, hasOwnMarkerAgent, hasSavedAnthropicCredentials, writeConfirmedProvider, alsoConnectingLine, connectingAgentsLine, hasSavedAccountSettings, nextAgentRecord, notConnectingMissingLine, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider, readAgentRecord, writeAgentRecord } from '../install/quick-install.js';
+import { agentLabels, agentRecordFromSetup, agentRecordToWrite, guessedAgentRefresh, recordedAgentRefresh, type AgentRefresh, readConfirmedProvider, savedProviderChoice, savedProviderReadiness, quickInstallRejectedReason, type ProviderGap, type InstallerClaudeAuthMethod, recordedAgentsNotPreselected, hasOwnMarkerAgent, hasSavedAnthropicCredentials, writeConfirmedProvider, alsoConnectingLine, connectingAgentsLine, hasSavedAccountSettings, nextAgentRecord, notConnectingMissingLine, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider, readAgentRecord, writeAgentRecord } from '../install/quick-install.js';
 import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
@@ -1330,7 +1330,7 @@ function readPersistedInstallerSettings(): Record<string, unknown> {
   }
 }
 
-function readRawStoredAuthMethod(): 'subscription' | 'api-key' | 'gateway' | undefined {
+function readRawStoredAuthMethod(): InstallerClaudeAuthMethod | undefined {
   try {
     const value = readFlatSettings(USER_SETTINGS_PATH)?.CLAUDE_MEM_CLAUDE_AUTH_METHOD;
     if (value === 'subscription' || value === 'api-key' || value === 'gateway') return value;
@@ -1341,7 +1341,7 @@ function readRawStoredAuthMethod(): 'subscription' | 'api-key' | 'gateway' | und
   }
 }
 
-function resolveClaudeAuthMethod(): 'subscription' | 'api-key' | 'gateway' {
+function resolveClaudeAuthMethod(): InstallerClaudeAuthMethod {
   const stored = readRawStoredAuthMethod();
   if (stored) return stored;
   const env = loadClaudeMemEnv();
@@ -3578,13 +3578,14 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     console.log(options.update ? 'claude-mem update' : 'claude-mem install');
   }
   const quickRejected = quickInstallRejectedReason({
-    quickRequested: quickInstallEnabled({ interactive: true, flag: options.quick }),
-    chooseAgentsRequested: quickInstallChooseAgents({ flag: options.chooseAgents }),
+    // Only flags on this command line: a CLAUDE_MEM_QUICK_INSTALL setting is not worth a line on every run.
+    quickRequested: options.quick === true,
+    chooseAgentsRequested: options.chooseAgents === true,
     interactive: isInteractive,
     update: options.update === true,
     setup: Boolean(options.setup),
-    serverRuntime: (options.runtime !== undefined && normalizeRuntimeFlag(options.runtime) !== 'worker')
-      || (persistedRuntime !== undefined && normalizeRuntimeFlag(String(persistedRuntime)) !== 'worker'),
+    serverRuntime: (options.runtime !== undefined && normalizeRuntimeFlag(options.runtime) === 'server')
+      || (persistedRuntime !== undefined && normalizeRuntimeFlag(String(persistedRuntime)) === 'server'),
   });
   if (quickRejected) log.info(quickRejected);
   // After the banner, so the first thing on screen is not a pause while agents are detected.
@@ -3690,6 +3691,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   let selectedIDEs: string[];
   // True when this run chose the whole agent set (picker or quick path), so a detected agent left out is turned off.
   let agentsOffered = false;
+  let agentsOff: string[] = [];
   // True when an update found no record of its agents and fell back to refreshing Claude Code (and OpenCode).
   let agentsGuessed = false;
   // Every non-picked agent list goes through here, so a guess is never written into the record as a choice.
@@ -3750,6 +3752,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     const preselected = (quick ? quickPickerInitial : undefined) ?? initialIDESelection(pickerIdes);
     selectedIDEs = await promptForIDESelection(pickerIdes, preselected);
     agentsOffered = true;
+    // Shown ticked and left unticked: turned off, so a later quick install never connects it again.
+    agentsOff = preselected.filter(id => !selectedIDEs.includes(id));
     // The picker can install Claude Code, so detect again for the steps after it.
     detectedIdeCache = undefined;
     // Recorded agents the picker showed unticked (uninstalled) stay connected in the record. One shown ticked and
@@ -3815,7 +3819,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // (claude-code or otherwise) needs the marketplace + plugin registration steps.
   // The only time we'd skip is a hypothetical no-IDE install, which the prompt above
   // doesn't allow today.
-  const needsMarketplace = browserSetup || selectedIDEs.length > 0;
+  // An update or reinstall always refreshes the plugin files, even when no agent is left to connect.
+  const needsMarketplace = browserSetup || selectedIDEs.length > 0 || options.update === true || alreadyInstalled;
 
   if (!resumeSetup) {
     const tasks: TaskDescriptor[] = [
@@ -3970,6 +3975,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       detected: agentsOffered ? detectedIdes().filter(ide => ide.detected).map(ide => ide.id) : [],
       offered: agentsOffered,
       guessed: agentsGuessed,
+      off: agentsOff,
     });
     if (record) writeAgentRecord(record);
   }
@@ -4106,6 +4112,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
                 })],
                 detected: installCatalog!.agents.filter(agent => agent.detected).map(agent => agent.id),
                 exact: true,
+                off: installCatalog!.defaults.agents.filter(id => !selectedIDEs.includes(id)),
               }));
               options.model = browserModelChoice(selection, installCatalog!, options.model);
               if (selectedIDEs.includes('claude-code')) {
@@ -4461,6 +4468,12 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       const installedNow = new Set(ides.filter(ide => ide.detected).map(ide => ide.id));
       const pendingIDEs = selectedIDEs.filter(id => !failedIDEs.includes(id) && !installedNow.has(id));
       const workingIDEs = selectedIDEs.filter(id => !failedIDEs.includes(id) && installedNow.has(id));
+      // A saved Claude or Codex sign-in still missing: memory cannot start yet, so the sign-in is repeated last.
+      const unresolvedSignIn = quickProviderGap === 'claude-login'
+        ? 'Sign in to Claude Code to start memory: run `claude`, then /login.'
+        : quickProviderGap === 'codex-login'
+          ? 'Sign in to Codex to start memory: run `codex login` with your ChatGPT account.'
+          : undefined;
       const closing = quickInstallClosingLines({
         agentLabels: agentLabels(workingIDEs, ides),
         failedAgentLabels: agentLabels(failedIDEs, ides),
@@ -4469,8 +4482,9 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         workerOk,
         cloudSyncConfigured,
         cloudSyncTrialUrl: 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal',
+        signInLine: unresolvedSignIn,
       });
-      p.note(closing.join('\n'), workerOk && workingIDEs.length > 0 ? 'Memory is on' : 'Next Steps');
+      p.note(closing.join('\n'), workerOk && workingIDEs.length > 0 && !unresolvedSignIn ? 'Memory is on' : 'Next Steps');
     } else {
       p.note(nextSteps.join('\n'), 'Next Steps');
     }

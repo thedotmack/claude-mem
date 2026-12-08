@@ -107,6 +107,12 @@ describe('quickInstallAgents', () => {
       .toEqual({ agents: ['claude-code', 'codex'], added: [], missing: [], fallback: false, needsPicker: false });
   });
 
+  it('never reconnects an agent the record lists as off, even one no detection saw', () => {
+    const record = { connected: ['claude-code'], detected: ['claude-code'], off: ['cursor'] };
+    expect(quickInstallAgents(IDES, { alreadyInstalled: true, record }))
+      .toEqual({ agents: ['claude-code', 'codex'], added: ['codex'], missing: [], fallback: false, needsPicker: false });
+  });
+
   it('behaves as before when nothing new is installed', () => {
     const record = { connected: ['claude-code', 'cursor', 'codex'], detected: ['claude-code', 'cursor', 'codex'] };
     expect(quickInstallAgents(IDES, { alreadyInstalled: true, record }))
@@ -372,6 +378,21 @@ describe('agent record', () => {
       .toEqual({ connected: ['claude-code', 'codex'], detected: ['claude-code', 'cursor'] });
   });
 
+  it('records agents left unticked as off, and ticking one again takes it off that list', () => {
+    const prior = { connected: ['claude-code', 'cursor'], detected: ['claude-code'] };
+    const unticked = agentRecordToWrite({ ...run, prior, offered: true, selected: ['claude-code'], detected: ['claude-code'], off: ['cursor'] });
+    expect(unticked).toEqual({ connected: ['claude-code'], detected: ['claude-code'], off: ['cursor'] });
+    expect(nextAgentRecord(unticked, { connected: ['claude-code', 'cursor'], detected: [], exact: true }))
+      .toEqual({ connected: ['claude-code', 'cursor'], detected: ['claude-code'] });
+    // A run that offered no choice never turns anything off.
+    expect(agentRecordToWrite({ ...run, prior, selected: ['claude-code'], off: ['cursor'] })).toEqual(prior);
+  });
+
+  it('never records Copilot in VS Code as detected while the Copilot CLI is connected', () => {
+    expect(nextAgentRecord(null, { connected: ['copilot-cli'], detected: ['copilot-cli', 'copilot-vscode'], exact: true }))
+      .toEqual({ connected: ['copilot-cli'], detected: ['copilot-cli'] });
+  });
+
   it('derives the same facts from a browser setup saved before the record existed', () => {
     expect(agentRecordFromSetup({
       catalog: { agents: [{ id: 'claude-code', detected: true }, { id: 'cursor', detected: true }, { id: 'codex', detected: false }] },
@@ -389,6 +410,13 @@ describe('agent record', () => {
       expect(writeAgentRecord({ connected: ['cursor'], detected: ['cursor', 'codex'] }, path)).toBe(true);
       expect(readAgentRecord(path)).toEqual({ connected: ['cursor'], detected: ['cursor', 'codex'] });
       writeFileSync(path, '{"connected": "cursor"}');
+      expect(readAgentRecord(path)).toBeNull();
+      // `off` is optional: a record written before it existed still reads, and one with it round-trips.
+      expect(writeAgentRecord({ connected: ['cursor'], detected: ['cursor'], off: ['codex'] }, path)).toBe(true);
+      expect(readAgentRecord(path)).toEqual({ connected: ['cursor'], detected: ['cursor'], off: ['codex'] });
+      writeFileSync(path, '{"connected": ["cursor"], "detected": ["cursor"]}');
+      expect(readAgentRecord(path)).toEqual({ connected: ['cursor'], detected: ['cursor'] });
+      writeFileSync(path, '{"connected": ["cursor"], "detected": ["cursor"], "off": "codex"}');
       expect(readAgentRecord(path)).toBeNull();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -432,19 +460,19 @@ describe('quickInstallProvider', () => {
   it('keeps a saved provider whose credentials are present', () => {
     expect(quickInstallProvider({
       persistedProvider: 'openrouter', persistedProviderUsable: true, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: true,
-    })).toEqual({ provider: 'openrouter', source: 'persisted', reason: 'kept-saved-provider' });
+    })).toEqual({ provider: 'openrouter', source: 'persisted' });
   });
 
   it('uses the logged-in Claude account when Claude Code is installed and connected', () => {
     expect(quickInstallProvider({
       persistedProvider: null, persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['claude-code', 'cursor'], claudeCodeDetected: true, claudeLoggedIn: true,
-    })).toEqual({ provider: 'claude', source: 'default', reason: 'claude-code-login' });
+    })).toEqual({ provider: 'claude', source: 'default' });
   });
 
   it('keeps a saved provider missing its key and repairs only that, rather than switching it', () => {
     expect(quickInstallProvider({
       persistedProvider: 'gemini', persistedProviderUsable: false, alreadyInstalled: false, selectedAgents: ['cursor'], claudeCodeDetected: false, claudeLoggedIn: false,
-    })).toEqual({ provider: 'gemini', source: 'persisted', reason: 'repair-saved-provider' });
+    })).toEqual({ provider: 'gemini', source: 'persisted' });
   });
 
   it('repairs, never switches, even with Claude Code installed, when the saved provider cannot run', () => {
@@ -452,7 +480,7 @@ describe('quickInstallProvider', () => {
     for (const provider of ['gemini', 'openrouter', 'claude', 'codex']) {
       expect(quickInstallProvider({
         persistedProvider: provider, persistedProviderUsable: false, alreadyInstalled: true, selectedAgents: ['claude-code'], claudeCodeDetected: true, claudeLoggedIn: true,
-      })).toEqual({ provider, source: 'persisted', reason: 'repair-saved-provider' });
+      })).toEqual({ provider, source: 'persisted' });
     }
   });
 
@@ -547,6 +575,14 @@ describe('quickInstallClosingLines', () => {
   it('does not claim memory works when the worker is not running', () => {
     const lines = quickInstallClosingLines({ ...base, workerOk: false, cloudSyncConfigured: false });
     expect(lines[0]).toBe(base.workerHeadline);
+    expect(lines.join('\n')).not.toContain('Your memory is working');
+  });
+
+  it('repeats a missing sign-in instead of saying memory is working', () => {
+    const signInLine = 'Sign in to Claude Code to start memory: run `claude`, then /login.';
+    const lines = quickInstallClosingLines({ ...base, workerOk: true, cloudSyncConfigured: true, signInLine });
+    expect(lines[0]).toBe(base.workerHeadline);
+    expect(lines[1]).toBe(signInLine);
     expect(lines.join('\n')).not.toContain('Your memory is working');
   });
 });

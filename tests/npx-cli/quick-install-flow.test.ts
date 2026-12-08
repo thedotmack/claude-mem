@@ -397,6 +397,10 @@ describe('quick install switch', () => {
     expect(asked.some(question => question.startsWith('Select Provider'))).toBe(false);
     expect(lines.join('\n')).toContain('which is not signed in here');
     expect(savedEnv().CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('keep-sync-token');
+    // Memory cannot start until that sign-in, so the closing says so instead of "Memory is on".
+    expect(notes).not.toContain('Memory is on');
+    expect(notes).toContain('Next Steps');
+    expect(lines.join('\n')).toContain('Sign in to Claude Code to start memory: run `claude`, then /login.');
   });
 
   it('honors the agent record when the plugin files are gone', async () => {
@@ -475,7 +479,23 @@ describe('quick install switch', () => {
     pickerAnswer = ['pi'];
     tasksMode = 'skip';
     await runInstallCommand({ provider: 'claude' });
-    expect(JSON.parse(readFileSync(agentRecordPath, 'utf8'))).toEqual({ connected: ['pi', 'cursor'], detected: ['pi', 'dsh', 'cursor'] });
+    // DeepSeek Harness was shown ticked and unticked, so it is off; Cursor, not shown as installed, stays connected.
+    expect(JSON.parse(readFileSync(agentRecordPath, 'utf8'))).toEqual({ connected: ['pi', 'cursor'], detected: ['pi', 'dsh', 'cursor'], off: ['dsh'] });
+  });
+
+  it('turns off a recorded agent left unticked in the picker, and a later quick install never reconnects it', async () => {
+    mkdirSync(cursorDir, { recursive: true });
+    markInstalled({ connected: ['pi', 'dsh', 'cursor'], detected: ['pi', 'dsh', 'cursor'] });
+    pickerAnswer = ['pi', 'dsh'];
+    tasksMode = 'skip';
+    await runInstallCommand({ provider: 'claude' });
+    expect(JSON.parse(readFileSync(agentRecordPath, 'utf8'))).toEqual({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh', 'cursor'], off: ['cursor'] });
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    lines.length = 0; taskTitles.length = 0; asked = [];
+    await runInstallCommand({ provider: 'claude' });
+    expect(asked).not.toContain('Which agents do you use?');
+    expect(lines.join('\n')).not.toContain('Cursor');
+    expect(JSON.parse(readFileSync(agentRecordPath, 'utf8')).off).toEqual(['cursor']);
   });
 
   it('shows the banner before detecting agents', async () => {
@@ -618,6 +638,16 @@ describe('quick install switch', () => {
     expect(taskTitles.some(title => title.startsWith('Claude Code'))).toBe(false);
   });
 
+  it('update still copies the new plugin files when no recorded agent is left to refresh', async () => {
+    markInstalled({ connected: ['cursor'], detected: ['cursor'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+    tasksMode = 'skip';
+    await runInstallCommand({ update: true });
+    expect(lines.join('\n')).toContain('Skipping Cursor: no longer installed');
+    expect(taskTitles).toContain('Copying plugin files to marketplace');
+    expect(taskTitles).toContain('Installing marketplace dependencies');
+  });
+
   it('says why --quick does not apply to update', async () => {
     markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
     writeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
@@ -754,11 +784,18 @@ describe('quick install switch', () => {
   });
 
   it('leaves a machine saved on the server runtime on the ordinary flow', async () => {
+    writeSettings({ CLAUDE_MEM_RUNTIME: 'server' });
+    await expect(runInstallCommand({ provider: 'claude', quick: true })).rejects.toThrow();
+    expect(asked).toContain('Which agents do you use?');
+    expect(lines.join('\n')).toContain('Quick install is off for this run: this machine uses the server runtime');
+  });
+
+  it('prints no quick-install-off line for the env setting alone, only for a flag on the command line', async () => {
     process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
     writeSettings({ CLAUDE_MEM_RUNTIME: 'server' });
     await expect(runInstallCommand({ provider: 'claude' })).rejects.toThrow();
     expect(asked).toContain('Which agents do you use?');
-    expect(lines.join('\n')).toContain('Quick install is off for this run: this machine uses the server runtime');
+    expect(lines.join('\n')).not.toContain('Quick install is off');
   });
 });
 
