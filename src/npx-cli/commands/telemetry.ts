@@ -214,9 +214,8 @@ async function runTelemetryEnable(): Promise<void> {
   p.note(
     [
       'Events identified by a random install UUID, not by your name or email.',
-      'Saying yes here is also an explicit yes to linking: when you sign in to',
-      'cmem.ai, that UUID is sent and linked to your account, so these events',
-      'can be joined to it. Events sent:',
+      'Linking it to your cmem.ai account is a separate question below (default',
+      'no); only a yes there sends the UUID at sign-in. Events sent:',
       ...EVENT_NAMES.map((name) => `  ${name}`),
       '',
       'Each event carries ONLY these fields:',
@@ -242,7 +241,7 @@ async function runTelemetryEnable(): Promise<void> {
   }
 
   const shouldEnable = await p.confirm({
-    message: 'Enable usage telemetry? If you sign in, its install ID is linked to your cmem.ai account.',
+    message: 'Enable usage telemetry?',
     initialValue: true,
   });
 
@@ -251,10 +250,15 @@ async function runTelemetryEnable(): Promise<void> {
     return;
   }
 
-  // This notice names the account link, so the yes records it (telemetry.json accountLink).
-  recordTelemetryDecision(true, { accountLink: true });
+  // The link is its own explicit yes (default no). A cancel here is no link;
+  // telemetry is still enabled.
+  const link = await p.confirm({
+    message: 'Also link your install ID to your cmem.ai account when you sign in?',
+    initialValue: false,
+  });
+  recordTelemetryDecision(true, { accountLink: link === true });
 
-  p.log.success(`Telemetry enabled. Config: ${getTelemetryConfigPath()}`);
+  p.log.success(`Telemetry enabled${link === true ? ', and linked at sign-in' : ' (not linked to your account)'}. Config: ${getTelemetryConfigPath()}`);
   p.outro(`Change your mind anytime: ${styleText('cyan', 'npx claude-mem telemetry disable')}`);
 }
 

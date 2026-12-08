@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
-import { explainTelemetryConsent, installIdForSignIn, installIdLinkAllowed, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
+import { explainTelemetryConsent, installIdForSignIn, installIdLinkAllowed, keepTelemetryOffForThisProcess, loadTelemetryConfig, recordAccountLink, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
@@ -1000,6 +1000,9 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
   const telemetryConfig = loadTelemetryConfig();
   const consent = explainTelemetryConsent(process.env, telemetryConfig);
   const telemetryLocked = !!process.env.CI || consent.source === 'DO_NOT_TRACK' || consent.source === 'env';
+  // The link box is locked only by DO_NOT_TRACK, CI or sharing forced off;
+  // CLAUDE_MEM_TELEMETRY=1 forces sharing on but leaves the link a choice.
+  const linkLocked = !!process.env.CI || consent.source === 'DO_NOT_TRACK' || (telemetryLocked && !consent.enabled);
   // A saved model outside the accepted set (a gateway model after switching auth, or an old pinned id) would make
   // the browser's At Home step throw in promptClaudeModel; offer the default instead and leave the saved value alone.
   const savedModel = options.model ?? String(getSetting('CLAUDE_MEM_MODEL') || 'haiku');
@@ -1021,6 +1024,7 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
       ...(options.dshProfile ? { dshProfile: options.dshProfile } : {}),
     },
     telemetryLocked,
+    linkLocked,
     skillsLocked: process.env.CLAUDE_MEM_SKILLS_DISABLED !== undefined,
     // Older setup pages also honor this flag. The terminal owns the signup.
     emailEnabled: false,
@@ -2080,26 +2084,59 @@ export function buildInstallerOAuthStartBody(
 }
 
 /**
- * What the browser setup's two telemetry checkboxes decided, or null when a
- * locked preference (DO_NOT_TRACK, env, CI) decides instead.
+ * What the browser setup's two telemetry checkboxes decided, or null for
+ * nothing to save.
  *
- * "Share usage data" is always saved as the answer, changed or not: the
- * person saw it with its wording, so the first-session notice and the
- * terminal question don't come back. The separate "Link my install ID…" box
- * (checked only when the link was already agreed) passes accountLink only
- * when it changed: true records the link, false clears it, absent keeps it.
- * Turning sharing off clears the link anyway. An older page without
- * linkInstallId never changes the link.
+ * `enabled`: the "Share usage data" value, always saved as the answer when
+ * sharing isn't locked (changed or not), so the first-session notice and the
+ * terminal question don't come back. Absent when DO_NOT_TRACK, env or CI
+ * decides sharing.
+ *
+ * `accountLink`: only when the separate "Link my install ID…" box changed
+ * (true records, false clears). The box is locked only by DO_NOT_TRACK, CI or
+ * sharing being off (linkLocked), so under CLAUDE_MEM_TELEMETRY=1 it is
+ * still a choice. Turning sharing off clears the link anyway. An older page
+ * without linkInstallId never changes the link.
  */
 export function browserTelemetryDecision(
   selected: { telemetryEnabled: boolean; linkInstallId?: boolean },
-  catalog: { telemetryLocked?: boolean; defaults: { telemetryEnabled: boolean; linkInstallId?: boolean } },
-): { enabled: boolean; accountLink?: boolean } | null {
-  if (catalog.telemetryLocked) return null;
-  const enabled = selected.telemetryEnabled;
+  catalog: { telemetryLocked?: boolean; linkLocked?: boolean; defaults: { telemetryEnabled: boolean; linkInstallId?: boolean } },
+): { enabled?: boolean; accountLink?: boolean } | null {
+  const sharingLocked = catalog.telemetryLocked === true;
+  const linkLocked = catalog.linkLocked ?? sharingLocked;
+  const sharing = sharingLocked ? catalog.defaults.telemetryEnabled : selected.telemetryEnabled;
   const hadLink = catalog.defaults.linkInstallId === true;
-  const linkChanged = enabled && selected.linkInstallId !== undefined && selected.linkInstallId !== hadLink;
-  return linkChanged ? { enabled, accountLink: selected.linkInstallId } : { enabled };
+  const linkChanged = !linkLocked && sharing && selected.linkInstallId !== undefined && selected.linkInstallId !== hadLink;
+  const decision = {
+    ...(sharingLocked ? {} : { enabled: sharing }),
+    ...(linkChanged ? { accountLink: selected.linkInstallId } : {}),
+  };
+  return Object.keys(decision).length > 0 ? decision : null;
+}
+
+/**
+ * Save a telemetry answer; never throws. If the save fails (a held lock, a
+ * read-only data dir), a No still holds for the rest of this process
+ * (keepTelemetryOffForThisProcess), and the save is retried once. Returns
+ * whether it was saved. A link-only answer (sharing decided by the
+ * environment) goes through recordAccountLink instead.
+ */
+export function saveTelemetryAnswer(answer: { enabled?: boolean; accountLink?: boolean }): boolean {
+  if (answer.enabled === false) keepTelemetryOffForThisProcess();
+  const save = () => answer.enabled === undefined
+    ? (answer.accountLink === undefined ? undefined : recordAccountLink(answer.accountLink))
+    : recordTelemetryDecision(answer.enabled, { accountLink: answer.accountLink });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      save();
+      return true;
+    } catch (error) {
+      if (attempt === 1) {
+        log.warn(`Could not save your telemetry choice (${error instanceof Error ? error.message : String(error)}); continuing without it.${answer.enabled === false ? ' Telemetry stays off for this run.' : ''}`);
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -2602,7 +2639,7 @@ async function requireInstallerOAuthLogin(
   // saved, no install id is sent (installIdForSignIn needs a saved yes), and
   // sign-in CONTINUES. The question is optional, so cancelling it must never
   // abort an install: no exit, and no null returned to the sign-in callers.
-  if (opts.askTelemetry !== false && await promptTelemetryOptIn() === 'cancelled') {
+  if (opts.askTelemetry !== false && await promptTelemetryOptIn({ beforeSignIn: true }) === 'cancelled') {
     log.info('No telemetry answer saved; continuing to sign in without linking this install.');
   }
   const spinner = isInteractive ? p.spinner() : null;
@@ -2873,49 +2910,62 @@ export async function promptEmailOptIn(version: string): Promise<void> {
 let telemetryQuestionAsked = false;
 
 /**
- * The installer's telemetry question: telemetry is on by default (opt-out),
- * and its wording names the account link, so a yes records the link too.
- * Asked right before the first sign-in (requireInstallerOAuthLogin) or, for
- * installs that don't sign in, at the end of the install.
+ * The installer's telemetry questions. First "Share usage data with CMEM?"
+ * (on by default, opt-out). Then, only before sign-in and only after a yes,
+ * a separate "Also link your install ID…?" (default no): only a yes to that
+ * records the account link. Asked right before the first sign-in
+ * (requireInstallerOAuthLogin) or, for installs that don't sign in, at the
+ * end of the install, where only the sharing question is asked.
  *
  * Asked at most once per run, even if saving the answer failed, and once
  * ever: a telemetry.json with a recorded enabled decision means the user
  * already chose. An installId-only config (the worker's ID bootstrap) is not
- * a decision. Skipped for DO_NOT_TRACK or CLAUDE_MEM_TELEMETRY (the
- * environment already decides), CI, and non-TTY. Returns 'cancelled' on
- * Ctrl-C or Esc, with nothing saved. See docs/public/telemetry.mdx.
+ * a decision. Skipped for DO_NOT_TRACK, CLAUDE_MEM_TELEMETRY=0, CI and
+ * non-TTY. Under CLAUDE_MEM_TELEMETRY=1 sharing is decided, so only the link
+ * question is asked (before sign-in). Returns 'cancelled' on Ctrl-C or Esc at
+ * the sharing question, with nothing saved; a cancel at the link question is
+ * no link. Saving never throws (saveTelemetryAnswer).
  */
-async function promptTelemetryOptIn(): Promise<'asked' | 'skipped' | 'cancelled'> {
+async function promptTelemetryOptIn(opts: { beforeSignIn?: boolean } = {}): Promise<'asked' | 'skipped' | 'cancelled'> {
   if (!isInteractive || telemetryQuestionAsked) return 'skipped';
   if (process.env.CI) return 'skipped';
   const existing = loadTelemetryConfig();
-  const { source } = explainTelemetryConsent(process.env, existing);
-  if (source === 'DO_NOT_TRACK' || source === 'env') return 'skipped';
+  const { source, enabled } = explainTelemetryConsent(process.env, existing);
+  if (source === 'DO_NOT_TRACK' || (source === 'env' && !enabled)) return 'skipped';
   if (existing?.enabled !== undefined) return 'skipped';
+  const sharingForced = source === 'env';
+  if (sharingForced && !opts.beforeSignIn) return 'skipped';
   telemetryQuestionAsked = true;
 
   p.log.message(styleText('dim', 
-    'Usage stats tagged with a random install ID. A yes also links that ID to your cmem.ai account when you sign in.\n'
-    + 'Never prompts, file paths, code, or project names. Details: https://docs.claude-mem.ai/telemetry · Change anytime: claude-mem telemetry disable',
+    'Usage stats tagged with a random install ID. Never prompts, file paths, code, or project names.\n'
+    + 'Details: https://docs.claude-mem.ai/telemetry · Change anytime: claude-mem telemetry disable',
   ));
-  const consent = await p.confirm({
-    // One question, with the link in the question itself: a yes records both.
-    message: 'Share usage data with CMEM, and link it to your cmem.ai account when you sign in?',
-    initialValue: true,
-  });
-  if (p.isCancel(consent)) return 'cancelled';
-
-  try {
-    // Both places this is asked (before sign-in and at the end of the install)
-    // show wording that names the account link, so a yes records it.
-    recordTelemetryDecision(consent === true, { accountLink: consent === true });
-  } catch (error) {
-    // A locked or read-only telemetry.json must never stop the install or the
-    // sign-in: go on without saving (nothing is linked without a saved yes).
-    log.warn(`Could not save your telemetry choice (${error instanceof Error ? error.message : String(error)}); continuing without it.`);
-    return 'asked';
+  let consent: boolean = true;
+  if (!sharingForced) {
+    const answer = await p.confirm({
+      message: 'Share usage data with CMEM?',
+      initialValue: true,
+    });
+    if (p.isCancel(answer)) return 'cancelled';
+    consent = answer === true;
   }
-  log.success(consent ? 'Thanks! Usage sharing is on.' : 'No problem — telemetry is off.');
+
+  // The link is its own explicit yes, asked only before sign-in and only
+  // after a yes to sharing. Default no; a cancel here is no link.
+  let link = false;
+  if (consent && opts.beforeSignIn) {
+    const linkAnswer = await p.confirm({
+      message: 'Also link your install ID to your cmem.ai account when you sign in?',
+      initialValue: false,
+    });
+    link = linkAnswer === true;
+  }
+
+  saveTelemetryAnswer(sharingForced ? { accountLink: link } : { enabled: consent, ...(link ? { accountLink: true } : {}) });
+  log.success(!consent ? 'No problem — telemetry is off.'
+    : link ? 'Thanks! Usage sharing is on, and this install will be linked when you sign in.'
+      : 'Thanks! Usage sharing is on. This install is not linked to your account.');
   return 'asked';
 }
 
@@ -3942,13 +3992,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
                 if (!selection.disableAutoMemory) enableClaudeAutoMemory();
               }
               const telemetryChoice = browserTelemetryDecision(selection, installCatalog!);
-              if (telemetryChoice) {
-                try {
-                  recordTelemetryDecision(telemetryChoice.enabled, { accountLink: telemetryChoice.accountLink });
-                } catch (error) {
-                  log.warn(`Could not save your telemetry choice (${error instanceof Error ? error.message : String(error)}); continuing without it.`);
-                }
-              }
+              // Never throws; a No that can't be saved still stops this process's events.
+              if (telemetryChoice) saveTelemetryAnswer(telemetryChoice);
               if (resumedState?.install?.catalog.emailEnabled) await applyLegacyBrowserEmail(selection, version);
             },
           },

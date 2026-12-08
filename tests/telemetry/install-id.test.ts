@@ -16,8 +16,10 @@ import {
   loadTelemetryConfig,
   readInstallId,
   recordTelemetryDecision,
+  recordAccountLink,
+  __resetTelemetryOverrideForTests,
 } from '../../src/services/telemetry/consent';
-import { browserTelemetryDecision, buildInstallerOAuthStartBody, startInstallerOAuthPairing } from '../../src/npx-cli/commands/install';
+import { browserTelemetryDecision, buildInstallerOAuthStartBody, saveTelemetryAnswer, startInstallerOAuthPairing } from '../../src/npx-cli/commands/install';
 import { accountLinkStatus } from '../../src/npx-cli/commands/telemetry';
 
 const INSTALL_SOURCE = readFileSync(join(import.meta.dir, '..', '..', 'src', 'npx-cli', 'commands', 'install.ts'), 'utf8');
@@ -74,6 +76,7 @@ afterEach(() => {
     else process.env[key] = savedEnv[key];
   }
   __resetTelemetryForTests();
+  __resetTelemetryOverrideForTests();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -217,12 +220,10 @@ describe('install_id in the sign-in start request', () => {
 
   it('asks the telemetry question before the installer starts its sign-in, and not during update', () => {
     const login = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function requireInstallerOAuthLogin('));
-    const asked = login.indexOf('await promptTelemetryOptIn()');
+    const asked = login.indexOf('await promptTelemetryOptIn({ beforeSignIn: true })');
     expect(asked).toBeGreaterThan(0);
     expect(asked).toBeLessThan(login.indexOf('startInstallerOAuthPairing('));
-    // Both questions (before sign-in and at the end) name the link, so either yes records it.
-    expect(INSTALL_SOURCE).toContain('recordTelemetryDecision(consent === true, { accountLink: consent === true });');
-    expect(INSTALL_SOURCE).not.toContain('beforeSignIn');
+    // The end-of-install question asks only about sharing: no link question there.
     expect(INSTALL_SOURCE).toContain('if (!browserSetup && !options.update) await promptTelemetryOptIn();');
     // The update repair path passes askTelemetry: false; the other sign-ins skip it during update.
     const update = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function completeUpdateProviderSetup('));
@@ -247,18 +248,25 @@ describe('install_id in the sign-in start request', () => {
     expect(sent[0].body).not.toHaveProperty('install_id');
     const prompt = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('async function promptTelemetryOptIn('));
     const body = prompt.slice(0, prompt.indexOf('\n}\n'));
-    expect(body).toContain("if (p.isCancel(consent)) return 'cancelled';");
+    expect(body).toContain("if (p.isCancel(answer)) return 'cancelled';");
     // Asked at most once per run, marked before the answer, so a failed save never re-asks at the end.
     expect(body).toContain("if (!isInteractive || telemetryQuestionAsked) return 'skipped';");
     expect(body.indexOf('telemetryQuestionAsked = true;')).toBeLessThan(body.indexOf('await p.confirm('));
     expect(body.indexOf('telemetryQuestionAsked = true;')).toBeGreaterThan(body.indexOf("if (existing?.enabled !== undefined) return 'skipped';"));
-    // One question, the link named in the question itself.
-    expect(body).toContain("message: 'Share usage data with CMEM, and link it to your cmem.ai account when you sign in?',");
-    expect(body.match(/await p\.confirm\(/g)).toHaveLength(1);
-    // DO_NOT_TRACK or CLAUDE_MEM_TELEMETRY already decide: never asked.
-    expect(body).toContain("if (source === 'DO_NOT_TRACK' || source === 'env') return 'skipped';");
-    expect(body).toMatch(/try \{\s*\/\/[^\n]*\n\s*\/\/[^\n]*\n\s*recordTelemetryDecision\(/);
-    expect(body).toMatch(/catch \(error\) \{[\s\S]*log\.warn\(`Could not save your telemetry choice/);
+    // Two questions: sharing (default yes), then, only before sign-in and only after a yes,
+    // the link (default no). Only a yes to the second records accountLink.
+    expect(body).toMatch(/message: 'Share usage data with CMEM\?',\s*initialValue: true,/);
+    expect(body).toMatch(/if \(consent && opts\.beforeSignIn\) \{\s*const linkAnswer = await p\.confirm\(\{\s*message: 'Also link your install ID to your cmem\.ai account when you sign in\?',\s*initialValue: false,/);
+    expect(body).toContain('link = linkAnswer === true;'); // a cancel is no link, and the install goes on
+    expect(body).not.toMatch(/isCancel\(linkAnswer\)\) return/);
+    expect(body).toContain("saveTelemetryAnswer(sharingForced ? { accountLink: link } : { enabled: consent, ...(link ? { accountLink: true } : {}) });");
+    // DO_NOT_TRACK or CLAUDE_MEM_TELEMETRY=0 decide: never asked. CLAUDE_MEM_TELEMETRY=1 still asks the link.
+    expect(body).toContain("if (source === 'DO_NOT_TRACK' || (source === 'env' && !enabled)) return 'skipped';");
+    expect(body).toContain("if (sharingForced && !opts.beforeSignIn) return 'skipped';");
+    // telemetry enable: the same two questions.
+    const enable = readFileSync(join(import.meta.dir, '..', '..', 'src', 'npx-cli', 'commands', 'telemetry.ts'), 'utf8');
+    expect(enable).toContain("message: 'Enable usage telemetry?',");
+    expect(enable).toMatch(/const link = await p\.confirm\(\{\s*message: 'Also link your install ID to your cmem\.ai account when you sign in\?',\s*initialValue: false,\s*\}\);\s*recordTelemetryDecision\(true, \{ accountLink: link === true \}\);/);
   });
 });
 
@@ -275,22 +283,35 @@ describe('the browser setup telemetry checkbox', () => {
   const catalog = (telemetryEnabled: boolean, linkInstallId = false, telemetryLocked = false) => ({ telemetryLocked, defaults: { telemetryEnabled, linkInstallId } });
   const pick = (telemetryEnabled: boolean, linkInstallId?: boolean) => ({ telemetryEnabled, linkInstallId });
   it('always saves the sharing answer, and passes accountLink only when the link box changed', () => {
-    // Left as they were: the sharing value is still saved as the answer; the link is untouched.
     expect(browserTelemetryDecision(pick(true, false), catalog(true))).toEqual({ enabled: true });
     expect(browserTelemetryDecision(pick(true, true), catalog(true, true))).toEqual({ enabled: true });
     expect(browserTelemetryDecision(pick(false, false), catalog(false))).toEqual({ enabled: false });
-    // The link box ticked: records the link.
     expect(browserTelemetryDecision(pick(true, true), catalog(true))).toEqual({ enabled: true, accountLink: true });
-    // Sharing turned on without the link box: on, link untouched (there was none).
     expect(browserTelemetryDecision(pick(true, false), catalog(false))).toEqual({ enabled: true });
-    // Sharing turned off records off (recordTelemetryDecision(false) clears any link).
     expect(browserTelemetryDecision(pick(false, true), catalog(true, true))).toEqual({ enabled: false });
-    // Unticking an agreed link clears it and keeps sharing on.
     expect(browserTelemetryDecision(pick(true, false), catalog(true, true))).toEqual({ enabled: true, accountLink: false });
-    // An older page without the link box never changes the link.
     expect(browserTelemetryDecision(pick(true), catalog(true, true))).toEqual({ enabled: true });
-    // Locked by DO_NOT_TRACK / env / CI: both boxes are locked.
-    expect(browserTelemetryDecision(pick(false, true), catalog(true, false, true))).toBeNull();
+    // DO_NOT_TRACK / CI / sharing forced off: sharing and link both locked, nothing to save.
+    expect(browserTelemetryDecision(pick(false, true), { telemetryLocked: true, linkLocked: true, defaults: { telemetryEnabled: false, linkInstallId: false } })).toBeNull();
+    // An older installer without linkLocked: telemetryLocked locks the link too.
+    expect(browserTelemetryDecision(pick(true, true), catalog(true, false, true))).toBeNull();
+  });
+
+  it('leaves the link a choice when CLAUDE_MEM_TELEMETRY=1 forces sharing on', () => {
+    const forcedOn = { telemetryLocked: true, linkLocked: false, defaults: { telemetryEnabled: true, linkInstallId: false } };
+    // Sharing is the environment's: not saved. The link box ticked: a link-only answer.
+    expect(browserTelemetryDecision(pick(true, true), forcedOn)).toEqual({ accountLink: true });
+    expect(browserTelemetryDecision(pick(true, false), forcedOn)).toBeNull();
+    // Saved without writing a sharing decision the person did not make.
+    expect(saveTelemetryAnswer({ accountLink: true })).toBe(true);
+    expect(loadTelemetryConfig()?.enabled).toBeUndefined();
+    expect(linkAllowed()).toBe(true);
+    recordAccountLink(false);
+    expect(linkAllowed()).toBe(false);
+    // The catalog: linkLocked only by DO_NOT_TRACK, CI or sharing forced off.
+    expect(INSTALL_SOURCE).toContain("const linkLocked = !!process.env.CI || consent.source === 'DO_NOT_TRACK' || (telemetryLocked && !consent.enabled);");
+    const screen = readFileSync(join(import.meta.dir, '..', '..', 'src', 'ui', 'my-work', 'src', 'setup', 'screens', 'install-screen.tsx'), 'utf8');
+    expect(screen).toContain('disabled={sending || (catalog.linkLocked ?? catalog.telemetryLocked) || !selection.telemetryEnabled}');
   });
 
   it('records, clears and keeps the link as browserTelemetryDecision says', () => {
@@ -330,11 +351,49 @@ describe('the browser setup telemetry checkbox', () => {
     expect(INSTALL_SOURCE).toContain("if (existing?.enabled !== undefined) return 'skipped';");
   });
 
+  it('keeps telemetry off for this process when a No cannot be saved, and retries the save once', async () => {
+    // Telemetry on, then the lock is held while the person answers No.
+    recordTelemetryDecision(true);
+    mkdirSync(`${getTelemetryConfigPath()}.lock`);
+    let saved: boolean;
+    try {
+      saved = saveTelemetryAnswer({ enabled: false });
+    } finally {
+      rmSync(`${getTelemetryConfigPath()}.lock`, { recursive: true, force: true });
+    }
+    expect(saved).toBe(false);
+    expect(loadTelemetryConfig()?.enabled).toBe(true); // the file still says yes…
+    // …but this process sends nothing more, worker transport or CLI transport.
+    process.env.CLAUDE_MEM_TELEMETRY = '';
+    captureEvent('install_completed', { version: '1.0.0' }, { person: true });
+    captureEvent('worker_started', { version: '1.0.0' });
+    await captureCliEvent('install_completed', { version: '1.0.0' }, { person: true });
+    expect(postHogCaptureCalls).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+    expect(installIdForSignIn()).toBeNull();
+    // A yes that fails to save sets no override: events still follow telemetry.json.
+    __resetTelemetryOverrideForTests();
+    mkdirSync(`${getTelemetryConfigPath()}.lock`);
+    try {
+      expect(saveTelemetryAnswer({ enabled: true })).toBe(false);
+    } finally {
+      rmSync(`${getTelemetryConfigPath()}.lock`, { recursive: true, force: true });
+    }
+    captureEvent('worker_started', { version: '1.0.0' });
+    expect(postHogCaptureCalls).toHaveLength(1);
+    expect(INSTALL_SOURCE).toContain('if (telemetryChoice) saveTelemetryAnswer(telemetryChoice);');
+    // The save is tried twice, the override set before the first try.
+    const helper = INSTALL_SOURCE.slice(INSTALL_SOURCE.indexOf('export function saveTelemetryAnswer('));
+    const helperBody = helper.slice(0, helper.indexOf('\n}\n'));
+    expect(helperBody).toContain('for (let attempt = 0; attempt < 2; attempt++)');
+    expect(helperBody.indexOf('keepTelemetryOffForThisProcess()')).toBeLessThan(helperBody.indexOf('for (let attempt'));
+  });
+
   it('is saved through browserTelemetryDecision, and a save error never fails setup', () => {
     const at = INSTALL_SOURCE.indexOf('const telemetryChoice = browserTelemetryDecision(selection, installCatalog!);');
     expect(at).toBeGreaterThan(0);
     const block = INSTALL_SOURCE.slice(at, at + 500);
-    expect(block).toMatch(/try \{\s*recordTelemetryDecision\(telemetryChoice\.enabled, \{ accountLink: telemetryChoice\.accountLink \}\);\s*\} catch/);
+    expect(block).toContain('if (telemetryChoice) saveTelemetryAnswer(telemetryChoice);');
     expect(INSTALL_SOURCE).not.toContain('recordTelemetryDecision(selection.telemetryEnabled)');
   });
 });
@@ -483,7 +542,8 @@ describe('telemetry wording', () => {
     }
     const telemetryDoc = readFileSync(join(ROOT, 'docs/public/telemetry.mdx'), 'utf8');
     expect(telemetryDoc).toContain('except setup events (`setup_*`), which carry it only if you agreed to link it');
-    expect(telemetryDoc).toContain('or at the end of the install; both name the link');
+    expect(telemetryDoc).toContain('yes to the installer\'s separate link question ("Also link your install ID to your cmem.ai account when you sign in?", default no');
+    expect(telemetryDoc).toContain('autocaptured errors carry it only once an ID exists');
     expect(telemetryDoc).toContain('linked to your account at sign-in only after an explicit yes to linking');
     // DO_NOT_TRACK / CLAUDE_MEM_TELEMETRY=0 pause the link; they don't clear it.
     expect(telemetryDoc).toContain('`DO_NOT_TRACK` and `CLAUDE_MEM_TELEMETRY=0` only pause it');
@@ -492,7 +552,7 @@ describe('telemetry wording', () => {
     const consentSource = readFileSync(join(ROOT, 'src/services/telemetry/consent.ts'), 'utf8');
     expect(consentSource).toContain('linked to your account at sign-in only after an explicit yes to linking');
     const telemetryCommand = readFileSync(join(ROOT, 'src/npx-cli/commands/telemetry.ts'), 'utf8');
-    expect(telemetryCommand).toContain('Saying yes here is also an explicit yes to linking');
+    expect(telemetryCommand).toContain('Linking it to your cmem.ai account is a separate question below');
     expect(telemetryCommand).not.toContain('If you sign in to cmem.ai with telemetry on');
   });
 });

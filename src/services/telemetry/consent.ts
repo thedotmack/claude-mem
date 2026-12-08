@@ -67,6 +67,8 @@ export function explainTelemetryConsent(
   config: TelemetryConfig | null
 ): TelemetryConsentExplanation {
   if (isDoNotTrackSet(env)) return { enabled: false, source: 'DO_NOT_TRACK' };
+  // A No this process could not save still holds for the rest of the process.
+  if (telemetryOffForThisProcess) return { enabled: false, source: 'config' };
 
   const override = env.CLAUDE_MEM_TELEMETRY?.toLowerCase();
   if (override === '0' || override === 'false' || override === 'off') {
@@ -220,13 +222,50 @@ export function consumeTelemetryNotice(): string | null {
     + 'Details: https://docs.claude-mem.ai/telemetry';
 }
 
+let telemetryOffForThisProcess = false;
+
+/**
+ * Keep telemetry off for the rest of this process, whatever telemetry.json
+ * says: used when a No could not be saved (a held lock, a read-only data
+ * dir), so the person's answer still stops this process's events.
+ * explainTelemetryConsent (and so resolveTelemetryConsent) respects it, after
+ * DO_NOT_TRACK.
+ */
+export function keepTelemetryOffForThisProcess(): void {
+  telemetryOffForThisProcess = true;
+}
+
+/** Tests only: forget the in-process override. */
+export function __resetTelemetryOverrideForTests(): void {
+  telemetryOffForThisProcess = false;
+}
+
+/**
+ * Records or clears only the account link (accountLink), leaving the saved
+ * telemetry decision alone. For a link answer given while the environment
+ * decides sharing (CLAUDE_MEM_TELEMETRY=1), where writing `enabled` would
+ * record a sharing choice the person did not make.
+ */
+export function recordAccountLink(link: boolean): void {
+  withTelemetryConfigLock(() => {
+    const existing = loadTelemetryConfig();
+    const { accountLink: _previous, ...rest } = existing ?? { installId: '', decidedAt: '' };
+    writeTelemetryConfig({
+      ...rest,
+      installId: existing?.installId || randomUUID(),
+      decidedAt: existing?.decidedAt ?? '',
+      ...(link ? { accountLink: { version: ACCOUNT_LINK_VERSION, at: new Date().toISOString() } } : {}),
+    });
+  });
+}
+
 /**
  * Records an explicit opt-in or opt-out and keeps every ID already saved.
  * Enabling creates an install ID when none exists; disabling never does.
  *
- * `accountLink: true` records that the yes was given to wording that names
- * account linking (the installer's telemetry question, `telemetry enable`,
- * the browser's "Link my install ID" box ticked). Only those callers pass it.
+ * `accountLink: true` records a yes to the separate link question (the
+ * installer's second question before sign-in, `telemetry enable`'s second
+ * question, the browser's "Link my install ID" box ticked). Only those pass it.
  * `accountLink: false` clears it (that box unticked); omitted keeps it.
  * Disabling clears it, so turning telemetry back on must agree again.
  */

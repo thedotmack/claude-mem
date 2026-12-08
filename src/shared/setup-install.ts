@@ -52,6 +52,12 @@ export interface SetupInstallCatalog {
   defaults: SetupInstallSelection;
   reinstall: boolean;
   telemetryLocked?: boolean;
+  /**
+   * The link box is locked (DO_NOT_TRACK, CI, or sharing forced off). Not set
+   * by CLAUDE_MEM_TELEMETRY=1, which locks sharing on but leaves the link a
+   * choice. Older installers omit it: telemetryLocked applies then.
+   */
+  linkLocked?: boolean;
   skillsLocked?: boolean;
   emailEnabled?: boolean;
   /** Older catalogs indicated that a signup was saved. Fresh catalogs disable email and omit this flag. */

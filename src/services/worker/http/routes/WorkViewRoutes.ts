@@ -365,6 +365,7 @@ const setupInstallCatalogBody = z.object({
   defaults: setupInstallSelectionBody,
   reinstall: z.boolean(),
   telemetryLocked: z.boolean().optional(),
+  linkLocked: z.boolean().optional(),
   skillsLocked: z.boolean().optional(),
   emailEnabled: z.boolean().optional(),
   signupSaved: z.boolean().optional(),
@@ -1137,11 +1138,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (install.catalog.telemetryLocked && selection.telemetryEnabled !== install.catalog.defaults.telemetryEnabled) {
       res.status(400).json({ error: 'Usage sharing is controlled by your existing preference.' }); return;
     }
-    // The account link needs usage sharing on, and a locked preference locks the link too.
-    if ((selection.linkInstallId === true && !selection.telemetryEnabled)
-      || (install.catalog.telemetryLocked && selection.linkInstallId !== undefined
-        && selection.linkInstallId !== (install.catalog.defaults.linkInstallId ?? false))) {
-      res.status(400).json({ error: 'Linking your install ID needs usage sharing on and is controlled by your existing preference.' }); return;
+    // The account link needs usage sharing on, and is locked only by DO_NOT_TRACK, CI or sharing
+    // forced off (linkLocked; older installers: telemetryLocked).
+    if (selection.linkInstallId === true && !selection.telemetryEnabled) {
+      res.status(400).json({ error: 'Linking your install ID needs usage sharing on.' }); return;
+    }
+    if ((install.catalog.linkLocked ?? install.catalog.telemetryLocked) && selection.linkInstallId !== undefined
+      && selection.linkInstallId !== (install.catalog.defaults.linkInstallId ?? false)) {
+      res.status(400).json({ error: 'Linking your install ID is controlled by your environment (DO_NOT_TRACK, CI, or telemetry turned off).' }); return;
     }
     if (install.catalog.skillsLocked && (selection.skills.length !== install.catalog.defaults.skills.length
       || selection.skills.some(id => !install.catalog.defaults.skills.includes(id)))) {
