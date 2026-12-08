@@ -29,6 +29,7 @@ import {
 } from '../install/setup-runtime.js';
 import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '../install/usage-summary.js';
 import { parseWebRef } from '../install/web-ref.js';
+import { ACCOUNT_DECISION_LABELS, SWITCH_ACCOUNT_HELP, describeInstallerAccount, exchangeInstallToken, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
 import { ErrorSeverity } from '../install/error-taxonomy.js';
@@ -1868,6 +1869,13 @@ export interface InstallerOAuthPairing {
   expiresAt?: number;
   /** Defensive compatibility for a server that returns ready during login. */
   delivered?: TrialReadyResult;
+  /**
+   * Set for a pairing made from `install --token`: cmem.ai bound and approved
+   * it when the token was exchanged, so there is no device code to type.
+   */
+  preApproved?: true;
+  /** The signed-in account, once cmem.ai has said which one (token exchange, or the login poll). */
+  account?: InstallerAccount;
 }
 
 function parseBrowserUrl(value: unknown, expectedPath: string): URL | null {
@@ -2265,7 +2273,7 @@ export function parseTrialReadyBody(body: unknown): TrialReadyResult | null {
 }
 
 export type InstallerPollOutcome =
-  | { kind: 'authenticated'; userId: string }
+  | { kind: 'authenticated'; userId: string; email?: string }
   | { kind: 'pending'; stage: InstallerPollStage }
   | ({ kind: 'ready' } & TrialReadyResult)
   /** The server refused a TeamBrain join (team full, invite no longer valid, ...): final. */
@@ -2303,6 +2311,7 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise
       status?: unknown;
       stage?: unknown;
       user_id?: unknown;
+      email?: unknown;
       reason?: unknown;
       error?: unknown;
     };
@@ -2326,7 +2335,9 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise
     }
     if (response.ok && body.status === 'authenticated') {
       const userId = nonEmptyTrimmedString(body.user_id);
-      return userId ? { kind: 'authenticated', userId } : { kind: 'unreachable' };
+      // Newer servers also name the verified email, so the installer can say who signed in.
+      const email = nonEmptyTrimmedString(body.email);
+      return userId ? { kind: 'authenticated', userId, ...(email ? { email } : {}) } : { kind: 'unreachable' };
     }
     if (response.ok) {
       const ready = parseTrialReadyBody(body);
@@ -2375,7 +2386,7 @@ export async function waitForInstallerPairing(
   const stageMessages: Record<InstallerPollStage, string> = {
     awaiting_login: phase === 'teambrain_join'
       ? 'Waiting for you to sign in in the browser…'
-      : 'Waiting for OAuth login in the browser…',
+      : pairing.preApproved ? 'Connecting your account…' : 'Waiting for OAuth login in the browser…',
     awaiting_checkout: phase === 'login'
       ? 'Waiting for the browser to finish signing you in…'
       : phase === 'teambrain_join'
@@ -2509,6 +2520,9 @@ export async function completeInstallerOAuthLogin(
 ): Promise<boolean> {
   const result = await waitForInstallerPairing(pairing, 'login', version);
   if (!result) return false;
+  if (result.kind === 'authenticated' && result.email && !pairing.account) {
+    pairing.account = { email: relayedLine(result.email), team: null };
+  }
   if (result.kind === 'ready') {
     const accepted = readyForPairing(pairing, result);
     if (!accepted) return false;
@@ -2555,6 +2569,12 @@ export async function waitForReturnToOpenBrowser(message: string): Promise<void>
 }
 
 async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAuthPairing | null> {
+  // `install --token` already signed in up front (connectWithInstallToken): use that pairing once.
+  if (installTokenPairing) {
+    const pairing = installTokenPairing;
+    installTokenPairing = null;
+    return pairing;
+  }
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Starting secure OAuth login…');
   const pairing = await startInstallerOAuthPairing();
@@ -2582,7 +2602,117 @@ async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAu
   await captureCliEvent('installer_oauth_started', { version });
 
   const completed = await completeInstallerOAuthLogin(pairing, version);
-  return completed ? pairing : null;
+  if (!completed) return null;
+  // The browser may already have been signed in to another account. Say which
+  // one it was before anything is connected to it.
+  if (pairing.account) {
+    const decision = await confirmInstallerAccount(pairing.account, false);
+    if (decision !== 'connect') {
+      log.info(SWITCH_ACCOUNT_HELP);
+      return null;
+    }
+  }
+  return pairing;
+}
+
+/** Overridable in tests; the interactive question otherwise. */
+let accountDecisionPrompt: (account: InstallerAccount, canSwitch: boolean) => Promise<AccountDecision> = async (account, canSwitch) => {
+  const choice = await p.select<AccountDecision>({
+    message: `Connect claude-mem as ${describeInstallerAccount(account)}?`,
+    options: (canSwitch ? ['connect', 'switch', 'cancel'] as const : ['connect', 'cancel'] as const)
+      .map(value => ({ value, label: ACCOUNT_DECISION_LABELS[value] })),
+    initialValue: 'connect',
+  });
+  return p.isCancel(choice) ? 'cancel' : choice;
+};
+export function setAccountDecisionPromptForTests(prompt: typeof accountDecisionPrompt): void {
+  accountDecisionPrompt = prompt;
+}
+
+/**
+ * Shows which account the install is about to connect, and in a terminal asks
+ * to go on. A non-interactive run cannot ask, so it only says it. `canSwitch`
+ * offers the browser sign-in instead (the token path, where nothing has been
+ * signed in through the browser yet).
+ */
+async function confirmInstallerAccount(account: InstallerAccount, canSwitch: boolean): Promise<AccountDecision> {
+  if (!isInteractive) {
+    log.info(`Connecting as ${describeInstallerAccount(account)}.`);
+    return 'connect';
+  }
+  return accountDecisionPrompt(account, canSwitch);
+}
+
+/** The pairing `install --token` made up front, handed once to the next sign-in step. */
+let installTokenPairing: InstallerOAuthPairing | null = null;
+
+export type InstallTokenOutcome = 'connected' | 'browser' | 'cancelled';
+
+/**
+ * `npx claude-mem install --token <token>`: trade the one-time token for an
+ * already-approved pairing, show the account, and finish the sign-in with no
+ * browser and no device code. An account that already has sync gets its
+ * credentials here (saved exactly as a browser sign-in's ready delivery is).
+ *
+ * 'browser': the token could not be used, or the person wants another account;
+ * the install goes on and signs in through the browser wherever it would have.
+ * 'cancelled': the person stopped the install.
+ */
+export async function connectWithInstallToken(
+  token: string,
+  version: string,
+  /** True when the install named its provider: the account is connected, the provider is left to that flag. */
+  { keepProvider = false }: { keepProvider?: boolean } = {},
+): Promise<InstallTokenOutcome> {
+  const spinner = isInteractive ? p.spinner() : null;
+  spinner?.start('Connecting with your install command…');
+  let headers: Record<string, string>;
+  try {
+    headers = intentCredentialHeaders(readIntentCredentials());
+  } catch (error: unknown) {
+    spinner?.stop(styleText('red', 'Could not use the install command.'));
+    log.warn(`${error instanceof Error ? error.message : String(error)} Signing in through the browser instead.`);
+    return 'browser';
+  }
+  const exchanged = await exchangeInstallToken({ token, deviceName: hostname(), headers });
+  if (!exchanged.ok) {
+    spinner?.stop(styleText('red', 'Could not use the install command.'));
+    log.warn(`${exchanged.message} Signing in through the browser instead.`);
+    return 'browser';
+  }
+  const pairing = parseInstallerOAuthStartBody(exchanged.body);
+  if (!pairing) {
+    spinner?.stop(styleText('red', 'Could not use the install command.'));
+    log.warn('cmem.ai sent an answer this installer does not understand. Signing in through the browser instead.');
+    return 'browser';
+  }
+  pairing.preApproved = true;
+  pairing.account = exchanged.account;
+  spinner?.stop('Install command accepted.');
+
+  const decision = await confirmInstallerAccount(exchanged.account, true);
+  if (decision === 'cancel') {
+    log.info(SWITCH_ACCOUNT_HELP);
+    return 'cancelled';
+  }
+  if (decision === 'switch') {
+    log.info('Nothing was connected. You will sign in through the browser instead; pick the account you want there.');
+    return 'browser';
+  }
+  if (!await completeInstallerOAuthLogin(pairing, version)) return 'browser';
+  // A Pro (or trial) account brings its hosted observer, as On The Go does,
+  // unless the install named a provider itself. A sync-only account keeps the
+  // observer it has; record that choice so a non-interactive run keeps the
+  // sync connection instead of resetting to a local-only default.
+  const delivered = pairing.delivered;
+  if (delivered?.memory && !keepProvider) {
+    activateBrowserEnrollment(delivered);
+  } else if (delivered && !keepProvider && !isPersistedProvider(readPersistedInstallerSettings().CLAUDE_MEM_PROVIDER)) {
+    mergeSettings({ CLAUDE_MEM_PROVIDER: 'claude' });
+  }
+  if (delivered) log.success(`Connected as ${describeInstallerAccount(exchanged.account)}.`);
+  installTokenPairing = pairing;
+  return 'connected';
 }
 
 export function noteDeviceCode(
@@ -2623,7 +2753,8 @@ export async function completeCmemTrialPairing(
   if (pairing.delivered) return readyForPairing(pairing, pairing.delivered);
 
   if (!opened) {
-    noteDeviceCode(pairing);
+    // A token pairing was approved when it was made: there is no code to type.
+    if (!pairing.preApproved) noteDeviceCode(pairing);
     // Deliberately NO return-wait here, unlike the login hand-off.
     //
     // A second wait at this point stalled the install: stdin has already been
@@ -2895,6 +3026,8 @@ export interface InstallOptions {
   serverUrl?: string;
   /** `--ref`: the website's anonymous trial code, already checked by parseWebRef (install/web-ref.ts). */
   webRef?: string;
+  /** `--token`: the one-time install token from cmem.ai/connect, already checked by parseInstallToken (install/install-token.ts). */
+  installToken?: string;
 }
 
 /** The worker stop's wait, as the abort messages state it. */
@@ -3463,6 +3596,16 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     if ((isInteractive && isPersistedProvider(provider)) || legacyDefault) {
       options.provider = isPersistedProvider(provider) ? provider : 'claude';
       options.providerSource = 'persisted';
+    }
+  }
+  // `--token`: sign in from the one-time command before any provider or setup
+  // decision, so an account that already has sync arrives configured and the
+  // steps below see it the way they see an existing account.
+  if (options.installToken) {
+    const outcome = await connectWithInstallToken(options.installToken, version, { keepProvider: Boolean(options.provider) });
+    if (outcome === 'cancelled') {
+      if (isInteractive) p.cancel('Installation cancelled.');
+      process.exit(0);
     }
   }
   const resumeSetup = options.setup === 'resume';

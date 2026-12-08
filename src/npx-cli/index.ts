@@ -11,6 +11,7 @@ import { readPluginVersion } from './utils/paths.js';
 import type { InstallOptions } from './commands/install.js';
 import { resolveInstallerProviderChoice } from './installer-provider-choice.js';
 import { parseWebRef } from './install/web-ref.js';
+import { parseInstallToken } from './install/install-token.js';
 import { SETUP_MODES, type SetupMode } from '../shared/setup-install.js';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
 import { cliCommandFeature } from '../services/telemetry/usage.js';
@@ -37,6 +38,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem install')}              Interactive install (also puts the claude-mem hook launcher on PATH)
   Installing for a user who is available? Run npx claude-mem install --setup browser and keep it running.
   User unavailable? Use --setup defer to leave their choices for the first visit to the web GUI.
+  ${styleText('cyan', 'npx claude-mem install --token <token>')}   Connect your cmem.ai account with the one-time command from cmem.ai/connect (no browser sign-in or device code)
   ${styleText('cyan', 'npx claude-mem install --setup browser|defer')}   Open web setup now, or save it for later (works from agent shells)
   ${styleText('cyan', 'npx claude-mem install --ide <id>')}   Install for specific IDE
   ${styleText('cyan', 'npx claude-mem install --ide dsh --dsh-profile <name>')}   Install DeepSeek Harness (default profile: web)
@@ -131,6 +133,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
       'server-url': { type: 'string' },
       'dsh-profile': { type: 'string' },
       ref: { type: 'string' },
+      token: { type: 'string' },
       'no-auto-start': { type: 'boolean' },
       'disable-auto-memory': { type: 'boolean' },
     },
@@ -156,6 +159,15 @@ function parseInstallOptions(argv: string[]): InstallOptions {
   }
   if (setup && (provider || (runtime && runtime !== 'worker') || values['no-auto-start'] === true && setup === 'browser')) {
     console.error('--setup requires the worker runtime without --provider; --setup browser also requires auto-start.');
+    process.exit(1);
+  }
+  // A one-time install command from cmem.ai/connect. Unlike --ref, a bad paste
+  // stops here: silently ignoring it would send the person through the very
+  // browser sign-in the command exists to skip. The value is never printed.
+  const rawToken = flag('token');
+  const installToken = rawToken === undefined ? undefined : parseInstallToken(rawToken);
+  if (rawToken !== undefined && !installToken) {
+    console.error('That --token is not a valid install command token. Copy the whole command again from https://cmem.ai/connect.');
     process.exit(1);
   }
   const ide = flag('ide');
@@ -184,6 +196,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     serverUrl: flag('server-url'),
     dshProfile: flag('dsh-profile'),
     webRef: parseWebRef(flag('ref')),
+    installToken,
   };
 }
 

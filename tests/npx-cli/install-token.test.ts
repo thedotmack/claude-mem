@@ -1,0 +1,282 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import {
+  ACCOUNT_DECISION_LABELS,
+  INSTALL_TOKEN_EXCHANGE_URL,
+  describeInstallerAccount,
+  exchangeInstallToken,
+  parseInstallToken,
+  parseInstallerAccount,
+} from '../../src/npx-cli/install/install-token.js';
+
+const TOKEN = `cmi_${'Ab3_-'.repeat(8)}xyz`;
+const pairingId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const exchangeBody = {
+  pairing_id: pairingId,
+  secret: 'b'.repeat(48),
+  user_code: 'ABCD-2345',
+  authorization_url: `https://cmem.ai/login?next=${encodeURIComponent(`/api/pro/trial/claim?pairing=${pairingId}&login_only=1`)}`,
+  checkout_url: `https://cmem.ai/api/pro/trial/claim?pairing=${pairingId}&trial=30`,
+  expires_in: 1800,
+  poll_interval: 1,
+  account: { email: 'a@example.com', team: { id: '11111111-1111-4111-8111-111111111111', name: 'Acme Platform' } },
+};
+
+describe('parseInstallToken', () => {
+  it('accepts exactly what cmem.ai mints', () => {
+    expect(TOKEN).toHaveLength(47);
+    expect(parseInstallToken(TOKEN)).toBe(TOKEN);
+    expect(parseInstallToken(` ${TOKEN}\n`)).toBe(TOKEN);
+  });
+  it('rejects everything else', () => {
+    for (const bad of [undefined, null, 42, '', 'cmi_', TOKEN.slice(0, -1), `${TOKEN}x`, `cmx_${TOKEN.slice(4)}`,
+      `cmi_${'a'.repeat(42)}=`, `cmi_${'a'.repeat(42)}/`, [TOKEN], { token: TOKEN }]) {
+      expect(parseInstallToken(bad)).toBeUndefined();
+    }
+  });
+});
+
+describe('--token on the install command', () => {
+  const source = readFileSync(join(import.meta.dir, '../../src/npx-cli/index.ts'), 'utf8');
+  const parser = source.slice(source.indexOf('function parseInstallOptions'), source.indexOf('const HELP_AWARE_COMMANDS'));
+  it('is a string option that reaches InstallOptions only through parseInstallToken', () => {
+    expect(parser).toMatch(/\n\s+token: \{ type: 'string' \},\n/);
+    expect(parser).toMatch(/parseInstallToken\(rawToken\)/);
+    expect(parser).toMatch(/\n\s+installToken,\n/);
+  });
+  it('never prints the value it refuses', () => {
+    const refusal = parser.slice(parser.indexOf('if (rawToken !== undefined && !installToken)'));
+    expect(refusal.slice(0, refusal.indexOf('process.exit(1)'))).not.toMatch(/rawToken\}|\+ rawToken|installToken\}/);
+  });
+});
+
+describe('the install command without --token', () => {
+  it('only exchanges a token when one was given', () => {
+    const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
+    const calls = install.match(/await connectWithInstallToken\(/g) ?? [];
+    expect(calls).toHaveLength(1);
+    expect(install).toMatch(/if \(options\.installToken\) \{\n\s+const outcome = await connectWithInstallToken\(/);
+    // The browser sign-in is untouched apart from the held token pairing it hands out once.
+    expect(install).toMatch(/if \(installTokenPairing\) \{\n\s+const pairing = installTokenPairing;\n\s+installTokenPairing = null;\n\s+return pairing;/);
+  });
+});
+
+describe('parseInstallerAccount', () => {
+  it('reads the email and team, as one plain line each', () => {
+    expect(parseInstallerAccount(exchangeBody.account)).toEqual(exchangeBody.account);
+    expect(parseInstallerAccount({ email: 'a@example.com', team: null })).toEqual({ email: 'a@example.com', team: null });
+    expect(parseInstallerAccount({ email: 'a@exa‮mple.com\n', team: { id: 't', name: 'Ev<il>\u0007' } }))
+      .toEqual({ email: 'a@example.com', team: { id: 't', name: 'Ev&lt;il&gt;' } });
+  });
+  it('refuses a body without an email', () => {
+    for (const bad of [null, {}, { email: '' }, { email: 'nobody' }, { email: 3 }]) expect(parseInstallerAccount(bad)).toBeNull();
+  });
+  it('describes the account the way the installer shows it', () => {
+    expect(describeInstallerAccount(exchangeBody.account)).toBe('a@example.com (TeamBrain team: Acme Platform)');
+    expect(describeInstallerAccount({ email: 'a@example.com', team: null })).toBe('a@example.com');
+    expect(Object.keys(ACCOUNT_DECISION_LABELS).sort()).toEqual(['cancel', 'connect', 'switch']);
+  });
+});
+
+describe('exchangeInstallToken', () => {
+  let realFetch: typeof fetch;
+  let calls: { url: string; init?: RequestInit }[];
+  let answer: () => Response | Promise<Response>;
+  beforeEach(() => {
+    realFetch = globalThis.fetch;
+    calls = [];
+    globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+      calls.push({ url: String(url), init });
+      return answer();
+    }) as typeof fetch;
+  });
+  afterEach(() => { globalThis.fetch = realFetch; });
+
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  it('sends the token only in the POST body', async () => {
+    answer = () => json(exchangeBody);
+    const result = await exchangeInstallToken({ token: TOKEN, deviceName: 'laptop', headers: { 'X-Intent-Install-Id': 'i' } });
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.account).toEqual(exchangeBody.account);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe(INSTALL_TOKEN_EXCHANGE_URL);
+    expect(calls[0].url).not.toContain(TOKEN);
+    expect(calls[0].init?.method).toBe('POST');
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ token: TOKEN, device_name: 'laptop' });
+    expect((calls[0].init?.headers as Record<string, string>)['X-Intent-Install-Id']).toBe('i');
+  });
+
+  it('relays a refusal in the server words, never the token', async () => {
+    answer = () => json({ status: 'refused', reason: 'used', error: `This install command was already used (${TOKEN}).` }, 410);
+    const result = await exchangeInstallToken({ token: TOKEN, deviceName: 'laptop' });
+    expect(result).toEqual({ ok: false, failure: 'refused', message: 'This install command was already used ().' });
+  });
+
+  it('names expired, wrong-account and invalid refusals as refusals', async () => {
+    for (const status of [401, 409, 410]) {
+      answer = () => json({}, status);
+      const result = await exchangeInstallToken({ token: TOKEN, deviceName: 'laptop' });
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.failure).toBe('refused');
+        expect(result.message).toContain('cmem.ai/connect');
+      }
+    }
+  });
+
+  it('treats a server with the feature off (404) as unavailable', async () => {
+    answer = () => json({ error: 'Not found' }, 404);
+    expect(await exchangeInstallToken({ token: TOKEN, deviceName: 'laptop' }))
+      .toEqual({ ok: false, failure: 'http_error', message: 'cmem.ai does not accept install commands right now.' });
+  });
+
+  it('reports network failures, timeouts and unreadable answers', async () => {
+    answer = () => { throw new TypeError('fetch failed'); };
+    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x' })) as unknown).toMatchObject({ ok: false, failure: 'network' });
+    answer = () => new Promise<Response>(() => {});
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+    })) as typeof fetch;
+    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x', timeoutMs: 10 })) as unknown).toMatchObject({ ok: false, failure: 'timeout' });
+    globalThis.fetch = (async () => json({ ...exchangeBody, account: null })) as typeof fetch;
+    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x' })) as unknown).toMatchObject({ ok: false, failure: 'bad_body' });
+  });
+});
+
+/**
+ * connectWithInstallToken in a child process (no TTY, so the account is said,
+ * not asked), with fetch answering for cmem.ai and a throwaway data dir.
+ */
+function runConnect(routes: { exchange: { status: number; body: unknown }; poll?: { status: number; body: unknown } }, initialSettings?: Record<string, string>) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-install-token-'));
+  try {
+    if (initialSettings) writeFileSync(join(dataDir, 'settings.json'), JSON.stringify(initialSettings, null, 2));
+    const script = `
+      const routes = ${JSON.stringify(routes)};
+      const seen = [];
+      globalThis.fetch = async (url, init) => {
+        seen.push(String(url));
+        const route = String(url).endsWith('/api/installer/token/exchange') ? routes.exchange
+          : String(url).endsWith('/api/pro/trial/poll') ? routes.poll : null;
+        if (!route) return new Response('{}', { status: 599 });
+        return new Response(JSON.stringify(route.body), { status: route.status, headers: { 'content-type': 'application/json' } });
+      };
+      const { connectWithInstallToken } = await import('./src/npx-cli/commands/install.ts');
+      const outcome = await connectWithInstallToken(${JSON.stringify(TOKEN)}, 'test-version');
+      console.log('__OUTCOME__=' + JSON.stringify({ outcome, seen }));
+    `;
+    const result = Bun.spawnSync([process.execPath, '--eval', script], {
+      cwd: process.cwd(),
+      env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEMETRY: '0', CMEM_PRO_ORIGIN: '' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+    expect(result.exitCode, output).toBe(0);
+    const marker = output.match(/__OUTCOME__=(.*)/);
+    expect(marker, output).not.toBeNull();
+    const settingsPath = join(dataDir, 'settings.json');
+    return {
+      output,
+      ...(JSON.parse(marker![1]) as { outcome: string; seen: string[] }),
+      settings: existsSync(settingsPath) ? JSON.parse(readFileSync(settingsPath, 'utf8')) as Record<string, string> : {},
+    };
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+describe('connectWithInstallToken', () => {
+  it('connects a free account with no browser and no device code, and says who it is', () => {
+    const run = runConnect({
+      exchange: { status: 200, body: exchangeBody },
+      poll: { status: 200, body: { status: 'authenticated', user_id: 'user-a', email: 'a@example.com' } },
+    });
+    expect(run.outcome).toBe('connected');
+    expect(run.output).toContain('Connecting as a@example.com (TeamBrain team: Acme Platform).');
+    expect(run.output).not.toMatch(/Device code|Enter code|Open this URL/);
+    expect(run.seen.map(u => new URL(u).pathname)).toEqual(['/api/installer/token/exchange', '/api/pro/trial/poll']);
+    expect(run.output).not.toContain(TOKEN);
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '').toBe('');
+  });
+
+  it('saves the sync connection of an account that has one, on the first poll', () => {
+    const run = runConnect({
+      exchange: { status: 200, body: { ...exchangeBody, account: { email: 'a@example.com', team: null } } },
+      poll: { status: 200, body: { status: 'ready', user_id: 'user-a', setup_token: 'cm_pro_tok', hub_url: 'https://sync.cmem.ai', plan: 'cloud_sync' } },
+    });
+    expect(run.outcome).toBe('connected');
+    expect(run.output).toContain('Connected as a@example.com.');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('cm_pro_tok');
+    expect(run.settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID).toBe('user-a');
+    expect(run.settings.CLAUDE_MEM_PRO_PLAN).toBe('cloud_sync');
+    // A sync-only account keeps a local observer, recorded so a later non-interactive step keeps the connection.
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('claude');
+    expect(run.output).not.toContain(TOKEN);
+  });
+
+  it('activates the hosted observer for a Pro account', () => {
+    const run = runConnect({
+      exchange: { status: 200, body: exchangeBody },
+      poll: { status: 200, body: { status: 'ready', user_id: 'user-a', setup_token: 'cm_pro_tok', hub_url: 'https://sync.cmem.ai',
+        memory_key: 'cm_pro_tok', memory_base_url: 'https://cmem.ai/api/inference/v1', memory_model: 'cmem-observer', plan: 'pro' } },
+    });
+    expect(run.outcome).toBe('connected');
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('openrouter');
+    expect(run.settings.CLAUDE_MEM_OPENROUTER_BASE_URL).toBe('https://cmem.ai/api/inference/v1');
+  });
+
+  it('falls back to the browser sign-in when the token is refused, without printing it', () => {
+    const run = runConnect({ exchange: { status: 410, body: { status: 'refused', reason: 'expired', error: 'This install command expired (they last 15 minutes). Copy a fresh one from https://cmem.ai/connect.' } } });
+    expect(run.outcome).toBe('browser');
+    expect(run.output).toContain('This install command expired');
+    expect(run.output).toContain('Signing in through the browser instead.');
+    expect(run.seen.map(u => new URL(u).pathname)).toEqual(['/api/installer/token/exchange']);
+    expect(run.output).not.toContain(TOKEN);
+  });
+
+  it('falls back when the server has the feature off', () => {
+    const run = runConnect({ exchange: { status: 404, body: { error: 'Not found' } } });
+    expect(run.outcome).toBe('browser');
+    expect(run.output).toContain('does not accept install commands right now');
+  });
+
+  it('falls back when the answer is not a pairing this installer accepts', () => {
+    const run = runConnect({ exchange: { status: 200, body: { ...exchangeBody, authorization_url: 'https://evil.example/login' } } });
+    expect(run.outcome).toBe('browser');
+    expect(run.seen).toHaveLength(1);
+  });
+});
+
+describe('the browser sign-in names its account too', () => {
+  it('records the email the login poll reports', () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'claude-mem-install-token-'));
+    try {
+      const script = `
+        globalThis.fetch = async () => new Response(JSON.stringify({ status: 'authenticated', user_id: 'u', email: 'b@example.com' }), { status: 200 });
+        const { completeInstallerOAuthLogin } = await import('./src/npx-cli/commands/install.ts');
+        const pairing = { pairingId: 'p', secret: 's', userCode: 'ABCD-2345', authorizationUrl: 'https://cmem.ai/login', checkoutUrl: 'https://cmem.ai/x', pollIntervalMs: 1 };
+        const ok = await completeInstallerOAuthLogin(pairing, 'test-version');
+        console.log('__ACCOUNT__=' + JSON.stringify({ ok, account: pairing.account }));
+      `;
+      const result = Bun.spawnSync([process.execPath, '--eval', script], {
+        cwd: process.cwd(), env: { ...process.env, CLAUDE_MEM_DATA_DIR: dataDir, CLAUDE_MEM_TELEMETRY: '0' }, stdout: 'pipe', stderr: 'pipe',
+      });
+      const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+      expect(result.exitCode, output).toBe(0);
+      expect(JSON.parse(output.match(/__ACCOUNT__=(.*)/)![1])).toEqual({ ok: true, account: { email: 'b@example.com', team: null } });
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
+  it('asks before connecting after a browser sign-in, and skips the device code for a token pairing', () => {
+    const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
+    const login = install.slice(install.indexOf('async function requireInstallerOAuthLogin'), install.indexOf('/** Overridable in tests'));
+    expect(login).toMatch(/if \(pairing\.account\) \{\n\s+const decision = await confirmInstallerAccount\(pairing\.account, false\);/);
+    expect(install).toMatch(/if \(!pairing\.preApproved\) noteDeviceCode\(pairing\);/);
+  });
+});
