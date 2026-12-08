@@ -15,7 +15,7 @@ This is the protocol from the 2026-09-30 open-PR merge sweep, which took 257 ope
 2. **Finish, don't reject.** If the intent is right but the fix is partial or buggy, finish it on the contributor's branch, or land only its additive piece (a trim). Either way the credit stays with them.
 3. **No band-aids, but no bleeding.** A fix walks the issue down to its root cause. A band-aid that stops active user harm ships only with a written post-plan: the root-cause follow-up, specified well enough to execute.
 4. **The contributor is the author.** A merge that puts the maintainer's name on someone else's work is a failed merge.
-5. **Respect the hosted-service boundary and the onboarding silo** (step 2). A PR may not change how cmem.ai cloud sync or the gateway's sign-in and trial path behave. You decide: trim or rework that part out and land the rest, or decline it with the reason. Contributor changes to onboarding never land through the sweep.
+5. **Respect the hosted-service boundary and the onboarding silo** (step 2). A PR may not change how cmem.ai cloud sync or the gateway's sign-in and trial path behave. You decide: trim or rework that part out and land the rest, or decline it with the reason. Contributor changes to onboarding land only when the owner approves them.
 6. **Security and privacy regressions block a merge.** That covers secrets in logs, data sent to third parties, and injection.
 7. **Critical bug fixes ship now.** A PR that fixes a break users are hitting goes out right away, so nobody's service stays interrupted: sign-in or activation that errors, a worker that won't start, hooks that fail, capture or search that stops working, data loss. It lands first in the run and a patch release follows (step 3). It never waits for the owner, including when the broken path is cmem.ai sign-in, sync or the gateway. The boundary in step 2 covers changes to how those paths behave, not fixes that make them work again. On 2026-11-07 the owner was wrongly asked about #5455, which fixed Pro sign-in returning 500 on every install. The one exception is a contributor's fix to onboarding: it goes to the silo, not out the door.
 8. **Nothing needs the owner.** The owner set this on 2026-11-07. Every PR and issue in a sweep gets decided and carried through by you: merge, close, release, X post. The report says what you decided and why. It never asks the owner a question or lists decisions for them.
@@ -149,7 +149,7 @@ claude-mem is open source. cmem.ai is the hosted service: cloud sync, plus the i
 6. Changes cloud-sync semantics: data loss, a weaker ack contract, or sync without entitlement (`src/services/sync/`, `services/sync-api/`).
 7. Adds a new default-on path that spends model tokens, such as extra observer calls, backfills or new ingestion. The same feature as an opt-in that defaults off is fine.
 
-These are not conflicts, so judge them on merit: opt-in bring-your-own providers, hosts and knobs that leave the gateway path first; token-spend optimizations; correct fixes to our own sync client; IDE and host integrations; and fixes to the self-hosted server runtime. Supporting a new IDE or host is never a product call: the goal is to support every IDE, so a new adapter or `install --ide <host>` gets judged on merit, and an issue asking for one gets a go-ahead. A new provider preset never goes above cmem.ai and never edits the installer, sign-in or cost files. A fix that makes a broken boundary path work again (sign-in that 500s, sync that stalls, a gateway call that crashes) is not a boundary change: it is a critical fix (philosophy 7), so land it. If the fix also changes what the path does (different steps, defaults, notices or entitlement), land the fix and trim that change. If you're unsure, take the reading that leaves cmem.ai's path unchanged, land it, and say in the report what you decided.
+These are not conflicts, so judge them on merit: opt-in bring-your-own providers, hosts and knobs that leave the gateway path first; token-spend optimizations; correct fixes to our own sync client; IDE and host integrations; and fixes to the self-hosted server runtime. Supporting a new IDE or host is never a product call: the goal is to support every IDE, so a new adapter or `install --ide <host>` gets judged on merit, and an issue asking for one gets a go-ahead. A new provider preset never goes above cmem.ai and never edits the installer, sign-in or cost files. A fix that makes a broken boundary path work again (sign-in that 500s, sync that stalls, a gateway call that crashes) is not a boundary change: it is a critical fix (philosophy 7), so land it, unless it touches an onboarding path (the silo, below). If the fix also changes what the path does (different steps, defaults, notices or entitlement), land the fix and trim that change. If you're unsure, take the reading that leaves cmem.ai's path unchanged, land it, and say in the report what you decided.
 
 ### The onboarding silo (verdict `SILOED`)
 
@@ -164,7 +164,7 @@ The sweep never lands a change to these paths unless the owner wrote it:
 - A new IDE adapter may add its own `case '<host>'` and agent icon in these files, as long as it only adds lines for its own host.
 - Otherwise the verdict is `SILOED`. Add the label (`gh label create onboarding --repo thedotmack/claude-mem --force` once, then `gh pr edit <N> --add-label onboarding`). Comment once: thank them and say onboarding is maintained in-house, so this one waits for the maintainer. Ledger it `siloed` and list it under "Siloed" in the report. That is a status, not a question.
 - An issue about an onboarding bug gets an answer with the root cause and the `onboarding` label, ledgered `issue-routed`. Don't fix it in our own PR.
-- To send a siloed PR through, the owner writes an `approved` row. Land it only after the changed path works end to end on the platform it changes. If you can't run that platform, ledger it `blocked` and say what is missing.
+- To send a siloed PR through, the owner writes an `approved` row. That lifts the silo for that PR: triage it without the silo, and land it only after the changed path works end to end on the platform it changes. If you can't run that platform, write no new row (it stays approved for the next run) and say in the report what is missing.
 
 ### The live-only observer rule (never `MERGE` as-is)
 
@@ -272,7 +272,7 @@ git log origin/main --oneline --grep="#<N>\b"
 | `FIXED` | A merged PR fixes it. Prove it on main with `file:line`. | Comment, then `gh issue close <N> --reason completed`. Comment even when a merge already auto-closed it, because the auto-close says nothing. |
 | `HAS-PR` | An open PR addresses it. | Triage and land that PR this run, then close the issue as `FIXED`. If the PR can't land yet, comment once linking it so the reporter can try it. |
 | `PLAN` | It's a symptom of an open plan master. | Route it with the `oh-my-issues` skill, Mode 2: a Round-N comment on the master, then the standard redirect. |
-| `CONFIRMED` | A real bug on main with no PR. | Reply with the root cause (`file:line` on main) and invite a PR ("happy to help land it"). Alternatively, fix it in our own PR that credits the reporter. If it interrupts service (philosophy 7) outside onboarding, don't wait for a contributor: fix it in our own PR this run and ship it. |
+| `CONFIRMED` | A real bug on main with no PR. | Reply with the root cause (`file:line` on main) and invite a PR ("happy to help land it"). Outside onboarding (the silo), you can instead fix it in our own PR that credits the reporter, and if it interrupts service (philosophy 7), don't wait for a contributor: fix it in our own PR this run and ship it. |
 | `NEEDS-INFO` | Can't be reproduced or located from the report. | Ask once for exactly what's missing: version, OS, the log lines. |
 | `DUPLICATE→#M` | The same defect as #M. | Comment "Duplicate of #M", then close it as not planned. |
 | `PRODUCT` | Billing, cmem.ai, the roadmap, or a product question. A break in a cmem.ai path such as sign-in that 500s is not one: that is `CONFIRMED` or `HAS-PR`, handled as a critical fix. | Answer it yourself from the docs, the code and the owner's past decisions in memory, or route it to the plan master it belongs to. |
@@ -301,7 +301,7 @@ Make them warm, specific and short: name the person, and say what changed for us
 2. **Roster.** Add new merged human authors to `$STATE/ROSTER.md`: login, public name (the squash commit's author), PRs and short SHAs. Add co-author-only credits from `Co-authored-by` trailers, then recount the totals. One person can have two git identities; map them to one login.
 3. **Gate.** After the run's last merge, verify in a fresh `origin/main` worktree:
    - typecheck, build, and the fast lane against the baseline;
-   - `git log <run-start>..origin/main --format='%h %an %s' -- 'plugin/scripts/*.cjs' 'plugin/scripts/*.map' plugin/sqlite plugin/ui plugin/package.json plugin/hooks/hooks-module.js plugin/skills/request-progress/scripts/request-groups.mjs CHANGELOG.md` lists no contributor PR. A hand-written `.cjs` like `worker-wrapper.cjs` is fine, and so are the owner's own UI builds.
+   - `git log <run-start>..origin/main --format='%h %an %s' -- 'plugin/scripts/*.cjs' 'plugin/scripts/*.map' plugin/sqlite plugin/ui plugin/package.json plugin/hooks/hooks-module.js plugin/skills/request-progress/scripts/request-groups.mjs plugin/skills/how-it-works/onboarding-explainer.md CHANGELOG.md` lists no contributor PR. A hand-written `.cjs` like `worker-wrapper.cjs` is fine, and so are the owner's own UI builds.
    - `git log <run-start>..origin/main --format='%an' | sort | uniq -c` shows contributors, not only the maintainer.
 
    Fix any regression forward in our own PR, test-first.
@@ -334,7 +334,7 @@ Make them warm, specific and short: name the person, and say what changed for us
 ## Never
 
 - Force-push, rebase, or rewrite a contributor's commits.
-- Land a contributor's onboarding change, whatever it is labelled (the silo).
+- Land a contributor's onboarding change the owner hasn't approved, whatever it is labelled (the silo). An IDE adapter adding only its own host is fine.
 - Kill processes or delete branches or worktrees by pattern. Stop only a PID you started, and delete only branches and worktrees you created, by exact name. Broad `pkill` and `branch -D` globs hit other executors and the owner's own worker five times.
 - Override the squash author or body: no `--admin`, `--body` or `--author-email`.
 - Commit generated bundles or `CHANGELOG.md` from a PR. Bump the version or publish only through the release skill (step 3).
