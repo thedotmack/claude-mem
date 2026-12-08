@@ -21,8 +21,7 @@ import {
   ownerGoalsRowRefusal,
 } from '../../../../shared/work-state-fields.js';
 import { isSharedWorkList } from '../../../work-view/shared-records.mjs';
-import { isClosedWorkStateStatus } from '../../../work-view/work-state-status.mjs';
-import { checkWorkStateWrite } from '../work-state-write-guard.js';
+import { buildWorkStateGuardContext, checkWorkStateWrite } from '../work-state-write-guard.js';
 import {
   foldWorkStateList,
   fitWorkStateLines,
@@ -109,41 +108,20 @@ export class WorkStateRoutes extends BaseRouteHandler {
 
     const checkout = getProjectContext(cwd);
     const store = this.dbManager.getSessionStore();
-    const task = fields.task == null ? '' : String(fields.task);
-    const currentSnapshot = () => {
-      const entries = store.getWorkStateEntries(checkout.allProjects, list)
-        .filter(entry => (entry.scope_project ?? entry.project) === checkout.primary);
-      const select = (folded: ReturnType<typeof foldWorkStateList>): WorkStateFields =>
-        task ? folded.tasks.get(task)?.fields ?? {} : folded.state;
-      let status: WorkStateFields[string] | undefined;
-      const history = entries
-        .filter(entry => (entry.fields.task == null ? '' : String(entry.fields.task)) === task)
-        .map(entry => {
-          if (Object.hasOwn(entry.fields, 'status')) status = entry.fields.status;
-          return { fields: entry.fields, closing: isClosedWorkStateStatus(status) };
-        });
-      return {
-        current: select(foldWorkStateList(entries)),
-        history,
-      };
-    };
     const scope = { project: checkout.primary, projects: checkout.allProjects, list };
-    let snapshot: ReturnType<typeof currentSnapshot> | undefined;
+    let snapshot: ReturnType<typeof buildWorkStateGuardContext> | undefined;
     const check = await checkWorkStateWrite(this.writeGuardPath, scope, () => {
-      snapshot = currentSnapshot();
-      const { current, history } = snapshot;
-      const proposed = { ...current, ...fields };
-      return {
-        ...scope, fields, current, proposed, history,
-        closing: isClosedWorkStateStatus(proposed.status),
-        currentClosing: isClosedWorkStateStatus(current.status),
-      };
+      snapshot = buildWorkStateGuardContext(store.getWorkStateEntries(checkout.allProjects, list), scope, fields);
+      return snapshot;
     });
     if (check.refusal) {
       res.status(409).send(`Not saved: ${check.refusal}`);
       return;
     }
-    if (check.checked && (!snapshot || JSON.stringify(currentSnapshot()) !== JSON.stringify(snapshot))) {
+    if (
+      check.checked
+      && (!snapshot || JSON.stringify(buildWorkStateGuardContext(store.getWorkStateEntries(checkout.allProjects, list), scope, fields)) !== JSON.stringify(snapshot))
+    ) {
       res.status(409).send('Not saved: the task changed during its write check. Read its current state and retry.');
       return;
     }

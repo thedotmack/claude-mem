@@ -728,14 +728,18 @@ function groupOpenCodeMessages(parts: OpenCodePart[], typedOnly: boolean): Array
   return [...messages.values()].map(message => ({ first: message.first, text: message.pieces.join('\n').trim() }));
 }
 
+export function resolveOpenCodeDbPath(homeDirectory = homedir()): string {
+  const data = nativeProfileDirectory(homeDirectory, 'XDG_DATA_HOME', '.local', 'share');
+  return join(data, 'opencode', 'opencode.db');
+}
+
 export function createOpenCodeReader(): AgentPromptReader {
   return {
     id: 'opencode',
     label: 'OpenCode',
     platformSource: 'opencode',
     locate(homeDirectory) {
-      const data = nativeProfileDirectory(homeDirectory, 'XDG_DATA_HOME', '.local', 'share');
-      const database = source(join(data, 'opencode', 'opencode.db'));
+      const database = source(resolveOpenCodeDbPath(homeDirectory));
       // SQLite commits can update only the WAL until the next checkpoint.
       const wal = database ? source(`${database.path}-wal`) : null;
       if (database && wal) database.mtimeMs = Math.max(database.mtimeMs, wal.mtimeMs);

@@ -87,6 +87,11 @@ export function runHistoricalChatImportCommand(args: string[]): void {
   spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'import-chats', ...args], process.cwd());
 }
 
+/** Use this CLI's matching worker bundle for explicit local work-state recovery. */
+export function runWorkStateRecoverCommand(args: string[]): void {
+  spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'work-state-recover', ...args], process.cwd());
+}
+
 function spawnBunWorkerCommand(command: string, extraArgs: string[] = []): void {
   const pluginRoot = pluginRootOrExit();
   const bunPath = resolveBunOrExit();

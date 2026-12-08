@@ -2200,6 +2200,11 @@ export async function main() {
     }
     return;
   }
+  if (command === 'work-state-recover') {
+    const { runWorkStateRecoverCli } = await import('./recovery/cli.js');
+    process.exitCode = await runWorkStateRecoverCli(commandArgs);
+    return;
+  }
   if (command === 'messages') {
     const { runMessagesCommand } = await import('../cli/messages-command.js');
     process.exitCode = runMessagesCommand(commandArgs);
