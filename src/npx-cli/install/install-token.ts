@@ -29,6 +29,9 @@ export function parseInstallToken(value: unknown): string | undefined {
 /** Same origin as the sign-in start, so CLAUDE_MEM_PRO_ORIGIN-style overrides apply to both. */
 export const INSTALL_TOKEN_EXCHANGE_URL = new URL('/api/installer/token/exchange', CMEM_INSTALLER_OAUTH_START_URL).toString();
 
+/** Adds a Cloud Sync offer to the token pairing (the exchange runs before the setup page picks one). */
+export const INSTALL_TOKEN_OFFER_URL = new URL('/api/installer/token/offer', CMEM_INSTALLER_OAUTH_START_URL).toString();
+
 /** Who the installer is about to connect as. */
 export interface InstallerAccount {
   email: string;
@@ -65,6 +68,28 @@ export const SWITCH_ACCOUNT_HELP: Record<AccountSignInPath, string> = {
   browser: 'Nothing was connected. To use a different account, sign out at https://cmem.ai, '
     + 'then run this command again and sign in with the right one.',
 };
+
+/** Shortest piece of the token treated as the token when a cut leaves only part of it. */
+const TOKEN_PIECE_MIN_CHARS = 8;
+
+/**
+ * The server's words as one bounded plain line (relayedLine), with the token taken out. The token is removed from
+ * the raw text first, so the length cap cannot cut it into a piece that no longer matches, and again after cleaning
+ * (dropped control or format characters can join a split token back up). A piece of the token (8 or more characters
+ * from its start) left at the end of the line, where the cap cuts, is removed too.
+ */
+export function relayedWithoutToken(text: string, token: string): string {
+  let line = relayedLine(text.split(token).join('')).split(token).join('').replace(/ {2,}/g, ' ').trim();
+  const ellipsis = line.endsWith('…') ? '…' : '';
+  const body = ellipsis ? line.slice(0, -1) : line;
+  for (let n = Math.min(token.length - 1, body.length); n >= TOKEN_PIECE_MIN_CHARS; n--) {
+    if (body.endsWith(token.slice(0, n))) {
+      line = `${body.slice(0, -n).trimEnd()}${ellipsis}`;
+      break;
+    }
+  }
+  return line;
+}
 
 export type InstallTokenFailure = 'refused' | 'http_error' | 'network' | 'timeout' | 'bad_body';
 
@@ -105,7 +130,7 @@ export async function exchangeInstallToken(input: {
       if (error instanceof Error && error.name === 'AbortError') throw error;
     }
     const said = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
-    const serverMessage = typeof said === 'string' ? relayedLine(said).split(input.token).join('') : '';
+    const serverMessage = typeof said === 'string' ? relayedWithoutToken(said, input.token) : '';
     if (!response.ok) {
       if (response.status === 404) {
         return { ok: false, failure: 'http_error', message: 'cmem.ai does not accept install commands right now.' };
@@ -144,3 +169,49 @@ export const ACCOUNT_DECISION_LABELS: Record<AccountDecision, string> = {
   switch: 'No, sign in with a different account in the browser',
   cancel: 'No, stop the install',
 };
+
+export type InstallTokenOffer =
+  | { ok: true; body: Record<string, unknown> }
+  | { ok: false; message: string };
+
+/**
+ * POST the pairing id and secret with the Cloud Sync offer the setup page picked, so the token pairing can take that
+ * checkout instead of a second browser sign-in. Never throws. The secret travels only in this POST body; the answer
+ * (its checkout URL) is checked by the caller exactly as a sign-in start's is.
+ */
+export async function addInstallTokenOffer(input: {
+  pairingId: string;
+  secret: string;
+  offer: string;
+  contract: number;
+  setupFlowId?: string;
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+  url?: string;
+}): Promise<InstallTokenOffer> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 15_000);
+  try {
+    const response = await fetch(input.url ?? INSTALL_TOKEN_OFFER_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...input.headers },
+      body: JSON.stringify({
+        pairing_id: input.pairingId,
+        secret: input.secret,
+        cloud_sync_offer: input.offer,
+        cloud_sync_contract: input.contract,
+        ...(input.setupFlowId ? { setup_flow_id: input.setupFlowId } : {}),
+      }),
+      signal: controller.signal,
+    });
+    const body: unknown = await response.json().catch(() => null);
+    if (!response.ok || !body || typeof body !== 'object') {
+      return { ok: false, message: response.status === 404 ? 'cmem.ai does not take a Cloud Sync choice for install commands yet.' : `cmem.ai answered HTTP ${response.status}.` };
+    }
+    return { ok: true, body: body as Record<string, unknown> };
+  } catch (error: unknown) {
+    return { ok: false, message: error instanceof Error && error.name === 'AbortError' ? 'cmem.ai did not answer in time.' : 'Could not reach cmem.ai.' };
+  } finally {
+    clearTimeout(timer);
+  }
+}

@@ -31,8 +31,11 @@ export interface BrowserCheckout {
   reopen: (showCode: ShowDeviceCode) => void | Promise<void>;
 }
 
-/** What the checkout needs of a pairing (install.ts InstallerOAuthPairing). `expiresAt` is epoch ms. */
-export interface CheckoutPairing { userCode: string; checkoutUrl: string; expiresAt?: number }
+/**
+ * What the checkout needs of a pairing (install.ts InstallerOAuthPairing). `expiresAt` is epoch ms. `preApproved`: the
+ * `install --token` pairing, approved when it was made, so it has no device code to show.
+ */
+export interface CheckoutPairing { userCode: string; checkoutUrl: string; expiresAt?: number; preApproved?: true }
 
 export function deviceCodeOf(pairing: CheckoutPairing): SetupDeviceCode {
   return { userCode: pairing.userCode, expiresAt: pairing.expiresAt === undefined ? null : new Date(pairing.expiresAt).toISOString() };
@@ -80,7 +83,7 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
         let pairing: P = held;
         let opened = false;
         for (;;) {
-          await showCode(deviceCodeOf(pairing));
+          if (!pairing.preApproved) await showCode(deviceCodeOf(pairing));
           const current = pairing;
           // The replacement a reopen is starting for this pairing, if any: its wait then ends quietly.
           const superseded = async () => {
@@ -118,12 +121,14 @@ export function createPairingCheckout<P extends CheckoutPairing>(deps: {
         // The old pairing was approved while cmem.ai started this one: nothing waits on it.
         if (settled()) return null;
         held = fresh;
-        deps.noteCode(fresh);
-        // The terminal has the code (noteCode); a worker that did not take it must not stop the fresh pairing.
-        try {
-          await showCode(deviceCodeOf(fresh));
-        } catch (error) {
-          deps.log.warn(`Could not show the device code on the setup page: ${error instanceof Error ? error.message : String(error)}`);
+        if (!fresh.preApproved) {
+          deps.noteCode(fresh);
+          // The terminal has the code (noteCode); a worker that did not take it must not stop the fresh pairing.
+          try {
+            await showCode(deviceCodeOf(fresh));
+          } catch (error) {
+            deps.log.warn(`Could not show the device code on the setup page: ${error instanceof Error ? error.message : String(error)}`);
+          }
         }
         if (settled()) return null;
         deps.openBrowser(fresh.checkoutUrl);

@@ -71,6 +71,14 @@ export const CLOUD_SYNC_KEEP_LABELS: Record<CloudSyncKeepDecision, string> = {
  * Printed when a run cannot ask (no terminal, an agent shell, an older setup page): sync stays on. `settingsPath` is
  * the real settings file (USER_SETTINGS_PATH), which CLAUDE_MEM_DATA_DIR can move away from ~/.claude-mem.
  */
+/**
+ * Printed instead when environment variables supply Cloud Sync (cloudSyncSource 'env'): settings.json cannot turn it
+ * off, so the installer does not claim it did. `turnOffAsked`: the person chose "Turn off Cloud Sync".
+ */
+export function cloudSyncEnvNote(turnOffAsked: boolean): string {
+  return `${turnOffAsked ? 'Cloud Sync is still on: it' : 'Cloud Sync stays on; it'} comes from environment variables (CLAUDE_MEM_CLOUD_SYNC_TOKEN, CLAUDE_MEM_CLOUD_SYNC_USER_ID, CLAUDE_MEM_CLOUD_SYNC_HUB_URL). To turn it off, unset them where they are set, then run npx claude-mem restart.`;
+}
+
 export function cloudSyncKeptNote(settingsPath: string): string {
   return `Cloud Sync stays on; turn it off any time by setting CLAUDE_MEM_CLOUD_SYNC_TOKEN to "" in ${settingsPath}, then running npx claude-mem restart.`;
 }

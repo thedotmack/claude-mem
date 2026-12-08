@@ -179,10 +179,28 @@ export function hasHostedObserver(settings: Record<string, unknown>): boolean {
     && isCmemGatewayUrl(String(settings.CLAUDE_MEM_OPENROUTER_BASE_URL ?? ''));
 }
 
+/** The settings that make a Cloud Sync connection. */
+export const CLOUD_SYNC_CONNECTION_KEYS = ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL'] as const;
+
 /** Cloud Sync is connected: its token, account and hub are all saved. Blanking any one turns sync off. */
 export function hasCloudSyncConnection(settings: Record<string, unknown>): boolean {
-  return ['CLAUDE_MEM_CLOUD_SYNC_TOKEN', 'CLAUDE_MEM_CLOUD_SYNC_USER_ID', 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL']
-    .every((key) => filled(settings[key]));
+  return CLOUD_SYNC_CONNECTION_KEYS.every((key) => filled(settings[key]));
+}
+
+/**
+ * Where this machine's Cloud Sync connection comes from: 'off' (none), 'settings' (settings.json alone), or 'env'
+ * (an environment variable supplies part of it, so settings.json cannot turn it off). Worked out the way the worker
+ * reads settings: the file with the environment on top (SettingsDefaultsManager's env overrides). The worker's setup
+ * state and the installer's "Keep Cloud Sync on?" both use this.
+ */
+export const CLOUD_SYNC_SOURCES = ['off', 'settings', 'env'] as const;
+export type CloudSyncSource = (typeof CLOUD_SYNC_SOURCES)[number];
+
+export function cloudSyncSource(fileSettings: Record<string, unknown>, env: Record<string, string | undefined> = process.env): CloudSyncSource {
+  const effective: Record<string, unknown> = { ...fileSettings };
+  for (const key of CLOUD_SYNC_CONNECTION_KEYS) if (env[key] !== undefined) effective[key] = env[key];
+  if (!hasCloudSyncConnection(effective)) return 'off';
+  return CLOUD_SYNC_CONNECTION_KEYS.some((key) => env[key] !== undefined) ? 'env' : 'settings';
 }
 
 /** CMEM Pro observer on the cmem.ai gateway, or a configured cloud sync connection. */

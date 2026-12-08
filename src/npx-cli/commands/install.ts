@@ -29,7 +29,7 @@ import {
 } from '../install/setup-runtime.js';
 import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '../install/usage-summary.js';
 import { parseWebRef } from '../install/web-ref.js';
-import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, SWITCH_ACCOUNT_HELP, describeInstallerAccount, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
+import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, SWITCH_ACCOUNT_HELP, addInstallTokenOffer, describeInstallerAccount, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
 import { ErrorSeverity } from '../install/error-taxonomy.js';
@@ -65,8 +65,8 @@ import {
 } from '../cmem-memory-credentials.js';
 import { parseTeamBrainTeamRef, type TeamBrainTeamRef } from '../../shared/teambrain.js';
 import { relayedLine } from '../../shared/relayed-text.js';
-import { endSetupSession, hasCloudSyncConnection, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
-import { CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, CLOUD_SYNC_SETUP_CONTRACT, cloudSyncKeptNote, type CloudSyncKeepDecision, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
+import { cloudSyncSource, endSetupSession, hasCloudSyncConnection, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
+import { CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, CLOUD_SYNC_SETUP_CONTRACT, cloudSyncEnvNote, cloudSyncKeptNote, type CloudSyncKeepDecision, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
 import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
@@ -1535,11 +1535,18 @@ export function setCloudSyncKeepPromptForTests(prompt: () => Promise<CloudSyncKe
  * (CLOUD_SYNC_OFF_SETTINGS); nothing else changes.
  */
 async function settleCloudSyncForLocalMemory(options: InstallOptions, settings: Record<string, unknown>): Promise<void> {
-  if (!hasCloudSyncConnection(settings)) return;
+  // The same answer the worker gives the setup page: the file with environment variables on top.
+  const source = cloudSyncSource(settings);
+  if (source === 'off') return;
   // An answer the page gave is the person's own; otherwise sync connected in this same run is kept without asking.
   const decision = options.providerSource === 'browser'
     ? browserCloudSyncDecision ?? (cloudSyncConnectedThisRun ? 'keep' : null)
     : cloudSyncConnectedThisRun ? 'keep' : terminalCanAsk() ? await cloudSyncKeepPrompt() : null;
+  if (decision === 'turn-off' && source === 'env') {
+    // settings.json cannot turn off what the environment sets: say what to change, and never claim it is off.
+    log.warn(cloudSyncEnvNote(true));
+    return;
+  }
   if (decision === 'turn-off') {
     if (!mergeSettings(CLOUD_SYNC_OFF_SETTINGS)) {
       p.cancel('Could not turn off Cloud Sync.');
@@ -1548,7 +1555,7 @@ async function settleCloudSyncForLocalMemory(options: InstallOptions, settings: 
     log.info('Cloud Sync is off. Memory stays on this computer.');
     return;
   }
-  log.info(decision === 'keep' ? 'Cloud Sync stays on.' : cloudSyncKeptNote(USER_SETTINGS_PATH));
+  log.info(decision === 'keep' ? 'Cloud Sync stays on.' : source === 'env' ? cloudSyncEnvNote(false) : cloudSyncKeptNote(USER_SETTINGS_PATH));
 }
 
 /** Exported for tests: the provider step of `install` and `update`. */
@@ -2635,11 +2642,11 @@ export async function waitForReturnToOpenBrowser(message: string): Promise<void>
  * said no to the account the browser signed in; the caller stops the install with status 0 (exitCancelledSignIn).
  */
 async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAuthPairing | null | 'cancelled'> {
-  // `install --token` already signed in up front (connectWithInstallToken): use that pairing once.
-  if (installTokenPairing) {
-    const pairing = installTokenPairing;
+  // `install --token` already signed in up front (connectWithInstallToken): use that pairing once, unless it expired.
+  const tokenPairing = heldInstallTokenPairing();
+  if (tokenPairing) {
     installTokenPairing = null;
-    return pairing;
+    return tokenPairing;
   }
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Starting secure OAuth login…');
@@ -2719,19 +2726,77 @@ async function confirmInstallerAccount(account: InstallerAccount, canSwitch: boo
 /** The pairing `install --token` made up front, handed once to the next sign-in step. */
 let installTokenPairing: InstallerOAuthPairing | null = null;
 
+/** A held token pairing this close to its expiry is not handed out: the sign-in after it needs time to finish. */
+const INSTALL_TOKEN_PAIRING_MARGIN_MS = 60_000;
+
 /**
- * The token pairing for an On The Go sign-in, once, when it can stand in for a new browser pairing: the token already
- * delivered the account's sync (or Pro) connection, or the pairing carries the same Cloud Sync offer (none for the CMEM
- * Pro checkout). A free account's token pairing carries no offer (the exchange runs before the setup page picks one),
- * and its checkout would sell the wrong product, so a Cloud Sync offer still needs its own pairing.
+ * The held token pairing, or null once it has expired (it is dropped then, and the caller starts a fresh pairing).
+ * A pairing that already delivered its account's connection needs no more polling, so its expiry does not matter.
  */
-function takeInstallTokenPairing(cloudSyncOffer?: SetupCloudSyncOffer): InstallerOAuthPairing | null {
+function heldInstallTokenPairing(): InstallerOAuthPairing | null {
   const pairing = installTokenPairing;
-  if (!pairing || (!pairing.delivered && pairing.cloudSyncOffer !== cloudSyncOffer)) return null;
+  if (pairing && !pairing.delivered && pairing.expiresAt !== undefined
+    && Date.now() >= pairing.expiresAt - INSTALL_TOKEN_PAIRING_MARGIN_MS) {
+    installTokenPairing = null;
+    return null;
+  }
+  return pairing;
+}
+
+/**
+ * The token pairing for an On The Go sign-in, once, so a token install never starts a second browser sign-in. It
+ * serves as it is when the token already delivered the account's sync (or Pro) connection, or when it carries the
+ * offer asked for (none for the CMEM Pro checkout). A free account's pairing has no offer yet (the exchange runs
+ * before the setup page picks one), so a Cloud Sync offer is added to it on cmem.ai first (POST
+ * /api/installer/token/offer), and its new checkout URL is checked like a sign-in start's. Null when none is held, it
+ * expired, or the offer could not be added: the caller then starts a fresh pairing.
+ */
+async function takeInstallTokenPairing(cloudSyncOffer?: SetupCloudSyncOffer): Promise<InstallerOAuthPairing | null> {
+  const pairing = heldInstallTokenPairing();
+  if (!pairing) return null;
+  if (!pairing.delivered && pairing.cloudSyncOffer !== cloudSyncOffer) {
+    // An offer can be added once, never changed or taken away.
+    if (!cloudSyncOffer || pairing.cloudSyncOffer) return null;
+    const sentSetupFlowId = installTokenSetupFlowId();
+    let headers: Record<string, string>;
+    try {
+      headers = intentCredentialHeaders(readIntentCredentials());
+    } catch {
+      return null;
+    }
+    const added = await addInstallTokenOffer({
+      pairingId: pairing.pairingId,
+      secret: pairing.secret,
+      offer: cloudSyncOffer,
+      contract: CLOUD_SYNC_SETUP_CONTRACT,
+      ...(sentSetupFlowId ? { setupFlowId: sentSetupFlowId } : {}),
+      headers,
+    });
+    const withOffer = added.ok ? parseInstallerOAuthStartBody({
+      pairing_id: pairing.pairingId,
+      secret: pairing.secret,
+      user_code: pairing.userCode,
+      authorization_url: pairing.authorizationUrl,
+      checkout_url: added.body.checkout_url,
+      cloud_sync_offer: added.body.cloud_sync_offer,
+      cloud_sync_contract: added.body.cloud_sync_contract,
+    }, sentSetupFlowId, cloudSyncOffer) : null;
+    if (!withOffer) {
+      log.warn(`${added.ok ? 'cmem.ai sent an answer this installer does not understand.' : added.message} Cloud Sync starts its own sign-in.`);
+      return null;
+    }
+    pairing.checkoutUrl = withOffer.checkoutUrl;
+  }
   installTokenPairing = null;
   // A Pro account that picks Cloud Sync keeps sync and drops the hosted observer, as a browser pairing does.
   if (cloudSyncOffer) pairing.cloudSyncOffer = cloudSyncOffer;
   return pairing;
+}
+
+/** The setup id the token exchange sends (under consent), so an echo of it is recognised on every answer. */
+function installTokenSetupFlowId(): string | undefined {
+  const sent = installTokenExchangeFields().setup_flow_id;
+  return typeof sent === 'string' ? sent : undefined;
 }
 
 /** The sign-in start's install facts for the token exchange: install state, usage summary, and the setup id under consent. */
@@ -2773,13 +2838,15 @@ export async function connectWithInstallToken(
     log.warn(`${error instanceof Error ? error.message : String(error)} Signing in through the browser instead.`);
     return 'browser';
   }
-  const exchanged = await exchangeInstallToken({ token, deviceName: hostname(), headers, fields: installTokenExchangeFields() });
+  const fields = installTokenExchangeFields();
+  const exchanged = await exchangeInstallToken({ token, deviceName: hostname(), headers, fields });
   if (!exchanged.ok) {
     spinner?.stop(styleText('red', 'Could not use the install command.'));
     log.warn(`${exchanged.message} Signing in through the browser instead.`);
     return 'browser';
   }
-  const pairing = parseInstallerOAuthStartBody(exchanged.body);
+  // cmem.ai may echo the setup id it was sent on its URLs; recognise it, as startInstallerOAuthPairing does.
+  const pairing = parseInstallerOAuthStartBody(exchanged.body, typeof fields.setup_flow_id === 'string' ? fields.setup_flow_id : undefined);
   if (!pairing) {
     spinner?.stop(styleText('red', 'Could not use the install command.'));
     log.warn('cmem.ai sent an answer this installer does not understand. Signing in through the browser instead.');
@@ -3590,13 +3657,10 @@ function readSettingsSnapshot(): string {
 /** Exported for tests. */
 export async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudSyncOffer, shareWorkView?: true): Promise<InstallerOAuthPairing> {
   // `install --token` already signed in: use that pairing rather than a second browser sign-in when it can serve.
-  const tokenPairing = takeInstallTokenPairing(cloudSyncOffer);
+  const tokenPairing = await takeInstallTokenPairing(cloudSyncOffer);
   if (tokenPairing) {
     tokenPairing.shareWorkView = shareWorkView;
     return tokenPairing;
-  }
-  if (installTokenPairing && cloudSyncOffer) {
-    log.info('Your install command signed in before Cloud Sync was picked, so Cloud Sync starts its own sign-in.');
   }
   const spinner = isInteractive ? p.spinner() : null;
   const product = cloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro';
@@ -3704,30 +3768,6 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       options.providerSource = 'persisted';
     }
   }
-  // Numbers-only local usage summary for the sign-in start request, the token
-  // exchange and the summary lines below. Read before the worker is restarted;
-  // any failure omits it.
-  const usageSummary = await readUsageSummary({ dbPath: resolveDbPath(), bunPath: getBunPath() })
-    .catch(() => null);
-  setInstallerSignupContext({
-    installState: existsSync(join(marketplaceDirectory(), 'plugin', '.claude-plugin', 'plugin.json')) ? 'update' : 'fresh',
-    usageSummary,
-    webRef: options.webRef,
-  });
-  // `--token`: sign in from the one-time command before any provider or setup
-  // decision, so an account that already has sync arrives configured and the
-  // steps below see it the way they see an existing account.
-  if (options.installToken) {
-    // Only a provider named on the command line keeps a Pro account's hosted observer off; one read back from
-    // settings ('persisted') does not.
-    const outcome = await connectWithInstallToken(options.installToken, version, { keepProvider: options.providerSource === 'flag' });
-    if (outcome === 'cancelled') exitCancelledSignIn();
-    if (outcome === 'connected' && options.providerSource === 'persisted') {
-      // The hosted observer may have replaced the saved provider: the rest of the update keeps what is saved now.
-      const saved = readPersistedInstallerSettings().CLAUDE_MEM_PROVIDER;
-      if (isPersistedProvider(saved)) options.provider = saved;
-    }
-  }
   const resumeSetup = options.setup === 'resume';
   const defaultDeferredSetup = !isInteractive && !options.update && !options.provider && !options.ide && !options.noAutoStart
     && (!options.runtime || options.runtime === 'worker') && !isInstallRunByAutoUpdate();
@@ -3768,6 +3808,12 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   }
   log.info(segments.join(` ${dot} `));
 
+  // Numbers-only local usage summary for the sign-in start request, the token
+  // exchange and the block below. Read before the worker is restarted; any
+  // failure omits it.
+  const usageSummary = await readUsageSummary({ dbPath: resolveDbPath(), bunPath: getBunPath() })
+    .catch(() => null);
+  setInstallerSignupContext({ installState: alreadyInstalled ? 'update' : 'fresh', usageSummary, webRef: options.webRef });
   const usageLines = formatUsageSummaryLines(usageSummary);
   if (usageLines.length > 0) log.info(usageLines.join('\n'));
 
@@ -3822,6 +3868,31 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // exactly as they were. The strip prints one line per file it rewrites.
   // With CLAUDE_MEM_SKIP_SHELL_RC set, no shell file is rewritten: the alias is
   // reported and the person removes it.
+  // An unknown --ide stops the run below; check it now so the token is not spent first.
+  if (options.installToken && options.ide && !detectInstalledIDEs().some((i) => i.id === canonicalIntegrationId(options.ide!))) {
+    log.error(`Unknown agent for --ide: ${options.ide}`);
+    process.exit(1);
+  }
+  // `--token`: sign in from the one-time command after the intro and every check
+  // that can still stop the run (provider validation, --ide, the overwrite
+  // question), so a stopped run never spends the token. It still comes before
+  // any provider or setup decision, so an account that already has sync
+  // arrives configured and the steps below see it as an existing account.
+  if (options.installToken) {
+    // Only a provider named on the command line keeps a Pro account's hosted observer off; one read back from
+    // settings ('persisted') or defaulted by a non-interactive run ('default') does not.
+    const outcome = await connectWithInstallToken(options.installToken, version, { keepProvider: options.providerSource === 'flag' });
+    if (outcome === 'cancelled') exitCancelledSignIn();
+    if (outcome === 'connected' && (options.providerSource === 'persisted' || options.providerSource === 'default')) {
+      // The hosted observer may have replaced that provider: the rest of the run keeps what is saved now.
+      const saved = readPersistedInstallerSettings().CLAUDE_MEM_PROVIDER;
+      if (isPersistedProvider(saved) && saved !== options.provider) {
+        options.provider = saved;
+        options.providerSource = 'persisted';
+      }
+    }
+  }
+
   stripLegacyClaudeMemAliasUnlessSkipped({ warn: log.warn });
 
   let selectedIDEs: string[];
