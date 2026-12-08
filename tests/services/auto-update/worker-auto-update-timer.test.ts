@@ -696,7 +696,7 @@ describe('the long-running jobs the quiet check reads', () => {
     const finishBuild: Array<() => void> = [];
     const build = mock((name: string) => new Promise((resolve) => { finishBuild.push(() => resolve(corpusFile(name))); }));
     const routes = new CorpusRoutes(
-      { read: mock(() => corpusFile('existing')), write: mock(() => {}), list: mock(() => []), delete: mock(() => false) } as any,
+      { exists: (name: string) => name === 'existing', read: mock(() => corpusFile('existing')), write: mock(() => {}), list: mock(() => []), delete: mock(() => false) } as any,
       { build } as any,
       {} as any,
     );
