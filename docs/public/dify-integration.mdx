@@ -10,7 +10,7 @@ This example makes one explicit save. It does not capture Dify conversations or 
 
 ## Connect
 
-Use a self-hosted Dify workspace where you can import workflows, and a Claude-Mem Server project with a known saved observation. The local Claude-Mem worker uses different routes. Create a server key scoped to that project with `memories:read` and `memories:write`. You need access to both deployments and the project. A CMEM Pro account is optional and is not used by this example.
+Use a self-hosted Dify workspace where you can import workflows, and a Claude-Mem Server project with a known saved observation. This workflow needs Claude-Mem Server (the PostgreSQL runtime). The local worker answers `/v1/search` in a different shape, so the workflow stops at the recall step. Create a server key scoped to that project with `memories:read` and `memories:write`. You need access to both deployments and the project. A CMEM Pro account is optional and is not used by this example.
 
 In Dify Studio, select **Import DSL File** and import `examples/dify/memory.workflow.yml`. Open the workflow's environment variables and enter:
 

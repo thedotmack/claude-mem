@@ -279,7 +279,10 @@ workflow:
           def main(status: int, body: str, project_id: str, observation_id: str) -> dict:
               if status != 200:
                   raise ValueError(f"Claude-Mem search failed (HTTP {status}).")
-              for row in json.loads(body)["observations"]:
+              rows = json.loads(body).get("observations")
+              if rows is None:
+                  raise ValueError("This URL is not a Claude-Mem Server (no observations in the search response). Point CLAUDE_MEM_BASE_URL at the server, not the local worker.")
+              for row in rows:
                   if row["projectId"] == project_id.strip() and row["id"] == observation_id.strip():
                       return {"observation": row["content"]}
               raise ValueError("The requested observation was not returned for this project. Nothing was saved.")
