@@ -7,7 +7,7 @@ description: "Keep content out of automatic capture with privacy tags"
 
 ## Overview
 
-Use `<private>` tags to mark content you don't want claude-mem's automatic capture to persist in its observation database. This gives you fine-grained control over what gets remembered across sessions. Explicit saves are different: they keep the text as sent. See [Explicit saves](#explicit-saves).
+Use `<private>` tags to mark content you don't want claude-mem's automatic capture to persist in its observation database. This gives you fine-grained control over what gets remembered across sessions. Explicit saves are different: on the local worker (the default runtime), they keep the text as sent. See [Explicit saves](#explicit-saves).
 
 ## How It Works
 
@@ -95,7 +95,7 @@ The `<private>` tag filters content from automatic capture:
 
 ### Explicit Saves
 
-An explicit save stores the text you submit as sent, including `<private>` blocks. The tags do not filter an explicit save. This applies to:
+On the local worker (the default runtime), an explicit save stores the text you submit as sent, including `<private>` blocks. The tags do not filter an explicit save. This applies to:
 
 - MCP `save_memory`
 - `POST /api/memory/save`
@@ -105,11 +105,13 @@ An explicit save stores the text you submit as sent, including `<private>` block
 
 A `<private>` block in an explicit save stays with the saved record. Saved observations can appear in search results, and saved records can be carried by existing Cloud Sync or export settings. If content must not be stored at all, do not send it in an explicit save; `<private>` tags do not remove it.
 
+The server runtime (`CLAUDE_MEM_RUNTIME=server`) strips memory tags from explicitly saved memory items.
+
 ### What Doesn't Get Filtered
 
 - Session summaries (generated from non-private observations only)
 - Claude's responses (not captured by claude-mem)
-- Explicit saves ([listed above](#explicit-saves))
+- Explicit saves on the local worker ([listed above](#explicit-saves))
 
 ## Examples
 
@@ -176,7 +178,7 @@ The `<private>` tag uses an **edge processing pattern**:
 
 **Tag Stripping Scope**: The implementation strips tags from the *serialized JSON representations* of tool inputs and tool responses, not from the original user prompt text in the conversation UI. The user prompt text you type is stored in a separate table (user_prompts) where tags are also stripped before storage.
 
-For automatic capture, this design keeps private content out of the database, search indices and memory agent. Explicit saves do not pass through this filter and keep the text as sent.
+For automatic capture, this design keeps private content out of the database, search indices and memory agent. On the local worker, explicit saves do not pass through this filter and keep the text as sent.
 
 ## Related Features
 
