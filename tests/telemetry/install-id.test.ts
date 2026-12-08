@@ -11,6 +11,7 @@ import {
   getOrCreateInstallId,
   getTelemetryConfigPath,
   installIdForEvents,
+  installIdForSignIn,
   installIdLinkAllowed,
   loadTelemetryConfig,
   readInstallId,
@@ -182,6 +183,20 @@ describe('install_id in the sign-in start request', () => {
     // Version 1 is not enough either.
     writeFileSync(getTelemetryConfigPath(), JSON.stringify({ enabled: true, installId: '7f3c2a10-1b2c-4d3e-8f40-5a6b7c8d9e0f', decidedAt: '', accountLink: { version: 1, at: '2026-01-01' } }));
     expect(installIdConsentGiven()).toBe(false);
+  });
+
+  it('installIdForSignIn (for every sign-in body, incl. the token exchange) follows the same rule', () => {
+    expect(installIdForSignIn()).toBeNull();
+    agreeToLink();
+    expect(installIdForSignIn()).toBe(getOrCreateInstallId());
+    process.env.CLAUDE_MEM_TELEMETRY = 'off';
+    expect(installIdForSignIn()).toBeNull();
+    process.env.CLAUDE_MEM_TELEMETRY = 'on';
+    mkdirSync(`${getTelemetryConfigPath()}.lock`);
+    unlinkSync(getTelemetryConfigPath());
+    expect(installIdForSignIn()).toBeNull(); // never throws
+    rmSync(`${getTelemetryConfigPath()}.lock`, { recursive: true, force: true });
+    expect(INSTALL_SOURCE).toContain('installId: installIdForSignIn() ?? undefined,');
   });
 
   it('keeps the account link when other writers update telemetry.json', () => {

@@ -280,6 +280,21 @@ export function installIdForEvents(): string | null {
 }
 
 /**
+ * The install id to put in a sign-in request body (OAuth start, and the
+ * web-first token exchange), or null. Only with account-link consent
+ * (installIdLinkAllowed); never throws. Every sign-in body that can link the
+ * install to a cmem.ai account must get the id from here.
+ */
+export function installIdForSignIn(env: NodeJS.ProcessEnv = process.env): string | null {
+  try {
+    if (!installIdLinkAllowed(env, loadTelemetryConfig())) return null;
+  } catch {
+    return null;
+  }
+  return installIdForEvents();
+}
+
+/**
  * The saved install id, or null. Read-only: never creates an id or writes
  * telemetry.json, for paths that must not (exception autocapture).
  */
