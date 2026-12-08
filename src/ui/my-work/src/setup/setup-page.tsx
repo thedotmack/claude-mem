@@ -270,7 +270,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     const open = next === 'checkout'
     telemetry.action('choose_memory', { branch, branch_confirmed: false }, offer)
     try {
-      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(open ? { shareWorkView: true } : {}), ...(cloudSync ? { cloudSync } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer, cloudSync))
+      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(open ? { shareWorkView: true } : {}), ...(cloudSync ? { cloudSync, ...(data.cloudSyncSource ? { cloudSyncSource: data.cloudSyncSource } : {}) } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer, cloudSync))
       if (!success) return
       const committed = { branch, branch_confirmed: true }
       setBranchConfirmed(true)
@@ -328,7 +328,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     await handOff(async () => {
       await source.resume()
       const offer = setupCloudSyncOffer(flow)
-      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}), ...(data.choice?.cloudSync ? { cloudSync: data.choice.cloudSync } : {}) }, !!offer && !flow.alreadyPro)
+      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}), ...(data.choice?.cloudSync ? { cloudSync: data.choice.cloudSync, ...(data.choice.cloudSyncSource ? { cloudSyncSource: data.choice.cloudSyncSource } : {}) } : {}) }, !!offer && !flow.alreadyPro)
     }, 'choice_failed', 'Couldn’t restart setup.')
     setRetryingSetup(false)
   }

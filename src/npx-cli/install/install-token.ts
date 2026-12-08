@@ -238,14 +238,11 @@ export const INSTALL_TOKEN_CONFIRM_MESSAGES: Record<InstallTokenConfirmFailure, 
   timeout: 'cmem.ai did not answer in time to confirm the account.',
 };
 
+/** `body`: cmem.ai's answer, which carries the browser links (authorization_url, checkout_url) the exchange withholds. */
 export type InstallTokenConfirm =
-  | { ok: true; entitled: boolean }
+  | { ok: true; entitled: boolean; body: Record<string, unknown> }
   | { ok: false; failure: InstallTokenConfirmFailure; message: string };
 
-/**
- * POST the pairing id and secret (and the same install credential headers as the exchange) after the yes. Never
- * throws. Only this approves the pairing on cmem.ai; nothing is delivered to the poll before it.
- */
 /** How the account was confirmed: the person answered the question, or `--account` named it (cmem.ai records which). */
 export const INSTALL_TOKEN_CONFIRMED_BY = ['interactive', 'flag'] as const;
 export type InstallTokenConfirmedBy = (typeof INSTALL_TOKEN_CONFIRMED_BY)[number];
@@ -260,7 +257,7 @@ export function installAccountMatches(named: string | undefined, account: Instal
  * 'interactive'); a run that cannot ask refuses, because the `--account` is missing or names another account.
  */
 export function installTokenConfirmStep(named: string | undefined, account: InstallerAccount, interactive: boolean):
-  'flag' | 'ask' | NonInteractiveAccountRefusal {
+  Extract<InstallTokenConfirmedBy, 'flag'> | 'ask' | NonInteractiveAccountRefusal {
   if (installAccountMatches(named, account)) return 'flag';
   if (interactive) return 'ask';
   return named?.trim() ? 'mismatch' : 'missing';
@@ -278,10 +275,24 @@ export const NON_INTERACTIVE_ACCOUNT_HELP: Record<NonInteractiveAccountRefusal, 
     + 'or run it in a terminal to answer the question.',
 };
 
+/**
+ * Before a second (browser) sign-in in a run whose install command already linked this computer to `shown`: the
+ * browser must sign in with that same account.
+ */
+export function installTokenLinkedHelp(shown: string): string {
+  return `This computer is already linked to ${shown} by your install command. Sign in with that same account in the browser; another account will be refused.`;
+}
+
+/**
+ * POST the pairing id and secret (and the same install credential headers as the exchange) after the yes. Never
+ * throws. Only this approves the pairing on cmem.ai; nothing is delivered to the poll before it.
+ */
 export async function confirmInstallToken(input: {
   pairingId: string;
   secret: string;
   confirmedBy: InstallTokenConfirmedBy;
+  /** The install facts (install_state, usage_summary): cmem.ai records them only at the confirm. */
+  fields?: Record<string, unknown>;
   /** With 'flag': the `--account` given, which cmem.ai checks against the pairing's account. */
   account?: string;
   setupFlowId?: string;
@@ -297,6 +308,7 @@ export async function confirmInstallToken(input: {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...input.headers },
       body: JSON.stringify({
+        ...input.fields,
         pairing_id: input.pairingId,
         secret: input.secret,
         confirmed_by: input.confirmedBy,
@@ -307,7 +319,7 @@ export async function confirmInstallToken(input: {
     });
     const body: unknown = await response.json().catch(() => null);
     const fields = body && typeof body === 'object' ? body as Record<string, unknown> : {};
-    if (response.ok && fields.status === 'approved') return { ok: true, entitled: fields.entitled === true };
+    if (response.ok && fields.status === 'approved') return { ok: true, entitled: fields.entitled === true, body: fields };
     if (response.status === 409 && fields.reason === 'wrong_account') return failed('wrong_account');
     if (response.status === 409 && fields.reason === 'account_mismatch') return failed('account_mismatch');
     if (response.status === 409) return failed('not_available');

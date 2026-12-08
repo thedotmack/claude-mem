@@ -7,7 +7,7 @@ import { resolveDataDir } from './paths.js';
 import { randomUUID } from 'node:crypto';
 import type { SetupInstallState } from './setup-install.js';
 import {
-  isSetupId, type CloudSyncKeepDecision, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
+  isSetupId, type CloudSyncKeepDecision, type CloudSyncSource, type SetupBranch, type SetupCheckoutState, type SetupCloudSyncOffer, type SetupInstallerStage, type SetupMemoryBilling,
   type SetupStatus, type SetupTelemetryContext,
 } from './setup-funnel.js';
 
@@ -22,6 +22,8 @@ export interface SetupChoice {
   shareWorkView?: true;
   /** At Home with Cloud Sync on: the answer to "Keep Cloud Sync on?". Absent when the page did not ask. */
   cloudSync?: CloudSyncKeepDecision;
+  /** With `cloudSync`: where the page saw sync coming from (the worker's cloudSyncSource) when it asked. */
+  cloudSyncSource?: CloudSyncSource;
   chosenAt: string;
 }
 export interface SetupInstallerReport { stage: SetupInstallerStage; error: string | null; updatedAt: string }
@@ -60,6 +62,8 @@ export interface SetupStateView extends Omit<SetupStateFile, 'checkout'> {
   alreadyPro: boolean;
   /** Cloud Sync is connected on this machine (hasCloudSyncConnection): At Home asks whether to keep it. Older workers do not send it. */
   cloudSyncOn?: boolean;
+  /** Where the worker sees Cloud Sync coming from (cloudSyncSource); the page sends it back with its answer. */
+  cloudSyncSource?: CloudSyncSource;
   /**
    * The observer already writes memories on cmem.ai (hasHostedObserver), the hosted half of `alreadyPro`. Work View's
    * hosted offer leaves these people out. Older workers do not send it.
@@ -195,8 +199,7 @@ export function hasCloudSyncConnection(settings: Record<string, unknown>): boole
  * An environment variable that supplies only part of the connection is 'settings': blanking the file's keys still
  * ends it. The worker's setup state and the installer's "Keep Cloud Sync on?" both use this.
  */
-export const CLOUD_SYNC_SOURCES = ['off', 'settings', 'env'] as const;
-export type CloudSyncSource = (typeof CLOUD_SYNC_SOURCES)[number];
+export { CLOUD_SYNC_SOURCES, type CloudSyncSource } from './setup-funnel.js';
 
 export function cloudSyncSource(fileSettings: Record<string, unknown>, env: Record<string, string | undefined> = process.env): CloudSyncSource {
   const effective: Record<string, unknown> = { ...fileSettings };
@@ -205,6 +208,15 @@ export function cloudSyncSource(fileSettings: Record<string, unknown>, env: Reco
   const envAlone: Record<string, unknown> = {};
   for (const key of CLOUD_SYNC_CONNECTION_KEYS) envAlone[key] = env[key] ?? '';
   return hasCloudSyncConnection(envAlone) ? 'env' : 'settings';
+}
+
+/**
+ * Where to turn Cloud Sync off after At Home's "Turn off Cloud Sync": the installer's own reading, unless the setup
+ * page saw a different (on) source in the worker, which is the process that syncs. 'off' here means the page asked
+ * but neither this installer's settings nor its environment hold sync: it is probably in the worker's environment.
+ */
+export function cloudSyncTurnOffSource(installer: CloudSyncSource, page: CloudSyncSource | undefined): CloudSyncSource {
+  return page && page !== 'off' && page !== installer ? page : installer;
 }
 
 /** CMEM Pro observer on the cmem.ai gateway, or a configured cloud sync connection. */

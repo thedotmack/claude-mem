@@ -332,7 +332,7 @@ describe('setup state endpoints', () => {
 
   it('start pending on a machine that never finished setup, with nothing pre-selected', async () => {
     await start();
-    expect(await state()).toEqual({ status: 'pending', choice: null, installer: null, checkout: null, tools: null, completedAt: null, alreadyPro: false, cloudSyncOn: false, hostedObserver: false, history: { projects: 0, sessions: 0, observations: 0 }, memorySynced: false, historyImport: null, backgroundWorkRunning: [] });
+    expect(await state()).toEqual({ status: 'pending', choice: null, installer: null, checkout: null, tools: null, completedAt: null, alreadyPro: false, cloudSyncOn: false, cloudSyncSource: 'off', hostedObserver: false, history: { projects: 0, sessions: 0, observations: 0 }, memorySynced: false, historyImport: null, backgroundWorkRunning: [] });
     expect(existsSync(statePath)).toBe(false);
   });
 
@@ -510,6 +510,20 @@ describe('setup state endpoints', () => {
     expect((await post('/api/setup/choice', home)).status).toBe(200);
     // Dropping it is a different choice, which the worker refuses for this run.
     expect((await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' })).status).toBe(409);
+  });
+
+  it('report where Cloud Sync comes from, and keep the source the page saw with its answer', async () => {
+    writeFileSync(settingsPath, JSON.stringify({ env: {
+      CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'token', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user', CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://hub.example',
+    } }));
+    await start();
+    expect((await state()).cloudSyncSource).toBe('settings');
+    await post('/api/setup/installer', { stage: 'waiting-for-choice' });
+    // The source goes only with an answer to "Keep Cloud Sync on?", and only a known one.
+    expect((await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing', cloudSyncSource: 'env' })).status).toBe(400);
+    expect((await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing', cloudSync: 'turn-off', cloudSyncSource: 'elsewhere' })).status).toBe(400);
+    expect((await post('/api/setup/choice', { branch: 'home', memoryBilling: 'existing', cloudSync: 'turn-off', cloudSyncSource: 'env' })).status).toBe(200);
+    expect((await state()).choice).toMatchObject({ branch: 'home', cloudSync: 'turn-off', cloudSyncSource: 'env' });
   });
 
   it('defaults own-provider Cloud Sync to monthly, persists annual, and locks the chosen offer', async () => {

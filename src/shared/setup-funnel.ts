@@ -67,12 +67,29 @@ export const CLOUD_SYNC_KEEP_LABELS: Record<CloudSyncKeepDecision, string> = {
   keep: 'Keep syncing',
   'turn-off': 'Turn off Cloud Sync',
 };
+/** Where Cloud Sync comes from (cloudSyncSource in setup-state.ts says how it is worked out). */
+export const CLOUD_SYNC_SOURCES = ['off', 'settings', 'env'] as const;
+export type CloudSyncSource = (typeof CLOUD_SYNC_SOURCES)[number];
+export function isCloudSyncSource(value: unknown): value is CloudSyncSource {
+  return (CLOUD_SYNC_SOURCES as readonly unknown[]).includes(value);
+}
+
 /**
- * Printed instead when environment variables supply Cloud Sync (cloudSyncSource 'env'): settings.json cannot turn it
- * off, so the installer does not claim it did. `turnOffAsked`: the person chose "Turn off Cloud Sync".
+ * Printed instead of turning sync off when settings.json cannot: 'kept' and 'turn-off' when environment variables
+ * supply Cloud Sync (cloudSyncSource 'env'); 'worker-env' when the setup page saw sync on but this installer's own
+ * environment and settings do not, so it is most likely set in the worker's environment. One definition per case.
  */
+export const CLOUD_SYNC_ENV_CASES = ['kept', 'turn-off', 'worker-env'] as const;
+export type CloudSyncEnvCase = (typeof CLOUD_SYNC_ENV_CASES)[number];
+const CLOUD_SYNC_ENV_VARS = 'CLAUDE_MEM_CLOUD_SYNC_TOKEN, CLAUDE_MEM_CLOUD_SYNC_USER_ID, CLAUDE_MEM_CLOUD_SYNC_HUB_URL';
+export const CLOUD_SYNC_ENV_NOTES: Record<CloudSyncEnvCase, string> = {
+  kept: `Cloud Sync stays on; it comes from environment variables (${CLOUD_SYNC_ENV_VARS}). To turn it off, unset them where they are set, then run npx claude-mem restart.`,
+  'turn-off': `Cloud Sync is still on: it comes from environment variables (${CLOUD_SYNC_ENV_VARS}). To turn it off, unset them where they are set, then run npx claude-mem restart.`,
+  'worker-env': `Cloud Sync may still be on: the setup page saw it on, but this installer does not, so it is probably set in the worker's environment (${CLOUD_SYNC_ENV_VARS}). To turn it off, unset them where the worker is started (its shell profile or service definition), then run npx claude-mem restart.`,
+};
+/** `turnOffAsked`: the person chose "Turn off Cloud Sync". */
 export function cloudSyncEnvNote(turnOffAsked: boolean): string {
-  return `${turnOffAsked ? 'Cloud Sync is still on: it' : 'Cloud Sync stays on; it'} comes from environment variables (CLAUDE_MEM_CLOUD_SYNC_TOKEN, CLAUDE_MEM_CLOUD_SYNC_USER_ID, CLAUDE_MEM_CLOUD_SYNC_HUB_URL). To turn it off, unset them where they are set, then run npx claude-mem restart.`;
+  return CLOUD_SYNC_ENV_NOTES[turnOffAsked ? 'turn-off' : 'kept'];
 }
 
 /**

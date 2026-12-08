@@ -171,6 +171,11 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     console.error('That --token is not a valid install command token. Copy the whole command again from https://cmem.ai/connect.');
     process.exit(1);
   }
+  // A deferred setup would need the one-time token kept until later; it is spent in this run instead.
+  if (installToken && setup === 'defer') {
+    console.error('--token cannot be used with --setup defer: the install command connects this computer now. Run it without --setup defer.');
+    process.exit(1);
+  }
   // `--account <email>`: the account the --token command is for. An agent shell
   // connects only when it matches the token's account (cmem.ai/connect puts it
   // in the command); in a terminal a match skips the question.
