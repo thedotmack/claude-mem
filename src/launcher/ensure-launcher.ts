@@ -43,23 +43,34 @@
  *   runtime-skills.ts that claude-mem reads at runtime), or failed. When
  *   another notice is printed too, both share the one systemMessage, one per
  *   line, so stdout stays a single JSON object.
+ * - Also prints that one object when re-applying
+ *   CLAUDE_MEM_HOOKS_MODULE_DISABLED (hooks-module-selection.ts) changed the
+ *   installed hooks.json, or could not, sharing the one systemMessage the same way.
  * - Never exits non-zero. Diagnostics go to stderr, which for an exit-0 hook
  *   "goes to the debug log only, never the transcript" (same page).
  * - Fast when current: one `claude-mem --version` spawn plus the POSIX rc-file
  *   read and a PATH walk (no spawn), one small JSON read for the auto-update
  *   state (the install-shape checks run only for an attempt whose supervisor
  *   is gone), one settings.json read for the skill selection (the install
- *   checks and the lock run only when a skill is or was disabled), no Bun
- *   lookup and no PowerShell spawn.
+ *   checks and the lock run only when a skill is or was disabled), one
+ *   settings.json and one hooks.json read for the hooks module selection (the
+ *   install checks run only when hooks.json must change), no Bun lookup and no
+ *   PowerShell spawn.
  * - Runs under plain `node`, so it imports only the light launcher modules,
  *   the installer's Bun discovery (tool-path.ts), the data-dir rule
  *   (data-dir.ts), Claude Code's install locations
  *   (claude-code-plugin-paths.ts), the install-shape checks, the
  *   auto-update state file's reader, and the skill selection
  *   (skill-selection.ts, with runtime-skills.ts, settings-document-shape.ts
- *   and atomic-json.ts), never the worker.
+ *   and atomic-json.ts) with the hooks module selection
+ *   (hooks-module-selection.ts), never the worker.
  */
 import { applyConfiguredSkillSelection, skillSelectionFailureMessage } from '../shared/skill-selection.js';
+import {
+  applyConfiguredHooksModuleSelection,
+  HOOKS_MODULE_SELECTION_RESTART_NOTICE,
+  hooksModuleSelectionFailureMessage,
+} from '../shared/hooks-module-selection.js';
 import { spawnSync } from 'child_process';
 import { closeSync, existsSync, openSync, readFileSync, realpathSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
@@ -318,6 +329,18 @@ try {
   skillSelectionNotice = skillSelectionFailureMessage(error);
 }
 
+// Same reconciliation for CLAUDE_MEM_HOOKS_MODULE_DISABLED: a marketplace
+// update brings a fresh hooks.json that lists the module again. Claude Code
+// read hooks.json before this hook ran, so a change applies after a restart.
+let hooksModuleSelectionNotice: string | null = null;
+try {
+  if (process.env.CLAUDE_PLUGIN_ROOT && applyConfiguredHooksModuleSelection(process.env.CLAUDE_PLUGIN_ROOT) !== 'unchanged') {
+    hooksModuleSelectionNotice = HOOKS_MODULE_SELECTION_RESTART_NOTICE;
+  }
+} catch (error) {
+  hooksModuleSelectionNotice = hooksModuleSelectionFailureMessage(error);
+}
+
 let failure: EnsureLauncherFailure | null;
 try {
   failure = runEnsureLauncher();
@@ -338,6 +361,6 @@ try {
 }
 if (failure !== null) writeStderrLine(failure.reason);
 const systemMessage = autoUpdateNotice ?? (failure === null ? null : launcherFailureMessage(failure));
-const notices = [systemMessage, skillSelectionNotice].filter(Boolean);
+const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice].filter(Boolean);
 if (notices.length) printUserVisibleSystemMessage(notices.join('\n'));
 process.exit(0);

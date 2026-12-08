@@ -107,6 +107,39 @@ folders are refused. Concurrent sessions serialize changes with the empty
 change, close the other sessions, inspect the installed tree, remove that empty
 lock directory, and restart to finish applying the saved selection.
 
+### Turn off the Claude Code hooks module
+
+claude-mem's Claude Code plugin loads a hooks module (`hooks/hooks-module.js`)
+that draws the session-start card and runs auto-clear. On Team and Enterprise
+accounts, Claude Code's security default passes two of the module's handlers by and prints
+`its classic.SessionStart hook was skipped` and the same line for `session.append`
+at every session start (see [Hook architecture](/hooks-architecture)). To stop
+loading the module, and with it those two lines, set:
+
+```json
+{
+  "CLAUDE_MEM_HOOKS_MODULE_DISABLED": "true"
+}
+```
+
+`true` and `false` are accepted, as strings (case and surrounding spaces are
+ignored) or JSON booleans; the default is `false`. The environment variable of the same name overrides the file, and an empty
+value counts as `false`. The SessionStart hook applies the setting at each session
+start, including the first one after an install, update or repair: it drops
+`./hooks-module.js` from the `modules` list of the installed `hooks/hooks.json`, and
+puts it back as the first entry when you set it to `false`, so it replaces editing the installed
+`hooks.json` by hand: an entry removed that way comes back while the setting is
+`false`. The published package and the source
+checkout keep the module. When the hook reports that the selection changed, restart
+Claude Code, because it reads `hooks.json` when it starts. After an install or
+update, that first session can still show the two lines once, together with the
+restart notice.
+
+With the module off you lose the session-start card and auto-clear. Capture,
+search, the command hooks and the plain-text context at session start work as
+before. An invalid value leaves `hooks.json` unchanged and is reported; the session
+starts as usual.
+
 ### Core Settings
 
 | Setting                       | Default                         | Description                           |
