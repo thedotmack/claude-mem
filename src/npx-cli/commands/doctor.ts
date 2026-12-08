@@ -999,6 +999,8 @@ export interface OpenAICompatCheckStatus {
   model?: string;
   /** Active named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES, when one resolved. */
   profileName?: string;
+  /** Aggregated parser or selector warning when the primary profile did not resolve cleanly. */
+  profileWarning?: string;
 }
 
 export interface DoctorOpenRouterCheckState {
@@ -1244,17 +1246,18 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
 
   if (provider === 'openai-compatible') {
     const compat = options.openaiCompat;
+    const profileWarning = compat?.profileWarning ? `\n${compat.profileWarning}` : '';
     if (!compat || !compat.hasEndpoint) {
       return {
         name,
         status: 'warn',
-        detail: 'openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)',
+        detail: `openai-compatible configured, but no endpoint URL or preset is set (set CLAUDE_MEM_OPENAI_COMPAT_BASE_URL or CLAUDE_MEM_OPENAI_COMPAT_PRESET in settings.json)${profileWarning}`,
         required: false,
       };
     }
-    const missingKeyDetail = compat.keyWithheld
+    const missingKeyDetail = (compat.keyWithheld
       ? 'openai-compatible configured, but the configured cm_pro_ key was withheld by the cmem.ai key lock (a cm_pro_ key cannot be sent to a third-party openai-compatible endpoint; set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)'
-      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)';
+      : 'openai-compatible configured, but required API key is missing (set CLAUDE_MEM_OPENAI_COMPAT_API_KEY in settings.json or OPENAI_COMPAT_API_KEY in .env)') + profileWarning;
     if (!compat.hasModel) {
       // `none` removes only implicit defaults. A usable host id is still sent
       // by the worker, but not without the endpoint's credentials.
@@ -1265,16 +1268,16 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
         return {
           name,
           status: 'ok',
-          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)`,
+          detail: `openai-compatible (${compat.hostServedModel} via ${compat.endpointUrl || 'configured endpoint'}, from the host model)${profileWarning}`,
           required: false,
         };
       }
       return {
         name,
         status: 'warn',
-        detail: compat.defaultDisabled
+        detail: (compat.defaultDisabled
           ? 'openai-compatible configured, but CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL=none disables the implicit default; the provider stays selected and stops without sending (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json to capture with this endpoint)'
-          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)',
+          : 'openai-compatible configured, but no model is configured (set CLAUDE_MEM_OPENAI_COMPAT_MODEL in settings.json)') + profileWarning,
         required: false,
       };
     }
@@ -1284,9 +1287,9 @@ export function observerProviderCheck(options: ObserverProviderCheckOptions): Ch
     return {
       name,
       status: 'ok',
-      detail: compat.profileName
+      detail: (compat.profileName
         ? `openai-compatible (profile: ${compat.profileName}, ${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`
-        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`,
+        : `openai-compatible (${compat.model} via ${compat.endpointUrl || 'configured endpoint'})`) + profileWarning,
       required: false,
     };
   }
@@ -1651,6 +1654,7 @@ export async function runDoctorCommand(): Promise<void> {
       ...(compatEffective.fromProfile && compatEffective.profileName
         ? { profileName: compatEffective.profileName }
         : {}),
+      ...(compatEffective.warning ? { profileWarning: compatEffective.warning } : {}),
     },
   }));
 
