@@ -15,6 +15,6 @@
     "cloud-sync",
     "mcp"
   ],
-  "logo": "assets/claude-mem-logo-mark.svg",
+  "logo": "assets/claude-mem-connector-512.png",
   "mcpServers": "mcp.json"
 }

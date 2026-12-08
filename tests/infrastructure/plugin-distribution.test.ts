@@ -323,7 +323,9 @@ describe('Plugin Distribution - Cursor Marketplace', () => {
 
     expect(manifest.name).toBe(entry.name);
     const logo = readFileSync(path.join(projectRoot, entry.source, manifest.logo));
-    expect(logo.equals(readFileSync(path.join(projectRoot, 'docs/public/claude-mem-logo-mark.svg')))).toBe(true);
+    // Cursor's publisher form takes a square PNG or SVG. Inspect the PNG signature and IHDR dimensions.
+    expect(logo.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect([logo.readUInt32BE(16), logo.readUInt32BE(20)]).toEqual([512, 512]);
     expect(readJson(path.join(entry.source, manifest.mcpServers))).toEqual({
       mcpServers: { 'Claude-Mem': { url: 'https://cmem.ai/api/mcp' } },
     });

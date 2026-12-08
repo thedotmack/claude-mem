@@ -168,11 +168,6 @@ function main() {
   writeJson(openClawPluginPath, syncVersionOnly(openClawPlugin, pkg));
   cursorPluginPaths.forEach((filePath, index) => writeJson(filePath, syncCursorPlugin(cursorPlugins[index], pkg)));
 
-  fs.copyFileSync(
-    path.join(rootDir, 'docs', 'public', 'claude-mem-logo-mark.svg'),
-    path.join(rootDir, 'claude-mem-cloud', 'assets', 'claude-mem-logo-mark.svg'),
-  );
-
   console.log('✓ Synced plugin manifests from package.json');
 }
 
