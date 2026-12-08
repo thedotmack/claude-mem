@@ -321,7 +321,11 @@ describe('Plugin Distribution - Cursor Marketplace', () => {
     const entry = marketplace.plugins.find((plugin: { name: string }) => plugin.name === 'claude-mem-cloud');
     const manifest = readJson(path.join(entry.source, '.cursor-plugin/plugin.json'));
 
-    expect(manifest.name).toBe(entry.name);
+    expect(manifest).toMatchObject({
+      name: entry.name,
+      displayName: 'Claude-Mem',
+      publisher: 'CMEM, Inc.',
+    });
     const logo = readFileSync(path.join(projectRoot, entry.source, manifest.logo));
     // Cursor's publisher form takes a square PNG or SVG. Inspect the PNG signature and IHDR dimensions.
     expect(logo.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
