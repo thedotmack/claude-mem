@@ -567,6 +567,13 @@ export class HookSpool {
         // Ingest's verdict: this entry can never succeed (it was not handed
         // off — no marker was written). Retire it the way the retry window
         // does, to expired/, never silently deleted.
+        if (file.entry.kind === 'session_end') {
+          // A session_end holds only the session id and platform: nothing
+          // worth keeping once the init race is over.
+          if (await this.dropStaleSessionEnd(file)) expired++;
+          else retained++;
+          continue;
+        }
         if (await this.expireIfPastWindow(file, HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS, 'unknown-session grace window')) {
           expired++;
         } else {
@@ -652,6 +659,30 @@ export class HookSpool {
         error instanceof Error ? error : new Error(String(error)));
     }
     return false;
+  }
+
+  /**
+   * Deletes a `session_end` for a never-registered session once past the
+   * unknown-session grace window, with a debug log. True when the file is gone.
+   */
+  private async dropStaleSessionEnd(file: HookSpoolFile): Promise<boolean> {
+    const ageMs = Date.now() - file.entry.enqueuedAtEpochMs;
+    if (ageMs <= HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS) return false;
+    try {
+      await unlink(file.path);
+    } catch (error) {
+      // ENOENT: a concurrent drain (another worker process) already removed it.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      logger.warn('HOOK', 'Stale session_end for an unknown session could not be removed; keeping it', { file: file.filename },
+        error instanceof Error ? error : new Error(String(error)));
+      return false;
+    }
+    logger.debug('HOOK', 'Dropped session_end for a session that never started', {
+      contentSessionId: file.entry.payload.contentSessionId,
+      ageMinutes: Math.round(ageMs / 60_000),
+      file: file.filename,
+    });
+    return true;
   }
 
   /**

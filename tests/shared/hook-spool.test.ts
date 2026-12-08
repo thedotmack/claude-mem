@@ -231,6 +231,24 @@ describe('HookSpool', () => {
     expect(errorSpy.mock.calls[0][1]).toBe('Quarantined corrupt hook spool entry');
   });
 
+  it('drops a stale unknown-session session_end quietly but still moves a stale summarize to expired/', async () => {
+    const spool = new HookSpool();
+    const stale = Date.now() - 10 * 60_000;
+    const endPath = spool.enqueue('session_end', { contentSessionId: 'never-started', platformSource: 'claude' }, stale);
+    const summarizePath = spool.enqueue('summarize', { contentSessionId: 'never-started-2', platformSource: 'claude', lastAssistantMessage: 'done' }, stale + 1);
+    const recentEndPath = spool.enqueue('session_end', { contentSessionId: 'just-ended', platformSource: 'claude' }, Date.now() - 1_000);
+
+    const result = await spool.drain(() => 'expired');
+
+    expect(result).toEqual({ drained: 0, retained: 1, quarantined: 0, expired: 2 });
+    expect(existsSync(endPath)).toBe(false);
+    expect(existsSync(recentEndPath)).toBe(true);
+    expect(readdirSync(spool.expiredDirectory)).toEqual([basename(summarizePath)]);
+    const errorCalls = loggerSpies[3].mock.calls;
+    expect(errorCalls).toHaveLength(1);
+    expect(errorCalls[0][2]).toMatchObject({ kind: 'summarize' });
+  });
+
   it('skips a past-window entry a concurrent drain already moved, without an error log', async () => {
     const spool = new HookSpool();
     const entryPath = spool.enqueue('session_end', { contentSessionId: 'never-known', platformSource: 'claude' }, Date.now() - HOOK_SPOOL_RETRY_WINDOW_MS - 60_000);
