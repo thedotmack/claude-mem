@@ -42,7 +42,8 @@ export async function captureCliEvent(
     // The random install id rides on every event as a plain property, so the
     // onboarding funnel (install → sign-in → approval → connected → paid) can
     // be joined per install without giving profile-less events a person.
-    // Cached after the first read; null (left out) if telemetry.json is locked or read-only.
+    // Read once per event and reused as the person distinct_id below, so the
+    // two always match; null (left out) if telemetry.json is locked or read-only.
     const installId = installIdForEvents();
     const installIdProps = installId ? { install_id: installId } : {};
     if (!opts?.bypassVolume) {

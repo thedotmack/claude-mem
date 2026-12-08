@@ -1,24 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'fs';
+import { randomUUID } from 'crypto';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { postHogCaptureCalls, postHogExceptionCalls } from '../preload';
-import { __resetTelemetryForTests, captureEvent, captureException } from '../../src/services/telemetry/telemetry';
+import { __errorBeforeSendForTests, __resetTelemetryForTests, captureEvent, captureException, captureSetupEvent } from '../../src/services/telemetry/telemetry';
 import { captureCliEvent } from '../../src/services/telemetry/cli-telemetry';
 import {
   getOrCreateAnonymousDistinctId,
   getOrCreateInstallId,
   getTelemetryConfigPath,
   installIdForEvents,
+  readInstallId,
   recordTelemetryDecision,
 } from '../../src/services/telemetry/consent';
-import { buildInstallerOAuthStartBody, startInstallerOAuthPairing } from '../../src/npx-cli/commands/install';
+import { buildInstallerOAuthStartBody, installIdConsentGiven, startInstallerOAuthPairing } from '../../src/npx-cli/commands/install';
 
 /**
  * The onboarding funnel (install → sign-in → device approval → connected →
  * paid) is joined on one random install id: the CLI keeps it across runs,
  * stamps it on every event, and sends it to cmem.ai in the sign-in request
- * body when (and only when) telemetry is on.
+ * body only after an explicit telemetry yes (never on the unasked default).
  */
 
 const ENV_KEYS = ['CLAUDE_MEM_DATA_DIR', 'CLAUDE_MEM_TELEMETRY', 'CLAUDE_MEM_TELEMETRY_DEBUG', 'CLAUDE_MEM_TELEMETRY_IMMEDIATE', 'DO_NOT_TRACK'];
@@ -128,6 +130,29 @@ describe('install_id in the sign-in start request', () => {
     expect(sent[1].body).not.toHaveProperty('install_id');
     expect(sent[2].body).not.toHaveProperty('install_id');
   });
+
+  it('is left out on the unasked default, and sent once the person says yes', async () => {
+    // Browser setup, --update and non-TTY installs never ask: telemetry is on
+    // by default, but that is not a choice to link the install to an account.
+    delete process.env.CLAUDE_MEM_TELEMETRY;
+    expect(installIdConsentGiven()).toBe(false);
+    await startInstallerOAuthPairing();
+    expect(sent[0].body).not.toHaveProperty('install_id');
+    recordTelemetryDecision(true); // the installer's question, or `telemetry enable`
+    expect(installIdConsentGiven()).toBe(true);
+    await startInstallerOAuthPairing();
+    expect(sent[1].body.install_id).toBe(getOrCreateInstallId());
+    recordTelemetryDecision(false);
+    expect(installIdConsentGiven()).toBe(false);
+  });
+
+  it('asks the telemetry question before the installer starts its sign-in', () => {
+    const source = readFileSync(join(import.meta.dir, '..', '..', 'src', 'npx-cli', 'commands', 'install.ts'), 'utf8');
+    const login = source.slice(source.indexOf('async function requireInstallerOAuthLogin('));
+    const asked = login.indexOf('await promptTelemetryOptIn();');
+    expect(asked).toBeGreaterThan(0);
+    expect(asked).toBeLessThan(login.indexOf('startInstallerOAuthPairing('));
+  });
 });
 
 describe('telemetry never fails sign-in or capture', () => {
@@ -144,7 +169,9 @@ describe('telemetry never fails sign-in or capture', () => {
     await expect(captureCliEvent('installer_oauth_start_failed', { version: '1.0.0' })).resolves.toBeUndefined();
   });
 
-  it('signs in without install_id when the data directory is read-only', async () => {
+  // Root ignores directory permissions, and win32 has no POSIX mode bits.
+  const canMakeReadOnly = process.platform !== 'win32' && process.getuid?.() !== 0;
+  it.skipIf(!canMakeReadOnly)('signs in without install_id when the data directory is read-only', async () => {
     chmodSync(directory, 0o500);
     expect(installIdForEvents()).toBeNull();
     await expect(startInstallerOAuthPairing()).resolves.toBeNull();
@@ -152,17 +179,52 @@ describe('telemetry never fails sign-in or capture', () => {
     expect(sent[0].body).not.toHaveProperty('install_id');
   });
 
-  it('reads the id once, then serves it from memory', () => {
+  it('follows telemetry.json: deleting it gives a fresh id, and the property matches the distinct id', async () => {
     const first = installIdForEvents();
     expect(first).toMatch(UUID);
     unlinkSync(getTelemetryConfigPath());
-    expect(installIdForEvents()).toBe(first);
-    __resetTelemetryForTests();
-    expect(installIdForEvents()).not.toBe(first);
+    const second = installIdForEvents();
+    expect(second).toMatch(UUID);
+    expect(second).not.toBe(first);
+    captureEvent('install_completed', { version: '1.0.0' }, { person: true });
+    expect(postHogCaptureCalls[0].distinctId).toBe(second);
+    expect((postHogCaptureCalls[0].properties as Record<string, unknown>).install_id).toBe(second);
+    unlinkSync(getTelemetryConfigPath());
+    await captureCliEvent('install_completed', { version: '1.0.0' }, { person: true });
+    const cli = sent.at(-1)!.body;
+    expect(cli.distinct_id).toBe(readInstallId());
+    expect((cli.properties as Record<string, unknown>).install_id).toBe(cli.distinct_id);
+  });
+});
+
+describe('install_id on setup funnel events', () => {
+  it('rides on setup events', () => {
+    const installId = getOrCreateInstallId();
+    captureSetupEvent({ event: 'setup_step_viewed', event_id: randomUUID(), setup_flow_id: randomUUID(), already_pro: false,
+      setup_funnel_version: 1, visit_id: randomUUID(), step: 'scan', branch: 'go', branch_confirmed: false, occurred_at: Date.now() });
+    expect(postHogCaptureCalls).toHaveLength(1);
+    expect((postHogCaptureCalls[0].properties as Record<string, unknown>).install_id).toBe(installId);
   });
 });
 
 describe('install_id on error events', () => {
+  const autocaptured = () => ({ event: '$exception', properties: { $exception_type: 'Error', $exception_message: `auto ${randomUUID()}` } });
+
+  it('rides on an autocaptured exception, read without creating an id', () => {
+    const before = __errorBeforeSendForTests(autocaptured()) as { properties: Record<string, unknown> };
+    expect(before.properties).not.toHaveProperty('install_id');
+    expect(existsSync(getTelemetryConfigPath())).toBe(false);
+    const installId = getOrCreateInstallId();
+    const after = __errorBeforeSendForTests(autocaptured()) as { properties: Record<string, unknown> };
+    expect(after.properties.install_id).toBe(installId);
+  });
+
+  it('drops an autocaptured exception after the person opts out, and creates no id', () => {
+    process.env.CLAUDE_MEM_TELEMETRY = 'off';
+    expect(__errorBeforeSendForTests(autocaptured())).toBeNull();
+    expect(existsSync(getTelemetryConfigPath())).toBe(false);
+  });
+
   it('rides on a captured exception', () => {
     const installId = getOrCreateInstallId();
     captureException(new Error('boom'));

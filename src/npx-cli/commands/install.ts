@@ -2078,6 +2078,12 @@ export function buildInstallerOAuthStartBody(
  * the CLI. The only email the CLI ever sends is the optional opt-in
  * (promptEmailOptIn), which goes to the waitlist and is never used to sign in.
  */
+/** Whether the person explicitly chose telemetry on, so the install id may be linked at sign-in. */
+export function installIdConsentGiven(env: NodeJS.ProcessEnv = process.env): boolean {
+  const consent = explainTelemetryConsent(env, loadTelemetryConfig());
+  return consent.enabled && consent.source !== 'default';
+}
+
 export async function startInstallerOAuthPairing(
   opts: { source?: string; timeoutMs?: number; teamInvite?: string; setupFlowId?: string; cloudSyncOffer?: SetupCloudSyncOffer } = {},
 ): Promise<InstallerOAuthPairing | null> {
@@ -2102,10 +2108,12 @@ export async function startInstallerOAuthPairing(
     ...(isSetupId(opts.setupFlowId) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { setupFlowId: opts.setupFlowId } : {}),
     // The website's trial code follows the same consent rule as the setup id.
     ...(parseWebRef(webRef) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { webRef } : {}),
-    // So does the install id: telemetry off means cmem.ai never learns it.
+    // The install id is stricter: cmem.ai links it to the account, so it is
+    // sent only after an explicit yes (the installer's question, `telemetry
+    // enable`, or CLAUDE_MEM_TELEMETRY=1), never on the unasked default.
     // installIdForEvents never throws: a locked or read-only telemetry.json
     // leaves it out rather than failing the sign-in.
-    ...(resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { installId: installIdForEvents() ?? undefined } : {}),
+    ...(installIdConsentGiven() ? { installId: installIdForEvents() ?? undefined } : {}),
   }, opts.teamInvite);
   if (opts.cloudSyncOffer) {
     startBody.cloud_sync_contract = CLOUD_SYNC_SETUP_CONTRACT;
@@ -2562,6 +2570,9 @@ export async function waitForReturnToOpenBrowser(message: string): Promise<void>
 }
 
 async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAuthPairing | null> {
+  // Ask the telemetry question before the first sign-in: the answer decides
+  // whether the install id is sent and linked to the account. Asked once ever.
+  await promptTelemetryOptIn();
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Starting secure OAuth login…');
   const pairing = await startInstallerOAuthPairing();
@@ -2843,17 +2854,17 @@ async function promptTelemetryOptIn(): Promise<void> {
   if (existing?.enabled !== undefined) return;
 
   p.log.message(styleText('dim', 
-    'Anonymous install ID only — no prompts, file paths, code, or project names, ever.\n'
-    + 'Details: https://docs.claude-mem.ai/telemetry · Change anytime: claude-mem telemetry disable',
+    'Usage stats tagged with a random install ID. If you sign in, that ID is linked to your cmem.ai account.\n'
+    + 'Never prompts, file paths, code, or project names. Details: https://docs.claude-mem.ai/telemetry · Change anytime: claude-mem telemetry disable',
   ));
   const consent = await p.confirm({
-    message: 'Share anonymized usage data with CMEM? It is on by default and helps us make the product better.',
+    message: 'Share usage data with CMEM? It is on by default and helps us make the product better.',
     initialValue: true,
   });
   if (p.isCancel(consent)) return;
 
   recordTelemetryDecision(consent === true);
-  log.success(consent ? 'Thanks! Anonymized usage sharing is on.' : 'No problem — telemetry is off.');
+  log.success(consent ? 'Thanks! Usage sharing is on.' : 'No problem — telemetry is off.');
 }
 
 /**
@@ -4194,7 +4205,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     `Memory injection starts on your second session in a project.`,
     cloudSyncConfigured
       ? 'Saved memories sync across your connected agents and devices.'
-      : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).`,
+      : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link, plus your random telemetry install ID if you chose telemetry on, which links it to your account (npx claude-mem telemetry); nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup.`,
     ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. No card needed for your first trial. ${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
     ``,
     `${styleText('dim', `Optional: ${'/learn-codebase'} ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works`)}`,
@@ -4202,8 +4213,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
 
   if (isInteractive) {
     p.note(nextSteps.join('\n'), 'Next Steps');
-    // Deliberately the last interaction of the flow: consent is asked after
-    // the product is installed and working, never as a gate in front of it.
+    // Installs that signed in were already asked, before sign-in
+    // (requireInstallerOAuthLogin); this asks the rest, once, at the end.
     if (!browserSetup && !options.update) await promptTelemetryOptIn();
     if (workerFailedToStart) {
       p.outro(styleText('red', 'claude-mem installed, but the worker did not start.'));

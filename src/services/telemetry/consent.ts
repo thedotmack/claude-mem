@@ -49,7 +49,8 @@ export type TelemetryConsentExplanation = {
  * 1. DO_NOT_TRACK set (truthy) -> always off
  * 2. CLAUDE_MEM_TELEMETRY env: '0'/'false'/'off' -> off, '1'/'true'/'on' -> on
  * 3. telemetry.json config: enabled === true -> on, enabled === false -> off
- * 4. Default: on (opt-out — anonymous events only; see docs.claude-mem.ai/telemetry)
+ * 4. Default: on (opt-out; events carry a random install ID, linked to the
+ *    cmem.ai account at sign-in; see docs.claude-mem.ai/telemetry)
  */
 export function explainTelemetryConsent(
   env: NodeJS.ProcessEnv,
@@ -87,7 +88,7 @@ export function resolveTelemetryConsent(
  *
  * `CLAUDE_MEM_TELEMETRY_ERRORS=0` (or 'false'/'off') disables real exception
  * capture ($exception with redacted message/stack) WITHOUT touching analytics:
- * an operator who is fine with anonymous counters but not error text can opt out
+ * an operator who is fine with usage counters but not error text can opt out
  * of just the error path. Defaults ON whenever telemetry consent is on — error
  * capture is always additionally gated by the normal consent chain upstream, so
  * "consent off" already implies "no errors". Pure — no I/O.
@@ -189,7 +190,8 @@ export function consumeTelemetryNotice(): string | null {
       error instanceof Error ? error : new Error(String(error)));
     if (!eligible(loadTelemetryConfig())) return null;
   }
-  return '[claude-mem] Telemetry is on by default: anonymous feature-usage, performance and token-count statistics, plus redacted error messages and stack traces. '
+  return '[claude-mem] Telemetry is on by default: feature-usage, performance and token-count statistics, plus redacted error messages and stack traces, tagged with a random install ID. '
+    + 'If you sign in to cmem.ai, that ID is linked to your account. '
     + 'Turn it off: npx claude-mem telemetry disable, DO_NOT_TRACK=1, or CLAUDE_MEM_TELEMETRY=0. '
     + 'Details: https://docs.claude-mem.ai/telemetry';
 }
@@ -227,31 +229,32 @@ export function getOrCreateInstallId(): string {
   });
 }
 
-let installIdCache: { path: string; id: string } | null = null;
-
 /**
- * The install id to stamp on events and send at sign-in: read (or created)
- * once per data directory, then served from memory, so an event costs no
- * extra read of telemetry.json. Returns null instead of throwing when the
- * file cannot be read or written (a held or stale lock, EACCES, EROFS):
- * telemetry must never fail an install or a sign-in.
+ * The install id to stamp on events and send at sign-in. Read from
+ * telemetry.json every time (not cached), so it always matches the person
+ * distinct_id, which getOrCreateInstallId also reads, and deleting
+ * telemetry.json still gives a fresh id. Returns null instead of throwing
+ * when the file cannot be read or written (a held or stale lock, EACCES,
+ * EROFS): telemetry must never fail an install or a sign-in.
  */
 export function installIdForEvents(): string | null {
-  const path = getTelemetryConfigPath();
-  if (installIdCache?.path === path) return installIdCache.id;
   try {
-    const id = getOrCreateInstallId();
-    if (!id) return null;
-    installIdCache = { path, id };
-    return id;
+    return getOrCreateInstallId() || null;
   } catch {
     return null;
   }
 }
 
-/** Test-only: forget the cached install id. */
-export function __resetInstallIdCacheForTests(): void {
-  installIdCache = null;
+/**
+ * The saved install id, or null. Read-only: never creates an id or writes
+ * telemetry.json, for paths that must not (exception autocapture).
+ */
+export function readInstallId(): string | null {
+  try {
+    return loadTelemetryConfig()?.installId || null;
+  } catch {
+    return null;
+  }
 }
 
 /**

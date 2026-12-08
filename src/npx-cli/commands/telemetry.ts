@@ -1,8 +1,8 @@
 /**
- * `npx claude-mem telemetry [status|enable|disable]` — manage anonymous usage
- * analytics. Telemetry is ON by default (opt-out): events are identified by a
- * random install UUID, which is linked to your cmem.ai account if you sign in
- * from the installer with telemetry on. Turn it off anytime with
+ * `npx claude-mem telemetry [status|enable|disable]` — manage usage analytics.
+ * Telemetry is ON by default (opt-out): events are identified by a random
+ * install UUID, which is linked to your cmem.ai account if you sign in from
+ * the installer after choosing telemetry on. Turn it off anytime with
  * `telemetry disable`, CLAUDE_MEM_TELEMETRY=0, or DO_NOT_TRACK=1.
  *
  * Full privacy documentation: https://docs.claude-mem.ai/telemetry
@@ -156,7 +156,7 @@ const SOURCE_LABELS: Record<TelemetryConsentSource, string> = {
 function printTelemetryUsage(): void {
   console.error(`Usage: ${styleText('bold', 'npx claude-mem telemetry [status|enable|disable]')}`);
   console.error('  status   Show whether telemetry is on and which setting decided it (default)');
-  console.error('  enable   Turn anonymous usage analytics back on (interactive)');
+  console.error('  enable   Turn usage analytics back on (interactive)');
   console.error('  disable  Opt out of telemetry');
   console.error(`Docs: ${DOCS_URL}`);
 }
@@ -219,7 +219,7 @@ async function runTelemetryEnable(): Promise<void> {
   }
 
   const shouldEnable = await p.confirm({
-    message: 'Enable anonymous usage telemetry?',
+    message: 'Enable usage telemetry? If you sign in, its install ID is linked to your cmem.ai account.',
     initialValue: true,
   });
 

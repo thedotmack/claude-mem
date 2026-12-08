@@ -5,7 +5,7 @@ import {
   getOrCreateInstallId,
   getOrCreateAnonymousDistinctId,
   installIdForEvents,
-  __resetInstallIdCacheForTests,
+  readInstallId,
   isErrorTelemetryEnabled,
 } from './consent.js';
 import { observeTelemetryVolume, telemetryVolumeIsImmediate, __resetTelemetryVolumeForTests, type PendingTelemetryEvent } from './daily-volume.js';
@@ -40,7 +40,7 @@ export function captureSetupEvent(value: SetupEvent): void {
     const safe = parseSetupEvent(value);
     if (!safe || isShutdown || !resolveTelemetryConsent(process.env, loadTelemetryConfig())) return;
     const { event, occurred_at, ...fields } = safe;
-    const properties = { ...scrubProperties(buildBaseProperties()), ...fields, $process_person_profile: false };
+    const properties = { ...scrubProperties(buildBaseProperties()), ...fields, ...installIdProperty(), $process_person_profile: false };
     if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
       process.stderr.write('[telemetry] ' + JSON.stringify({ event, properties }) + '\n');
       return;
@@ -373,8 +373,11 @@ function errorBeforeSend(event: EventMessage | null): EventMessage | null {
     // AUTOCAPTURE path (no sentinel): redact the raw source/message the SDK
     // attached BEFORE anything else, so even an early return can't leak.
     redactAutocapturedExceptionList(props);
+    // Consent can be withdrawn after the client started: send nothing then.
+    if (!hasConsent()) return null;
     props.$process_person_profile = false;
-    const autoInstallId = installIdForEvents();
+    // Read-only: autocapture never creates or saves an install id.
+    const autoInstallId = readInstallId();
     if (autoInstallId) props.install_id = autoInstallId;
     ev.properties = props;
 
@@ -630,7 +633,8 @@ function captureEventInner(
   }
 
   getClient().capture({
-    distinctId: opts?.person ? getOrCreateInstallId() : getOrCreateAnonymousDistinctId(),
+    // The same id as the install_id property: one read, so they always match.
+    distinctId: opts?.person ? (installId ?? getOrCreateInstallId()) : getOrCreateAnonymousDistinctId(),
     event,
     properties,
   });
@@ -684,7 +688,6 @@ export function __resetTelemetryForTests(): void {
   autocaptureEnabled = false;
   errorRateMap.clear();
   __resetTelemetryVolumeForTests();
-  __resetInstallIdCacheForTests();
 }
 
 /**
