@@ -46,11 +46,15 @@ COPY plugin/ /opt/claude-mem/
 RUN chown -R node:node /opt/claude-mem
 
 USER node
-# onnxruntime-node's postinstall would add its CUDA provider (about 370 MB) on
-# linux/x64. The embedder runs on the CPU, and this image has no CUDA runtime
-# to load it with, so skip it, and drop the npm cache the install leaves.
+# The server embedder is optional for plugin installs, so install it explicitly
+# for this image before baking its model. onnxruntime-node's postinstall would
+# add its CUDA provider (about 370 MB) on linux/x64; the embedder runs on the
+# CPU, and this image has no CUDA runtime to load it with, so skip it and drop
+# the npm cache the installs leave.
 RUN cd /opt/claude-mem \
  && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --omit=dev --legacy-peer-deps \
+ && EMBEDDER_VERSION="$(jq -r '.optionalDependencies["@huggingface/transformers"]' server-runtime/package.json)" \
+ && ONNXRUNTIME_NODE_INSTALL_CUDA=skip npm install --no-save --omit=dev --legacy-peer-deps "@huggingface/transformers@${EMBEDDER_VERSION}" \
  && npm cache clean --force
 
 # The embedding model search by meaning uses, fetched into transformers.js's

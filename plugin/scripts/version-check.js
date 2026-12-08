@@ -8,12 +8,13 @@ import { fileURLToPath } from 'url';
 
 const IS_WINDOWS = process.platform === 'win32';
 const VERSION_CHECK_LOG_PREFIX = '[version-check]';
-// Install only the plugin workspace. The ~300 MB server embedder lives in the
-// plugin/server-runtime workspace, which `npx claude-mem server start` installs
-// where a server runs. Never pass `--omit=optional`: it also drops sharp's
-// platform packages, so images could not be decoded (gh #6657). Mirrors
-// installPluginDependencies in src/npx-cli/install/setup-runtime.ts.
-const BUN_INSTALL_ARGS = Object.freeze(['install', '--production', '--filter', 'claude-mem-plugin']);
+// Install the plugin's own dependencies. The ~300 MB server embedder lives in
+// plugin/server-runtime and is installed on demand by `npx claude-mem server
+// start`, so it must not make the plugin a multi-workspace package (gh #6926).
+// Never pass `--omit=optional`: it also drops sharp's platform packages, so
+// images could not be decoded (gh #6657). Mirrors installPluginDependencies in
+// src/npx-cli/install/setup-runtime.ts.
+const BUN_INSTALL_ARGS = Object.freeze(['install', '--production']);
 const BUN_INSTALL_TIMEOUT_MS = 120_000;
 const NODE_MODULES_DIRNAME = 'node_modules';
 // zod ships its public API behind subpath exports that worker-service.cjs

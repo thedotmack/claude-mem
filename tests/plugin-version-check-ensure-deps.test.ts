@@ -589,19 +589,20 @@ describe.skipIf(SKIP_NON_UNIX)('version-check install marker self-heal (#3092)',
 });
 
 describe.skipIf(SKIP_NON_UNIX)('version-check keeps sharp\'s native image decoder (gh #6657)', () => {
-  test('installs only the plugin workspace and keeps optional platform packages', async () => {
+  test('installs the plugin root and keeps optional platform packages', async () => {
     // `--omit=optional` also dropped sharp's @img/sharp-<os>-<cpu> and libvips
     // packages, so every image observation failed with the decoder missing.
-    // Filtering to the plugin workspace leaves the ~300 MB server embedder
-    // (plugin/server-runtime) out without omitting transitive optionals.
+    // The ~300 MB server embedder (plugin/server-runtime) is installed on
+    // demand, so it is not part of this install.
     const { pluginRoot, fakeBinDir } = makeFreshPlugin('install-args-filter');
 
     const { code } = await runVersionCheck(pluginRoot, fakeBinDir);
 
     expect(code).toBe(0);
     const bunArgs = readFileSync(join(pluginRoot, BUN_INVOKED_MARKER), 'utf-8').trim().split('\n');
-    expect(bunArgs).toEqual(['install', '--production', '--filter', 'claude-mem-plugin']);
+    expect(bunArgs).toEqual(['install', '--production']);
     expect(bunArgs).not.toContain('--omit=optional');
+    expect(bunArgs).not.toContain('--filter');
   });
 
   test('warns when the installed sharp cannot load its native decoder', async () => {

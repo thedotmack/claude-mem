@@ -596,8 +596,8 @@ export async function ensureBun(summary?: InstallSummary): Promise<{ bunPath: st
     }, sum);
     return { bunPath, version: 'unknown' };
   }
-  // The launcher's existing minimum also supports filtered workspace installs
-  // and the shipped text lockfile. Reject older runtimes before installing.
+  // The launcher's existing minimum also supports the shipped text lockfile.
+  // Reject older runtimes before installing.
   if (!bunVersionHonoursBunBeBun(version)) {
     installerError(ErrorSeverity.ABORT, {
       component: 'bun-version-probe',
@@ -679,14 +679,13 @@ export async function ensureUv(
 }
 
 /**
- * `optional` also installs the server-runtime workspace's embedder, about
- * 300 MB. Plugin installs select only the root workspace, preserving native
- * optional dependencies such as sharp's platform packages.
+ * Install the plugin's own dependencies. The server embedder is installed
+ * separately by ensureServerEmbedder so it does not make the plugin a
+ * multi-workspace package.
  */
 export async function installPluginDependencies(
   targetDir: string,
   bunPath: string,
-  options: { optional?: boolean } = {},
 ): Promise<void> {
   if (!existsSync(join(targetDir, 'package.json'))) {
     throw new Error(`installPluginDependencies: no package.json at ${targetDir}`);
@@ -702,7 +701,7 @@ export async function installPluginDependencies(
   // resolved path with spaces or shell metacharacters is never parsed.
   const runBunInstall = (): Promise<void> =>
     new Promise<void>((resolve, reject) => {
-      execFile(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts', ...(options.optional ? [] : ['--filter', 'claude-mem-plugin'])], {
+      execFile(bunPath, ['install', '--frozen-lockfile', '--ignore-scripts'], {
         cwd: targetDir,
         timeout: INSTALL_TIMEOUT_MS,
         maxBuffer: 16 * 1024 * 1024,
@@ -723,13 +722,52 @@ export async function installPluginDependencies(
 }
 
 export function hasServerEmbedder(pluginRoot: string): boolean {
-  return existsSync(join(pluginRoot, 'node_modules', '@huggingface', 'transformers', 'package.json'));
+  const transformerRoot = join(pluginRoot, 'node_modules', '@huggingface', 'transformers');
+  return existsSync(join(transformerRoot, 'package.json')) && (
+    existsSync(join(pluginRoot, 'node_modules', 'onnxruntime-node', 'package.json')) ||
+    existsSync(join(transformerRoot, 'node_modules', 'onnxruntime-node', 'package.json'))
+  );
 }
 
 /** Install the server's embedder into a plugin root that lacks it. */
 export async function ensureServerEmbedder(pluginRoot: string, bunPath: string): Promise<void> {
   if (hasServerEmbedder(pluginRoot)) return;
-  await installPluginDependencies(pluginRoot, bunPath, { optional: true });
+
+  const manifestPath = join(pluginRoot, 'server-runtime', 'package.json');
+  if (!existsSync(manifestPath)) {
+    throw new Error(`ensureServerEmbedder: no server-runtime manifest at ${manifestPath}`);
+  }
+  const manifest = readJsonFileWithBom<{
+    optionalDependencies?: Record<string, string>;
+  }>(manifestPath);
+  const specs = Object.entries(manifest.optionalDependencies ?? {}).map(
+    ([name, version]) => `${name}@${version}`,
+  );
+  if (specs.length === 0) {
+    throw new Error(`ensureServerEmbedder: no optional dependencies in ${manifestPath}`);
+  }
+
+  await new Promise<void>((resolve, reject) => {
+    execFile(
+      bunPath,
+      ['add', '--no-save', '--ignore-scripts', ...specs],
+      {
+        cwd: pluginRoot,
+        timeout: INSTALL_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+        ...(IS_WINDOWS ? { windowsHide: true } : {}),
+      },
+      (error, stdout, stderr) =>
+        error ? reject(Object.assign(error, { stdout, stderr })) : resolve(),
+    );
+  }).catch((error) => {
+    const err = error instanceof Error ? error : new Error(String(error));
+    throw new Error(`bun add failed in ${pluginRoot}\n${describeExecError(err)}`);
+  });
+
+  if (!hasServerEmbedder(pluginRoot)) {
+    throw new Error(`bun add exited 0 but the embedder is still incomplete in ${pluginRoot}`);
+  }
 }
 
 /**

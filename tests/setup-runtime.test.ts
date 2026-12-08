@@ -746,7 +746,7 @@ describe('installPluginDependencies passes the bun path as an argument, not thro
     try {
       await installPluginDependencies(targetDir, fakeBun);
       const recorded = readFileSync(argsFile, 'utf-8').trim().split('\n');
-      expect(recorded).toEqual(['install', '--frozen-lockfile', '--ignore-scripts', '--filter', 'claude-mem-plugin']);
+      expect(recorded).toEqual(['install', '--frozen-lockfile', '--ignore-scripts']);
       // The $(touch ...) in the path must NOT have executed.
       expect(existsSync(marker)).toBe(false);
     } finally {
@@ -757,35 +757,111 @@ describe('installPluginDependencies passes the bun path as an argument, not thro
   });
 });
 
-describe('ensureServerEmbedder', () => {
+describe.skipIf(IS_WINDOWS)('ensureServerEmbedder', () => {
   // The plugin install omits the optional embedder; a server start installs it.
-  function fakePluginRoot() {
+  function fakePluginRoot(createArtifacts = true) {
     const root = mkdtempSync(join(tmpdir(), 'cm-embedder-'));
     const argsFile = join(root, 'args.txt');
     writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: {} }));
+    mkdirSync(join(root, 'server-runtime'), { recursive: true });
+    writeFileSync(join(root, 'server-runtime', 'package.json'), JSON.stringify({
+      optionalDependencies: { '@huggingface/transformers': '4.3.1' },
+    }));
     const fakeBun = join(root, 'bun');
-    writeFileSync(fakeBun, `#!/bin/sh\nprintf '%s\\n' "$@" > "${argsFile}"\nexit 0\n`);
+    writeFileSync(fakeBun, [
+      '#!/bin/sh',
+      `printf '%s\\n' "$@" > "${argsFile}"`,
+      ...(createArtifacts ? [
+        'mkdir -p node_modules/@huggingface/transformers node_modules/onnxruntime-node',
+        'printf "{}" > node_modules/@huggingface/transformers/package.json',
+        'printf "{}" > node_modules/onnxruntime-node/package.json',
+      ] : []),
+      'exit 0',
+    ].join('\n'));
     chmodSync(fakeBun, 0o755);
     return { root, argsFile, fakeBun };
   }
 
-  it('installs optional dependencies when the embedder is missing', async () => {
-    if (IS_WINDOWS) return; // POSIX fake-bin shell script
+  it('installs the server embedder when it is missing', async () => {
     const { root, argsFile, fakeBun } = fakePluginRoot();
     try {
       await ensureServerEmbedder(root, fakeBun);
-      expect(readFileSync(argsFile, 'utf-8').trim().split('\n')).toEqual(['install', '--frozen-lockfile', '--ignore-scripts']);
+      expect(readFileSync(argsFile, 'utf-8').trim().split('\n')).toEqual([
+        'add', '--no-save', '--ignore-scripts', '@huggingface/transformers@4.3.1',
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('retries when a previous install left only the transformers package', async () => {
+    const { root, argsFile, fakeBun } = fakePluginRoot();
+    try {
+      mkdirSync(join(root, 'node_modules', '@huggingface', 'transformers'), { recursive: true });
+      writeFileSync(join(root, 'node_modules', '@huggingface', 'transformers', 'package.json'), '{}');
+      await ensureServerEmbedder(root, fakeBun);
+      expect(existsSync(argsFile)).toBe(true);
+      expect(existsSync(join(root, 'node_modules', 'onnxruntime-node', 'package.json'))).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('accepts a nested onnxruntime-node under the transformers package', async () => {
+    const { root, argsFile, fakeBun } = fakePluginRoot();
+    try {
+      const transformerRoot = join(root, 'node_modules', '@huggingface', 'transformers');
+      mkdirSync(join(transformerRoot, 'node_modules', 'onnxruntime-node'), { recursive: true });
+      writeFileSync(join(transformerRoot, 'package.json'), '{}');
+      writeFileSync(join(transformerRoot, 'node_modules', 'onnxruntime-node', 'package.json'), '{}');
+      await ensureServerEmbedder(root, fakeBun);
+      expect(existsSync(argsFile)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a missing server runtime manifest', async () => {
+    const { root, argsFile, fakeBun } = fakePluginRoot();
+    try {
+      rmSync(join(root, 'server-runtime', 'package.json'));
+      await expect(ensureServerEmbedder(root, fakeBun)).rejects.toThrow('no server-runtime manifest');
+      expect(existsSync(argsFile)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports an empty server runtime manifest', async () => {
+    const { root, argsFile, fakeBun } = fakePluginRoot();
+    try {
+      writeFileSync(join(root, 'server-runtime', 'package.json'), JSON.stringify({
+        optionalDependencies: {},
+      }));
+      await expect(ensureServerEmbedder(root, fakeBun)).rejects.toThrow('no optional dependencies');
+      expect(existsSync(argsFile)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a bun add that leaves the tree incomplete', async () => {
+    const { root, argsFile, fakeBun } = fakePluginRoot(false);
+    try {
+      await expect(ensureServerEmbedder(root, fakeBun)).rejects.toThrow('still incomplete');
+      expect(existsSync(argsFile)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
   it('runs no install when the embedder is present', async () => {
-    if (IS_WINDOWS) return;
     const { root, argsFile, fakeBun } = fakePluginRoot();
     try {
       mkdirSync(join(root, 'node_modules', '@huggingface', 'transformers'), { recursive: true });
       writeFileSync(join(root, 'node_modules', '@huggingface', 'transformers', 'package.json'), '{}');
+      mkdirSync(join(root, 'node_modules', 'onnxruntime-node'), { recursive: true });
+      writeFileSync(join(root, 'node_modules', 'onnxruntime-node', 'package.json'), '{}');
       await ensureServerEmbedder(root, fakeBun);
       expect(existsSync(argsFile)).toBe(false);
     } finally {

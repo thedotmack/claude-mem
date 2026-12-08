@@ -23,13 +23,16 @@ function allResolvedSatisfy(name: string, range: string): void {
   }
 }
 
-// #6211: plugin/bun.lock resolved adm-zip 0.5.18 (through onnxruntime-node's
-// `^0.5.16`) and zod 4.4.3, both with High advisories. build-hooks.js writes
-// plugin/package.json and the lockfile is regenerated from it, so the override
-// and the zod floor must live there too or the next build brings them back.
+// #6211: plugin runtime resolutions have High advisories (adm-zip 0.5.18 and
+// zod 4.4.3). The server embedder now installs on demand, so its adm-zip
+// override lives in plugin/package.json rather than in plugin/bun.lock.
 describe('plugin runtime closure advisories', () => {
-  it('resolves adm-zip at 0.6.1 or later', () => {
-    allResolvedSatisfy('adm-zip', '>=0.6.1');
+  it('pins the server-bound embedder and its adm-zip override', () => {
+    const server = JSON.parse(read('plugin/server-runtime/package.json'));
+    expect(server.optionalDependencies?.['@huggingface/transformers']).toBe('4.3.1');
+
+    const manifest = JSON.parse(read('plugin/package.json'));
+    expect(manifest.overrides?.['adm-zip']).toBe('^0.6.1');
   });
 
   it('resolves zod at 4.6.6 or later', () => {
