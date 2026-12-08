@@ -67,6 +67,20 @@ export function describeInstallerAccount(account: InstallerAccount): string {
 export const ACCOUNT_SIGN_IN_PATHS = ['token', 'browser'] as const;
 export type AccountSignInPath = (typeof ACCOUNT_SIGN_IN_PATHS)[number];
 
+/**
+ * How a sign-in wait ends, in the words of its path: the install command never used a browser or OAuth, so its
+ * lines name cmem.ai instead.
+ */
+export const SIGN_IN_FINISH_MESSAGES: Record<AccountSignInPath, { connected: string; timedOut: string }> = {
+  token: { connected: 'Account connected.', timedOut: 'Timed out waiting for cmem.ai' },
+  browser: { connected: 'OAuth login complete.', timedOut: 'Browser authorization timed out' },
+};
+
+/** The sign-in path a pairing came from: a preApproved pairing is the install command's. */
+export function signInPathOf(pairing: { preApproved?: true }): AccountSignInPath {
+  return pairing.preApproved ? 'token' : 'browser';
+}
+
 /** What a person who signed in with the wrong account does next, in the words of the path they used. */
 export const SWITCH_ACCOUNT_HELP: Record<AccountSignInPath, string> = {
   token: 'Nothing was connected. To use a different account, sign out at https://cmem.ai, sign in with the right one, '
@@ -100,11 +114,18 @@ export function relayedWithoutToken(text: string, token: string): string {
   return line;
 }
 
-export type InstallTokenFailure = 'refused' | 'http_error' | 'network' | 'timeout' | 'bad_body';
+/**
+ * A body that is not JSON reads as null, but a timeout while the body streams is a timeout: the abort is rethrown so
+ * the caller's catch reports it as one.
+ */
+function rethrowAbort(error: unknown): null {
+  if (error instanceof Error && error.name === 'AbortError') throw error;
+  return null;
+}
 
 export type InstallTokenExchange =
   | { ok: true; body: Record<string, unknown>; account: InstallerAccount }
-  | { ok: false; failure: InstallTokenFailure; message: string };
+  | { ok: false; message: string };
 
 /**
  * POST the token. Never throws. Messages are the server's own words when it
@@ -132,35 +153,28 @@ export async function exchangeInstallToken(input: {
       body: JSON.stringify({ ...input.fields, token: input.token, device_name: input.deviceName }),
       signal: controller.signal,
     });
-    let body: unknown = null;
-    try {
-      body = await response.json();
-    } catch (error: unknown) {
-      if (error instanceof Error && error.name === 'AbortError') throw error;
-    }
+    const body: unknown = await response.json().catch(rethrowAbort);
     const said = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
     const serverMessage = typeof said === 'string' ? relayedWithoutToken(said, input.token) : '';
     if (!response.ok) {
       if (response.status === 404) {
-        return { ok: false, failure: 'http_error', message: 'cmem.ai does not accept install commands right now.' };
+        return { ok: false, message: 'cmem.ai does not accept install commands right now.' };
       }
       const refused = response.status === 401 || response.status === 409 || response.status === 410;
       return {
         ok: false,
-        failure: refused ? 'refused' : 'http_error',
         message: serverMessage || (refused
           ? 'cmem.ai did not accept this install command. Copy a fresh one from https://cmem.ai/connect.'
           : `cmem.ai answered HTTP ${response.status}.`),
       };
     }
     const account = body && typeof body === 'object' ? parseInstallerAccount((body as { account?: unknown }).account) : null;
-    if (!account) return { ok: false, failure: 'bad_body', message: 'cmem.ai sent an answer this installer does not understand. Update claude-mem and retry.' };
+    if (!account) return { ok: false, message: 'cmem.ai sent an answer this installer does not understand. Update claude-mem and retry.' };
     return { ok: true, body: body as Record<string, unknown>, account };
   } catch (error: unknown) {
     const timedOut = error instanceof Error && error.name === 'AbortError';
     return {
       ok: false,
-      failure: timedOut ? 'timeout' : 'network',
       message: timedOut ? 'cmem.ai did not answer in time.' : 'Could not reach cmem.ai.',
     };
   } finally {
@@ -213,7 +227,7 @@ export async function addInstallTokenOffer(input: {
       }),
       signal: controller.signal,
     });
-    const body: unknown = await response.json().catch(() => null);
+    const body: unknown = await response.json().catch(rethrowAbort);
     if (!response.ok || !body || typeof body !== 'object') {
       return { ok: false, message: response.status === 404 ? 'cmem.ai does not take a Cloud Sync choice for install commands yet.' : `cmem.ai answered HTTP ${response.status}.` };
     }
@@ -240,8 +254,8 @@ export const INSTALL_TOKEN_CONFIRM_MESSAGES: Record<InstallTokenConfirmFailure, 
 
 /** `body`: cmem.ai's answer, which carries the browser links (authorization_url, checkout_url) the exchange withholds. */
 export type InstallTokenConfirm =
-  | { ok: true; entitled: boolean; body: Record<string, unknown> }
-  | { ok: false; failure: InstallTokenConfirmFailure; message: string };
+  | { ok: true; body: Record<string, unknown> }
+  | { ok: false; message: string };
 
 /** How the account was confirmed: the person answered the question, or `--account` named it (cmem.ai records which). */
 export const INSTALL_TOKEN_CONFIRMED_BY = ['interactive', 'flag'] as const;
@@ -302,7 +316,7 @@ export async function confirmInstallToken(input: {
 }): Promise<InstallTokenConfirm> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), input.timeoutMs ?? 15_000);
-  const failed = (failure: InstallTokenConfirmFailure): InstallTokenConfirm => ({ ok: false, failure, message: INSTALL_TOKEN_CONFIRM_MESSAGES[failure] });
+  const failed = (failure: InstallTokenConfirmFailure): InstallTokenConfirm => ({ ok: false, message: INSTALL_TOKEN_CONFIRM_MESSAGES[failure] });
   try {
     const response = await fetch(input.url ?? INSTALL_TOKEN_CONFIRM_URL, {
       method: 'POST',
@@ -317,9 +331,9 @@ export async function confirmInstallToken(input: {
       }),
       signal: controller.signal,
     });
-    const body: unknown = await response.json().catch(() => null);
+    const body: unknown = await response.json().catch(rethrowAbort);
     const fields = body && typeof body === 'object' ? body as Record<string, unknown> : {};
-    if (response.ok && fields.status === 'approved') return { ok: true, entitled: fields.entitled === true, body: fields };
+    if (response.ok && fields.status === 'approved') return { ok: true, body: fields };
     if (response.status === 409 && fields.reason === 'wrong_account') return failed('wrong_account');
     if (response.status === 409 && fields.reason === 'account_mismatch') return failed('account_mismatch');
     if (response.status === 409) return failed('not_available');

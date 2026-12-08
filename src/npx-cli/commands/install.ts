@@ -30,7 +30,7 @@ import {
 } from '../install/setup-runtime.js';
 import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '../install/usage-summary.js';
 import { parseWebRef } from '../install/web-ref.js';
-import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, NON_INTERACTIVE_ACCOUNT_HELP, SWITCH_ACCOUNT_HELP, addInstallTokenOffer, confirmInstallToken, describeInstallerAccount, installTokenConfirmStep, installTokenLinkedHelp, type InstallTokenConfirmedBy, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
+import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, NON_INTERACTIVE_ACCOUNT_HELP, SWITCH_ACCOUNT_HELP, addInstallTokenOffer, confirmInstallToken, describeInstallerAccount, installTokenConfirmStep, installTokenLinkedHelp, SIGN_IN_FINISH_MESSAGES, signInPathOf, type InstallTokenConfirmedBy, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
 import { ErrorSeverity } from '../install/error-taxonomy.js';
@@ -2567,7 +2567,7 @@ export async function waitForInstallerPairing(
         duration_ms: Date.now() - startedAt,
       });
     }
-    log.error(`Browser authorization timed out. ${rerun}.`);
+    log.error(`${SIGN_IN_FINISH_MESSAGES[signInPathOf(pairing)].timedOut}. ${rerun}.`);
     return null;
   } finally {
     lastPairingWaitCancelled = cancelled;
@@ -2652,8 +2652,9 @@ export async function completeInstallerOAuthLogin(
     if (!saveReadyPairing(pairing, accepted, { syncOnly })) return false;
     pairing.delivered = accepted;
   }
-  log.success('OAuth login complete.');
-  await captureCliEvent('installer_oauth_completed', { version });
+  log.success(SIGN_IN_FINISH_MESSAGES[signInPathOf(pairing)].connected);
+  // cmem.ai already captured installer_token_confirmed for an install-command pairing; no OAuth ran here.
+  if (!pairing.preApproved) await captureCliEvent('installer_oauth_completed', { version });
   return true;
 }
 
@@ -2789,6 +2790,38 @@ let installTokenAccount: InstallerAccount | null = null;
  */
 function noteInstallTokenAccountBeforeBrowserSignIn(): void {
   if (installTokenAccount) log.warn(installTokenLinkedHelp(describeInstallerAccount(installTokenAccount)));
+}
+
+/** Why On The Go could not switch on the CMEM Pro memory the install command delivered; the existing setup stays. */
+const ON_THE_GO_TOKEN_FAILURES: Record<'expired' | 'not-delivered' | 'not-saved', string> = {
+  expired: 'On The Go: the install command\'s connection expired before CMEM Pro memory could be switched on. Your existing setup is unchanged; run the install command again from https://cmem.ai/connect.',
+  'not-delivered': 'On The Go: cmem.ai did not deliver CMEM Pro memory for this computer. Your existing setup is unchanged; run npx claude-mem install again to retry.',
+  'not-saved': 'On The Go: CMEM Pro memory could not be saved on this computer. Your existing setup is unchanged; run npx claude-mem install again to retry.',
+};
+
+/** What a non-interactive `install --token` with no `--provider` does with the account the token connected. */
+const TOKEN_DEFAULT_PROVIDER_NOTES: Record<'pro-memory' | 'own-plan', (account: string) => string> = {
+  'pro-memory': (account) => `${account} has CMEM Pro memory: using it (no --provider was given).`,
+  'own-plan': (account) => `Connected ${account}. Memory runs on your own Anthropic plan; pass --provider <name>, or run the install in a terminal, to pick another.`,
+};
+
+/**
+ * A non-interactive `install --token` with no `--provider` defaults to claude before the token step runs. When the
+ * held token pairing delivered CMEM Pro memory, that default would drop it: switch to cmem instead, the way On The Go
+ * applies it (promptProvider's cmem branch writes the memory key from the held pairing). A free account keeps the
+ * default, with one line naming the account and how to pick a provider.
+ */
+export function applyInstallTokenToDefaultProvider(options: InstallOptions): void {
+  if (options.providerSource !== 'default' || options.provider !== 'claude' || !installTokenAccount) return;
+  const account = describeInstallerAccount(installTokenAccount);
+  if (heldInstallTokenPairing()?.delivered?.memory) {
+    // The prompt-only 'cmem' sentinel, as index.ts sets it for grok-bot: promptProvider's cmem branch maps it to the
+    // CMEM observer settings, and it never reaches settings.json.
+    options.provider = 'cmem' as InstallOptions['provider'];
+    log.info(TOKEN_DEFAULT_PROVIDER_NOTES['pro-memory'](account));
+    return;
+  }
+  log.info(TOKEN_DEFAULT_PROVIDER_NOTES['own-plan'](account));
 }
 
 /** A held token pairing this close to its expiry is not handed out: the sign-in after it needs time to finish. */
@@ -3626,7 +3659,8 @@ export function validateNonInteractiveProvider(
     //
     // A persisted provider wins: `npx claude-mem update` calls this path with no
     // options, and defaulting an existing Pro (openrouter) config to claude would
-    // run useSubscriptionAuth() and wipe cloud sync. A persisted personal
+    // run useSubscriptionAuth(), which blanks the Pro memory key. Cloud Sync is
+    // kept either way: it is asked about separately. A persisted personal
     // provider still needs a non-empty key, or the install would report success
     // with a worker that cannot talk to its provider. Unlike the explicit-flag
     // check below, a cmem gateway URL is accepted here: a persisted Pro config
@@ -4381,12 +4415,22 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
               // This run's install command delivered CMEM Pro memory: On The Go switches it on, with no checkout.
               const tokenPairing = await takeInstallTokenPairing();
               const delivered = tokenPairing && await completeCmemTrialPairing(tokenPairing, version);
-              const activated = delivered ? activateBrowserEnrollment(delivered) : null;
+              let activated: ProviderId | null = null;
+              let saveFailed = false;
+              try {
+                activated = delivered ? activateBrowserEnrollment(delivered) : null;
+              } catch {
+                saveFailed = true;
+              }
               if (activated) {
                 browserProvider = activated;
                 log.info('On The Go: CMEM Pro memory from your install command is on.');
                 return 'go-kept-existing-pro';
               }
+              // Never falls through to a new pairing or checkout: the account already has Pro, and this machine's
+              // setup still works as it was.
+              log.warn(ON_THE_GO_TOKEN_FAILURES[!tokenPairing ? 'expired' : saveFailed ? 'not-saved' : 'not-delivered']);
+              return 'go-kept-existing-pro';
             } else if (onTheGo === 'keep') {
               log.info('On The Go: keeping your existing Cloud Sync and memory configuration.');
               return 'go-kept-existing-pro';
@@ -4428,6 +4472,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // the server runtime, and machines that already finished the funnel.
   const terminalAccountAndProvider = async (): Promise<ProviderId> => {
     oauthPairing = await completeUpdateProviderSetup(options, version);
+    applyInstallTokenToDefaultProvider(options);
     // Login runs up front for an install that named an account-backed provider.
     // An install that named a provider needing no claude-mem account skips it.
     // `--provider claude` (or the non-interactive default to claude) runs memory on the user's own Anthropic

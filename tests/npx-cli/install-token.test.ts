@@ -153,7 +153,7 @@ describe('exchangeInstallToken', () => {
   it('relays a refusal in the server words, never the token', async () => {
     answer = () => json({ status: 'refused', reason: 'used', error: `This install command was already used (${TOKEN}).` }, 410);
     const result = await exchangeInstallToken({ token: TOKEN, deviceName: 'laptop' });
-    expect(result).toEqual({ ok: false, failure: 'refused', message: 'This install command was already used ().' });
+    expect(result).toEqual({ ok: false, message: 'This install command was already used ().' });
   });
 
   it('names expired, wrong-account and invalid refusals as refusals', async () => {
@@ -162,7 +162,6 @@ describe('exchangeInstallToken', () => {
       const result = await exchangeInstallToken({ token: TOKEN, deviceName: 'laptop' });
       expect(result.ok).toBe(false);
       if (!result.ok) {
-        expect(result.failure).toBe('refused');
         expect(result.message).toContain('cmem.ai/connect');
       }
     }
@@ -171,19 +170,19 @@ describe('exchangeInstallToken', () => {
   it('treats a server with the feature off (404) as unavailable', async () => {
     answer = () => json({ error: 'Not found' }, 404);
     expect(await exchangeInstallToken({ token: TOKEN, deviceName: 'laptop' }))
-      .toEqual({ ok: false, failure: 'http_error', message: 'cmem.ai does not accept install commands right now.' });
+      .toEqual({ ok: false, message: 'cmem.ai does not accept install commands right now.' });
   });
 
   it('reports network failures, timeouts and unreadable answers', async () => {
     answer = () => { throw new TypeError('fetch failed'); };
-    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x' })) as unknown).toMatchObject({ ok: false, failure: 'network' });
+    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x' })) as unknown).toEqual({ ok: false, message: 'Could not reach cmem.ai.' });
     answer = () => new Promise<Response>(() => {});
     globalThis.fetch = (async (_url: unknown, init?: RequestInit) => new Promise<Response>((_, reject) => {
       init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
     })) as typeof fetch;
-    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x', timeoutMs: 10 })) as unknown).toMatchObject({ ok: false, failure: 'timeout' });
+    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x', timeoutMs: 10 })) as unknown).toEqual({ ok: false, message: 'cmem.ai did not answer in time.' });
     globalThis.fetch = (async () => json({ ...exchangeBody, account: null })) as typeof fetch;
-    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x' })) as unknown).toMatchObject({ ok: false, failure: 'bad_body' });
+    expect((await exchangeInstallToken({ token: TOKEN, deviceName: 'x' })) as unknown).toEqual({ ok: false, message: 'cmem.ai sent an answer this installer does not understand. Update claude-mem and retry.' });
   });
 });
 
@@ -1015,5 +1014,106 @@ describe('"Keep Cloud Sync on?" when the Claude plan is picked in the terminal',
     expect(run.output).toContain(`Cloud Sync stays on; turn it off any time by setting CLAUDE_MEM_CLOUD_SYNC_TOKEN to "" in ${run.settingsPath}, then running npx claude-mem restart.`);
     expect(run.output).toContain(cloudSyncKeptNote(run.settingsPath));
     expect(run.output).not.toContain('~/.claude-mem/settings.json');
+  });
+});
+
+describe('sixth review pass', () => {
+  const proReady = { status: 'ready', user_id: 'user-a', setup_token: 'cm_pro_tok', hub_url: 'https://sync.cmem.ai',
+    memory_key: 'cm_pro_tok', memory_base_url: 'https://cmem.ai/api/inference/v1', memory_model: 'cmem-observer', plan: 'pro' };
+  const syncReady = { status: 'ready', user_id: 'user-a', setup_token: 'cm_pro_tok', hub_url: 'https://sync.cmem.ai', plan: 'cloud_sync' };
+  const freePoll = { status: 'authenticated', user_id: 'user-a', email: 'a@example.com' };
+  // The non-interactive default (no --provider), then the provider step as terminalAccountAndProvider runs it.
+  const defaultProviderStep = `
+    const opts = { provider: 'claude', providerSource: 'default' };
+    install.applyInstallTokenToDefaultProvider(opts);
+    const pairing = opts.provider === 'cmem' ? await install.startOnTheGoPairing('test-version') : null;
+    extra = { optionProvider: opts.provider, provider: await promptProvider(opts, pairing, 'test-version') };`;
+
+  it('a non-TTY --token with no --provider applies the CMEM Pro memory it delivered', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: proReady } },
+      undefined, false, undefined, defaultProviderStep);
+    expect(run.extra).toEqual({ optionProvider: 'cmem', provider: 'openrouter' });
+    expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('openrouter');
+    expect(run.settings.CLAUDE_MEM_OPENROUTER_BASE_URL).toBe('https://cmem.ai/api/inference/v1');
+    expect(run.settings.CLAUDE_MEM_OPENROUTER_API_KEY).toBe('cm_pro_tok');
+    expect(run.output).toContain('has CMEM Pro memory: using it (no --provider was given).');
+    expect(run.output).not.toContain(TOKEN);
+  });
+
+  it('a free account keeps the Anthropic plan default and says which account and how to pick a provider', () => {
+    for (const poll of [freePoll, syncReady]) {
+      const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: poll } },
+        undefined, false, undefined, defaultProviderStep);
+      expect(run.extra).toEqual({ optionProvider: 'claude', provider: 'claude' });
+      expect(run.settings.CLAUDE_MEM_PROVIDER).toBe('claude');
+      expect(run.settings.CLAUDE_MEM_OPENROUTER_API_KEY ?? '').toBe('');
+      const lines = run.output.split('\n').filter(l => l.includes('Memory runs on your own Anthropic plan'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('Connected a@example.com (TeamBrain team: Acme Platform).');
+      expect(lines[0]).toContain('--provider <name>');
+    }
+  });
+
+  it('an explicit --provider is never changed by the token', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: proReady } },
+      undefined, false, undefined, `
+        const opts = { provider: 'claude', providerSource: 'flag' };
+        install.applyInstallTokenToDefaultProvider(opts);
+        extra = { optionProvider: opts.provider };`);
+    expect(run.extra).toEqual({ optionProvider: 'claude' });
+    const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
+    const step = install.slice(install.indexOf('const terminalAccountAndProvider = async'), install.indexOf('const signInForCmem'));
+    expect(step.indexOf('applyInstallTokenToDefaultProvider(options)')).toBeGreaterThan(-1);
+    expect(step.indexOf('applyInstallTokenToDefaultProvider(options)')).toBeLessThan(step.indexOf('providerNeedsAccount(options.provider)'));
+  });
+
+  it('a failed On The Go activation says what failed and keeps the existing setup, never a new pairing', () => {
+    const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
+    const branch = install.slice(install.indexOf("if (onTheGo === 'activate-token')"), install.indexOf("} else if (onTheGo === 'keep')"));
+    expect(branch).toContain('ON_THE_GO_TOKEN_FAILURES[');
+    expect(branch).not.toContain('startPairing');
+    // Every way out of the branch returns the kept setup.
+    expect(branch.match(/return '([a-z-]+)'/g)).toEqual(["return 'go-kept-existing-pro'", "return 'go-kept-existing-pro'"]);
+    expect(branch.trimEnd().endsWith("return 'go-kept-existing-pro';")).toBe(true);
+  });
+
+  it('a timeout while the answer body streams is a timeout, for the offer and the confirm', async () => {
+    const { addInstallTokenOffer, confirmInstallToken } = await import('../../src/npx-cli/install/install-token.js');
+    const original = globalThis.fetch;
+    try {
+      // The headers arrive; the body then aborts, as a timed-out stream does.
+      globalThis.fetch = (async () => ({ ok: true, status: 200,
+        json: async () => { throw Object.assign(new Error('aborted'), { name: 'AbortError' }); } }) as unknown as Response) as typeof fetch;
+      expect(await addInstallTokenOffer({ pairingId: 'p', secret: 's', offer: 'cloud_sync_monthly', contract: 1 }))
+        .toEqual({ ok: false, message: 'cmem.ai did not answer in time.' });
+      expect(await confirmInstallToken({ pairingId: 'p', secret: 's', confirmedBy: 'flag' }))
+        .toEqual({ ok: false, message: INSTALL_TOKEN_CONFIRM_MESSAGES.timeout });
+      // A body that is not JSON is still just unreadable.
+      globalThis.fetch = (async () => new Response('not json', { status: 200 })) as typeof fetch;
+      expect(await confirmInstallToken({ pairingId: 'p', secret: 's', confirmedBy: 'flag' }))
+        .toEqual({ ok: false, message: INSTALL_TOKEN_CONFIRM_MESSAGES.unavailable });
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('a token pairing finishes in install-command words, with no installer_oauth_completed', () => {
+    const run = runConnect({ exchange: { status: 200, body: exchangeBody }, poll: { status: 200, body: syncReady } },
+      undefined, false, undefined, '', { before: `
+        process.env.CLAUDE_MEM_TELEMETRY = 'on'; delete process.env.DO_NOTTRACK; delete process.env.DO_NOT_TRACK;` });
+    expect(run.outcome).toBe('connected');
+    expect(run.output).toContain('Account connected.');
+    expect(run.output).not.toMatch(/OAuth login complete|Browser authorization/);
+    const events = run.bodies.map(b => b?.event).filter(Boolean);
+    expect(events).not.toContain('installer_oauth_completed');
+  });
+
+  it('the wait names cmem.ai, not a browser, when a token pairing times out', async () => {
+    const { SIGN_IN_FINISH_MESSAGES, signInPathOf } = await import('../../src/npx-cli/install/install-token.js');
+    expect(SIGN_IN_FINISH_MESSAGES[signInPathOf({ preApproved: true })]).toEqual({ connected: 'Account connected.', timedOut: 'Timed out waiting for cmem.ai' });
+    expect(SIGN_IN_FINISH_MESSAGES[signInPathOf({})].timedOut).toBe('Browser authorization timed out');
+    const install = readFileSync(join(import.meta.dir, '../../src/npx-cli/commands/install.ts'), 'utf8');
+    expect(install).toContain('log.error(`${SIGN_IN_FINISH_MESSAGES[signInPathOf(pairing)].timedOut}. ${rerun}.`);');
+    expect(install).toContain("if (!pairing.preApproved) await captureCliEvent('installer_oauth_completed', { version });");
   });
 });
