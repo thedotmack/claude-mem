@@ -697,6 +697,8 @@ describe('update keeps completed setup and asks only for missing requirements', 
   const account = { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'keep-user',
     CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.example.test', CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'keep-device' };
   const provision = (settings: Record<string, string>, state: unknown = complete) => {
+    // Each case describes its own machine: drop the agent record an earlier case's install wrote.
+    rmSync(join(data, 'installed-agents.json'), { force: true });
     writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, ...settings }));
     if (state) writeFileSync(statePath, JSON.stringify(state));
   };

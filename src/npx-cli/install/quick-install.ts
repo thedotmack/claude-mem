@@ -111,6 +111,32 @@ export function nextAgentRecord(
   };
 }
 
+/**
+ * The record a terminal-path install writes after setting up its agents, or null to leave the file alone.
+ * - `offered`: the run chose the whole set (picker or quick path), so it is recorded exactly.
+ * - Otherwise (`--ide`, `update`, a non-interactive default) it only adds to an existing record, and writes none
+ *   when there is no record, because it cannot say what the person turned off.
+ * - `guessed`: an update that found no record and fell back to Claude Code (and OpenCode). The guess is not a
+ *   choice, so nothing is written; otherwise it would turn a disabled Claude Code back on for every later run.
+ * - `missing`: recorded agents uninstalled since stay connected, so they reconnect once installed again.
+ */
+export function agentRecordToWrite(input: {
+  prior: AgentRecord | null;
+  selected: readonly string[];
+  missing: readonly string[];
+  detected: readonly string[];
+  offered: boolean;
+  guessed: boolean;
+}): AgentRecord | null {
+  if (input.guessed) return null;
+  if (!input.offered && !input.prior) return null;
+  return nextAgentRecord(input.prior, {
+    connected: [...input.selected, ...input.missing],
+    detected: input.offered ? input.detected : [],
+    exact: input.offered,
+  });
+}
+
 /** A browser setup saved by an older installer carries the same facts: its catalog's detection and its selection. */
 export function agentRecordFromSetup(install: {
   catalog?: { agents?: Array<{ id: string; detected: boolean }> };
@@ -127,6 +153,8 @@ export interface QuickAgentSelection {
   agents: string[];
   /** Agents detected now that this machine had never been offered: connected, and named ("Also connecting …"). */
   added: string[];
+  /** Recorded as connected but no longer installed: not set up this run, named, and kept in the record. */
+  missing: string[];
   /** True when nothing was detected and Claude Code was chosen as the fallback. */
   fallback: boolean;
   /**
@@ -150,22 +178,41 @@ export function quickInstallAgents(
 ): QuickAgentSelection {
   const known = new Set(ides.map(ide => ide.id));
   const detected = ides.filter(ide => ide.detected).map(ide => ide.id);
+  const detectedNow = new Set(detected);
+  const none = { agents: [], added: [], missing: [], fallback: false };
   const { record } = input;
   if (record) {
     const turnedOff = new Set(record.detected.filter(id => !record.connected.includes(id)));
-    const kept = record.connected.filter(id => known.has(id));
+    // Only agents still installed are set up again; one uninstalled since is named and left for a later run.
+    const kept = record.connected.filter(id => detectedNow.has(id));
+    const missing = record.connected.filter(id => known.has(id) && !detectedNow.has(id));
     const seen = new Set([...record.detected, ...record.connected]);
     const added = detected.filter(id => !seen.has(id));
     const agents = [...new Set([...kept, ...added])];
-    if (agents.length) return { agents, added: kept.length ? added : [], fallback: false, needsPicker: false };
-    // Everything recorded is gone and nothing new is here. Claude Code is the fallback unless it was turned off;
-    // then there is nothing safe to pick, so ask.
-    if (turnedOff.has('claude-code')) return { agents: [], added: [], fallback: false, needsPicker: true };
-    return { agents: ['claude-code'], added: [], fallback: true, needsPicker: false };
+    if (agents.length) return { agents, added: kept.length ? added : [], missing, fallback: false, needsPicker: false };
+    // Nothing recorded is installed now and nothing new is here. Claude Code is the fallback unless it was turned
+    // off; then there is nothing safe to pick, so ask.
+    if (turnedOff.has('claude-code')) return { ...none, missing, needsPicker: true };
+    return { agents: ['claude-code'], added: [], missing, fallback: true, needsPicker: false };
   }
-  if (input.alreadyInstalled) return { agents: [], added: [], fallback: false, needsPicker: true };
-  if (detected.length) return { agents: detected, added: [], fallback: false, needsPicker: false };
-  return { agents: ['claude-code'], added: [], fallback: true, needsPicker: false };
+  if (input.alreadyInstalled) return { ...none, needsPicker: true };
+  if (detected.length) return { agents: detected, added: [], missing: [], fallback: false, needsPicker: false };
+  return { agents: ['claude-code'], added: [], missing: [], fallback: true, needsPicker: false };
+}
+
+export function notConnectingMissingLine(labels: readonly string[]): string {
+  return `Skipping ${formatAgentList(labels)}: no longer installed. It reconnects when you install it again and rerun this installer.`;
+}
+
+/**
+ * Whether saved settings show an earlier claude-mem setup even with the plugin files gone: a Cloud Sync
+ * connection or a CMEM Pro memory key. Such a machine is never treated as fresh, so the Claude default
+ * (which turns off sync and blanks the Pro settings) is never applied to it without asking.
+ */
+export function hasSavedAccountSettings(settings: Record<string, unknown>): boolean {
+  return Object.entries(settings).some(([key, value]) =>
+    (key.startsWith('CLAUDE_MEM_CLOUD_SYNC_') || key.startsWith('CLAUDE_MEM_PRO_MEMORY_'))
+    && typeof value === 'string' && value.trim().length > 0);
 }
 
 export function alsoConnectingLine(labels: readonly string[]): string {
@@ -206,8 +253,8 @@ export type QuickProviderDecision =
  *   another silently: the question is asked.
  * - An existing install with no saved provider (older installers did not save
  *   one) is asked too, for the same reason: it may hold sync or CMEM settings.
- * - Otherwise, on a fresh install where Claude Code is installed and being
- *   connected, memory runs on the person's logged-in Claude account: no key, no
+ * - Otherwise, on a fresh install where Claude Code is installed, signed in and
+ *   being connected, memory runs on the person's logged-in Claude account: no key, no
  *   claude-mem account. This is the same default non-interactive installs use.
  * - Otherwise there is no safe zero-question default (Codex, Gemini, OpenRouter
  *   and CMEM Pro all need a sign-in or a key), so the existing question stays.
@@ -220,6 +267,8 @@ export function quickInstallProvider(input: {
   alreadyInstalled: boolean;
   selectedAgents: readonly string[];
   claudeCodeDetected: boolean;
+  /** A Claude Code login (credentials file, signed-in account or OAuth token), not just a `claude` binary. */
+  claudeLoggedIn: boolean;
 }): QuickProviderDecision {
   if (input.persistedProvider) {
     return input.persistedProviderUsable
@@ -227,7 +276,7 @@ export function quickInstallProvider(input: {
       : null;
   }
   if (input.alreadyInstalled) return null;
-  if (input.claudeCodeDetected && input.selectedAgents.includes('claude-code')) {
+  if (input.claudeCodeDetected && input.claudeLoggedIn && input.selectedAgents.includes('claude-code')) {
     return { provider: 'claude', source: 'default', reason: 'claude-code-login' };
   }
   return null;
@@ -256,7 +305,10 @@ export function quickInstallClosingLines(input: {
   const failedLine = failed.length
     ? [`Setup did not finish for ${formatAgentList(failed)}; see the warning above, then run npx claude-mem install again.`]
     : [];
-  if (!input.workerOk || !input.agentLabels.length) return [input.workerHeadline, ...failedLine];
+  const privacy = input.cloudSyncConfigured
+    ? 'Saved memories sync across your connected agents and devices.'
+    : 'Everything stays in ~/.claude-mem on this machine; cmem.ai receives nothing unless you sign in. Telemetry is separate: npx claude-mem telemetry.';
+  if (!input.workerOk || !input.agentLabels.length) return [input.workerHeadline, ...failedLine, '', privacy];
   const lines = [
     memoryWorkingLine(input.agentLabels),
     ...failedLine,
@@ -265,9 +317,11 @@ export function quickInstallClosingLines(input: {
     '',
     'Bring in your last 30 days of chats so memory is not empty today:',
     '  npx claude-mem import chats --workspace   (run in a project folder; free preview, add --apply to import)',
+    '',
+    privacy,
   ];
   if (!input.cloudSyncConfigured) {
-    lines.push('', `Optional: Cloud Sync brings this memory to your other machines. ${input.cloudSyncTrialUrl}`);
+    lines.push(`Optional: Cloud Sync brings this memory to your other machines. ${input.cloudSyncTrialUrl}`);
   }
   return lines;
 }

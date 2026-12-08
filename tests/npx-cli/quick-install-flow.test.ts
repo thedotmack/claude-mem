@@ -37,7 +37,8 @@ mock.module('os', () => scopedOs);
 mock.module('node:os', () => scopedOs);
 const keys = ['CLAUDE_MEM_DATA_DIR', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'DSH_HOME', 'PATH',
   'CODEX_HOME', 'KIMI_CODE_HOME', 'OPENCODE_CONFIG_DIR', 'GROK_BOT_AGENT_DATA',
-  'CLAUDE_MEM_QUICK_INSTALL', 'CLAUDE_MEM_CHOOSE_AGENTS', 'CI', 'CLAUDE_MEM_ONLINE_OPTIN'];
+  'CLAUDE_MEM_QUICK_INSTALL', 'CLAUDE_MEM_CHOOSE_AGENTS', 'CI', 'CLAUDE_MEM_ONLINE_OPTIN',
+  'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_MEM_ENV_FILE'];
 const previous = Object.fromEntries(keys.map(key => [key, process.env[key]]));
 delete process.env.CODEX_HOME;
 delete process.env.KIMI_CODE_HOME;
@@ -45,6 +46,10 @@ delete process.env.OPENCODE_CONFIG_DIR;
 // The email opt-in skips itself under CI; clear it so "not asked" proves the quick path, not the CI guard.
 delete process.env.CI;
 delete process.env.CLAUDE_MEM_ONLINE_OPTIN;
+// No Claude login leaks in from the machine running the tests; cases that need one write it in the fixture.
+delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+delete process.env.ANTHROPIC_API_KEY;
+delete process.env.ANTHROPIC_AUTH_TOKEN;
 const priorTTY = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
 Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
 const data = join(fixture, 'data');
@@ -59,6 +64,7 @@ process.env.CLAUDE_CONFIG_DIR = claudeDir;
 process.env.PI_CODING_AGENT_DIR = piDir;
 process.env.DSH_HOME = dshDir;
 process.env.GROK_BOT_AGENT_DATA = join(fixture, 'grok-bot');
+process.env.CLAUDE_MEM_ENV_FILE = join(fixture, 'claude-mem.env');
 process.env.PATH = bin + (process.platform === 'win32' ? ';' + previous.PATH : ':/usr/bin:/bin');
 
 const childProcess = await import('node:child_process');
@@ -75,6 +81,13 @@ const usage = await import('../../src/npx-cli/install/usage-summary.js');
 const spawnGate = await import('../../src/shared/worker-spawn-gate.js');
 const cliPaths = await import('../../src/npx-cli/utils/paths.js');
 const browserSetup = await import('../../src/npx-cli/install/browser-setup.js');
+const ideDetection = { ...await import('../../src/npx-cli/commands/ide-detection.js') };
+// Captured before mocking: the mock replaces the module's live export.
+const realDetectInstalledIDEs = ideDetection.detectInstalledIDEs;
+mock.module('../../src/npx-cli/commands/ide-detection.js', () => ({
+  ...ideDetection,
+  detectInstalledIDEs: () => { detections++; return realDetectInstalledIDEs(); },
+}));
 const packageVersion = JSON.parse(readFileSync(join(import.meta.dir, '..', '..', 'package.json'), 'utf8')).version;
 const readVersion = spyOn(cliPaths, 'readPluginVersion').mockReturnValue(packageVersion);
 
@@ -82,6 +95,10 @@ const readVersion = spyOn(cliPaths, 'readPluginVersion').mockReturnValue(package
 let asked: string[] = [];
 /** What the agent picker answers; null keeps its preselection. */
 let pickerAnswer: string[] | null = null;
+/** What the agent picker preselected, the last time it was shown. */
+let pickerInitial: string[] | null = null;
+/** How many times the installer ran agent detection. */
+let detections = 0;
 let browserSetupRuns = 0;
 const lines: string[] = [];
 const reachedTasks = new Error('OWNED_TASK_BOUNDARY');
@@ -91,6 +108,7 @@ mock.module('@clack/prompts', () => ({
   note: (message: string) => lines.push(message),
   multiselect: async (options: { message: string; initialValues: string[] }) => {
     asked.push(options.message);
+    pickerInitial = [...options.initialValues];
     return pickerAnswer ?? options.initialValues;
   },
   select: async (options: { message: string; initialValue: unknown }) => { asked.push(options.message); return options.initialValue; },
@@ -133,9 +151,10 @@ beforeEach(() => {
   rmSync(join(bin, 'claude'), { force: true });
   rmSync(join(claudeDir, 'plugins'), { recursive: true, force: true });
   rmSync(agentRecordPath, { force: true });
+  rmSync(join(claudeDir, '.credentials.json'), { force: true });
   delete process.env.CLAUDE_MEM_QUICK_INSTALL;
   delete process.env.CLAUDE_MEM_CHOOSE_AGENTS;
-  asked = []; browserSetupRuns = 0; lines.length = 0; pickerAnswer = null;
+  asked = []; browserSetupRuns = 0; lines.length = 0; pickerAnswer = null; pickerInitial = null; detections = 0;
   writeSettings({});
 });
 afterAll(() => {
@@ -147,6 +166,7 @@ afterAll(() => {
   mock.module('../../src/npx-cli/install/usage-summary.js', () => usage);
   mock.module('../../src/shared/worker-spawn-gate.js', () => spawnGate);
   mock.module('../../src/npx-cli/install/browser-setup.js', () => browserSetup);
+  mock.module('../../src/npx-cli/commands/ide-detection.js', () => ideDetection);
   mock.module('os', () => realOs);
   mock.module('node:os', () => realOs);
   if (priorTTY) Object.defineProperty(process.stdin, 'isTTY', priorTTY);
@@ -158,8 +178,12 @@ afterAll(() => {
   rmSync(fixture, { recursive: true, force: true });
 });
 
-function installClaudeCode(): void {
+function installClaudeCode(options: { signedIn?: boolean } = {}): void {
   writeFileSync(join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  if (options.signedIn !== false) {
+    mkdirSync(claudeDir, { recursive: true });
+    writeFileSync(join(claudeDir, '.credentials.json'), '{}');
+  }
 }
 
 describe('quick install switch', () => {
@@ -289,13 +313,67 @@ describe('quick install switch', () => {
     expect(output).not.toContain('DeepSeek Harness');
   });
 
-  it('warns about a missing Claude Code only for the fallback, not when recorded agents are kept', async () => {
+  it('warns about a missing Claude Code only for the fallback, not when other agents are connected', async () => {
     process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
     rmSync(piDir, { recursive: true, force: true });
-    rmSync(dshDir, { recursive: true, force: true });
     markInstalled({ connected: ['pi'], detected: ['pi'] });
     await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(lines.join('\n')).toContain('Connecting DeepSeek Harness…');
     expect(lines.join('\n')).not.toContain('No supported agents detected');
+  });
+
+  it('does not set up a recorded agent that was uninstalled, and names it', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    rmSync(dshDir, { recursive: true, force: true });
+    markInstalled({ connected: ['pi', 'dsh'], detected: ['pi', 'dsh'] });
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    const output = lines.join('\n');
+    expect(output).toContain('Connecting Pi…');
+    expect(output).toContain('Skipping DeepSeek Harness: no longer installed');
+    expect(asked).toEqual([]);
+  });
+
+  it('does not default to Claude when Claude Code is installed but not signed in', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode({ signedIn: false });
+    const options: { provider?: string } = {};
+    await expect(runInstallCommand(options)).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(options.provider).toBeUndefined();
+  });
+
+  it('treats saved Cloud Sync settings as an existing setup even with the plugin files gone', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode();
+    writeSettings({ CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync-token', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'user-1' });
+    const options: { provider?: string } = {};
+    await expect(runInstallCommand(options)).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(options.provider).toBeUndefined();
+    // No record of what was turned off on that setup: the picker is shown once.
+    expect(asked).toEqual(['Which agents do you use?']);
+    expect(savedEnv().CLAUDE_MEM_CLOUD_SYNC_TOKEN).toBe('keep-sync-token');
+  });
+
+  it('preselects the recorded choice when the picker shows, leaving a turned-off agent unticked', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    process.env.CLAUDE_MEM_CHOOSE_AGENTS = '1';
+    markInstalled({ connected: ['pi'], detected: ['pi', 'dsh'] });
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(pickerInitial).toEqual(['pi']);
+  });
+
+  it('detects agents once per quick install', async () => {
+    process.env.CLAUDE_MEM_QUICK_INSTALL = '1';
+    installClaudeCode();
+    await expect(runInstallCommand({})).rejects.toThrow('OWNED_TASK_BOUNDARY');
+    expect(detections).toBe(1);
+  });
+
+  it('update takes its agents from the record, not the Claude Code fallback', async () => {
+    // A server runtime refuses Pi, which makes the agent list the update chose observable before any task runs.
+    markInstalled({ connected: ['pi'], detected: ['pi', 'claude-code'] });
+    writeSettings({ CLAUDE_MEM_PROVIDER: 'claude', CLAUDE_MEM_RUNTIME: 'server' });
+    await expect(runInstallCommand({ update: true })).rejects.toThrow('EXIT_1');
+    expect(lines.join('\n')).toContain('require --runtime worker');
   });
 
   it('leaves a machine saved on the server runtime on the ordinary flow', async () => {

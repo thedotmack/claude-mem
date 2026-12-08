@@ -184,9 +184,10 @@ import { readOwnedWorkerPidInfo, type PidInfo } from '../../supervisor/process-r
 import { isWorkerAutostartDisabled } from '../../shared/worker-autostart.js';
 import { isInstallRunByAutoUpdate } from '../../shared/auto-update-install-run.js';
 import { stripLegacyClaudeMemAliasUnlessSkipped } from './uninstall.js';
-import { detectInstalledIDEs } from './ide-detection.js';
+import { detectInstalledIDEs, type IDEInfo } from './ide-detection.js';
 import { initialIDESelection } from './ide-detection.js';
-import { agentLabels, agentRecordFromSetup, alsoConnectingLine, connectingAgentsLine, nextAgentRecord, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider, readAgentRecord, writeAgentRecord } from '../install/quick-install.js';
+import { hasClaudeSubscriptionLogin } from '../../shared/claude-fallback-readiness.js';
+import { agentLabels, agentRecordFromSetup, agentRecordToWrite, alsoConnectingLine, connectingAgentsLine, hasSavedAccountSettings, nextAgentRecord, notConnectingMissingLine, quickInstallAgents, quickInstallChooseAgents, quickInstallClosingLines, quickInstallEnabled, quickInstallProvider, readAgentRecord, writeAgentRecord } from '../install/quick-install.js';
 import { browserOpenCommand } from '../utils/browser-url.js';
 import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
@@ -942,8 +943,14 @@ async function installClaudeCode(): Promise<boolean> {
   });
 }
 
-async function promptForIDESelection(): Promise<string[]> {
-  const detectedIDEs = detectInstalledIDEs();
+/**
+ * `detectedIDEs`: a detection this run already made. `initialValues`: what to preselect instead of every detected
+ * agent (the quick path passes its agent record, so an agent turned off before stays unticked).
+ */
+async function promptForIDESelection(
+  detectedIDEs: IDEInfo[] = detectInstalledIDEs(),
+  initialValues?: string[],
+): Promise<string[]> {
   const detected = detectedIDEs.filter((ide) => ide.detected);
 
   if (detected.length === 0) {
@@ -960,7 +967,7 @@ async function promptForIDESelection(): Promise<string[]> {
   });
 
   // Prefer the agents already installed; Claude Code is the fallback when none are detected.
-  const preselected = initialIDESelection(detectedIDEs);
+  const preselected = initialValues ?? initialIDESelection(detectedIDEs);
 
   const result = await p.multiselect({
     message: 'Which agents do you use?',
@@ -980,7 +987,7 @@ async function promptForIDESelection(): Promise<string[]> {
     if (p.isCancel(installHost)) { p.cancel('Installation cancelled.'); process.exit(0); }
     if (installHost && !await installClaudeCode()) {
       log.warn('Claude Code installation failed. Choose an agent again, or decline the host installation to set it up later.');
-      return promptForIDESelection();
+      return promptForIDESelection(detectInstalledIDEs(), initialValues);
     }
   }
   return selected;
@@ -3483,13 +3490,27 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   const priorAgentRecord = readAgentRecord() ?? agentRecordFromSetup(savedSetup.install);
   let quickAgentIds: string[] | null = null;
   let quickAddedAgents: string[] = [];
+  let quickMissingAgents: string[] = [];
   let quickFallback = false;
-  const quickAlreadyInstalled = quick && existsSync(join(marketplaceDirectory(), 'plugin', '.claude-plugin', 'plugin.json'));
+  /** What the picker preselects on the quick path when a record exists: the record's choice, not every detected agent. */
+  let quickPickerInitial: string[] | undefined;
+  // One agent detection per run, made only when a step needs it (detection can take seconds on Windows).
+  let detectedIdeCache: IDEInfo[] | undefined;
+  const detectedIdes = (): IDEInfo[] => (detectedIdeCache ??= detectInstalledIDEs());
+  // Anything showing an earlier setup counts as installed, even with the plugin files gone, so the quick path
+  // never treats it as fresh: the plugin files, an agent record, a saved setup, or saved sync / Pro settings.
+  const quickAlreadyInstalled = quick && (
+    existsSync(join(marketplaceDirectory(), 'plugin', '.claude-plugin', 'plugin.json'))
+    || priorAgentRecord !== null
+    || Boolean(savedSetup.install) || savedSetup.status === 'complete'
+    || hasSavedAccountSettings(readPersistedInstallerSettings()));
   if (quick) {
     options.runtime ??= 'worker';
-    const quickAgents = quickInstallAgents(detectInstalledIDEs(), { alreadyInstalled: quickAlreadyInstalled, record: priorAgentRecord });
+    const quickAgents = quickInstallAgents(detectedIdes(), { alreadyInstalled: quickAlreadyInstalled, record: priorAgentRecord });
     quickAddedAgents = quickAgents.added;
+    quickMissingAgents = quickAgents.missing;
     quickFallback = quickAgents.fallback;
+    if (priorAgentRecord) quickPickerInitial = quickAgents.agents;
     // With no record of what was turned off, the picker is shown once rather than guessing.
     quickAgentIds = quickAgents.needsPicker ? null : quickAgents.agents;
     if (!options.ide && quickInstallChooseAgents({ flag: options.chooseAgents })) quickAgentIds = null;
@@ -3601,10 +3622,12 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   let selectedIDEs: string[];
   // True when this run chose the whole agent set (picker or quick path), so a detected agent left out is turned off.
   let agentsOffered = false;
+  // True when an update found no record of its agents and fell back to refreshing Claude Code (and OpenCode).
+  let agentsGuessed = false;
   if (options.ide) {
     const ideId = canonicalIntegrationId(options.ide);
     selectedIDEs = [ideId];
-    const allIDEs = detectInstalledIDEs();
+    const allIDEs = detectedIdes();
     const match = allIDEs.find((i) => i.id === ideId);
     if (!match) {
       log.error(`Unknown agent for --ide: ${options.ide}`);
@@ -3614,27 +3637,32 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   } else if (browserSetup) {
     selectedIDEs = [];
   } else if (options.update && (alreadyInstalled || setupComplete || savedSetup.install?.selection || options.providerSource === 'persisted')) {
-    const savedAgents = savedSetup.install?.selection?.agents ?? [];
+    // The agent record (installed-agents.json) holds what terminal and quick installs connected; the setup state
+    // holds only browser-setup choices.
+    const savedAgents = priorAgentRecord?.connected ?? savedSetup.install?.selection?.agents ?? [];
     const savedTools = (savedSetup.tools ?? []).map(tool => FINISH_SETUP_LOCAL_TOOL_IDES[tool]).filter(Boolean);
     selectedIDEs = [...new Set([...savedAgents, ...savedTools].map(canonicalIntegrationId))];
     // With no recorded agents, refresh the shared plugin and any existing OpenCode copy.
     if (!selectedIDEs.length) {
       selectedIDEs = ['claude-code'];
       if (existsSync(getInstalledPluginPath())) selectedIDEs.push('opencode');
+      // A guess, not a choice: it must not be written into the record as connected.
+      agentsGuessed = true;
     }
     options.dshProfile ??= savedSetup.install?.selection?.dshProfile;
   } else if (quickAgentIds) {
     selectedIDEs = quickAgentIds;
     agentsOffered = true;
-    const ides = detectInstalledIDEs();
+    const ides = detectedIdes();
     const kept = selectedIDEs.filter(id => !quickAddedAgents.includes(id));
     log.info(`${connectingAgentsLine(agentLabels(kept, ides))}…`);
     if (quickAddedAgents.length) log.info(`${alsoConnectingLine(agentLabels(quickAddedAgents, ides))}…`);
+    if (quickMissingAgents.length) log.info(notConnectingMissingLine(agentLabels(quickMissingAgents, ides)));
     if (quickFallback && !ides.some(ide => ide.id === 'claude-code' && ide.detected)) {
       log.warn(`No supported agents detected. Connecting Claude Code; install it with: ${claudeCodeInstallCommand()}`);
     }
   } else if (process.stdin.isTTY) {
-    selectedIDEs = await promptForIDESelection();
+    selectedIDEs = quick ? await promptForIDESelection(detectedIdes(), quickPickerInitial) : await promptForIDESelection();
     agentsOffered = true;
   } else {
     selectedIDEs = ['claude-code'];
@@ -3650,7 +3678,9 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       persistedProviderUsable: saved !== null && !missingProviderKey(saved, persisted),
       alreadyInstalled: quickAlreadyInstalled,
       selectedAgents: selectedIDEs,
-      claudeCodeDetected: detectInstalledIDEs().some(ide => ide.id === 'claude-code' && ide.detected),
+      claudeCodeDetected: detectedIdes().some(ide => ide.id === 'claude-code' && ide.detected),
+      // A `claude` binary alone is not enough: memory would run on an account that is not signed in.
+      claudeLoggedIn: hasClaudeSubscriptionLogin(),
     });
     if (decision) {
       options.provider = decision.provider as ProviderId;
@@ -3813,12 +3843,16 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   const failedIDEs = browserSetup ? [] : await setupIDEs(selectedIDEs, summary, options.dshProfile);
   // A run that offered no choice (--ide, update, non-interactive default) only adds to an existing record. With no
   // record it writes none: it cannot say what the person turned off, so the next quick reinstall asks once instead.
-  if (!browserSetup && (agentsOffered || priorAgentRecord)) {
-    writeAgentRecord(nextAgentRecord(priorAgentRecord, {
-      connected: selectedIDEs,
-      detected: agentsOffered ? detectInstalledIDEs().filter(ide => ide.detected).map(ide => ide.id) : [],
-      exact: agentsOffered,
-    }));
+  if (!browserSetup) {
+    const record = agentRecordToWrite({
+      prior: priorAgentRecord,
+      selected: selectedIDEs,
+      missing: quickMissingAgents,
+      detected: agentsOffered ? detectedIdes().filter(ide => ide.detected).map(ide => ide.id) : [],
+      offered: agentsOffered,
+      guessed: agentsGuessed,
+    });
+    if (record) writeAgentRecord(record);
   }
 
   // Optionally disable Claude Code's built-in auto-memory (CLAUDE_CODE_DISABLE_AUTO_MEMORY=1)
@@ -4284,7 +4318,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       // The quick path ends on what is now true, not on a manual.
       // "Memory is on" only once the worker answered ready; a worker still starting gets the ordinary headline.
       const workerOk = !workerFailedToStart && !autoStartSkipped && (workerReady || finalWorkerState === 'ready');
-      const ides = detectInstalledIDEs();
+      const ides = detectedIdes();
       const closing = quickInstallClosingLines({
         agentLabels: agentLabels(selectedIDEs.filter(id => !failedIDEs.includes(id)), ides),
         failedAgentLabels: agentLabels(failedIDEs, ides),
