@@ -215,6 +215,16 @@ describe('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS', () => {
     expect(Object.keys(capped)).toHaveLength(MAX_SESSION_MODEL_MAP_ENTRIES);
   });
 
+  it('treats an empty baseUrl as absent when a profile is named', () => {
+    const parsed = parseOpenAICompatSessionEndpoints(JSON.stringify({
+      vendor: { baseUrl: '', profile: 'vendor-profile' },
+      empty: { baseUrl: '' },
+    }));
+    expect(parsed.endpoints.get('vendor')).toEqual({ profile: 'vendor-profile' });
+    expect(parsed.endpoints.has('empty')).toBe(false);
+    expect(parsed.warning).toBeDefined();
+  });
+
   it.each([
     ['https://user:pass@host/v1', 'https://***@host/v1'],
     // A password may itself contain `@`: masking only to the first one would
