@@ -234,7 +234,8 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     const input = payload.toolInput as { file_path?: string; notebook_path?: string; path?: unknown };
     const filePath = input.file_path || input.notebook_path
       || (platformSource === 'hermes' && typeof input.path === 'string' ? input.path : '');
-    if (filePath && filePath.includes('session-memory')) {
+    if (filePath && filePath.includes('session-memory')
+      && (typeof filePath !== 'string' || /(?:^|[/\\])session-memory[/\\]/.test(filePath))) {
       return { ok: true, status: 'skipped', reason: 'session_memory_meta' };
     }
   }
