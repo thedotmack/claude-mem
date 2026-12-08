@@ -123,6 +123,7 @@ endpoint or model you pinned yourself.
 | `synap` | `https://synap402.com/v1` | yes |
 | `nodecode` | `https://api.nodecode.ai/v1` | yes |
 | `ruapi` | `https://www.ruapi.ai/v1` | yes |
+| `inference` | `https://api.inference.net/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -938,6 +939,35 @@ settings.
   "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "ruapi",
   "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your RuAPI key>",
   "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-flash"
+}
+```
+
+## Inference.net
+
+[Inference.net](https://inference.net) is a pay-as-you-go OpenAI-compatible API
+serving open-weight and frontier models behind one key at
+`https://api.inference.net/v1`. Model ids are passed verbatim, such as
+`deepseek-v4.1-flash-1017` (the preset's default, 1.04M context with prompt
+caching), `moonshotai/kimi-k3.1-pro`, or `glm-5.3`.
+`GET https://api.inference.net/v1/models` lists available models with context
+windows and pricing without an API key; see the
+[Inference.net model catalog](https://inference.net/models). Create a key on the
+[Inference.net API keys page](https://inference.net/dashboard/api-keys); setup
+notes are in the [Inference.net docs](https://inference.net/docs).
+
+Inference.net is operated by Inference R&D, Inc. (doing business as
+Inference.net), a US company. Its public
+[terms of service](https://inference.net/terms-of-service) and
+[privacy policy](https://inference.net/privacy-policy) govern API use, and
+Inference.net provides Zero Data Retention (ZDR) by default on API inference
+requests (prompts and completions are not stored or used for model training).
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "inference",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Inference.net API key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-v4.1-flash-1017"
 }
 ```
 

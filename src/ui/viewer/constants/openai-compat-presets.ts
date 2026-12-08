@@ -39,6 +39,7 @@ export const OPENAI_COMPAT_PRESET_OPTIONS: readonly OpenAICompatPresetOption[] =
   { id: 'synap', label: 'Synap (synap402.com)', baseUrl: 'https://synap402.com/v1', defaultModel: 'qwen3-coder-30b' },
   { id: 'nodecode', label: 'Nodecode (nodecode.ai)', baseUrl: 'https://api.nodecode.ai/v1', defaultModel: 'nodecode-cyber-v1' },
   { id: 'ruapi', label: 'RuAPI (ruapi.ai)', baseUrl: 'https://www.ruapi.ai/v1', defaultModel: 'deepseek-flash' },
+  { id: 'inference', label: 'Inference.net (inference.net)', baseUrl: 'https://api.inference.net/v1', defaultModel: 'deepseek-v4.1-flash-1017' },
   { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', defaultModel: 'deepseek-chat' },
   { id: 'opencode-go', label: 'OpenCode Go (opencode.ai)', baseUrl: 'https://opencode.ai/inference/go/openai/v1', defaultModel: 'kimi-k3' },
   { id: 'opencode-zen', label: 'OpenCode Zen (opencode.ai)', baseUrl: 'https://opencode.ai/inference/openai/v1', defaultModel: '' },
