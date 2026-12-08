@@ -950,6 +950,7 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   const swiftHeaders = new Map<string, { generics?: string; constraints?: string }>();
   const haskellSignatures = new Set<CodeSymbol>();
   const callableNames = new Map<CodeSymbol, string>();
+  const cppDefinitionNames = new Map<CodeSymbol, string>();
   const haskellDefaults: RawCapture[] = [];
   const ranges = new Map<CodeSymbol, RawCapture>();
   const implementedTraits = new Map<CodeSymbol, string>();
@@ -1254,6 +1255,10 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
 
     if (kindCapture.tag === "haskell_signature") haskellSignatures.add(sym);
     if (kindCapture.tag === "c_declaration" && namedDeclarator) callableNames.set(sym, captureText(lines, namedDeclarator));
+    if (language === "cpp" && kindCapture.tag === "func" && nameCapture) {
+      const declarator = namedDeclarators.get(nameCapture);
+      if (declarator) cppDefinitionNames.set(sym, captureText(lines, declarator));
+    }
     const parameters = match.captures.find(c => c.tag === "overload_parameters");
     if (parameters) callableNames.set(sym, name + captureText(lines, parameters).replace(/\s+/g, " "));
     const trait = match.captures.find(c => c.tag === "implemented_trait");
@@ -1475,19 +1480,32 @@ function buildSymbols(matches: RawMatch[], lines: string[], language: string): {
   }
 
   const roots = symbols.filter(s => !nested.has(s));
-  if (callableNames.size) {
+  if (callableNames.size || cppDefinitionNames.size) {
     // Keep the existing bare name when it is unambiguous. Declarations and
     // Java methods sharing a sibling name gain their native parameter spelling:
     // overloads remain addressable, and a prototype cannot shadow the old
     // bare-name lookup of a function body in the same source file.
     const disambiguate = (siblings: CodeSymbol[]) => {
       const counts = new Map<string, number>();
-      for (const symbol of siblings) counts.set(symbol.name, (counts.get(symbol.name) ?? 0) + 1);
+      const definitionCounts = new Map<string, number>();
+      const declarationNames = new Set<string>();
       for (const symbol of siblings) {
-        const callableName = callableNames.get(symbol);
+        counts.set(symbol.name, (counts.get(symbol.name) ?? 0) + 1);
+        if (cppDefinitionNames.has(symbol)) definitionCounts.set(symbol.name, (definitionCounts.get(symbol.name) ?? 0) + 1);
+        else if (callableNames.has(symbol)) declarationNames.add(callableNames.get(symbol)!);
+      }
+      for (const symbol of siblings) {
+        // A lone definition keeps its bare name even when a prototype precedes
+        // it. Multiple C++ bodies need their full native declarators (including
+        // const/ref qualifiers); keep existing prototype identities if one has
+        // exactly the same spelling as a definition.
+        const overloadedDefinition = (definitionCounts.get(symbol.name) ?? 0) > 1
+          ? cppDefinitionNames.get(symbol) : undefined;
+        const callableName = overloadedDefinition ?? callableNames.get(symbol);
         if (callableName && counts.get(symbol.name)! > 1) {
-          if (language === "java") symbol.shortName = symbol.name;
-          symbol.name = callableName;
+          if (language === "java" || overloadedDefinition) symbol.shortName = symbol.name;
+          symbol.name = overloadedDefinition && declarationNames.has(callableName)
+            ? `definition ${callableName}` : callableName;
         }
         if (symbol.children) disambiguate(symbol.children);
       }
