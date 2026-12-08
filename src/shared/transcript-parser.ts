@@ -437,14 +437,14 @@ export function extractLastMessageFromJsonl(
 /**
  * How `findLastMessageInJsonl` arrived at its text:
  * - `text`:        a matching turn with real (non-blank) text content
- * - `synthesized`: the newest matching turn was tool-only; `text` names the tools
- * - `blank`:       the newest matching turn had blank text and no tool calls;
+ * - `synthesized`: the newest usable matching turn was tool-only; `text` names the tools
+ * - `blank`:       the newest usable matching turn had blank text and no tool calls;
  *                  `text` is that blank string (whole-file semantics return it)
  * - `none`:        no usable matching turn (no matching role, or only entries
  *                  skipped for missing/unknown content); `text` is ''
  *
  * The backward chunk walk needs the distinction: `synthesized`/`blank` from the
- * NEWEST chunk that holds a matching turn is the fallback a whole-file read
+ * NEWEST chunk that holds a usable matching turn is the fallback a whole-file read
  * would return, so it is latched there and never replaced by an older chunk's
  * tool description; `none` says nothing about the file and is skipped.
  */

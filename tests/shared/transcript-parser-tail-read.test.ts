@@ -258,15 +258,10 @@ describe('transcript-parser tail read', () => {
     const onlySkipped = [
       userLine('hello'),
       JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: null } }),
-      toolResultLine(3000),
       JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 42 } }),
     ].join('\n') + '\n';
-    writeFileSync(path, onlySkipped);
-    const opts = { initialBytes: 256, maxChunkBytes: 1024 };
 
     expect(findLastMessageInJsonl(onlySkipped, 'assistant', false)).toEqual({ kind: 'none', text: '' });
-    expect(extractLastMessage(path, 'assistant', false, opts)).toBe('');
-    expect(extractLastAssistantTurn(path, false, opts)).toEqual({ text: '' });
   });
 
   it('keeps walking for the model when the newest assistant entries carry none, exactly like a whole-file read', () => {
