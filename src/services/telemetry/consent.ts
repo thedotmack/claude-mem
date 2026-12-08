@@ -247,7 +247,7 @@ export function recordTelemetryDecision(enabled: boolean, opts: { accountLink?: 
 }
 
 /**
- * Returns the stable anonymous install ID, generating and persisting one on
+ * Returns the stable random install ID, generating and persisting one on
  * first use. Records ONLY the ID — never a consent decision — so the opt-out
  * default (and any future default change) still applies to this install.
  */

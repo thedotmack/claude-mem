@@ -565,7 +565,7 @@ function captureExceptionInner(
  *
  * Two event classes (opts.person):
  *   - Install / auth / trial / checkout / subscription events pass person: true.
- *     They are low-volume and build an anonymous person profile keyed to the
+ *     They are low-volume and build a person profile keyed to the random
  *     install UUID. Person properties are restricted to PERSON_PROPERTY_KEYS.
  *   - Every worker and plugin event stays profile-less: no `$set`, and a
  *     distinct id that has never been identified. `$process_person_profile:

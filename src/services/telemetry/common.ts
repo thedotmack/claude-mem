@@ -49,7 +49,7 @@ export function asMs(col: string): string {
 
 /**
  * Whitelisted properties that may also be set as PostHog person properties on
- * lifecycle events (install_*, worker_started). The "person" is the anonymous
+ * lifecycle events (install_*, worker_started). The "person" is the random
  * install UUID — these traits make retention/cohort insights sliceable by
  * platform and product choices. Strict subset of the scrub whitelist.
  */

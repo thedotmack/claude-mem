@@ -5,7 +5,7 @@ import { asMs } from './common.js';
 /**
  * Aggregate, content-free snapshot of an install's memory database, attached
  * to the worker_started lifecycle event (start + daily heartbeat) and set as
- * person properties on the anonymous install UUID. This is what tells us the
+ * person properties on the random install UUID. This is what tells us the
  * real state of the installed base: how big installs are, how long people
  * have had claude-mem, and whether they are still actively using it.
  *

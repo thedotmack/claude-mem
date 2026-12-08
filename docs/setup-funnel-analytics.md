@@ -6,7 +6,7 @@ at `/?setup=1`. Count unique setup attempts that render each screen.
 The installer creates a
 fresh UUIDv4 `setup_flow_id` for each browser setup attempt and saves it with
 the live setup session. All events use `setup:<UUID>` as their PostHog distinct
-ID. This identity is separate from the worker's persistent anonymous ID.
+ID. This identity is separate from the worker's persistent profile-less ID.
 Current telemetry consent is checked on every worker request and capture;
 the flow ID is forwarded to installer OAuth only when telemetry is allowed.
 Sample previews never request a telemetry context or emit events.

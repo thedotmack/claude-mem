@@ -997,7 +997,9 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
       const description = source.match(/^description:\s*(.+)$/m)?.[1]?.replace(/^["']|["']$/g, '') ?? '';
       return { id: entry.name, label: entry.name, description, required: RUNTIME_REQUIRED_SKILLS.has(entry.name) };
     }).sort((a, b) => a.id.localeCompare(b.id));
-  const consent = explainTelemetryConsent(process.env, loadTelemetryConfig());
+  const telemetryConfig = loadTelemetryConfig();
+  const consent = explainTelemetryConsent(process.env, telemetryConfig);
+  const telemetryLocked = !!process.env.CI || consent.source === 'DO_NOT_TRACK' || consent.source === 'env';
   // A saved model outside the accepted set (a gateway model after switching auth, or an old pinned id) would make
   // the browser's At Home step throw in promptClaudeModel; offer the default instead and leave the saved value alone.
   const savedModel = options.model ?? String(getSetting('CLAUDE_MEM_MODEL') || 'haiku');
@@ -1010,11 +1012,13 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
       installClaudeCode: false,
       disableAutoMemory: options.disableAutoMemory === true
         || readJsonSafe<Record<string, any>>(claudeSettingsPath(), {}).env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '1',
-      telemetryEnabled: consent.enabled,
+      // Checked only with an agreed account link, so ticking it is an explicit yes
+      // to the link (browserTelemetryDecision). A locked setting shows its value.
+      telemetryEnabled: telemetryLocked ? consent.enabled : installIdLinkAllowed(process.env, telemetryConfig),
       claudeModel,
       ...(options.dshProfile ? { dshProfile: options.dshProfile } : {}),
     },
-    telemetryLocked: !!process.env.CI || consent.source === 'DO_NOT_TRACK' || consent.source === 'env',
+    telemetryLocked,
     skillsLocked: process.env.CLAUDE_MEM_SKILLS_DISABLED !== undefined,
     // Older setup pages also honor this flag. The terminal owns the signup.
     emailEnabled: false,
@@ -2074,15 +2078,11 @@ export function buildInstallerOAuthStartBody(
 }
 
 /**
- * Starts an OAuth pairing. The pairing takes no email address or identity from
- * the CLI. The only email the CLI ever sends is the optional opt-in
- * (promptEmailOptIn), which goes to the waitlist and is never used to sign in.
- */
-/**
  * What the browser setup's telemetry checkbox decided, or null for no decision.
- * The checkbox starts at the current consent (often the unasked default) in a
- * closed section, so only a value the person changed is a decision, and only a
- * change to on, next to the account-link wording, records the account link.
+ * The checkbox starts checked only when the account link was already agreed
+ * (installIdLinkAllowed), so without that consent it starts unchecked and
+ * ticking it is an explicit yes, next to the account-link wording, that records
+ * the link. Only a value the person changed is a decision.
  */
 export function browserTelemetryDecision(
   selected: boolean,
@@ -2093,14 +2093,10 @@ export function browserTelemetryDecision(
 }
 
 /**
- * Whether the install id may go in the sign-in request: telemetry is on and the
- * person said yes to wording that names the account link (telemetry.json
- * accountLink, version 2+). Never the unasked default or an older decision.
+ * Starts an OAuth pairing. The pairing takes no email address or identity from
+ * the CLI. The only email the CLI ever sends is the optional opt-in
+ * (promptEmailOptIn), which goes to the waitlist and is never used to sign in.
  */
-export function installIdConsentGiven(env: NodeJS.ProcessEnv = process.env): boolean {
-  return installIdLinkAllowed(env, loadTelemetryConfig());
-}
-
 export async function startInstallerOAuthPairing(
   opts: { source?: string; timeoutMs?: number; teamInvite?: string; setupFlowId?: string; cloudSyncOffer?: SetupCloudSyncOffer } = {},
 ): Promise<InstallerOAuthPairing | null> {
@@ -2590,10 +2586,10 @@ async function requireInstallerOAuthLogin(
 ): Promise<InstallerOAuthPairing | null> {
   // Ask the telemetry question before the first sign-in: the answer decides
   // whether the install id is sent and linked to the account. Asked once ever;
-  // `update` passes askTelemetry: false and never asks.
-  if (opts.askTelemetry !== false && await promptTelemetryOptIn({ beforeSignIn: true }) === 'cancelled') {
-    p.cancel('Installation cancelled.');
-    process.exit(0);
+  // `update` passes askTelemetry: false and never asks. A cancel here is no
+  // decision: sign-in goes on without the install id (nothing is linked).
+  if (opts.askTelemetry !== false && await promptTelemetryOptIn() === 'cancelled') {
+    log.info('No telemetry choice saved; continuing to sign in without linking this install.');
   }
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Starting secure OAuth login…');
@@ -2867,7 +2863,7 @@ export async function promptEmailOptIn(version: string): Promise<void> {
  * as a decision. Respects DO_NOT_TRACK (skip entirely: they already answered),
  * CI, and non-TTY. See docs/public/telemetry.mdx for what is/isn't collected.
  */
-async function promptTelemetryOptIn(opts: { beforeSignIn?: boolean } = {}): Promise<'asked' | 'skipped' | 'cancelled'> {
+async function promptTelemetryOptIn(): Promise<'asked' | 'skipped' | 'cancelled'> {
   if (!isInteractive) return 'skipped';
   if (process.env.CI) return 'skipped';
   const dnt = process.env.DO_NOT_TRACK;
@@ -2886,9 +2882,9 @@ async function promptTelemetryOptIn(opts: { beforeSignIn?: boolean } = {}): Prom
   if (p.isCancel(consent)) return 'cancelled';
 
   try {
-    // Only the pre-sign-in yes records the account link: that question is the
-    // one answered right before the install id would be linked.
-    recordTelemetryDecision(consent === true, { accountLink: consent === true && opts.beforeSignIn === true });
+    // Both places this is asked (before sign-in and at the end of the install)
+    // show wording that names the account link, so a yes records it.
+    recordTelemetryDecision(consent === true, { accountLink: consent === true });
   } catch (error) {
     // A locked or read-only telemetry.json must never stop the install or the
     // sign-in: go on without saving (nothing is linked without a saved yes).
@@ -4244,7 +4240,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     `Memory injection starts on your second session in a project.`,
     cloudSyncConfigured
       ? 'Saved memories sync across your connected agents and devices.'
-      : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link, plus your random telemetry install ID if you chose telemetry on, which links it to your account (npx claude-mem telemetry); nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup.`,
+      : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link, plus your random telemetry install ID, linked to your account only if you agreed to link it (when asked, or via npx claude-mem telemetry enable); nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup.`,
     ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. No card needed for your first trial. ${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
     ``,
     `${styleText('dim', `Optional: ${'/learn-codebase'} ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works`)}`,

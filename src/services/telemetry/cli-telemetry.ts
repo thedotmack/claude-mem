@@ -4,7 +4,7 @@
  * The worker uses the posthog-node SDK with background batching; a CLI process
  * exits seconds after the event, so instead of bundling the SDK into the npx
  * binary this posts one event directly to the public ingestion endpoint with a
- * hard 2s timeout. Same consent gate, same whitelist scrubber, same anonymous
+ * hard 2s timeout. Same consent gate, same whitelist scrubber, same random
  * install ID as the worker transport (telemetry.ts).
  */
 
@@ -60,7 +60,7 @@ export async function captureCliEvent(
         return;
       }
     }
-    // Install / uninstall events build the anonymous person profile that
+    // Install / uninstall events build the install-keyed person profile that
     // powers retention and cohort insights. Worker and plugin events do not:
     // `$set` on the install id makes every later event for that id bill as
     // identified. See telemetry.ts.

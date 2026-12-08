@@ -1,8 +1,8 @@
 /**
  * `npx claude-mem telemetry [status|enable|disable]` — manage usage analytics.
  * Telemetry is ON by default (opt-out): events are identified by a random
- * install UUID, which is linked to your cmem.ai account if you sign in from
- * the installer after choosing telemetry on. Turn it off anytime with
+ * install UUID, which is linked to your cmem.ai account only if you agreed to
+ * link it (when asked, or via `telemetry enable`) and then sign in. Turn it off anytime with
  * `telemetry disable`, CLAUDE_MEM_TELEMETRY=0, or DO_NOT_TRACK=1.
  *
  * Full privacy documentation: https://docs.claude-mem.ai/telemetry
@@ -16,13 +16,14 @@ import {
   installIdLinkAllowed,
   recordTelemetryDecision,
   getTelemetryConfigPath,
+  type TelemetryConfig,
   type TelemetryConsentSource,
 } from '../../services/telemetry/consent.js';
 
 const DOCS_URL = 'https://docs.claude-mem.ai/telemetry';
 
 const COLLECTED_FIELDS = [
-  'install_id       your random install UUID (see npx claude-mem telemetry status); if you turn telemetry on and sign in, it is linked to your cmem.ai account',
+  'install_id       your random install UUID (see npx claude-mem telemetry status); linked to your cmem.ai account only if you agreed to link it and then sign in',
   'version          claude-mem version (e.g. 13.4.2)',
   'os               platform (darwin / linux / win32)',
   'os_version       OS kernel release (e.g. 10.0.22631)',
@@ -162,6 +163,25 @@ function printTelemetryUsage(): void {
   console.error(`Docs: ${DOCS_URL}`);
 }
 
+/**
+ * The status line for the account link. When DO_NOT_TRACK or
+ * CLAUDE_MEM_TELEMETRY turns telemetry off, it names that setting: running
+ * `telemetry enable` would not help while it is set.
+ */
+export function accountLinkStatus(env: NodeJS.ProcessEnv, config: TelemetryConfig | null): string {
+  if (installIdLinkAllowed(env, config)) {
+    return `allowed (you agreed ${config?.accountLink?.at ?? ''}); the install ID is sent when you sign in`;
+  }
+  const { enabled, source } = explainTelemetryConsent(env, config);
+  if (!enabled && source === 'DO_NOT_TRACK') {
+    return 'not allowed; DO_NOT_TRACK is set, so telemetry is off and the install ID is not sent when you sign in';
+  }
+  if (!enabled && source === 'env') {
+    return 'not allowed; CLAUDE_MEM_TELEMETRY turns telemetry off, so the install ID is not sent when you sign in';
+  }
+  return 'not allowed; the install ID is not sent when you sign in (run telemetry enable to agree)';
+}
+
 function runTelemetryStatus(): void {
   // Status is read-only: it must never create telemetry.json as a side effect.
   const config = loadTelemetryConfig();
@@ -171,15 +191,13 @@ function runTelemetryStatus(): void {
   console.log(`${styleText('bold', 'Telemetry:')} ${state}`);
   console.log(`${styleText('bold', 'Decided by:')} ${SOURCE_LABELS[source]}`);
   if (config?.installId) {
-    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID; if you turn telemetry on and sign in, it is linked to your cmem.ai account)')}`);
+    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID; linked to your cmem.ai account only if you agreed to link it and then sign in)')}`);
   } else if (config) {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none recorded')}`);
   } else {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none (no telemetry config has been written)')}`);
   }
-  console.log(`${styleText('bold', 'Account link:')} ${installIdLinkAllowed(process.env, config)
-    ? `allowed (you agreed ${config?.accountLink?.at ?? ''}); the install ID is sent when you sign in`
-    : 'not allowed; the install ID is not sent when you sign in (run telemetry enable to agree)'}`);
+  console.log(`${styleText('bold', 'Account link:')} ${accountLinkStatus(process.env, config)}`);
   console.log(`${styleText('bold', 'Config file:')} ${getTelemetryConfigPath()}`);
   console.log(`${styleText('bold', 'Docs:')} ${DOCS_URL}`);
 }
