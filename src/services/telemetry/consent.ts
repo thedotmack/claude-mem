@@ -215,7 +215,7 @@ export function consumeTelemetryNotice(): string | null {
     if (!eligible(loadTelemetryConfig())) return null;
   }
   return '[claude-mem] Telemetry is on by default: feature-usage, performance and token-count statistics, plus redacted error messages and stack traces, tagged with a random install ID. '
-    + 'If you turn telemetry on and sign in, that ID is linked to your cmem.ai account. '
+    + 'That ID is sent to cmem.ai and linked to your account at sign-in only after an explicit yes to linking. '
     + 'Turn it off: npx claude-mem telemetry disable, DO_NOT_TRACK=1, or CLAUDE_MEM_TELEMETRY=0. '
     + 'Details: https://docs.claude-mem.ai/telemetry';
 }
@@ -225,8 +225,9 @@ export function consumeTelemetryNotice(): string | null {
  * Enabling creates an install ID when none exists; disabling never does.
  *
  * `accountLink: true` records that the yes was given to wording that names
- * account linking (the installer's pre-sign-in question, `telemetry enable`,
- * a browser checkbox the person turned on). Only those callers pass it.
+ * account linking (the installer's telemetry question, `telemetry enable`,
+ * the browser's "Link my install ID" box ticked). Only those callers pass it.
+ * `accountLink: false` clears it (that box unticked); omitted keeps it.
  * Disabling clears it, so turning telemetry back on must agree again.
  */
 export function recordTelemetryDecision(enabled: boolean, opts: { accountLink?: boolean } = {}): void {
@@ -235,7 +236,8 @@ export function recordTelemetryDecision(enabled: boolean, opts: { accountLink?: 
     const { accountLink: previousLink, ...rest } = existing ?? { installId: '', decidedAt: '' };
     const now = new Date().toISOString();
     const accountLink = !enabled ? undefined
-      : opts.accountLink ? { version: ACCOUNT_LINK_VERSION, at: now } : previousLink;
+      : opts.accountLink === true ? { version: ACCOUNT_LINK_VERSION, at: now }
+      : opts.accountLink === false ? undefined : previousLink;
     writeTelemetryConfig({
       ...rest,
       enabled,

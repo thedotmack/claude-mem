@@ -1,8 +1,8 @@
 /**
  * `npx claude-mem telemetry [status|enable|disable]` — manage usage analytics.
  * Telemetry is ON by default (opt-out): events are identified by a random
- * install UUID, which is linked to your cmem.ai account only if you agreed to
- * link it (when asked, or via `telemetry enable`) and then sign in. Turn it off anytime with
+ * install UUID, which is sent to cmem.ai and linked to your account at sign-in
+ * only after an explicit yes to linking (when asked, or via `telemetry enable`). Turn it off anytime with
  * `telemetry disable`, CLAUDE_MEM_TELEMETRY=0, or DO_NOT_TRACK=1.
  *
  * Full privacy documentation: https://docs.claude-mem.ai/telemetry
@@ -23,7 +23,7 @@ import {
 const DOCS_URL = 'https://docs.claude-mem.ai/telemetry';
 
 const COLLECTED_FIELDS = [
-  'install_id       your random install UUID (see npx claude-mem telemetry status); linked to your cmem.ai account only if you agreed to link it and then sign in',
+  'install_id       your random install UUID (see npx claude-mem telemetry status); sent and linked to your cmem.ai account at sign-in only after an explicit yes to linking',
   'version          claude-mem version (e.g. 13.4.2)',
   'os               platform (darwin / linux / win32)',
   'os_version       OS kernel release (e.g. 10.0.22631)',
@@ -191,7 +191,7 @@ function runTelemetryStatus(): void {
   console.log(`${styleText('bold', 'Telemetry:')} ${state}`);
   console.log(`${styleText('bold', 'Decided by:')} ${SOURCE_LABELS[source]}`);
   if (config?.installId) {
-    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID; linked to your cmem.ai account only if you agreed to link it and then sign in)')}`);
+    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID; sent and linked to your cmem.ai account at sign-in only after an explicit yes to linking)')}`);
   } else if (config) {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none recorded')}`);
   } else {
@@ -214,8 +214,9 @@ async function runTelemetryEnable(): Promise<void> {
   p.note(
     [
       'Events identified by a random install UUID, not by your name or email.',
-      'If you sign in to cmem.ai with telemetry on, that UUID is linked to your',
-      'cmem.ai account, so these events can be joined to it. Events sent:',
+      'Saying yes here is also an explicit yes to linking: when you sign in to',
+      'cmem.ai, that UUID is sent and linked to your account, so these events',
+      'can be joined to it. Events sent:',
       ...EVENT_NAMES.map((name) => `  ${name}`),
       '',
       'Each event carries ONLY these fields:',

@@ -11,6 +11,12 @@ export interface SetupInstallSelection {
   installClaudeCode: boolean;
   disableAutoMemory: boolean;
   telemetryEnabled: boolean;
+  /**
+   * Link the random telemetry install ID to the cmem.ai account at sign-in
+   * (telemetry.json accountLink). Its own checkbox, usable only while
+   * telemetryEnabled is on. Absent from older pages and installers: keep as is.
+   */
+  linkInstallId?: boolean;
   email?: string;
   note?: string;
   /**

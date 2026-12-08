@@ -352,6 +352,7 @@ const setupInstallSelectionBody = z.object({
   installClaudeCode: z.boolean(),
   disableAutoMemory: z.boolean(),
   telemetryEnabled: z.boolean(),
+  linkInstallId: z.boolean().optional(),
   email: z.union([z.literal(''), z.email().max(254)]).optional(),
   note: z.string().max(SETUP_INSTALL_NOTE_MAX_CHARACTERS).optional(),
   emailProvided: z.boolean().optional(),
@@ -1135,6 +1136,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }
     if (install.catalog.telemetryLocked && selection.telemetryEnabled !== install.catalog.defaults.telemetryEnabled) {
       res.status(400).json({ error: 'Usage sharing is controlled by your existing preference.' }); return;
+    }
+    // The account link needs usage sharing on, and a locked preference locks the link too.
+    if ((selection.linkInstallId === true && !selection.telemetryEnabled)
+      || (install.catalog.telemetryLocked && selection.linkInstallId !== undefined
+        && selection.linkInstallId !== (install.catalog.defaults.linkInstallId ?? false))) {
+      res.status(400).json({ error: 'Linking your install ID needs usage sharing on and is controlled by your existing preference.' }); return;
     }
     if (install.catalog.skillsLocked && (selection.skills.length !== install.catalog.defaults.skills.length
       || selection.skills.some(id => !install.catalog.defaults.skills.includes(id)))) {

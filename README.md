@@ -152,7 +152,7 @@ The installer sets everything up first, then asks you to sign in to claude-mem i
 
 Prefer to skip the sign-in? Pass an explicit `--provider` flag, set `CLAUDE_MEM_ONLINE_OPTIN=false`, or run in CI/non-interactive shells — the installer completes without any account interaction.
 
-Your memory lives in `~/.claude-mem` on your machine. Cloud sync is opt-in. Usage analytics are on by default, tagged with a random install ID that is linked to your cmem.ai account only if you agree to it; `npx claude-mem telemetry disable` turns them off ([what's collected](https://docs.claude-mem.ai/telemetry)).
+Your memory lives in `~/.claude-mem` on your machine. Cloud sync is opt-in. Usage analytics are on by default, tagged with a random install ID that is sent and linked to your cmem.ai account only after an explicit yes to linking; `npx claude-mem telemetry disable` turns them off ([what's collected](https://docs.claude-mem.ai/telemetry)).
 
 Or install from the plugin marketplace inside Claude Code:
 

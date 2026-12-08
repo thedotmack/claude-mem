@@ -273,6 +273,15 @@ describe('setup state endpoints', () => {
     expect((await post('/api/setup/install', catalog.defaults)).status).toBe(200);
   });
 
+  it('accepts the account link only with usage sharing on, and locks it with a locked preference', async () => {
+    await start();
+    await post('/api/setup/install/installer', { status: 'waiting', catalog });
+    expect((await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: false, linkInstallId: true })).status).toBe(400);
+    expect((await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: true, linkInstallId: true })).status).toBe(200);
+    await post('/api/setup/install/installer', { status: 'waiting', catalog: { ...catalog, telemetryLocked: true, defaults: { ...catalog.defaults, telemetryEnabled: true, linkInstallId: false } } });
+    expect((await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: true, linkInstallId: true })).status).toBe(400);
+  });
+
   it('starts a manual refresh through the origin-guarded endpoint', async () => {
     const reasons: string[] = [];
     await start({ start() {}, close() {}, status: () => null, async runNow({ reason }: { reason: string }) { reasons.push(reason); return 'running'; } });
