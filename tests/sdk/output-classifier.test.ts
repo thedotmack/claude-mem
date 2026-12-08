@@ -405,6 +405,15 @@ describe('isTransportFailureObserverOutput (#3752)', () => {
     )).toBe(true);
   });
 
+  it('preserves queued work for the TLS failure reported in #6927', () => {
+    expect(isTransportFailureObserverOutput(
+      'API Error: Unable to connect to API: SSL certificate verification failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE).'
+    )).toBe(true);
+    expect(isTransportFailureObserverOutput(
+      '<observation><title>SSL certificate verification failed</title></observation>'
+    )).toBe(false);
+  });
+
   it('classifies the common transport surfaces', () => {
     expect(isTransportFailureObserverOutput('connect ECONNREFUSED 127.0.0.1:443')).toBe(true);
     expect(isTransportFailureObserverOutput('getaddrinfo ENOTFOUND api.anthropic.com')).toBe(true);

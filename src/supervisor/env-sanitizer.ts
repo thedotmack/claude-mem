@@ -29,6 +29,9 @@ export const ENV_PROXY_VARS = new Set([
   // (#5400). The lowercase spelling matches the http_proxy family.
   'NODE_USE_ENV_PROXY',
   'node_use_env_proxy',
+  // #6927: trust the user-configured additional CA when the SDK child
+  // connects through a TLS-intercepting proxy. Never disable verification.
+  'NODE_EXTRA_CA_CERTS',
 ]);
 
 export const ENV_PRESERVE = new Set([
