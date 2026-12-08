@@ -36,9 +36,6 @@
     "tree-sitter-delphi": "0.1.0",
     "shell-quote": "1.11.0"
   },
-  "workspaces": [
-    "server-runtime"
-  ],
   "overrides": {
     "tree-sitter": "^0.25.0",
     "onnxruntime-node": "1.23.2",

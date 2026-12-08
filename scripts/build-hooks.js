@@ -583,12 +583,10 @@ async function buildHooks() {
         'tree-sitter-delphi': '0.1.0',
         'shell-quote': '1.11.0',
       },
-      // Keep the ~300 MB server embedder in its own dependency workspace.
-      // Plugin installs filter to this root instead of globally omitting
-      // optional dependencies, which sharp needs for its native decoder.
-      // Server starts and Docker installs include the workspace; bunfig.toml
-      // retains the hoisted module paths used by the external bundle imports.
-      workspaces: ['server-runtime'],
+      // The ~300 MB server embedder is installed on demand from
+      // server-runtime/package.json. Keeping it out of `workspaces` leaves this
+      // as the plugin's only workspace, which Claude Code requires before it
+      // installs the plugin's dependencies. See #6926.
       overrides: {
         'tree-sitter': '^0.25.0',
         // MUST live here, not only in the root package.json. npm/bun apply
@@ -928,10 +926,11 @@ async function buildHooks() {
         // request-time `await import('@huggingface/transformers')`. Bundling it
         // inlines the ONNX runtime glue while onnxruntime-node / sharp stay
         // external, so the lazy path dies on a real install with
-        // "Cannot find module 'onnxruntime-node'". Keeping the whole trio external
-        // makes the dynamic import resolve against plugin/node_modules, where
-        // plugin/package.json ships them (and pins onnxruntime-node; see its
-        // overrides above).
+        // "Cannot find module 'onnxruntime-node'". Keeping the whole trio
+        // external makes the dynamic import resolve from plugin/node_modules:
+        // sharp is a manifest dependency while the embedder's packages are
+        // installed on demand from server-runtime/package.json by
+        // ensureServerEmbedder. The overrides above pin its risky transitives.
         'onnxruntime-node',
         '@huggingface/transformers',
         'sharp',

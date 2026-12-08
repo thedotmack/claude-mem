@@ -132,13 +132,13 @@ function checkPluginClosure(failures) {
     filter: (src) => path.basename(src) !== 'node_modules',
   });
 
-  // Runtime install parity with installPluginDependencies: select the plugin
-  // workspace while retaining its transitive optional packages. Frozen lockfile is what
-  // makes this a real closure assertion: if plugin/bun.lock omits a subpath's
-  // provider, the install reproduces the broken tree a user would get.
-  log('  Running: bun install --frozen-lockfile --ignore-scripts --filter claude-mem-plugin');
+  // Runtime install parity with installPluginDependencies: install the plugin
+  // root while retaining its transitive optional packages. Frozen lockfile is
+  // what makes this a real closure assertion: if plugin/bun.lock omits a
+  // subpath's provider, the install reproduces the broken tree a user would get.
+  log('  Running: bun install --frozen-lockfile --ignore-scripts');
   try {
-    execSync('bun install --frozen-lockfile --ignore-scripts --filter claude-mem-plugin', {
+    execSync('bun install --frozen-lockfile --ignore-scripts', {
       cwd: tmpPlugin,
       stdio: 'pipe',
       timeout: 180000,

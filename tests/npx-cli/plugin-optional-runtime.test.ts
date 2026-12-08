@@ -29,11 +29,14 @@ function fixture(): string {
     optionalDependencies: { 'fixture-platform': platform },
     scripts: { install: 'node -e "require(\'fs\').writeFileSync(\'install-script-ran\', \'unexpected\')"' },
   });
-  const embedder = packageArchive(root, 'embedder.tgz', '@huggingface/transformers', 'module.exports = "server module loaded";');
+  const runtime = packageArchive(root, 'runtime.tgz', 'onnxruntime-node', 'module.exports = "runtime module loaded";');
+  const embedder = packageArchive(root, 'embedder.tgz', '@huggingface/transformers', 'module.exports = "server module loaded";', {
+    dependencies: { 'onnxruntime-node': runtime },
+  });
   const plugin = JSON.parse(readFileSync(new URL('../../plugin/package.json', import.meta.url), 'utf8'));
   const server = JSON.parse(readFileSync(new URL('../../plugin/server-runtime/package.json', import.meta.url), 'utf8'));
   writeFileSync(join(root, 'package.json'), JSON.stringify({
-    name: plugin.name, private: true, workspaces: plugin.workspaces,
+    name: plugin.name, private: true,
     dependencies: { 'fixture-decoder': decoder },
   }));
   mkdirSync(join(root, 'server-runtime'));
@@ -60,6 +63,15 @@ function loadModule(root: string, name: string): string {
 }
 
 describe('plugin and server dependency selection', () => {
+  it('ships the plugin as the only workspace', () => {
+    const plugin = JSON.parse(readFileSync(new URL('../../plugin/package.json', import.meta.url), 'utf8'));
+    const lock = readFileSync(new URL('../../plugin/bun.lock', import.meta.url), 'utf8');
+
+    expect(plugin.workspaces).toBeUndefined();
+    expect(lock).toContain('"workspaces": {');
+    expect(lock).not.toContain('"server-runtime"');
+  });
+
   it('keeps transitive optional runtime modules during install and repair without installing the server embedder', async () => {
     const root = fixture();
     const lock = readFileSync(join(root, 'bun.lock'), 'utf8');
@@ -75,7 +87,7 @@ describe('plugin and server dependency selection', () => {
     expect(readFileSync(join(root, 'bun.lock'), 'utf8')).toBe(lock);
   });
 
-  it('provisions the server workspace at the existing root module location and preserves it through repair', async () => {
+  it('provisions the server runtime at the root module location without a workspace', async () => {
     const root = fixture();
     const lock = readFileSync(join(root, 'bun.lock'), 'utf8');
     await installPluginDependencies(root, process.execPath);
