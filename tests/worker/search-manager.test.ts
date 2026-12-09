@@ -84,7 +84,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       limit: 10,
     });
 
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 1600, {
+    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
       $and: [
         { doc_type: 'observation' },
         { $or: [{ project: 'search-project' }, { merged_into_project: 'search-project' }] },
@@ -382,7 +382,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
       limit: 10,
     });
 
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 1600, {
+    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
       $and: [
         { doc_type: 'session_summary' },
         { $or: [{ project: 'search-project' }, { merged_into_project: 'search-project' }] },
@@ -679,7 +679,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     await manager.search({ query: 'overlap', type: 'observations', project: 'pasteypal', format: 'json', limit: 10 });
 
     const spellings = { $in: ['pasteypal', 'PasteyPal'] };
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 1600, {
+    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
       $and: [
         { doc_type: 'observation' },
         { $or: [{ project: spellings }, { merged_into_project: spellings }] },
@@ -711,7 +711,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['acme/api', 'api']);
     const keys = { $in: ['acme/api', 'api', 'old-folder'] };
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 1600, {
+    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
       $and: [
         { doc_type: 'observation' },
         { $or: [{ project: keys }, { merged_into_project: keys }] },
@@ -750,7 +750,7 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
 
     expect(getProjectReadKeys).toHaveBeenCalledWith(['api', 'acme/api']);
     const keys = { $in: ['api', 'acme/api', 'old-folder'] };
-    expect(queryChroma).toHaveBeenCalledWith('overlap', 1600, {
+    expect(queryChroma).toHaveBeenCalledWith('overlap', 100, {
       $and: [
         { doc_type: 'observation' },
         { $or: [{ project: keys }, { merged_into_project: keys }] },

@@ -3,6 +3,7 @@ import {
   StrategySearchOptions,
   SearchSelection,
   SearchResults,
+  SearchCategory,
   StrategySearchResult,
   SEARCH_CONSTANTS,
   acceptsSemanticDistance,
@@ -124,10 +125,16 @@ export class ChromaSearchStrategy {
     // at most ten transport calls / 13100 requested raw fragments. Explicit
     // larger budgets (e.g. corpus builds) retain their existing single window.
     const maxCandidates = Math.max(MAX_ADAPTIVE_CANDIDATES, requiredResults);
-    // Ranked pages vote over the same bounded prefix. Generic searches retain
-    // their explicit larger budgets as a continuation, without adding votes.
-    // The viewer keeps its existing bounded semantic window.
-    let candidateLimit: number = options.fixedCandidateWindow ? (options.viewerSearch ? MAX_ADAPTIVE_CANDIDATES : maxCandidates)
+    // Ranked pages vote over the same bounded prefix of raw candidate ranks.
+    // The viewer keeps its existing single 1,600-candidate window. Generic
+    // searches vote over the first CHROMA_BATCH_SIZE ranks, the same size as
+    // the keyword leg's vote (KEYWORD_LEG_CANDIDATES), and widen adaptively as
+    // before; deeper ranks only extend the continuation, never the votes.
+    // A 1,600-candidate first read pushed every project-filtered search off
+    // ChromaSync's over-fetch fast path into Chroma's slow filtered query.
+    const viewerWindow = options.fixedCandidateWindow && options.viewerSearch;
+    const votingPrefix = viewerWindow ? MAX_ADAPTIVE_CANDIDATES : SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
+    let candidateLimit: number = viewerWindow ? MAX_ADAPTIVE_CANDIDATES
       : requiredResults > MAX_ADAPTIVE_CANDIDATES ? requiredResults : SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
     const observationCache = new Map<number, ObservationSearchResult | undefined>();
     const sessionCache = new Map<number, SessionSummarySearchResult | undefined>();
@@ -169,17 +176,18 @@ export class ChromaSearchStrategy {
       // Partition the original candidate ranks before row filtering. Otherwise
       // later eligible rows could gain votes that earlier pages never saw.
       results = hydrate(this.categorizeByDocType(chromaResults, options, 0,
-        options.fixedCandidateWindow ? MAX_ADAPTIVE_CANDIDATES : undefined));
-      if (options.fixedCandidateWindow && candidateLimit > MAX_ADAPTIVE_CANDIDATES) {
-        semanticContinuation = hydrate(this.categorizeByDocType(chromaResults, options, MAX_ADAPTIVE_CANDIDATES));
-      }
+        options.fixedCandidateWindow ? votingPrefix : undefined));
+      semanticContinuation = options.fixedCandidateWindow && candidateLimit > votingPrefix
+        ? hydrate(this.categorizeByDocType(chromaResults, options, votingPrefix))
+        : undefined;
+      const found = (category: SearchCategory) => results[category].length + (semanticContinuation?.[category].length ?? 0);
       // Each requested category is paged independently. A full prompt page
       // cannot make a partial observation or summary page sufficient.
-      const enoughResults = (!options.searchObservations || results.observations.length >= requiredResults)
-        && (!options.searchSessions || results.sessions.length >= requiredResults)
-        && (!options.searchPrompts || results.prompts.length >= requiredResults);
+      const enoughResults = (!options.searchObservations || found('observations') >= requiredResults)
+        && (!options.searchSessions || found('sessions') >= requiredResults)
+        && (!options.searchPrompts || found('prompts') >= requiredResults);
       const exhausted = progress.exhausted ?? chromaResults.ids.length < candidateLimit;
-      if (options.fixedCandidateWindow) {
+      if (viewerWindow) {
         budgetReached = !exhausted;
         break;
       }

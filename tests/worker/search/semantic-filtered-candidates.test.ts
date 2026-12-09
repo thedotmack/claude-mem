@@ -192,8 +192,7 @@ describe('unified semantic candidates after row filtering', () => {
       expect(row.allIds.sessions).toEqual([]);
       expect(row.allIds.observations).toEqual(result.wanted.observations.slice(0, 20));
       expect(row.allIds.prompts).toEqual(result.wanted.prompts.slice(0, 20));
-      // Fusion pages share a fixed prefix; direct strategy reads stay adaptive.
-      expect(row.windows).toEqual(row.pipeline === 'strategy' ? [100] : [1600]);
+      expect(row.windows).toEqual([100]);
     }
   });
 

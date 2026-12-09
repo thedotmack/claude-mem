@@ -82,6 +82,21 @@ describe('relevance pagination across candidate-window boundaries', () => {
       });
     }
 
+    it(`${entryPoint} reads only the 100-rank voting prefix for a small first page`, async () => {
+      // A 1,600-candidate first read pushes project-filtered searches off
+      // ChromaSync's over-fetch fast path into Chroma's slow filtered query.
+      const source = fixture('observations');
+      const windows: number[] = [];
+      const query = source.chroma.queryChroma;
+      source.chroma.queryChroma = async (text: string, limit: number) => {
+        windows.push(limit);
+        return query(text, limit);
+      };
+      const result = await source[entryPoint]({ limit: 8 });
+      expect(result.observations).toHaveLength(8);
+      expect(windows).toEqual([100]);
+    });
+
     it(`${entryPoint} preserves explicit date ordering`, async () => {
       const source = fixture('observations', 80);
       const first = await source[entryPoint]({ orderBy: 'date_asc', offset: 0, limit: 20 });
