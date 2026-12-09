@@ -124,9 +124,10 @@ export class ChromaSearchStrategy {
     // at most ten transport calls / 13100 requested raw fragments. Explicit
     // larger budgets (e.g. corpus builds) retain their existing single window.
     const maxCandidates = Math.max(MAX_ADAPTIVE_CANDIDATES, requiredResults);
-    // Ranked pages all read the same bounded prefix. A single read gets
-    // that prefix without repeating the smaller windows of an adaptive search.
-    let candidateLimit: number = options.fixedCandidateWindow ? MAX_ADAPTIVE_CANDIDATES
+    // Ranked pages vote over the same bounded prefix. Generic searches retain
+    // their explicit larger budgets as a continuation, without adding votes.
+    // The viewer keeps its existing bounded semantic window.
+    let candidateLimit: number = options.fixedCandidateWindow ? (options.viewerSearch ? MAX_ADAPTIVE_CANDIDATES : maxCandidates)
       : requiredResults > MAX_ADAPTIVE_CANDIDATES ? requiredResults : SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;
     const observationCache = new Map<number, ObservationSearchResult | undefined>();
     const sessionCache = new Map<number, SessionSummarySearchResult | undefined>();
@@ -134,6 +135,7 @@ export class ChromaSearchStrategy {
     const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
     const acceptsDate = this.recencyFilter(options.dateRange, options.ignoreDefaultRecencyWindow, readEpoch);
     let results: SearchResults = { observations: [], sessions: [], prompts: [] };
+    let semanticContinuation: SearchResults | undefined;
     let budgetReached = false;
     const sqlOptions = {
       orderBy: options.orderBy,
@@ -152,18 +154,25 @@ export class ChromaSearchStrategy {
     // when it runs out, the search falls back to SQLite/FTS5 as a whole.
     const deadline = Math.min(deadlineMs ?? Infinity, Date.now() + CHROMA_SEARCH_BUDGET_MS);
 
+    const hydrate = (categorized: { obsIds: number[]; sessionIds: number[]; promptIds: number[] }): SearchResults => ({
+      observations: this.hydrateCandidates(categorized.obsIds, observationCache, ids =>
+        this.sessionStore.getObservationsByIds(ids, { ...sqlOptions, type: options.obsType, concepts: options.concepts, files: options.files, hasToolError: options.hasToolError, omitMetadata: true }), options.orderBy, acceptsDate, readEpoch),
+      sessions: this.hydrateCandidates(categorized.sessionIds, sessionCache, ids =>
+        this.sessionStore.getSessionSummariesByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
+      prompts: this.hydrateCandidates(categorized.promptIds, promptCache, ids =>
+        this.sessionStore.getUserPromptsByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
+    });
+
     while (true) {
       const progress: ChromaQueryProgress = {};
       const chromaResults = await this.chromaSync.queryChroma(query, candidateLimit, whereFilter, progress, fallbackRowIds, deadline);
-      const categorized = this.categorizeByDocType(chromaResults, options);
-      results = {
-        observations: this.hydrateCandidates(categorized.obsIds, observationCache, ids =>
-          this.sessionStore.getObservationsByIds(ids, { ...sqlOptions, type: options.obsType, concepts: options.concepts, files: options.files, hasToolError: options.hasToolError, omitMetadata: true }), options.orderBy, acceptsDate, readEpoch),
-        sessions: this.hydrateCandidates(categorized.sessionIds, sessionCache, ids =>
-          this.sessionStore.getSessionSummariesByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
-        prompts: this.hydrateCandidates(categorized.promptIds, promptCache, ids =>
-          this.sessionStore.getUserPromptsByIds(ids, sqlOptions), options.orderBy, acceptsDate, readEpoch),
-      };
+      // Partition the original candidate ranks before row filtering. Otherwise
+      // later eligible rows could gain votes that earlier pages never saw.
+      results = hydrate(this.categorizeByDocType(chromaResults, options, 0,
+        options.fixedCandidateWindow ? MAX_ADAPTIVE_CANDIDATES : undefined));
+      if (options.fixedCandidateWindow && candidateLimit > MAX_ADAPTIVE_CANDIDATES) {
+        semanticContinuation = hydrate(this.categorizeByDocType(chromaResults, options, MAX_ADAPTIVE_CANDIDATES));
+      }
       // Each requested category is paged independently. A full prompt page
       // cannot make a partial observation or summary page sufficient.
       const enoughResults = (!options.searchObservations || results.observations.length >= requiredResults)
@@ -191,6 +200,7 @@ export class ChromaSearchStrategy {
       },
       usedChroma: true,
       strategy: 'chroma',
+      ...(semanticContinuation && { semanticContinuation }),
       ...(budgetReached && { semanticBudgetReached: true }),
     };
   }
@@ -277,7 +287,9 @@ export class ChromaSearchStrategy {
       searchObservations: boolean;
       searchSessions: boolean;
       searchPrompts: boolean;
-    }
+    },
+    start = 0,
+    end = chromaResults.ids.length,
   ): { obsIds: number[]; sessionIds: number[]; promptIds: number[] } {
     const obsIds: number[] = [];
     const sessionIds: number[] = [];
@@ -286,7 +298,8 @@ export class ChromaSearchStrategy {
     // ChromaSync deduplicates by (document type, SQLite id) and returns
     // aligned arrays. IDs are table-local: an observation and a prompt can
     // both be id 1, so keying metadata by the numeric id loses one category.
-    for (const [index, id] of chromaResults.ids.entries()) {
+    for (let index = start; index < Math.min(end, chromaResults.ids.length); index++) {
+      const id = chromaResults.ids[index];
       if (!acceptsSemanticDistance(chromaResults.distances?.[index], this.maxDistance)) continue;
       const docType = chromaResults.metadatas[index]?.doc_type;
       if (docType === 'observation' && options.searchObservations) {
