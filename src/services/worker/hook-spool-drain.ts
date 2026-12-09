@@ -8,6 +8,10 @@ import { recordWorkStateInstruction, recordWorkStateMcp } from '../telemetry/wor
 import { isLiveObserverEvent, isExpiredObserverEvent } from '../../shared/observer-work-policy.js';
 
 const SAFETY_SWEEP_INTERVAL_MS = 30_000;
+// Rate bound for log noise: version-skewed hooks spool every tool call and the
+// safety sweep drains every 30 s (SAFETY_SWEEP_INTERVAL_MS), so an unthrottled
+// WARN would log on every drain. One line per 10 minutes keeps the skew visible
+// without flooding the log. The count is carried into the next WARN, never dropped.
 const LEGACY_DISCARD_WARN_INTERVAL_MS = 10 * 60_000;
 
 // Legacy observer entries are dropped on purpose, but a steady stream of them
