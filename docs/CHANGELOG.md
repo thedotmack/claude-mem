@@ -4,6 +4,63 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.3.1] - 2026-12-08
+
+## Critical fixes
+
+- **The observer works behind a TLS-intercepting proxy** (#6928, thanks @nanami7777777; reported in #6927). The observer copied the proxy variables from Claude Code settings but dropped `NODE_EXTRA_CA_CERTS`, so every observer request through a corporate proxy failed certificate verification and nothing was saved. The CA bundle now travels with the other proxy settings (#6934 adds a test that locks this in).
+- **Installs still pinned to an old Sonnet model capture again** (#6936; reported by @DCSdevelop in #6927). `claude-sonnet-4-5` and then `claude-sonnet-4-6` were the shipped observer model before Haiku, and settings load wrote the default to disk, so long-time installs still carry them. The API now rejects both IDs, so every observer call failed with `model_unavailable`. A settings migration moves exactly those two shipped IDs to the `sonnet` alias, which keeps the install on the Sonnet tier. Gateway installs are left alone, as with the earlier Haiku migration.
+
+## Also in this release
+
+### Fixes
+
+- Smart search reports file paths from the workspace, so `smart_outline` and `smart_unfold` can open files from a search narrowed by `path` (#6905, @xinxuxin).
+- Smart read: keep preprocessor lines and private fields out of `smart_unfold` (#6900, @ryrenz); disambiguate overloaded C++ definition bodies (#6911) and Python property accessor bodies (#6910) (@Afloat16).
+- Search: rank file matches across pages before metadata pagination (#6916, @GGGODLIN); order shallow context across mixed epoch units (#6912, @Afloat16).
+- Hooks: strip private tags from the PostToolUse log (#6902, @nanami7777777); the hook spool drops a stale `session_end` for a session that never started (#6907, @goul4rt).
+- OpenAI-compatible profiles: mask profile settings on the settings GET and bind session keys to their destination (#6904, @maxmad64bis).
+- Observer gaps summary counts only matching rows (#6903, @xinxuxin); transcripts no longer latch the blank chunk fallback on skipped records (#6918, @GGGODLIN); a saved corpus is kept on duplicate create (#6925, @ZedingZhang).
+- The monthly Cloud Sync trial no longer depends on pairing (#6913).
+
+### Features
+
+- Explicit, budget-bounded observer coverage recovery command and loopback API (#6795, @maxmad64bis).
+- `CLAUDE_MEM_HOOKS_MODULE_DISABLED=true` turns off the Claude Code hooks module, for Team and Enterprise accounts that see "hook was skipped" lines (#6932, @abat-kek).
+- Inference.net (#6917, @atbe) and Atlara (#6929, @sachinkrgarg) presets for the OpenAI-compatible provider.
+
+### Docs and tests
+
+- Dify workflow for Claude-Mem handoffs (#6935, @priy-anshugupta); the private-tags promise is scoped to automatic capture (#6909, @Ethereal49).
+- CI guards every shipped source root against a direct `typescript` import (#6923) and scans every tsconfig for a removed `moduleResolution` (#6922) (@DeryFerd); Windows temp-file cleanup retries in the storage and project merge tests (#6930, #6931, @Lupin133).
+
+Thanks to every contributor in this release.
+
+## [17.3.0] - 2026-12-08
+
+## Critical fix
+
+- **Windows installer sign-in and checkout links open in the browser again** (#6914, thanks @ajsai47). Since 17.1.1 the NPX installer opened links on Windows with `explorer.exe <url>`, which opens a bare URL but silently does nothing for a URL with a query string. Every sign-in (`/login?next=...`) and checkout link has one, so Windows installer sign-ins fell from 48% completed to 14%. Windows now opens links with `rundll32 url.dll,FileProtocolHandler <url>`, which delivers the full URL, query string included. TeamBrain join and sync setup use the same opener. Only `http:` and `https:` URLs are opened, each passed as a single argument with no shell.
+
+## Also in this release
+
+### Features
+
+- Settings page organized by task, with plain descriptions, search and presets (#6822); observer token usage and estimated cost in settings (#6821); search all saved memory from the Memory page (#6827) (@ojungo69).
+- Observers can opt into paid Claude subscription usage (#6775, @stanislavromanov).
+- Observer multi-scope cooldowns, an opt-in OpenAI-compatible failover pool and read-only gap diagnostics (#6794); named OpenAI-compatible endpoint profiles (#6896); opt-in OpenRouter observation batching (#6810); all built-in providers in the server's custom provider helpers (#6889) (@maxmad64bis).
+- The worker drains live observer work before a restart and records anything lost (#6780); search exposes privacy-safe tool error qualification (#6897) (@maxmad64bis).
+
+### Fixes
+
+- OpenRouter: one temperature retry path, reasoning-tag stripping and batching tip (#6895); OpenCode names the arguments the host silently drops from claude-mem calls (#6779) (@maxmad64bis).
+- Haiku 5.5 observer calls no longer think when thinking is disabled (#6820, @ojungo69); direct MiniMax M4 requests use a supported effort (#6802, @octo-patch).
+- Search keeps chronological text order across files (#6891); Kiro keeps claude-mem's own memory tool results out of observations (#6894) (@xinxuxin).
+- Smart read retains wrapped function initializers (@Afloat16).
+- Tests: environment-sensitive tests are hermetic (#6817, @maxmad64bis).
+
+Thanks to every contributor in this release.
+
 ## [17.2.6] - 2026-12-07
 
 ## Critical fixes

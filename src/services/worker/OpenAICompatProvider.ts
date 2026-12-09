@@ -469,8 +469,17 @@ function warnNamedProfileOnce(key: string, message: string): void {
 }
 
 /** Hash warning inputs so a credential or oversized selector never sits in the warning cache. */
-function namedProfilesWarningKey(raw: string): string {
-  return `profiles:${createHash('sha256').update(raw).digest('hex').slice(0, 16)}`;
+function namedProfilesWarningKey(raw: unknown): string {
+  const text = typeof raw === 'string' ? raw : warningInputText(raw);
+  return `profiles:${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
+}
+
+function warningInputText(raw: unknown): string {
+  try {
+    return JSON.stringify(raw) ?? String(raw);
+  } catch {
+    return String(raw);
+  }
 }
 
 function warnSessionEndpointKeyBindingOnce(provider: string, reason: string): void {
@@ -483,6 +492,12 @@ function warnSessionEndpointKeyBindingOnce(provider: string, reason: string): vo
     if (oldest !== undefined) warnedSessionEndpointKeyBindings.delete(oldest);
   }
   logger.warn('SDK', `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS entry for provider "${redactedProvider}" ${reason}; that provider's sessions stay on the configured endpoint`);
+}
+
+function sameChatCompletionsDestination(left: string, right: string): boolean {
+  const normalizedLeft = resolveChatCompletionsUrl(left, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS' });
+  const normalizedRight = resolveChatCompletionsUrl(right, { settingName: 'CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS' });
+  return normalizedLeft !== '' && normalizedLeft === normalizedRight;
 }
 
 /**
@@ -511,8 +526,21 @@ function usableSessionEndpoint(
       return undefined;
     }
     const presetBaseUrl = profile.preset ? resolveOpenAICompatPreset(profile.preset).baseUrl : '';
-    effectiveBaseUrl = effectiveBaseUrl || profile.baseUrl || presetBaseUrl;
-    effectiveKeyIndexes = effectiveKeyIndexes ?? profile.keyIndexes;
+    const profileBaseUrl = profile.baseUrl || presetBaseUrl;
+    const entryBaseUrl = endpoint.baseUrl?.trim() ?? '';
+    effectiveBaseUrl = entryBaseUrl || profileBaseUrl;
+    if (endpoint.keyIndexes) {
+      effectiveKeyIndexes = endpoint.keyIndexes;
+    } else if (entryBaseUrl !== '' && !sameChatCompletionsDestination(entryBaseUrl, profileBaseUrl)) {
+      // A profile's key selection is bound to the profile's destination. An
+      // entry that moves the destination must name its own keys, or a vendor
+      // key would follow a copied baseUrl to another host. Refuse even when the
+      // pool holds one key: that key still belongs to the profile's vendor.
+      warnSessionEndpointKeyBindingOnce(provider, 'overrides the profile destination without its own keyIndexes; refusing to inherit the profile key selection');
+      return undefined;
+    } else {
+      effectiveKeyIndexes = profile.keyIndexes;
+    }
   }
 
   if (!effectiveBaseUrl) {

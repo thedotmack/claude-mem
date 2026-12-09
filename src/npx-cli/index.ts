@@ -76,6 +76,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem backup run|status|list')}   Manage local DB snapshots
   ${styleText('cyan', 'npx claude-mem restore <file>')}       Restore the DB from a snapshot
   ${styleText('cyan', 'npx claude-mem import chats --workspace | <file or folder> [--apply]')}    Preview or replay the last 30 days of chat history into dated observations
+  ${styleText('cyan', 'npx claude-mem work-state recover --from opencode [--apply]')}   Preview or recover lost work_state_write entries from a host SQLite DB
   ${styleText('cyan', 'npx claude-mem import --from mem0 --source-account <label> --user <id> --project <name>')}   Import Mem0 memories (MEM0_API_KEY)
   ${styleText('cyan', 'npx claude-mem import --from supermemory --source-account <label> --namespace <id> --project <name>')}   Import Supermemory memories (SUPERMEMORY_API_KEY); add --documents for source text, --platform <host> for a host other than Claude Code, or --dry-run to preview
   ${styleText('cyan', 'npx claude-mem transcript watch')}     Start transcript watcher
@@ -193,7 +194,7 @@ function parseInstallOptions(argv: string[]): InstallOptions {
 const HELP_AWARE_COMMANDS = new Set([
   '', 'install', 'update', 'upgrade', 'uninstall', 'remove', 'repair', 'prune',
   'start', 'stop', 'restart', 'status', 'doctor', 'mcp', 'hook',
-  'adopt', 'cleanup',
+  'adopt', 'cleanup', 'work-state',
   'memory', 'import', 'telemetry', 'project', 'backup', 'restore', 'server', 'worker', 'transcript',
   'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
 ]);
@@ -237,6 +238,18 @@ async function runCommand(): Promise<void> {
     case 'sync': {
       const { runSyncCommand } = await import('./commands/sync-setup.js');
       process.exitCode = await runSyncCommand(args.slice(1));
+      break;
+    }
+    case 'work-state': {
+      const subCommand = args[1]?.toLowerCase();
+      if (subCommand === 'recover') {
+        const { runWorkStateRecoverCommand } = await import('./commands/runtime.js');
+        runWorkStateRecoverCommand(args.slice(2));
+      } else {
+        console.error(styleText('red', `Unknown work-state subcommand: ${subCommand ?? '(none)'}`));
+        console.error(`Usage: npx claude-mem work-state recover --from opencode [--apply]`);
+        process.exit(1);
+      }
       break;
     }
     case 'import': {
@@ -521,12 +534,12 @@ async function runCommand(): Promise<void> {
 
     case 'observer': {
       const subCommand = args[1]?.toLowerCase();
-      if (subCommand === 'gaps') {
-        const { runObserverGapsCommand } = await import('./commands/runtime.js');
-        runObserverGapsCommand(args.slice(2));
+      if (subCommand === 'gaps' || subCommand === 'recover') {
+        const { runObserverSubcommand } = await import('./commands/runtime.js');
+        runObserverSubcommand(subCommand, args.slice(2));
       } else {
         console.error(styleText('red', `Unknown observer subcommand: ${subCommand ?? '(none)'}`));
-        console.error(`Usage: npx claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]`);
+        console.error(`Usage: npx claude-mem observer <gaps|recover> ...`);
         process.exit(1);
       }
       break;

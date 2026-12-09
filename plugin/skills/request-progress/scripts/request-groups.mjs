@@ -506,6 +506,11 @@ var init_paths = __esm({
 // src/utils/logger.ts
 import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync2, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
 import { dirname as dirname3, join as join6 } from "path";
+function parseLogLevel(value) {
+  const name = (value || "INFO").toString().toUpperCase();
+  const level = LogLevel[name];
+  return typeof level === "number" ? level : 1 /* INFO */;
+}
 function escapeLineBreaks(value) {
   return value.replace(/\r/g, "\\r").replace(/\n/g, "\\n");
 }
@@ -612,8 +617,7 @@ var init_logger = __esm({
             const settingsPath = paths.settings();
             if (existsSync5(settingsPath)) {
               const settings2 = settingsTarget(readJsonFileWithBom(settingsPath));
-              const envLevel = (settings2.CLAUDE_MEM_LOG_LEVEL || "INFO").toString().toUpperCase();
-              this.level = LogLevel[envLevel] ?? 1 /* INFO */;
+              this.level = parseLogLevel(settings2.CLAUDE_MEM_LOG_LEVEL);
             } else {
               this.level = 1 /* INFO */;
             }
@@ -952,13 +956,14 @@ function envFileSetsAnthropicBaseUrl(settingsPath) {
     return true;
   }
 }
-function hasPinnedShippedHaiku(flatSettings, settingsPath) {
+function aliasForPinnedShippedModel(flatSettings, settingsPath) {
   const model = flatSettings.CLAUDE_MEM_MODEL;
-  if (typeof model !== "string" || !PINNED_SHIPPED_HAIKU_MODELS.has(model.trim())) {
-    return false;
-  }
+  if (typeof model !== "string") return null;
+  const trimmed = model.trim();
+  const alias = PINNED_SHIPPED_HAIKU_MODELS.has(trimmed) ? "haiku" : PINNED_SHIPPED_SONNET_MODELS.has(trimmed) ? "sonnet" : null;
+  if (alias === null) return null;
   const authMethod = typeof flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD === "string" ? flatSettings.CLAUDE_MEM_CLAUDE_AUTH_METHOD.trim() : "";
-  return authMethod !== "gateway" && !envFileSetsAnthropicBaseUrl(settingsPath);
+  return authMethod !== "gateway" && !envFileSetsAnthropicBaseUrl(settingsPath) ? alias : null;
 }
 function hasRetiredOpenRouterDefault(flatSettings) {
   const model = flatSettings.CLAUDE_MEM_OPENROUTER_MODEL;
@@ -994,7 +999,7 @@ function migratedCloudSyncHubUrl(raw) {
   }
   return null;
 }
-var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
+var LEGACY_TELEGRAM_TRIGGER_TYPES, LEGACY_CLOUD_SYNC_HUB_HOST, DIRECT_SUPABASE_CLOUD_SYNC_HUB_HOST, CANONICAL_CLOUD_SYNC_HUB_URL, RETIRED_OPENROUTER_DEFAULT_MODELS, PINNED_SHIPPED_HAIKU_MODELS, PINNED_SHIPPED_SONNET_MODELS, DEFAULT_LLM_TIMEOUT_MS, CHANGED_SHIPPED_DEFAULTS, raisedDefaultFailuresReported, SettingsDefaultsManager;
 var init_SettingsDefaultsManager = __esm({
   "src/shared/SettingsDefaultsManager.ts"() {
     "use strict";
@@ -1015,6 +1020,10 @@ var init_SettingsDefaultsManager = __esm({
     PINNED_SHIPPED_HAIKU_MODELS = /* @__PURE__ */ new Set([
       "claude-haiku-4-5-20251001",
       "claude-haiku-4-5"
+    ]);
+    PINNED_SHIPPED_SONNET_MODELS = /* @__PURE__ */ new Set([
+      "claude-sonnet-4-5",
+      "claude-sonnet-4-6"
     ]);
     DEFAULT_LLM_TIMEOUT_MS = 18e4;
     CHANGED_SHIPPED_DEFAULTS = [
@@ -1039,6 +1048,8 @@ var init_SettingsDefaultsManager = __esm({
     SettingsDefaultsManager = class {
       static DEFAULTS = {
         CLAUDE_MEM_SKILLS_DISABLED: "",
+        // 'true' drops ./hooks-module.js from the installed hooks.json (hooks-module-selection.ts).
+        CLAUDE_MEM_HOOKS_MODULE_DISABLED: "false",
         CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: "true",
         CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "true",
         // Explicit JSON [{path, project, platformSource?}]. Empty means no files imported.
@@ -1148,6 +1159,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENROUTER_EXTRA_BODY: "",
         CLAUDE_MEM_OPENROUTER_REASONING_EFFORT: "",
         // none | minimal | low | medium | high. Empty disables reasoning on openrouter.ai and the cmem gateway. A set effort is openrouter.ai only.
+        CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE: "1",
+        // Queued same-context events per OpenRouter observer prompt (1-32); opt-in.
         CLAUDE_MEM_OPENAI_COMPAT_PRESET: "",
         // Named endpoint preset for the openai-compatible provider (nvidia-nim, deepseek, groq, together, vllm, ollama, lmstudio, rapidmlx). Empty = 'custom', configure the base URL by hand.
         CLAUDE_MEM_OPENAI_COMPAT_API_KEY: "",
@@ -1172,14 +1185,34 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY: "",
         CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE: "1",
         // Queued same-context events per observer prompt (1-32); opt-in.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS: "",
+        // Opt-in ordered same-endpoint fallback models (comma/newline separated); file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET: "",
+        // Opt-in secondary openai-compatible preset; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL: "",
+        // Opt-in secondary openai-compatible base URL; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL: "",
+        // Opt-in secondary openai-compatible model id; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY: "",
+        // Opt-in secondary openai-compatible API key; never inherits primary key; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS: "",
+        // Opt-in secondary openai-compatible API key pool; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_PROFILES: "",
+        // JSON map of named openai-compatible profiles (no raw credentials); file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE: "",
+        // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for primary endpoint; file/env only.
+        CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE: "",
+        // Optional named profile from CLAUDE_MEM_OPENAI_COMPAT_PROFILES for secondary failover; file/env only.
         CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER: "claude",
         // 'claude' (the Anthropic plan; '' means this too) | 'codex' (the local Codex CLI's ChatGPT login) | 'gemini' | 'openrouter' | 'openai-compatible' | 'off': where observer work goes while the selected provider cannot serve (spent allowance, rate limit or over capacity past its retries, outage, repeated unusable replies). Claude is used only when a Claude login or key exists; Codex only when a ChatGPT login exists. Values: QUOTA_FALLBACK_OPTIONS in src/ui/provider-options.ts
         CLAUDE_MEM_QUOTA_FALLBACK_MODEL: "",
         // Claude model for a Claude fallback run; '' = CLAUDE_MEM_MODEL and tier routing. Ignored for other fallbacks (only ClaudeProvider reads modelOverride)
         CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: "",
         // '' (off) | 'subscription' | 'api-key': the Claude credential to run on while the primary one is held for quota. 'subscription': the Claude Code login, for a spent ANTHROPIC_API_KEY. 'api-key': ANTHROPIC_FALLBACK_API_KEY from .env, for a login that is spent or paused by the quota guard. Tried before CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER
+        CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE: "false",
+        // Opt-in: when Claude's current rate-limit event confirms extra usage, the subscription observer skips the included windows (five-hour, weekly); the overage window's threshold and refusal still apply
         CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR: "0.95",
-        // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it
+        // Quota guard (#4230): subscription observer stops at this utilization of the window. A provider rejection always stops it, unless CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE is on and Claude confirms extra usage
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_OPUS: "0.93",
         CLAUDE_MEM_QUOTA_THRESHOLD_SEVEN_DAY_SONNET: "0.92",
@@ -1670,11 +1703,12 @@ var init_SettingsDefaultsManager = __esm({
               }
             }
           }
-          if (hasPinnedShippedHaiku(flatSettings, settingsPath)) {
+          const pinnedModelAlias = aliasForPinnedShippedModel(flatSettings, settingsPath);
+          if (pinnedModelAlias !== null) {
             const pinnedModel = String(flatSettings.CLAUDE_MEM_MODEL).trim();
             flatSettings = {
               ...flatSettings,
-              CLAUDE_MEM_MODEL: this.DEFAULTS.CLAUDE_MEM_MODEL
+              CLAUDE_MEM_MODEL: pinnedModelAlias
             };
             if (!options.readOnly) {
               try {
@@ -1684,7 +1718,7 @@ var init_SettingsDefaultsManager = __esm({
                   { mode: 384 }
                 );
                 warn(
-                  `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${this.DEFAULTS.CLAUDE_MEM_MODEL}:`,
+                  `[SETTINGS] Migrated Claude model off the pinned ${pinnedModel} to ${pinnedModelAlias}:`,
                   settingsPath
                 );
               } catch (error62) {
@@ -4807,7 +4841,11 @@ var init_env_sanitizer = __esm({
       // load those settings, so the flag has to travel with the other proxy vars
       // (#5400). The lowercase spelling matches the http_proxy family.
       "NODE_USE_ENV_PROXY",
-      "node_use_env_proxy"
+      "node_use_env_proxy",
+      // The observer reaches the provider through the same TLS-intercepting proxy
+      // as Claude Code, but does not load the user's settings, so it also needs
+      // the CA bundle that makes that proxy's certificate trusted.
+      "NODE_EXTRA_CA_CERTS"
     ]);
     ENV_PRESERVE = /* @__PURE__ */ new Set([
       "CLAUDE_CODE_OAUTH_TOKEN",
@@ -4854,6 +4892,15 @@ var init_env_sanitizer = __esm({
       "GOOGLE_APPLICATION_CREDENTIALS",
       ...ENV_PROXY_VARS
     ]);
+  }
+});
+
+// src/shared/observed-billing.ts
+var init_observed_billing = __esm({
+  "src/shared/observed-billing.ts"() {
+    "use strict";
+    init_logger();
+    init_atomic_json();
   }
 });
 
@@ -4911,6 +4958,7 @@ var init_EnvManager = __esm({
     init_paths();
     init_atomic_json();
     init_SettingsDefaultsManager();
+    init_observed_billing();
     init_oauth_token();
     CREDENTIAL_KEYS = [
       "ANTHROPIC_API_KEY",

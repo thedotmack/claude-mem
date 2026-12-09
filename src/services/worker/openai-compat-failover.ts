@@ -7,8 +7,8 @@ import { resolveOpenAICompatPreset, type OpenAICompatPreset } from '../../shared
 import { configuredOpenAICompatKeyPool } from '../../shared/openai-compat-key-pool.js';
 import {
   describeProfileKeySelectionProblem,
-  MAX_PROFILE_NAME_LENGTH,
   parseOpenAICompatProfiles,
+  safeProfileNameForLog,
   selectProfileKeys,
 } from '../../shared/openai-compat-profiles.js';
 import { redactUserinfo } from '../../shared/openai-compat-session-endpoints.js';
@@ -117,16 +117,17 @@ function warnFallbackProfileOnce(key: string, message: string): void {
 }
 
 /** Hash the raw registry so a credential pasted into it never sits in the warning cache. */
-function parsedProfilesWarningKey(rawProfiles: string): string {
-  return `profiles:${createHash('sha256').update(rawProfiles).digest('hex').slice(0, 16)}`;
+function parsedProfilesWarningKey(rawProfiles: unknown): string {
+  const text = typeof rawProfiles === 'string' ? rawProfiles : warningInputText(rawProfiles);
+  return `profiles:${createHash('sha256').update(text).digest('hex').slice(0, 16)}`;
 }
 
-/** Bound and redact an operator-supplied profile selector before it reaches a log line. */
-function profileRefForLog(raw: string): string {
-  const redacted = redactUserinfo(raw);
-  return redacted.length > MAX_PROFILE_NAME_LENGTH
-    ? `${redacted.slice(0, MAX_PROFILE_NAME_LENGTH)}...`
-    : redacted;
+function warningInputText(raw: unknown): string {
+  try {
+    return JSON.stringify(raw) ?? String(raw);
+  } catch {
+    return String(raw);
+  }
 }
 
 function sameKeyIdentity(
@@ -139,8 +140,10 @@ function sameKeyIdentity(
     const b = [...fallbackKeyIndexes].sort((x, y) => x - y);
     return a.length === b.length && a.every((v, idx) => v === b[idx]);
   }
-  return primary.apiKeys.length === fallbackKeys.length
-    && primary.apiKeys.every((v, idx) => v === fallbackKeys[idx]);
+  const primaryKeys = [...new Set(primary.apiKeys)].sort();
+  const candidateKeys = [...new Set(fallbackKeys)].sort();
+  return primaryKeys.length === candidateKeys.length
+    && primaryKeys.every((v, idx) => v === candidateKeys[idx]);
 }
 
 export function parseOpenAICompatFallbackModels(raw: string | undefined, primaryModel?: string): string[] {
@@ -168,7 +171,9 @@ export function resolveOpenAICompatFallbackConfig(
   settings: SettingsDefaults,
   primary?: FailoverTargetConfig,
 ): FailoverTargetConfig | null {
-  const fallbackProfileName = settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE?.trim() ?? '';
+  const fallbackProfileName = typeof settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE === 'string'
+    ? settings.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE.trim()
+    : '';
   if (fallbackProfileName) {
     const rawProfiles = settings.CLAUDE_MEM_OPENAI_COMPAT_PROFILES ?? '';
     const parsed = parseOpenAICompatProfiles(rawProfiles);
@@ -178,8 +183,8 @@ export function resolveOpenAICompatFallbackConfig(
     const profile = parsed.profiles.get(fallbackProfileName);
     if (!profile) {
       warnFallbackProfileOnce(
-        `unknown:${profileRefForLog(fallbackProfileName)}`,
-        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE names unknown profile "${profileRefForLog(fallbackProfileName)}"; fallback disabled`,
+        `unknown:${safeProfileNameForLog(fallbackProfileName)}`,
+        `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE names unknown profile "${safeProfileNameForLog(fallbackProfileName)}"; fallback disabled`,
       );
       return null;
     }
@@ -214,6 +219,7 @@ export function resolveOpenAICompatFallbackConfig(
           `key-${selection.problem}:${profile.name}:${pool.length}`,
           `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" ${describeProfileKeySelectionProblem(selection.problem, pool.length)}`,
         );
+        return null;
       }
     } else if (pool.length > 0) {
       warnFallbackProfileOnce(
@@ -233,7 +239,7 @@ export function resolveOpenAICompatFallbackConfig(
       && sameKeyIdentity(primary, profile.keyIndexes, filteredKeys)
     ) {
       warnFallbackProfileOnce(
-        `self-endpoint:${profile.name}:${normalizeEndpointForScope(apiUrl)}`,
+        `self-endpoint:${profile.name}:${createHash('sha256').update(normalizeEndpointForScope(apiUrl)).digest('hex').slice(0, 12)}`,
         `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE "${redactUserinfo(profile.name)}" resolves to the same endpoint and key binding as primary; refusing self-failover`,
       );
       return null;

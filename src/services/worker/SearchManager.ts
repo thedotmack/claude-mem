@@ -71,7 +71,7 @@ export class SearchManager {
   constructor(
     private sessionSearch: SessionSearch,
     private sessionStore: SessionStore,
-    private chromaSync: ChromaSync | null,
+    private readonly chromaSync: ChromaSync | null,
     private formatter: FormattingService,
     private timelineService: TimelineService,
     /**
@@ -608,18 +608,25 @@ export class SearchManager {
       options.offset = 0;
       options.limit = pageOffset + pageLimit;
     }
+    // DatabaseManager supplies null when Chroma is disabled at startup. Decide
+    // before retrieving candidates; a failed or empty vector read must not
+    // change page boundaries.
+    const pagesMergedIndex = (!textSearch || this.chromaSync === null)
+      && format !== 'json' && format !== 'export' && !exactId && pageOffset > 0
+      && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
+    const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
 
     if (!textSearch) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
-      const obsOptions = { ...options, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
+      const obsOptions = { ...sqliteOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
       if (searchObservations) {
         observations = this.sessionSearch.searchObservations(undefined, obsOptions);
       }
       if (searchSessions) {
-        sessions = this.sessionSearch.searchSessions(undefined, options);
+        sessions = this.sessionSearch.searchSessions(undefined, sqliteOptions);
       }
       if (searchPrompts) {
-        prompts = this.sessionSearch.searchUserPrompts(undefined, options);
+        prompts = this.sessionSearch.searchUserPrompts(undefined, sqliteOptions);
       }
     }
     // PATH 2: CHROMA SEMANTIC SEARCH (query text + Chroma available)
@@ -728,7 +735,7 @@ export class SearchManager {
       }
       try {
         const keywordOptions = recencyWindow && !options.dateRange && this.searchRecencyWindowMs > 0
-          ? { ...options, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : options;
+          ? { ...sqliteOptions, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : sqliteOptions;
         if (searchObservations) {
           const obsKeywordOptions = { ...keywordOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
           observations = this.contextReader
@@ -809,7 +816,7 @@ export class SearchManager {
         searchStrategy = 'fts';
         fallbackReason = keywordOnly ? 'none' : 'chroma_not_initialized';
       }
-      telemetryOut.result_count = totalResults;
+      if (!pagesMergedIndex) telemetryOut.result_count = totalResults;
       telemetryOut.search_strategy = searchStrategy;
       telemetryOut.chroma_available = this.chromaSync !== null && !chromaFailed;
       telemetryOut.fallback_reason = fallbackReason;
@@ -852,23 +859,6 @@ export class SearchManager {
       };
     }
 
-    if (totalResults === 0) {
-      if (chromaFailureReason !== null) {
-        return {
-          content: [{
-            type: 'text' as const,
-            text: ResultFormatter.formatChromaFailureMessage(chromaFailureReason)
-          }]
-        };
-      }
-      return {
-        content: [{
-          type: 'text' as const,
-          text: `No results found matching "${query}"`
-        }]
-      };
-    }
-
     interface CombinedResult {
       type: 'observation' | 'session' | 'prompt';
       data: any;
@@ -903,7 +893,21 @@ export class SearchManager {
       allResults.sort((a, b) => a.epoch - b.epoch);
     }
 
-    const limitedResults = allResults.slice(0, options.limit || 20);
+    const limitedResults = pagesMergedIndex
+      ? allResults.slice(pageOffset, pageOffset + pageLimit)
+      : allResults.slice(0, options.limit || 20);
+    const resultCount = pagesMergedIndex ? limitedResults.length : totalResults;
+    if (pagesMergedIndex && telemetryOut) telemetryOut.result_count = resultCount;
+    if (resultCount === 0) {
+      return {
+        content: [{
+          type: 'text' as const,
+          text: chromaFailureReason !== null
+            ? ResultFormatter.formatChromaFailureMessage(chromaFailureReason)
+            : `No results found matching "${query}"`
+        }]
+      };
+    }
 
     const cwd = process.cwd();
     const resultsByDate = groupByDate(
@@ -915,7 +919,10 @@ export class SearchManager {
     );
 
     const lines: string[] = [];
-    lines.push(`Found ${totalResults} result(s) matching "${query}" (${observations.length} obs, ${sessions.length} sessions, ${prompts.length} prompts)`);
+    const observationCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'observation').length : observations.length;
+    const sessionCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'session').length : sessions.length;
+    const promptCount = resultCount - observationCount - sessionCount;
+    lines.push(`Found ${resultCount} result(s) matching "${query}" (${observationCount} obs, ${sessionCount} sessions, ${promptCount} prompts)`);
     lines.push('');
 
     for (const [day, dayResults] of resultsByDate) {
