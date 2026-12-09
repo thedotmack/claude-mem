@@ -552,8 +552,9 @@ function toGoalItem(item: WorkViewGoalItem): MinedGoalItem & { label: string } {
     focusAreaId: item.focusAreaId,
     label: item.focusArea ?? item.product ?? (item.kind === 'focus-area' ? 'Focus area' : 'Area not recorded'),
     latestAt: toGoalPromptStamp(item.latestAt, `The ${what}`),
+    latestRecordedAt: item.latestAt ?? '',
     timesAsked: requireRecordedCount(item.timesAsked, `How often the ${what} was asked`),
-    quotes: item.evidence.map((evidence) => ({ at: toGoalPromptStamp(evidence.at, `A quote under the ${what}`), quote: evidence.quote })),
+    quotes: item.evidence.map((evidence) => ({ at: toGoalPromptStamp(evidence.at, `A quote under the ${what}`), recordedAt: evidence.at ?? '', quote: evidence.quote })),
   }
 }
 
