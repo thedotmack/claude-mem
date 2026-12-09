@@ -92,6 +92,26 @@ describe('observer-health ledger', () => {
     expect(second.lastErrorMessage).toBe('boom two');
   });
 
+  it('keeps the streak start across a kind change and clears it on success', () => {
+    try {
+      setSystemTime(new Date(1_000_000));
+      recordObserverFailure('claude', { kind: 'quota_guard', message: 'paused' }, healthPath);
+      setSystemTime(new Date(2_000_000));
+      recordObserverFailure('claude', { kind: 'auth_invalid', message: 'refused' }, healthPath);
+      const rekinded = readObserverHealth(healthPath)!;
+      expect(rekinded.failingSinceAt).toBe(2_000_000);
+      expect(rekinded.streakStartedAt).toBe(1_000_000);
+
+      recordObserverSuccess(healthPath);
+      expect(readObserverHealth(healthPath)!.streakStartedAt).toBeNull();
+      setSystemTime(new Date(3_000_000));
+      recordObserverFailure('claude', 'boom', healthPath);
+      expect(readObserverHealth(healthPath)!.streakStartedAt).toBe(3_000_000);
+    } finally {
+      setSystemTime();
+    }
+  });
+
   it('preserves an unclassified outage from a ledger without lastErrorKind', () => {
     spyOn(Date, 'now').mockReturnValue(2000);
     writeFileSync(healthPath, JSON.stringify(unhealthyState({
@@ -742,6 +762,31 @@ describe('renderObserverHealthWarning', () => {
     expect(assistantBlock).not.toContain('restart the memory worker yourself');
     expect(instruction).not.toContain('npx claude-mem restart');
     expect(instruction).not.toContain(workerRestartUrl());
+  });
+
+  it('does not say nothing will be remembered while a restart is still untested', () => {
+    const state = unhealthyState();
+    const restartedAfterLastFailure = state.lastErrorAt! + 1_000;
+    const instruction = renderObserverHealthWarning(state, restartedAfterLastFailure + 1, restartedAfterLastFailure);
+    expect(instruction).not.toContain('will be remembered');
+    expect(instruction).toContain('Memory resumes with the next save if the restart cleared it.');
+  });
+
+  it('keeps the restart guard when a failure of another kind after the restart moves failingSinceAt past it', () => {
+    const state = unhealthyState();
+    const restartedMidOutage = state.failingSinceAt! + 30_000;
+    // A kind change after the restart re-dates failingSinceAt; the streak's start does not move.
+    const rekinded = {
+      ...state,
+      streakStartedAt: state.failingSinceAt,
+      failingSinceAt: restartedMidOutage + 10_000,
+      lastErrorAt: restartedMidOutage + 10_000,
+    };
+    const instruction = renderObserverHealthWarning(rekinded, rekinded.lastErrorAt + 1, restartedMidOutage);
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).toContain('npx claude-mem doctor');
+    expect(instruction).not.toContain('npx claude-mem restart');
   });
 
   it('sends the assistant to doctor, not another restart, once a restart during this outage did not clear it', () => {

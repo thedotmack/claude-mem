@@ -63,6 +63,14 @@ export interface ObserverHealthState {
    */
   lastErrorKind?: string | null;
   /**
+   * Epoch ms of the first failure in the current streak, whatever its kind;
+   * null after a success. `failingSinceAt` restarts when the kind changes, so it
+   * cannot tell whether the running worker started during this outage. Absent
+   * in ledgers written by older builds, where readers fall back to
+   * `failingSinceAt`.
+   */
+  streakStartedAt?: number | null;
+  /**
    * Intentional pause while the provider quota breaker is withholding
    * generator starts. Distinct from lastError*: a cooldown is not a failure,
    * and must not flip the ledger to unhealthy. Null when no breaker is armed
@@ -272,6 +280,9 @@ export function recordObserverFailure(
         prior.consecutiveFailures > 0 && (prior.lastErrorKind ?? null) === nextKind
           ? prior.failingSinceAt
           : now,
+      streakStartedAt: prior.consecutiveFailures > 0
+        ? prior.streakStartedAt ?? prior.failingSinceAt ?? now
+        : now,
       lastErrorAt: now,
       lastErrorMessage: scrubErrorMessage(detail.message),
       lastErrorProvider: provider,
@@ -293,6 +304,7 @@ export function recordObserverSuccess(filePath: string = defaultHealthFilePath()
       ...prior,
       consecutiveFailures: 0,
       failingSinceAt: null,
+      streakStartedAt: null,
       lastSuccessAt: Date.now(),
     }, filePath, prior);
   });
@@ -928,7 +940,10 @@ export function renderObserverHealthWarning(
   // The worker now running started after this outage began: a restart already
   // ran during it. Whether the observer has failed again since tells a restart
   // that did not clear the outage from one the observer has not tested yet.
-  const restartedDuringOutageAtMs = workerStartedAtMs !== null && since !== null && workerStartedAtMs > since
+  // The streak's start, not `since`: a failure of another kind after the
+  // restart moves `failingSinceAt` past it and would ask for a restart again.
+  const outageStartedAt = state.streakStartedAt ?? since;
+  const restartedDuringOutageAtMs = workerStartedAtMs !== null && outageStartedAt !== null && workerStartedAtMs > outageStartedAt
     ? workerStartedAtMs
     : null;
   const failedSinceRestart = restartedDuringOutageAtMs !== null && (state.lastErrorAt ?? 0) > restartedDuringOutageAtMs;
@@ -945,8 +960,11 @@ export function renderObserverHealthWarning(
     '',
     ...renderFailureDetailLines(state, action),
     '',
-    "Until it's fixed, nothing from this session — or any other — will be remembered.",
-    '',
+    // After an untested restart this may already be fixed; that branch says so.
+    ...(restartedDuringOutageAtMs !== null && !failedSinceRestart ? [] : [
+      "Until it's fixed, nothing from this session — or any other — will be remembered.",
+      '',
+    ]),
     ...(restartedDuringOutageAtMs !== null && failedSinceRestart ? [
       `The memory worker was restarted at ${new Date(restartedDuringOutageAtMs).toISOString()} and it is still failing,`,
       'so another restart will not clear it. Run: npx claude-mem doctor',
