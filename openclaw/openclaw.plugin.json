@@ -3,7 +3,7 @@
   "name": "Claude-Mem (Persistent Memory)",
   "description": "OpenClaw plugin for Claude-Mem. Records observations from embedded runner sessions and streams them to messaging channels.",
   "kind": "memory",
-  "version": "17.0.2",
+  "version": "17.3.1",
   "license": "Apache-2.0",
   "author": "thedotmack",
   "homepage": "https://claude-mem.ai",
@@ -30,8 +30,7 @@
       },
       "workerPort": {
         "type": "number",
-        "default": 37777,
-        "description": "Port for Claude-Mem worker service"
+        "description": "Port for Claude-Mem worker service. Defaults to the worker's own default, 37700 + (uid % 100)."
       },
       "workerHost": {
         "type": "string",

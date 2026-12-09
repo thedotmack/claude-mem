@@ -10,7 +10,7 @@
  * same validators the skills' CLI uses.
  */
 
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
@@ -23,7 +23,9 @@ import { parseBoundedNumber } from '../../shared/bounded-setting.js';
 import { DEFAULT_API_AGENT_LIMITS, type ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../utils/logger.js';
-import { FOCUS_BATCH, readGoals, readLedger, runCli, storyInput as buildStoryInput, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, trimStoryPreferences, validateTitleAnswer, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds } from './request-groups.mjs';
+import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { FOCUS_BATCH, readGoals, readLedger, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
+import { OWNER_REFRESH_REASON } from './auto-refresh-worker.mjs';
 import { FOCUS_AUTO_PLACE_THRESHOLD, judgeFocusBatch, placesAlone, type FocusJudge, type FocusJudgement } from './focus-judge.mjs';
 import { isWithdrawnArea, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, ownerGoalsSaveKey, PROPOSAL_KINDS, readFocusAreas, routerFocusRows, type FocusArea, type RouterFocusBody } from './my-focus.mjs';
 import { NAV_LABELS } from './nav-words.mjs';
@@ -50,6 +52,14 @@ export function reviewConcurrency(dataDir: string): number {
   return positive(SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true }).CLAUDE_MEM_MAX_CONCURRENT_AGENTS)
     ?? positive(SettingsDefaultsManager.get('CLAUDE_MEM_MAX_CONCURRENT_AGENTS'))
     ?? parseInt(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_MAX_CONCURRENT_AGENTS, 10);
+}
+
+/** The most groups one review question may carry, from CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH (#6766). Each question is
+ * also measured against OWNER_GOALS_QUESTION_BYTES, so this caps the count; it is not the only size control. No upper
+ * bound of its own: the measured question is the limit that protects the model's window. */
+export function reviewBatchSize(dataDir: string): number {
+  const settings = SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true });
+  return workViewLimit('CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH', settings.CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH, Number.MAX_SAFE_INTEGER, REVIEW_BATCH);
 }
 
 /** The model each step runs on. Small, fast models match conversations and goals and name requests from their
@@ -101,16 +111,16 @@ export interface RefreshAgentChoice {
 
 const LOCAL_AGENT_IDS: readonly UsableAgentId[] = ['claude-code', 'codex', 'gemini', 'opencode'];
 
-const warnedApiAgentLimits = new Set<string>();
+const warnedWorkViewLimits = new Set<string>();
 
-/** One limit setting, or its default. A set but invalid value warns once per value, naming the default used. */
-function apiAgentLimit(key: 'CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS' | 'CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS', raw: unknown, max: number, defaultValue: number): number {
+/** One positive whole-number limit setting, or its default. A set but invalid value warns once per value, naming the default used. */
+function workViewLimit(key: 'CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS' | 'CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS' | 'CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH', raw: unknown, max: number, defaultValue: number): number {
   const parsed = parseBoundedNumber(raw as string | number | undefined, { min: 1, max, integer: true });
   if (parsed !== null) return parsed;
   const text = typeof raw === 'number' ? String(raw) : typeof raw === 'string' ? raw.trim() : '';
-  if (text && !warnedApiAgentLimits.has(`${key}=${text}`)) {
-    warnedApiAgentLimits.add(`${key}=${text}`);
-    logger.warn('WORKER', `Invalid ${key}; the My Work API refresh uses the default`, { value: text, min: 1, max, default: defaultValue });
+  if (text && !warnedWorkViewLimits.has(`${key}=${text}`)) {
+    warnedWorkViewLimits.add(`${key}=${text}`);
+    logger.warn('WORKER', `Invalid ${key}; the My Work refresh uses the default`, { value: text, min: 1, max, default: defaultValue });
   }
   return defaultValue;
 }
@@ -119,8 +129,8 @@ function apiAgentLimit(key: 'CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS' | 'CLAUDE_MEM_
 function resolveApiAgentLimits(settings: SettingsDefaults): ApiAgentLimits {
   return {
     // Longer delays overflow a signed 32-bit runtime timer and can expire immediately.
-    timeoutMs: apiAgentLimit('CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS', settings.CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS, 2_147_483_647, DEFAULT_API_AGENT_LIMITS.timeoutMs),
-    maxOutputTokens: apiAgentLimit('CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS', settings.CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS, Number.MAX_SAFE_INTEGER, DEFAULT_API_AGENT_LIMITS.maxOutputTokens),
+    timeoutMs: workViewLimit('CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS', settings.CLAUDE_MEM_WORK_VIEW_API_TIMEOUT_MS, 2_147_483_647, DEFAULT_API_AGENT_LIMITS.timeoutMs),
+    maxOutputTokens: workViewLimit('CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS', settings.CLAUDE_MEM_WORK_VIEW_MAX_OUTPUT_TOKENS, Number.MAX_SAFE_INTEGER, DEFAULT_API_AGENT_LIMITS.maxOutputTokens),
   };
 }
 
@@ -165,8 +175,8 @@ export function resolveRefreshAgents(dataDir: string, setup = false): RefreshAge
 const LANGUAGE_NAME = /^\p{L}[\p{L} ()'-]{0,39}$/u;
 
 /** The language My Work's generated text is written in, from CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE, read at the start of
- * every run. Empty or not a language name gives null: the run then uses the language its grouping step decides from
- * the owner's asks (decidedTextLanguage), and only with neither does each step apply the skills' own Language rule. */
+ * every run. Empty or not a language name gives null: the run then uses the language its grouping step finds in the
+ * owner's asks, else the one an earlier run recorded, else the computer's own language (see buildRefreshTask). */
 export function resolveTextLanguage(dataDir: string): string | null {
   const value = String(SettingsDefaultsManager.loadFromFile(join(dataDir, 'settings.json'), true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE ?? '').trim();
   return LANGUAGE_NAME.test(value) ? value : null;
@@ -185,6 +195,55 @@ export function decidedTextLanguage(value: unknown): string | null {
 export function readDecidedTextLanguage(ledgerDir: string): string | null {
   try { return decidedTextLanguage(JSON.parse(readFileSync(join(ledgerDir, DECIDED_LANGUAGE_FILE), 'utf8'))?.language); }
   catch { return null; }
+}
+
+/** Where the computer says its language is: the locale variables, and on macOS the system's preferred languages. */
+export interface SystemLocaleSources {
+  env: Record<string, string | undefined>;
+  platform: string;
+  /** The first of macOS's preferred languages (AppleLanguages), such as "es-ES", or null. */
+  macLanguage: () => string | null;
+  /** The runtime's default locale, such as "en-US". */
+  runtimeLocale: () => string | null;
+}
+
+function readMacLanguage(): string | null {
+  try {
+    const result = spawnSync('defaults', ['read', '-g', 'AppleLanguages'], { encoding: 'utf8', timeout: 2000, env: sanitizeEnv(process.env) });
+    return /"([^"]+)"|^\s*([A-Za-z][\w-]*)\s*,?\s*$/m.exec(result.stdout ?? '')?.slice(1).find(Boolean) ?? null;
+  } catch { return null; }
+}
+
+const SYSTEM_LOCALE_SOURCES: SystemLocaleSources = {
+  env: process.env, platform: process.platform, macLanguage: readMacLanguage,
+  runtimeLocale: () => { try { return Intl.DateTimeFormat().resolvedOptions().locale; } catch { return null; } },
+};
+
+/** "es_ES.UTF-8", "es-ES" or "es" to "Spanish"; null for "C", "POSIX" or anything that is not a language. */
+function languageNameOf(locale: string | null | undefined): string | null {
+  const code = /^([A-Za-z]{2,3})(?:[_-]|$|\.)/.exec((locale ?? '').trim())?.[1];
+  if (!code) return null;
+  try {
+    const name = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' }).of(code.toLowerCase());
+    return name && LANGUAGE_NAME.test(name) ? name : null;
+  } catch { return null; }
+}
+
+/**
+ * The computer's own language, as an English name such as "English" or "Spanish": the first of LC_ALL, LC_MESSAGES
+ * and LANG that names one; then, on macOS, the system's first preferred language (a worker started at login often
+ * has no LANG, and Bun's Intl does not read it); then the runtime's default locale; else English.
+ * The last fallback for the run's language, used only when there is no setting, no grouping answer this run and no
+ * recorded one (a first goals-only run, #6185).
+ */
+export function systemTextLanguage(sources: SystemLocaleSources = SYSTEM_LOCALE_SOURCES): string {
+  for (const key of ['LC_ALL', 'LC_MESSAGES', 'LANG']) {
+    const name = languageNameOf(sources.env[key]);
+    if (name) return name;
+  }
+  return (sources.platform === 'darwin' ? languageNameOf(sources.macLanguage()) : null)
+    ?? languageNameOf(sources.runtimeLocale())
+    ?? 'English';
 }
 
 const strictObject = (properties: Record<string, unknown>) => ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties });
@@ -222,6 +281,14 @@ export const FOCUS_ANSWER_SCHEMA: AnswerSchema = strictObject({
   ignored: { type: 'array', items: strictObject({ anchor: { type: 'string' }, reason: { type: 'string' } }) },
 });
 
+/** The answer `record-sub-focus` takes (validateSubFocusAnswer): each listed request by its anchor, in a listed sub focus by
+ * its id, in a new sub focus of two or more, or ungrouped. */
+export const SUB_FOCUS_ANSWER_SCHEMA: AnswerSchema = strictObject({
+  groups: { type: 'array', items: strictObject({ subFocusId: { type: 'string' }, anchors: stringArray }) },
+  newGroups: { type: 'array', items: strictObject({ name: { type: 'string' }, anchors: stringArray }) },
+  ungrouped: stringArray,
+});
+
 /** When each step ran, for refresh.json's run record (not shown in My Work). */
 export interface StepTiming { step: string; agent: TaskAgentId; startedAt: string; finishedAt: string; groups?: number }
 
@@ -246,6 +313,8 @@ export interface RefreshTaskOptions {
    * unless a test injects one. */
   focusAutoPlaceThreshold?: number | null;
   now?: () => number;
+  /** The computer's own language, the last fallback for the run's language (systemTextLanguage); tests pass a fixed one. */
+  systemLanguage?: () => string;
   spawnImpl?: typeof spawn;
   /** This worker's sync device id ('' when cloud sync never started), so my-focus rows replay in the same order the
    * worker's snapshot uses. Required. */
@@ -511,17 +580,17 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
     /**
      * The owner's language for this run is named in every step's question: grouping, review, naming, focus, story and goals.
      * Those run as separate agents that each see only their own input (a review batch in "amend" mode sees only its
-     * later asks; a goals batch in an initial mapping sees only its slice of the prompts, and a goals-only run has no
-     * grouping at all), so left to the skill's rule they could each pick a different language (#5660, #6185). It is
-     * decided once: CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE when set; otherwise the first grouping answer's "language"
-     * (the grouping question already reads the asks, so this costs no extra model call), recorded for runs with
-     * nothing to group; otherwise the language an earlier run recorded. With none, each step keeps the skill's own
-     * rule. The rule keeps kept wording as it was, so naming the language never renames a kept title or rule.
+     * later asks; a goals batch sees only its slice of the prompts, and a goals-only run has no grouping at all), so left
+     * to the skills' rule they could each pick a different language (#5660, #6185). The run's language is, in order:
+     * CLAUDE_MEM_WORK_VIEW_TEXT_LANGUAGE; this run's first valid grouping answer's "language" (the grouping question
+     * already reads the asks, so it costs no extra model call), recorded for runs with nothing to group; the language an
+     * earlier run recorded; the computer's own language. The rule keeps kept wording as it was, so naming the language
+     * never renames a kept title or rule.
      */
     const configuredLanguage = resolveTextLanguage(dataDir);
-    let textLanguage = configuredLanguage ?? readDecidedTextLanguage(ledgerDir);
+    let textLanguage = configuredLanguage ?? readDecidedTextLanguage(ledgerDir) ?? (options.systemLanguage ?? systemTextLanguage)();
     let languageDecidedThisRun = false;
-    const languageRule = () => textLanguage ? `The owner's language for this run is ${textLanguage}. Wherever these instructions ask for the owner's language (the human language most of the owner's asks are written in), use ${textLanguage}; quotes stay as typed, and the wording the instructions say to keep stays as it was.` : '';
+    const languageRule = () => `The owner's language for this run is ${textLanguage}. Wherever these instructions ask for the owner's language (the human language most of the owner's asks are written in), use ${textLanguage}; quotes stay as typed, and the wording the instructions say to keep stays as it was.`;
     /** The first valid grouping answer decides the run's language when the setting names none. */
     const noteGroupingLanguage = (value: unknown) => {
       const decided = decidedTextLanguage(value);
@@ -531,8 +600,18 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       writeFileSync(join(ledgerDir, DECIDED_LANGUAGE_FILE), JSON.stringify({ language: decided, decidedAt: new Date(now()).toISOString() }, null, 2), { mode: 0o600 });
     };
     const step = <T>(name: Step, question: string, save: (answer: any, retry: boolean) => T | Promise<T>, answerSchema?: AnswerSchema): Promise<T> => {
+      // The grouping question asks the model which language the asks are in. Naming a recorded or fallback language there
+      // made the model echo it back, so one wrong guess re-confirmed itself on every run; only the owner's setting is named.
+      const askedQuestion = name === 'grouping' && !configuredLanguage ? question : `${question}\n\n${languageRule()}`;
+      return timed(name, () => askAndSave(name, askedQuestion, save, answerSchema));
+    };
+    /** Write a part's input file, then measure its question exactly as step() will ask it: with the run's language line, and
+     * with the input files the question names supplied inline. The story and sub focus steps size their parts with it. */
+    const measuredQuestionBytes = (path: string, contents: string, question: string) => {
+      writeFileSync(path, contents, { mode: 0o600 });
+      inlineEvidence.set(path, contents);
       const rule = languageRule();
-      return timed(name, () => askAndSave(name, rule ? `${question}\n\n${rule}` : question, save, answerSchema));
+      return Buffer.byteLength(expandedQuestion(`${question}\n\n${rule}`), 'utf8');
     };
     /** A failed answer kept for diagnosis, named by step and agent. Returns its path. Review batches run
      * concurrently, so a name already taken in the same millisecond gets a numeric suffix instead of
@@ -608,7 +687,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           focusAreasNote(focusPath),
         ].join('\n\n');
         const initialRule = languageRule();
-        if (goalsCheckpoint || (!since && ownerPrompts > 0 && Buffer.byteLength(expandedQuestion(initialRule ? `${initialQuestion}\n\n${initialRule}` : initialQuestion), 'utf8') > OWNER_GOALS_QUESTION_BYTES)) {
+        if (goalsCheckpoint || (!since && ownerPrompts > 0 && Buffer.byteLength(expandedQuestion(`${initialQuestion}\n\n${initialRule}`), 'utf8') > OWNER_GOALS_QUESTION_BYTES)) {
           if (!exported.sections) throw batchFailure('The prompt export has no source identities for the checked owner-goals progress.');
           let progress: OwnerGoalsCheckpoint = goalsCheckpoint ?? {
             version: 1, deviceId: localDeviceId, baseGeneratedAt: saved.generatedAt || null, exportedAt,
@@ -668,7 +747,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
               // step() appends the run's language line to the question, so size the batch against the question
               // as it will actually be asked: a batch packed to the budget must not push it past the ask limit.
               const rule = languageRule();
-              const available = Math.min(OWNER_GOALS_BATCH_BYTES, OWNER_GOALS_QUESTION_BYTES - Buffer.byteLength(expandedQuestion(rule ? `${question}\n\n${rule}` : question), 'utf8'));
+              const available = Math.min(OWNER_GOALS_BATCH_BYTES, OWNER_GOALS_QUESTION_BYTES - Buffer.byteLength(expandedQuestion(`${question}\n\n${rule}`), 'utf8'));
               const batch = nextOwnerGoalsBatch(exported.sections, processed, available);
               const contents = renderOwnerGoalsBatch(batch);
               writeFileSync(batchPath, contents, { mode: 0o600 });
@@ -824,22 +903,28 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
        * and the refresh goes on. A review that was given and could not be saved (the check refused it, or the write
        * failed) still fails the batch unless its retry is saved: leaving that group out on the retry does not
        * forgive it, so a write that keeps failing is never reported as a group the model left out. */
-      const reviewBatch = async (groups: Array<{ groupId: string }>, rule: string) => {
-        let shows = groups.map(group => cli(['show', group.groupId]));
+      /** One review question, exactly as asked. Packing measures it with measuredQuestionBytes, which adds the language
+       * line the way the first ask does, so the measured bytes are the bytes sent. */
+      const reviewQuestion = (showPath: string, rule = '', retryNote = '') => [
+        requestProgress, '---', readOnly,
+        `Do only section 2's review for the groups whose \`show\` output is in ${showPath}: decide each one from the evidence as the reviewer task describes (amend the previous review for a group in "amend" mode). Reply with only {"reviews": [<one record-progress input per group>]}. The worker fills reviewBasis from the show output, so you may leave it out.`,
+        rule,
+        retryNote,
+      ].filter(Boolean).join('\n\n');
+      const reviewBatch = async (batchShows: any[], firstShowPath: string, rule: string) => {
+        let shows = batchShows;
         let refusals: string[] = [];
         let rejectedReviews: Array<{ groupId?: string }> = [];
         /** Why a review that was given could not be saved, by group, from either ask. */
         const rejections = new Map<string, string>();
+        /** The first refused review, by group, so a retry that leaves the group out can still save it trimmed. */
+        const firstRefused = new Map<string, { groupId?: string }>();
         for (let attempt = 0; attempt < 2 && shows.length; attempt++) {
           const retryGroupIds = new Set(shows.map(show => show.groupId));
           let text: string;
           try {
-            text = await ask([
-              requestProgress, '---', readOnly,
-              `Do only section 2's review for the groups whose \`show\` output is in ${writeInput('show', shows)}: decide each one from the evidence as the reviewer task describes (amend the previous review for a group in "amend" mode). Reply with only {"reviews": [<one record-progress input per group, with reviewBasis copied verbatim from its show output>]}.`,
-              rule,
-              refusals.length ? `Your previous answer was refused for these groups:\n${refusals.join('\n')}\nFix them and answer again for those groups only. Here are the rejected reviews to correct, preserving their evidence and reviewBasis:\n${JSON.stringify(rejectedReviews)}` : '',
-            ].filter(Boolean).join('\n\n'), stepModels.review);
+            text = await ask(reviewQuestion(attempt === 0 ? firstShowPath : writeInput('show', shows), rule,
+              refusals.length ? `Your previous answer was refused for these groups:\n${refusals.join('\n')}\nFix them and answer again for those groups only. Here are the rejected reviews to correct, preserving their evidence:\n${JSON.stringify(rejectedReviews)}` : ''), stepModels.review);
           } catch (error) {
             // A review answer the provider cut off arrives as an error carrying the raw text, the same
             // shape askAndSave handles: keep it and fail with its path first, instead of losing the one
@@ -855,7 +940,13 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           refusals = [];
           rejectedReviews = [];
           const recorded = new Set<string>();
-          for (const review of reviews) {
+          const withShownBasis = (review: { groupId?: string }) => {
+            const show = batchShows.find(candidate => candidate.groupId === review?.groupId);
+            return show ? { ...review, reviewBasis: show.reviewBasis } : review;
+          };
+          for (const answer of reviews) {
+            const review = withShownBasis(answer);
+            if (attempt > 0) firstRefused.delete(String(review.groupId));
             try {
               // Keep the first pass strict so the model can correct an oversized answer itself. If that same group
               // still exceeds a review cap on its one retry, bound generated fields and save the partial review.
@@ -867,6 +958,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             catch (error) {
               const why = error instanceof Error ? error.message : String(error);
               rejectedReviews.push(review); refusals.push(`${review.groupId}: ${why}`); rejections.set(String(review.groupId), why);
+              if (attempt === 0) firstRefused.set(String(review.groupId), review);
             }
           }
           shows = shows.filter(show => !recorded.has(show.groupId));
@@ -875,6 +967,21 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             const earlier = rejections.get(show.groupId);
             refusals.push(earlier ? `${show.groupId}: no review was given on the retry; the first one was not saved: ${earlier}` : `${show.groupId}: no review was given.`);
           }
+        }
+        // A group refused once and then left out of the retry: save its first review with the retry's trimming, the
+        // same as if the model had sent it again unchanged (#6568). A review the trimming can't fix (a refused value,
+        // missing required text) or that can't be written still fails below.
+        for (const show of [...shows]) {
+          const first = firstRefused.get(show.groupId);
+          if (!first) continue;
+          try {
+            const saved = cli(['record-progress'], first, { coerceProgress: true });
+            for (const field of saved?.coercedFields ?? []) coercedReviewFields.add(`${show.groupId}:${field}`);
+            for (const label of saved?.droppedPreferences ?? []) droppedPreferences.add(`${show.groupId}:${label}`);
+            reviewed++; rejections.delete(show.groupId);
+            shows = shows.filter(other => other.groupId !== show.groupId);
+            refusals = refusals.filter(line => !line.startsWith(`${show.groupId}:`));
+          } catch { /* Keeps its first reason; the batch fails below as before. */ }
         }
         if (!shows.length) return;
         if (rejectedReviews.length || shows.some(show => rejections.has(show.groupId))) throw refused(new Error(`reviews: ${refusals.join('; ').slice(0, 500)}`));
@@ -885,20 +992,41 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       // Batches are independent, so a few run at once; every batch finishes (and saves) before a failure is reported.
       // Not all at once: each batch is its own agent process, and a large backlog (Oct 25: ~1,100 due groups,
       // 138 batches) started every one of them in the same millisecond.
-      const batches: Array<Array<{ groupId: string }>> = [];
-      for (let index = 0; index < due.length; index += REVIEW_BATCH) batches.push(due.slice(index, index + REVIEW_BATCH));
+      // Each batch is cut when its lane takes it, not up front: groups are added while the question, measured as it will be
+      // asked (skill, instructions, shows inline, language line), fits OWNER_GOALS_QUESTION_BYTES and the count stays within
+      // CLAUDE_MEM_WORK_VIEW_REVIEW_BATCH (#6766). A show is read just before its question, so only the shows of running
+      // batches are held. A group too large for a question of its own is still sent alone, as before.
+      const maxBatch = reviewBatchSize(dataDir);
+      let nextDue = 0;
+      /** A show read for a batch it did not fit; it opens the next batch. */
+      let carried: any = null;
+      const nextReviewBatch = () => {
+        const showPath = writeInput('show', '');
+        const batch: any[] = [];
+        while (batch.length < maxBatch && (carried || nextDue < due.length)) {
+          const show = carried ?? cli(['show', due[nextDue++].groupId]);
+          carried = null;
+          if (batch.length && measuredQuestionBytes(showPath, JSON.stringify([...batch, show], null, 2), reviewQuestion(showPath)) > OWNER_GOALS_QUESTION_BYTES) { carried = show; break; }
+          batch.push(show);
+        }
+        // The file the first ask names holds exactly this batch.
+        const bytes = measuredQuestionBytes(showPath, JSON.stringify(batch, null, 2), reviewQuestion(showPath));
+        if (bytes > OWNER_GOALS_QUESTION_BYTES) logger.warn('WORKER', 'A review question for one group exceeds the input budget; it is sent alone', { groupId: batch[0]?.groupId, bytes, budget: OWNER_GOALS_QUESTION_BYTES });
+        return { batch, showPath };
+      };
       const outcomes: PromiseSettledResult<void>[] = [];
-      let next = 0;
       const lane = async () => {
-        while (next < batches.length) {
-          const batch = batches[next++];
-          outcomes.push(...await Promise.allSettled([timed('review', () => reviewBatch(batch, languageRule()), { groups: batch.length })]));
+        while (carried || nextDue < due.length) {
+          outcomes.push(...await Promise.allSettled([(async () => {
+            const { batch, showPath } = nextReviewBatch();
+            await timed('review', () => reviewBatch(batch, showPath, languageRule()), { groups: batch.length });
+          })()]));
         }
       };
-      await Promise.all(Array.from({ length: Math.min(reviewConcurrency(dataDir), batches.length) }, lane));
+      await Promise.all(Array.from({ length: Math.min(reviewConcurrency(dataDir), due.length) }, lane));
       const failed = outcomes.filter(outcome => outcome.status === 'rejected');
       if (failed.length) throw (failed[0] as PromiseRejectedResult).reason;
-      const reviewNotes = [...(coercedReviewFields.size ? [`${coercedReviewFields.size} oversized fields trimmed after retry`] : []),
+      const reviewNotes = [...(coercedReviewFields.size ? [`${coercedReviewFields.size} fields trimmed or dropped after retry`] : []),
         ...(droppedPreferences.size ? [`${droppedPreferences.size} preferences without a quote or text dropped after retry`] : []),
         ...(groupsLeftWithoutReview ? [`${groupsLeftWithoutReview} left without a review until the next refresh`] : [])];
       if (reviewed || groupsLeftWithoutReview) done.push(`${reviewed} requests reviewed${reviewNotes.length ? ` (${reviewNotes.join(', ')})` : ''}`);
@@ -998,6 +1126,107 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           ...(droppedProposals ? [`${droppedProposals} refused focus area proposals dropped after retry`] : [])].join(', '));
       } catch (error) { focusError = error; }
 
+      // Sub focuses (section 6), after the requests are placed: each kept area with enough placed requests is grouped, one
+      // area per question, and asked again only when its set of placed requests changed since this computer's last pass
+      // (sub-focus-input). Its own step: it reads sub-focus-input fresh, so a failed placement above never keeps the areas
+      // waiting, and both failures are reported. An area whose requests the owner placed records its pass with no question.
+      // A large area is asked in parts sized to the complete-question budget the story's parts use
+      // (OWNER_GOALS_QUESTION_BYTES), each saved before the next is read, so a later part sees the sub focuses an earlier one
+      // made; only the last part records the pass, on the requests the first read listed, so a request that joins the area
+      // during the run leaves the area due. Every due area is asked before a failure is reported, so one area's refused
+      // answer never keeps the others waiting.
+      // A failed area (refused twice, the model call failed, or its answer could not be saved) is recorded as failed on
+      // the requests it looked at, apart from an answered pass. No scheduled refresh asks it again until that set changes:
+      // the unchanged question would buy the same paid call again, and a quota reset, a login or a timer does not make it
+      // new (docs/architecture/observer-lifecycle.md). The owner's Refresh asks it again. Earlier parts' groups stand.
+      let subFocusError: unknown = null;
+      try {
+        const saveSubFocus = async (body: RouterFocusBody) => {
+          if (!options.saveFocus) throw Object.assign(new Error('The sub focus step has no way to save: the worker did not pass its my-focus write.'), { retryable: false });
+          // Like record-focus: the worker's refusal (a TypeError, before its first write) is re-asked; any other failure is not.
+          try { return await options.saveFocus(body); }
+          catch (error) { throw error instanceof TypeError ? error : Object.assign(error instanceof Error ? error : new Error(String(error)), { retryable: false }); }
+        };
+        const subFocusQuestion = (input: SubFocusInput, path: string) => [
+          requestProgress, '---', readOnly,
+          // Inline with every anchor named, like the focus step.
+          `Do only section 6 (group one focus area's requests into sub focuses) for this area, the \`sub-focus-input --area ${input.area.focusAreaId}\` output (also saved in ${path}):\n\n\`\`\`json\n${JSON.stringify(input, null, 2)}\n\`\`\``,
+          `Decide each of these ${input.requests.length} requests exactly once, by its "anchor", in "groups", "newGroups" or "ungrouped": ${input.requests.map(request => request.anchor).join(', ')}. Reply with only the JSON that \`record-sub-focus\` takes ({"groups": [...], "newGroups": [...], "ungrouped": [...]}).`,
+        ].join('\n\n');
+        /** Write the part's input file and measure the question exactly as step() will ask it. */
+        const subFocusQuestionBytes = (input: SubFocusInput, path: string) => measuredQuestionBytes(path, JSON.stringify(input, null, 2), subFocusQuestion(input, path));
+        /** How many of the requests still to ask one question can hold under the budget, with the area's current sub focuses. */
+        const partSize = (current: SubFocusInput, rest: SubFocusInput['requests'], path: string) => {
+          const fits = (count: number) => subFocusQuestionBytes({ ...current, requests: rest.slice(0, count) }, path) <= OWNER_GOALS_QUESTION_BYTES;
+          if (fits(rest.length)) return rest.length;
+          let low = 0, high = rest.length - 1;
+          while (low < high) { const mid = Math.ceil((low + high) / 2); if (fits(mid)) low = mid; else high = mid - 1; }
+          if (!low) throw batchFailure('One request and the sub focus question around it exceed the input budget, so this area cannot be grouped in parts. Nothing was recorded for it; no request was skipped.');
+          return low;
+        };
+        const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+        /** New groups the retry dropped (their name or some of their requests refused), reported like the focus step's. */
+        let droppedNewGroups = 0;
+        const groupArea = async (focusAreaId: string) => {
+          const read = (): SubFocusInput => cli(['sub-focus-input', '--area', focusAreaId]);
+          let current = read();
+          // The requests this pass looks at: the first read's. A part re-reads the sub focuses an earlier part made, never
+          // the set the pass is recorded on.
+          const { passHash } = current;
+          try {
+            const totals = { asked: false, grouped: 0, newSubFocuses: 0 };
+            if (!current.requests.length) { await saveSubFocus(validateSubFocusAnswer({ groups: [], newGroups: [], ungrouped: [] }, current)); return totals; }
+            const path = writeInput('sub-focus-input', '');
+            let rest = current.requests;
+            while (rest.length) {
+              const count = partSize(current, rest, path);
+              const input: SubFocusInput = { ...current, requests: rest.slice(0, count), passHash };
+              rest = rest.slice(count);
+              const last = !rest.length;
+              subFocusQuestionBytes(input, path);
+              questionBudget = { bytes: OWNER_GOALS_QUESTION_BYTES, refusal: 'This sub focus question exceeds the input budget, including its refused answer. Nothing was recorded for this part; no request was skipped.' };
+              try {
+                const body = await step('focus', subFocusQuestion(input, path), async (answer, retry) => {
+                  const dropped = new Set<string>();
+                  const checked = validateSubFocusAnswer(answer, input, { coerce: retry, recordPass: last, droppedNewGroups: dropped });
+                  await saveSubFocus(checked);
+                  droppedNewGroups += dropped.size;
+                  return checked;
+                }, SUB_FOCUS_ANSWER_SCHEMA);
+                const counts = subFocusAnswerCounts(body);
+                totals.asked = true; totals.grouped += counts.grouped; totals.newSubFocuses += counts.newSubFocuses;
+              } finally { questionBudget = null; }
+              if (rest.length) current = read();
+            }
+            return totals;
+          } catch (failure) {
+            // Recorded whatever failed, quota and login refusals included: none of them is answered, and none may come back
+            // on its own. If the record cannot be written either, the area stays due and both failures are reported.
+            try { await saveSubFocus({ placements: [], proposals: [], subFocus: { focusAreaId, newSubFocuses: [], placements: [], passHash: null, failedPassHash: passHash } }); }
+            catch (recordError) { throw new AggregateError([failure, recordError], `${errorText(failure)} · The failed sub focus pass for ${focusAreaId} could not be recorded, so it stays due: ${errorText(recordError)}`); }
+            throw failure;
+          }
+        };
+        const subFocusAreas: SubFocusAreaListing = cli(['sub-focus-input']);
+        const askFailedAgain = reason === OWNER_REFRESH_REASON;
+        const areaFailures: unknown[] = [];
+        let areasAsked = 0, inSubFocuses = 0, newSubFocuses = 0;
+        for (const { focusAreaId } of [...subFocusAreas.due, ...(askFailedAgain ? subFocusAreas.failed : [])]) {
+          try {
+            const counts = await groupArea(focusAreaId);
+            if (counts.asked) areasAsked++;
+            inSubFocuses += counts.grouped; newSubFocuses += counts.newSubFocuses;
+          } catch (error) { areaFailures.push(error); }
+        }
+        if (areasAsked || droppedNewGroups) done.push([
+          ...(areasAsked ? [`${areasAsked} focus areas sorted into sub focuses (${inSubFocuses} requests grouped, ${newSubFocuses} sub focuses suggested)`] : []),
+          ...(droppedNewGroups ? [`${droppedNewGroups} refused new sub focuses dropped after retry`] : []),
+        ].join(', '));
+        if (!askFailedAgain && subFocusAreas.failed.length) done.push(`${subFocusAreas.failed.length} focus areas not sorted into sub focuses again: the last pass failed on the same requests (Refresh asks again)`);
+        if (areaFailures.length > 1) throw new AggregateError(areaFailures, areaFailures.map(errorText).join(' · '));
+        if (areaFailures.length) throw areaFailures[0];
+      } catch (error) { subFocusError = error; }
+
       // Only reviews whose facts (state, percent, dates, milestones, preferences, outcome) moved since the last story; none means the story still holds.
       // A story written in parts takes several calls, so a review can move while it is being written. The story is
       // recorded as of this read, so a review that moves after it still counts as news for the next refresh.
@@ -1020,19 +1249,12 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           `Do only section 5 (${input.update ? 'update' : 'write'} the build story). The \`story-input\` output is in ${batchPath}. Reply with only the JSON that \`record-story\` takes ({"narrative": "...", "preferences": [...]}).`,
         ].join('\n\n');
         // The first part answers story-input as read; each later part updates the story the part before returned,
-        // shaped as story-input reads a recorded one back.
+        // shaped as story-input reads a recorded one back, with the same rules the owner rejected.
         const storyInputFor = (reviews: any[], previous: { narrative: string; preferences: any[] } | null) => previous === null
           ? { ...storyInput, reviews }
-          : buildStoryInput(storyInput.groups, reviews, { ...previous, writtenAt: new Date(storyReadAt).toISOString() });
+          : buildStoryInput(storyInput.groups, reviews, { ...previous, writtenAt: new Date(storyReadAt).toISOString() }, storyInput.dismissedRules);
         /** Write the part's input file and measure the question exactly as step() will ask it. */
-        const storyQuestionBytes = (input: any) => {
-          const contents = JSON.stringify(input, null, 2);
-          writeFileSync(batchPath, contents, { mode: 0o600 });
-          inlineEvidence.set(batchPath, contents);
-          const question = storyQuestion(input);
-          const rule = languageRule();
-          return Buffer.byteLength(expandedQuestion(rule ? `${question}\n\n${rule}` : question), 'utf8');
-        };
+        const storyQuestionBytes = (input: any) => measuredQuestionBytes(batchPath, JSON.stringify(input, null, 2), storyQuestion(input));
         const packStoryBatch = (remaining: any[], previous: { narrative: string; preferences: any[] } | null) => {
           const available = Math.min(OWNER_GOALS_BATCH_BYTES, OWNER_GOALS_QUESTION_BYTES - storyQuestionBytes(storyInputFor([], previous)));
           const batch: any[] = [];
@@ -1055,7 +1277,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         };
         let previous: { narrative: string; preferences: any[] } | null = null;
         let remaining = storyInput.reviews as any[];
-        let parts = 0, storyPreferencesTrimmed = 0;
+        let parts = 0, storyPreferencesTrimmed = 0, storyPreferencesDropped = 0;
         while (remaining.length) {
           const batch = packStoryBatch(remaining, previous);
           remaining = remaining.slice(batch.length);
@@ -1065,19 +1287,22 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           questionBudget = { bytes: OWNER_GOALS_QUESTION_BYTES, refusal: 'This story question exceeds the input budget, including its refused answer. Nothing was recorded; no review was skipped.' };
           try {
             await step('story', storyQuestion(input), async (answer, retry) => {
-              const trimmed = new Set<string>();
-              if (retry) answer = trimStoryPreferences(answer, trimmed);
+              const trimmed = new Set<string>(), dropped = new Set<string>();
+              if (retry) answer = trimStoryPreferences(answer, trimmed, dropped);
               const saved = last ? cli(['record-story'], answer, { now: storyReadAt }) : (previous = validateStory(answer));
               storyPreferencesTrimmed += trimmed.size;
+              storyPreferencesDropped += dropped.size;
               return saved;
             });
           } finally { questionBudget = null; }
           parts++;
         }
-        done.push(`${storyInput.update ? 'story updated' : 'story written'}${parts > 1 ? ` in ${parts} parts` : ''}${storyPreferencesTrimmed ? ` (${storyPreferencesTrimmed} story preferences trimmed after retry)` : ''}`);
+        const storyNotes = [...(storyPreferencesTrimmed ? [`${storyPreferencesTrimmed} story preferences trimmed after retry`] : []),
+          ...(storyPreferencesDropped ? [`${storyPreferencesDropped} weakest story preferences dropped after retry`] : [])];
+        done.push(`${storyInput.update ? 'story updated' : 'story written'}${parts > 1 ? ` in ${parts} parts` : ''}${storyNotes.length ? ` (${storyNotes.join(', ')})` : ''}`);
       }
-      // Held so focus and the story still ran. When both failed, the run's error names both.
-      const heldFailures = [namingError, focusError].filter(error => error != null);
+      // Held so focus, sub focuses and the story still ran. When more than one failed, the run's error names each.
+      const heldFailures = [namingError, focusError, subFocusError].filter(error => error != null);
       if (heldFailures.length > 1) throw new AggregateError(heldFailures, heldFailures.map(error => error instanceof Error ? error.message : String(error)).join(' · '));
       if (heldFailures.length) throw heldFailures[0];
       return done.length ? `${done.join(', ')}.` : 'Nothing was due.';

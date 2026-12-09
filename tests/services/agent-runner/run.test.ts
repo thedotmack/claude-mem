@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import type { spawn } from 'child_process';
-import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, opencodeCliMajorVersion, readOpenCodeUserConfig, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
+import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, opencodeCliMajorVersion, MAX_ANSWER_FILE_BYTES, readAnswerFileBounded, readOpenCodeUserConfig, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
 import { cutOutputText, detectUsableAgent, MAX_STREAM_CHARS, type UsableAgent } from '../../../src/services/agent-runner/detect.js';
 import { logger } from '../../../src/utils/logger.js';
 
@@ -602,6 +602,44 @@ describe('agent runner', () => {
     }
   });
 
+  it('OpenCode: V2 providers are read and opencode.json and opencode.jsonc merge in the shared reader', () => {
+    const home = mkdtempSync(join(tmpdir(), 'opencode-user-config-shared-'));
+    const previousXdg = process.env.XDG_CONFIG_HOME;
+    const previousConfig = process.env.OPENCODE_CONFIG;
+    try {
+      const configDir = join(home, 'opencode');
+      mkdirSync(configDir, { recursive: true });
+      writeFileSync(join(configDir, 'opencode.json'), JSON.stringify({
+        model: 'json/default',
+        // V2 `providers` must win over the older `provider` field at this level.
+        provider: { legacy: { models: { 'legacy/model': {} } } },
+        providers: { json: { models: { 'json/model': {} } } },
+      }));
+      writeFileSync(join(configDir, 'opencode.jsonc'), `{
+        // The jsonc file overrides the json one field by field.
+        "model": "jsonc/default",
+        "providers": { "jsonc": { "models": { "jsonc/model": {} } } },
+      }`);
+      process.env.XDG_CONFIG_HOME = home;
+      delete process.env.OPENCODE_CONFIG;
+
+      // Characterization of the shared host-config reader run.ts now uses: it
+      // accepts V2 `providers` and merges both file names, jsonc winning each
+      // collision. The legacy `provider` map is dropped when `providers` exists.
+      expect(readOpenCodeUserConfig()).toEqual({
+        model: 'jsonc/default',
+        provider: {
+          json: { models: { 'json/model': {} } },
+          jsonc: { models: { 'jsonc/model': {} } },
+        },
+      });
+    } finally {
+      if (previousXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousXdg;
+      if (previousConfig === undefined) delete process.env.OPENCODE_CONFIG; else process.env.OPENCODE_CONFIG = previousConfig;
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it('OpenCode: an explicit config replaces the global one instead of merging with it', () => {
     const home = mkdtempSync(join(tmpdir(), 'opencode-explicit-config-'));
     const previousXdg = process.env.XDG_CONFIG_HOME;
@@ -925,5 +963,29 @@ describe('agent runner: a task\'s preferred agent (#5435)', () => {
       expect(result.attempts.map(attempt => attempt.agent)).toEqual(['codex']);
       expect(calls.map(call => call.command)).toEqual([CODEX_PATH]);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+});
+
+describe('readAnswerFileBounded', () => {
+  it('caps the answer file at the measured stream ceiling, not a separate number', () => {
+    expect(MAX_ANSWER_FILE_BYTES).toBe(MAX_STREAM_CHARS);
+  });
+
+  it('reads an answer file within the cap', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-runner-answer-'));
+    try {
+      const file = join(dir, 'codex-answer.txt');
+      writeFileSync(file, '{"ok":true}');
+      expect(readAnswerFileBounded(file)).toBe('{"ok":true}');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('refuses an answer file above the cap instead of loading it whole', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-runner-answer-cap-'));
+    try {
+      const file = join(dir, 'codex-answer.txt');
+      writeFileSync(file, 'x'.repeat(64));
+      expect(() => readAnswerFileBounded(file, 32)).toThrow(/above the 32-byte cap/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

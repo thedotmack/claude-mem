@@ -2,7 +2,7 @@
 // here; live requests change only through their data source, never in the browser.
 import { SAMPLE_REQUESTS, SaveRefusedError, assertConsistentRequest, type Request } from '../../data.ts'
 import { canContinueConversations } from '../../live/conversation-continuation.ts'
-import { freshlyUpdatedRequestIds, mergeRecentChanges, requestChanges } from '../../live/update-queue.ts'
+import { freshlyUpdatedRequestIds, requestChanges } from '../../live/update-queue.ts'
 import type { WorkDataSource, WorkModel } from '../../live/work-data-source.ts'
 import type { SliceCreator } from '../create-store.ts'
 import type { WorkReadResult, WorkSlice } from '../store-types.ts'
@@ -40,15 +40,17 @@ export const createWorkSlice: SliceCreator<WorkSlice> = (set, get) => {
       state.work.connection = model.connection
       if (changedIds.size > 0) state.work.freshlyUpdatedIds = changedIds
       // A change whose request left the model (grouped into an overall request, or removed) would open nothing.
-      const present = new Set(model.requests.map((request) => request.id))
-      const kept = mergeRecentChanges(state.work.recentChanges, changes).filter((change) => present.has(change.requestId))
-      if (kept.length !== state.work.recentChanges.length || changes.length > 0) state.work.recentChanges = kept
+      const newest = changes[0] ?? state.work.latestChange
+      const latestChange = newest && model.requests.some((request) => request.id === newest.requestId) ? newest : null
+      if (latestChange !== state.work.latestChange) state.work.latestChange = latestChange
     })
     if (changedIds.size > 0) {
       clearTimeout(freshTimer)
       freshTimer = setTimeout(() => set((state) => { state.work.freshlyUpdatedIds = new Set() }), FRESHLY_UPDATED_FOR_MS)
     }
     get().reconcileOpenRequest()
+    get().reconcileFocusChoice()
+    get().reconcileRequestsDetails()
   }
 
   const activeSource = (what: string) => {
@@ -118,7 +120,7 @@ export const createWorkSlice: SliceCreator<WorkSlice> = (set, get) => {
   }
 
   return {
-    work: { load: { state: 'loading' }, connection: null, freshlyUpdatedIds: new Set(), recentChanges: [], sourceKind: null, readAfterSaveFailure: null },
+    work: { load: { state: 'loading' }, connection: null, freshlyUpdatedIds: new Set(), latestChange: null, sourceKind: null, readAfterSaveFailure: null },
 
     startWorkSource: (nextSource) => {
       const thisSession = ++session
@@ -161,6 +163,7 @@ export const createWorkSlice: SliceCreator<WorkSlice> = (set, get) => {
       const shown = get().work.connection
       const sameSync = shown?.sync?.state === connection.sync?.state && shown?.sync?.label === connection.sync?.label
         && shown?.sync?.detail === connection.sync?.detail && shown?.sync?.tone === connection.sync?.tone
+        && (shown?.sync?.pendingUpload ?? null) === (connection.sync?.pendingUpload ?? null)
       if (shown && sameSync && shown.state === connection.state && shown.label === connection.label && shown.detail === connection.detail && shown.tooltip === connection.tooltip) return
       set((state) => { state.work.connection = connection })
     },

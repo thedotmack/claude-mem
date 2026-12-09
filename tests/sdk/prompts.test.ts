@@ -1,5 +1,5 @@
 import { describe, expect, it, spyOn } from 'bun:test';
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
 
 import {
@@ -522,5 +522,19 @@ describe('stripImagePayloadsFromField parses a nested JSON string only when it m
 
     expect(/A{200,}/.test(out.stdout)).toBe(false);
     expect(JSON.parse(JSON.parse(out.stdout).result).content[0]).toMatchObject({ type: 'image', bytes: BASE64.length });
+  });
+});
+
+describe('mode observation placeholders', () => {
+  it('carry no bold field labels that observers echo into stored values (#6628)', () => {
+    const modesDir = join(__dirname, '../../plugin/modes');
+    const labelled: string[] = [];
+    for (const file of readdirSync(modesDir).filter(f => f.endsWith('.json'))) {
+      const prompts = JSON.parse(readFileSync(join(modesDir, file), 'utf-8')).prompts ?? {};
+      for (const key of ['xml_title_placeholder', 'xml_subtitle_placeholder', 'xml_narrative_placeholder']) {
+        if (/\*\*(title|subtitle|narrative)\*\*/.test(prompts[key] ?? '')) labelled.push(`${file}:${key}`);
+      }
+    }
+    expect(labelled).toEqual([]);
   });
 });

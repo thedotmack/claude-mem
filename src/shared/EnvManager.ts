@@ -9,6 +9,7 @@ import { paths } from './paths.js';
 import { readJsonFileWithBom, stripUtf8Bom } from './atomic-json.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import type { ClaudeCredential } from './quota-cooldown.js';
+import { claudeCloudBackendOf } from './observed-billing.js';
 import {
   readClaudeOAuthToken,
   decodeJwtExpMs,
@@ -142,7 +143,24 @@ function parseEnvFile(content: string): Record<string, string> {
   return parseEnv(stripUtf8Bom(content)) as Record<string, string>;
 }
 
-function serializeEnvFile(env: Record<string, string>): string {
+/**
+ * The written form of one value: bare when nothing in it reads as structure,
+ * otherwise wrapped in the quote character it does not contain. node's
+ * `util.parseEnv` honours `"..."` and `'...'`, but neither quote can hold
+ * itself, so a value with a `"` is single-quoted and vice versa. A value
+ * holding both cannot be represented here; it keeps the double-quoted form it
+ * had before and is logged.
+ */
+function quoteEnvValue(key: string, value: string): string {
+  if (!/[\s#='"]/.test(value)) return value;
+  if (!value.includes("'")) return `'${value}'`;
+  if (!value.includes('"')) return `"${value}"`;
+  logger.warn('ENV', 'A credential value holds both quote characters; writing it double-quoted as before', { key });
+  return `"${value}"`;
+}
+
+/** Exported for tests: the writer is the only caller, but the quoting rules are worth a round-trip test. */
+export function serializeEnvFile(env: Record<string, string>): string {
   const lines: string[] = [
     '# claude-mem credentials',
     '# This file stores keys and gateway settings for the claude-mem memory agent',
@@ -152,8 +170,7 @@ function serializeEnvFile(env: Record<string, string>): string {
 
   for (const [key, value] of Object.entries(env)) {
     if (value) {
-      const needsQuotes = /[\s#=]/.test(value);
-      lines.push(`${key}=${needsQuotes ? `"${value}"` : value}`);
+      lines.push(`${key}=${quoteEnvValue(key, value)}`);
     }
   }
 
@@ -374,12 +391,7 @@ export function buildIsolatedEnv(includeCredentials: boolean = true): Record<str
 
   // #5315: without the parent gateway, its model aliases are invalid at the
   // Anthropic API. Explicit gateways and cloud backends retain their mappings.
-  const usesCloudBackend = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']
-    .some(key => {
-      const value = isolatedEnv[key]?.trim().toLowerCase();
-      return !!value && value !== '0' && value !== 'false';
-    });
-  if (!isolatedEnv.ANTHROPIC_BASE_URL && !usesCloudBackend) {
+  if (!isolatedEnv.ANTHROPIC_BASE_URL && !claudeCloudBackendOf(isolatedEnv)) {
     for (const key of Object.keys(isolatedEnv)) {
       if (MODEL_OVERRIDE_ENV_VAR.test(key) || key === 'CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY') {
         delete isolatedEnv[key];
@@ -412,6 +424,7 @@ export function buildOpenCodeEnv(): NodeJS.ProcessEnv {
  *
  * Behavior per OAuthTokenResult:
  *   - present: inject as CLAUDE_CODE_OAUTH_TOKEN env var, clear stale marker.
+ *     A stored login close to expiry is left to the CLI instead (#6650).
  *   - expired: do NOT inject. Log re-login message. Write stale marker so
  *     the session-start hook can surface the message to the user.
  *   - absent: proceed without the token. Worker may fall back to
@@ -539,6 +552,18 @@ export async function buildIsolatedEnvWithFreshOAuth(
 
   switch (result.kind) {
     case 'present':
+      // #6650: a child given the token by env keeps it for its whole run and
+      // cannot refresh it. Claude Code refreshes a stored login in its last
+      // minutes and revokes the old token, so near expiry the child reads
+      // the store itself, as it does once the login has lapsed.
+      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
+        logger.info('OAUTH', 'Stored Claude Code login is about to be refreshed; leaving it to the CLI', {
+          source: result.source,
+          expiresAt: result.expiresAt,
+        });
+        clearStaleMarker();
+        break;
+      }
       isolatedEnv.CLAUDE_CODE_OAUTH_TOKEN = result.token;
       logger.info('OAUTH', 'Injected fresh CLAUDE_CODE_OAUTH_TOKEN at spawn-time', {
         source: result.source,
@@ -601,6 +626,17 @@ export function hasAnthropicAuthToken(): boolean {
 /** Whether a JWT `exp` (ms) has passed. An opaque `claude setup-token` token has none and never counts as expired. */
 function isPastExpiry(expiresAt: number | undefined): boolean {
   return expiresAt !== undefined && expiresAt <= Date.now();
+}
+
+/**
+ * #6650: how long before expiry a stored login stops being injected. Claude
+ * Code refreshes in the last 5 minutes, and the observers revoked in #6650
+ * had been running for up to 6 minutes by then.
+ */
+const STORED_LOGIN_REFRESH_MARGIN_MS = 15 * 60_000;
+
+function isNearExpiry(expiresAt: number | undefined): boolean {
+  return expiresAt !== undefined && expiresAt - STORED_LOGIN_REFRESH_MARGIN_MS <= Date.now();
 }
 
 /**

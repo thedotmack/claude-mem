@@ -10,7 +10,11 @@ import { HookSpoolRoutes } from '../../src/services/worker/http/routes/HookSpool
 import { createMiddleware } from '../../src/services/worker/http/middleware.js';
 import { setIngestContext, requireIngestContext } from '../../src/services/worker/http/shared.js';
 import { LIVE_OBSERVER_MAX_AGE_MS } from '../../src/shared/observer-work-policy.js';
-import { hookSpoolConsumedMarkers } from '../../src/services/worker/hook-spool-drain.js';
+import { readSharedRecords } from '../../src/services/work-view/shared-record-store.mjs';
+import { isSharedProjectionValue } from '../../src/services/work-view/shared-projection.mjs';
+import { renderReviewStack } from '../../src/services/work-view/review-stack.js';
+import { eraseDeliverableReviews } from '../../src/services/work-view/automatic-deliverable-reviews.js';
+import { drainHookSpool, hookSpoolConsumedMarkers } from '../../src/services/worker/hook-spool-drain.js';
 import { DELIVERABLE_ERRORS_PER_EVENT, HookSpool, HOOK_SPOOL_RETRY_WINDOW_MS, remoteHookSpoolReceipt, remoteHookSpoolReceivedKey, type HookSpoolEntry } from '../../src/shared/hook-spool.js';
 import { remoteSpoolEnvelopeSchema, usesRemoteHookSpool, remoteHookSpoolToken } from '../../src/shared/hook-spool-remote.js';
 
@@ -84,6 +88,50 @@ describe('remote hook spool receipts', () => {
     expect((await send(fresh)).status).toBe(202);
     expect(queueObservation).toHaveBeenCalledTimes(1);
     expect(drains).toBe(0);
+  });
+
+  it('admits pathless remote file cards once through authenticated HTTP and erases them with their session', async () => {
+    const session = 'remote-design';
+    store.setLocalSyncDeviceId('worker');
+    const sid = store.createSDKSession(session, 'design', 'Make the logo.');
+    const at = Date.now() - 5000;
+    store.saveUserPrompt(session, 1, 'Make the logo.', sid, undefined, undefined, at);
+    const file = { name: 'Logo.webp', version:'f'.repeat(64), occurredAtEpoch:at + 1 };
+    const payload = { contentSessionId:session, platformSource:'claude', files:[file,file] };
+    const event = {kind:'remote_deliverables', enqueuedAtEpochMs:Date.now(), payload};
+    expect((await send(event, 'Bearer wrong-token')).status).toBe(401);
+    for (const bad of [ { ...file, sourcePath:'/tmp/secret' }, { ...file, name:'../secret' }, { ...file, bytes:'AA==' } ]) {
+      expect((await send({...event,payload:{...payload,files:[bad]}})).status).toBe(400);
+    }
+    expect((await send(event)).status).toBe(202);
+    expect((await send({...event,enqueuedAtEpochMs:event.enqueuedAtEpochMs + 1})).status).toBe(202);
+    await drainHookSpool(spool);
+    const deck = () => renderReviewStack(readSharedRecords(store.db,{deviceId:'worker',validateValue:isSharedProjectionValue}).records.values());
+    expect(deck().cards.map(card => card.excerpt)).toEqual(['Logo.webp']);
+    expect(deck().cards[0].localSource).toBeUndefined();
+    expect(deck().cards[0].preview).toBeUndefined();
+    expect(queueObservation).not.toHaveBeenCalled();
+    expect(startGenerator).not.toHaveBeenCalled();
+    store.saveUserPrompt(session, 2, '', sid, undefined, undefined, at + 100);
+    const revised = { ...file, name:'New logo.webp', version:'b'.repeat(64), occurredAtEpoch:at + 101 };
+    expect((await send({...event,payload:{...payload,files:[revised]}})).status).toBe(202);
+    await drainHookSpool(spool);
+    expect(deck().cards).toHaveLength(1);
+    store.db.transaction(() => {
+      eraseDeliverableReviews(store,'claude',session);
+      store.markSessionDeleted('claude',session);
+    }).immediate();
+    expect((await send({...event,enqueuedAtEpochMs:Date.now()+5})).status).toBe(202);
+    await drainHookSpool(spool);
+    expect(deck().cards).toHaveLength(0);
+    expect(store.db.query('SELECT * FROM remote_deliverable_reviews').all()).toEqual([]);
+    // A genuinely new turn after deletion can produce the same version again without reviving its old receipt.
+    const afterDeletion = store.getSessionDeletedAtEpochMs('claude',session)! + 1;
+    store.saveUserPrompt(session, 3, 'Make the logo again.', sid, undefined, undefined, afterDeletion);
+    expect((await send({...event,enqueuedAtEpochMs:afterDeletion+1,payload:{...payload,files:[{...file,occurredAtEpoch:afterDeletion+1}]}})).status).toBe(202);
+    await drainHookSpool(spool);
+    expect(deck().cards.map(c => c.excerpt)).toEqual(['Logo.webp']);
+
   });
 
   it('acknowledges a stale legacy sender without starting inference or storing a payload', async () => {

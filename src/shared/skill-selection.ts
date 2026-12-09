@@ -70,8 +70,11 @@ function regularFile(path: string): boolean {
   return true;
 }
 
-/** Only our installed cache versions and marketplace plugin are writable. */
-function checkInstalledRoot(pluginRoot: string): void {
+/**
+ * Only our installed cache versions and marketplace plugin are writable.
+ * `purpose` names the caller in the refusal (skill selection, hooks module selection).
+ */
+export function checkInstalledRoot(pluginRoot: string, purpose = 'Skill selection'): void {
   const root = resolve(pluginRoot);
   const cache = join(pluginsDirectory(), 'cache', 'thedotmack', 'claude-mem');
   const marketplace = join(marketplaceDirectory(), 'plugin');
@@ -79,7 +82,7 @@ function checkInstalledRoot(pluginRoot: string): void {
   const inCache = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(cacheVersion);
   const inMarketplace = relative(resolve(marketplace), root) === '';
   if (!inCache && !inMarketplace) {
-    throw new Error('Skill selection only modifies an installed claude-mem cache or marketplace plugin');
+    throw new Error(`${purpose} only modifies an installed claude-mem cache or marketplace plugin`);
   }
   if (!directory(root)) throw new Error('Installed plugin directory is missing');
   // Check every component below the config directory, not just the leaf. A
@@ -93,13 +96,13 @@ function checkInstalledRoot(pluginRoot: string): void {
     path = join(path, component);
     directory(path);
   }
-  if (realpathSync(root) !== realpathSync(join(realpathSync(config), inside))) {
+  if (realpathSync.native(root) !== realpathSync.native(join(realpathSync.native(config), inside))) {
     throw new Error('Installed plugin directory resolves outside its configured location');
   }
   directory(join(root, '.claude-plugin'));
   const manifestPath = join(root, '.claude-plugin', 'plugin.json');
   if (!regularFile(manifestPath) || parseJsonWithBom<{ name?: unknown }>(readFileSync(manifestPath, 'utf-8')).name !== 'claude-mem') {
-    throw new Error('Skill selection requires the claude-mem plugin manifest');
+    throw new Error(`${purpose} requires the claude-mem plugin manifest`);
   }
 }
 

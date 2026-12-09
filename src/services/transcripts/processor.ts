@@ -13,6 +13,9 @@ import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { projectsQueryString } from '../../shared/project-list.js';
 import { spoolHookEvent } from '../../cli/spool-hook-event.js';
 import { ingestObservation, ingestSummarize } from '../worker/http/shared.js';
+import { canonicalCaptureToolName } from '../../shared/capture-tool-names.js';
+import { boundValidationIssues, buildQualifiedToolError, parseValidationIssues } from '../../integrations/tool-call-issues.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
 
 const AGENT_ID_IN_PATH =
   /agent-transcripts[/\\]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[/\\]|$)/i;
@@ -73,6 +76,44 @@ export interface TranscriptFileContext {
 const MAX_REMEMBERED_SUBAGENT_SESSIONS = 4096;
 
 /**
+ * How many transcript sessions the processor keeps in memory. A transcript
+ * that crashes, is truncated, or uses a schema with no session_end never ends
+ * its session, so without a cap that state would live for the worker's
+ * lifetime. Reason for 4096 (memory protection): each entry is a few short
+ * strings, its last user and assistant message, and at most
+ * MAX_PENDING_TOOLS_PER_FILE tools per file; the number matches
+ * MAX_REMEMBERED_SUBAGENT_SESSIONS, the marker set that already outlives these
+ * sessions, and is far above the transcripts one worker tails at once, so a
+ * live session is evicted only after thousands of newer ones were used.
+ */
+const MAX_REMEMBERED_TRANSCRIPT_SESSIONS = 4096;
+
+/**
+ * Trim the least recently used sessions that have no outstanding tools, never
+ * the one named by keepKey (the session the caller is about to use). A session
+ * with a pending tool call is never dropped to satisfy the cap; it waits for
+ * its own cleanup so an interrupted turn keeps the context it needs.
+ * Map order is use order: callers move a session to the end on each use.
+ * Returns how many sessions were evicted.
+ */
+export function evictIdleSessions<T extends { pendingTools?: { size: number } }>(
+  sessions: Map<string, T>,
+  max: number,
+  keepKey?: string,
+): number {
+  let evicted = 0;
+  for (const [key, session] of sessions) {
+    if (sessions.size <= max) break;
+    if (key === keepKey) continue;
+    if ((session.pendingTools?.size ?? 0) === 0) {
+      sessions.delete(key);
+      evicted++;
+    }
+  }
+  return evicted;
+}
+
+/**
  * Outstanding tool calls a file keeps, the newest: calls whose result never
  * comes (an interrupted turn, a schema with no matching result event) would
  * otherwise pile up in the watch state, inputs and all.
@@ -80,9 +121,15 @@ const MAX_REMEMBERED_SUBAGENT_SESSIONS = 4096;
 const MAX_PENDING_TOOLS_PER_FILE = 64;
 
 export class TranscriptEventProcessor {
-  constructor(private observationTransport: TranscriptObservationTransport = 'in-process') {}
+  constructor(
+    private observationTransport: TranscriptObservationTransport = 'in-process',
+    private maxRememberedTranscriptSessions: number = MAX_REMEMBERED_TRANSCRIPT_SESSIONS,
+  ) {}
 
+  /** In least-recently-used order: getOrCreateSession moves a session to the end on each use. */
   private sessions = new Map<string, SessionState>();
+  /** Set while every session over the cap is busy, so that is reported once, not per event. */
+  private sessionCapExceededReported = false;
   /** Ownership is in-memory only; durable snapshots below contain each file's tools. */
   private fileContexts = new Set<TranscriptFileContext>();
   private fileSessionKeys = new WeakMap<TranscriptFileContext, Set<string>>();
@@ -145,15 +192,34 @@ export class TranscriptEventProcessor {
   private getOrCreateSession(watch: WatchTarget, sessionId: string): SessionState {
     const key = this.getSessionKey(watch, sessionId);
     let session = this.sessions.get(key);
-    if (!session) {
-      session = {
-        sessionId,
-        platformSource: normalizePlatformSource(watch.name),
-        ...(this.subagentSessionKeys.has(key) ? { isSubagent: true } : {}),
-      };
+    if (session) {
+      // Move it to the end so eviction goes by last use, not creation.
+      this.sessions.delete(key);
       this.sessions.set(key, session);
+      return session;
     }
+    session = {
+      sessionId,
+      platformSource: normalizePlatformSource(watch.name),
+      ...(this.subagentSessionKeys.has(key) ? { isSubagent: true } : {}),
+    };
+    this.sessions.set(key, session);
+    this.enforceSessionCap(key);
     return session;
+  }
+
+  private enforceSessionCap(keepKey: string): void {
+    const cap = this.maxRememberedTranscriptSessions;
+    const evicted = evictIdleSessions(this.sessions, cap, keepKey);
+    if (evicted > 0) {
+      logger.debug('TRANSCRIPT', 'Evicted idle transcript sessions over cap', { evicted, cap, remaining: this.sessions.size });
+    }
+    if (this.sessions.size <= cap) {
+      this.sessionCapExceededReported = false;
+    } else if (!this.sessionCapExceededReported) {
+      this.sessionCapExceededReported = true;
+      logger.warn('TRANSCRIPT', 'Transcript sessions over cap: every older session has a pending tool, none evicted', { cap, remaining: this.sessions.size });
+    }
   }
 
   private rememberSubagentSession(key: string): void {
@@ -467,7 +533,8 @@ export class TranscriptEventProcessor {
   private async handleToolResult(session: SessionState, watch: WatchTarget, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null, file?: TranscriptFileContext): Promise<void> {
     const toolId = typeof fields.toolId === 'string' ? fields.toolId : undefined;
     let toolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
-    const toolResponse = this.maybeParseJson(fields.toolResponse);
+    const rawToolResponse = this.maybeParseJson(fields.toolResponse);
+    const toolResponse = fields.isError === true ? this.formatFailedToolResponse(rawToolResponse) : rawToolResponse;
     let toolInput = this.maybeParseJson(fields.toolInput);
 
     const fileTools = file?.pendingTools?.[this.getSessionKey(watch, session.sessionId)];
@@ -515,19 +582,40 @@ export class TranscriptEventProcessor {
     }
   }
 
+  private formatFailedToolResponse(raw: unknown): Record<string, unknown> {
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const record = raw as Record<string, unknown>;
+      if (record.is_error === true || record.isError === true) {
+        if (typeof record.error === 'string' && record.validationIssues === undefined) {
+          const issues = boundValidationIssues(parseValidationIssues(stripMemoryTags(record.error)));
+          if (issues.length > 0) {
+            return { ...record, validationIssues: issues };
+          }
+        }
+        return record;
+      }
+    }
+    const rawText = Array.isArray(raw)
+      ? (this.resolveMessageText(raw) ?? '')
+      : (this.resolveMessageText(raw) ?? (raw == null ? '' : typeof raw === 'object' ? JSON.stringify(raw) : String(raw)));
+    return buildQualifiedToolError(stripMemoryTags(rawText)) as unknown as Record<string, unknown>;
+  }
+
   private async sendObservation(session: SessionState, watch: WatchTarget, fields: Record<string, unknown>, eventOccurredAtEpochMs: number | null): Promise<void> {
-    const toolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
-    if (!toolName) return;
+    const rawToolName = typeof fields.toolName === 'string' ? fields.toolName : undefined;
+    if (!rawToolName) return;
     if (!session.cwd) {
       this.skipWithoutCwd(session, 'observation');
       return;
     }
 
+    const toolName = session.platformSource === 'dsh' ? canonicalCaptureToolName(rawToolName) : rawToolName;
     const toolInput = this.maybeParseJson(fields.toolInput);
     const payload = {
       contentSessionId: session.sessionId,
       cwd: session.cwd,
       toolName,
+      ...(toolName !== rawToolName ? { nativeToolName: rawToolName } : {}),
       // Freeform patch calls need the same recognized field as structured
       // patch inputs after ingest JSON-encodes them for file evidence.
       toolInput: toolName === 'apply_patch' && typeof toolInput === 'string' ? { patch: toolInput } : toolInput,

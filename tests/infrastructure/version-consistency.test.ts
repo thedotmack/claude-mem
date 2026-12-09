@@ -9,6 +9,7 @@ const projectRoot = path.resolve(__dirname, '../..');
 const versionManifestFilenames = ['plugin.json', 'openclaw.plugin.json', 'package.json'];
 const nonNpmVersionManifests = [
   '.grok-plugin/plugin.json',
+  'claude-mem-cloud/.cursor-plugin/plugin.json',
   'claude-mem-cursor/.cursor-plugin/plugin.json',
   'claude-mem-grok-bot/.cursor-plugin/plugin.json',
 ];
@@ -76,6 +77,7 @@ describe('Version Consistency', () => {
       'plugin/.devin-plugin/plugin.json',
       'plugin/.qoder-plugin/plugin.json',
       'plugin/package.json',
+      'plugin/server-runtime/package.json',
     ]);
   });
 

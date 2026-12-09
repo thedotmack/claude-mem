@@ -7,6 +7,7 @@ import { FocusSharePublisher } from '../../src/services/work-view/focus-share-pu
 import { sampleSource } from '../../src/ui/my-work/src/live/sample-source.ts';
 import { toSharedFocusPage } from '../../src/ui/my-work/src/live/to-shared-focus.ts';
 import { NEXT_STEP_NOT_RECORDED, NO_WORK_YET, toWorkModel } from '../../src/ui/my-work/src/live/to-work-model.ts';
+import { REQUEST_ASK_CHARS } from '../../src/services/work-view/request-limits.mjs';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); });
@@ -31,7 +32,9 @@ for (const blocked of [false, true]) test(`publication checks the full prompt be
   const base = fixture.humanRequests[0];
   const raw = { ...base, focusAreaId: 'launch', groupId: blocked ? 'group-launch' : undefined,
     title: 'Project planning', titleSource: 'request-group', lifecycle: null, completedAtEpoch: null,
-    original: { ...base.original, text: `${'Background details. '.repeat(40)}${SECRET}.` }, scopeUpdates: [],
+    // Past the characters a quote keeps (request-limits.mjs REQUEST_ASK_CHARS, the worker's own cut), so the quote alone
+    // would miss the secret at its end.
+    original: { ...base.original, text: `${'Background details. '.repeat(Math.ceil(REQUEST_ASK_CHARS / 'Background details. '.length))}${SECRET}.` }, scopeUpdates: [],
     items: base.items.map((item: any) => ({ ...item, kind: 'work-state', status: blocked ? 'blocked' : 'doing' })),
     humanCopy: { state: 'current', title: 'Project planning', summary: SECRET, next: SECRET, workstreams: [] },
     progress: blocked ? { state: 'working', percent: 40, checkedAt: new Date(NOW).toISOString(), summary: SECRET, readings: [] } : null,

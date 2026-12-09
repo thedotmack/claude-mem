@@ -4,13 +4,13 @@ import {
   isSyncStatus, presentSync, syncDetailWords, SYNC_LIMITED_SCOPE_LABEL, SYNC_MODE_SENTENCES, SYNC_REMAINING_SENTENCE, SYNC_STATE_LABELS, SYNC_VIEWER_SENTENCES,
   type SyncStatusForDisplay,
 } from '../../../src/ui/viewer/utils/sync-presentation.ts';
-import { viewerZh } from '../../../src/ui/i18n/viewer-zh.ts';
-import { viewerKo } from '../../../src/ui/i18n/viewer-ko.ts';
-import { viewerFr } from '../../../src/ui/i18n/viewer-fr.ts';
 import { myworkZh } from '../../../src/ui/i18n/mywork-zh.ts';
 import { myworkKo } from '../../../src/ui/i18n/mywork-ko.ts';
 import { myworkTr } from '../../../src/ui/i18n/mywork-tr.ts';
 import { myworkFr } from '../../../src/ui/i18n/mywork-fr.ts';
+import { myworkPtBr } from '../../../src/ui/i18n/mywork-pt-BR.ts';
+import { myworkRu } from '../../../src/ui/i18n/mywork-ru.ts';
+import { myworkJa } from '../../../src/ui/i18n/mywork-ja.ts';
 
 export const current = (): SyncStatusForDisplay => ({
   configured: true, state: 'current', mode: 'polling', observedAt: 100_000, checkedAt: 99_000,
@@ -32,6 +32,14 @@ describe('sync evidence presentation', () => {
     expect(shown.detail).toContain('18446744073709551615');
     expect(shown.detail).toContain('HTTP polling');
     expect(shown.isCurrent).toBe(false);
+  });
+  // My Work's Machine and sync shows how many records wait to upload, as the worker counted them; never a guess.
+  test('carries the records waiting to upload when the worker counted them, and none otherwise', () => {
+    expect(presentSync({ ...current(), upload: { pending: 3 } }, 1000, 1000).pendingUpload).toBe(3);
+    expect(presentSync({ ...current(), upload: { pending: 0 } }, 1000, 1000).pendingUpload).toBe(0);
+    expect(presentSync(current(), 1000, 1000).pendingUpload).toBeNull();
+    expect(presentSync({ ...current(), upload: { pending: -1 } }, 1000, 1000).pendingUpload).toBeNull();
+    expect(presentSync({ ...current(), configured: false, state: 'unconfigured', upload: { pending: 3 } }, 1000, 1000).pendingUpload).toBeNull();
   });
   test('expires old evidence using monotonic receipt time despite different server clocks', () => {
     const status = current();
@@ -100,27 +108,21 @@ describe('sync evidence presentation', () => {
     expect(syncDetailWords(shown, (english) => english === SYNC_REMAINING_SENTENCE ? '還有 {count} 項變更。' : english)).toContain('還有 42 項變更。');
     // Built elsewhere without its parts: the English detail as it is.
     expect(syncDetailWords({ detail: 'As written.' }, marked)).toBe('As written.');
-    // Neither header keeps a copy of the rule.
-    for (const path of ['../../../src/ui/viewer/components/Header.tsx', '../../../src/ui/my-work/src/components/bits.tsx']) {
-      const source = readFileSync(new URL(path, import.meta.url), 'utf8');
-      expect({ path, copy: /function syncDetailWords\b/.test(source), imports: /import \{[^}]*\bsyncDetailWords\b[^}]*\} from '[^']*sync-presentation'/.test(source) })
-        .toEqual({ path, copy: false, imports: true });
-    }
+    // My Work's Machine and sync takes the rule from here and keeps no copy. Memory's bar no longer shows the sync state
+    // at all (design pass Phase 11: it lives on Machine and sync), so it neither copies nor imports it.
+    const machineSync = readFileSync(new URL('../../../src/ui/my-work/src/pages/machine-sync.tsx', import.meta.url), 'utf8');
+    expect({ copy: /function syncDetailWords\b/.test(machineSync), imports: /import \{[^}]*\bsyncDetailWords\b[^}]*\} from '[^']*sync-presentation'/.test(machineSync) })
+      .toEqual({ copy: false, imports: true });
+    const memoryBar = readFileSync(new URL('../../../src/ui/viewer/components/Header.tsx', import.meta.url), 'utf8');
+    expect(/syncDetailWords|header-sync/.test(memoryBar)).toBe(false);
   });
-  test('every sentence the sync detail can hold has a translation in each viewer catalog', () => {
-    for (const catalog of [viewerZh, viewerKo, viewerFr]) {
-      expect(syncSentences().filter(sentence => !(sentence in catalog))).toEqual([]);
-    }
-  });
-  // My Work's connection chip words the label and each detail sentence by t() (components/bits.tsx LiveIndicator), and
-  // Turkish reads My Work's catalog alone, so each My Work catalog holds them all, in the classic viewer's words.
-  test('every label and sentence of the sync detail has a translation in each My Work catalog, the same as the viewer’s', () => {
+  // My Work's Machine and sync is the one page that words the sync state (Memory's bar no longer shows it, so the viewer
+  // catalogs do not carry these words). It words the label and each detail sentence by t() (pages/machine-sync.tsx), and
+  // Turkish reads My Work's catalog alone, so each My Work catalog holds them all.
+  test('every label and sentence of the sync detail has a translation in each My Work catalog', () => {
     const words = [...Object.values(SYNC_STATE_LABELS), SYNC_LIMITED_SCOPE_LABEL, ...syncSentences()];
-    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkTr, myworkFr })) {
+    for (const [name, catalog] of Object.entries({ myworkZh, myworkKo, myworkTr, myworkFr, myworkPtBr, myworkRu, myworkJa })) {
       expect({ name, missing: words.filter(sentence => !(sentence in catalog)) }).toEqual({ name, missing: [] });
-    }
-    for (const [mywork, viewer] of [[myworkZh, viewerZh], [myworkKo, viewerKo], [myworkFr, viewerFr]]) {
-      expect(words.filter(sentence => mywork[sentence] !== viewer[sentence])).toEqual([]);
     }
   });
 });

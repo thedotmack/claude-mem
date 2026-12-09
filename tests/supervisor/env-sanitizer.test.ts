@@ -36,6 +36,7 @@ const KEPT = [
   ['npm_config_noproxy', 'localhost,127.0.0.1'],
   ['NODE_USE_ENV_PROXY', '1'],
   ['node_use_env_proxy', '1'],
+  ['NODE_EXTRA_CA_CERTS', '/home/user/.config/proxy-ca.pem'],
   ['CLAUDE_CODE_OAUTH_TOKEN', 'my-oauth-token'],
   ['CLAUDE_CODE_GIT_BASH_PATH', '/usr/bin/bash'],
   ['CLAUDE_CODE_USE_BEDROCK', '1'],

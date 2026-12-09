@@ -33,6 +33,13 @@ export interface DeliveredWindow {
   entries: number;
 }
 
+/** Usage shape of one window. No chat id, name, or transcript. `dropped` is a window that never reached the worker. */
+export interface WindowUsage {
+  outcome: 'sent' | 'skipped' | 'excluded' | 'error' | 'dropped';
+  messageCount: number;
+  isGroup: boolean;
+}
+
 export function shortHash(value: string, length = 8): string {
   return createHash('sha256').update(value).digest('hex').slice(0, length);
 }
@@ -62,6 +69,7 @@ export class WorkerSink {
     private readonly log: SinkLog,
     /** The request the observer reads for a chat; read when a conversation starts. */
     private readonly promptFor: (chat: ChatInfo) => string = chat => conversationPrompt(chat, book),
+    private readonly onWindow?: (usage: WindowUsage) => void,
   ) {}
 
   /** `enqueuedAt` is when the window was queued for hand-over (epoch ms). */
@@ -93,16 +101,25 @@ export class WorkerSink {
     return state;
   }
 
+  private noteWindow(outcome: WindowUsage['outcome'], entries: WindowEntry[], chat: ChatInfo): void {
+    const messageCount = entries.filter(entry => entry.kind === 'message').length;
+    this.onWindow?.({ outcome, messageCount, isGroup: chat.isGroup });
+  }
+
   private async sendWindow(contentSessionId: string, entries: WindowEntry[], chat: ChatInfo, project: string, enqueuedAt: number, stillSelected: () => boolean): Promise<void> {
     if (entries.length === 0) return;
     const first = entries[0]!.at;
     const last = entries[entries.length - 1]!.at;
     try {
       const session = await this.start(contentSessionId, chat, project, first);
-      if (session.excluded) return;
+      if (session.excluded) {
+        this.noteWindow('excluded', entries, chat);
+        return;
+      }
       // A user can untick a chat during the worker's asynchronous session init.
       if (!stillSelected()) {
         this.skippedWindows += 1;
+        this.noteWindow('skipped', entries, chat);
         await this.endConversation(contentSessionId, false);
         return;
       }
@@ -126,9 +143,11 @@ export class WorkerSink {
       if (reply?.status === 'skipped') {
         // The worker turned it down (too old, buffer full, excluded). Keep nothing of it.
         this.skippedWindows += 1;
+        this.noteWindow('skipped', entries, chat);
         this.log.warn(`The worker skipped ${entries.length} messages from "${chat.displayName}" (${reply.reason ?? 'skipped'}).`);
         return;
       }
+      this.noteWindow('sent', entries, chat);
       this.delivered.push({ chatGuid: chat.guid, project, contentSessionId, entries: entries.length });
       this.log.info(`Sent ${entries.length} messages from "${chat.displayName}" to ${project}.`);
       if (!stillSelected()) {
@@ -140,6 +159,7 @@ export class WorkerSink {
     } catch (error) {
       // No retry: the window is dropped and the gap is logged.
       this.skippedWindows += 1;
+      this.noteWindow('error', entries, chat);
       // A failed init is not remembered, so the next window starts the session fresh.
       this.log.warn(`Skipped ${entries.length} messages from "${chat.displayName}": ${describe(error)}`);
     }
@@ -153,12 +173,17 @@ export class WorkerSink {
       // Summarize only from a window the worker accepted. The summary is a new
       // request made now, when the conversation ends, so it carries now as its time.
       if (summarize && session.recap) {
-        await this.post('/api/sessions/summarize', {
-          contentSessionId,
-          platformSource: PLATFORM_SOURCE,
-          last_assistant_message: session.recap,
-          enqueuedAtEpochMs: Date.now(),
-        });
+        try {
+          await this.post('/api/sessions/summarize', {
+            contentSessionId,
+            platformSource: PLATFORM_SOURCE,
+            last_assistant_message: session.recap,
+            enqueuedAtEpochMs: Date.now(),
+          });
+        } catch (error) {
+          // The summary is skipped, but the worker still needs the end metadata.
+          this.log.warn(`Could not summarize conversation ${contentSessionId}: ${describe(error)}`);
+        }
       }
       await this.post('/api/sessions/session-end', {
         contentSessionId,

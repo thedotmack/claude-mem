@@ -41,6 +41,14 @@ export const THUMBNAIL_LIMIT = 4;
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
+/** The durable attachment locator used by automatic review cards; the viewer opens it on its own media surface. */
+export function reviewAttachmentId(preview: string | undefined): string | undefined {
+  const prefix = 'https://cmem.ai/api/work-view/media/'
+  if (!preview?.startsWith(prefix) || !preview.endsWith('/llm')) return undefined
+  const id = preview.slice(prefix.length, -4)
+  return UUID_V4.test(id) ? id : undefined
+}
+
 function assertAttachmentId(id: string): string {
   if (!UUID_V4.test(id)) throw new Error('invalid attachment id');
   return id;
@@ -121,7 +129,7 @@ export function displayState(
 
 /**
  * Each display state's word, in the reader's language: the one table the strip, the viewer's first line and its
- * technical details take a state's word from. A ready image is "Saved", the word the legend and the viewer lead with
+ * technical details take a state's word from. A ready image is "Saved", the word the viewer leads with
  * (c-obs-media M: "Saved. The agent has not read this image.").
  */
 export const STATE_WORDS: Record<MediaDisplayState, (t: Translate) => string> = {

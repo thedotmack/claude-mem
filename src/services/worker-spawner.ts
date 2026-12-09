@@ -117,13 +117,13 @@ const BOOT_FAILURE_DIAGNOSTIC_TEXT: Record<WorkerBootFailureCategory, { headline
  * A worker we spawned is dead and not serving after boot (#3557). This covers
  * both a worker that never bound the port and one that bound, then crashed —
  * this path cannot tell them apart, so the diagnosis stays neutral rather than
- * claiming "never bound". Drop the durable markers so the next session start
- * can tell the user, and emit the telemetry event that closes the measurement
- * hole — every other boot dies silently today. Best-effort: capture must never
- * break because a marker or an event could not be written.
+ * claiming "never bound". Append the diagnostic to logs/runner-errors.log and
+ * emit the telemetry event that closes the measurement hole — every other boot
+ * dies silently today. Best-effort: capture must never break because the log
+ * line or the event could not be written.
  *
  * `bootFailure` is probeWorkerBootFailure's reproduction of the crash, when it
- * got one; it goes into the local marker only (telemetry stays a closed enum).
+ * got one; it goes into the local log only (telemetry stays a closed enum).
  */
 async function recordWorkerBootFailure(
   port: number,
@@ -145,10 +145,8 @@ async function recordWorkerBootFailure(
     const logsDir = path.join(dataDir, 'logs');
     mkdirSync(logsDir, { recursive: true });
     appendFileSync(path.join(logsDir, 'runner-errors.log'), diagnostic + '\n\n');
-    mkdirSync(dataDir, { recursive: true });
-    writeFileSync(path.join(dataDir, 'CAPTURE_BROKEN'), diagnostic + '\n');
   } catch (error) {
-    logger.warn('SYSTEM', 'Failed to persist worker boot-failure marker', {},
+    logger.warn('SYSTEM', 'Failed to persist worker boot-failure diagnostic', {},
       error instanceof Error ? error : new Error(String(error)));
   }
 

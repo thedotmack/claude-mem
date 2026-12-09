@@ -24,10 +24,11 @@
  * `bun build --compile` binary (process.argv[0..1] is runtime + entry in both).
  */
 import { spawn, type SpawnOptions } from 'child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'fs';
 import { homedir } from 'os';
 import { basename, dirname, join, resolve } from 'path';
 import { LAUNCHER_PROTOCOL } from './launcher-protocol.js';
+import { buildCmdWrapperInvocation } from './cmd-quote.js';
 import { bunVersionHonoursBunBeBun } from './bun-be-bun-support.js';
 import { findBun } from './bun-runtime.js';
 import { expandHome } from '../shared/expand-home.js';
@@ -144,7 +145,11 @@ function isPluginDisabledInClaudeSettings(): boolean {
   try {
     const settingsPath = join(resolveClaudeConfigDirectory(), 'settings.json');
     if (!existsSync(settingsPath)) return false;
-    const settings = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+    // Strip a UTF-8 BOM, as parseJsonWithBom does for the same file in
+    // src/shared/plugin-state.ts: an editor that saves with a BOM (Notepad,
+    // PowerShell) would otherwise fail JSON.parse here, and this fast path
+    // would spawn Bun for a plugin the worker then refuses to start.
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf-8').replace(/^\uFEFF/, ''));
     return Boolean(
       settings &&
       settings.enabledPlugins &&
@@ -208,37 +213,47 @@ async function selectBunRuntime(): Promise<BunRuntimeSelection | null> {
 }
 
 function collectStdin(): Promise<Buffer | null> {
-  return new Promise((resolve) => {
-    if (process.stdin.isTTY) {
-      resolve(null);
-      return;
-    }
+  const input = process.stdin;
+  if (input.isTTY) return Promise.resolve(null);
 
+  return new Promise((resolve) => {
     const chunks: Buffer[] = [];
-    const collectionTimeout = setTimeout(() => {
-      process.stdin.removeAllListeners();
-      process.stdin.pause();
-      resolve(chunks.length > 0 ? Buffer.concat(chunks) : null);
-    }, STDIN_COLLECTION_TIMEOUT_MS);
     const finish = (stdinData: Buffer | null) => {
       clearTimeout(collectionTimeout);
+      input.removeListener('data', onData);
+      input.removeListener('end', onEnd);
+      input.removeListener('error', onError);
+      input.pause();
       resolve(stdinData);
     };
-    process.stdin.on('data', (chunk: Buffer) => chunks.push(chunk));
-    process.stdin.on('end', () => {
-      finish(chunks.length > 0 ? Buffer.concat(chunks) : null);
-    });
-    process.stdin.on('error', () => {
-      finish(null);
-    });
+    const onData = (chunk: Buffer) => {
+      chunks.push(chunk);
+      // The host can keep the pipe open after writing its one hook object.
+      // Match bun-runner's JSON framing while forwarding the original bytes.
+      if (!chunk.toString('utf8').trimEnd().endsWith('}')) return;
+      const payload = Buffer.concat(chunks);
+      let value: unknown;
+      try {
+        value = JSON.parse(payload.toString('utf8').trim());
+      } catch {
+        return; // The object can span multiple chunks.
+      }
+      if (value && typeof value === 'object' && !Array.isArray(value)) finish(payload);
+    };
+    const onEnd = () => finish(chunks.length > 0 ? Buffer.concat(chunks) : null);
+    const onError = () => finish(null);
+    const collectionTimeout = setTimeout(onEnd, STDIN_COLLECTION_TIMEOUT_MS);
+    input.on('data', onData);
+    input.on('end', onEnd);
+    input.on('error', onError);
   });
 }
 
 /**
  * Issue #2188: an empty hook payload once got masked by a `|| '{}'` fallback,
  * hiding broken-shell captures. Surface it on stderr, persist it to
- * runner-errors.log, and drop the CAPTURE_BROKEN marker the next session-start
- * hint reads. Exit 0: the marker file, not the exit code, is the durable signal.
+ * runner-errors.log. Exit 0: the log entry, not the exit code, is the durable
+ * record.
  */
 function reportEmptyStdinAndExit(stdinData: Buffer | null, workerScriptPath: string, pluginRoot: string): never {
   // expandHome, as in neutralBunSpawnCwd: a `~/x` data dir must not become a
@@ -267,8 +282,6 @@ function reportEmptyStdinAndExit(stdinData: Buffer | null, workerScriptPath: str
     const logsDir = join(dataDir, 'logs');
     mkdirSync(logsDir, { recursive: true });
     appendFileSync(join(logsDir, 'runner-errors.log'), diagnostic + '\n\n');
-    mkdirSync(dataDir, { recursive: true });
-    writeFileSync(join(dataDir, 'CAPTURE_BROKEN'), diagnostic + '\n');
   } catch (writeError) {
     process.stderr.write(`[claude-mem-launcher] failed to persist diagnostic: ${writeError instanceof Error ? writeError.message : writeError}\n`);
   }
@@ -353,14 +366,20 @@ async function runThroughWorker(workerServiceArguments: string[]): Promise<never
   let spawnArguments = workerArguments;
 
   // Only .cmd/.bat shims need cmd.exe; a resolved bun.exe must be spawned
-  // directly. Routing it through `shell: true` breaks when the environment
-  // grows past cmd.exe's ~8191-char per-variable limit (issue #3196).
+  // directly. `shell: true` used to escape an embedded `"` as `\"`, which
+  // cmd.exe does not treat as an escape, so an argument containing a double
+  // quote could close its quoting and run the rest as a command. Build the
+  // cmd.exe invocation with per-argument `""` quoting instead (#3196, #5219).
   const needsCmdShell = IS_WINDOWS && /\.(cmd|bat)$/i.test(bunRuntime.bunExecutablePath);
   if (needsCmdShell) {
-    const quote = (value: string) => `"${String(value).replace(/"/g, '\\"')}"`;
-    spawnOptions.shell = true;
-    spawnCommand = [bunRuntime.bunExecutablePath, ...workerArguments].map(quote).join(' ');
-    spawnArguments = [];
+    const invocation = buildCmdWrapperInvocation(
+      process.env.ComSpec ?? 'cmd.exe',
+      bunRuntime.bunExecutablePath,
+      workerArguments,
+    );
+    spawnCommand = invocation.command;
+    spawnArguments = invocation.args;
+    spawnOptions.windowsVerbatimArguments = invocation.windowsVerbatimArguments;
   }
 
   return new Promise<never>(() => {

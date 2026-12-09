@@ -25,7 +25,7 @@ for (const succeeds of [true, false]) {
       page = await connectLoadedSettings(chrome, server.url.href);
       const { send, evaluate, settle } = page;
       const renderDeadline = Date.now() + 10000;
-      await evaluate(showSection('AI provider'));
+      await evaluate(showSection('Record and summarize'));
       await settle();
       const model = '[...document.querySelectorAll(".form-field")].find(x=>x.textContent.startsWith("Codex Model")).querySelector("input")';
       while (!await evaluate(`${model}.value === 'owned-before'`)) {
@@ -46,7 +46,7 @@ for (const succeeds of [true, false]) {
       await evaluate(`${model}.focus();${model}.select()`);
       await send('Input.insertText', { text: 'owned-B' }); await settle();
       const pendingValue = await evaluate(`${model}.value`);
-      const toggleDisabled = await evaluate('document.querySelector("#show-last-summary").matches(":disabled")');
+      const toggleDisabled = await evaluate('document.querySelector("#CLAUDE_MEM_CONTEXT_SHOW_LAST_SUMMARY").matches(":disabled")');
       release();
       while (await evaluate('document.querySelector(".save-btn").disabled')) {
         if (Date.now() > saveDeadline) throw new Error('Save did not finish');

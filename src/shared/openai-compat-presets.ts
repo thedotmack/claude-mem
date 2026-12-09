@@ -261,6 +261,65 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
     hint: 'Key from the API Keys page at teamorouter.com/dashboard; model ids such as glm-5.3-flash or deepseek-v4-flash, listed with prices by GET api.teamorouter.com/v1/models/pricing, no key needed.',
   },
   {
+    id: 'llmtr',
+    label: 'LLMTR (llmtr.com)',
+    baseUrl: 'https://llmtr.com/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids carry a vendor prefix and are passed verbatim.
+    defaultModel: 'qwen/qwen3.8-flash',
+    requiresApiKey: true,
+    hint: 'Key from the API keys page at llmtr.com/dashboard/keys; vendor-prefixed model ids such as qwen/qwen3.8-flash or qwen/qwen3.8-max, listed by GET llmtr.com/v1/models, no key needed.',
+  },
+  {
+    id: 'synap',
+    label: 'Synap (synap402.com)',
+    baseUrl: 'https://synap402.com/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. It is also the model the free tier covers, so a new key
+    // works before any top-up. Ids are passed verbatim.
+    defaultModel: 'qwen3-coder-30b',
+    requiresApiKey: true,
+    hint: 'Key (sk-pool-...) from synap402.com/ai/account.html; model ids such as qwen3-coder-30b or qwen/qwen3-30b-a3b-instruct-2507, listed with prices by GET synap402.com/v1/models, no key needed.',
+  },
+  {
+    id: 'nodecode',
+    label: 'Nodecode (nodecode.ai)',
+    baseUrl: 'https://api.nodecode.ai/v1',
+    defaultModel: 'nodecode-cyber-v1',
+    requiresApiKey: true,
+    hint: 'Key (sk-nc-...) from nodecode.ai/account/keys; default model nodecode-cyber-v1 (1M context, implicit prompt caching), live catalog at GET api.nodecode.ai/v1/models, no key needed.',
+  },
+  {
+    id: 'ruapi',
+    label: 'RuAPI (ruapi.ai)',
+    baseUrl: 'https://www.ruapi.ai/v1',
+    // A fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are unprefixed and passed verbatim.
+    defaultModel: 'deepseek-flash',
+    requiresApiKey: true,
+    hint: 'Key from Console > API Keys at ruapi.ai; model ids such as deepseek-flash or claude-haiku-5-5, listed at ruapi.ai/pricing and by GET www.ruapi.ai/v1/models for your key.',
+  },
+  {
+    id: 'inference',
+    label: 'Inference.net (inference.net)',
+    baseUrl: 'https://api.inference.net/v1',
+    // A fast, low-cost model suited for high-volume memory extraction.
+    // Model ids are passed verbatim as returned by GET /v1/models.
+    defaultModel: 'deepseek-v4.1-flash-1017',
+    requiresApiKey: true,
+    hint: 'Key from inference.net/dashboard/api-keys; default model deepseek-v4.1-flash-1017 (1.04M context, prompt caching), live catalog with prices at GET api.inference.net/v1/models, no key needed.',
+  },
+  {
+    id: 'atlara',
+    label: 'Atlara (atlara.ai)',
+    baseUrl: 'https://api.atlara.ai/v1',
+    // A cheap, fast model for the same reason as NVIDIA's default: extraction
+    // is high volume. Ids are passed verbatim.
+    defaultModel: 'DeepSeek-V4.1-Flash',
+    requiresApiKey: true,
+    hint: 'Key from API Keys at cloud.atlara.ai; model ids such as DeepSeek-V4.1-Flash or GLM-5.3, listed with prices by GET api.atlara.ai/v1/model-catalogue, no key needed.',
+  },
+  {
     id: 'deepseek',
     label: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',
@@ -372,6 +431,19 @@ export const OPENAI_COMPAT_PRESETS: readonly OpenAICompatPreset[] = [
 ] as const;
 
 export const DEFAULT_OPENAI_COMPAT_PRESET_ID = 'custom';
+
+/**
+ * Operator override of the implicit default chain (last served model, then the
+ * preset default): empty keeps it, `none` removes both, any other id replaces
+ * both verbatim.
+ * Shared with `npx claude-mem doctor` so a disabled default is never reported
+ * as available.
+ */
+export function resolvePresetDefaultModel(rawOverride: unknown, presetDefault: string): string {
+  const override = typeof rawOverride === 'string' ? rawOverride.trim() : '';
+  if (override.toLowerCase() === 'none') return '';
+  return override || presetDefault;
+}
 
 /**
  * Look up a preset by id. An unknown or empty id resolves to `custom` rather

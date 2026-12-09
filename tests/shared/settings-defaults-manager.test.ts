@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'os';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../src/shared/SettingsDefaultsManager.js';
 import { getDefaultServerPort, getDefaultWorkerPort } from '../../src/shared/install-port.js';
 import { readFlatSettings } from '../../src/npx-cli/utils/settings.js';
-import { DEFAULT_SETTINGS as VIEWER_DEFAULT_SETTINGS } from '../../src/ui/viewer/constants/settings.js';
+import { SETTING_KEYS } from '../../src/shared/settings-schema.js';
 
 /** Run `run` and collect every console.warn line it printed (the migration log channel). */
 function captureWarnings<T>(run: () => T): { value: T; warnings: string[] } {
@@ -94,6 +94,32 @@ describe('SettingsDefaultsManager', () => {
     expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST).toBe(defaultValue);
     // A fresh settings file is seeded from DEFAULTS, so host mode stays off there too.
     expect(SettingsDefaultsManager.loadFromFile(settingsPath).CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST).toBe(defaultValue);
+  });
+
+  it('defaults all six openai-compatible failover keys to empty strings and honours env overrides', () => {
+    const defaults = SettingsDefaultsManager.getAllDefaults();
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY).toBe('');
+    expect(defaults.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS).toBe('');
+
+    writeFileSync(settingsPath, JSON.stringify({}));
+    const prevModels = process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS;
+    const prevUrl = process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL;
+    try {
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = 'iceman,deepseek';
+      process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL = 'https://fallback.example/v1';
+      const loaded = SettingsDefaultsManager.loadFromFile(settingsPath);
+      expect(loaded.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS).toBe('iceman,deepseek');
+      expect(loaded.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL).toBe('https://fallback.example/v1');
+    } finally {
+      if (prevModels === undefined) delete process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS;
+      else process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS = prevModels;
+      if (prevUrl === undefined) delete process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL;
+      else process.env.CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL = prevUrl;
+    }
   });
 
   describe('loadFromFile', () => {
@@ -469,9 +495,10 @@ describe('SettingsDefaultsManager', () => {
       });
     });
 
-    // Older installs had the dated Haiku 4.5 id written in by the default or the
-    // installer. Model policy (CLAUDE.md): the note-taker follows the newest Haiku.
-    describe('pinned Haiku note-taker migration', () => {
+    // Older installs had a shipped Claude id (dated Haiku 4.5, or Sonnet 4.5/4.6)
+    // written in by the default or the installer. Model policy (CLAUDE.md): the
+    // note-taker follows the newest model of its tier through the alias.
+    describe('pinned shipped Claude model migration', () => {
       function migrationWarnings(warnings: string[]): string[] {
         return warnings.filter((line) => line.includes('Migrated Claude model off the pinned'));
       }
@@ -514,6 +541,45 @@ describe('SettingsDefaultsManager', () => {
         const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
         expect(second.value.CLAUDE_MEM_MODEL).toBe('haiku');
         expect(migrationWarnings(second.warnings)).toEqual([]);
+      });
+
+      // claude-sonnet-4-5 (until b81281fd6) and claude-sonnet-4-6 (until 9e2973059)
+      // were the shipped default before Haiku; the API now rejects them (#6927).
+      // They move to the Sonnet alias so the install keeps the tier it had.
+      it.each(['claude-sonnet-4-5', 'claude-sonnet-4-6'])('moves a saved shipped %s to sonnet once', (pinned) => {
+        writeFileSync(settingsPath, JSON.stringify({
+          CLAUDE_MEM_PROVIDER: 'claude',
+          CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'subscription',
+          CLAUDE_MEM_MODEL: pinned,
+        }));
+
+        const first = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+
+        expect(first.value.CLAUDE_MEM_MODEL).toBe('sonnet');
+        const parsed = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+        expect(parsed.CLAUDE_MEM_MODEL).toBe('sonnet');
+        expect(parsed.CLAUDE_MEM_CLAUDE_AUTH_METHOD).toBe('subscription');
+        const [logLine, ...extra] = migrationWarnings(first.warnings);
+        expect(extra).toEqual([]);
+        expect(logLine).toContain(`${pinned} to sonnet`);
+
+        const second = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+        expect(second.value.CLAUDE_MEM_MODEL).toBe('sonnet');
+        expect(migrationWarnings(second.warnings)).toEqual([]);
+      });
+
+      it('never moves a shipped Sonnet pin on a gateway install', () => {
+        const raw = JSON.stringify({
+          CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'gateway',
+          CLAUDE_MEM_MODEL: 'claude-sonnet-4-5',
+        });
+        writeFileSync(settingsPath, raw);
+
+        const { value, warnings } = captureWarnings(() => SettingsDefaultsManager.loadFromFile(settingsPath));
+
+        expect(value.CLAUDE_MEM_MODEL).toBe('claude-sonnet-4-5');
+        expect(readFileSync(settingsPath, 'utf-8')).toBe(raw);
+        expect(migrationWarnings(warnings)).toEqual([]);
       });
 
       it('keeps a model the user chose', () => {
@@ -1234,12 +1300,10 @@ describe('SettingsDefaultsManager', () => {
       expect(defaults1.CLAUDE_MEM_FILE_READ_GATE_ENABLED).toBe('true');
     });
 
-    it('keeps every viewer default aligned except the per-install worker port', () => {
+    it('defines a worker default for every settings field', () => {
       const defaults = SettingsDefaultsManager.getAllDefaults();
 
-      for (const key of Object.keys(VIEWER_DEFAULT_SETTINGS) as Array<keyof typeof VIEWER_DEFAULT_SETTINGS>) {
-        if (key !== 'CLAUDE_MEM_WORKER_PORT') expect(defaults[key]).toBe(VIEWER_DEFAULT_SETTINGS[key]);
-      }
+      for (const key of SETTING_KEYS) expect(typeof defaults[key]).toBe('string');
     });
 
     // #2753 — new key: empty by default (fall through to
@@ -1253,6 +1317,10 @@ describe('SettingsDefaultsManager', () => {
 
     it('CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS defaults to 250ms', () => {
       expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_HOOK_HANDOFF_TIMEOUT_MS).toBe('250');
+    });
+
+    it('CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS defaults to empty (off)', () => {
+      expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS).toBe('');
     });
 
     it('cloud sync content flush knobs default to 40 ops / 90s', () => {
@@ -1427,6 +1495,12 @@ describe('Chroma resource-pacing defaults', () => {
 describe('Chroma embedding function default', () => {
   it('keeps chroma-mcp\'s own default so existing installs are unchanged', () => {
     expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_EMBEDDING_FUNCTION).toBe('default');
+  });
+});
+
+describe('Chroma observation fact mode default', () => {
+  it('keeps one document per fact so existing installs are unchanged', () => {
+    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_FACT_MODE).toBe('separate');
   });
 });
 

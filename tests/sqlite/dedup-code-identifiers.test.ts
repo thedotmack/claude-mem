@@ -28,6 +28,14 @@ const pairs = [
   ['Updated foo::bar::baz', 'Updated foo bar baz'],
   ['Called __init__', 'Called init'],
   ['__Updated user_name field__', 'Updated user name field'],
+  ['Cache enabled when retries > 0', 'Cache enabled when retries < 0'],
+  ['Retry when status >= 500', 'Retry when status <= 500'],
+  ['Retry when status > 500', 'Retry when status >= 500'],
+  ['Use value = expected', 'Use value != expected'],
+  ['Use value == expected', 'Use value === expected'],
+  ['Use value != expected', 'Use value !== expected'],
+  ['Use value!=expected', 'Use value==expected'],
+  ['Use value!==expected', 'Use value!=expected'],
 ] as const;
 const thresholds = { cosineThreshold: 0.9, vetoThetaIdf: 1 };
 
@@ -76,6 +84,15 @@ describe('exact-title dedup preserves code identifiers', () => {
     const repeat = save('FIXED C++ PARSER!');
     expect(cpp.id).not.toBe(c.id);
     expect(repeat.id).toBe(cpp.id);
+    expect(repeat.mergedIntoExisting).toBe(true);
+  });
+
+  it('finds the matching condition after an opposite comparison sharing the title key', () => {
+    const negative = save('Cache enabled when retries < 0');
+    const positive = save('Cache enabled when retries > 0');
+    const repeat = save('CACHE ENABLED WHEN RETRIES > 0!');
+    expect(positive.id).not.toBe(negative.id);
+    expect(repeat.id).toBe(positive.id);
     expect(repeat.mergedIntoExisting).toBe(true);
   });
 

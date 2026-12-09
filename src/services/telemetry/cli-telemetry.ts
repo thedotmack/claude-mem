@@ -34,15 +34,23 @@ export async function captureCliEvent(
       ...buildBaseProperties(),
       ...(props ?? {}),
     });
+    // One timeout for every post this call makes, sent in parallel, so the
+    // first capture of a day (which also closes yesterday's rollups, one per
+    // feature and tool) still finishes within CAPTURE_TIMEOUT_MS.
+    const signal = AbortSignal.timeout(CAPTURE_TIMEOUT_MS);
+    const posts: Promise<void>[] = [];
     if (!opts?.bypassVolume) {
       const decision = observeTelemetryVolume(event, properties);
       for (const closed of decision.closed) {
-        await postCaptureEvent(getTelemetryApiKey(), closed.event, {
+        posts.push(postCaptureEvent(getTelemetryApiKey(), closed.event, {
           ...closed.properties,
           $process_person_profile: false,
-        }, AbortSignal.timeout(CAPTURE_TIMEOUT_MS), getOrCreateAnonymousDistinctId());
+        }, signal, getOrCreateAnonymousDistinctId()));
       }
-      if (!decision.forward) return;
+      if (!decision.forward) {
+        await Promise.allSettled(posts);
+        return;
+      }
     }
     // Install / uninstall events build the anonymous person profile that
     // powers retention and cohort insights. Worker and plugin events do not:
@@ -56,23 +64,16 @@ export async function captureCliEvent(
 
     if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
       process.stderr.write('[telemetry] ' + JSON.stringify({ event, properties }) + '\n');
-      return;
-    }
-
-    const apiKey = getTelemetryApiKey();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), CAPTURE_TIMEOUT_MS);
-    try {
-      await postCaptureEvent(
-        apiKey,
+    } else {
+      posts.push(postCaptureEvent(
+        getTelemetryApiKey(),
         event,
         properties,
-        controller.signal,
+        signal,
         opts?.person ? getOrCreateInstallId() : getOrCreateAnonymousDistinctId(),
-      );
-    } finally {
-      clearTimeout(timer);
+      ));
     }
+    await Promise.allSettled(posts);
   } catch {
     // Telemetry must never break or slow the CLI. Swallow everything.
   }

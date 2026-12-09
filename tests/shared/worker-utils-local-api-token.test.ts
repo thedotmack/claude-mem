@@ -1,6 +1,6 @@
 // Local API token mode (#5141), client side: which requests carry the token, and where it comes from.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pathToFileURL } from 'url';
@@ -268,5 +268,52 @@ describe('readLocalApiToken (what the worker and the MCP server read)', () => {
     rmSync(join(dataDir, 'settings.json'));
     expect(readInChild({})).toBe('');
     expect(existsSync(join(dataDir, 'settings.json'))).toBe(false);
+  });
+});
+
+// #6845: the worker reads its token from the data dir that ~/.claude-mem/settings.json names
+// (USER_SETTINGS_PATH), so clients must read it from there too, or every hook request gets 401.
+// paths.ts and the home directory are fixed per process, so this runs in a child with its own HOME.
+describe('workerAuthHeaders with a data dir named in ~/.claude-mem/settings.json', () => {
+  const workerUtils = pathToFileURL(join(import.meta.dir, '../../src/shared/worker-utils.ts')).href;
+  const REMOTE = 'worker.example.com';
+
+  function headersInChild(home: string): Record<string, string> {
+    const env = { ...(process.env as Record<string, string>), HOME: home, USERPROFILE: home };
+    for (const key of SETTINGS_ENV) delete env[key];
+    const child = Bun.spawnSync(
+      [process.execPath, '-e', `import { workerAuthHeaders } from '${workerUtils}'; process.stdout.write(JSON.stringify(workerAuthHeaders()));`],
+      { env, stderr: 'pipe' },
+    );
+    expect(child.exitCode).toBe(0);
+    return JSON.parse(child.stdout.toString());
+  }
+
+  function redirectedHome(homeSettings: Record<string, string>, dataDirSettings: Record<string, string>): string {
+    const home = join(dataDir, 'home');
+    const redirected = join(dataDir, 'redirected');
+    mkdirSync(join(home, '.claude-mem'), { recursive: true });
+    mkdirSync(redirected, { recursive: true });
+    writeFileSync(join(home, '.claude-mem', 'settings.json'), JSON.stringify({ CLAUDE_MEM_DATA_DIR: redirected, ...homeSettings }));
+    writeFileSync(join(redirected, 'settings.json'), JSON.stringify(dataDirSettings));
+    return home;
+  }
+
+  it('sends the token the worker reads from the redirected data dir', () => {
+    const home = redirectedHome({}, { CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN });
+    expect(headersInChild(home)).toEqual({ [LOCAL_API_TOKEN_HEADER]: TOKEN });
+  });
+
+  it('reads the remote-host opt-in from the same file as the token', () => {
+    const home = redirectedHome(
+      { CLAUDE_MEM_WORKER_HOST: REMOTE, CLAUDE_MEM_WORKER_URL: `https://${REMOTE}` },
+      { CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN, CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST: REMOTE },
+    );
+    expect(headersInChild(home)).toEqual({ [LOCAL_API_TOKEN_HEADER]: TOKEN });
+  });
+
+  it('sends nothing when only the home file names a token, as the worker reads none', () => {
+    const home = redirectedHome({ CLAUDE_MEM_LOCAL_API_TOKEN: TOKEN }, {});
+    expect(headersInChild(home)).toEqual({});
   });
 });

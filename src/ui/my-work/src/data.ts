@@ -1,8 +1,10 @@
 // Request types, the sample fixtures (SAMPLE_*) and pure request rules. The model every page reads is in the store (store/).
 import type { WorkModel } from './live/work-data-source.ts'
-import type { WorkViewFocusArea, WorkViewMediaManifest, WorkViewRequestMedia } from './live/work-view-api-types.ts'
+import type { WorkViewFocusArea, WorkViewMediaManifest, WorkViewRequestMedia, WorkViewSubFocus } from './live/work-view-api-types.ts'
+import type { WorkViewFocusAction } from '../../../shared/work-view-focus-actions.ts'
 import { SAMPLE_MEDIA_REFS } from './components/observation-media/sample-media.ts'
 import { estimateDayIsPast } from './live/measured-estimate.ts'
+import { SAMPLE_SUB_FOCUS_OF_REQUEST } from './data-sub-focuses.ts'
 
 export interface Device { id: string; name: string; syncedMinutesAgo: number; online: boolean }
 /** 'other' is any platform without its own mark (a neutral mark is shown). */
@@ -39,7 +41,7 @@ export interface Agent {
   /**
    * The start of the recorded session a main agent ran in (sdk_sessions.content_session_id), set only where another
    * main agent has the same name, role and machine (several sessions in one folder): the one fact that tells their
-   * cards apart (live/to-work-model.ts toWorkModel; pages/my-work.tsx AgentCard shows it). Workers before 16.0.0 send
+   * cards apart (live/to-work-model.ts toWorkModel; pages/requests.tsx AgentGroup shows it). Workers before 16.0.0 send
    * none (G19).
    */
   sessionShortId?: string
@@ -54,12 +56,18 @@ export const isSubagent = (agent: Pick<Agent, 'status'>) => agent.status !== und
 export type Stage = 'Planning' | 'Building' | 'Reviewing' | 'Shipped'
 export type LiveState = 'working' | 'needs-check' | 'your-move' | 'idle' | 'shipped'
 
-export interface Quote { at: string; quote: string }
+export interface Quote {
+  at: string
+  quote: string
+  /** Full owner-goals date, before its year is removed for display; absent in sample and older mapped quotes. */
+  recordedAt?: string
+}
+export const quoteTimeKey = (quote: Quote) => quote.recordedAt ?? quote.at
 /**
  * What kind of record a request came from, read from its evidence link (/api/work-view/evidence/<kind>/<id>): a prompt
  * you typed, a work-state item, an observation, a session summary or a session; `record` names no evidence route (an
  * older worker's "Record: …" title, live/to-work-model.ts evidenceShown). The one definition: the mapper checks a link's
- * kind against this list and writes it (live/to-work-model.ts), and the drawer words each from a Record.
+ * kind against this list and writes it (live/to-work-model.ts), and the request page words each from a Record.
  */
 export const EVIDENCE_KINDS = ['prompt', 'work-state', 'observation', 'summary', 'session', 'record'] as const
 export type EvidenceKind = (typeof EVIDENCE_KINDS)[number]
@@ -93,7 +101,7 @@ export type NextStep =
 
 export interface Request {
   id: string
-  /** False only for a compact overview; the drawer loads authoritative detail before showing its evidence. */
+  /** False only for a compact overview; the request page loads authoritative detail before showing its evidence. */
   detailLoaded?: boolean
   /** The content version used to request/cache detail, independent of unrelated snapshot changes. */
   detailRevision?: string
@@ -110,6 +118,8 @@ export interface Request {
   nextRepeatsPrompt?: boolean
   /** The focus area it sits in: an area id, OTHER_FOCUS_AREA_ID, or absent while it is not sorted yet ("Not sorted yet"). */
   focusAreaId?: string
+  /** Its sub focus in that area (an id in the area's subFocuses); absent while it has none. */
+  subFocusId?: string
   /** False when the request has no conversation to file a move under (the worker refuses it). Sample fixtures leave it out. */
   canMoveFocus?: boolean
   askedBy: string
@@ -128,7 +138,7 @@ export interface Request {
   startedAtIso?: string
   /**
    * How long it has run (to its completion, or to the mapping's time), in milliseconds; null when its start is not
-   * recorded. A value the screens word (live/running-time.ts durationIn), never English text.
+   * recorded. A value the shared page words (live/running-time.ts durationIn), never English text.
    */
   runningForMs?: number | null
   /** Workers before 16.0.0 sent the duration as English text instead (G19); shown only when `runningForMs` is absent. */
@@ -158,13 +168,24 @@ export interface Request {
   terminal: string[]
   activityWord: string
   /**
-   * Its workstreams and their tasks. A title or a task's name that is not recorded is null, which the drawer words in the
+   * Its workstreams and their tasks. A title or a task's name that is not recorded is null, which its page words in the
    * reader's language ("Supporting work", "Untitled task"), never English text; workers before 16.0.0 wrote those words
    * in its place, which recordedWorkstreamTitle and recordedTaskName (live/to-work-model.ts) read the same way (G19).
    */
   workstreams: { title: string | null; tasks: { name: string | null; done: boolean }[] }[]
   /** `media`: the record's image refs (ids and labels only); absent when it has none. `atIso`: `at`'s instant, the same instant as an ISO time, which the screens word in the reader's language (lib/display-time.ts); absent in sample fixtures, which carry their words only. */
   granular: { kind: 'work' | 'memory'; text: string; at: string; atIso?: string; media?: WorkViewMediaManifest }[]
+  /**
+   * The conversation its newest record was written in (its platform and session id, as `conversations` names one), read
+   * before records with no words leave `granular`; absent when the worker links none to that record. Detail only: the
+   * compact overview leaves it out (src/services/work-view/overview.ts compactRequest).
+   */
+  latestRecordConversation?: { platform: string; conversationSessionId: string }
+  /**
+   * True when the worker sent as many records as it keeps for one request (request-limits.mjs REQUEST_RECORD_LIMIT): older
+   * ones may have been left out, so the screens never give `granular`'s length as a total. Detail only, as above.
+   */
+  recordsAtLimit?: true
   /** `platform` and `conversationSessionId` come from the conversation key ["conversation", platform, session id]: the
    * platform it was recorded from (sdk_sessions.platform_source) and its session id, which a continued turn resumes.
    * `title`: its session's recorded title, or null when none is recorded, which the screens word ("{tool} conversation",
@@ -179,7 +200,7 @@ export interface Request {
   followUps: { tag: 'Docs' | 'Promo' | 'Other'; text: string; done: boolean }[]
   /**
    * The build story's steps, oldest first. `at`: when the step happened, as the mapper formats it, or null when the
-   * review recorded no time (a value the drawer words, never English text); absent for a step that carries no time (the
+   * review recorded no time (a value its page words, never English text); absent for a step that carries no time (the
    * sample's). `description`: words about the step, drawn under it, never in the time column. `atIso`: `at`'s
    * instant, the same instant as an ISO time, which the screens word in the reader's language (lib/display-time.ts); absent in sample fixtures, which carry their words only.
    */
@@ -187,7 +208,7 @@ export interface Request {
   /** The last memory review's account of how the request went (request-progress). */
   storyNarrative?: string
   /**
-   * The records it came from: each one's kind (EvidenceKind, which the drawer words before its title in the reader's
+   * The records it came from: each one's kind (EvidenceKind, which its page words before its title in the reader's
    * language), its title and its evidence link. Workers before 16.0.0 sent no kind and put its English words in front
    * of the title ("Observation: …"), which evidenceShown (live/to-work-model.ts) reads as the kind (G19).
    */
@@ -201,8 +222,8 @@ export interface Request {
   /** Whether this acknowledgement is local-only or a shared, versioned decision. */
   review?: { mode: 'local' | 'shared'; hash: string | null; version?: number; available: boolean; conflict?: boolean; legacy?: boolean; pending?: boolean; message?: string }
   /**
-   * The judge's "may be part of another request". `confidence`: its check's score, 0 to 1, which the drawer words as a
-   * percent; workers before 16.0.0 leave it out of the request they send (G19), and the drawer then says no number.
+   * The judge's "may be part of another request". `confidence`: its check's score, 0 to 1, which its page words as a
+   * percent; workers before 16.0.0 leave it out of the request they send (G19), and its page then says no number.
    */
   suggestion?: { conversationKey: string; requestId: string; requestTitle: string; evidence: string; confidence?: number; expectedSuggestionHash?: string | null; sharedConflict?: boolean }
   /** Live records only: the version a check certifies. */
@@ -218,6 +239,13 @@ export const OTHER_FOCUS_AREA_ID = 'other'
 
 /** One finishable ask the owner-goals run found, under the focus area it belongs to. Asks are not linked to requests. */
 export interface FocusAsk { id: string; title: string; timesAsked: number; latestAt: string; quotes: Quote[] }
+
+/** One sub focus: a named group of related requests inside one focus area. A request sits in at most one. */
+export interface SubFocus {
+  id: string
+  name: string
+  decidedBy: WorkViewSubFocus['decidedBy']
+}
 
 /** One focus area (the my-focus list): the top level of My Work. Every request sits in one area, or in Other. */
 export interface FocusArea {
@@ -247,12 +275,19 @@ export interface FocusArea {
    * (my-focus.mjs). Past focus shows it as a done area's date. Null unless done; workers before 16.0.0 leave it out.
    */
   doneAt?: string | null
+  /** Its live sub focuses, in the order they were first written, one with no request now included. Workers before the
+   * sub focus step and sample fixtures leave it out. */
+  subFocuses?: SubFocus[]
 }
 
 /** One owner change to My Focus, as POST /api/work-view/focus takes it (WorkViewRoutes.ts focusBody). */
 export interface FocusChange {
-  action: 'keep' | 'rename' | 'edit-goal' | 'merge' | 'dismiss' | 'done' | 'reorder' | 'move-request' | 'restore-suggestion'
+  action: WorkViewFocusAction
   focusAreaId?: string
+  /** rename-sub-focus and merge-sub-focus: the sub focus changed. move-to-sub-focus: the one to move into; null for none. */
+  subFocusId?: string | null
+  /** merge-sub-focus: a sub focus of the same area. */
+  intoSubFocusId?: string
   /** False when the request has no conversation to file a move under (the worker refuses it). Sample fixtures leave it out. */
   canMoveFocus?: boolean
   name?: string
@@ -382,7 +417,42 @@ export const SAMPLE_REQUESTS: Request[] = [
       { title: 'Forecasts', tasks: [{ name: 'Two forecast drafts', done: true }, { name: 'Keep one, remove the other', done: false }] },
     ],
   },
+  // More of the Viewer area's requests, so the sample area opens into sub focus cards (design pass Phase 8; their sub
+  // focuses come from data-sub-focuses.ts). None waits on you or is working, so Home's lead stays as it was.
+  {
+    ...emptyRequest,
+    id: 'r6', title: 'Show which cards are live right now', summary: 'Mark a card live only while its agent is writing, and say since when.',
+    focusAreaId: 'fa-viewer', askedBy: 'Alex', agentId: 'claude', startedAt: 'Oct 18, 6:40 am', startedAtIso: '2026-10-18T06:40:00-07:00', runningForMs: 26 * 60_000, stage: 'Planning', state: 'idle',
+    progress: { percent: 20, readings: 1, reviewedAt: 'Oct 18', history: [20], coverage: { reviewed: 1, total: 2 } }, estimate: null,
+    next: { who: 'bot', text: 'Read when each agent last wrote' },
+  },
+  {
+    ...emptyRequest,
+    id: 'r7', title: 'Sort the list by any column', summary: 'Sort by status, progress or start, newest first by default.',
+    focusAreaId: 'fa-viewer', askedBy: 'Sam', agentId: 'codex', startedAt: 'Oct 15, 4:12 pm', startedAtIso: '2026-10-15T16:12:00-07:00', runningForMs: 3 * 3_600_000, stage: 'Building', state: 'idle',
+    progress: { percent: 60, readings: 2, reviewedAt: 'Oct 17', history: [30, 60], coverage: { reviewed: 2, total: 2 } }, estimate: null,
+    next: { who: 'bot', text: 'Add the Started column sort' },
+  },
+  {
+    ...emptyRequest,
+    id: 'r8', title: 'Write the My Work release notes', summary: 'What changed in the live viewer, in plain words, for the release page.',
+    focusAreaId: 'fa-viewer', askedBy: 'Alex', agentId: 'claude', startedAt: 'Oct 18, 9:05 am', startedAtIso: '2026-10-18T09:05:00-07:00', runningForMs: 2 * 3_600_000, stage: 'Shipped', state: 'shipped',
+    progress: { percent: 100, readings: 2, reviewedAt: 'Oct 19', completedAt: 'Oct 18', history: [60, 100], coverage: { reviewed: 1, total: 1 } }, estimate: null,
+    next: { who: 'human', text: 'Post the notes with the release' },
+  },
+  {
+    ...emptyRequest,
+    id: 'r9', title: 'Keep the viewer readable in dark mode', summary: 'Check the contrast of every card and badge in the dark theme.',
+    focusAreaId: 'fa-viewer', askedBy: 'Priya', agentId: 'gemini', startedAt: 'Oct 12, 11:20 am', startedAtIso: '2026-10-12T11:20:00-07:00', runningForMs: 40 * 60_000, stage: 'Planning', state: 'idle',
+    progress: { percent: null, readings: 0, reviewedAt: '—', history: [] }, estimate: null,
+    next: { who: 'bot', missing: 'not-recorded' },
+  },
 ]
+// Each sample request's sub focus, as the worker serves it (data-sub-focuses.ts, made by my-focus.mjs).
+for (const request of SAMPLE_REQUESTS) {
+  const subFocusId = SAMPLE_SUB_FOCUS_OF_REQUEST[request.id]
+  if (subFocusId) request.subFocusId = subFocusId
+}
 
 /** Lifecycle rules: a request's state, stage, progress and next move must agree wherever it shows (§6). Fails fast. */
 export function assertConsistentRequest(request: Request): Request {
@@ -408,14 +478,15 @@ export function requestTitle(request: Pick<Request, 'title' | 'resolvesTo'>, t: 
   return request.title ?? request.resolvesTo?.title ?? t('New request, title being written')
 }
 
+/** Whether requestTitle has a title to show, its own or the one it resolves to, rather than the words for one being written. */
+export const hasOwnTitle = (request: Pick<Request, 'title' | 'resolvesTo'>) => !!(request.title ?? request.resolvesTo?.title)
+
 /** Waits on you: your move, or done and waiting for your check. The nav counts and the Needs you filter both use this. */
 export const needsYou = (request: Request) => request.state === 'your-move' || request.state === 'needs-check'
 
 /**
- * Working now: open, and an agent is on it. The one counting rule for the board's Working filter (pages/my-work.tsx
- * FILTERS) and the change ticker's "Watching N working requests" (components/live-motion.tsx), which count the same
- * requests: the page's, an area's own on its page (Phase 6 verify V7: the ticker counted every area's while the filter
- * beside it counted the page's).
+ * Working now: open, and an agent is on it. The one rule for a sub focus card's "N working" and the request it names
+ * (live/area-page.ts) and for Home's working requests (live/home-lead.ts).
  */
 export const isWorkingNow = (request: Request) => !request.closed && request.state === 'working'
 
@@ -433,7 +504,7 @@ export class SaveRefusedError extends Error {
 
 /**
  * The worker did not start a refresh. `workerReason` is the worker's own words when its answer carried any, else
- * null; the screen words the rest in the person's language (ManualRefreshButton). The message stays English for logs.
+ * null; the screen words the rest in the person's language (pages/machine-sync.tsx FocusReview). The message stays English for logs.
  */
 export class RefreshNotStartedError extends Error {
   readonly status: number
@@ -467,13 +538,12 @@ export function startedTimestamp(request: Request): number {
 export const byAttention = (a: Request, b: Request) =>
   ATTENTION_ORDER.indexOf(a.state) - ATTENTION_ORDER.indexOf(b.state) || startedTimestamp(b) - startedTimestamp(a)
 
-/** What needs you, first (home's Needs you, a focus area page's main card): your move, then to check, newest first. */
+/** What needs you, first (Home's lead, live/home-lead.ts): your move, then to check, newest first. */
 export const firstNeedingYou = (requests: readonly Request[]) => requests.filter(needsYou).sort(byAttention)
 
 export const isSampleHref = (href: string | undefined) => href !== undefined && (!href || href === '#')
 
-export const SAMPLE_RUNS: Record<'goals' | 'rules' | 'progress', Run> = {
+export const SAMPLE_RUNS: Record<'goals' | 'progress', Run> = {
   goals: { label: 'owner-goals', lastRunAt: 'Today, 11:02 am', deviceId: 'mbp', state: 'idle' },
-  rules: { label: 'rules from preferences', lastRunAt: 'Today, 11:05 am', deviceId: 'mbp', state: 'idle' },
   progress: { label: 'request-progress', lastRunAt: 'Today, 1:50 pm', deviceId: 'studio', state: 'idle' },
 }

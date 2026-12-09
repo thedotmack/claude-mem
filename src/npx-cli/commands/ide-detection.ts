@@ -5,6 +5,7 @@ import { dirname, join } from 'path';
 import { IS_WINDOWS } from '../utils/paths.js';
 import { t3CodeSettingsPath } from '../../services/integrations/T3CodeInstaller.js';
 import { kimiCodeHome } from '../../shared/kimi-paths.js';
+import { mcodeDataDir } from '../../services/integrations/MCodeHooksInstaller.js';
 import { getOpenCodeConfigDirectory } from '../../services/integrations/OpenCodeInstaller.js';
 import { hermesHome } from '../../services/integrations/HermesInstaller.js';
 import { devinConfigPath } from '../../services/integrations/DevinHooksInstaller.js';
@@ -111,6 +112,32 @@ export function detectInstalledIDEs(): IDEInfo[] {
       id: 'zcode',
       label: 'ZCode',
       detected: existsSync(join(home, '.zcode')),
+      hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'kiro',
+      label: 'Kiro',
+      detected: existsSync(join(home, '.kiro')),
+      hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'mcode',
+      label: 'MiniMax Code',
+      detected: existsSync(mcodeDataDir()) || isCommandInPath('mcode'),
+      hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'muse-code',
+      label: 'Muse Code',
+      detected: existsSync(join(home, '.config', 'muse')),
+      hint: 'hooks + MCP integration',
+    },
+    {
+      id: 'atomcode',
+      label: 'AtomCode',
+      detected:
+        existsSync(process.env.ATOMCODE_HOME?.trim() || join(home, '.atomcode')) ||
+        isCommandInPath('atomcode'),
       hint: 'hooks + MCP integration',
     },
     {

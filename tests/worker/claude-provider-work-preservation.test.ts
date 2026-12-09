@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } from 'bun:test';
 import { installScriptedClaudeSdk, createScriptedSession, settle, withTimeout } from '../fixtures/worker/scripted-claude-sdk.js';
+import { sessionDbWithoutMedia } from '../fixtures/worker/session-db-without-media.js';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 import * as observerHealth from '../../src/shared/observer-health.js';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
@@ -50,12 +51,14 @@ function createSession(sessionDbId = SESSION_ID): ActiveSession {
 }
 
 function createHarness(backlog: number) {
+  const storeObservations = mock(() => ({ observationIds: [1], summaryId: null, createdAtEpoch: Date.now() }));
   const dbManager = {
     getSessionById: () => ({ project: 'observer-project', memory_session_id: null }),
     getSessionStore: () => ({
+      db: sessionDbWithoutMedia(),
       ensureMemorySessionIdRegistered: (_id: number, memoryId: string) => memoryId,
       updateMemorySessionId: () => {},
-      storeObservations: () => ({ observationIds: [1], summaryId: null, createdAtEpoch: Date.now() }),
+      storeObservations,
       linkToolUsesToObservation: () => 0,
       markCommittedToolUses: () => {},
     }),
@@ -84,6 +87,7 @@ function createHarness(backlog: number) {
     session,
     sessionManager,
     provider,
+    storeObservations,
     pending: () => buffer.getPendingCount(SESSION_ID),
     /** The real post-exit decision on the reason the run left behind. */
     exit: async () => {
@@ -386,6 +390,38 @@ describe('work preservation — ordering and durable state', () => {
       expect(h.sessionManager.getMessageBuffer().peekTypes(SESSION_ID)).toEqual([]);
     } finally {
       globalRateLimitStore.set({ rateLimitType: 'seven_day', utilization: 0, status: 'allowed' });
+    }
+  });
+
+  it('continues the live turn on allowed extra usage and stops when Claude withdraws it', async () => {
+    const previousSetting = process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE;
+    const previousWindow = globalRateLimitStore.get('five_hour');
+    process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = 'true';
+    try {
+      const h = createHarness(2);
+      liveSessions.push(h.session);
+      const { run } = await claimFirstObservation(h);
+      h.session.memorySessionId = 'extra-usage-session';
+      sdk().frame({
+        type: 'rate_limit_event',
+        rate_limit_info: { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'allowed' },
+      });
+      sdk().answer('<observation><type>discovery</type><title>Stored on extra usage</title><narrative>The check passed.</narrative></observation>');
+      await sdk().until(() => sdk().prompts.length === 3, 'next observation on extra usage');
+      expect(h.storeObservations).toHaveBeenCalledTimes(1);
+      expect(sdk().prompts[2]).toContain('step 1');
+      sdk().frame({
+        type: 'rate_limit_event',
+        rate_limit_info: { rateLimitType: 'five_hour', status: 'rejected', overageStatus: 'rejected' },
+      });
+      await withTimeout(run, 'stop after extra usage refusal');
+      expect(h.session.abortReason).toBe('quota:five_hour:quota_exhausted');
+      expect((await h.exit()).pending).toBe(0);
+      expect(h.storeObservations).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previousSetting === undefined) delete process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE;
+      else process.env.CLAUDE_MEM_QUOTA_ALLOW_EXTRA_USAGE = previousSetting;
+      globalRateLimitStore.restoreForTesting('five_hour', previousWindow);
     }
   });
 

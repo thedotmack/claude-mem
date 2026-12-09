@@ -72,7 +72,7 @@ The worker API is harness-agnostic. claude-mem ships first-party installers and 
 | Harness | Platform identifier | Hook / MCP config location | Installer command |
 | --- | --- | --- | --- |
 | Claude Code | `claude` | Native plugin hooks (`~/.claude/...`) | `/plugin marketplace add thedotmack/claude-mem` |
-| Codex CLI | `codex` | `~/.codex/config.toml` | `npx claude-mem install --ide codex-cli` |
+| Codex CLI | `codex` | `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`); `config.toml` in the same directory for plugin settings | `npx claude-mem install --ide codex-cli` |
 | Cursor | `cursor` | `~/.cursor/hooks.json`, `~/.cursor/mcp.json` | `npx claude-mem install --ide cursor` |
 | Windsurf | `windsurf` | `~/.codeium/windsurf/hooks.json` | `npx claude-mem install --ide windsurf` |
 | OpenCode | `opencode` | `~/.config/opencode/plugins/claude-mem.js`, `~/.config/opencode/opencode.json` | `npx claude-mem install --ide opencode` |
@@ -81,9 +81,15 @@ The worker API is harness-agnostic. claude-mem ships first-party installers and 
 | Kimi Code | `kimi` | `~/.kimi-code/config.toml`, `~/.kimi-code/mcp.json` | `npx claude-mem kimi install` |
 | Devin CLI / Desktop | `devin` | `~/.config/devin/config.json`, `~/.config/devin/mcp_config.json` (`%APPDATA%\devin\` on Windows) | `npx claude-mem install --ide devin` ([Devin Integration](/devin-integration)) |
 | ZCode | `zcode` | `~/.zcode/cli/config.json` (`hooks.events`, `mcp.servers`) | `npx claude-mem install --ide zcode` ([ZCode Integration](/zcode-integration)) |
+| Kiro IDE | `kiro` | `~/.kiro/hooks/claude-mem.json`, `~/.kiro/settings/mcp.json` | `npx claude-mem install --ide kiro` ([Kiro](/kiro)) |
+| MiniMax Code | `mcode` | `~/.minimax/hooks.json`, `~/.minimax/mcp.json` | `npx claude-mem install --ide mcode` ([MiniMax Code Integration](/mcode-integration)) |
+| Muse Code | `muse-code` | `~/.config/muse/settings.json` (`hooks`, `mcpServers`) | `npx claude-mem install --ide muse-code` ([Muse Code Integration](/muse-code-integration)) |
+| AtomCode | `atomcode` | `$ATOMCODE_HOME/hooks.json` (`hooks`), `$ATOMCODE_HOME/mcp.json` (`mcpServers`), default `~/.atomcode` | `npx claude-mem install --ide atomcode` ([AtomCode Integration](/atomcode-integration)) |
 | Hermes Agent | `hermes` | `~/.hermes/plugins/claude-mem/`, `~/.hermes/config.yaml` | `npx claude-mem install --ide hermes` ([Hermes Integration](/hermes-integration)); community Hermes One uses `npx claude-mem hermes install --mcp-only --project-cwd <dir>` ([Desktop MCP setup](/hermes-desktop-integration)) |
 
 The OpenCode plugin needs OpenCode 1.3.4 or later, and supports both OpenCode 1 and OpenCode 2 from one file. OpenCode 2 loads it from its `plugins` directory, so the installer adds a `plugin` entry to `opencode.json` only for OpenCode 1.
+
+In OpenCode 2, after OpenCode compacts a conversation, claude-mem adds a short reminder to the next requests asking the agent to save its work state with `work_state_write`: at most two, one retry if the save is ignored or fails, and none after a successful save. It never clears the conversation, never sends a continuation, and makes no extra model call. OpenCode's compaction request is a summary that forbids tool calls, so the reminder cannot run before the context is reduced; it runs at the next requests instead. The reminder is skipped when `CLAUDE_MEM_WORK_STATE_ENABLED=false`.
 
 ## Worker Architecture
 
@@ -189,8 +195,8 @@ Content-Type: application/json
 </CodeGroup>
 
 <Info>
-**Privacy Check:** Skips if user prompt was entirely wrapped in `<private>` tags.
-**Tag Stripping:** Removes `<private>` and `<claude-mem-context>` tags before storage.
+**Privacy Check:** Skips this request if the user prompt was entirely wrapped in `<private>` tags.
+**Tag Stripping:** Removes `<private>` and `<claude-mem-context>` tags from this request before storage.
 **Auto-Start:** Ensures SDK agent generator is running to process the queue.
 </Info>
 
@@ -943,11 +949,13 @@ async function isWorkerHealthy(): Promise<boolean> {
 ### Privacy Tag Handling
 
 <Info>
-The worker automatically strips privacy tags before storage:
+Automatic capture strips privacy tags before storage:
 - `<private>content</private>` - User-level privacy control
 - `<claude-mem-context>content</claude-mem-context>` - System-level tag (prevents recursive storage)
 
 **Privacy Check:** Observations/summaries are skipped if the entire user prompt was wrapped in `<private>` tags.
+
+**Explicit saves:** on the local worker (the default runtime), `save_memory`, `POST /api/memory/save`, `claude-mem import`, `claude-mem memory ingest` and `work_state_write` store the text as sent, including `<private>` blocks. The server runtime (`CLAUDE_MEM_RUNTIME=server`) strips memory tags from explicitly saved memory items.
 </Info>
 
 ### Custom Error Classes
@@ -1472,12 +1480,14 @@ Workers process observations/summaries asynchronously. Results appear in the dat
 <Info>
 ### Privacy Tags
 
-Always wrap sensitive content in `<private>` tags to prevent storage:
+To keep content out of automatic capture, wrap it in `<private>` tags:
 
 ```typescript
 const userMessage = '<private>API key: sk-1234567890</private>';
 // This observation will be skipped (entire prompt is private)
 ```
+
+On the local worker (the default runtime), explicit saves keep the text as sent, including `<private>` blocks.
 </Info>
 
 ## Additional Resources

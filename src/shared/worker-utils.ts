@@ -6,6 +6,7 @@ import { logger } from "../utils/logger.js";
 import { HOOK_TIMEOUTS, defaultSessionInitRequestTimeoutMs, getTimeout, maxSessionInitRequestTimeoutMs } from "./hook-constants.js";
 import { readSseEvents } from "./sse-reader.js";
 import { SettingsDefaultsManager, type SettingsDefaults } from "./SettingsDefaultsManager.js";
+import { InvalidWorkerPortError, parseWorkerPortValue } from "./install-port.js";
 import { MARKETPLACE_ROOT, DATA_DIR, resolveDataDir } from "./paths.js";
 import { loadFromFileOnce } from "./hook-settings.js";
 import { isWorkerAutostartDisabled } from "./worker-autostart.js";
@@ -32,6 +33,11 @@ import { sanitizeEnv } from "../supervisor/env-sanitizer.js";
 import { killProcessTree } from "./kill-process-tree.js";
 import { writeJsonFileAtomic } from "./atomic-json.js";
 import { findMissingPluginDependencies } from "./plugin-dependency-closure.js";
+import {
+  AUTO_UPDATE_STATE_FILENAME,
+  readAutoUpdateStateFile,
+  readInFlightAttempt,
+} from "../services/auto-update/auto-update-state-file.js";
 
 function readTimeoutEnv(
   envName: string,
@@ -326,6 +332,15 @@ function getWorkerSettingsPath(): string {
   return path.join(SettingsDefaultsManager.get('CLAUDE_MEM_DATA_DIR'), 'settings.json');
 }
 
+/**
+ * The settings.json the worker reads its token and remote-host opt-in from (USER_SETTINGS_PATH),
+ * including a data dir named in ~/.claude-mem/settings.json. Port and host stay on
+ * getWorkerSettingsPath(), where the worker reads them.
+ */
+function getWorkerTokenSettingsPath(): string {
+  return path.join(resolveDataDir(), 'settings.json');
+}
+
 function getWorkerSettings(options: { readOnly?: boolean } = {}): SettingsDefaults {
   // Doctor reports state without seeding settings.json or running migrations.
   // Do not reuse a cached mutating read for a diagnostic request.
@@ -391,12 +406,21 @@ function readSettingsBackedTimeout(
   return defaultValue;
 }
 
+/** The configured worker port. Throws InvalidWorkerPortError rather than using another port. */
 export function getWorkerPort(options: { readOnly?: boolean } = {}): number {
   if (!options.readOnly && cachedPort !== null) {
     return cachedPort;
   }
 
-  const port = parseInt(getWorkerSettings(options).CLAUDE_MEM_WORKER_PORT, 10);
+  const rawPort = getWorkerSettings(options).CLAUDE_MEM_WORKER_PORT;
+  const port = parseWorkerPortValue(rawPort);
+  if (port === null) {
+    // parseInt would turn "abc" into NaN and "37700abc" into 37700; a fallback
+    // port would move this client away from the worker everyone else reaches.
+    throw new InvalidWorkerPortError(
+      `CLAUDE_MEM_WORKER_PORT must be a whole number from 1 to 65535 (got "${String(rawPort)}")`,
+    );
+  }
   if (!options.readOnly) cachedPort = port;
   return port;
 }
@@ -510,17 +534,15 @@ export function buildWorkerUrl(apiPath: string): string {
 
 /**
  * The local API token (#5141) clients send, from settings.json alone, the way the servers read
- * it: the environment cannot change what clients send. When neither settings.json (through the
- * cached read) nor the environment names a token, the mode is off and nothing more is read.
+ * it: the environment cannot change what clients send. It comes from the worker's own file,
+ * `<data dir>/settings.json` (getWorkerTokenSettingsPath), so a data dir named in
+ * ~/.claude-mem/settings.json authenticates too (#6845). One read per process: the result,
+ * empty when the mode is off, is cached, and nothing more is read until clearPortCache.
  */
 function clientLocalApiToken(options: { readOnly?: boolean }): string {
-  if (!normalizeLocalApiToken(getWorkerSettings(options).CLAUDE_MEM_LOCAL_API_TOKEN)
-    && process.env.CLAUDE_MEM_LOCAL_API_TOKEN === undefined) {
-    return '';
-  }
   if (!options.readOnly && cachedLocalApiToken !== null) return cachedLocalApiToken;
   const token = normalizeLocalApiToken(
-    SettingsDefaultsManager.loadFromFile(getWorkerSettingsPath(), false, { readOnly: true }).CLAUDE_MEM_LOCAL_API_TOKEN,
+    SettingsDefaultsManager.loadFromFile(getWorkerTokenSettingsPath(), false, { readOnly: true }).CLAUDE_MEM_LOCAL_API_TOKEN,
   );
   if (!options.readOnly) cachedLocalApiToken = token;
   return token;
@@ -544,7 +566,7 @@ export function workerAuthHeaders(options: { readOnly?: boolean } = {}): Record<
     configuredHost: getWorkerHost(options),
     // From the file alone, like the token: an environment variable must not be able to
     // opt in to a host the person never named in settings.json.
-    remoteTokenHost: SettingsDefaultsManager.loadFromFile(getWorkerSettingsPath(), false, { readOnly: true })
+    remoteTokenHost: SettingsDefaultsManager.loadFromFile(getWorkerTokenSettingsPath(), false, { readOnly: true })
       .CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST,
   });
 }
@@ -649,6 +671,17 @@ export function compareVersionsDescending(a: string, b: string): number {
   const bIsPrerelease = b.includes('-') ? 1 : 0;
   if (aIsPrerelease !== bIsPrerelease) return aIsPrerelease - bIsPrerelease;
   return a < b ? 1 : a > b ? -1 : 0;
+}
+
+// Only order plain release versions for this guard. The resolver's ordering
+// also ranks development names, but that is not evidence of a downgrade.
+const STABLE_WORKER_VERSION = /^(0|[1-9]\d{0,14})\.(0|[1-9]\d{0,14})\.(0|[1-9]\d{0,14})$/;
+
+function wouldDowngradeWorker(pluginVersion: string, workerVersion: string | null): boolean {
+  return workerVersion !== null &&
+    STABLE_WORKER_VERSION.test(pluginVersion) &&
+    STABLE_WORKER_VERSION.test(workerVersion) &&
+    compareVersionsDescending(workerVersion, pluginVersion) < 0;
 }
 
 export function cacheWorkerScriptCandidates(
@@ -947,7 +980,7 @@ async function readWorkerReadyStream(budgetMs: number): Promise<ReadyStreamRead>
       absoluteCapMs: Math.max(1, budgetMs),
     });
   } catch (error: unknown) {
-    if (error instanceof InvalidWorkerUrlError) throw error;
+    if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) throw error;
     if (isIdleTimeoutError(error)) return { outcome: 'unresponsive', detail: 'no response headers within the idle window' };
     if (isAbsoluteCapTimeoutError(error)) return { outcome: 'still_booting', detail: 'budget spent before response headers' };
     logger.debug('SYSTEM', 'Worker /api/ready connection failed', {
@@ -1315,7 +1348,7 @@ async function isWorkerPortAlive(deadline: number = Number.POSITIVE_INFINITY): P
   try {
     healthy = await isWorkerHealthy(Math.min(HEALTH_CHECK_TIMEOUT_MS, remainingMs));
   } catch (error: unknown) {
-    if (error instanceof InvalidWorkerUrlError) throw error;
+    if (error instanceof InvalidWorkerUrlError || error instanceof InvalidWorkerPortError) throw error;
     logger.debug('SYSTEM', 'Worker health check threw', {
       error: error instanceof Error ? error.message : String(error),
     });
@@ -1444,11 +1477,8 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
 
   if (outOfBudget('health probe')) return false;
   if (await isWorkerPortAlive(preSpawnDeadline)) {
-    // A worker is already alive. If it is a DIFFERENT version than the one
-    // this resolution would spawn (e.g. the user upgraded but the previous
-    // worker is still squatting the port), recycle it so the resolved
-    // version takes over — otherwise the stale worker keeps serving
-    // indefinitely.
+    // After an upgrade, recycle a stale worker so the resolved version takes
+    // over. A stale install path must not downgrade a newer worker.
     if (outOfBudget('version probe')) return false;
     const { matches, pluginVersion, workerVersion } = await checkVersionMatch(
       getWorkerPort(),
@@ -1506,6 +1536,13 @@ export async function ensureWorkerRunning(timeoutMs?: number): Promise<boolean> 
           pluginVersion,
           workerVersion,
         });
+        if (outOfBudget('readiness wait')) return false;
+        return (await waitForWorkerReadiness(boundedByBudget(HOOK_READINESS_TIMEOUT_MS, deadlineAt))).outcome === 'ready';
+      }
+      if (wouldDowngradeWorker(pluginVersion, workerVersion)) {
+        // The newer worker may already have migrated the database. Do not
+        // kill it or spawn an older bundle even if it is still initializing.
+        logger.debug('SYSTEM', 'Skipping automatic worker downgrade', { pluginVersion, workerVersion });
         if (outOfBudget('readiness wait')) return false;
         return (await waitForWorkerReadiness(boundedByBudget(HOOK_READINESS_TIMEOUT_MS, deadlineAt))).outcome === 'ready';
       }
@@ -2270,6 +2307,36 @@ export function resetWorkerUnreachableState(): void {
 }
 
 /**
+ * True while a claimed auto-update supervisor may be restarting the worker on
+ * purpose (#6450): readInFlightAttempt judges the attempt 'running' and, when
+ * the attempt recorded how long it may run (supervisorDeadlineMs), it is still
+ * within that deadline. Without the field, readInFlightAttempt's live-pid
+ * ceiling still bounds it. During that window unreachable hooks should not
+ * trip the outage latch. Any read failure fails open to false so real outages
+ * still escalate.
+ */
+function isAutoUpdateInFlight(): boolean {
+  try {
+    const { state } = readAutoUpdateStateFile(path.join(DATA_DIR, AUTO_UPDATE_STATE_FILENAME));
+    const attempt = state.inFlightAttempt;
+    if (attempt === null) return false;
+    // Unclaimed (no supervisorPid): the supervisor records its pid before it
+    // runs anything (auto-update-apply.ts claimInFlightAttempt) and only its
+    // installer stops the worker, so an unclaimed attempt never stopped it.
+    if (attempt.supervisorPid === null) return false;
+    const now = Date.now();
+    if (readInFlightAttempt(attempt, now, isProcessAlive) !== 'running') return false;
+    return attempt.supervisorDeadlineMs === undefined
+      || Math.abs(now - attempt.startedAt) <= attempt.supervisorDeadlineMs;
+  } catch (error: unknown) {
+    logger.debug('SYSTEM', 'Could not read auto-update state; treating worker outage normally', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
+/**
  * Count one worker-unreachable hook. Never blocks and never exits: a memory
  * outage must not stop the user's prompt, Read or Stop (plan-17 step 2).
  *
@@ -2287,6 +2354,15 @@ export async function recordWorkerUnreachable(): Promise<number> {
       return readHookFailureState().consecutiveFailures;
     }
     workerUnreachableRecordedThisProcess = true;
+  }
+
+  // An in-flight auto-update restarts the worker on purpose (#6450): skip
+  // counting and escalating while its supervisor is still running, so open
+  // sessions are not told to run `npx claude-mem restart` during a planned
+  // restart. Once the attempt finishes, its supervisor is gone, or it passes
+  // its recorded deadline, unreachable hooks count and escalate normally.
+  if (isAutoUpdateInFlight()) {
+    return readHookFailureState().consecutiveFailures;
   }
 
   const lockToken = await acquireHookFailureLock();

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { loadEnv, parseForwardOrigin } from "../src/env";
-import { startForwardProxy, type ForwardProxyApp } from "../src/forward";
+import { capForwardRequestBody, startForwardProxy, type ForwardProxyApp } from "../src/forward";
 import { startSyncApi } from "../src/index";
 
 interface CapturedUpstreamRequest {
@@ -113,6 +113,25 @@ describe("forward mode: env validation", () => {
 	it("startSyncApi refuses to open Postgres in forward mode", async () => {
 		const env = loadEnv({ FORWARD_ORIGIN: "https://example.com/fn" });
 		await expect(startSyncApi(env)).rejects.toThrow(/FORWARD_ORIGIN is set/);
+	});
+});
+
+describe("forward mode: push body cap", () => {
+	it("aborts the stream once the forwarded body passes the cap", async () => {
+		const guard = { overflowed: false };
+		const source = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(new Uint8Array(6));
+				controller.enqueue(new Uint8Array(6));
+				controller.close();
+			},
+		});
+
+		const reader = capForwardRequestBody(source, 8, guard).getReader();
+		const first = await reader.read();
+		expect(first.value?.byteLength).toBe(6);
+		await expect(reader.read()).rejects.toThrow(/exceeds 8 bytes/);
+		expect(guard.overflowed).toBe(true);
 	});
 });
 

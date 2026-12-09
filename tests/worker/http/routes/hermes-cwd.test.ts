@@ -82,7 +82,11 @@ describe('Hermes checkout scoping', () => {
     const search = mock(async () => ({ observations: [] }));
     await request(new SearchRoutes({ search } as any), '/api/context/semantic', { q: QUERY, cwd: checkout });
     const context = getProjectContext(checkout);
-    expect(search).toHaveBeenCalledWith(expect.objectContaining({ project: context.primary, projects: context.allProjects }));
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({ project: context.primary, projects: context.allProjects }),
+      undefined,
+      { recencyWindow: true },
+    );
   });
 
   for (const explicit of [{ project: 'named-project' }, { projects: ['first', 'second'] }]) {
@@ -90,7 +94,7 @@ describe('Hermes checkout scoping', () => {
       process.env.CLAUDE_MEM_EXCLUDED_PROJECTS = '';
       const search = mock(async () => ({ observations: [] }));
       await request(new SearchRoutes({ search } as any), '/api/context/semantic', { q: QUERY, cwd: checkout, ...explicit });
-      expect(search).toHaveBeenCalledWith(expect.objectContaining(explicit));
+      expect(search).toHaveBeenCalledWith(expect.objectContaining(explicit), undefined, { recencyWindow: true });
     });
   }
 

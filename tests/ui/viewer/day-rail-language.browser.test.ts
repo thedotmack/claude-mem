@@ -49,8 +49,8 @@ type Mark = { label: string; more: string | null; name: string | null };
     return Response.json({});
   } });
   let chrome: OwnedChrome | undefined, page: DevToolsPage | undefined;
-  const readRail = async (): Promise<Mark[]> => page!.evaluate(`[...document.querySelectorAll('.feed-day-rail-mark')].map(mark => ({
-    label: mark.childNodes[0].textContent, more: mark.querySelector('.feed-day-rail-more')?.textContent ?? null, name: mark.getAttribute('aria-label') }))`);
+  const readRail = async (): Promise<Mark[]> => page!.evaluate(`[...document.querySelectorAll('.mem-dayrail-mark')].map(mark => ({
+    label: mark.childNodes[0].textContent, more: mark.querySelector('.mem-dayrail-more')?.textContent ?? null, name: mark.getAttribute('aria-label') }))`);
   /** The first, second and fourth days' dates as the page formats them in `locale`. */
   const expectedLabels = (locale: string): Promise<string[]> => page!.evaluate(`[0, 1, 3].map(day =>
     new Date(window.__dayStarts[day]).toLocaleDateString(${JSON.stringify(locale)}, { month: 'short', day: 'numeric' }))`);
@@ -58,7 +58,7 @@ type Mark = { label: string; more: string | null; name: string | null };
     chrome = launchChrome(server.url.href, { remoteDebugging: true, profilePrefix: 'claude-mem-day-rail-', extraFlags: [...UNTHROTTLED_TIMER_FLAGS, '--window-size=1440,900'] });
     await withTimeout(ready, 30_000, 'Day-rail browser did not become ready');
     page = await connectToPage(chrome, server.url.href);
-    await page.evaluate(`new Promise(resolve => { const check = () => document.querySelectorAll('.feed-day-rail-mark').length ? resolve(true) : setTimeout(check, 30); check(); })`);
+    await page.evaluate(`new Promise(resolve => { const check = () => document.querySelectorAll('.mem-dayrail-mark').length ? resolve(true) : setTimeout(check, 30); check(); })`);
     await page.settle();
     expect(await page.evaluate(`document.querySelector('[data-windowed]').dataset.windowed`)).toBe('true');
 

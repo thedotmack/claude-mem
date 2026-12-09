@@ -161,6 +161,7 @@ beforeEach(() => {
   server.state.status = null;
   server.state.health = null;
   server.state.syncConfiguredAfterRestart = true;
+  server.state.syncStatus = null;
   server.state.readyBody = seatReadyBody(server.origin);
   server.state.teams = [{ ...MOCK_TEAM, role: 'member', broadcasting: false, projects: null, seats_used: 2, seat_limit: 5 }];
 });
@@ -417,13 +418,61 @@ describe('npx claude-mem teambrain status, share, leave, start', () => {
     CLAUDE_MEM_TEAMBRAIN_TEAM_ID: MOCK_TEAM.id,
   });
 
-  it('status lists the teams with what this install shares', async () => {
+  it('status lists the teams with what this install shares and the Cloud Sync state', async () => {
+    server.state.syncConfigured = true;
     server.state.teams = [{ ...MOCK_TEAM, role: 'owner', broadcasting: true, projects: ['proj-a'], seats_used: 3, seat_limit: 10 }];
     const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
     expect(exitCode, output).toBe(0);
     expect(output).toContain('Acme Eng');
     expect(output).toContain('owner · sharing proj-a · 3 of 10 seats');
     expect(output).toContain('(this install)');
+    expect(output).toContain('Cloud sync: current');
+    expect(server.requestsTo('/api/teambrain/cli/status')).toHaveLength(1);
+    expect(server.requestsTo('/api/sync/status')).toHaveLength(1);
+  }, 30_000);
+
+  it('status shows the Cloud Sync backlog that delays TeamBrain transfer', async () => {
+    server.state.syncConfigured = true;
+    server.state.syncStatus = { body: {
+      configured: true,
+      pending: { observations: 12, summaries: 0, prompts: 3, workState: 1, mutations: 0, tombstones: 0 },
+      sync: { state: 'catching-up', message: 'Cloud updates are being synchronized.', upload: { pending: 16, lastSuccessAt: null, error: null } },
+    } };
+    const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('Cloud updates are being synchronized.');
+    expect(output).toContain('16 records waiting to upload');
+    expect(output).toContain('TeamBrain sees work after it syncs');
+  }, 30_000);
+
+  it('status sums every pending kind from a worker that predates the composed sync state', async () => {
+    server.state.syncConfigured = true;
+    server.state.syncStatus = { body: {
+      configured: true,
+      pending: { observations: 2, summaries: 0, prompts: 1, workState: 0, mutations: 0, tombstones: 0, notes: 4 },
+      hub: { reachable: true, error: null },
+    } };
+    const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('7 records waiting to upload');
+  }, 30_000);
+
+  it('status relays a paused Cloud Sync state instead of calling it current', async () => {
+    server.state.syncConfigured = true;
+    server.state.syncStatus = { body: { configured: true, pending: { observations: 0, summaries: 0, prompts: 0, workState: 0, mutations: 0, tombstones: 0 }, sync: { state: 'paused', message: 'Cloud sync is paused after authentication or subscription was refused.', upload: { pending: 0, lastSuccessAt: null, error: null } } } };
+    const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('Cloud sync is paused after authentication or subscription was refused.');
+    expect(output).not.toContain('Cloud sync: current');
+  }, 30_000);
+
+  it('status keeps team status usable when the worker sync status fails', async () => {
+    server.state.syncConfigured = true;
+    server.state.syncStatus = { status: 500, body: { error: 'boom' } };
+    const { exitCode, output } = await runCli(['teambrain', 'status'], joinedSettings());
+    expect(exitCode, output).toBe(0);
+    expect(output).toContain('Acme Eng');
+    expect(output).toContain('Cloud sync: status unavailable');
   }, 30_000);
 
   it('status without a team says how to start or join, and asks nobody', async () => {

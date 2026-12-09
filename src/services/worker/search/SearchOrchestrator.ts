@@ -19,6 +19,8 @@ import { projectReadKeysFor } from './project-where-filter.js';
 import { AppError } from '../../server/ErrorHandler.js';
 import { logger } from '../../../utils/logger.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
+import { fuseByReciprocalRank } from '../../../shared/reciprocal-rank-fusion.js';
+import { epochMs } from '../../../shared/epoch-ms.js';
 
 interface NormalizedParams extends StrategySearchOptions {
   concepts?: string[];
@@ -42,6 +44,7 @@ interface SearchRequestInput {
   obsType?: unknown;
   concepts?: unknown;
   files?: unknown;
+  hasToolError?: unknown;
 }
 
 function isPresent(value: unknown): boolean {
@@ -60,6 +63,7 @@ function isPresent(value: unknown): boolean {
 export function assertSearchHasQueryOrFilter(input: SearchRequestInput): void {
   const hasDateRange = !!input.dateRange && (isPresent(input.dateRange.start) || isPresent(input.dateRange.end));
   const hasFilter = hasDateRange
+    || input.hasToolError === true
     || [input.project, input.platformSource, input.obsType, input.concepts, input.files].some(isPresent);
   if (!isPresent(input.query) && !hasFilter) {
     throw new AppError('Either query or filters required for search', 400, 'INVALID_SEARCH_REQUEST');
@@ -81,12 +85,13 @@ export class SearchOrchestrator {
      * Chroma strategy; corpus builds bypass it per request via
      * `ignoreDefaultRecencyWindow`.
      */
-    private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS
+    private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
+    maxDistance: number = Infinity
   ) {
     this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch);
 
     if (chromaSync) {
-      this.chromaStrategy = new ChromaSearchStrategy(chromaSync, sessionStore, defaultRecencyWindowMs);
+      this.chromaStrategy = new ChromaSearchStrategy(chromaSync, sessionStore, defaultRecencyWindowMs, maxDistance);
       this.hybridStrategy = new HybridSearchStrategy(chromaSync, sessionStore, sessionSearch);
     }
   }
@@ -99,9 +104,9 @@ export class SearchOrchestrator {
   }
 
   /** Shared semantic candidate selection; callers retain their own fallback/formatting. */
-  async searchChroma(options: StrategySearchOptions): Promise<StrategySearchResult> {
+  async searchChroma(options: StrategySearchOptions, deadlineMs?: number): Promise<StrategySearchResult> {
     if (!this.chromaStrategy) throw new Error('Chroma is not configured');
-    return await this.chromaStrategy.search(options);
+    return await this.chromaStrategy.search(options, deadlineMs);
   }
 
   private async executeWithFallback(
@@ -125,7 +130,10 @@ export class SearchOrchestrator {
       const candidateOptions = { ...options, offset: 0, limit: offset + limit };
       let chromaResult: StrategySearchResult;
       try {
-        chromaResult = await this.searchChroma(candidateOptions);
+        chromaResult = await this.searchChroma({
+          ...candidateOptions,
+          keepCandidateWindow: options.orderBy === 'relevance',
+        });
       } catch (error) {
         const errorObj = error instanceof Error ? error : new Error(String(error));
         throw new ChromaUnavailableError(
@@ -133,7 +141,10 @@ export class SearchOrchestrator {
           errorObj
         );
       }
-      const supplemented = await this.supplementEmptyCategories({ ...sqliteOptions, offset: 0, limit: offset + limit }, chromaResult);
+      const pageOptions = { ...sqliteOptions, offset: 0, limit: offset + limit };
+      const supplemented = options.orderBy === 'relevance'
+        ? await this.fuseWithKeywordMatches(pageOptions, chromaResult)
+        : await this.supplementEmptyCategories(pageOptions, chromaResult);
       return {
         ...supplemented,
         results: {
@@ -153,7 +164,72 @@ export class SearchOrchestrator {
   }
 
   /**
-   * The one Chroma-empty fallback policy, shared by this pipeline and SearchManager.search().
+   * Relevance order: rank each requested category by reciprocal rank fusion of
+   * Chroma's rows and the keyword (FTS5) rows, as the server's hybrid search
+   * does. A keyword match counts whether or not Chroma ranked it, so an exact
+   * identifier the embedding ranks badly still reaches the page (#6539), and a
+   * category Chroma left empty takes the keyword order alone.
+   *
+   * `chromaResult` holds Chroma's whole candidate window (`keepCandidateWindow`),
+   * and the keyword leg reads KEYWORD_LEG_CANDIDATES rows or to the page end
+   * (`options.limit`), whichever is more. So a row both legs rank just below a
+   * small page still reaches it, and the fused order does not change with the
+   * page. The keyword leg applies the row filters and an explicit date range.
+   *
+   * A typed search reads keyword matches of any age, as the no-Chroma path
+   * does. Per-prompt injection sets `keywordRecencyWindow`, so a row nobody
+   * asked for keeps the semantic window. `keepSemanticWindow` is for a request
+   * that omitted its limit: a category keeps at least as many rows as Chroma
+   * ranked for it, which such a request has always received.
+   */
+  async fuseWithKeywordMatches(
+    options: StrategySearchOptions,
+    chromaResult: StrategySearchResult,
+    { keywordRecencyWindow = false, keepSemanticWindow = false, fixedKeywordWindow = false }:
+      { keywordRecencyWindow?: boolean; keepSemanticWindow?: boolean; fixedKeywordWindow?: boolean } = {}
+  ): Promise<StrategySearchResult> {
+    const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const dateRange = keywordRecencyWindow && !options.dateRange
+      && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
+      ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
+    const keyword = await this.sqliteStrategy.search({
+      ...options, dateRange, orderBy: 'relevance', offset: 0,
+      limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
+    });
+
+    const semantic = chromaResult.results;
+    const fuse = <T extends { id: number; created_at_epoch: number }>(
+      category: SearchCategory, semanticRows: T[], keywordRows: T[]
+    ): T[] => {
+      if (!isCategoryRequested(options.searchType, category)) return semanticRows;
+      const end = keepSemanticWindow ? Math.max(limit, semanticRows.length) : limit;
+      if (!fixedKeywordWindow) return fuseByReciprocalRank([semanticRows, keywordRows]).slice(0, end);
+
+      // Freeze the ranks that vote in the fusion. Additional keyword rows can
+      // extend the result without promoting any previous result across a page boundary.
+      const window = SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES;
+      const ranked = fuseByReciprocalRank([semanticRows, keywordRows.slice(0, window)]);
+      const seen = new Set(ranked.map(row => row.id));
+      return [...ranked, ...keywordRows.slice(window).filter(row => !seen.has(row.id))].slice(0, end);
+    };
+    const results: SearchResults = {
+      observations: fuse('observations', semantic.observations, keyword.results.observations),
+      sessions: fuse('sessions', semantic.sessions, keyword.results.sessions),
+      prompts: fuse('prompts', semantic.prompts, keyword.results.prompts),
+    };
+
+    const requested = SEARCH_CATEGORIES.filter(category => isCategoryRequested(options.searchType, category));
+    const keywordRows = requested.some(category => keyword.results[category].length > 0);
+    const semanticRows = requested.some(category => semantic[category].length > 0);
+    return {
+      results,
+      usedChroma: true,
+      strategy: !keywordRows ? 'chroma' : !semanticRows ? 'sqlite' : 'hybrid',
+    };
+  }
+
+  /**
+   * Date order: the Chroma-empty fallback policy, shared by this pipeline and SearchManager.search().
    * Chroma answers with a single top-N query across every document type, so a requested
    * category can come back empty even though SQLite would find rows: for a CJK query the
    * prompts crowd out the observations, and a date window or an obs_type filter can drop
@@ -171,6 +247,7 @@ export class SearchOrchestrator {
     const requestedCategories = SEARCH_CATEGORIES
       .filter(category => isCategoryRequested(options.searchType, category));
     const limit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
     const emptyCategories = requestedCategories
       .filter(category => chromaResult.results[category].length === 0);
     const refillCategories = requestedCategories.filter(category =>
@@ -210,9 +287,10 @@ export class SearchOrchestrator {
             seen.add(row.id);
             return true;
           })];
-          if (options.orderBy === 'date_asc' || options.orderBy === 'date_desc') rows.sort((a, b) => options.orderBy === 'date_asc'
-            ? a.created_at_epoch - b.created_at_epoch || a.id - b.id
-            : b.created_at_epoch - a.created_at_epoch || b.id - a.id);
+          const orderBy = options.orderBy ?? 'date_desc';
+          if (orderBy === 'date_asc' || orderBy === 'date_desc') rows.sort((a, b) => orderBy === 'date_asc'
+            ? readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id
+            : readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id);
           // Each category owns a separate SQLite ID space.
           copyCategory(mergedResults, { ...mergedResults, [category]: rows.slice(0, limit) }, category);
         }
@@ -288,6 +366,18 @@ export class SearchOrchestrator {
     delete normalized.date_end;
     delete normalized.date_from;
     delete normalized.date_to;
+
+    if (normalized.isFolder === 'true') {
+      normalized.isFolder = true;
+    } else if (normalized.isFolder === 'false') {
+      normalized.isFolder = false;
+    }
+
+    if (normalized.hasToolError === true || normalized.hasToolError === 'true') {
+      normalized.hasToolError = true;
+    } else {
+      delete normalized.hasToolError;
+    }
 
     const rawPlatformSource = normalized.platformSource ?? normalized.platform_source;
     if (typeof rawPlatformSource === 'string' && rawPlatformSource.trim()) {

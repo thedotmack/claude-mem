@@ -12,6 +12,14 @@ export const RULE_TIERS: { tier: RuleTier; label: string }[] = [
   { tier: 'situation', label: 'In a situation' },
 ]
 
+/**
+ * The order of scopes on My Rules and in MY-RULES.md: by tier (RULE_TIERS), then by name, as the worker writes the file
+ * (src/services/work-view/my-rules.mjs renderRulesFile). The one definition in My Work: In use's sections and the rules
+ * file's preview sort with it.
+ */
+export const compareRuleScopes = (a: RuleScope, b: RuleScope) =>
+  RULE_TIERS.findIndex(({ tier }) => tier === a.tier) - RULE_TIERS.findIndex(({ tier }) => tier === b.tier) || a.name.localeCompare(b.name)
+
 export const SAMPLE_RULE_SCOPES: RuleScope[] = [
   { id: 'everywhere', tier: 'everywhere', name: 'Everywhere' },
   { id: 'cmem-cloud', tier: 'project', name: 'Hosted app' },
@@ -64,6 +72,19 @@ export interface OwnerRule {
   replacedBy?: { ruleId: string; at: string | null; atIso?: string }
   records: RuleRecord[]
 }
+
+/**
+ * A rule loaded into MY-RULES.md, the file agents load: on, and written or approved by the owner. A learned rule waits
+ * in My Rules until the owner decides it, and a rule turned off stays on In use (live/rules-page.ts) but out of the
+ * file. The one definition in My Work (My Rules' file preview and its count, a decision's result, the sample's file
+ * ask it). The worker writes the file with the same test (src/services/work-view/my-rules.mjs renderRulesFile); the
+ * page cannot import the worker's module, so tests/ui-mywork-interpolation.test.ts checks the two agree on every status
+ * and every setter.
+ */
+export const ruleInMyRulesFile = (rule: Pick<OwnerRule, 'status' | 'setBy'>) => rule.status === 'on' && (rule.setBy === 'owner' || rule.setBy === 'approved')
+
+/** A rule's element on My Rules, which a link to that rule scrolls to (Find work's rule results). */
+export const ruleElementId = (ruleId: string) => `rule-${ruleId}`
 
 export const SAMPLE_OWNER_RULES: OwnerRule[] = [
   // Everywhere

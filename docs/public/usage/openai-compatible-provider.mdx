@@ -119,6 +119,12 @@ endpoint or model you pinned yourself.
 | `aigrow` | `https://aigrow.gg/v1` | yes |
 | `straitly` | `https://api.straitly.ai/v1` | yes |
 | `teamorouter` | `https://api.teamorouter.com/v1` | yes |
+| `llmtr` | `https://llmtr.com/v1` | yes |
+| `synap` | `https://synap402.com/v1` | yes |
+| `nodecode` | `https://api.nodecode.ai/v1` | yes |
+| `ruapi` | `https://www.ruapi.ai/v1` | yes |
+| `inference` | `https://api.inference.net/v1` | yes |
+| `atlara` | `https://api.atlara.ai/v1` | yes |
 | `deepseek` | `https://api.deepseek.com/v1` | yes |
 | `opencode-go` | `https://opencode.ai/inference/go/openai/v1` | yes |
 | `opencode-zen` | `https://opencode.ai/inference/openai/v1` | yes |
@@ -180,6 +186,25 @@ work.
 }
 ```
 
+<Note>
+**Hosted server mode**: On a hosted generation worker, set
+`CLAUDE_MEM_SERVER_PROVIDER=openai-compatible` and configure the provider via
+environment variables (`CLAUDE_MEM_OPENAI_COMPAT_PRESET`,
+`CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, `CLAUDE_MEM_OPENAI_COMPAT_MODEL` or
+`CLAUDE_MEM_SERVER_MODEL`, `OPENAI_COMPAT_API_KEY` /
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` (or `OPENAI_COMPAT_API_KEYS` /
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` when a profile uses `keyIndexes`),
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING`,
+`CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT`,
+`CLAUDE_MEM_OPENAI_COMPAT_PROFILES` with
+`CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE`, and
+`CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`). With a primary profile,
+`OPENAI_COMPAT_API_KEYS` / `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` is the pool the
+profile's `keyIndexes` count into after the single key; without a profile the
+hosted worker sends only the single key. The hosted worker never reads
+`settings.json`.
+</Note>
+
 ## Settings
 
 | Setting | Default | Description |
@@ -188,11 +213,23 @@ work.
 | `CLAUDE_MEM_OPENAI_COMPAT_PRESET` | `''` (= `custom`) | Named endpoint preset from the table above. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL` | preset's | OpenAI-compatible base URL. `/chat/completions` is appended if absent. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_MODEL` | preset's | Explicit model id; takes precedence over a host-configured model |
-| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, so the observer endpoint must serve the model the host session uses. When the endpoint answers 404 for an id, the observer logs one warning, stops using that id and goes back to the configured model; restart the worker once the endpoint serves it. |
-| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint: when the endpoint answers 404 for it, the observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
-| `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued tool events per observer request (1–32); see [Observation batching](#observation-batching) |
+| `CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL` | empty | Overrides the whole implicit default chain (last-served model, then the preset default). Empty keeps the existing chain unchanged; `none` removes both; any other id replaces both and is passed verbatim. An explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` still wins. Settings file, environment or viewer |
+| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` | `false` | Opt-in: only when exactly `'true'` does the observer use the model selected in the host session. Otherwise `CLAUDE_MEM_OPENAI_COMPAT_MODEL` then the preset default applies, as before. The gate is worker-side; the plugin still transports the session's model id either way. The id is sent as-is, without the host's provider, to the configured endpoint — or, when the session's provider has an entry in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, to that entry's endpoint, translated through its `modelMap`; the endpoint must serve the model the host session uses. When the endpoint answers a 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), the observer logs one warning, stops using that id and goes back to the configured model. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. Restart the worker once the endpoint serves the id again. |
+| `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` | empty | JSON string containing a provider→endpoint map, keyed by host provider id, that names the endpoint serving that provider's sessions: `{"<providerID>":{"baseUrl":"https://…/v1","modelMap":{"<host-id>":"<endpoint-id>"},"keyIndexes":[1]}}`. An object written directly in `settings.json` is ignored with a warning; the value must be this JSON text. Read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION='true'` and the prompt carries both a model and a provider; an absent provider keeps the configured endpoint and sends the id as-is. `keyIndexes` lists the 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` first, then `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`) that the mapped endpoint may receive; no other key is sent there. An entry without `keyIndexes` is used only while the pool holds at most one key, and a malformed list ignores the entry. A mapped cmem gateway takes only one `cm_pro_` key (or none), and a `cm_pro_` key never goes to any other host. A credential, quota or rate-limit refusal from a mapped endpoint that rotating through its listed keys does not clear discards that batch without cooling the key or pausing sessions on the configured endpoint, and that provider's sessions use the configured endpoint until the worker restarts. `requiresApiKey` is re-evaluated from the mapped URL. Capped at 32 providers and 64 `modelMap` entries per provider; excess is ignored with one warning. A model refusal on the mapped endpoint (a 404 with or without a model marker, or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint; a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served) sets that id aside and falls back to the configured model on the same endpoint, translated through the same `modelMap` when the map names that fallback id; an id the map does not name is sent verbatim and must be served there. The configured default endpoint must remain configured and usable; the map is an endpoint override, not a provider availability source. Settings file or environment only. |
+| `CLAUDE_MEM_OPENAI_COMPAT_PROFILES` | empty | JSON string mapping operator-defined profile names to `{ "preset"?, "baseUrl"?, "model"?, "keyIndexes"?, "extraBody"? }`. Profiles carry no credentials: an `apiKey`, `api_key`, `token`, or any other unknown field is dropped with a warning that names only the profile. Names are at most 64 characters with no whitespace or control characters; the registry holds at most 32 profiles. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` | empty | Named profile that serves as the primary `openai-compatible` endpoint. Wins over the flat `CLAUDE_MEM_OPENAI_COMPAT_PRESET`, `CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`, and `CLAUDE_MEM_OPENAI_COMPAT_MODEL`; an unknown name warns once and falls back to them. A profile without `keyIndexes` receives the pool only while it holds at most one key. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE` | empty | Named profile used for pre-work failover after the primary profile refuses before doing work. It receives a key only when it names `keyIndexes`: a fallback profile never inherits the primary key, so one that needs a key and names none disables the fallback. Self-failover is refused when it resolves to the primary profile or the same normalized endpoint and key binding. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` | `false` | `'true'` reads the host OpenCode model for observation and summary requests. The value read is the literal `model` key from the host configuration file, not the effective default set by a CLI flag or by `ctx.model.default()` in V2; per-session model selection is handled by a separate opt-in. Explicit `CLAUDE_MEM_OPENAI_COMPAT_MODEL` (and `CLAUDE_MEM_TIER_SUMMARY_MODEL` for the small tier) wins; host ids are translated, and an unmapped id falls back to the preset's default model with one warning. Only a model declared under `provider.<id>.models` in `opencode.json(c)` can be translated; a built-in provider's model is not declared there, so it falls back the same way. The translated id is the host provider's, so that provider must be the same service as the observer endpoint; when the session opt-in is on, the session carries a model, and its provider is mapped in `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS`, that mapped endpoint is the one that must serve it, and a refusal's action names the map entry. A 404 (with or without a model marker), or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured code/type and carries no credential or billing complaint (a 410 may name it as deprecated, retired, decommissioned, sunset, or no longer served), on an id the host chose, means `host_model_not_served`, not a bad credential. On a mapped endpoint the fallback is translated through the same `modelMap` when the map names it; an id the map does not name is sent verbatim, so that endpoint must serve it. The observer logs one warning, stops using that id and goes back to the configured model until the worker restarts. Settings file or environment only |
+| `CLAUDE_MEM_OPENAI_COMPAT_OBSERVATION_BATCH_SIZE` | `1` | Queued tool events per observer request (1–32); reduces request-rate lag without extending the 5-minute RAM buffer TTL; see [Observation batching](#observation-batching) |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS` | empty | Opt-in comma/newline list (max 8) of same-endpoint fallback models for unpaid pre-work refusals (`429`, model-not-served). File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET` | empty | Opt-in secondary endpoint preset for pre-work failover. File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_BASE_URL` | empty | Opt-in secondary endpoint base URL for pre-work failover. File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODEL` | empty | Opt-in secondary endpoint model id. File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY` | empty | Secondary endpoint key (never inherits primary or env keys; `cm_pro_` withheld on non-gateway hosts; masked on GET). File/env only |
+| `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEYS` | empty | Optional secondary endpoint key pool (masked on GET). File/env only |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING` | `''` (= off) | `off` asks the observer to disable reasoning using the preset’s wire format. `on` leaves it to the endpoint |
 | `CLAUDE_MEM_OPENAI_COMPAT_REASONING_EFFORT` | empty | Optional `none`, `low`, `medium`, `high`, `xhigh`, or `max`. An explicit value overrides the observer toggle and the API agent’s preset default. Empty keeps their existing behavior |
+| `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY` | empty | Optional JSON object merged into `/chat/completions` requests, e.g. `{"chat_template_kwargs":{"enable_thinking":false}}` for Qwen on vLLM. Cannot set protected keys (`model`, `models`, `messages`, `stream`, `stream_options`, `max_tokens`, `max_completion_tokens`) and is never sent to `cmem.ai`. Settings file or environment only |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEY` | `''` | API key. Also read from `OPENAI_COMPAT_API_KEY` in `~/.claude-mem/.env` |
 | `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS` | `''` | Extra keys for rotation — see [multi-key rotation](/usage/multi-key-rotation) |
 
@@ -205,6 +242,129 @@ in `~/.claude-mem/settings.json` or environment variables with the same names.
 They determine where requests and stored API keys are sent, so the settings
 HTTP API cannot change them. An unrelated viewer save preserves those values.
 The API key is set in `~/.claude-mem/settings.json` or `~/.claude-mem/.env` only.
+
+## Per-session provider endpoints
+
+`CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` maps a host provider id to the
+OpenAI-compatible endpoint that should serve that provider's sessions. One
+worker can then observe sessions from several providers, each on its own
+endpoint:
+
+```json
+{
+  "<providerID>": {
+    "baseUrl": "https://…/v1",
+    "modelMap": {
+      "<host-id>": "<endpoint-id>"
+    },
+    "keyIndexes": [1]
+  }
+}
+```
+
+In `~/.claude-mem/settings.json`, store the map as a JSON string together with
+the session opt-in:
+
+```json
+{
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION": "true",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEYS": "<the key my-gateway issued>",
+  "CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS": "{\"opencode-go\":{\"baseUrl\":\"https://my-gateway.example.com/v1\",\"modelMap\":{\"kimi-k3\":\"moonshotai/kimi-k3\"},\"keyIndexes\":[1]}}"
+}
+```
+
+Or set the environment variable of the same name to the JSON itself, without
+the outer escaping the `settings.json` string needs:
+
+```bash
+export CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS='{"opencode-go":{"baseUrl":"https://my-gateway.example.com/v1","modelMap":{"kimi-k3":"moonshotai/kimi-k3"},"keyIndexes":[1]}}'
+```
+
+The map is read only when `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` is
+`'true'` and the prompt carries both a model and a provider. An absent provider
+keeps the configured endpoint and sends the id as-is. When an entry exists,
+`baseUrl` replaces the configured endpoint for that session only, and
+`modelMap` translates the host model id, the host's title/small model used by
+the summary tier, an explicit `CLAUDE_MEM_TIER_SUMMARY_MODEL`, and the
+configured fallback when the host id is set aside, into the id that endpoint
+serves; an id the map does not name is sent as-is. A translation this endpoint
+already refused is skipped like any refused id, so the configured id is sent
+verbatim instead. `requiresApiKey` is re-evaluated from the
+mapped URL, so a mapped hosted endpoint still needs a key and a mapped local
+endpoint does not. The map accepts up to 32 providers and up to 64 `modelMap`
+entries per provider; extra entries are ignored with one warning. A `modelMap`
+key or value that is blank, contains whitespace or a control character, or
+exceeds 200 characters is dropped and reported once; the entry's remaining
+pairs still apply.
+
+The model precedence for a mapped session is: the session's model (with the
+opt-in on), then `CLAUDE_MEM_OPENAI_COMPAT_MODEL`, then the host-configured
+model (with the host opt-in), then the implicit default chain
+(`CLAUDE_MEM_OPENAI_COMPAT_DEFAULT_MODEL`, then the last id this endpoint
+answered while a host-model opt-in is active, then the preset default). The map
+changes the endpoint and the model translation only; every other request
+setting stays as configured.
+
+An entry may name a named profile instead of `baseUrl`: `{"opencode-go":{"profile":"go-profile","modelMap":{"kimi-k3":"moonshotai/kimi-k3"}}}`. The profile supplies the destination and its key selection; the profile's `model` and `extraBody` are not applied to session-routed requests, which keep the configured model and `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`. `baseUrl`, `modelMap`, and `keyIndexes` written on the entry still win when present. An entry that overrides `baseUrl` with a different host must name its own `keyIndexes`; without them it is refused instead of carrying the profile's keys to another host. A profile the registry does not define disables that entry with one warning.
+
+The map carries no credentials: an `apiKey` or any other unknown field is
+dropped with a warning. Instead, `keyIndexes` names which keys of the
+configured pool the mapped endpoint may receive, as 0-based positions
+(`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` is position 0, then each key in
+`CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`). In the example above, position 0 is the
+default endpoint's key and position 1 is my-gateway's, so my-gateway only ever
+receives its own key. An entry without `keyIndexes` is used only while the pool
+holds at most one key; with more, it is ignored with one warning, so one
+vendor's key is never rotated onto another vendor's endpoint. A malformed
+`keyIndexes` ignores the entry. A mapped cmem gateway takes only one `cm_pro_`
+key (or none), and a `cm_pro_` key never goes to any other host. A mapped
+`http://` URL sends that key pool in clear text, exactly like
+`CLAUDE_MEM_OPENAI_COMPAT_BASE_URL`; use it only for a loopback, private-network
+or otherwise trusted endpoint.
+
+Each mapped endpoint keeps its own key cooldowns, so a key it refuses still
+works on the configured endpoint. When a mapped endpoint answers with an
+authentication, quota or rate-limit refusal that rotating through its listed
+keys does not clear, that batch is discarded (never resent), nothing pauses
+the sessions on the configured endpoint, and that provider's sessions use the
+configured endpoint until the worker restarts.
+
+A model refusal on the mapped endpoint (a 404 with or without a model marker,
+or a 400, 401, 403, 410 or 422 whose body names a model in text or a structured
+code/type and carries no credential or billing complaint; a 410 may name it as
+deprecated, retired, decommissioned, sunset, or no longer served) sets that id
+aside with one warning and falls back to the configured model on the same
+endpoint. The fallback is translated through the same `modelMap` when the map
+names it; an id the map does not name is sent verbatim and must be served
+there. Restart the worker once the endpoint serves it again.
+
+The default endpoint must remain configured and usable; the map changes a
+mapped session's endpoint and model translation only, and does not change
+provider availability or make an otherwise unconfigured provider available.
+
+## Named endpoint profiles
+
+`CLAUDE_MEM_OPENAI_COMPAT_PROFILES` defines each OpenAI-compatible endpoint once as a named profile, then `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` and `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE` select the primary and failover roles by name. Both roles stay inside this provider: the OpenRouter provider and its settings are untouched.
+
+```json
+{
+  "CLAUDE_MEM_OPENAI_COMPAT_PROFILES": "{\"omniroute\":{\"baseUrl\":\"http://127.0.0.1:20128/v1\",\"model\":\"deepseek-chat\",\"keyIndexes\":[0]},\"opencode-go\":{\"preset\":\"opencode-go\",\"model\":\"kimi-k3\",\"keyIndexes\":[1]}}",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE": "omniroute",
+  "CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PROFILE": "opencode-go",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<omniroute key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEYS": "<opencode-go key>"
+}
+```
+
+Each profile must name a destination through `baseUrl` or a preset with a default URL. `model` is the profile's explicit model; when absent, the preset default applies. `keyIndexes` names 0-based positions in the configured key pool (`CLAUDE_MEM_OPENAI_COMPAT_API_KEY` is position 0, then each key in `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`); the profile only ever receives those keys. `extraBody` merges into its requests under the same rules as `CLAUDE_MEM_OPENAI_COMPAT_EXTRA_BODY`; it is forwarded verbatim, so do not put credentials in it.
+
+No credential belongs in a profile. A profile containing `apiKey`, `api_key`, `token`, or another unknown field keeps its valid destination settings, drops the field, and logs one warning naming the profile but never the field value.
+
+When `CLAUDE_MEM_OPENAI_COMPAT_PRIMARY_PROFILE` is set, its endpoint, model, extra body, and key selection replace the flat settings. When it is empty or names an unknown profile, the flat settings remain in effect; an unknown name logs one warning. A primary profile without `keyIndexes` is used only while the key pool holds at most one key; with more, it sends no key rather than rotating another vendor's key onto it. The doctor reports the active profile name.
+
+The fallback profile is used only for a pre-work refusal that the existing failover classifies as safe to retry elsewhere, such as a 429 or an exhausted quota. It must name `keyIndexes` to receive a key: unlike a primary profile, a fallback profile without `keyIndexes` never takes the pool's only key, because that key belongs to the primary vendor. If its endpoint needs a key, the fallback stays off. A fallback that names the primary profile, or resolves to the same normalized endpoint and key binding, is refused with one warning. An unknown fallback profile disables the fallback while leaving the selected provider running. Every request keeps its own key binding and cooldowns.
+
+Profiles are file/environment-only. The settings HTTP API ignores the three profile settings, like the other endpoint selectors, and the unauthenticated settings GET masks their raw values.
 
 ## Observation batching
 
@@ -220,20 +380,22 @@ batching in `~/.claude-mem/settings.json`:
 
 Keep your existing endpoint and model settings. An environment variable with the
 same name overrides the file. The default is `1`; values outside the integer
-range 1–32 use that default. This setting applies only to `openai-compatible`.
-Claude and Codex retain their own batch settings, and Gemini/OpenRouter are
-unchanged.
+range 1–32 use that default. Claude and Codex retain their own batch settings,
+Gemini stays one event per request, and OpenRouter has its own
+`CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE`.
 
 The observer takes up to that many events already waiting in the session's queue,
 without waiting to fill a batch. A different prompt number, agent ID/type, working
 directory, or a summary request ends the batch. Appended events must fit within
 twice the model's per-field character cap (32,000 characters at most, lower for
 small context windows). A large event that needs condensation waits for its own
-turn. The first event still uses the normal field-condensation path; the batching
+turn, and an event carrying images also waits for its own turn. The first event still uses the normal field-condensation path; the batching
 budget does not further truncate it or bound the entire conversation history.
 
 For example, eight small queued events in the same context can use two requests
-with a batch size of four instead of eight requests. The model may combine
+with a batch size of four instead of eight requests. Raising the batch size
+reduces per-tool request rate and rate-limit lag, though it does not extend the
+5-minute in-memory buffer TTL. The model may combine
 related findings, so batching does not guarantee identical summaries. As with
 Claude/Codex batching, returned observations share the batch's file evidence and
 attribution. The existing invalid-output policy applies to the whole batch: one
@@ -246,6 +408,8 @@ cancellation do not confirm the claimed events as processed.
 use the preset that matches where your account lives. Both default to
 `MiniMax-M3`. Any model id MiniMax serves is passed verbatim, including legacy
 ids such as `MiniMax-M2.7`.
+
+Set `CLAUDE_MEM_OPENAI_COMPAT_MODEL` to `MiniMax-M4` to use M4 on either official endpoint. M4 always thinks. The observer uses its lowest effort (`low`) when reasoning is off or the configured effort is `none`. Set an explicit effort of `low`, `medium`, `high`, `xhigh`, or `max` to choose the depth. With reasoning on and no explicit effort, MiniMax uses its default (`max`).
 
 To use M3.1 Flash instead, set its model id explicitly. The observer sends
 `reasoning: { enabled: false }` by default, so Flash does not run its adaptive
@@ -674,6 +838,176 @@ reasonably necessary on servers in Hong Kong, and deletes it on request.
 }
 ```
 
+## LLMTR
+
+[LLMTR](https://llmtr.com) is a prepaid OpenAI-compatible gateway for Qwen,
+GLM, MiniMax, Claude, GPT and other models behind one key, at
+`https://llmtr.com/v1`. Model ids carry a vendor prefix, such as
+`qwen/qwen3.8-flash` (the preset's default) or `qwen/qwen3.8-max`, and are
+passed verbatim. `GET https://llmtr.com/v1/models` lists every id and needs
+no key; keys come from the API keys page in the
+[LLMTR dashboard](https://llmtr.com/dashboard/keys). Setup notes are in
+[the LLMTR docs](https://llmtr.com/docs/en/).
+
+LLMTR's [privacy policy](https://llmtr.com/privacy) says prompt and response
+bodies are not permanently written to its usage and billing database. Some
+models run on LLMTR infrastructure in Türkiye; others are forwarded to
+third-party providers, as the [terms](https://llmtr.com/terms) describe.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "llmtr",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your LLMTR key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen/qwen3.8-flash"
+}
+```
+
+## Synap
+
+[Synap](https://synap402.com) is a pay-as-you-go OpenAI-compatible API for
+open-weight models such as Qwen3, Gemma, GLM and DeepSeek behind one key, at
+`https://synap402.com/v1`. Model ids are passed verbatim, such as
+`qwen3-coder-30b` (the preset's default, which the free tier also covers) or
+`qwen/qwen3-30b-a3b-instruct-2507`. `GET https://synap402.com/v1/models` lists
+every id with its price per million tokens and needs no key; keys come from
+the [Synap account page](https://synap402.com/ai/account.html#keys). Setup notes
+are in [the Synap docs](https://synap402.com/docs).
+
+Synap is operated by Linkrra LLC, a Wyoming company, and its
+[terms](https://synap402.com/terms) are governed by Wyoming law. The
+[privacy policy](https://synap402.com/privacy) says prompt and completion text
+of API requests is not retained or used for training. A model whose
+`pricing.basis` in `/v1/models` is `engine` runs on cloud GPUs Synap rents
+and operates (the machines belong to the marketplace hosts that list them); a
+`brokered` model, or an `engine` model while that capacity is short, is served
+by a commercial upstream provider restricted to zero data retention.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "synap",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Synap key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "qwen3-coder-30b"
+}
+```
+
+## Nodecode
+
+[Nodecode](https://nodecode.ai) is a pay-as-you-go OpenAI-compatible API
+serving Cyber v1 (`nodecode-cyber-v1`, 1M context with implicit prompt caching)
+at `https://api.nodecode.ai/v1`. `GET https://api.nodecode.ai/v1/models` lists
+available models and current prices without an API key. Create an `sk-nc-...`
+key on the [Nodecode API keys page](https://nodecode.ai/account/keys); setup
+notes are in the [Nodecode Cyber v1 docs](https://nodecode.ai/docs/cyber).
+
+Nodecode is operated by Foresight Labs in the Netherlands (KvK `97182214`). Its
+public [terms](https://nodecode.ai/terms) and
+[privacy policy](https://nodecode.ai/privacy) document Dutch/EU jurisdiction
+and memory-only zero data retention (prompts and responses are not stored or
+logged; see [zero data retention](https://nodecode.ai/zero-data-retention)).
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "nodecode",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Nodecode sk-nc-... key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "nodecode-cyber-v1"
+}
+```
+
+## RuAPI
+
+[RuAPI](https://www.ruapi.ai) is an OpenAI-compatible API gateway, at
+`https://www.ruapi.ai/v1`. Model ids are unprefixed, such as `deepseek-flash`
+(the preset's default) or `claude-haiku-5-5`, and are passed verbatim. The
+model list is on the [pricing page](https://www.ruapi.ai/pricing?lng=en), and
+`GET https://www.ruapi.ai/v1/models`, called with your key, lists the ids that
+key can call. Keys come from Console → API Keys after you
+[sign up](https://www.ruapi.ai/register?lng=en). Setup notes are in
+[the RuAPI docs](https://docs.ruapi.ai/en).
+
+RuAPI is operated by CYBERBIT PTE. LTD., a Singapore company, and its
+[terms](https://docs.ruapi.ai/en/legal/terms) are governed by Singapore law.
+Requests pass through the gateway to upstream model providers (OpenAI,
+Anthropic, Google, DeepSeek and others), under their own privacy policies.
+Per its [privacy policy](https://docs.ruapi.ai/en/legal/privacy), RuAPI keeps
+request metadata (model, token counts, time, status code) and, by default on
+new accounts, the client IP address, which can be turned off in the console
+settings.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "ruapi",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your RuAPI key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-flash"
+}
+```
+
+## Inference.net
+
+[Inference.net](https://inference.net) is a pay-as-you-go OpenAI-compatible API
+serving open-weight and frontier models behind one key at
+`https://api.inference.net/v1`. Model ids are passed verbatim, such as
+`deepseek-v4.1-flash-1017` (the preset's default, 1.04M context with prompt
+caching), `moonshotai/kimi-k3.1-pro`, or `glm-5.3`.
+`GET https://api.inference.net/v1/models` lists available models with context
+windows and pricing without an API key; see the
+[Inference.net model catalog](https://inference.net/models). Create a key on the
+[Inference.net API keys page](https://inference.net/dashboard/api-keys); setup
+notes are in the [Inference.net docs](https://inference.net/docs).
+
+Inference.net is operated by Inference R&D, Inc. (doing business as
+Inference.net), a US company. Its public
+[terms of service](https://inference.net/terms-of-service) and
+[privacy policy](https://inference.net/privacy-policy) govern API use. The
+privacy policy says Inference.net does not sell or share your data or use it to
+train AI models. Its
+[Zero Data Retention policy](https://inference.net/zero-data-retention/) is off
+until you turn on the ZDR setting in your team settings. With it on, prompts and
+completions are not logged or kept after the request; models hosted by
+third-party providers are excluded.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "inference",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Inference.net API key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "deepseek-v4.1-flash-1017"
+}
+```
+
+## Atlara
+
+[Atlara](https://atlara.ai) is a local-first, OpenAI-compatible AI API. The
+Atlara desktop app runs open models on your own computer, and the same API at
+`https://api.atlara.ai/v1` serves them in the cloud. Model ids are passed
+verbatim, such as `DeepSeek-V4.1-Flash` (the preset's default) or `GLM-5.3`.
+`GET https://api.atlara.ai/v1/model-catalogue` lists every id with its context
+window and prices, no key needed. Keys come from API Keys at
+[cloud.atlara.ai](https://cloud.atlara.ai); setup notes are in
+[the Atlara API docs](https://cloud.atlara.ai/docs).
+
+Atlara is operated by Saara Inc., a Delaware company, and its
+[terms](https://atlara.ai/terms) are governed by Delaware law. Cloud requests
+go to the model providers named in the
+[privacy policy](https://atlara.ai/privacy) (OpenRouter, DeepInfra and others),
+under their own policies; Atlara keeps request metadata (model, token counts,
+timing), not prompt text. Smaller open models can also be served by other
+people's computers on the Atlara network; to keep transcripts on hosted
+providers only, turn off "Other people's machines" under Inference → Routing in
+the dashboard. `DeepSeek-V4.1-Flash` is served by hosted providers either way.
+
+```json
+{
+  "CLAUDE_MEM_PROVIDER": "openai-compatible",
+  "CLAUDE_MEM_OPENAI_COMPAT_PRESET": "atlara",
+  "CLAUDE_MEM_OPENAI_COMPAT_API_KEY": "<your Atlara key>",
+  "CLAUDE_MEM_OPENAI_COMPAT_MODEL": "DeepSeek-V4.1-Flash"
+}
+```
+
 ## Troubleshooting
 
 **Memory silently runs on Claude instead.** Dispatch falls through to Claude
@@ -702,3 +1036,33 @@ schema produces nothing usable. Small instruct-tuned models generally do better
 here than reasoning models, whose thinking output tends to crowd out the
 structured reply. When the log says a reply was cut off at the output-token
 limit, raise `CLAUDE_MEM_OBSERVER_MAX_OUTPUT_TOKENS`.
+
+## Pre-work failover (`CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_*`)
+
+All six failover keys default to empty and are file/environment-only. When configured, `OpenAICompatProvider` hops synchronously (up to 3 hops) across same-endpoint `CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_MODELS` (up to 8 models) and an isolated secondary endpoint (`CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_PRESET`, `_BASE_URL`, `_MODEL`, `_API_KEY`, `_API_KEYS`) **only** on unpaid pre-work refusals (`429`, `401`, quota exhaustion, `ECONNREFUSED`, or model-not-served). Ambiguous failures (HTTP 5xx, timeouts, deadlines), mid-stream output failures, `400` bad requests, context overflows, and exhausted paid-send budgets never hop.
+
+The secondary profile never inherits `CLAUDE_MEM_OPENAI_COMPAT_API_KEY`, `CLAUDE_MEM_OPENAI_COMPAT_API_KEYS`, or `OPENAI_COMPAT_API_KEY`, and `cm_pro_` keys are withheld on non-gateway hosts. Sessions routed through `CLAUDE_MEM_OPENAI_COMPAT_SESSION_ENDPOINTS` remain isolated from global failover targets.
+
+## Multi-scope cooldowns
+
+Non-Claude provider cooldowns are scoped by a non-reversible 16-character SHA-256 hash of endpoint and model (up to 8 active scopes per provider), so switching endpoints or running concurrent `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` models does not hold unrelated models or endpoints. Persisted cooldown messages scrub URLs to `origin/…` and redact credentials. A legacy unscoped cooldown entry written before upgrading transitions cleanly by admitting a single post-expiry probe until it clears.
+
+When `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_SESSION` or `CLAUDE_MEM_OPENAI_COMPAT_MODEL_FROM_HOST` is active, SessionStart health notices display a compact informational count for other session model scopes currently in cooldown on the same endpoint (without raising a `⚠` outage banner), and suppress those counts immediately when switching to a different endpoint.
+
+## Read-only coverage gap diagnostics (`observer gaps`)
+
+Use `npx claude-mem observer gaps [--json] [--source <platform>] [--project <name>] [--session <id>] [--since-ms <epochMs>] [--limit <n>]` or loopback `GET /api/observer/gaps` to inspect captured `tool_uses` rows that have no committed observation.
+
+Gap reports return metadata only (`id`, `toolUseId`, `promptNumber`, `toolName`, `createdAtEpoch`) and never emit `tool_input`, `tool_response`, `prompt_text`, or rows from `private_prompt_turns`. The CLI opens SQLite in `{ readonly: true }` mode without mutating the database. Because the offline CLI runs outside the worker process, it cannot see live in-memory `inFlightToolUseIds` (requests in flight longer than 5 minutes are classified as `pending` only by the live HTTP route). Classification relies on `tool_uses.created_at_epoch` (ingest time) and stored `tool_name` (`nativeToolName` is not persisted separately).
+
+## Explicit coverage recovery (`observer recover`)
+
+When an outage leaves unobserved gaps on an idle session, operators can trigger an explicit, budget-bounded recovery pass:
+
+```bash
+npx claude-mem observer recover --session <content-session-id> [--platform <src>] [--from <prompt>] [--to <prompt>] [--max-paid-sends <1-50>] [--yes] [--json]
+```
+
+Without `--yes`, the command calls `POST /api/observer/recovery/preview` and prints a metadata-only manifest (counts, prompt range, estimated paid sends, and SHA-256 `previewToken`) without sending any inference request. With `--yes`, it posts the `previewToken` to `POST /api/observer/recovery/start` and polls `GET /api/observer/recovery/:id` until completion.
+
+Recovery runs strictly in RAM on an isolated transient session (never sharing live `SessionManager` state, while preserving original `tool_uses.created_at_epoch` timestamps), with zero new SQLite tables, zero durable recovery jobs, and zero automatic triggers. Each run refuses unknown sessions (`404 unknown_session` without creating synthetic `sdk_sessions` rows), enforces a live-session collision guard (`409 session_busy` before start or immediate abort if the session becomes live mid-run), rejects stale manifests (`409 stale_preview` if candidate payloads or committed rows drift between preview and start), disables all automatic resume and fallback paths on mid-run failure (quota, auth, rate limit, unavailability, or stall end as `failed` and drop remaining candidates), applies bounded reconstruction context (`<= 4096` bytes of prior summary/observations plus per-field caps), deduplicates atomically (`committed_observation_tool_uses` and legacy `observation_id`), and counts real provider requests (init, observation batches, field condensation, and summaries) against a run-scoped `PaidSendBudget` capped by `maxPaidSends` (default `10`, hard cap `50`). Restarting the worker drops in-memory run state cleanly (`404`).

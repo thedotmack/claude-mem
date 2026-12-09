@@ -56,6 +56,7 @@ import {
   updateFolderClaudeMdFiles,
   getTargetFilename
 } from '../../src/utils/claude-md-utils.js';
+import { USER_SETTINGS_PATH } from '../../src/shared/paths.js';
 
 let tempDir: string;
 const originalFetch = global.fetch;
@@ -424,6 +425,7 @@ describe('updateFolderClaudeMdFiles', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const callUrl = (fetchMock.mock.calls[0] as unknown[])[0] as string;
     expect(callUrl).toContain(encodeURIComponent(folder));
+    expect(new URL(callUrl).searchParams.get('orderBy')).toBe('date_desc');
     expect(callUrl.replace('http://', '')).not.toContain('//');
   });
 
@@ -889,6 +891,61 @@ describe('skeleton CLAUDE.md deny-list (#2400)', () => {
     const content = readFileSync(claudeMdPath, 'utf-8');
     expect(content).toContain('PRE-EXISTING');
     expect(content).toContain('<claude-mem-context>');
+  });
+});
+
+describe('folder list settings saved in settings.json', () => {
+  const KEYS = ['CLAUDE_MEM_FOLDER_MD_EXCLUDE', 'CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST'] as const;
+  let savedSettings: string | null;
+  const savedEnv: Record<string, string | undefined> = {};
+
+  beforeEach(() => {
+    savedSettings = existsSync(USER_SETTINGS_PATH) ? readFileSync(USER_SETTINGS_PATH, 'utf-8') : null;
+    for (const key of KEYS) {
+      savedEnv[key] = process.env[key];
+      delete process.env[key];
+    }
+  });
+
+  afterEach(() => {
+    if (savedSettings === null) rmSync(USER_SETTINGS_PATH, { force: true });
+    else writeFileSync(USER_SETTINGS_PATH, savedSettings, 'utf-8');
+    for (const key of KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+  });
+
+  // settings.json is hand-edited JSON, so a list may be saved as a list or as its JSON text.
+  it.each<[string, (folder: string) => unknown]>([
+    ['a JSON list', folder => [folder]],
+    ['the JSON text of a list', folder => JSON.stringify([folder])],
+  ])('CLAUDE_MEM_FOLDER_MD_EXCLUDE written as %s excludes the folder', async (_form, value) => {
+    const folderPath = join(tempDir, 'XcodeApp');
+    writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_FOLDER_MD_EXCLUDE: value(folderPath) }), 'utf-8');
+    const fetchMock = mock(() => Promise.resolve({ ok: true } as Response));
+    global.fetch = fetchMock;
+
+    await updateFolderClaudeMdFiles([join(folderPath, 'ContentView.swift')], 'test-project', tempDir);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(existsSync(join(folderPath, 'CLAUDE.md'))).toBe(false);
+  });
+
+  it('CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST written as a JSON list keeps a skeleton out', async () => {
+    writeFileSync(USER_SETTINGS_PATH, JSON.stringify({ CLAUDE_MEM_FOLDER_MD_SKELETON_DENYLIST: ['**/transient'] }), 'utf-8');
+    const folderPath = join(tempDir, 'transient');
+    mkdirSync(folderPath, { recursive: true });
+    const claudeMdPath = join(folderPath, 'CLAUDE.md');
+    writeFileSync(claudeMdPath, 'USER CONTENT');
+    global.fetch = mock(() => Promise.resolve({
+      ok: true,
+      json: () => Promise.resolve({ content: [{ text: 'no observation rows here' }] }),
+    } as Response));
+
+    await updateFolderClaudeMdFiles([join(folderPath, 'file.ts')], 'test-project', tempDir);
+
+    expect(readFileSync(claudeMdPath, 'utf-8')).toBe('USER CONTENT');
   });
 });
 

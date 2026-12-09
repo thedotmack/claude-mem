@@ -35,6 +35,7 @@ import { basename, dirname, join } from 'path';
 import { OBSERVER_SESSIONS_DIR } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
 import { streamRows } from '../sqlite/stream-rows.js';
+import { CLAUDE_PROJECT_DIR_NAME_MAX_LENGTH, cwdToDashed } from '../context/ObservationCompiler.js';
 import { calculateTokenEconomics, combineTokenEconomics, type ObservationTokenFields } from '../context/TokenCalculator.js';
 import type { TokenEconomics } from '../context/types.js';
 import { PROMPT_SCAN_WINDOW_DAYS } from './index.js';
@@ -107,9 +108,6 @@ function tally(usage: UsageTally, at: number | null, tokens: number, sinceEpochM
 }
 
 const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0);
-
-/** Claude Code's project folder name for a working directory. */
-const claudeProjectFolder = (cwd: string) => cwd.replace(/[^a-zA-Z0-9]/g, '-');
 
 function claudeRetentionDays(homeDirectory: string): number {
   try {
@@ -279,7 +277,8 @@ const openCodeUsage: UsageReader = {
 export async function scanTokenUsage(options: TokenUsageScanOptions): Promise<{ windowStart: string; windowDays: number; agents: AgentTokenUsage[] }> {
   const homeDirectory = options.homeDirectory ?? homedir();
   const windowDays = options.windowDays ?? PROMPT_SCAN_WINDOW_DAYS;
-  const excludedFolders = new Set((options.excludedClaudeCwds ?? [OBSERVER_SESSIONS_DIR]).map(claudeProjectFolder));
+  const excludedPrefixes = (options.excludedClaudeCwds ?? [OBSERVER_SESSIONS_DIR])
+    .map(cwd => cwdToDashed(cwd).slice(0, CLAUDE_PROJECT_DIR_NAME_MAX_LENGTH));
   const usageReaders: Partial<Record<PromptAgentId, UsageReader>> = {
     'claude-code': claudeCodeUsage(), codex: codexUsage, 'gemini-cli': geminiCliUsage, opencode: openCodeUsage,
   };
@@ -290,7 +289,9 @@ export async function scanTokenUsage(options: TokenUsageScanOptions): Promise<{ 
     // history covers the window, including files too old to read for tokens.
     const usageSources = reader.id === 'claude-code' ? sources.filter(source => {
       const projectFolder = basename(source.holdsPrompts ? dirname(source.path) : dirname(dirname(dirname(source.path))));
-      return !excludedFolders.has(projectFolder);
+      // SDK children work in observer-sessions/<id>. Long names retain only
+      // the encoded prefix; their hash changes with each child's working directory.
+      return !excludedPrefixes.some(prefix => projectFolder === prefix || projectFolder.startsWith(`${prefix}-`));
     }) : sources;
     const usageReader = usageReaders[reader.id];
     const usage: UsageTally = { tokens: 0, firstRecordAt: null };

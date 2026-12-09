@@ -27,6 +27,21 @@ test('an interrupted image body remains eligible for a later replica read', asyn
   assert.deepEqual(await interrupted.readVariant(id, 'viewer', variant), { kind: 'retry', code: 'storage_unavailable' });
 });
 
+test('a subscription or frozen refusal pauses the upload instead of retrying that one image', async () => {
+  const lapsed = await client(() => new Response(JSON.stringify({ error: 'subscription_inactive' }), { status: 402 })).upload(manifest, bytes);
+  assert.deepEqual(lapsed, { kind: 'pause', code: 'retry_limit', delayMs: 6 * 60 * 60 * 1000 });
+  const stopped = await client(() => new Response(JSON.stringify({ error: 'retry_limit', reason: 'subscription_inactive' }), {
+    status: 409,
+    headers: { 'retry-after': '21600' },
+  })).upload(manifest, bytes);
+  assert.deepEqual(stopped, { kind: 'pause', code: 'retry_limit', delayMs: 6 * 60 * 60 * 1000 });
+  const frozen = await client(() => new Response(JSON.stringify({ error: 'account_frozen' }), { status: 409 })).upload(manifest, bytes);
+  assert.equal(frozen.kind, 'pause');
+  // A 409 that is not a stop signal stays final. Replica reads are unchanged.
+  assert.equal((await client(() => new Response(JSON.stringify({ error: 'checksum_mismatch' }), { status: 409 })).upload(manifest, bytes)).kind, 'final');
+  assert.equal((await client(() => new Response(JSON.stringify({ error: 'subscription_inactive' }), { status: 402 })).describe(id)).kind, 'retry');
+});
+
 test('deterministic descriptor, size and checksum failures stay final', async () => {
   assert.deepEqual(await client(() => new Response('{}')).describe(id), { kind: 'final', code: 'invalid_manifest' });
   assert.deepEqual(await client(() => new Response('not JSON')).describe(id), { kind: 'final', code: 'invalid_manifest' });
@@ -41,4 +56,18 @@ test('valid descriptor and image responses preserve their payloads', async () =>
   const image = await client(() => new Response(bytes)).readVariant(id, 'viewer', variant);
   assert.equal(image.kind, 'ok');
   if (image.kind === 'ok') assert.deepEqual(image.value, bytes);
+});
+
+test('a media request refuses redirects instead of following one', async () => {
+  let seen: RequestInit | undefined;
+  const capturing = new MediaCloudClient({
+    baseUrl: 'https://media.test',
+    token: 'test',
+    fetchImpl: (async (_url: string, init: RequestInit) => {
+      seen = init;
+      return new Response('', { status: 404 });
+    }) as unknown as typeof fetch,
+  });
+  await capturing.describe(id);
+  assert.equal(seen?.redirect, 'error');
 });

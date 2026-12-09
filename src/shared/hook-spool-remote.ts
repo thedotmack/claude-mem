@@ -53,6 +53,15 @@ const entrySchema = z.discriminatedUnion('kind', [
       transcriptByteOffset: z.number().int().nonnegative().nullable().optional(),
     }).passthrough()).min(1).max(128),
   }), enqueuedAtEpochMs: timestamp }),
+  z.strictObject({ kind: z.literal('remote_deliverables'), payload: z.strictObject({
+    contentSessionId: z.string().min(1).max(512),
+    platformSource: z.string().min(1).max(128),
+    files: z.array(z.strictObject({
+      name: z.string().min(1).max(255).refine(name => name.trim().length > 0).regex(/^[^/\\:\x00-\x1f\x7f<>]+$/u),
+      version: z.string().regex(/^[a-f0-9]{64}$/),
+      occurredAtEpoch: timestamp.int().positive(),
+    })).min(1).max(50),
+  }), enqueuedAtEpochMs: timestamp }),
   z.object({ kind: z.literal('deliverables'), payload: commonPayload.extend({
     cwd: z.string().min(1).max(32768),
     project: z.string().min(1).max(512),

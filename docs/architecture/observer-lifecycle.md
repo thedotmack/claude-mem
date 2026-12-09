@@ -20,7 +20,27 @@ Unsent inputs expire after five minutes. An in-flight paid request may finish;
 the expiry does not abort it. Releasing a failed claim does not reset its age.
 Source timestamps stay separate from time spent in the buffer. Expired inputs
 are never replayed, so the worker reports their running total as
-`expiredObserverInputs` in its processing-status output.
+`expiredObserverInputs` in its processing-status output. Parked inputs (a
+batch whose paid-send budget is spent) are never resent and do not block live
+input, but they still count toward both caps: a live input that has room
+evicts parked entries oldest first, and the worker reports the running total
+as `evictedParkedObserverInputs`.
+
+Every removal is accounted in one of four kinds: `expired`, `evicted_parked`,
+`full_buffer`, and `discarded` (explicit quota/auth, response-stall,
+capture-disabled, manual, or teardown removal). A duplicate is not a loss. The
+four cumulative totals are persisted in a dedicated `observer-loss.json` under
+the data directory, written atomically under a shared file lock, and survive
+worker restarts without being replayed. A graceful restart gives accepted live
+work at most half of the platform graceful-shutdown deadline to finish; on
+timeout the generator is aborted and only unclaimed live inputs are discarded
+and counted before teardown, while claimed in-flight work is left to its bounded
+exit and parked batches stay visible in the end-of-session log. `stop` does not
+drain; it runs the normal graceful shutdown without that extra wait. Nothing in
+this ledger is replayed or turned into a backlog. The ledger counts only inputs
+the worker received: during the restart drain the HTTP server is already
+closed, so hook events sent in that window are skipped by the hook's own
+handoff deadline and are not counted in `observer-loss.json`.
 
 The common hook handoff sends observations, file edits, and summaries directly
 to the existing worker endpoints, with a transport deadline

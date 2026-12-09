@@ -62,6 +62,8 @@ const BLOCKED_READ_PREFIXES = ['/api/settings', '/api/logs', '/api/admin', '/api
 /** Narrow owner actions. Persistence scope is determined by the worker and its writer setting. */
 const ALLOWED_WRITES = new Set([
   '/api/work-view/review',
+  '/api/work-view/review-stack/action',
+  '/api/work-view/review-stack/import',
   '/api/work-view/rules',
   '/api/work-view/focus',
   '/api/work-view/focus/router',

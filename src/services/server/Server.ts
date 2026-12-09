@@ -28,6 +28,7 @@ import type { ChromaCrashState } from '../sync/ChromaMcpManager.js';
 import { clearWindowsListenSocketInherit } from '../../shared/windows-listen-socket.js';
 import { TERMINAL_INIT_PHASES, type InitPhaseSource, type InitPhaseState } from './init-phase.js';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
+import { MEMORY_SEARCH_CAPABILITY } from '../../ui/memory-search-contract.js';
 
 /**
  * Keep-alive comment cadence on GET /api/ready. Clients treat 5 s of silence
@@ -132,6 +133,7 @@ export interface ServerOptions {
   onRestart: () => Promise<void>;
   workerPath: string;
   runtime?: string;
+  memorySearch?: true;
   getAiStatus: () => AiStatus;
   getDependencyHealth?: () => DependencyHealthSnapshot;
   getChromaCrashState?: () => ChromaCrashState | undefined;
@@ -542,6 +544,7 @@ export class Server {
       res.status(queueDegraded ? 503 : 200).json({
         status: queueDegraded ? 'degraded' : 'ok',
         ...(this.options.runtime ? { runtime: this.options.runtime } : {}),
+        ...(this.options.memorySearch ? { capabilities: MEMORY_SEARCH_CAPABILITY } : {}),
         version: BUILT_IN_VERSION,
         uptime: getUptimeSeconds(this.startTime),
         managed: process.env.CLAUDE_MEM_MANAGED === 'true',

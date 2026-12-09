@@ -66,10 +66,16 @@ const fixture = String.raw`
     JSON.stringify({ CLAUDE_MEM_WORKER_PORT: String(listener.address().port) }));
   try {
     let normalTitles;
+    let dateOrderedTitles;
     const semantic = process.env.EXPORT_CASE === 'semantic';
     if (semantic) {
+      // A typed relevance search has no recency window (#6758), so it already
+      // returns every row. A date-ordered search still applies the default
+      // window; the export below must return the complete history either way.
       const response = await fetch(base + '/api/search?query=meaning&project=selected&format=json');
       normalTitles = (await response.json()).observations.map(row => row.title).sort();
+      const dated = await fetch(base + '/api/search?query=meaning&project=selected&format=json&orderBy=date_desc');
+      dateOrderedTitles = (await dated.json()).observations.map(row => row.title).sort();
     }
     const output = join(process.env.CLAUDE_MEM_DATA_DIR, 'export.json');
     if (cliProject) {
@@ -86,7 +92,7 @@ const fixture = String.raw`
     console.log(JSON.stringify({
       titles: data.observations.map(row => row.title).sort(),
       parents: data.sessions.map(row => row.project).sort(),
-      summaries: data.totalSummaries, prompts: data.totalPrompts, normalTitles,
+      summaries: data.totalSummaries, prompts: data.totalPrompts, normalTitles, dateOrderedTitles,
     }));
   } finally {
     await new Promise(resolve => listener.close(resolve));
@@ -112,7 +118,10 @@ for (const scenario of ['all', 'project', 'semantic', 'cli-project']) {
       expect(actual.parents).toEqual(scenario === 'all' ? ['other', 'selected'] : [scenario === 'cli-project' ? 'selected=project' : 'selected']);
       expect(actual.summaries).toBe(scenario === 'all' ? 2 : scenario === 'semantic' ? 0 : 1);
       expect(actual.prompts).toBe(scenario === 'all' ? 2 : scenario === 'semantic' ? 0 : 1);
-      if (scenario === 'semantic') expect(actual.normalTitles).toEqual(['Current design']);
+      if (scenario === 'semantic') {
+        expect(actual.normalTitles).toEqual(['Archived architecture', 'Current design', 'Epoch boundary']);
+        expect(actual.dateOrderedTitles).toEqual(['Current design']);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

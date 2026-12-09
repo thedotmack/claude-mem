@@ -77,6 +77,7 @@ async function spooled() {
 }
 
 let loggerSpies: ReturnType<typeof spyOn>[] = [];
+let loggedDataIn: string[] = [];
 let tempSpool: ReturnType<typeof useTempHookSpoolDataDir>;
 
 beforeEach(() => {
@@ -90,12 +91,15 @@ beforeEach(() => {
     CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS: 'false',
     CLAUDE_MEM_SKIP_AGENT_TYPES: '',
   };
+  loggedDataIn = [];
   loggerSpies = [
     spyOn(logger, 'info').mockImplementation(() => {}),
     spyOn(logger, 'debug').mockImplementation(() => {}),
     spyOn(logger, 'warn').mockImplementation(() => {}),
     spyOn(logger, 'error').mockImplementation(() => {}),
-    spyOn(logger, 'dataIn').mockImplementation(() => {}),
+    spyOn(logger, 'dataIn').mockImplementation((...args: unknown[]) => {
+      loggedDataIn.push(String(args[1]));
+    }),
   ];
 });
 
@@ -273,6 +277,13 @@ describe('observationHandler — subagent observation filtering (#2736)', () => 
     expect(await spooled()).toHaveLength(1);
   });
 
+  it('keeps <private> tool input out of the INFO log', async () => {
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+    await observationHandler.execute(baseInput({ toolInput: { command: 'echo <private>canary</private>' } }));
+
+    expect(loggedDataIn.join('\n')).not.toContain('canary');
+  });
+
   it('honors CLAUDE_MEM_SKIP_TOOLS on the server runtime (worker ingest never sees server events)', async () => {
     mockRuntime = serverRuntime();
     mockSettings.CLAUDE_MEM_SKIP_TOOLS = 'TodoWrite, bash';
@@ -281,5 +292,32 @@ describe('observationHandler — subagent observation filtering (#2736)', () => 
     expect(result.continue).toBe(true);
     expect(recordEventLog.length).toBe(0);
     expect((await spooled()).length).toBe(0);
+  });
+
+  it('honors CLAUDE_MEM_SKIP_BASH_PATTERNS on the server runtime', async () => {
+    mockRuntime = serverRuntime();
+    mockSettings.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat)\\b';
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+
+    const skipped = await observationHandler.execute(baseInput()); // command 'ls'
+    expect(skipped.continue).toBe(true);
+    expect(recordEventLog).toHaveLength(0);
+
+    await observationHandler.execute(baseInput({ toolInput: { command: 'git status' } }));
+    expect(recordEventLog).toHaveLength(1);
+    expect((await spooled()).length).toBe(0);
+  });
+
+  it('applies CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT on the server runtime', async () => {
+    mockRuntime = serverRuntime();
+    mockSettings.CLAUDE_MEM_SKIP_BASH_PATTERNS = '^(ls|cat)\\b';
+    mockSettings.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT = 'true';
+    const { observationHandler } = await import('../../../src/cli/handlers/observation.js');
+
+    await observationHandler.execute(baseInput({ toolInput: { command: 'ls && cat a' } }));
+    expect(recordEventLog).toHaveLength(0);
+
+    await observationHandler.execute(baseInput({ toolInput: { command: 'cat a && rm -rf b' } }));
+    expect(recordEventLog).toHaveLength(1);
   });
 });

@@ -22,14 +22,18 @@
 import { randomUUID } from 'crypto';
 import type { OpenAICompatReasoningEffort } from '../../ui/provider-options.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
+import {
+  parseChatCompletionsExtraBody,
+  withChatCompletionsExtraBody,
+  withoutReasoningExtraBody,
+} from '../../shared/chat-completions-extra-body.js';
 import { DEFAULT_API_AGENT_LIMITS, type ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { paths } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
 import { resolveOpenAICompatConfig } from '../worker/OpenAICompatProvider.js';
 import { resolveOpenRouterConfig } from '../worker/OpenRouterProvider.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
-import { endpointRejectsReasoningField, isReasoningDisabledRejection, isUnknownReasoningParameter, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, resolveOpenAICompatReasoningEffort } from '../worker/reasoning-budget.js';
+import { endpointRejectsReasoningField, endpointRejectsTemperature, isDirectMiniMaxM4, isReasoningDisabledRejection, isTemperatureRejection, isUnknownReasoningParameter, openAICompatReasoningBody, rememberEndpointRejectsReasoningField, rememberEndpointRejectsTemperature, resolveOpenAICompatReasoningEffort } from '../worker/reasoning-budget.js';
 import type { OpenAICompatReasoningOff } from '../../shared/openai-compat-presets.js';
 
 /** The provider an API step runs on. */
@@ -97,7 +101,7 @@ export function resolveSelectedApiProvider(settingsPath: string = paths.settings
 export function resolveApiTarget(settingsPath: string = paths.settings()): ApiTargetResolution {
   const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
   const provider = String(settings.CLAUDE_MEM_PROVIDER ?? '').trim();
-  const { extraBody, warning } = parseOpenRouterExtraBody(settings.CLAUDE_MEM_API_AGENT_EXTRA_BODY, 'CLAUDE_MEM_API_AGENT_EXTRA_BODY');
+  const { extraBody, warning } = parseChatCompletionsExtraBody(settings.CLAUDE_MEM_API_AGENT_EXTRA_BODY, 'CLAUDE_MEM_API_AGENT_EXTRA_BODY');
   if (warning) logger.warn('WORKER', warning);
   const extra = extraBody ? { extraBody } : {};
   if (OPENROUTER_PROVIDERS.has(provider)) {
@@ -181,8 +185,9 @@ function answerFormatBodies(format: AnswerFormat, schema?: Record<string, unknow
 /**
  * Ask the provider one question and return its answer text.
  *
- * Three refusals are retried rather than reported, because all are the
- * endpoint's schema and not the answer's fault: an endpoint that rejects the
+ * Four refusals are retried rather than reported, because all are the
+ * endpoint's schema and not the answer's fault: a model that rejects an explicit `temperature` (claude-haiku-5-5)
+ * is sent the request once more without it, an endpoint that rejects the
  * `reasoning` field (vLLM), or says reasoning cannot be disabled, is sent the request once more without it, an
  * endpoint whose 400 says to use `max_completion_tokens` in place of `max_tokens` is sent the request once more
  * with that field (#4003), and an endpoint whose 400/422 says it does not accept `json_schema` is sent the same
@@ -194,11 +199,12 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
   const model = options.model?.trim() || target.model;
   const formats: Array<AnswerFormat | 'none'> = options.answerSchema ? ['json_schema', 'json_object'] : ['none'];
   let format = formats[0];
-  const reasoning = openAICompatReasoningBody(target.reasoningOff, target.reasoningEffort);
+  const reasoning = openAICompatReasoningBody(target.reasoningOff, target.reasoningEffort, isDirectMiniMaxM4(target.url, model));
   let includeReasoning = !endpointRejectsReasoningField(target.url, reasoning);
+  // Fixed-temperature models (claude-haiku-5-5) 400 on any explicit value; the observer remembers that per endpoint+model.
+  let includeTemperature = !endpointRejectsTemperature(target.url, model);
   // A legacy extra-body value must not overwrite the typed setting or restore it on a compatibility resend.
-  const extraBody = { ...target.extraBody };
-  if (target.reasoningEffort) delete extraBody.reasoning_effort;
+  const extraBody = target.reasoningEffort ? withoutReasoningExtraBody(target.extraBody) : target.extraBody;
   let useMaxCompletionTokens = false;
 
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -221,10 +227,10 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
     timeout: false,
     headers,
     // The extra body never sets reasoning or response_format (plainText: true): the retries below resend without them.
-    body: JSON.stringify(withOpenRouterExtraBody({
+    body: JSON.stringify(withChatCompletionsExtraBody({
       model,
       stream: false,
-      temperature: TEMPERATURE,
+      ...(includeTemperature ? { temperature: TEMPERATURE } : {}),
       ...(useMaxCompletionTokens ? { max_completion_tokens: maxOutputTokens } : { max_tokens: maxOutputTokens }),
       // Reasoning off by default: a reasoning model would spend the output budget thinking.
       ...(includeReasoning ? reasoning : {}),
@@ -236,12 +242,21 @@ export async function askApiTarget(target: ApiTarget, prompt: string, options: A
     }, extraBody, target.url, true)),
   });
 
-  // At most one retry per refusal kind: the reasoning field, the token field, then the answer format.
-  for (let attempt = 0; attempt < 4; attempt++) {
+  // One original send plus at most one retry per refusal kind: temperature, the reasoning field, the token field,
+  // then the answer format. Each retry clears its own flag and is only taken while the flag is set.
+  const MAX_SENDS = 5;
+  for (let attempt = 0; attempt < MAX_SENDS; attempt++) {
     const response = await send();
     if (response.ok) return readAnswer(response, target, maxOutputTokens);
     if (response.status !== 400 && response.status !== 422) throw await refusal(response, target);
     const text = await response.clone().text().catch(() => '');
+    if (includeTemperature && isTemperatureRejection(text)) {
+      if (rememberEndpointRejectsTemperature(target.url, model)) {
+        logger.warn('WORKER', `${providerLabel(target.provider)} rejected temperature; resending without it`, { url: target.url, model });
+      }
+      includeTemperature = false;
+      continue;
+    }
     if (includeReasoning && isUnknownReasoningParameter(text)) {
       if (rememberEndpointRejectsReasoningField(target.url, reasoning)) {
         logger.warn('WORKER', `${providerLabel(target.provider)} rejected the reasoning field; resending without it`, { url: target.url });

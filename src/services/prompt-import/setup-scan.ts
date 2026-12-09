@@ -6,7 +6,10 @@
  * matched, never stored twice, and counted as `fromMemory`).
  *
  * One scan runs at a time; a second start returns the running scan's state.
- * There is no time limit: the scan reports `done` only after every file is read.
+ * Reading has no time limit: the scan reports `done` only after every file is read.
+ * Organizing (the owner's own AI refreshing My Work) does: that refresh covers everything due on this install, which
+ * on an install with existing memory took 19 minutes at 98% (#6615). The scan waits ORGANIZING_WAIT_MS for it, or
+ * until the person presses Continue (continueNow), then finishes and leaves the refresh running in the background.
  */
 
 import { logger } from '../../utils/logger.js';
@@ -20,6 +23,15 @@ import { scanOwnerPrompts, scanWindowStart, type AgentScanSummary, type MemoryPr
 export const HOOK_MATCH_WINDOW_MS = 10 * 60_000;
 
 export type { SetupScanPhase };
+
+/**
+ * How long the scan waits at 98% for the owner's own AI before it finishes and the refresh goes on in the background.
+ * Measured: a whole first-install setup scan (reading through organizing, not organizing alone) took 174 s on the
+ * maintainer's install (`Setup prompt scan finished {durationMs=173729}`, 2026-11-06), while the refresh on an
+ * install with a large backlog took 19–23 minutes (#6615, `durationMs=1393207`). Three minutes lets a typical first
+ * install finish organizing in place and caps the backlog case. Hitting the limit is logged.
+ */
+export const ORGANIZING_WAIT_MS = 3 * 60_000;
 
 export interface SetupScanAgent {
   id: PromptAgentId;
@@ -103,6 +115,8 @@ export interface SetupScanOptions {
   detectAgents?: () => Promise<UsableAgent[]>;
   /** Minimum gap between progress notifications while a phase runs. */
   progressIntervalMs?: number;
+  /** How long the scan waits for the owner's own AI before finishing without it. Default ORGANIZING_WAIT_MS. */
+  organizingWaitMs?: number;
 }
 
 /** The agent runner's ids as the scan names those agents. */
@@ -132,6 +146,10 @@ export class SetupScan {
   private current: SetupScanState = idleState();
   private running: Promise<void> | null = null;
   private localExtraction: (() => Promise<boolean>) | null = null;
+  /** The owner's own AI at work, from its start until it ends: a scan waits for it, or finished without it. */
+  private organizing: Promise<boolean> | null = null;
+  /** Ends a running wait for the owner's own AI: the page's Continue at 98%, or undefined outside a wait. */
+  private continueWait: (() => void) | undefined;
   private pendingUpload: { ownerPrompts: OwnerPrompt[]; summary: Partial<SetupScanState>; startedAt: number } | null = null;
   private listeners = new Set<(state: SetupScanState) => void>();
   private lastNotified = 0;
@@ -154,6 +172,54 @@ export class SetupScan {
   /** Returns false when the configured inference is unavailable. Only the consent route may then send prompts. */
   setLocalExtractor(extract: () => Promise<boolean>): void {
     this.localExtraction = extract;
+  }
+
+  /**
+   * Waits for the owner's own AI: 'finished' or 'unavailable' when it ends in time, 'background' when the wait limit
+   * passes or the person presses Continue. A refresh an earlier scan left in the background is joined, not started
+   * again. Its failure rejects only while a scan waits; after that it is logged, and the scan stays finished.
+   */
+  private async organize(): Promise<'finished' | 'unavailable' | 'background'> {
+    const work = this.organizing ??= (async () => {
+      try {
+        return await this.localExtraction!();
+      } finally {
+        this.organizing = null;
+      }
+    })();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let release: (() => void) | undefined;
+    // The person may end the wait themselves: setup must not hold them at 98% (#6615).
+    const continued = new Promise<'background'>(resolve => { release = () => resolve('background') });
+    this.continueWait = release;
+    const waitLimit = new Promise<'background'>(resolve => {
+      timer = setTimeout(() => resolve('background'), this.options.organizingWaitMs ?? ORGANIZING_WAIT_MS);
+    });
+    try {
+      const outcome = await Promise.race([work.then(finished => finished ? 'finished' as const : 'unavailable' as const), waitLimit, continued]);
+      if (outcome === 'background') {
+        logger.info('IMPORT', 'Setup scan finished without waiting for the owner\'s own AI; it continues in the background');
+        work.catch(error => logger.warn('IMPORT', 'The owner\'s own AI stopped after setup moved on', { error: String(error) }));
+      }
+      return outcome;
+    } finally {
+      this.continueWait = undefined;
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Ends the 98% wait at once, from the page's Continue, and answers the finished scan. The refresh it waited for
+   * keeps running in the background, so this never stops the owner's own AI. Outside that wait it answers the state
+   * as it is, so a stray request never parks on a reading scan, which has no time limit.
+   */
+  async continueNow(): Promise<SetupScanState> {
+    const release = this.continueWait;
+    if (release === undefined) return this.state();
+    release();
+    // The wait resolves first; the scan's own finish is what the page must see, not the organizing state.
+    await this.running?.catch(() => {});
+    return this.state();
   }
 
   /** Hosted setup runs for the prompts the owner explicitly selects. */
@@ -375,7 +441,8 @@ export class SetupScan {
       const summary = { agents: agents.map(agent => ({ ...agent, uploadBytes: uploadBytes.get(agent.id) ?? 0 })), added, skippedSources: result.skippedSources.length, usage, usageError, recentPrompts };
       if (ownerPrompts.length && this.localExtraction) {
         this.update({ phase: 'organizing', percent: 98, ...summary }, true);
-        if (await this.localExtraction()) {
+        const organized = await this.organize();
+        if (organized !== 'unavailable') {
           this.finish(summary, startedAt);
           return;
         }

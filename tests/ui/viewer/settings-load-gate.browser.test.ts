@@ -6,10 +6,8 @@ import { launchSettingsFixture, serveSettingsFixture } from './settings-fixture'
 
 failOnCiWithoutChrome('CI requires Chrome or Chromium for the settings load-gate regressions.');
 
-// Until GET /api/settings succeeds the form holds DEFAULT_SETTINGS. A save
-// then would post those defaults over settings.json: provider, worker port,
-// and blank API keys. Save has to wait for the load, and a failed load offers
-// Retry instead of a save.
+// Either GET may complete first. Save waits for both, and a failed load offers
+// Retry while it keeps worker edits disabled.
 for (const scenario of ['held', 'failed'] as const) {
   (chromeExecutablePath ? it : it.skip)(`keeps Save from posting defaults while the settings load is ${scenario}`, async () => {
     const script = `
@@ -32,13 +30,14 @@ for (const scenario of ['held', 'failed'] as const) {
           return line ? { plain: line.firstChild?.textContent ?? null, cause: details?.querySelector('pre')?.textContent ?? null,
             folded: details ? !details.open : null } : null;
         };
-        const snapshot = () => ({ saveDisabled: save().disabled, saveDimmed: save().getAttribute('aria-disabled'),
-          inputDisabled: observations().matches(':disabled'), observations: observations().value, status: status(), failure: failure() });
+        const snapshot = (loaded = false) => ({ saveDisabled: save().disabled, saveDimmed: save().getAttribute('aria-disabled'),
+          inputDisabled: document.querySelector('fieldset.settings-fields').disabled,
+          ...(loaded ? { observations: observations()?.value } : {}), status: status(), failure: failure() });
         let blocked;
         (async () => {
           try {
             await fetch('/ready');
-            await until(() => save() && observations(), 'Settings render');
+            await until(() => save() && document.querySelector('fieldset.settings-fields'), 'Settings render');
             // The server now holds the first GET, or has answered it with a 500.
             await fetch('/first-load-seen');
             // Wait for the load status, but take the snapshot and click Save
@@ -50,9 +49,9 @@ for (const scenario of ['held', 'failed'] as const) {
             if (${scenario === 'held'}) await fetch('/release-load');
             else if (retry) retry.click();
             else throw new Error('No Retry after the failed load');
-            await until(() => !save().disabled && observations().value === '7', 'Settings load');
+            await until(() => !save().disabled && observations()?.value === '7', 'Settings load');
             await settle();
-            const loaded = snapshot();
+            const loaded = snapshot(true);
             // Nothing changed yet: Save is dimmed ("No changes to save.") and a click on it posts nothing.
             save().click(); await settle();
             const field = observations();
@@ -100,7 +99,7 @@ for (const scenario of ['held', 'failed'] as const) {
       // Before the load: the form and Save are disabled, and a Save click
       // posts nothing (it would have posted the defaults).
       expect({ ...reported.blocked, postsBeforeLoad: posts.slice(0, postsWhenLoaded ?? posts.length) }).toEqual({
-        saveDisabled: true, saveDimmed: 'true', inputDisabled: true, observations: '50',
+        saveDisabled: true, saveDimmed: 'true', inputDisabled: true,
         status: scenario === 'held' ? 'Loading settings…' : 'Could not load settings.DetailsHTTP 500Retry',
         failure: scenario === 'held' ? null : { plain: 'Could not load settings.', cause: 'HTTP 500', folded: true },
         retry: scenario === 'failed', postsBeforeLoad: [],

@@ -100,8 +100,10 @@ function expectFilteredResults(results: any[]) {
     } else if (entry.filter.date_from) {
       expect(entry.text).toContain('WANTED_ARCHIVE');
       expect(entry.text).not.toContain('WANTED_CURRENT');
-    } else if (entry.filter.type && !entry.semantic) {
-      // Both bugfix rows have equal FTS rank. Either is valid at limit=1.
+    } else if (entry.filter.type) {
+      // Both bugfix rows qualify on both paths (typed search has no recency
+      // window, #6758) and tie (equal FTS rank / equal Chroma distance).
+      // Either is valid at limit=1.
       expect(entry.text.match(/WANTED_(CURRENT|ARCHIVE)/g)).toHaveLength(1);
     } else {
       expect(entry.text).toContain('WANTED_CURRENT');

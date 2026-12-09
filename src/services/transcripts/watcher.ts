@@ -1,8 +1,9 @@
 import { createHash } from 'crypto';
-import { closeSync, existsSync, fstatSync, openSync, readSync, statSync, watch as fsWatch } from 'fs';
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readSync, statSync, watch as fsWatch } from 'fs';
 import { open, stat as statAsync } from 'fs/promises';
 import { basename, join, resolve as resolvePath, sep as pathSep } from 'path';
 import { logger } from '../../utils/logger.js';
+import { stripUtf8Bom } from '../../shared/atomic-json.js';
 import { expandHomePath } from './config.js';
 import { loadWatchState, saveWatchState, type TranscriptWatchState } from './state.js';
 import type { TranscriptWatchConfig, TranscriptSchema, WatchTarget } from './types.js';
@@ -157,14 +158,14 @@ async function readFirstLine(filePath: string, isZstd: boolean, limit: number): 
       const newline = bytes.indexOf(0x0a);
       parts.push(newline < 0 ? bytes : bytes.subarray(0, newline));
       // Decode only after the line is complete: a frame can also split UTF-8.
-      if (newline >= 0) return Buffer.concat(parts).toString('utf8');
+      if (newline >= 0) return stripUtf8Bom(Buffer.concat(parts).toString('utf8'));
       offset = frame.end;
     }
     return null;
   }
   const text = (await readByteRange(filePath, 0, Math.min(limit, FIRST_LINE_MAX_BYTES))).toString('utf8');
   const newline = text.indexOf('\n');
-  return newline < 0 ? null : text.slice(0, newline);
+  return newline < 0 ? null : stripUtf8Bom(text.slice(0, newline));
 }
 
 /**
@@ -749,6 +750,17 @@ export class TranscriptWatcher {
     }
   }
 
+  private isTranscriptFilePath(filePath: string): boolean {
+    return filePath.endsWith('.jsonl') || filePath.endsWith(ZSTD_TRANSCRIPT_SUFFIX);
+  }
+
+  private queueDiscoveredTailer(filePath: string, watch: WatchTarget, schema: TranscriptSchema): void {
+    if (this.tailers.has(filePath) || this.startingTailers.has(filePath)) return;
+    void this.addTailer(filePath, watch, schema, true).catch(error => {
+      logger.debug('TRANSCRIPT', 'Failed to add transcript tailer', { file: filePath, watch: watch.name }, error instanceof Error ? error : undefined);
+    });
+  }
+
   private handleRootWatchEvent(
     watchRoot: string,
     resolvedPath: string,
@@ -757,7 +769,16 @@ export class TranscriptWatcher {
     name: string | null
   ): void {
     if (!name) return;
-    const changed = resolvePath(watchRoot, name).replace(/\\/g, '/');
+    // Bun.Glob.scanSync and expandHomePath store native OS separators on Windows
+    // (`\`). Look up the native resolved path first, with a forward-slash fallback
+    // for callers or configs that keep POSIX separators on Windows (#2192).
+    const nativeChanged = expandHomePath(resolvePath(watchRoot, name));
+    const slashChanged = nativeChanged.replace(/\\/g, '/');
+    const changed = this.tailers.has(nativeChanged)
+      ? nativeChanged
+      : this.tailers.has(slashChanged)
+        ? slashChanged
+        : nativeChanged;
     const existingTailer = this.tailers.get(changed);
     if (existingTailer) {
       // A transcript that is gone is no longer tailed. Its saved tool calls are
@@ -771,8 +792,49 @@ export class TranscriptWatcher {
       existingTailer.poke();
       return;
     }
+    if (this.startingTailers.has(nativeChanged) || this.startingTailers.has(slashChanged)) return;
     // Sibling writes (a literal file's directory) cannot add matches.
-    if (!this.touchesLiteralPrefix(changed, resolvedPath)) return;
+    if (!this.touchesLiteralPrefix(nativeChanged, resolvedPath)) return;
+
+    // For non-glob watches (a directory tree like ~/.dsh/sessions, or a literal
+    // file), inspect only the changed path instead of running a full recursive
+    // Bun.Glob.scanSync across every historical session on every write event.
+    if (!this.hasGlob(resolvedPath)) {
+      const resolvedTarget = expandHomePath(resolvePath(resolvedPath));
+      if (nativeChanged === resolvedTarget || this.isTranscriptFilePath(nativeChanged)) {
+        try {
+          if (statSync(nativeChanged).isFile()) {
+            this.queueDiscoveredTailer(nativeChanged, watch, schema);
+          }
+        } catch {
+          // Path vanished before statSync; nothing to tail.
+        }
+        return;
+      }
+      // A newly created or renamed session directory may already hold a
+      // transcript file; inspect only its immediate entries so parent-directory
+      // events never trigger a recursive scan of sibling sessions.
+      try {
+        if (statSync(nativeChanged).isDirectory()) {
+          for (const entry of readdirSync(nativeChanged)) {
+            const candidate = expandHomePath(join(nativeChanged, entry));
+            if (candidate !== resolvedTarget && !this.isTranscriptFilePath(entry)) continue;
+            if (!this.touchesLiteralPrefix(candidate, resolvedPath)) continue;
+            try {
+              if (statSync(candidate).isFile()) {
+                this.queueDiscoveredTailer(candidate, watch, schema);
+              }
+            } catch {
+              // Entry vanished before statSync.
+            }
+          }
+        }
+      } catch {
+        // Path vanished or is unreadable.
+      }
+      return;
+    }
+
     this.addDiscoveredTailers(resolvedPath, watch, schema);
   }
 
@@ -897,11 +959,7 @@ export class TranscriptWatcher {
 
   private addDiscoveredTailers(resolvedPath: string, watch: WatchTarget, schema: TranscriptSchema): void {
     for (const filePath of this.resolveWatchFiles(resolvedPath)) {
-      if (!this.tailers.has(filePath)) {
-        void this.addTailer(filePath, watch, schema, true).catch(error => {
-          logger.debug('TRANSCRIPT', 'Failed to add transcript tailer', { file: filePath, watch: watch.name }, error instanceof Error ? error : undefined);
-        });
-      }
+      this.queueDiscoveredTailer(filePath, watch, schema);
     }
   }
 

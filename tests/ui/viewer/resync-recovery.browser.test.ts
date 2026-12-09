@@ -20,7 +20,7 @@ failOnCiWithoutChrome('CI requires Chrome for bounded resync recovery.');
       [...document.querySelectorAll('button')].find(b=>b.textContent==='Refresh latest memories').click();
       await until(()=>has('NEW_1200_END') && has('Showing the newest memories.') && !document.querySelector('[role="alert"]'),'reset');
       const resetWorked = !has('OLD_1_END');
-      document.querySelector('.feed-content').lastElementChild.scrollIntoView({block:'end'});
+      document.querySelector('.mem-feed .mem-page').lastElementChild.scrollIntoView({block:'end'});
       await until(()=>has('NEW_1150_END'),'older after reset');
       await fetch('/result',{method:'POST',body:JSON.stringify({keptOld,resetWorked,older:true})});
     }catch(error){await fetch('/result',{method:'POST',body:JSON.stringify({failure:String(error)})});}})();
@@ -61,4 +61,7 @@ failOnCiWithoutChrome('CI requires Chrome for bounded resync recovery.');
     expect(await withTimeout(result,25000,'Browser recovery')).toEqual({keptOld:true,resetWorked:true,older:true});
     expect(refreshReads).toBeLessThanOrEqual(25);
   }finally{await chrome?.close();server.stop(true);}
-});
+// The test's own limit covers its own waits: 30s for Chrome to start and 25s for the recovery (above), plus 5s for the
+// fixture's bundle (33-99ms measured) and closing Chrome. Alone it ran in 1.2-2.2s (design pass Phase 8 verify, 20 runs on
+// a loaded 10-core Mac); bun's 5s default stopped it once inside a busy full integration lane, before its own waits could.
+}, 60_000);

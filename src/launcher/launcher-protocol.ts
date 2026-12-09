@@ -16,5 +16,10 @@
  *     (falling back to worker-service.cjs), so a hook no longer parses the
  *     whole worker bundle.
  * 4 — preserve the exit status of the new local messages subcommand.
+ * 5 — forward a complete hook JSON payload without waiting for stdin to close.
+ * 6 — remember a where.exe Bun path on disk so later hooks skip the lookup
+ *     (#6761).
+ * 7 — quote a .cmd/.bat Bun shim's arguments for cmd.exe per argument ("" for
+ *     embedded quotes) instead of shell:true (#6824).
  */
-export const LAUNCHER_PROTOCOL = 4;
+export const LAUNCHER_PROTOCOL = 7;

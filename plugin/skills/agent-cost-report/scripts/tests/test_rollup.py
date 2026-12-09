@@ -93,6 +93,20 @@ class Rollup(Fixture):
         self.assertEqual(e1["observer_tokens"], 5000 + 7000)
         self.assertAlmostEqual(r["spend"]["observer_note_taker_est_usd"], round((12000 + 20000 + 1000) * 0.1 / 1e6, 2))
 
+    def test_observer_dedup_counts_a_turn_stored_as_first_row_total_once(self):
+        # #6566: storeObservations now puts the turn's tokens on its first inserted row and 0 on the others,
+        # all at the turn's one timestamp, and the turn's summary keeps the whole turn.
+        import sqlite3
+        with closing(sqlite3.connect(self.dbp)) as db:
+            _db.add_session(db, "cs5", "m5", "claude-mem", ms(2, 9), completed_ms=ms(2, 10))
+            for tokens in (4096, 0, 0): _db.add_obs(db, "m5", "claude-mem", "discovery", "split turn", tokens, ms(2, 9.5))
+            _db.add_summary(db, "m5", "claude-mem", "split turn", "done", ms(2, 9.5), tokens=4096)
+            db.commit()
+        _, ev, _ = self.build()
+        e5 = next(x for x in ev if x["memory_session_id"] == "m5")
+        self.assertEqual(e5["observer_tokens_raw"], 4096)
+        self.assertEqual(e5["observer_tokens"], 4096)
+
     def test_unpriced_observer_tokens_include_missing_model(self):
         import sqlite3
         with closing(sqlite3.connect(self.dbp)) as db:
@@ -178,6 +192,38 @@ class Rollup(Fixture):
         self.assertEqual(r["unmatched_transcripts"]["count"], 1); self.assertEqual(r["unmatched_transcripts"]["sessions"][0]["session"], "orphan")
         self.assertAlmostEqual(r["unmatched_transcripts"]["usd"], round(fable_usd(100, 10), 2))
         self.assertEqual(r["totals"]["tokens"]["input"], 1000 + 1000 + CS4["inp"] + 100)
+
+    def _add_session_started_before_window(self, with_evidence=True):
+        import sqlite3
+        with closing(sqlite3.connect(self.dbp)) as db:
+            _db.add_session(db, "cs5", "m5", "long", ms(-3, 9), status="active", user_prompt="keep the long refactor going")
+            _db.add_obs(db, "m5", "long", "discovery", "read before the window", 900, ms(-3, 9.5))
+            if with_evidence:
+                _db.add_obs(db, "m5", "long", "change", "refactor step landed", 400, ms(1, 15.2))
+                _db.add_prompt(db, "cs5", 7, "next refactor step", ms(1, 15))
+            db.commit()
+
+    def test_session_started_before_window_keeps_its_line_item(self):
+        self._add_session_started_before_window()
+        r, _, _ = self.build(rows=self.rows + [row("cs5", ms(1, 15.1), file="/t/l.jsonl")])
+        li = {x["session_ids"][0]: x for x in r["line_items"]}
+        self.assertIn("m5", li)
+        self.assertFalse(li["m5"].get("orphan")); self.assertTrue(li["m5"]["has_transcript"])
+        self.assertEqual(li["m5"]["agent_calls"], 1); self.assertAlmostEqual(li["m5"]["cost_estimated"], round(fable_usd(), 2))
+        self.assertEqual(li["m5"]["observations"], 1)                      # only the in-window observation is evidence
+        self.assertEqual(li["m5"]["date_pt"], "2026-09-19")                # the first day it worked in the window
+        self.assertNotIn("cs5", {s["session"] for s in r["unmatched_transcripts"]["sessions"]})
+
+    def test_session_started_before_window_found_by_transcript_alone(self):
+        self._add_session_started_before_window(with_evidence=False)
+        r, _, _ = self.build(rows=self.rows + [row("cs5", ms(2, 10), file="/t/l.jsonl")])
+        li = {x["session_ids"][0]: x for x in r["line_items"]}
+        self.assertTrue(li["m5"]["has_transcript"]); self.assertEqual(li["m5"]["date_pt"], "2026-09-20")
+
+    def test_session_idle_in_window_stays_out(self):
+        self._add_session_started_before_window(with_evidence=False)
+        r, _, _ = self.build()
+        self.assertNotIn("m5", {x["session_ids"][0] for x in r["line_items"]})
 
     def test_devices_labeled_never_uuid(self):
         r, ev, review = self.build()

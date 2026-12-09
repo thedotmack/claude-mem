@@ -1,3 +1,4 @@
+import { safeReviewBucketPath } from '../../../work-view/automatic-deliverable-reviews.js';
 import type express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -9,6 +10,7 @@ import { Database } from 'bun:sqlite';
 import { CLAUDE_CONFIG_DIR, DATA_DIR, DB_PATH, getPackageRoot, USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import { currentContextGeneration, onContextInvalidation } from '../../../../shared/context-invalidation.js';
 import { isSharedWorkList } from '../../../work-view/shared-records.mjs';
+import { isConversationKey } from '../../../work-view/request-projection.mjs';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../../../utils/logger.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
@@ -18,12 +20,11 @@ import { boundedDurationMs, type WorkViewReadPurpose } from '../../../work-view/
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
 import { workViewOverview, workViewRequestDetail } from '../../../work-view/overview.js';
 import { FILE_CONTENT_TYPES } from '../../../work-view/work-product.mjs';
-import { isInsideDeliverablesDir } from '../../../../shared/deliverables.js';
 import { contentFingerprint, priorContentFingerprint, LocalReviewStore } from '../../../work-view/review-store.js';
-import { MY_RULES_LIST, renderRulesFile, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
+import { MY_RULES_LIST, renderRulesFile, restoredSuggestionRowFields, ruleRowFields, type SavedRule } from '../../../work-view/my-rules.mjs';
 import { claudeCodeImportLine, hasImportLine, homeRelativePath, RULES_AND_TOOLS_FILENAME } from '../../../../shared/claude-code-rules-import.js';
 import { ensureRulesAndToolsFile } from '../../../context/RulesAndToolsFile.js';
-import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, placementRowFields, PROPOSAL_KINDS, readFocus, routerFocusRows, seedFocusRows, seedUndoRows, type FocusArea, type RouterFocusBody } from '../../../work-view/my-focus.mjs';
+import { focusAreaRowFields, MY_FOCUS_LIST, navWordIn, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, placementRowFields, PROPOSAL_KINDS, readFocus, routerFocusRows, seedFocusRows, seedUndoRows, SUB_FOCUS_MIN_REQUESTS, subFocusPlacementRowFields, subFocusRowFields, type FocusArea, type RouterFocusBody } from '../../../work-view/my-focus.mjs';
 import { MAX_WORK_STATE_FIELDS_JSON_CHARS } from '../../../work-view/work-state-limits.mjs';
 import { AGENT_LIFECYCLE_LIST, agentStopFields } from '../../../work-view/agent-lifecycle.mjs';
 import { getProjectContext } from '../../../../utils/project-name.js';
@@ -31,7 +32,7 @@ import { chatCompletionsHumanCopyProvider, HumanCopyWorker } from '../../../work
 import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
 import { resolveOpenAICompatReasoning } from '../../reasoning-budget.js';
-import { AutoRefreshWorker, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
+import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
 import { buildRefreshTask } from '../../../work-view/refresh-task.js';
 import { HostedIntent } from '../../../work-view/hosted-intent.js';
 import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js';
@@ -65,6 +66,7 @@ import {
 } from '../../../../shared/conversation-continuation.js';
 import type { ConversationContinuationRunner } from '../../../work-view/conversation-continuation-runner.js';
 import { WORK_VIEW_USAGE_VIEWS } from '../../../../shared/work-view-pages.js';
+import { WORK_VIEW_FOCUS_ACTIONS } from '../../../../shared/work-view-focus-actions.js';
 
 /** True while a process with this pid exists (signal 0 checks without signalling). */
 function processIsAlive(pid: number): boolean {
@@ -137,9 +139,14 @@ const ruleBody = z.object({
 // 80 and 300 characters leave room for the evidence inside one 2000-character work-state row.
 // A request id is a JSON key, bounded like reviewBody's.
 const focusAreaIdField = z.string().min(1).max(80);
+// A sub focus id is a generated token like an area id, so it takes the area id's bound.
+const subFocusIdField = focusAreaIdField;
 const focusBody = z.object({
-  action: z.enum(['keep', 'rename', 'edit-goal', 'merge', 'dismiss', 'done', 'reorder', 'move-request', 'restore-suggestion']),
+  action: z.enum(WORK_VIEW_FOCUS_ACTIONS),
   focusAreaId: focusAreaIdField.optional(),
+  /** rename-sub-focus and merge-sub-focus: the sub focus changed. move-to-sub-focus: the one to move into; null for none. */
+  subFocusId: subFocusIdField.nullable().optional(),
+  intoSubFocusId: subFocusIdField.optional(),
   name: z.string().trim().min(1).max(80).optional(),
   goal: z.string().trim().min(1).max(300).optional(),
   intoFocusAreaId: focusAreaIdField.optional(),
@@ -182,6 +189,16 @@ const routerFocusBody = z.object({
     requests: z.array(z.object({ anchorConversationKey: anchorField, basis: basisField }).strict()).min(1),
   }).strict()),
   otherPassHash: basisField.nullable().optional(),
+  // One sub focus answer for one kept area (request-groups.mjs validateSubFocusAnswer). A name is bounded like an area's;
+  // a new sub focus holds SUB_FOCUS_MIN_REQUESTS or more, since a group of one is not a group. The pass hash is 16 hex, and so
+  // is a failed pass's (the refresh's record of an area whose pass failed on that set of requests).
+  subFocus: z.object({
+    focusAreaId: focusAreaIdField,
+    newSubFocuses: z.array(z.object({ name: z.string().trim().min(1).max(80), anchorConversationKeys: z.array(anchorField).min(SUB_FOCUS_MIN_REQUESTS) }).strict()),
+    placements: z.array(z.object({ anchorConversationKey: anchorField, subFocusId: subFocusIdField.nullable() }).strict()),
+    passHash: basisField.nullable(),
+    failedPassHash: basisField.nullable().optional(),
+  }).strict().nullable().optional(),
 }).strict();
 
 // The one-time seed (scripts/seed-focus-areas.mjs): suggested `source: seed` areas and router placements, or the undo of
@@ -515,7 +532,10 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
     },
     // Jev labels open work-state items on every check; read from settings each time, like the judges.
     labelWorkState: async () => {
-      const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
+      const client = jevClientFromSettings(
+        SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
+        { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
+      );
       if (!client) return null;
       const database = openDatabase();
       try { return await labelOpenWorkState({ dir: ledgerDir, database, client, localDeviceId: localDeviceId() }); }
@@ -562,6 +582,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private poll: ReturnType<typeof setInterval> | null = null;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private signature = '';
+  private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
   private pollIntervalMs: number;
   private getLocalDeviceId: () => string;
@@ -829,7 +850,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }));
     app.get('/api/work-view/overview', workViewLoopbackOnly, this.wrapHandler(async (_req, res) => {
       res.setHeader('Cache-Control', 'no-store');
-      res.json(workViewOverview(await this.bootstrapSnapshot()));
+      res.json(workViewOverview(await this.readWorkSnapshot()));
     }));
     app.get('/api/work-view/requests/:id', workViewLoopbackOnly, this.wrapHandler(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
@@ -883,6 +904,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      // A token-bearing navigation downloads the original. Its scripts must never see the viewer credential.
+      if (req.query.token) res.attachment(basename(path));
       res.type(FILE_CONTENT_TYPES[extname(path).toLowerCase()] ?? 'application/octet-stream');
       res.sendFile(path, { dotfiles: 'allow' });
     }));
@@ -897,13 +920,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
       const id = this.parseIntParam(req, res, 'id');
       if (id === null) return;
       const deliverable = this.source.deliverable(id);
-      if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !isInsideDeliverablesDir(deliverable.path)) {
+      if (!deliverable || basename(deliverable.path) !== this.toStringParam(req.params.filename) || !safeReviewBucketPath(deliverable.path)) {
         this.notFound(res, 'Deliverable not found.');
         return;
       }
       res.setHeader('Cache-Control', 'no-store');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', 'sandbox allow-scripts');
+      if (req.query.token) res.attachment(basename(deliverable.path));
       res.type(DELIVERABLE_CONTENT_TYPES[extname(deliverable.path).toLowerCase()] ?? 'application/octet-stream');
       res.sendFile(deliverable.path, { dotfiles: 'allow' });
     }));
@@ -949,6 +973,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
       if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
       res.setHeader('Cache-Control', 'no-store');
       res.status(202).json(this.setupScan.start(req.body.improveProduct));
+    }));
+    // The page's Continue at 98%: ends the wait for the owner's own AI at once; the refresh keeps running.
+    app.post('/api/setup/scan/continue', workViewLoopbackOnly, requireWorkViewOrigin, this.wrapHandler(async (_req, res) => {
+      if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(await this.setupScan.continueNow());
     }));
     app.post('/api/setup/scan/consent', workViewLoopbackOnly, requireWorkViewOrigin, validateBody(setupScanConsentBody), this.wrapHandler(async (req, res) => {
       if (!this.setupScan) { res.status(503).json({ error: 'The prompt scan is unavailable on this worker.' }); return; }
@@ -1251,7 +1281,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   /** Only simultaneous read-only bootstrap callers share this work. Owner edits
    * and every committed context change fence it off; write responses always use
    * their own fresh ordered read. No completed snapshot is cached here. */
-  private bootstrapSnapshot(): Promise<WorkViewSnapshot> {
+  readWorkSnapshot(): Promise<WorkViewSnapshot> {
     // File-writing agents and the copy worker can finish outside an HTTP edit.
     // Their cheap signatures participate without scanning the source database.
     const fence = JSON.stringify([currentContextGeneration(), this.ownerReadFence,
@@ -1358,6 +1388,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     if (groupIds.length) {
       const conversationsOf = new Map<string, Array<[string, string]>>();
       for (const [key, groupId] of Object.entries(ledger.groups.conversations as Record<string, string>)) {
+        // A key that is not a conversation key names no conversation, the way an
+        // anchor that is not one names no agent below. The groups file is read
+        // as JSON with no shape check, and a shared member arrives from another
+        // device, so one such key must not throw the whole snapshot away.
+        if (!isConversationKey(key)) continue;
         const [, platform, contentSessionId] = JSON.parse(key) as [string, string, string];
         if (!conversationsOf.has(groupId)) conversationsOf.set(groupId, []);
         conversationsOf.get(groupId)!.push([platform, contentSessionId]);
@@ -1470,9 +1505,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
       rows.push(ruleRowFields({ ...current!, status: action === 'turn-on' ? 'on' : 'off' }));
     } else if (action === 'dismiss') rows.push(ruleRowFields({ ...current!, status: 'dismissed' }));
     else {
-      // Back to the learned suggestion: clearing every saved field lets the story's version show again.
+      // Back to the learned suggestion, with its own words: only its evidence is cleared, for the story's to show again.
       if (!current!.ruleId.startsWith('pref_')) { res.status(409).json({ error: 'Only a learned rule can go back to being a suggestion.', snapshot }); return; }
-      rows.push({ task: `Rule: ${current!.ruleId}`, rule_id: current!.ruleId, scope_tier: null, scope_name: null, when: null, then: null, set_by: null, status: null, source: null, replaced_by: null, replaced_at: null, quotes: null, quotes_total: null, times_seen: null, latest_at: null });
+      rows.push(restoredSuggestionRowFields(current!));
     }
     const project = this.homeProject ?? getProjectContext(homedir()).primary;
     for (const fields of rows) this.appendWorkStateEntry({ project, listName: MY_RULES_LIST, fields });
@@ -1487,10 +1522,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   /** The owner's focus decisions, saved as my-focus rows. Owner rows are never overridden by a refresh. */
   private saveFocus = async (req: Request, res: Response): Promise<void> => {
-    const { action, focusAreaId, name, goal, intoFocusAreaId, focusAreaIds, requestId, expectedVersion } = req.body as z.infer<typeof focusBody>;
+    const { action, focusAreaId, subFocusId, intoSubFocusId, name, goal, intoFocusAreaId, focusAreaIds, requestId, expectedVersion } = req.body as z.infer<typeof focusBody>;
     if (!this.appendWorkStateEntry) { res.status(503).json({ error: 'Saving focus areas is unavailable on this worker.' }); return; }
     // Moving a request looks the request up, and a request can be minutes old: that check reads fresh.
-    const snapshot = await (action === 'move-request' ? this.snapshot() : this.ownerStateSnapshot());
+    const snapshot = await (action === 'move-request' || action === 'move-to-sub-focus' ? this.snapshot() : this.ownerStateSnapshot());
     if (!snapshot.source.connected) { res.status(503).json({ error: 'Local work is unavailable. Reconnect before changing focus areas.' }); return; }
     const areas = (snapshot.focusAreas ?? []) as FocusArea[];
     // ownerEdit serializes this fresh read, version check and every row below with other owner writes.
@@ -1524,6 +1559,36 @@ export class WorkViewRoutes extends BaseRouteHandler {
         if (target.status === 'dismissed' || target.mergedInto) { res.status(409).json({ error: 'Move it to an area that is still in your focus.', snapshot }); return; }
       }
       rows.push(placementRowFields({ anchorConversationKey: request.anchorConversationKey, focusAreaId, placedBy: 'owner', evidence: 'Moved by you in My Work.' }));
+    } else if (action === 'rename-sub-focus' || action === 'merge-sub-focus') {
+      // A live sub focus of a live area: a merged one forwards to its target, and an area that is gone shows none.
+      const area = areas.find(entry => entry.status !== 'dismissed' && !entry.mergedInto && entry.subFocuses.some(subFocus => subFocus.subFocusId === subFocusId));
+      const subFocus = area?.subFocuses.find(entry => entry.subFocusId === subFocusId);
+      if (!area || !subFocus) { this.notFound(res, 'That sub focus is not in your focus areas.'); return; }
+      const ownSubFocusRow = (change: { name?: string; mergedInto?: string | null }) => subFocusRowFields({
+        subFocusId: subFocus.subFocusId, focusAreaId: area.focusAreaId, name: subFocus.name, mergedInto: null, ...change, decidedBy: 'owner',
+      });
+      if (action === 'rename-sub-focus') {
+        if (!name) { this.badRequest(res, 'Write the new name before saving it.'); return; }
+        rows.push(ownSubFocusRow({ name }));
+      } else {
+        if (!intoSubFocusId) { this.badRequest(res, 'Choose the sub focus to merge it into.'); return; }
+        if (intoSubFocusId === subFocus.subFocusId) { this.badRequest(res, 'A sub focus cannot be merged into itself.'); return; }
+        // Only into a live sub focus of the same area: a request's sub focus never takes it out of its area.
+        if (!area.subFocuses.some(entry => entry.subFocusId === intoSubFocusId)) { res.status(409).json({ error: 'Merge it into a sub focus of the same focus area.', snapshot }); return; }
+        rows.push(ownSubFocusRow({ mergedInto: intoSubFocusId }));
+      }
+    } else if (action === 'move-to-sub-focus') {
+      if (!requestId || subFocusId === undefined) { this.badRequest(res, 'Choose the request and the sub focus to move it to.'); return; }
+      const request = snapshot.humanRequests.find(item => item.id === requestId);
+      if (!request) { this.notFound(res, 'That request is not in your work.'); return; }
+      if (!request.anchorConversationKey) { res.status(409).json({ error: 'This request has no conversation to file it under.', snapshot }); return; }
+      // The request's own area as served (merges followed); Other and a request not sorted yet have no sub focuses.
+      const area = request.focusAreaId ? areaById.get(request.focusAreaId) : undefined;
+      if (!area) { res.status(409).json({ error: 'Put this request in a focus area before choosing its sub focus.', snapshot }); return; }
+      if (subFocusId !== null && !area.subFocuses.some(entry => entry.subFocusId === subFocusId)) {
+        res.status(409).json({ error: 'Move it to a sub focus of the area it is in.', snapshot }); return;
+      }
+      rows.push(subFocusPlacementRowFields({ anchorConversationKey: request.anchorConversationKey, subFocusId, focusAreaId: area.focusAreaId, placedBy: 'owner' }));
     } else {
       const area = focusAreaId ? areaById.get(focusAreaId) : undefined;
       if (!area) { this.notFound(res, 'That focus area is not in your focus areas.'); return; }
@@ -1791,7 +1856,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   /** Starts an on-demand refresh and answers before the run ends, which can take many minutes. */
   private startManualRefresh = async (_req: Request, res: Response): Promise<void> => {
     if (!this.autoRefresh) { res.status(503).json({ error: REFRESH_START_REFUSAL.unavailable }); return; }
-    const started = this.autoRefresh.runNow({ reason: 'manual' });
+    const started = this.autoRefresh.runNow({ reason: OWNER_REFRESH_REASON });
     // runNow decides before its first await: busy now means a run started, and any other answer is already settled.
     if (this.autoRefresh.busy) {
       void started.catch(error => logger.warn('HTTP', 'Manual work-view refresh failed', { error: error instanceof Error ? error.message : String(error) }));
@@ -1976,7 +2041,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     socket?.on('close', cleanup);
     res.on('error', () => { cleanup(); res.destroy(); });
     let initial: WorkViewSnapshot;
-    try { initial = await (overview ? this.bootstrapSnapshot() : this.snapshot(0, 'event-initial')); }
+    try { initial = await (overview ? this.readWorkSnapshot() : this.snapshot(0, 'event-initial')); }
     catch (error) {
       // An open stream with no first view would look connected forever. Ending it makes the page reconnect.
       logger.warn('HTTP', 'Could not read work view for a new event stream', { error: error instanceof Error ? error.message : String(error) });
@@ -2036,6 +2101,11 @@ export class WorkViewRoutes extends BaseRouteHandler {
     }
     // Mapped time labels age once a minute even while the underlying activity
     // snapshot is cached; this does not renew its source data freshness.
+    // A new deliverable or owner move changes the swipe deck without a stack write.
+    if (snapshot.revision !== this.reviewStackWorkRevision) {
+      this.reviewStackWorkRevision = snapshot.revision;
+      this.publishReviewStackChanged();
+    }
     const overviewSignature = `${signature}:${Math.floor(Date.now() / 60_000)}`;
     if (this.overviewClients.size && overviewSignature !== this.overviewSignature) {
       this.overviewSignature = overviewSignature;

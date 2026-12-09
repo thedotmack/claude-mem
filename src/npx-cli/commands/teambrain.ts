@@ -24,6 +24,7 @@ import { readJsonFileWithBom } from '../../shared/atomic-json.js';
 import { cmemProOrigin } from '../../shared/cmem-gateway.js';
 import { isConnectionRefusedError } from '../../shared/connection-errors.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import type { ViewerSyncStatus } from '../../shared/viewer-sync-status.js';
 import { relayedLine } from '../../shared/relayed-text.js';
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
@@ -345,6 +346,74 @@ async function listLocalProjects(): Promise<{ ok: true; projects: string[] } | {
   return { ok: true, projects: projects.filter((project): project is string => typeof project === 'string' && project.trim() !== '') };
 }
 
+type SyncBacklog =
+  | { ok: true; configured: false }
+  | { ok: true; configured: true; pending: number | null; state: ViewerSyncStatus['state'] | null; message: string | null }
+  | { ok: false; reason: string };
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function uploadCount(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * The worker's composed upload total (`sync.upload.pending`, every kind). A
+ * worker that predates `sync` sends only the per-kind `pending` object; sum
+ * all of it the way composeViewerSyncStatus does, so no kind drops out.
+ */
+function syncPendingTotal(body: Record<string, unknown>): number | null {
+  const sync = recordValue(body.sync);
+  if (sync) return uploadCount(recordValue(sync.upload)?.pending);
+  const pending = recordValue(body.pending);
+  if (!pending) return null;
+  return Object.values(pending).reduce<number>((sum, count) => sum + (uploadCount(count) ?? 0), 0);
+}
+
+/** Local worker queue depth only; TeamBrain still learns about rows after Cloud Sync uploads them. */
+async function readSyncBacklog(): Promise<SyncBacklog> {
+  let response: Response;
+  try {
+    response = await workerHttpRequest('/api/sync/status', { timeoutMs: WORKER_REQUEST_TIMEOUT_MS });
+  } catch (error: unknown) {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    logger.debug('SYSTEM', 'Sync status request failed', {}, cause);
+    return { ok: false, reason: isConnectionRefusedError(error) ? 'the worker is not running' : printable(cause.message) || cause.name };
+  }
+  if (!response.ok) return { ok: false, reason: `the worker answered HTTP ${response.status}` };
+  const body = await readWorkerJson(response, 'sync status');
+  if (!body.ok) return body;
+  const value = recordValue(body.value);
+  if (!value) return { ok: false, reason: 'the worker sent no sync status' };
+  if (value.configured !== true) return { ok: true, configured: false };
+  const sync = recordValue(value.sync);
+  return {
+    ok: true,
+    configured: true,
+    pending: syncPendingTotal(value),
+    // The worker's composeViewerSyncStatus is the one writer of this state.
+    state: typeof sync?.state === 'string' ? sync.state as ViewerSyncStatus['state'] : null,
+    message: typeof sync?.message === 'string' ? sync.message : null,
+  };
+}
+
+function describeSyncBacklog(backlog: SyncBacklog): string {
+  if (!backlog.ok) return styleText('dim', `  Cloud sync: status unavailable (${printable(backlog.reason)})`);
+  if (!backlog.configured) return styleText('dim', '  Cloud sync: not configured on this worker');
+  const waiting = backlog.pending !== null && backlog.pending > 0
+    ? ` ${new Intl.NumberFormat('en-US').format(backlog.pending)} record${backlog.pending === 1 ? '' : 's'} waiting to upload — TeamBrain sees work after it syncs.`
+    : '';
+  if (backlog.state !== null && backlog.state !== 'current') {
+    const detail = printable(backlog.message ?? backlog.state);
+    return styleText('yellow', `  ${/^cloud sync\b/i.test(detail) ? detail : `Cloud sync: ${detail}`}${waiting}`);
+  }
+  if (waiting) return styleText('yellow', `  Cloud sync:${waiting}`);
+  if (backlog.state === 'current' || backlog.pending === 0) return styleText('dim', '  Cloud sync: current');
+  return styleText('dim', '  Cloud sync: configured; upload backlog unknown');
+}
+
 /** TTY only: a multi-select of local projects, defaulting to what is shared now, else this checkout. */
 async function promptShareChoice(teamName: string, current: TeamBrainMembership | null): Promise<ShareChoice | null> {
   const checkout = checkoutProjects();
@@ -583,6 +652,7 @@ async function runStatus(): Promise<number> {
     return 0;
   }
   for (const team of status.value) console.log(describeTeam(team, team.id === connection.teamId));
+  console.log(describeSyncBacklog(await readSyncBacklog()));
   console.log(styleText('dim', 'Change what you share: npx claude-mem teambrain share'));
   return 0;
 }

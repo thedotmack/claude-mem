@@ -1,8 +1,10 @@
 import { describe, it, expect, beforeAll, afterAll } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'fs';
-import { spawnSync } from 'child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'fs';
+import { spawn, spawnSync } from 'child_process';
+import { once } from 'node:events';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { removeTempDir } from '../helpers/temp-dir.js';
 import { LAUNCHER_PROTOCOL } from '../../src/launcher/launcher-protocol.js';
 
 // Runs the BUILT bundle (plugin/scripts/claude-mem-launcher.cjs) under Bun, the
@@ -99,9 +101,7 @@ describe('claude-mem launcher', () => {
     mkdirSync(scratchParentDirectory, { recursive: true });
   });
 
-  afterAll(() => {
-    rmSync(scratchParentDirectory, { recursive: true, force: true });
-  });
+  afterAll(() => removeTempDir(scratchParentDirectory));
 
   // #4719: the bash hooks exited before node/bun on these switches; the exec-form launcher must too.
   for (const [hookEvent, optOutVariable] of [
@@ -371,6 +371,21 @@ describe('claude-mem launcher', () => {
     expect(result.stderr).toBe('');
   });
 
+  it('honors the disabled plugin when settings.json starts with a UTF-8 BOM', () => {
+    const temporaryHome = makeTemporaryHome();
+    makeStubPluginRoot(cacheVersionRoot(temporaryHome, '13.12.0'));
+    writeFileSync(
+      path.join(temporaryHome, '.claude', 'settings.json'),
+      '\uFEFF' + JSON.stringify({ enabledPlugins: { 'claude-mem@thedotmack': false } }),
+    );
+
+    const result = runObservationHook({ temporaryHome });
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('');
+  });
+
   it('delivers stdin to worker-service.cjs byte for byte', () => {
     const temporaryHome = makeTemporaryHome();
     const environmentRoot = makeStubPluginRoot(path.join(temporaryHome, 'env-root'));
@@ -388,6 +403,39 @@ describe('claude-mem launcher', () => {
 
     expect(result.status).toBe(0);
     expect(parseStubWorkerOutput(result.stdout).stdin).toBe(stdinPayload);
+  });
+
+  it('runs SessionStart context before the host closes its input pipe', async () => {
+    const temporaryHome = makeTemporaryHome();
+    const pluginRoot = makeStubPluginRoot(path.join(temporaryHome, 'plugin'));
+    const child = spawn(process.execPath, [launcherBundlePath, 'hook', 'claude-code', 'context'], {
+      env: {
+        ...process.env,
+        BUN: process.execPath,
+        CLAUDE_CONFIG_DIR: temporaryHome,
+        CLAUDE_MEM_DATA_DIR: temporaryHome,
+        CLAUDE_PLUGIN_ROOT: pluginRoot,
+      },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const finished = once(child, 'close');
+    const output: Buffer[] = [];
+    child.stdout.on('data', (chunk: Buffer) => output.push(chunk));
+    child.stderr.resume();
+    const deadline = setTimeout(() => child.kill(), 3500);
+    try {
+      const payload = Buffer.from('{"hook_event_name":"SessionStart","message":"🧠"}');
+      const split = payload.indexOf(Buffer.from('🧠')) + 2;
+      child.stdin.write(payload.subarray(0, split));
+      child.stdin.write(payload.subarray(split));
+
+      expect(await finished).toEqual([0, null]);
+      expect(parseStubWorkerOutput(Buffer.concat(output).toString('utf8')).stdin).toBe(payload.toString('utf8'));
+    } finally {
+      clearTimeout(deadline);
+      child.stdin.destroy();
+    }
   });
 
   it('propagates a failed message acknowledgment, including when the plugin is missing', () => {
@@ -418,7 +466,7 @@ describe('claude-mem launcher', () => {
     }
   });
 
-  it('reports an empty stdin payload, drops CAPTURE_BROKEN and skips the worker (#2188)', () => {
+  it('reports an empty stdin payload, logs it to runner-errors.log and skips the worker (#2188)', () => {
     const temporaryHome = makeTemporaryHome();
     const environmentRoot = makeStubPluginRoot(path.join(temporaryHome, 'env-root'));
 
@@ -431,7 +479,8 @@ describe('claude-mem launcher', () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toBe('');
     expect(result.stderr).toContain('empty stdin payload received — issue #2188');
-    expect(readFileSync(path.join(temporaryHome, '.claude-mem', 'CAPTURE_BROKEN'), 'utf-8')).toContain('issue #2188');
+    expect(readFileSync(path.join(temporaryHome, '.claude-mem', 'logs', 'runner-errors.log'), 'utf-8')).toContain('issue #2188');
+    expect(existsSync(path.join(temporaryHome, '.claude-mem', 'CAPTURE_BROKEN'))).toBe(false);
   });
 
   it('records an empty stdin payload under a ~-relative CLAUDE_MEM_DATA_DIR in home, not the project', () => {
@@ -448,7 +497,7 @@ describe('claude-mem launcher', () => {
     });
 
     expect(result.status).toBe(0);
-    expect(readFileSync(path.join(temporaryHome, 'tilde-data', 'CAPTURE_BROKEN'), 'utf-8')).toContain('issue #2188');
+    expect(readFileSync(path.join(temporaryHome, 'tilde-data', 'logs', 'runner-errors.log'), 'utf-8')).toContain('issue #2188');
     expect(existsSync(path.join(project, '~'))).toBe(false);
   });
 

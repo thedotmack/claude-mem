@@ -117,6 +117,59 @@ describe('Plugin Distribution - Devin', () => {
     expect(launch).toContain('${CLAUDE_CONFIG_DIR:-$HOME/.claude}');
   });
 
+  it.skipIf(process.platform === 'win32')('launches all Devin cloud hooks and MCP with PATH, custom, or default Bun', () => {
+    const sandbox = mkdtempSync(path.join(tmpdir(), 'claude-mem-devin-launch-'));
+    try {
+      const home = path.join(sandbox, 'home');
+      const config = path.join(sandbox, 'claude config');
+      const pathBin = path.join(sandbox, 'path-bin');
+      const noBunBin = path.join(sandbox, 'no-bun-bin');
+      const custom = path.join(sandbox, 'custom bun');
+      const defaultBin = path.join(home, '.bun', 'bin');
+      const customBin = path.join(custom, 'bin');
+      for (const dir of [pathBin, noBunBin, customBin, defaultBin]) {
+        mkdirSync(dir, { recursive: true });
+      }
+      for (const dir of [pathBin, noBunBin]) {
+        writeFileSync(path.join(dir, 'sh'), '#!/bin/sh\nexec /bin/sh "$@"\n', { mode: 0o755 });
+      }
+      for (const dir of [pathBin, customBin, defaultBin]) {
+        writeFileSync(path.join(dir, 'bun'), '#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n', { mode: 0o755 });
+      }
+
+      const hooks = readJson('plugin/hooks.json');
+      const hookCommands = (Object.values(hooks) as any[][]).flatMap(rules =>
+        rules.flatMap(rule => rule.hooks.map((hook: any) => ({
+          command: '/bin/sh', args: ['-c', hook.command], script: 'worker-service.cjs',
+        }))),
+      );
+      const mcp = readJson('plugin/devin.mcp.json').mcpServers['claude-mem'];
+      const launches = [...hookCommands, { ...mcp, script: 'mcp-server.cjs' }];
+      const scenarios = [
+        { bin: pathBin, custom, expected: path.join(pathBin, 'bun') },
+        { bin: noBunBin, custom, expected: path.join(customBin, 'bun') },
+        { bin: noBunBin, custom: path.join(sandbox, 'missing'), expected: path.join(defaultBin, 'bun') },
+        { bin: noBunBin, custom: '', expected: path.join(defaultBin, 'bun') },
+      ];
+
+      for (const scenario of scenarios) {
+        for (const launch of launches) {
+          const result = spawnSync(launch.command, launch.args, {
+            env: { HOME: home, CLAUDE_CONFIG_DIR: config, PATH: scenario.bin, BUN_INSTALL: scenario.custom },
+            encoding: 'utf-8',
+            timeout: 5000,
+          });
+          expect(result.status, result.stderr).toBe(0);
+          const [bun, script] = result.stdout.trim().split('\n');
+          expect(bun).toBe(scenario.expected);
+          expect(script).toBe(path.join(config, 'plugins/marketplaces/thedotmack/plugin/scripts', launch.script));
+        }
+      }
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it('routes every Devin lifecycle hook to the devin adapter of the installed worker', () => {
     const hooks = readJson('plugin/hooks.json');
     const commands: Record<string, string[]> = {};
@@ -253,13 +306,35 @@ describe('Plugin Distribution - Codex Marketplace', () => {
 });
 
 describe('Plugin Distribution - Cursor Marketplace', () => {
-  it('ships independent Cursor and Grok Bot marketplace entries', () => {
+  it('ships independent Cursor capture, Grok Bot and cloud memory entries', () => {
     const marketplace = readJson('.cursor-plugin/marketplace.json');
     expect(marketplace.owner.name).toBe('Alex Newman');
     expect(marketplace.plugins.map((plugin: any) => plugin.name)).toEqual([
       'claude-mem-cursor',
       'claude-mem-grok-bot',
+      'claude-mem-cloud',
     ]);
+  });
+
+  it('connects the branded cloud plugin directly to the hosted OAuth server', () => {
+    const marketplace = readJson('.cursor-plugin/marketplace.json');
+    const entry = marketplace.plugins.find((plugin: { name: string }) => plugin.name === 'claude-mem-cloud');
+    const manifest = readJson(path.join(entry.source, '.cursor-plugin/plugin.json'));
+
+    expect(manifest).toMatchObject({
+      name: entry.name,
+      displayName: 'Claude-Mem',
+      publisher: 'CMEM, Inc.',
+    });
+    const logo = readFileSync(path.join(projectRoot, entry.source, manifest.logo));
+    // Cursor's publisher form takes a square PNG or SVG. Inspect the PNG signature and IHDR dimensions.
+    expect(logo.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect([logo.readUInt32BE(16), logo.readUInt32BE(20)]).toEqual([512, 512]);
+    expect(readJson(path.join(entry.source, manifest.mcpServers))).toEqual({
+      mcpServers: { 'Claude-Mem': { url: 'https://cmem.ai/api/mcp' } },
+    });
+    expect(manifest.hooks).toBeUndefined();
+    expect(manifest.variables).toBeUndefined();
   });
 
   it('wires Cursor hooks through the npx hook entrypoint', () => {
@@ -467,6 +542,11 @@ describe('Plugin Distribution - Non-blocking bookkeeping hooks (#3206)', () => {
     // start, context, and the ensure-launcher self-heal.
     expect(sessionStart).toHaveLength(3);
     expect(parsed.hooks.SessionStart[1].matcher).toBe('startup|clear|compact');
+    // #4969: /plugin update + /reload-plugins does not fire startup, so the
+    // self-heal must also run on resume/clear/compact to place a missing launcher.
+    const ensureEntry = parsed.hooks.SessionStart.find((entry: any) =>
+      entry.hooks.some((hook: any) => hook.command === 'node' && String(hook.args?.[0]).endsWith('ensure-launcher.cjs')));
+    expect(ensureEntry.matcher.split('|').sort()).toEqual(['clear', 'compact', 'resume', 'startup']);
     // `start` only prints a status envelope, and the context hook lazily
     // spawns the worker itself, so session start need not wait for it.
     expect(workerStart.async).toBe(true);

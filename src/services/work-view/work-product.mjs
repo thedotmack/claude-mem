@@ -41,7 +41,12 @@ const LEGACY_KINDS = { docs_url: 'documentation', documentation_url: 'documentat
 const MAX_TITLE = 140;
 const short = (value) => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-  return text ? text.length > MAX_TITLE ? `${text.slice(0, MAX_TITLE - 1).trimEnd()}…` : text : null;
+  if (!text) return null;
+  // Count and cut whole code points, as deliverables.ts cuts a bucket name: a
+  // UTF-16 length counts an astral character twice, and a cut between its two
+  // units stores half of one (a lone surrogate) as the last thing in the title.
+  const codePoints = [...text];
+  return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join('').trimEnd()}…` : text;
 };
 
 export function safeWebUrl(value) {
@@ -97,9 +102,14 @@ function urlsIn(value, found = []) {
 }
 
 // A command runs a git subcommand itself only at the start of a shell
-// statement (`git`, `rtk git`, `/usr/bin/git`, with any -C/-c options). A
+// statement (`git`, `rtk git`, `/usr/bin/git`, with known global options). A
 // command that only mentions it (a search, a quoted string) made nothing.
-const GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+`;
+const GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
+const GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks`
+  + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}`
+  // A shell may quote the entire --option=value word when a path has spaces.
+  + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
+const GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
 const gitPattern = (subcommand, flags = '') => new RegExp(GIT_PREFIX + subcommand, flags);
 // Git's successful push output removes SSH usernames (for example, `To github.com:owner/repo.git`).
 // Accept those recorded spellings as well as configured remotes and GitHub's documented SSH-over-443 endpoint.
@@ -402,6 +412,9 @@ export function productsFromToolUse(call) {
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
+  // Failed tool envelopes can still carry a target or recovery URL. Keep the
+  // captured failure as evidence without treating its link as published work.
+  if (response.isError === true || response.is_error === true) return [];
   // An Artifact call that lists, reads or describes types publishes nothing.
   if (call.tool_name === 'Artifact' && (input.action ?? 'publish') !== 'publish') return [];
   if (call.tool_name === 'Artifact' && input.asset) return [];

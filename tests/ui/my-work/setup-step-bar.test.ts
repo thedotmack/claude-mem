@@ -149,10 +149,12 @@ describe('setup bottom row Back', () => {
 });
 
 describe('setup scan bottom row', () => {
-  it('offers nothing to press forward while the scan runs: the page moves on by itself when it finishes', () => {
+  it('offers no forward action while the scan reads: the page moves on by itself when it finishes', () => {
     const running = app.renderScan('reading', { back: { onBack: () => {}, waitsFor: 'scan' } });
     expect(navyButtons(running)).toEqual([]);
     expect(running).not.toContain('Continue');
+    // At 98% the outline Continue is the one way on (scan-screen tests it); the filled action stays the consent one.
+    expect(navyButtons(app.renderScan('organizing')).join('')).not.toContain('primary');
     // The done state, seen only on the way Back from the Reveal, has its Continue.
     expect(navyButtons(app.renderScan('done')).join('')).toContain('primary');
     expect(app.renderScan('done')).toContain('Continue');
@@ -213,6 +215,19 @@ describe('setup checkout', () => {
     expect(html).not.toContain('$30');
   });
 
+  it('keeps an independent monthly trial available without a device code', () => {
+    const setupFlowId = '11111111-1111-4111-8111-111111111111';
+    for (const [checkout, installerStopped] of [[null, false], [{ state: 'failed', error: 'Device service unavailable' }, true]] as const) {
+      const html = app.renderCheckout(checkout, false, { installerStopped, setupFlowId });
+      expect(html).toMatch(/<a class="primary" href="https:\/\/cmem\.ai\/cloud-sync\/start[^"]*"[^>]*>Start your free trial/);
+      expect(html).toContain('https://cmem.ai/cloud-sync/start?offer=cloud_sync_monthly&amp;flow=account_first&amp;trial_entry=installer_terminal&amp;setup_flow_id=' + setupFlowId);
+    }
+    expect(app.renderCheckout({ state: 'paid', error: null }, false)).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { cloudSyncOffer: 'cloud_sync_annual' })).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { legacyHosted: true })).not.toContain('flow=account_first');
+    expect(app.renderCheckout(null, false, { setupFlowId: 'invalid' })).not.toContain('setup_flow_id=');
+  });
+
   it('discloses the annual charge now and keeps saved bundled choices compatible', () => {
     const annual = app.renderCheckout(null, false, { cloudSyncOffer: 'cloud_sync_annual' });
     expect(annual).toContain('Due today</dt><dd>$99');
@@ -241,7 +256,7 @@ describe('setup checkout', () => {
     expect(buttons(app.renderCheckout({ state: 'waiting', error: null }, false))).toContain('Reopen Cloud Sync setup');
     const fresh = app.renderCheckout(null, false);
     expect(fresh).not.toContain('Waiting for this device to connect…');
-    expect(buttons(fresh)).toContain('Open Cloud Sync setup');
+    expect(buttons(fresh)).toContain('Connect your device');
   });
 
   it('shows the device code cmem.ai asks for beside the wait, with a way to copy it, only while checkout waits', () => {
@@ -339,7 +354,7 @@ describe('setup tool marks', () => {
     ['openclaw', 'OpenClaw'], ['windsurf', 'Windsurf'], ['t3code', 'T3 Code'], ['kimi', 'Kimi Code'], ['devin', 'Devin CLI / Desktop'],
     ['cursor', 'Cursor'], ['grok-bot', 'Grok Bot'], ['copilot-cli', 'Copilot CLI'], ['copilot-vscode', 'Copilot in VS Code'], ['omp', 'OMP'], ['hermes', 'Hermes Agent'], ['pi', 'Pi'],
     ['dsh', 'DeepSeek Harness'], ['goose', 'Goose'], ['roo-code', 'Roo Code'], ['warp', 'Warp'], ['zed', 'Zed'],
-    ['zcode', 'ZCode'],
+    ['zcode', 'ZCode'], ['kiro', 'Kiro'], ['mcode', 'MiniMax Code'], ['muse-code', 'Muse Code'], ['atomcode', 'AtomCode'],
   ];
   const SAME_TOOL = [['codex', 'codex-cli'], ['antigravity', 'antigravity-cli']];
   const mark = (id: string, name: string) => app.renderMark(id, name).replace(/data:[^"]+/, (uri: string) => `image:${uri.length}:${uri.slice(-24)}`);
@@ -453,10 +468,37 @@ describe('setup import Stop (E9)', () => {
   });
 
   it('words a failed run as a failure, not as the person\'s own Stop', () => {
-    const failed = panel(app.renderHistoryPanel({ ...running, state: 'failed', error: 'cmem.ai refused the import (HTTP 503).' }));
+    const failed = panel(app.renderHistoryPanel({ ...running, state: 'failed', error: 'cmem.ai refused the import (HTTP 503).', errorStatus: 503 }));
     expect(failed).toContain('The import couldn’t finish.');
+    expect(failed).toContain('Try adding your saved memories again. Your account keeps each memory once.');
+    expect(failed).not.toContain('https://cmem.ai/account');
     expect(failed).toContain('role="alert"');
     expect(failed).not.toMatch(/stop/i);
+  });
+
+  it('shows a 402/403 plan refusal with the server message and account link instead of retry advice', () => {
+    const expired = panel(app.renderHistoryPanel({
+      ...running,
+      state: 'failed',
+      error: 'cmem.ai refused the import (HTTP 402: Your CMEM Pro subscription has ended.).',
+      errorStatus: 402,
+      errorMessage: 'Your CMEM Pro subscription has ended.',
+    }));
+    expect(expired).toContain('The import couldn’t finish.');
+    expect(expired).toContain('Your CMEM account’s plan doesn’t include importing saved memories: Your CMEM Pro subscription has ended.');
+    expect(expired).toContain('href="https://cmem.ai/account"');
+    expect(expired).toContain('Open CMEM account');
+    expect(expired).not.toContain('Try adding your saved memories again');
+
+    const forbidden = panel(app.renderHistoryPanel({
+      ...running,
+      state: 'failed',
+      error: 'cmem.ai refused the import (HTTP 403).',
+      errorStatus: 403,
+    }));
+    expect(forbidden).toContain('Your CMEM account’s plan doesn’t include importing saved memories.');
+    expect(forbidden).toContain('href="https://cmem.ai/account"');
+    expect(forbidden).not.toContain('Try adding your saved memories again');
   });
 
   it('words every run state the page can show, from the one definition', () => {

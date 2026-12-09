@@ -8,9 +8,12 @@ import { fileURLToPath } from 'url';
 
 const IS_WINDOWS = process.platform === 'win32';
 const VERSION_CHECK_LOG_PREFIX = '[version-check]';
-// Optional dependencies are the server's embedder, which `npx claude-mem
-// server start` installs where a server runs (scripts/build-hooks.js).
-const BUN_INSTALL_ARGS = Object.freeze(['install', '--production', '--omit=optional']);
+// Install only the plugin workspace. The ~300 MB server embedder lives in the
+// plugin/server-runtime workspace, which `npx claude-mem server start` installs
+// where a server runs. Never pass `--omit=optional`: it also drops sharp's
+// platform packages, so images could not be decoded (gh #6657). Mirrors
+// installPluginDependencies in src/npx-cli/install/setup-runtime.ts.
+const BUN_INSTALL_ARGS = Object.freeze(['install', '--production', '--filter', 'claude-mem-plugin']);
 const BUN_INSTALL_TIMEOUT_MS = 120_000;
 const NODE_MODULES_DIRNAME = 'node_modules';
 // zod ships its public API behind subpath exports that worker-service.cjs
@@ -289,10 +292,26 @@ function ensurePluginDependencies(pluginRoot) {
       // 120s needs an explicit completion line so users can distinguish a
       // hung install from one that finished silently (gh #2650 review).
       console.error(`${VERSION_CHECK_LOG_PREFIX} plugin dependencies installed successfully`);
+      warnIfImageDecoderCannotLoad(pluginRoot);
     } else {
       console.error(`${VERSION_CHECK_LOG_PREFIX} bun install exited 0 but dependencies are still missing: ${formatMissing(missingAfter)}; worker may crash with missing module errors`);
     }
     return missingAfter;
+  }
+}
+
+// sharp resolves even when its platform package is missing; only loading it
+// proves the native image decoder works. Mirrors the sharp load check in
+// verifyCriticalModules (src/npx-cli/install/setup-runtime.ts). A warning only:
+// the Setup hook must never block Claude Code startup.
+function warnIfImageDecoderCannotLoad(pluginRoot) {
+  try {
+    const pkg = JSON.parse(readFileSync(join(pluginRoot, 'package.json'), 'utf-8'));
+    if (!pkg || !pkg.dependencies || !pkg.dependencies.sharp) return;
+    createRequire(join(pluginRoot, 'package.json'))('sharp');
+  } catch (err) {
+    const reason = err && err.message ? String(err.message).split('\n')[0] : String(err);
+    console.error(`${VERSION_CHECK_LOG_PREFIX} sharp's native image decoder could not load (${reason}); image observations will be skipped - run: npx claude-mem@latest repair`);
   }
 }
 
