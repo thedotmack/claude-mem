@@ -32,4 +32,10 @@ describe('Codex config.toml keeps the rest of the line it rewrites', () => {
     expect(setTomlPluginEnabled(input, 'claude-mem@thedotmack', true))
       .toBe('plugins."claude-mem@thedotmack".enabled = true # pinned\n');
   });
+
+  it('keeps the comment and the line ending of a CRLF file', () => {
+    const input = '[features]\r\nhooks = false # see issue 1234\r\n';
+
+    expect(setTomlFeatureEnabled(input, 'hooks', true)).toBe('[features]\r\nhooks = true # see issue 1234\r\n');
+  });
 });

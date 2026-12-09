@@ -246,7 +246,8 @@ export function setTomlBooleanInTable(content: string, header: string, key: stri
     // of the line is often a trailing comment explaining why the flag was set.
     const raw = lines[assignment.index];
     const before = raw.slice(0, assignment.keyEnd);
-    const valueMatch = /^(\s*=\s*)(true|false)([^\r\n]*)$/.exec(raw.slice(assignment.keyEnd));
+    // Lines are split on \n, so a CRLF file leaves a \r at the end; keep it.
+    const valueMatch = /^(\s*=\s*)(true|false)([^\n]*)$/.exec(raw.slice(assignment.keyEnd));
     lines[assignment.index] = valueMatch
       ? `${before}${valueMatch[1]}${enabled ? 'true' : 'false'}${valueMatch[3]}`
       : `${before}= ${enabled ? 'true' : 'false'}`;
