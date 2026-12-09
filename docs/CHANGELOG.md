@@ -4,6 +4,44 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.3.2] - 2026-12-09
+
+## Critical fixes
+
+- **Shared My Work refreshes work again for multi-device Cloud Sync users** (#6953, thanks @xixi-box; reported by @ljishen in #6952). When two synced devices wrote different display copy or build story for the same record, the shared ledger marked it as a conflict that nothing could resolve, and then refused every later refresh that touched it, so `save_goals` failed on every device. Copy and story are machine-written, so these heads now resolve automatically and refreshes go through.
+- **Pi and DSH capture again when the data directory is set in `settings.json`** (#6942, thanks @xinxuxin). With `CLAUDE_MEM_DATA_DIR` set in `~/.claude-mem/settings.json`, the Pi and DSH helper read the local API token from the old directory, so a token-protected worker answered 401 and capture stopped. The helper, the request-progress CLI and the `save_goals` and agent-cost-report scripts now find the data directory the same way the worker does.
+- **A full-history export can no longer overwrite your archive with an empty one** (#6951, thanks @Afloat16). When the running worker was older than the CLI, a full-history export accepted the worker's unsupported-format reply, wrote an empty archive over the existing file and reported success. Every export now checks the reply and stops with "update the worker" before touching the file.
+
+## Also in this release
+
+### Fixes
+
+- The v79 database upgrade keeps the observation ID counter, so a memory saved after deleting your newest memories and upgrading no longer reuses a deleted memory's ID (#6975, @xinxuxin).
+- Agents now carry out the worker restart a claude-mem outage notice asks for, once per outage, and see the worker-unreachable notice too (#6946).
+- Search: page filter-only and Chroma-off mixed-kind text results as one list (#6906) and return one page of prompts when paging relevance search with an offset (#6937) (@xinxuxin); keep relevance pages stable across candidate windows (#6948, @Afloat16).
+- My Work: retain completed GitHub connector pull requests (#6969), include published products in request activity (#6970), recognize Git global options before product commands (#6971), exclude failed publisher calls from work products (#6972), load request owners for captured deliverables (#6973) and keep goal quote order across year boundaries (#6949) (@Afloat16).
+- Capture keeps tool uses on session-memory source files (#6938); imported worktree prompts stay in their project (#6941); `observer gaps` on the CLI rejects the same arguments as its HTTP route (#6939) (@xinxuxin).
+- OpenCode history import tells v1 from v2 (#6974, @GGGODLIN).
+- Chroma rebuilds stale watermarks when the fact mode changes without an existing collection (#6956, @liuyinchu).
+- Observer recovery context keeps UTF-8 characters whole (#6945, @Afloat16); legacy observer spool entries that are discarded are reported above DEBUG (#6954, @lumpen-mya).
+- Cursor `mcp.json` and the project registry are written atomically (#6958); Codex `config.toml` rewrites keep the rest of the line (#6960); a rule's evidence quote is cut on whole characters (#6965); the protocol payload cap is named in the units it counts (#6964) (@shuhuNB515).
+
+### Features
+
+- `claude-mem work-state recover --from opencode`: an explicit, dry-run-first workflow that restores lost `work_state_write` calls from an OpenCode database, with no inference or network calls (#6887, @maxmad64bis).
+- The Cursor plugin manifest includes the Claude-Mem Cloud OAuth connector (#6940).
+
+### Performance
+
+- Coverage scans no longer load response bodies (#6943), request projections index agent ownership (#6968), and matching image variant encodes are reused (#6944) (@Afloat16).
+
+### Docs and CI
+
+- Hermes One recall verification (#6966, @priy-anshugupta); the hook development guide matches the shared CLI (#6967, @wzxsdf).
+- The postinstall allowlist guard runs in every artifact build workflow (#6955, @DeryFerd).
+
+Thanks to every contributor in this release.
+
 ## [17.3.1] - 2026-12-08
 
 ## Critical fixes
