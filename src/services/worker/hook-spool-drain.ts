@@ -8,6 +8,33 @@ import { recordWorkStateInstruction, recordWorkStateMcp } from '../telemetry/wor
 import { isLiveObserverEvent, isExpiredObserverEvent } from '../../shared/observer-work-policy.js';
 
 const SAFETY_SWEEP_INTERVAL_MS = 30_000;
+// Rate bound for log noise: version-skewed hooks spool every tool call and the
+// safety sweep drains every 30 s (SAFETY_SWEEP_INTERVAL_MS), so an unthrottled
+// WARN would log on every drain. One line per 10 minutes keeps the skew visible
+// without flooding the log. The count is carried into the next WARN, never dropped.
+const LEGACY_DISCARD_WARN_INTERVAL_MS = 10 * 60_000;
+
+// Legacy observer entries are dropped on purpose, but a steady stream of them
+// means hooks older than this worker are still writing to the spool. Warn at
+// most once per interval, with the count since the last warning.
+let legacyDiscardsSinceWarn = 0;
+let lastLegacyDiscardWarnAt: number | null = null;
+
+function noteLegacyDiscards(count: number): void {
+  legacyDiscardsSinceWarn += count;
+  const now = Date.now();
+  if (lastLegacyDiscardWarnAt !== null && now - lastLegacyDiscardWarnAt < LEGACY_DISCARD_WARN_INTERVAL_MS) return;
+  logger.warn('HOOK', 'Discarded observer spool entries from older hooks without inference; if this keeps happening, the hooks and the worker are likely on different claude-mem versions (update the plugin, then restart your sessions)', {
+    discarded: legacyDiscardsSinceWarn,
+  });
+  legacyDiscardsSinceWarn = 0;
+  lastLegacyDiscardWarnAt = now;
+}
+
+export function resetLegacyDiscardWarningForTest(): void {
+  legacyDiscardsSinceWarn = 0;
+  lastLegacyDiscardWarnAt = null;
+}
 
 /**
  * Hand one spool entry to the SAME ingest function its HTTP route uses.
@@ -103,18 +130,23 @@ export function hookSpoolConsumedMarkers(store: SessionStore): HookSpoolConsumed
 }
 
 export async function drainHookSpool(spool: HookSpool = new HookSpool()): Promise<HookSpoolDrainResult> {
+  let discardedLegacy = 0;
   const result = await spool.drain((entry, markHandedOff) => {
     // Compatibility cleanup only. Before this change hooks persisted these
     // inputs; replaying them now would restart a paid observer backlog.
     if (isLiveObserverEvent(entry.kind)) {
       logger.debug('HOOK', 'Discarded legacy observer spool entry without inference', { kind: entry.kind });
+      discardedLegacy++;
       return true;
     }
     return ingestHookSpoolEntry(entry, markHandedOff);
   }, hookSpoolConsumedMarkers(requireIngestContext().dbManager.getSessionStore()));
   if (result.drained > 0 || result.quarantined > 0 || result.expired > 0) {
-    logger.info('HOOK', 'Drained hook spool', { ...result });
+    // `drained` includes the discarded entries; report them separately so the
+    // line doesn't read as a normal hand-off.
+    logger.info('HOOK', 'Drained hook spool', discardedLegacy > 0 ? { ...result, discardedLegacy } : { ...result });
   }
+  if (discardedLegacy > 0) noteLegacyDiscards(discardedLegacy);
   return result;
 }
 
