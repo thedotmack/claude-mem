@@ -756,9 +756,14 @@ function renderLastKnownFailureNote(
  * and then tells the user; the owner wants the action taken, not a link handed
  * over. The worker never restarts itself: an agent reading this at session
  * start does it. One restart per outage is the bound: once the worker now
- * running started after the outage began and the observer failed again since
- * (`workerStartedAtMs`), a restart has already been tried, so the warning sends
- * the agent to doctor instead of into a restart per session.
+ * running started after the outage began (`workerStartedAtMs`), a restart has
+ * already run, so the warning never asks for another. Observer health is
+ * file-backed and stays unhealthy until the observer next runs, so every
+ * session that starts in the window right after a restart still sees this
+ * warning; asking each of them to restart would kill the other sessions'
+ * in-flight observer work. If the observer has failed again since that start,
+ * the restart did not clear it and the warning sends the agent to doctor;
+ * otherwise it says to wait for the next save.
  */
 export function renderObserverHealthWarning(
   state: ObserverHealthState,
@@ -920,12 +925,13 @@ export function renderObserverHealthWarning(
     ].join('\n');
   }
 
-  // The worker now running started after this outage began, and the observer
-  // failed again after it started: a restart already ran and did not clear it.
-  const restartAlreadyTriedAtMs = workerStartedAtMs !== null && since !== null
-    && workerStartedAtMs > since && (state.lastErrorAt ?? 0) > workerStartedAtMs
+  // The worker now running started after this outage began: a restart already
+  // ran during it. Whether the observer has failed again since tells a restart
+  // that did not clear the outage from one the observer has not tested yet.
+  const restartedDuringOutageAtMs = workerStartedAtMs !== null && since !== null && workerStartedAtMs > since
     ? workerStartedAtMs
     : null;
+  const failedSinceRestart = restartedDuringOutageAtMs !== null && (state.lastErrorAt ?? 0) > restartedDuringOutageAtMs;
   // A classified error already says what to do; the generic settings.json
   // remedy is wrong for e.g. Pro users whose allowance ran out.
   const settingsRemedyLines = action ? [] : [
@@ -941,14 +947,22 @@ export function renderObserverHealthWarning(
     '',
     "Until it's fixed, nothing from this session — or any other — will be remembered.",
     '',
-    ...(restartAlreadyTriedAtMs !== null ? [
-      `The memory worker was restarted at ${new Date(restartAlreadyTriedAtMs).toISOString()} and it is still failing,`,
+    ...(restartedDuringOutageAtMs !== null && failedSinceRestart ? [
+      `The memory worker was restarted at ${new Date(restartedDuringOutageAtMs).toISOString()} and it is still failing,`,
       'so another restart will not clear it. Run: npx claude-mem doctor',
       ...settingsRemedyLines,
       '',
       '(Assistant: do NOT restart the worker again. Run `npx claude-mem doctor` yourself, then',
       'at the very start of your first reply tell the user about this outage, quoting the',
       'error above and what doctor found.)',
+    ] : restartedDuringOutageAtMs !== null ? [
+      `The memory worker was restarted at ${new Date(restartedDuringOutageAtMs).toISOString()}, and the observer has not`,
+      'failed since. Memory resumes with the next save if the restart cleared it.',
+      'If the next save fails too, run: npx claude-mem doctor',
+      '',
+      '(Assistant: do NOT restart the worker again; it was already restarted during this outage.',
+      'At the very start of your first reply, tell the user about this outage, quoting the error',
+      'above, and say the worker was already restarted and memory should resume with the next save.)',
     ] : [
       'Restarting the memory worker clears almost every outage. Do one of these:',
       `  Click to restart:  ${workerRestartUrl()}`,

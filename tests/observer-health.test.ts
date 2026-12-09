@@ -728,11 +728,20 @@ describe('renderObserverHealthWarning', () => {
     expect(instruction).toContain('restart the memory worker yourself right now');
   });
 
-  it('still tells the assistant to restart when a restart ran but nothing has failed since it', () => {
+  it('does not ask for another restart when the worker was restarted during the outage and nothing has failed since', () => {
+    // Health stays unhealthy until the observer next runs, so every session that
+    // starts right after a restart sees this; another restart would kill the
+    // other sessions' in-flight observer work.
     const state = unhealthyState();
     const restartedAfterLastFailure = state.lastErrorAt! + 1_000;
+    expect(restartedAfterLastFailure).toBeGreaterThan(state.failingSinceAt!);
     const instruction = renderObserverHealthWarning(state, restartedAfterLastFailure + 1, restartedAfterLastFailure);
-    expect(instruction).toContain('restart the memory worker yourself right now');
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(instruction).toContain(`restarted at ${new Date(restartedAfterLastFailure).toISOString()}, and the observer has not`);
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).not.toContain('restart the memory worker yourself');
+    expect(instruction).not.toContain('npx claude-mem restart');
+    expect(instruction).not.toContain(workerRestartUrl());
   });
 
   it('sends the assistant to doctor, not another restart, once a restart during this outage did not clear it', () => {
