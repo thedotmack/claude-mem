@@ -8,9 +8,9 @@ Connect Hermes One to Claude-Mem's MCP tools to find earlier project decisions a
 
 This guide covers the community [Hermes One / Hermes Desktop app](https://github.com/fathah/hermes-desktop#readme). It does not establish compatibility with the separate Nous Desktop product.
 
-## Verified scope
+## Verification
 
-| Component | Tested configuration |
+| Component | Configuration reported in the 17 November guide |
 | --- | --- |
 | Desktop | Hermes One 0.7.8, Windows x64 |
 | Agent backend | Hermes Agent 0.23.1, commit `3b421578588243f920886e6fe79a6faa87ea026e` |
@@ -18,7 +18,9 @@ This guide covers the community [Hermes One / Hermes Desktop app](https://github
 | Claude-Mem | 15.19.0, local worker and built MCP bundle |
 | Model connection | Hermes `openai-codex` OAuth, `gpt-6.1-sol`, default Hermes runtime |
 
-Verified on 17 November 2026: in a fresh normal Desktop chat, `save_memory` without a project argument saved a note in the configured checkout. Project-filtered `search` and `get_observations` retrieved a previously saved fact, a search scoped to a second project returned no match, and the turn completed with its final response. The tested model was available to that account; use a model your account supports.
+The original guide reported a 17 November 2026 Desktop run covering explicit save, project-scoped recall, and a search under a second project. The [MCP-only installer pull request](https://github.com/thedotmack/claude-mem/pull/6284) separately recorded those checks from Claude Code and listed a Desktop chat turn as unverified.
+
+On 9 December 2026, a fresh Hermes One 0.7.9 chat on Windows x64 retrieved a seeded observation using `get_observations` and returned the exact value from the tool result. This run used Hermes Agent 0.23.1, Python 3.14.10, and the Claude-Mem 17.3.1 worker and MCP bundle. It used a local Qwen3 1.7B model through an Ollama test adapter that forwarded model-generated tool calls to Hermes. The observation was saved through the worker before the chat.
 
 <Info>
 This connection provides on-demand recall and explicit save. It does not enable automatic capture, automatic session-start context, or mirroring of Desktop's native memory-editor saves.
