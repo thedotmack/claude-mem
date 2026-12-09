@@ -116,12 +116,17 @@ export function readAgentRecords(database, { observationLimit = 300, summaryLimi
   const grouped = Object.keys(ledger?.groups?.conversations ?? {}).flatMap((key) => {
     try { const parsed = JSON.parse(key); return parsed?.[0] === 'conversation' && parsed.length === 3 ? [[parsed[1], parsed[2]]] : []; } catch { return []; }
   });
-  const groupedSessions = [];
-  for (let index = 0; index < grouped.length; index += 400) {
-    const chunk = grouped.slice(index, index + 400);
-    groupedSessions.push(...safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`, chunk.flat()));
+  // A saved bucket copy is evidence for its request even when the owner's
+  // prompts fall outside the recent-ask window. Load its native session just
+  // as tool/observation products do, retaining the platform in the identity.
+  const linked = [...new Map([...grouped, ...productDeliverables.map(row => [row.platform_source, row.content_session_id])]
+    .map(pair => [JSON.stringify(pair), pair])).values()];
+  const linkedSessions = [];
+  for (let index = 0; index < linked.length; index += 400) {
+    const chunk = linked.slice(index, index + 400);
+    linkedSessions.push(...safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`, chunk.flat()));
   }
-  for (const session of [...recentAsks, ...groupedSessions]) if (!loaded.has(session.id)) loaded.set(session.id, session);
+  for (const session of [...recentAsks, ...linkedSessions]) if (!loaded.has(session.id)) loaded.set(session.id, session);
   // A session started from an agent scratch folder takes the repo its tool calls touched.
   const sessions = withDerivedProjects(database, [...loaded.values()]);
   const sessionIds = sessions.map((session) => session.id);
