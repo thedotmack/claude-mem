@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { canonicalJson, compareCanonicalDecimals, incrementCanonicalDecimal, sha256Base64Url } from '../sync/CanonicalContent.js';
 import { SHARED_WORK_MAX_UPDATES, sharedIdentity, sharedWriter, sharedValueHash, sharedEntryRef,
-  sharedRecordKey, createSharedEntry, createSharedBatch, parseSharedRow, isSharedWorkList, sharedWorkListSql } from './shared-records.mjs';
+  sharedRecordKey, sharedKindResolvesConflict, createSharedEntry, createSharedBatch, parseSharedRow, isSharedWorkList, sharedWorkListSql } from './shared-records.mjs';
 import { assertSharedMetadataRedactionSafe, readSharedRedactionReceipts, redactSharedValue, sharedReviewCardRepairClock } from './shared-redaction.mjs';
 import { isReviewStackImagePart } from './review-stack-schema.js';
 import { isReviewStackKind } from '../../shared/review-stack.js';
@@ -311,7 +311,7 @@ function foldSharedRows(items, context, includeHistory, values, previousValues =
     const current = recordOf(latest);
     heads.set(identity, sameRevision.map(recordOf));
     if (history && latest.kind === 'group') history.set(identity, entries.map(recordOf));
-    if (new Set(sameRevision.map(entry => entry.hash)).size > 1) {
+    if (new Set(sameRevision.map(entry => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({ kind: latest.kind, key: latest.key, revision: latest.revision,
         writers: [...new Set(sameRevision.map(entry => entry.writer))].sort() });
     }

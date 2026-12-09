@@ -6,7 +6,7 @@ import { activitySignature, buildAgentView, readAgentRecords } from './agent-vie
 import { reduceWorkState } from './work-state-reduce.mjs';
 import { buildSharedProjectionUpdates, applySharedProjection, decorateSharedView, isSharedProjectionValue } from './shared-projection.mjs';
 import { createSharedRecordReader, publishSharedRecords } from './shared-record-store.mjs';
-import { SHARED_WORK_MAX_UPDATES, sharedRecordKey, sharedValueHash, sharedWorkListSql } from './shared-records.mjs';
+import { SHARED_WORK_MAX_UPDATES, sharedRecordKey, sharedValueHash, sharedWorkListSql, sharedKindResolvesConflict } from './shared-records.mjs';
 import { canonicalJson } from '../sync/CanonicalContent.js';
 import { redactJsonStrings } from '../../utils/redaction.js';
 import { isTransientSqliteBusy } from '../worker/db-init-retry.js';
@@ -280,20 +280,24 @@ export class SharedLedgerAdapter {
         const key = sharedRecordKey(update.kind, update.key);
         if (resolving.size && update.kind === 'group' && !resolving.has(key)) return [];
         const existing = shared.records.get(key);
-        if (conflicted.has(key) && !resolving.has(key)) {
+        // A machine-written kind owns no decision to preserve: the next complete value supersedes both heads.
+        const autoResolve = sharedKindResolvesConflict(update.kind);
+        if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
           throw new Error('Shared My Work has a conflicting decision; retained the local file');
         }
-        return [{ ...update, expectedHash: resolving.has(key) ? existing?.hash ?? null : prior.bases[key] ?? null }];
+        return [{ ...update, expectedHash: resolving.has(key) || autoResolve ? existing?.hash ?? null : prior.bases[key] ?? null }];
       });
       for (const key of new Set([...prior.keys, ...resolving])) if (!nextKeys.has(key)) {
         const existing = shared.records.get(key);
         if (existing) {
           if (resolving.size && existing.kind === 'group' && !resolving.has(key)) continue;
-          if (conflicted.has(key) && !resolving.has(key)) {
+          // Deleting a machine-written record is a later complete value too.
+          const autoResolve = sharedKindResolvesConflict(existing.kind);
+          if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
             if (existing.deleted) continue;
             throw new Error('Shared My Work has a conflicting decision; retained the local file');
           }
-          changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) ? existing.hash : prior.bases[key] ?? null });
+          changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) || autoResolve ? existing.hash : prior.bases[key] ?? null });
         }
       }
       // A first encounter with a materialized equal value is safe; a different
