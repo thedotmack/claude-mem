@@ -218,11 +218,14 @@ const PROTOCOL_ONLY_REGEX = new RegExp(
   `^\\s*<(${PROTOCOL_ONLY_TAGS.join('|')})\\b[^>]*>(?:(?!<\\1\\b|</\\1\\b)[\\s\\S])*</\\1>\\s*$`,
 );
 
+// The cap bounds the work PROTOCOL_ONLY_REGEX does, and it is stated in bytes
+// because that is what the payload costs to hold. `text.length` counts UTF-16
+// code units, so a 256 KB cap let 768 KB of CJK through; measure the bytes.
 const MAX_PROTOCOL_PAYLOAD_BYTES = 256 * 1024;
 
 export function isInternalProtocolPayload(text: string): boolean {
   if (!text) return false;
-  if (text.length > MAX_PROTOCOL_PAYLOAD_BYTES) return false;
+  if (Buffer.byteLength(text, 'utf8') > MAX_PROTOCOL_PAYLOAD_BYTES) return false;
   return PROTOCOL_ONLY_REGEX.test(text);
 }
 
