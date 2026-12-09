@@ -242,7 +242,15 @@ export function setTomlBooleanInTable(content: string, header: string, key: stri
   if (assignment) {
     // Preserve a dotted key's parent path; appending a second table would
     // redefine the same key and make an otherwise valid config unreadable.
-    lines[assignment.index] = `${lines[assignment.index].slice(0, assignment.keyEnd)}= ${enabled ? 'true' : 'false'}`;
+    // Keep what follows the value too: config.toml is hand-edited, so the rest
+    // of the line is often a trailing comment explaining why the flag was set.
+    const raw = lines[assignment.index];
+    const before = raw.slice(0, assignment.keyEnd);
+    // Lines are split on \n, so a CRLF file leaves a \r at the end; keep it.
+    const valueMatch = /^(\s*=\s*)(true|false)([^\n]*)$/.exec(raw.slice(assignment.keyEnd));
+    lines[assignment.index] = valueMatch
+      ? `${before}${valueMatch[1]}${enabled ? 'true' : 'false'}${valueMatch[3]}`
+      : `${before}= ${enabled ? 'true' : 'false'}`;
     return lines.join('\n');
   }
   const tableKey = tomlTableKey(header);

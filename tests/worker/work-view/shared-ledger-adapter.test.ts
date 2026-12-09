@@ -246,6 +246,31 @@ test('overlapping groups expose a membership conflict and cannot be silently rew
   expect(count(f)).toBe(before);
 });
 
+test('a later story write resolves concurrent machine-written heads instead of being refused', () => {
+  const a = fixture('device-a'), b = fixture('device-b');
+  a.adapter.saveFile('story.json', { narrative: 'Story from device A', preferences: [] });
+  b.adapter.saveFile('story.json', { narrative: 'Story from device B', preferences: [] });
+  replicate(b, a);
+  // device-b sorts after device-a, so its head is displayed while this device's base is still device-a's hash.
+  expect(state(a).records.get(sharedRecordKey('story', 'current'))?.value).toMatchObject({ narrative: 'Story from device B' });
+  expect(() => a.adapter.saveFile('story.json', { narrative: 'Story after the next refresh', preferences: [] })).not.toThrow();
+  expect(state(a).records.get(sharedRecordKey('story', 'current'))?.value).toMatchObject({ narrative: 'Story after the next refresh' });
+  expect(state(a).diagnostics.conflicts).toEqual([]);
+});
+
+test('a later display-copy write resolves concurrent machine-written heads instead of being refused', () => {
+  const a = fixture('device-a'), b = fixture('device-b');
+  const entry = (title: string) => ({ fingerprint: 'a'.repeat(64),
+    copy: { title, summary: 'Recorded work appears together.', next: '', workstreams: [] }, generatedAt: 0 });
+  a.adapter.publish([{ kind: 'copy', key: 'overall-request', value: entry('First wording') }]);
+  b.adapter.publish([{ kind: 'copy', key: 'overall-request', value: entry('Second wording') }]);
+  replicate(b, a);
+  expect(state(a).records.get(sharedRecordKey('copy', 'overall-request'))?.value).toMatchObject({ copy: { title: 'Second wording' } });
+  expect(() => a.adapter.publish([{ kind: 'copy', key: 'overall-request', value: entry('Refreshed wording') }])).not.toThrow();
+  expect(state(a).records.get(sharedRecordKey('copy', 'overall-request'))?.value).toMatchObject({ copy: { title: 'Refreshed wording' } });
+  expect(state(a).diagnostics.conflicts).toEqual([]);
+});
+
 test('external Python-style JSON changes import once, and deleting a known local group writes a tombstone', () => {
   const f = fixture();
   writeFileSync(join(f.directory, 'request-groups.json'), JSON.stringify(groups('a')));

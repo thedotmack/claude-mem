@@ -22,7 +22,15 @@ export const ruleTaskName = (ruleId) => `${RULE_TASK_PREFIX}${ruleId}`;
 const text = (value) => typeof value === 'string' ? value.trim() : '';
 const count = (value) => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
-const shortQuote = (quote) => quote.length > MAX_QUOTE_CHARS ? `${quote.slice(0, MAX_QUOTE_CHARS - 1)}…` : quote;
+const shortQuote = (quote) => {
+  if (quote.length <= MAX_QUOTE_CHARS) return quote;
+  // Step back one code unit when the cut would split a surrogate pair: the
+  // quote is stored in a work-state row and syncs, and half an emoji is not a
+  // character. request-groups.mjs and work-product.mjs cut the same way.
+  let end = MAX_QUOTE_CHARS - 1;
+  if (/[\uD800-\uDBFF]/.test(quote[end - 1]) && /[\uDC00-\uDFFF]/.test(quote[end])) end -= 1;
+  return `${quote.slice(0, end)}…`;
+};
 
 /** "YYYY-MM-DD HH:MM | quote" lines, the same format owner-goals uses for evidence. */
 export function quoteLines(quotes) {
