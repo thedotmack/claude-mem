@@ -32,7 +32,6 @@
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { conversationKey, copiesOpeningAsk, FOCUS_ASK_CHARS, isConversationKey, isHumanActionRequest, originalFor, placeholderTitleFromAsk, requestText } from './request-projection.mjs';
 import { GOAL_KINDS, goalKindOf, OWNER_GOALS_LIST } from './owner-goals.mjs';
@@ -45,8 +44,9 @@ import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
 import { buildRules, MY_RULES_LIST } from './my-rules.mjs';
 import { PROGRESS_STATES } from './progress-states.mjs';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { resolveDataDir } from '../../shared/data-dir.js';
 
-const DATA_DIR = process.env.CLAUDE_MEM_DATA_DIR || join(homedir(), '.claude-mem');
+const DATA_DIR = resolveDataDir();
 export const LEDGER_DIR = join(DATA_DIR, 'work-view');
 /** Hook-recorded prompts the setup scan judged agent-written; they never become asks. */
 export const AGENT_WRITTEN_PROMPTS_FILE = 'agent-written-prompts.json';

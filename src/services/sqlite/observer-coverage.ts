@@ -85,7 +85,7 @@ interface RawToolUseRow {
   platform_source: string | null;
   tool_name: string;
   tool_input: string | null;
-  tool_response: string | null;
+  has_tool_response: number;
   prompt_number: number | null;
   agent_id: string | null;
   agent_type: string | null;
@@ -241,7 +241,7 @@ function classifyRow(
   }
 
   // Deterministic source_incomplete: missing tool_use_id OR missing both payloads.
-  if (!toolUseId || (!row.tool_input && !row.tool_response)) {
+  if (!toolUseId || (!row.tool_input && !row.has_tool_response)) {
     return 'source_incomplete';
   }
 
@@ -313,7 +313,8 @@ export function inspectSessionObserverCoverage(
   const sql = hasSdkSessions
     ? `
       SELECT t.id, t.tool_use_id, t.content_session_id, t.session_db_id, t.project,
-             t.platform_source, t.tool_name, t.tool_input, t.tool_response,
+             t.platform_source, t.tool_name, t.tool_input,
+             (t.tool_response IS NOT NULL AND t.tool_response != '') AS has_tool_response,
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
              t.created_at_epoch, s.id AS sdk_session_db_id
       FROM tool_uses t
@@ -325,7 +326,8 @@ export function inspectSessionObserverCoverage(
     `
     : `
       SELECT t.id, t.tool_use_id, t.content_session_id, t.session_db_id, t.project,
-             t.platform_source, t.tool_name, t.tool_input, t.tool_response,
+             t.platform_source, t.tool_name, t.tool_input,
+             (t.tool_response IS NOT NULL AND t.tool_response != '') AS has_tool_response,
              t.prompt_number, t.agent_id, t.agent_type, t.observation_id,
              t.created_at_epoch, NULL AS sdk_session_db_id
       FROM tool_uses t
@@ -585,10 +587,13 @@ function loadPriorBoundaryIds(
 }
 
 function truncateUtf8Bytes(text: string, maxBytes: number): string {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
-  let end = Math.min(text.length, maxBytes);
-  while (end > 0 && Buffer.byteLength(text.slice(0, end), 'utf8') > maxBytes) {
-    end = Math.max(0, end - 16);
+  let bytes = 0;
+  let end = 0;
+  for (const character of text) {
+    const characterBytes = Buffer.byteLength(character, 'utf8');
+    if (bytes + characterBytes > maxBytes) break;
+    bytes += characterBytes;
+    end += character.length;
   }
   return text.slice(0, end);
 }

@@ -16,17 +16,8 @@ import type { DatabaseManager } from '../../DatabaseManager.js';
 import type { SessionManager } from '../../SessionManager.js';
 import type { ObserverRecoveryRunner } from '../../observer-recovery.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
+import { gapsQuerySchema } from '../../observer-gaps-query.js';
 import { requireRecoveryLocal } from './SyncRecoveryRoutes.js';
-
-const gapsQuerySchema = z.object({
-  platformSource: z.string().min(1).max(64).optional(),
-  project: z.string().min(1).max(512).optional(),
-  sessionId: z.string().min(1).max(200).optional(),
-  sinceEpochMs: z.coerce.number().int().min(0).optional(),
-  fromPrompt: z.coerce.number().int().min(0).optional(),
-  toPrompt: z.coerce.number().int().min(0).optional(),
-  limit: z.coerce.number().int().min(1).max(500).optional(),
-}).strict();
 
 // Request fields are length-bounded so a malformed body cannot allocate
 // unbounded strings; recovery run ids are worker-generated UUIDs.

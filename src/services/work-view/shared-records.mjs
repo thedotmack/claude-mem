@@ -16,6 +16,11 @@ export const sharedWorkListSql = expression => `(COALESCE(${expression}, '') GLO
   AND substr(${expression}, 12, instr(substr(${expression}, 12), ':') - 1) NOT GLOB '*[^0-9]*')`;
 export const sharedRecordKey = (kind, key) => canonicalJson([kind, key]);
 export const sharedValueHash = (kind, key, value, deleted = false) => sha256Base64Url(canonicalJson({ kind, key, value: deleted ? null : value, deleted }));
+// Kinds a scheduled My Work refresh writes itself: display wording and the build story. Two devices can generate
+// different values for the same input, so their concurrent heads are not owner decisions. The deterministic head
+// already displayed wins, and the next complete write supersedes both instead of leaving a permanent conflict.
+const AUTO_RESOLVED_KINDS = new Set(['copy', 'story']);
+export const sharedKindResolvesConflict = kind => AUTO_RESOLVED_KINDS.has(kind);
 
 const fail = message => { throw new TypeError(`Shared My Work: ${message}`); };
 const text = (value, max, name) => {

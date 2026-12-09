@@ -119,8 +119,9 @@ export async function exportMemories(query: string, outputFile: string, project?
     return response.json();
   });
   // Older workers answer unknown formats with a text result, even when the read failed.
-  if (query && !Array.isArray(searchData?.observations)) {
-    throw new Error('Failed to search: expected structured keyword export results. Update the worker and retry.');
+  // Full-history requests use the export format too, so they need the same response check.
+  if (!Array.isArray(searchData?.observations)) {
+    throw new Error('Failed to search: expected structured export results. Update the worker and retry.');
   }
 
   const observations: ObservationRecord[] = searchData.observations || [];

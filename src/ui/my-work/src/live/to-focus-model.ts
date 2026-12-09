@@ -1,7 +1,7 @@
 // My Focus from the snapshot: the my-focus areas (focusAreas) with their sub focuses, each request's placement
 // (humanRequests[].focusAreaId and subFocusId), and the owner-goals words behind each area and ask. Pure, so `node --test` can load it; nothing is re-ranked by
 // guesswork: the owner's order wins, then the suggested priority, the same order the worker sorts by (my-focus.mjs).
-import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusAsk, type FocusChange, type Quote, type SubFocus } from '../data.ts'
+import { OTHER_FOCUS_AREA_ID, quoteTimeKey, type FocusArea, type FocusAsk, type FocusChange, type Quote, type SubFocus } from '../data.ts'
 import type { WorkViewFocusArea, WorkViewSubFocus } from './work-view-api-types.ts'
 
 /** One owner-goals item (an area or an ask), already read by to-work-model's toGoalItem. */
@@ -12,6 +12,7 @@ export interface MinedGoalItem {
   focusAreaId: string | null
   timesAsked: number
   latestAt: string
+  latestRecordedAt: string
   quotes: Quote[]
 }
 
@@ -104,8 +105,6 @@ export function focusAreaPlaceWords(focusAreaId: string | undefined, areas: read
 export const toSubFocus = (subFocus: WorkViewSubFocus): SubFocus => ({ id: subFocus.subFocusId, name: subFocus.name, decidedBy: subFocus.decidedBy })
 
 const toAsk = (item: MinedGoalItem): FocusAsk => ({ id: item.id, title: item.title, timesAsked: item.timesAsked, latestAt: item.latestAt, quotes: item.quotes })
-/** Prompt stamps are `MM-DD HH:MM`, `MM-DD` or '' (not recorded); as strings they sort in time order within a run. */
-const newerStamp = (a: string, b: string) => (a > b ? a : b)
 
 /**
  * The my-focus areas with the owner-goals words behind them. Every owner-goals area item lands on the live area its id
@@ -123,6 +122,7 @@ export function toFocusModel(raw: readonly WorkViewFocusArea[] | undefined, mine
   })).sort(byFocusPriority)
   const resolveArea = createFocusAreaResolver(areas)
   const byId = new Map(areas.map((area) => [area.id, area]))
+  const latestRecordedAt = new Map<string, string>()
   const liveArea = (focusAreaId: string | null) => {
     const placed = resolveArea(focusAreaId)
     return placed && placed !== OTHER_FOCUS_AREA_ID ? byId.get(placed) : undefined
@@ -131,9 +131,13 @@ export function toFocusModel(raw: readonly WorkViewFocusArea[] | undefined, mine
     const area = liveArea(item.focusAreaId)
     if (!area) continue
     area.timesAsked = (area.timesAsked ?? 0) + item.timesAsked
-    area.latestAt = area.latestAt === null ? item.latestAt : newerStamp(area.latestAt, item.latestAt)
-    const seen = new Set(area.quotes.map((quote) => `${quote.at}\u0000${quote.quote}`))
-    area.quotes = [...area.quotes, ...item.quotes.filter((quote) => !seen.has(`${quote.at}\u0000${quote.quote}`))].sort((a, b) => b.at.localeCompare(a.at))
+    // A run can cross New Year, so compare full recorded dates rather than the MM-DD display stamps.
+    if (area.latestAt === null || item.latestRecordedAt > (latestRecordedAt.get(area.id) ?? '')) {
+      area.latestAt = item.latestAt
+      latestRecordedAt.set(area.id, item.latestRecordedAt)
+    }
+    const seen = new Set(area.quotes.map((quote) => `${quoteTimeKey(quote)}\u0000${quote.quote}`))
+    area.quotes = [...area.quotes, ...item.quotes.filter((quote) => !seen.has(`${quoteTimeKey(quote)}\u0000${quote.quote}`))].sort((a, b) => quoteTimeKey(b).localeCompare(quoteTimeKey(a)))
   }
   const otherAsks: FocusAsk[] = []
   for (const ask of minedAsks) {
