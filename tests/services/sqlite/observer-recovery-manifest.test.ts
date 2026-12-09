@@ -30,6 +30,30 @@ function seedRecoveryStore() {
 }
 
 describe('observer-recovery manifest', () => {
+  for (const [label, character] of [['ASCII', 'a'], ['two-byte', 'é'], ['three-byte', '界'], ['four-byte', '😀']]) {
+    it(`keeps the longest complete ${label} prefix within the prior context byte budget`, () => {
+      const { store, nowMs, settings, sdkSessionId } = seedRecoveryStore();
+      try {
+        const memoryId = store.ensureMemorySessionIdRegistered(sdkSessionId, 'memory-utf8');
+        const summary = store.storeSummary(memoryId, 'proj', {
+          request: character.repeat(5000), investigated: '', learned: '', completed: '', next_steps: '', notes: null,
+        }, 1);
+        const manifest = buildRecoveryManifest(store.db, settings, {
+          platformSource: 'claude-code', contentSessionId: 'sess-1', nowMs,
+        });
+        expect(manifest.boundary.priorSummaryId).toBe(summary.id);
+        const context = loadRecoveryReconstructionContext(store.db, manifest).priorContextText;
+        const prefix = 'Summary: ';
+        const fittingCharacters = Math.floor((RECOVERY_PRIOR_CONTEXT_MAX_BYTES - Buffer.byteLength(prefix)) / Buffer.byteLength(character));
+        expect(context).toBe(prefix + character.repeat(fittingCharacters));
+        expect(Buffer.byteLength(context)).toBeLessThanOrEqual(RECOVERY_PRIOR_CONTEXT_MAX_BYTES);
+        expect(Buffer.from(context, 'utf8').toString('utf8')).toBe(context);
+      } finally {
+        store.close();
+      }
+    });
+  }
+
   it('excludes private_prompt_turns, blank user_prompts, missing prompt_number, and #2794 rows without user_prompts, caps priorContext <= 4096 bytes, and loads bounded tool payloads', () => {
     const { store, nowMs, settings } = seedRecoveryStore();
     const manifest = buildRecoveryManifest(store.db, settings, { platformSource: 'claude-code', contentSessionId: 'sess-1', maxPaidSends: 10, nowMs });
