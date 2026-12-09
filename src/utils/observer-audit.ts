@@ -55,12 +55,27 @@ function rotateIfNeeded(): void {
   }
 }
 
-function truncateInput(input: unknown, maxBytes = MAX_INPUT_BYTES): string {
+/**
+ * Cap the recorded input at MAX_INPUT_BYTES of UTF-8, cutting on a code point
+ * boundary. The budget is what keeps the 50 MB rotation meaningful, so it has
+ * to be counted in the unit the file is measured in: `s.length` counts UTF-16
+ * code units, and a CJK tool input of 4096 characters is 12 KB. `slice` also
+ * ends inside an emoji, and the NDJSON line then carries a lone surrogate.
+ */
+export function truncateObserverAuditInput(input: unknown, maxBytes = MAX_INPUT_BYTES): string {
   try {
     const s = typeof input === 'string' ? input : JSON.stringify(input);
     if (s === undefined) return '[UNSERIALIZABLE]';
-    if (s.length <= maxBytes) return s;
-    return s.slice(0, maxBytes) + '…[TRUNCATED]';
+    if (Buffer.byteLength(s, 'utf8') <= maxBytes) return s;
+    let kept = '';
+    let bytes = 0;
+    for (const char of s) {
+      const size = Buffer.byteLength(char, 'utf8');
+      if (bytes + size > maxBytes) break;
+      kept += char;
+      bytes += size;
+    }
+    return kept + '…[TRUNCATED]';
   } catch {
     // [ANTI-PATTERN IGNORED]: JSON.stringify of arbitrary tool input is expected
     // to fail on circular/unserializable values; the '[UNSERIALIZABLE]' placeholder
@@ -79,7 +94,7 @@ function writeAuditEntry(attempt: ObserverToolAttempt): void {
     contentSessionId: attempt.contentSessionId ?? null,
     project: attempt.project ?? null,
     tool_name: attempt.tool_name,
-    tool_input: truncateInput(attempt.tool_input),
+    tool_input: truncateObserverAuditInput(attempt.tool_input),
     result: attempt.result,
     error_message: attempt.error_message ?? null,
   };
