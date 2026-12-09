@@ -133,6 +133,7 @@ export class SearchOrchestrator {
         chromaResult = await this.searchChroma({
           ...candidateOptions,
           keepCandidateWindow: options.orderBy === 'relevance',
+          fixedCandidateWindow: options.orderBy === 'relevance',
         });
       } catch (error) {
         const errorObj = error instanceof Error ? error : new Error(String(error));
@@ -143,7 +144,7 @@ export class SearchOrchestrator {
       }
       const pageOptions = { ...sqliteOptions, offset: 0, limit: offset + limit };
       const supplemented = options.orderBy === 'relevance'
-        ? await this.fuseWithKeywordMatches(pageOptions, chromaResult)
+        ? await this.fuseWithKeywordMatches(pageOptions, chromaResult, { fixedKeywordWindow: true })
         : await this.supplementEmptyCategories(pageOptions, chromaResult);
       return {
         ...supplemented,

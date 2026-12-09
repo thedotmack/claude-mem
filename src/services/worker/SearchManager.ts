@@ -662,7 +662,9 @@ export class SearchManager {
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
           keepCandidateWindow: relevanceOrder,
-          fixedCandidateWindow: viewer,
+          // An explicit relevance page must vote over the same candidates as
+          // every later page. Widening either leg with offset re-ranks old rows.
+          fixedCandidateWindow: viewer || (relevanceOrder && limit !== undefined),
           ...(relevanceOrder && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
         }, deadline), deadline);
       } catch (chromaError) {
@@ -703,7 +705,7 @@ export class SearchManager {
             keywordRecencyWindow: recencyWindow,
             // Omitted-limit JSON searches keep exposing Chroma's ranked window.
             keepSemanticWindow: candidateOptions.limit === undefined,
-            fixedKeywordWindow: viewer,
+            fixedKeywordWindow: viewer || limit !== undefined,
           })
           : await this.orchestrator.supplementEmptyCategories(candidates, chromaResult);
         ({ observations, sessions, prompts } = supplemented.results);

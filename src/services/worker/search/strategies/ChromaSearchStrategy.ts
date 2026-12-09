@@ -124,7 +124,7 @@ export class ChromaSearchStrategy {
     // at most ten transport calls / 13100 requested raw fragments. Explicit
     // larger budgets (e.g. corpus builds) retain their existing single window.
     const maxCandidates = Math.max(MAX_ADAPTIVE_CANDIDATES, requiredResults);
-    // Ranked viewer pages all read the same bounded prefix. A single read gets
+    // Ranked pages all read the same bounded prefix. A single read gets
     // that prefix without repeating the smaller windows of an adaptive search.
     let candidateLimit: number = options.fixedCandidateWindow ? MAX_ADAPTIVE_CANDIDATES
       : requiredResults > MAX_ADAPTIVE_CANDIDATES ? requiredResults : SEARCH_CONSTANTS.CHROMA_BATCH_SIZE;

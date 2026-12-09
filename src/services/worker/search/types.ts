@@ -90,7 +90,7 @@ export interface ExtendedSearchOptions extends SearchOptions {
    * costs no further Chroma reads.
    */
   keepCandidateWindow?: boolean;
-  /** Ask for the same bounded semantic candidates on every viewer page. */
+  /** Ask for the same bounded semantic candidates on every ranked page. */
   fixedCandidateWindow?: boolean;
 }
 
