@@ -324,6 +324,7 @@ it('matches the timeline project selection for explicitly selected and merged ob
     const expected = timelineRows(project);
     expect(expected.observations.some(row => row.project === OBSERVER_SESSIONS_PROJECT)).toBe(true);
     expect(expected.sessions.some(row => row.project === OBSERVER_SESSIONS_PROJECT)).toBe(true);
+    expect(expected.prompts.some(row => row.project === OBSERVER_SESSIONS_PROJECT)).toBe(true);
     const response = await fetch(`${url}?viewer=true&viewer_keyword_only=true&format=json&orderBy=date_desc&query=needle&project=${project}`);
     expect(response.status).toBe(200);
     const result = await response.json();
@@ -334,6 +335,10 @@ it('matches the timeline project selection for explicitly selected and merged ob
       expect(result[kind]).toEqual(expected[kind].map(row => ({ ...row, matchedBy: 'keyword' })));
       expect(semantic[kind]).toEqual(expected[kind].map(row => ({ ...row, matchedBy: 'meaning' })));
     }
+    const fallbackIds = store.getSearchScopeRowIds({ observations: false, sessions: false, prompts: true },
+      { project, viewerSearch: true }, 10);
+    expect(fallbackIds).toEqual(expect.arrayContaining(expected.prompts.map(row => row.id)));
+    expect(fallbackIds).toHaveLength(expected.prompts.length);
   }
 });
 

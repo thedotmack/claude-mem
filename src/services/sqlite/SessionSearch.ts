@@ -29,7 +29,7 @@ import {
   SchemaNewerThanBinaryError,
 } from './connection.js';
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
-import { searchProjectScopeSql } from './search-project-scope.js';
+import { promptSearchProjectScopeSql, searchProjectScopeSql } from './search-project-scope.js';
 import { pageMatchingRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
@@ -1351,10 +1351,10 @@ export class SessionSearch {
       }
     }
 
-    const scope = searchProjectScopeSql('s', {
+    const scope = promptSearchProjectScopeSql(this.db, {
       ...filters,
-      viewerSearch: viewerSearch && (Boolean(query) || baseConditions.length > 0),
-    }, { includeMerged: false });
+      viewerSearch: viewerSearch && (Boolean(query) || baseConditions.length > 0 || scopedProjects(filters).length > 0),
+    });
     if (scope) {
       baseConditions.push(scope.sql);
       params.push(...scope.params);
