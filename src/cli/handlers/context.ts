@@ -524,11 +524,16 @@ export const contextHandler: EventHandler = {
     const pendingMessage = onboardingNotice ? undefined : nextClaudeMemMessage(input, settings);
     const messageText = pendingMessage ? formatClaudeMemMessage(pendingMessage) : '';
     const claimMessage = (): string => pendingMessage && dispatchClaudeMemMessage(pendingMessage.id) ? messageText : '';
-    const noticeOnlyResult = (notice: string | null): HookResult => ({
-      ...emptyResult,
-      hookSpecificOutput: { hookEventName, additionalContext: [onboardingNotice, claimMessage()].filter(Boolean).join('\n\n') },
-      ...(notice ? { systemMessage: notice } : {}),
-    });
+    // The worker-outage notice goes to the agent as well as the user: when it
+    // says to restart, the agent is the one that restarts.
+    const noticeOnlyResult = (workerNotice: string | null): HookResult => {
+      const notice = userNotice(workerNotice);
+      return {
+        ...emptyResult,
+        hookSpecificOutput: { hookEventName, additionalContext: [onboardingNotice, workerNotice, claimMessage()].filter(Boolean).join('\n\n') },
+        ...(notice ? { systemMessage: notice } : {}),
+      };
+    };
 
     const notices: string[] = [];
     if (onboardingNotice) notices.push(onboardingNotice);
@@ -715,7 +720,7 @@ export const contextHandler: EventHandler = {
     } catch (error) {
       if (input.platform !== 'claude-code' || !isWorkerUnavailableError(error)) throw error;
       await recordWorkerUnreachable();
-      return noticeOnlyResult(userNotice(await consumeWorkerOutageNotice(input.sessionId)));
+      return noticeOnlyResult(await consumeWorkerOutageNotice(input.sessionId));
     }
     if (showLastMessage && isWorkerFallback(contextResult)) {
       const cachedFallback = readCachedRender(false);
@@ -727,7 +732,7 @@ export const contextHandler: EventHandler = {
     if (isWorkerFallback(contextResult)) {
       // SessionStart context is synchronous, so a systemMessage here is shown
       // to the user: the once-per-session worker-outage notice, if any.
-      return noticeOnlyResult(userNotice(await consumeWorkerOutageNotice(input.sessionId)));
+      return noticeOnlyResult(await consumeWorkerOutageNotice(input.sessionId));
     }
 
     let additionalContext: string;
@@ -770,6 +775,7 @@ export const contextHandler: EventHandler = {
     if (showFallbackNotice && !markProFallbackNoticeShown()) notices.shift();
     const dispatchedMessage = claimMessage();
     if (dispatchedMessage) notices.push(dispatchedMessage);
+    if (workerOutageNotice) notices.push(workerOutageNotice);
     additionalContext = composeSessionStartContext(additionalContext, notices.join('\n\n'), teamSection);
 
     // Antigravity CLI (like the former Gemini CLI) is hooks-based, not an

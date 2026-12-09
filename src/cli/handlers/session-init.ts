@@ -328,13 +328,18 @@ const sessionInit = {
       }
       // The prompt always goes through. Once an outage has tripped the
       // fail-loud latch, tell the user once per session: UserPromptSubmit is
-      // synchronous, so its systemMessage is shown to them.
+      // synchronous, so its systemMessage is shown to them. The agent gets the
+      // same notice as context, because when it says to restart, the agent
+      // is the one that restarts.
       const outageNotice = await dependencies.consumeWorkerOutageNotice(sessionId);
       return {
         continue: true,
         suppressOutput: true,
         exitCode: HOOK_EXIT_CODES.SUCCESS,
-        ...(outageNotice ? { systemMessage: outageNotice } : {}),
+        ...(outageNotice ? {
+          systemMessage: outageNotice,
+          hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: outageNotice },
+        } : {}),
       };
     }
 

@@ -11,6 +11,7 @@ import {
   isObserverUnhealthy,
   isObserverQuotaCooldownActive,
   workerRestartUrl,
+  readWorkerStartedAtMs,
   renderObserverHealthWarning,
   renderObserverQuotaCooldownNotice,
   isQuotaFailureStale,
@@ -89,6 +90,26 @@ describe('observer-health ledger', () => {
     expect(second.consecutiveFailures).toBe(2);
     expect(second.failingSinceAt).toBe(first.failingSinceAt);
     expect(second.lastErrorMessage).toBe('boom two');
+  });
+
+  it('keeps the streak start across a kind change and clears it on success', () => {
+    try {
+      setSystemTime(new Date(1_000_000));
+      recordObserverFailure('claude', { kind: 'quota_guard', message: 'paused' }, healthPath);
+      setSystemTime(new Date(2_000_000));
+      recordObserverFailure('claude', { kind: 'auth_invalid', message: 'refused' }, healthPath);
+      const rekinded = readObserverHealth(healthPath)!;
+      expect(rekinded.failingSinceAt).toBe(2_000_000);
+      expect(rekinded.streakStartedAt).toBe(1_000_000);
+
+      recordObserverSuccess(healthPath);
+      expect(readObserverHealth(healthPath)!.streakStartedAt).toBeNull();
+      setSystemTime(new Date(3_000_000));
+      recordObserverFailure('claude', 'boom', healthPath);
+      expect(readObserverHealth(healthPath)!.streakStartedAt).toBe(3_000_000);
+    } finally {
+      setSystemTime();
+    }
   });
 
   it('preserves an unclassified outage from a ledger without lastErrorKind', () => {
@@ -711,11 +732,73 @@ describe('renderObserverHealthWarning', () => {
     expect(workerRestartUrl()).toMatch(/^http:\/\/localhost:\d+\/restart$/);
   });
 
-  it('leaves the restart to the user rather than telling the assistant to fire it', () => {
+  it('tells the assistant to restart the worker itself, confirm it, and tell the user', () => {
     const instruction = renderObserverHealthWarning(unhealthyState());
     const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
-    expect(assistantBlock).toContain('let them press it');
+    expect(assistantBlock).toContain('restart the memory worker yourself right now');
+    expect(assistantBlock).toContain('npx claude-mem restart');
+    expect(assistantBlock).toContain('npx claude-mem status');
+    expect(assistantBlock).toContain('say you restarted');
+    expect(assistantBlock).not.toContain('press it');
+  });
+
+  it('still tells the assistant to restart when the worker started before the outage began', () => {
+    const state = unhealthyState();
+    const instruction = renderObserverHealthWarning(state, state.lastErrorAt! + 1, state.failingSinceAt! - 60_000);
+    expect(instruction).toContain('restart the memory worker yourself right now');
+  });
+
+  it('does not ask for another restart when the worker was restarted during the outage and nothing has failed since', () => {
+    // Health stays unhealthy until the observer next runs, so every session that
+    // starts right after a restart sees this; another restart would kill the
+    // other sessions' in-flight observer work.
+    const state = unhealthyState();
+    const restartedAfterLastFailure = state.lastErrorAt! + 1_000;
+    expect(restartedAfterLastFailure).toBeGreaterThan(state.failingSinceAt!);
+    const instruction = renderObserverHealthWarning(state, restartedAfterLastFailure + 1, restartedAfterLastFailure);
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(instruction).toContain(`restarted at ${new Date(restartedAfterLastFailure).toISOString()}, and the observer has not`);
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).not.toContain('restart the memory worker yourself');
+    expect(instruction).not.toContain('npx claude-mem restart');
+    expect(instruction).not.toContain(workerRestartUrl());
+  });
+
+  it('does not say nothing will be remembered while a restart is still untested', () => {
+    const state = unhealthyState();
+    const restartedAfterLastFailure = state.lastErrorAt! + 1_000;
+    const instruction = renderObserverHealthWarning(state, restartedAfterLastFailure + 1, restartedAfterLastFailure);
+    expect(instruction).not.toContain('will be remembered');
+    expect(instruction).toContain('Memory resumes with the next save if the restart cleared it.');
+  });
+
+  it('keeps the restart guard when a failure of another kind after the restart moves failingSinceAt past it', () => {
+    const state = unhealthyState();
+    const restartedMidOutage = state.failingSinceAt! + 30_000;
+    // A kind change after the restart re-dates failingSinceAt; the streak's start does not move.
+    const rekinded = {
+      ...state,
+      streakStartedAt: state.failingSinceAt,
+      failingSinceAt: restartedMidOutage + 10_000,
+      lastErrorAt: restartedMidOutage + 10_000,
+    };
+    const instruction = renderObserverHealthWarning(rekinded, rekinded.lastErrorAt + 1, restartedMidOutage);
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).toContain('npx claude-mem doctor');
+    expect(instruction).not.toContain('npx claude-mem restart');
+  });
+
+  it('sends the assistant to doctor, not another restart, once a restart during this outage did not clear it', () => {
+    const state = unhealthyState();
+    const restartedMidOutage = state.failingSinceAt! + 30_000;
+    const instruction = renderObserverHealthWarning(state, state.lastErrorAt! + 1, restartedMidOutage);
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(instruction).toContain(`restarted at ${new Date(restartedMidOutage).toISOString()} and it is still failing`);
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).toContain('npx claude-mem doctor');
     expect(assistantBlock).not.toContain('npx claude-mem restart');
+    expect(instruction).not.toContain(workerRestartUrl());
   });
 
   it('keeps the remedy steps even when the error is classified', () => {
@@ -1212,5 +1295,27 @@ describe('ContextBuilder observer-health injection', () => {
     const { emptyDbText } = runContextChild(dataDir);
     expect(emptyDbText).toContain("can't save memories");
     expect(emptyDbText).not.toContain('This is not a failure');
+  });
+});
+
+describe('readWorkerStartedAtMs', () => {
+  let pidDir: string;
+  beforeEach(() => { pidDir = mkdtempSync(join(tmpdir(), 'worker-started-at-')); });
+  afterEach(() => { rmSync(pidDir, { recursive: true, force: true }); });
+
+  it('reads the start time the worker PID file records', () => {
+    const pidFile = join(pidDir, 'worker.pid');
+    writeFileSync(pidFile, JSON.stringify({ pid: 1, port: 37777, startedAt: '2026-12-08T22:23:27.705Z' }));
+    expect(readWorkerStartedAtMs(pidFile)).toBe(Date.parse('2026-12-08T22:23:27.705Z'));
+  });
+
+  it('returns null without a PID file, or when it records no usable start time', () => {
+    expect(readWorkerStartedAtMs(join(pidDir, 'missing.pid'))).toBeNull();
+    const noStart = join(pidDir, 'no-start.pid');
+    writeFileSync(noStart, JSON.stringify({ pid: 1, port: 37777 }));
+    expect(readWorkerStartedAtMs(noStart)).toBeNull();
+    const garbled = join(pidDir, 'garbled.pid');
+    writeFileSync(garbled, '{not json');
+    expect(readWorkerStartedAtMs(garbled)).toBeNull();
   });
 });
