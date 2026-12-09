@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { isConnectionRefusedError } from '../shared/connection-errors.js';
+import { resolveDataDir } from '../shared/data-dir.js';
 import { expandHome } from '../shared/expand-home.js';
 import { HOOK_TIMEOUTS, getTimeout } from '../shared/hook-constants.js';
 import { getDefaultWorkerPort } from '../shared/install-port.js';
@@ -73,12 +74,12 @@ export function resolveHarnessWorkerUrl(): string {
  * The local API token (#5141) as request headers, when settings.json has one and `baseUrl` is
  * this machine's loopback worker at host and port, or the one remote host named in
  * CLAUDE_MEM_LOCAL_API_TOKEN_REMOTE_HOST (#6390); `{}` otherwise. Decided by the shared rule
- * (localApiTokenHeadersFor). The token and the opt-in are read from settings.json alone, like
- * the worker reads them, so the environment cannot change what is sent or where. Any other
+ * (localApiTokenHeadersFor). The token and the opt-in come from the active data directory's
+ * settings.json alone, like the worker reads them. Any other
  * address, another loopback port included (it may be an SSH forward), never receives it.
  */
 export function resolveHarnessAuthHeaders(baseUrl: string = resolveHarnessWorkerUrl()): Record<string, string> {
-  const settings = readHarnessSettingsFile(dataDirectory());
+  const settings = readHarnessSettingsFile(resolveDataDir());
   const token = normalizeLocalApiToken(settings.CLAUDE_MEM_LOCAL_API_TOKEN);
   if (!token) return {};
   try {

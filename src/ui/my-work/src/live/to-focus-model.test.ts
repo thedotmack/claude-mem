@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { NOT_SORTED_YET_LABEL, createFocusAreaResolver, focusAreaLabel, resolveFocusAreaId, suggestionEditDecision } from './to-focus-model.ts'
 import { toWorkModel } from './to-work-model.ts'
+import { askWords } from './area-page.ts'
 import type { WorkViewFocusArea, WorkViewGoalItem, WorkViewGoalList, WorkViewHumanRequest, WorkViewSnapshot } from './work-view-api-types.ts'
 import { myworkFr } from '../../../i18n/mywork-fr.ts'
 import { myworkKo } from '../../../i18n/mywork-ko.ts'
@@ -132,7 +133,7 @@ test('an area carries its own owner-goals quotes; asks go under their area (foll
     ]),
   })
   const ship = model.focusAreas.find((entry) => entry.id === 'fa_ship')!
-  assert.deepEqual(ship.quotes, [{ at: '10-20 09:15', quote: 'ship it this week' }])
+  assert.deepEqual(ship.quotes, [{ at: '10-20 09:15', recordedAt: '2026-10-20 09:15', quote: 'ship it this week' }])
   assert.equal(ship.timesAsked, 3)
   assert.deepEqual(ship.asks.map((ask) => ask.id), ['ask-in', 'ask-merged'])
   assert.deepEqual(model.otherAsks.map((ask) => ask.id), ['ask-dismissed', 'ask-none'])
@@ -146,7 +147,7 @@ test('owner-goals area items follow merges like asks, and items on one area comb
   const ship = model.focusAreas.find((entry) => entry.id === 'fa_ship')!
   assert.equal(ship.timesAsked, 3 + 2 + 3, 'times asked add up across the items')
   assert.equal(ship.latestAt, '10-22 18:00', 'the newest prompt is the latest')
-  assert.deepEqual(ship.quotes, [{ at: '10-22 18:00', quote: 'and the release notes' }, { at: '10-20 09:15', quote: 'ship it this week' }], 'every quote once, newest first')
+  assert.deepEqual(ship.quotes, [{ at: '10-22 18:00', recordedAt: '2026-10-22 18:00', quote: 'and the release notes' }, { at: '10-20 09:15', recordedAt: '2026-10-20 09:15', quote: 'ship it this week' }], 'every quote once, newest first')
   assert.deepEqual(model.focusAreas.find((entry) => entry.id === 'fa_old')!.quotes, [], 'a merged-away area keeps no words of its own')
 })
 
@@ -156,6 +157,43 @@ test('an older worker with no focusAreas: no areas, and every request reads "Not
   const model = toWorkModel({ ...older, humanRequests: [placed('r1', 'fa_viewer')] }, now)
   assert.deepEqual(model.focusAreas, [])
   assert.equal(model.requests[0].focusAreaId, undefined)
+})
+
+const yearBoundaryGoals = () => {
+  const december = { ...goalItem('december', 'focus-area', 'fa_old', 'Prepare the draft'), latestAt: '2025-12-31 23:50', evidence: [{ at: '2025-12-31 23:50', quote: 'Prepare the draft' }] }
+  const january = { ...goalItem('january', 'focus-area', 'fa_ship', 'Publish the final release'), latestAt: '2026-01-02 09:00', evidence: [{ at: '2026-01-02 09:00', quote: 'Publish the final release' }] }
+  return { december, january }
+}
+
+test('Copy prompt uses the latest recorded words when a goals window crosses New Year', () => {
+  const { december, january } = yearBoundaryGoals()
+  const ask = { ...goalItem('release', 'ask', null, ''), latestAt: january.latestAt, evidence: [...december.evidence, ...january.evidence] }
+  const model = mapFocus([], [], { goals: { ...goals([], [ask]), generatedAt: '2026-01-03T00:00:00Z' } })
+  assert.equal(model.goalsReadError, null)
+  assert.equal(askWords(model.otherAsks[0]), 'Publish the final release')
+  assert.deepEqual(model.otherAsks[0].quotes.map((quote) => quote.at), ['12-31 23:50', '01-02 09:00'], 'display stamps keep their existing format')
+})
+
+test('merged focus areas select the latest recorded date across years in either item order', () => {
+  const { december, january } = yearBoundaryGoals()
+  for (const items of [[december, january], [january, december]]) {
+    const model = mapFocus([area('fa_ship'), area('fa_old', { mergedInto: 'fa_ship' })], [], {
+      goals: { ...goals(items, []), generatedAt: '2026-01-03T00:00:00Z' },
+    })
+    assert.equal(model.goalsReadError, null)
+    assert.equal(model.focusAreas.find((entry) => entry.id === 'fa_ship')!.latestAt, '01-02 09:00')
+  }
+})
+
+test('merged focus evidence is newest first across years, including recorded bare dates', () => {
+  const { december, january } = yearBoundaryGoals()
+  const bareJanuary = { ...january, latestAt: '2026-01-02', evidence: [{ at: '2026-01-02', quote: 'Publish the final release' }] }
+  const model = mapFocus([area('fa_ship'), area('fa_old', { mergedInto: 'fa_ship' })], [], {
+    goals: { ...goals([december, bareJanuary], []), generatedAt: '2026-01-03T00:00:00Z' },
+  })
+  const ship = model.focusAreas.find((entry) => entry.id === 'fa_ship')!
+  assert.deepEqual(ship.quotes.map((quote) => quote.quote), ['Publish the final release', 'Prepare the draft'])
+  assert.deepEqual(ship.quotes.map((quote) => quote.at), ['01-02', '12-31 23:50'])
 })
 
 test('a Suggested card owns the Undo for a merge only; a rename or a new goal goes to the change bar, with Undo', () => {

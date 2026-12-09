@@ -46,6 +46,36 @@ function fixture(splitParts = true) {
     close() { store.close(); database.close(); rmSync(home, { recursive: true, force: true }); } };
 }
 
+it('imports V1 history when the session_message projection exists without session_v2', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'owned-opencode-v1-projection-'));
+  const path = join(home, '.local/share/opencode/opencode.db');
+  mkdirSync(dirname(path), { recursive: true });
+  const database = new Database(path);
+  const store = new SessionStore(':memory:', { syncOpsEnabled: false });
+  try {
+    database.exec(`CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT, parent_id TEXT);
+      CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE part(id TEXT PRIMARY KEY, message_id TEXT, data TEXT);
+      CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES session(id),
+        type TEXT NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL,
+        seq INTEGER NOT NULL);
+      INSERT INTO session VALUES ('root', '/project', NULL);`);
+    database.run('INSERT INTO message VALUES (?, ?, ?, ?)', ['typed', 'root', NOW - 1000, '{"role":"user"}']);
+    database.run('INSERT INTO part VALUES (?, ?, ?)', ['part-typed', 'typed', '{"type":"text","text":"update the example"}']);
+
+    const scanner = new SetupScan({ getStore: () => store, now: () => NOW,
+      scanOptions: { homeDirectory: home, agents: ['opencode'], excludedProjects: '' } });
+    scanner.start();
+    const { added, skippedSources } = await scanner.finished();
+    expect({ added, skippedSources }).toEqual({ added: 1, skippedSources: 0 });
+    expect(store.db.query('SELECT prompt_text FROM user_prompts').all()).toEqual([{ prompt_text: 'update the example' }]);
+  } finally {
+    store.close();
+    database.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 it('imports current V2 typed prompts and usage through SetupScan without changing native history', async () => {
   const f = fixture();
   try {
