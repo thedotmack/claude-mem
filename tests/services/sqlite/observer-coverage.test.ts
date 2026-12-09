@@ -46,6 +46,31 @@ function insertToolUse(db: Database, row: Record<string, unknown>) {
 }
 
 describe('observer-coverage', () => {
+  it('preserves response-only classification for large, empty and NUL-containing bodies', () => {
+    const store = new SessionStore(':memory:');
+    try {
+      const nowMs = 1_700_000_600_000;
+      const expiredMs = nowMs - LIVE_OBSERVER_MAX_AGE_MS - 60_000;
+      const settings = SettingsDefaultsManager.getAllDefaults();
+      const responses = [null, '', '\0', ' ', '0', 'large-result-'.repeat(100_000)];
+      for (const [index, response] of responses.entries()) {
+        insertToolUse(store.db, {
+          tool_use_id: `response-${index}`, content_session_id: 'response-only',
+          tool_input: null, tool_response: response, created_at_epoch: expiredMs,
+        });
+      }
+      const query = { platformSource: 'claude-code', contentSessionId: 'response-only', nowMs };
+      const expected = { committed: 0, pending: 0, policy_skipped: 0, source_incomplete: 2, unobserved_gap: 4 };
+      expect(inspectSessionObserverCoverage(store.db, settings, query).counts).toEqual(expected);
+      // Coverage also supports older databases without the session table.
+      store.db.exec('PRAGMA foreign_keys = OFF');
+      store.db.exec('DROP TABLE sdk_sessions');
+      expect(inspectSessionObserverCoverage(store.db, settings, query).counts).toEqual(expected);
+    } finally {
+      store.close();
+    }
+  });
+
   it('classifies every category accurately (private turns incl. NULL/stale session_db_id, bash JSON skip, excluded project/subagent/memory tools, source_incomplete, live in-flight >5m, limit/truncated) with zero payload leak', () => {
     const store = new SessionStore(':memory:');
     const nowMs = 1_700_000_600_000;
