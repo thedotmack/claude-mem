@@ -519,6 +519,7 @@ Timeout: 2000ms
 ```
 
 **Worker Processing**:
+
 1. Looks up or creates session: `createSDKSession(claudeSessionId, '', '')`
 2. Gets prompt counter
 3. Checks privacy (skips if user prompt was entirely private)
@@ -526,6 +527,8 @@ Timeout: 2000ms
 5. Queues observation for SDK agent processing
 6. SDK agent calls Claude to compress into structured observation
 7. Stores observation in database and syncs to Chroma
+
+The SQLite worker treats `session-memory` as a directory name when filtering out the SDK's own metadata. Files such as `session-memory.ts` and paths under `session-memory-tests` follow the normal capture path.
 
 **Output**:
 ```json
