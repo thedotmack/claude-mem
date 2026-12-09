@@ -13,131 +13,6 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
-// src/shared/expand-home.ts
-import { homedir } from "os";
-import { join } from "path";
-function expandHome(filePath, platform = process.platform, home = homedir()) {
-  if (typeof filePath !== "string" || filePath.length === 0) return filePath;
-  if (filePath === "~") return home;
-  if (filePath.startsWith("~/") || platform === "win32" && filePath.startsWith("~\\")) {
-    return join(home, filePath.slice(2));
-  }
-  return filePath;
-}
-var init_expand_home = __esm({
-  "src/shared/expand-home.ts"() {
-    "use strict";
-  }
-});
-
-// src/shared/hook-constants.ts
-function hookProcessOverheadMs(platform = process.platform) {
-  return platform === "win32" ? 8e3 : 5e3;
-}
-function defaultSessionInitRequestTimeoutMs(platform = process.platform) {
-  return HOOK_TIMEOUTS.SESSION_INIT_HOOK_CAP - hookProcessOverheadMs(platform);
-}
-function getTimeout(baseTimeout) {
-  return process.platform === "win32" ? Math.round(baseTimeout * HOOK_TIMEOUTS.WINDOWS_MULTIPLIER) : baseTimeout;
-}
-var SESSION_INIT_HOOK_CAP_MS, HOOK_TIMEOUTS;
-var init_hook_constants = __esm({
-  "src/shared/hook-constants.ts"() {
-    "use strict";
-    SESSION_INIT_HOOK_CAP_MS = 15e3;
-    HOOK_TIMEOUTS = {
-      HEALTH_CHECK: 3e3,
-      // Worker health check (3s — healthy worker responds in <100ms)
-      API_REQUEST: 3e4,
-      // Hook API calls should outlive health probes but stay below hook caps
-      SESSION_INIT_HOOK_CAP: SESSION_INIT_HOOK_CAP_MS,
-      SESSION_INIT_REQUEST: 1e4,
-      // POSIX default for the whole session-init round-trip (plan-17 step 3): the cap minus the hook's own overhead; never Windows-scaled up
-      SESSION_INIT_REQUEST_MAX: SESSION_INIT_HOOK_CAP_MS - 1e3,
-      // Upper bound for CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS: process-exit margin below the cap
-      HOOK_READINESS_WAIT: 1e4,
-      // Per-hook wait for an already-starting worker to finish DB/search init
-      POST_SPAWN_WAIT: 15e3,
-      // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
-      READINESS_WAIT: 3e4,
-      // Wait for DB + search init after spawn (typically <5s)
-      PORT_IN_USE_WAIT: 3e3,
-      // Wait when port occupied but health failing
-      POWERSHELL_COMMAND: 1e4,
-      // PowerShell process enumeration (10s - typically completes in <1s)
-      WINDOWS_MULTIPLIER: 1.5
-    };
-  }
-});
-
-// src/shared/install-port.ts
-import { createHash } from "crypto";
-import { existsSync, readFileSync } from "fs";
-import { homedir as homedir2 } from "os";
-import { join as join2, resolve, win32 } from "path";
-function defaultDataDir() {
-  return process.env.CLAUDE_MEM_DATA_DIR || join2(homedir2(), ".claude-mem");
-}
-function readSettings(dataDir) {
-  const settingsPath = join2(expandHome(dataDir), "settings.json");
-  if (!existsSync(settingsPath)) return null;
-  try {
-    const document = JSON.parse(readFileSync(settingsPath, "utf8").replace(/^\uFEFF/, ""));
-    const nested = document.env;
-    return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document;
-  } catch {
-    return null;
-  }
-}
-function hasLegacyWindowsWorkerPort(dataDir) {
-  return String(readSettings(dataDir)?.CLAUDE_MEM_WORKER_PORT ?? "").trim() === LEGACY_WINDOWS_WORKER_PORT;
-}
-function hasLegacyWindowsServerPort(dataDir) {
-  const settings2 = readSettings(dataDir);
-  return ["CLAUDE_MEM_SERVER_URL", "CLAUDE_MEM_SERVER_BETA_URL"].some((key) => {
-    const value = settings2?.[key];
-    if (typeof value !== "string") return false;
-    try {
-      return new URL(value).port === String(LEGACY_WINDOWS_SERVER_PORT);
-    } catch {
-      return false;
-    }
-  });
-}
-function getInstallPortOffset(dataDir = defaultDataDir(), options = {}) {
-  const platform = options.platform ?? process.platform;
-  const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
-  if (uid !== null) return (uid % 100 + 100) % 100;
-  if (platform === "win32" && hasLegacyWindowsWorkerPort(dataDir)) return LEGACY_WINDOWS_PORT_OFFSET;
-  const expandedDataDir = expandHome(dataDir, platform);
-  let normalizedDataDir = platform === "win32" ? win32.resolve(expandedDataDir) : resolve(expandedDataDir);
-  if (platform === "win32") normalizedDataDir = normalizedDataDir.toLowerCase();
-  return createHash("sha256").update(normalizedDataDir, "utf8").digest().readUInt32BE(0) % 100;
-}
-function getDefaultWorkerPort(dataDir, options) {
-  return WORKER_PORT_BASE + getInstallPortOffset(dataDir, options);
-}
-function getDefaultServerPort(dataDir = defaultDataDir(), options = {}) {
-  const platform = options.platform ?? process.platform;
-  const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
-  if (platform === "win32" && uid === null && hasLegacyWindowsServerPort(dataDir)) {
-    return LEGACY_WINDOWS_SERVER_PORT;
-  }
-  return SERVER_PORT_BASE + getInstallPortOffset(dataDir, options);
-}
-var WORKER_PORT_BASE, SERVER_PORT_BASE, LEGACY_WINDOWS_WORKER_PORT, LEGACY_WINDOWS_PORT_OFFSET, LEGACY_WINDOWS_SERVER_PORT;
-var init_install_port = __esm({
-  "src/shared/install-port.ts"() {
-    "use strict";
-    init_expand_home();
-    WORKER_PORT_BASE = 37700;
-    SERVER_PORT_BASE = 37877;
-    LEGACY_WINDOWS_WORKER_PORT = "37777";
-    LEGACY_WINDOWS_PORT_OFFSET = 77;
-    LEGACY_WINDOWS_SERVER_PORT = 37954;
-  }
-});
-
 // src/shared/hook-io.ts
 function bypassWrite(chunk) {
   const writer = pinnedBypassWrite ?? process.stderr.write.bind(process.stderr);
@@ -158,13 +33,13 @@ var init_hook_io = __esm({
 // src/shared/atomic-json.ts
 import {
   closeSync,
-  existsSync as existsSync2,
+  existsSync,
   fchmodSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync as readFileSync2,
+  readFileSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -173,7 +48,7 @@ import {
   writeSync
 } from "fs";
 import { randomBytes } from "crypto";
-import { basename, dirname, join as join3, resolve as resolve2 } from "path";
+import { basename, dirname, join, resolve } from "path";
 function stripUtf8Bom(raw) {
   return raw.replace(/^\uFEFF/, "");
 }
@@ -181,10 +56,10 @@ function parseJsonWithBom(raw) {
   return JSON.parse(stripUtf8Bom(raw));
 }
 function readJsonFileWithBom(filepath) {
-  return parseJsonWithBom(readFileSync2(filepath, "utf-8"));
+  return parseJsonWithBom(readFileSync(filepath, "utf-8"));
 }
 function ensureDirectoryExists(directoryPath) {
-  if (!existsSync2(directoryPath)) {
+  if (!existsSync(directoryPath)) {
     mkdirSync(directoryPath, { recursive: true });
   }
 }
@@ -195,7 +70,7 @@ function physicalPathOf(filePath) {
     if (err.code !== "ENOENT") throw err;
     const parent = dirname(filePath);
     if (parent === filePath) return filePath;
-    return join3(physicalPathOf(parent), basename(filePath));
+    return join(physicalPathOf(parent), basename(filePath));
   }
 }
 function resolveSymlinkWriteTarget(filePath) {
@@ -203,7 +78,7 @@ function resolveSymlinkWriteTarget(filePath) {
   const followed = /* @__PURE__ */ new Set();
   try {
     while (lstatSync(resolved).isSymbolicLink()) {
-      const absolute = resolve2(resolved);
+      const absolute = resolve(resolved);
       if (followed.has(absolute)) {
         throw Object.assign(new Error(`Symlink loop at ${resolved}`), { code: "ELOOP" });
       }
@@ -216,7 +91,7 @@ function resolveSymlinkWriteTarget(filePath) {
         emitDiagnostic(`claude-mem: realpathSync failed for ${resolved}, resolving symlink manually: ${realpathError.message}
 `);
         const linkTarget = readlinkSync(resolved);
-        resolved = resolve2(physicalPathOf(dirname(resolve2(resolved))), linkTarget);
+        resolved = resolve(physicalPathOf(dirname(resolve(resolved))), linkTarget);
       }
     }
   } catch (err) {
@@ -250,7 +125,7 @@ function writeBufferAtomic(filepath, payload, options = {}) {
   ensureDirectoryExists(dirname(resolved));
   const dir = dirname(resolved);
   const base = basename(resolved);
-  const tmpPath = join3(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+  const tmpPath = join(dir, `.${base}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
   let mode = options.mode;
   if (mode === void 0) {
     try {
@@ -320,6 +195,23 @@ var init_atomic_json = __esm({
   }
 });
 
+// src/shared/expand-home.ts
+import { homedir } from "os";
+import { join as join2 } from "path";
+function expandHome(filePath, platform = process.platform, home = homedir()) {
+  if (typeof filePath !== "string" || filePath.length === 0) return filePath;
+  if (filePath === "~") return home;
+  if (filePath.startsWith("~/") || platform === "win32" && filePath.startsWith("~\\")) {
+    return join2(home, filePath.slice(2));
+  }
+  return filePath;
+}
+var init_expand_home = __esm({
+  "src/shared/expand-home.ts"() {
+    "use strict";
+  }
+});
+
 // src/shared/settings-document-shape.ts
 function classifySettingsDocument(document) {
   const env = document.env;
@@ -337,7 +229,7 @@ var init_settings_document_shape = __esm({
 });
 
 // src/shared/settings-document.ts
-import { existsSync as existsSync3, renameSync as renameSync2 } from "fs";
+import { existsSync as existsSync2, renameSync as renameSync2 } from "fs";
 function withoutStaleRootCopies(document) {
   if (classifySettingsDocument(document) !== "nested") return document;
   return Object.fromEntries(Object.entries(document).filter(([key]) => !key.startsWith("CLAUDE_MEM_")));
@@ -346,7 +238,7 @@ function cloneDocument(document) {
   return JSON.parse(JSON.stringify(document));
 }
 function loadDocument(path4) {
-  if (!existsSync3(path4)) return { exists: false };
+  if (!existsSync2(path4)) return { exists: false };
   try {
     const parsed = readJsonFileWithBom(path4);
     if (!isSettingsRecord(parsed)) return { exists: true, error: new Error("settings.json must contain a JSON object") };
@@ -358,7 +250,7 @@ function loadDocument(path4) {
 function unusedQuarantinePath(path4) {
   const base = `${path4}.corrupt-${Date.now()}`;
   let candidate = base;
-  for (let suffix = 1; existsSync3(candidate); suffix++) candidate = `${base}-${suffix}`;
+  for (let suffix = 1; existsSync2(candidate); suffix++) candidate = `${base}-${suffix}`;
   return candidate;
 }
 function updateSettingsDocument(path4, updates, seed = {}, mutate, options = {}) {
@@ -392,7 +284,7 @@ function updateSettingsDocument(path4, updates, seed = {}, mutate, options = {})
   }
 }
 function restoreQuarantined(quarantinedTo, path4) {
-  if (existsSync3(path4)) return false;
+  if (existsSync2(path4)) return false;
   try {
     renameSync2(quarantinedTo, path4);
     return true;
@@ -411,17 +303,17 @@ var init_settings_document = __esm({
 });
 
 // src/shared/data-dir.ts
-import { existsSync as existsSync4 } from "fs";
-import { homedir as homedir3 } from "os";
-import { join as join4 } from "path";
+import { existsSync as existsSync3 } from "fs";
+import { homedir as homedir2 } from "os";
+import { join as join3 } from "path";
 function resolveDataDir() {
   if (process.env.CLAUDE_MEM_DATA_DIR) {
     return expandHome(process.env.CLAUDE_MEM_DATA_DIR);
   }
-  const defaultDataDir2 = join4(homedir3(), ".claude-mem");
-  const settingsPath = join4(defaultDataDir2, "settings.json");
+  const defaultDataDir2 = join3(homedir2(), ".claude-mem");
+  const settingsPath = join3(defaultDataDir2, "settings.json");
   try {
-    if (existsSync4(settingsPath)) {
+    if (existsSync3(settingsPath)) {
       const raw = readJsonFileWithBom(settingsPath);
       if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return defaultDataDir2;
       const settings2 = settingsTarget(raw);
@@ -439,6 +331,114 @@ var init_data_dir = __esm({
     init_atomic_json();
     init_expand_home();
     init_settings_document();
+  }
+});
+
+// src/shared/hook-constants.ts
+function hookProcessOverheadMs(platform = process.platform) {
+  return platform === "win32" ? 8e3 : 5e3;
+}
+function defaultSessionInitRequestTimeoutMs(platform = process.platform) {
+  return HOOK_TIMEOUTS.SESSION_INIT_HOOK_CAP - hookProcessOverheadMs(platform);
+}
+function getTimeout(baseTimeout) {
+  return process.platform === "win32" ? Math.round(baseTimeout * HOOK_TIMEOUTS.WINDOWS_MULTIPLIER) : baseTimeout;
+}
+var SESSION_INIT_HOOK_CAP_MS, HOOK_TIMEOUTS;
+var init_hook_constants = __esm({
+  "src/shared/hook-constants.ts"() {
+    "use strict";
+    SESSION_INIT_HOOK_CAP_MS = 15e3;
+    HOOK_TIMEOUTS = {
+      HEALTH_CHECK: 3e3,
+      // Worker health check (3s — healthy worker responds in <100ms)
+      API_REQUEST: 3e4,
+      // Hook API calls should outlive health probes but stay below hook caps
+      SESSION_INIT_HOOK_CAP: SESSION_INIT_HOOK_CAP_MS,
+      SESSION_INIT_REQUEST: 1e4,
+      // POSIX default for the whole session-init round-trip (plan-17 step 3): the cap minus the hook's own overhead; never Windows-scaled up
+      SESSION_INIT_REQUEST_MAX: SESSION_INIT_HOOK_CAP_MS - 1e3,
+      // Upper bound for CLAUDE_MEM_SESSION_INIT_TIMEOUT_MS: process-exit margin below the cap
+      HOOK_READINESS_WAIT: 1e4,
+      // Per-hook wait for an already-starting worker to finish DB/search init
+      POST_SPAWN_WAIT: 15e3,
+      // Wait for daemon to start after spawn (starts in <1s on Linux, 6-8s on macOS with Chroma)
+      READINESS_WAIT: 3e4,
+      // Wait for DB + search init after spawn (typically <5s)
+      PORT_IN_USE_WAIT: 3e3,
+      // Wait when port occupied but health failing
+      POWERSHELL_COMMAND: 1e4,
+      // PowerShell process enumeration (10s - typically completes in <1s)
+      WINDOWS_MULTIPLIER: 1.5
+    };
+  }
+});
+
+// src/shared/install-port.ts
+import { createHash } from "crypto";
+import { existsSync as existsSync4, readFileSync as readFileSync2 } from "fs";
+import { homedir as homedir3 } from "os";
+import { join as join4, resolve as resolve2, win32 } from "path";
+function defaultDataDir() {
+  return process.env.CLAUDE_MEM_DATA_DIR || join4(homedir3(), ".claude-mem");
+}
+function readSettings(dataDir) {
+  const settingsPath = join4(expandHome(dataDir), "settings.json");
+  if (!existsSync4(settingsPath)) return null;
+  try {
+    const document = JSON.parse(readFileSync2(settingsPath, "utf8").replace(/^\uFEFF/, ""));
+    const nested = document.env;
+    return nested && typeof nested === "object" && !Array.isArray(nested) && Object.keys(nested).some((key) => key.startsWith("CLAUDE_MEM_")) ? nested : document;
+  } catch {
+    return null;
+  }
+}
+function hasLegacyWindowsWorkerPort(dataDir) {
+  return String(readSettings(dataDir)?.CLAUDE_MEM_WORKER_PORT ?? "").trim() === LEGACY_WINDOWS_WORKER_PORT;
+}
+function hasLegacyWindowsServerPort(dataDir) {
+  const settings2 = readSettings(dataDir);
+  return ["CLAUDE_MEM_SERVER_URL", "CLAUDE_MEM_SERVER_BETA_URL"].some((key) => {
+    const value = settings2?.[key];
+    if (typeof value !== "string") return false;
+    try {
+      return new URL(value).port === String(LEGACY_WINDOWS_SERVER_PORT);
+    } catch {
+      return false;
+    }
+  });
+}
+function getInstallPortOffset(dataDir = defaultDataDir(), options = {}) {
+  const platform = options.platform ?? process.platform;
+  const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
+  if (uid !== null) return (uid % 100 + 100) % 100;
+  if (platform === "win32" && hasLegacyWindowsWorkerPort(dataDir)) return LEGACY_WINDOWS_PORT_OFFSET;
+  const expandedDataDir = expandHome(dataDir, platform);
+  let normalizedDataDir = platform === "win32" ? win32.resolve(expandedDataDir) : resolve2(expandedDataDir);
+  if (platform === "win32") normalizedDataDir = normalizedDataDir.toLowerCase();
+  return createHash("sha256").update(normalizedDataDir, "utf8").digest().readUInt32BE(0) % 100;
+}
+function getDefaultWorkerPort(dataDir, options) {
+  return WORKER_PORT_BASE + getInstallPortOffset(dataDir, options);
+}
+function getDefaultServerPort(dataDir = defaultDataDir(), options = {}) {
+  const platform = options.platform ?? process.platform;
+  const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
+  if (platform === "win32" && uid === null && hasLegacyWindowsServerPort(dataDir)) {
+    return LEGACY_WINDOWS_SERVER_PORT;
+  }
+  return SERVER_PORT_BASE + getInstallPortOffset(dataDir, options);
+}
+var WORKER_PORT_BASE, SERVER_PORT_BASE, LEGACY_WINDOWS_WORKER_PORT, LEGACY_WINDOWS_PORT_OFFSET, LEGACY_WINDOWS_SERVER_PORT;
+var init_install_port = __esm({
+  "src/shared/install-port.ts"() {
+    "use strict";
+    init_expand_home();
+    WORKER_PORT_BASE = 37700;
+    SERVER_PORT_BASE = 37877;
+    LEGACY_WINDOWS_WORKER_PORT = "37777";
+    LEGACY_WINDOWS_PORT_OFFSET = 77;
+    LEGACY_WINDOWS_SERVER_PORT = 37954;
   }
 });
 
@@ -2764,10 +2764,11 @@ function pullRequestFrom(command2, response, out, { atEpoch, sourceRef: sourceRe
   const titleText = title?.[1]?.replace(BASH_DOUBLE_QUOTE_ESCAPE, "$1") ?? title?.[2] ?? title?.[3];
   return [{ kind: "pull-request", title: short(titleText) ?? `PR #${url3.split("/").at(-1)}`, url: url3, atEpoch, sourceRef: sourceRef2 }];
 }
-function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2 }) {
+function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2, connector = false }) {
   const repoPart = (value) => typeof value === "string" && /^[\w.-]+$/.test(value);
   const numericId = (value) => typeof value === "string" && /^[1-9]\d*$/.test(value) || Number.isSafeInteger(value) && value > 0;
-  if (!repoPart(input2.owner) || !repoPart(input2.repo)) return [];
+  const [owner, repo] = connector && typeof input2.repository_full_name === "string" ? input2.repository_full_name.split("/") : [input2.owner, input2.repo];
+  if (!repoPart(owner) || !repoPart(repo) || connector && input2.repository_full_name !== `${owner}/${repo}`) return [];
   const refused = (value) => value?.isError === true || value?.is_error === true || value?.error != null || value?.status === "awaiting_user_submission";
   if (refused(response) || refused(response?.structuredContent)) return [];
   const blocks = Array.isArray(response) ? response : response?.content;
@@ -2777,11 +2778,13 @@ function pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourc
     ...Array.isArray(blocks) ? blocks.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => parse(block.text)) : []
   ];
   for (const result of candidates) {
-    if (!result || typeof result !== "object" || refused(result) || !numericId(result.id)) continue;
-    const url3 = safeWebUrl(result.html_url ?? result.url);
+    if (!result || typeof result !== "object" || refused(result)) continue;
+    const created = connector ? Number.isSafeInteger(result.number) && result.number > 0 && (result.state === "open" || result.state === "closed") && typeof result.head_sha === "string" && /^[0-9a-f]{40}$/i.test(result.head_sha) && !/^0+$/.test(result.head_sha) : numericId(result.id);
+    if (!created) continue;
+    const url3 = safeWebUrl(connector ? result.url : result.html_url ?? result.url);
     if (!url3) continue;
     const parsed = new URL(url3), path4 = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(parsed.pathname);
-    if (parsed.protocol !== "https:" || parsed.hostname !== "github.com" || parsed.port || parsed.search || parsed.hash || !path4 || path4[1].toLowerCase() !== input2.owner.toLowerCase() || path4[2].toLowerCase() !== input2.repo.toLowerCase() || result.number !== void 0 && (!numericId(result.number) || String(result.number) !== path4[3])) continue;
+    if (parsed.protocol !== "https:" || parsed.hostname !== "github.com" || parsed.port || parsed.search || parsed.hash || !path4 || path4[1].toLowerCase() !== owner.toLowerCase() || path4[2].toLowerCase() !== repo.toLowerCase() || result.number !== void 0 && (!numericId(result.number) || String(result.number) !== path4[3])) continue;
     return [{ kind: "pull-request", title: short(result.title ?? input2.title) ?? `PR #${path4[3]}`, url: url3, atEpoch, sourceRef: sourceRef2 }];
   }
   return [];
@@ -2802,13 +2805,16 @@ function productsFromToolUse(call) {
   const input2 = parse(call.tool_input) ?? {}, response = parse(call.tool_response);
   const sourceRef2 = { kind: "tool-use", id: call.id };
   const atEpoch = call.created_at_epoch ?? null;
-  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name)) return pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2 });
+  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
+    return pullRequestFromGitHubTool(input2, response, { atEpoch, sourceRef: sourceRef2, connector: call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL });
+  }
   if (call.tool_name === "Bash" && typeof input2.command === "string") {
     const out = outputText(call, response);
     return [...pullRequestFrom(input2.command, response, out, { atEpoch, sourceRef: sourceRef2 }), ...gitProductsFromCommand(input2.command, response, out, { atEpoch, sourceRef: sourceRef2 })];
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
+  if (response.isError === true || response.is_error === true) return [];
   if (call.tool_name === "Artifact" && (input2.action ?? "publish") !== "publish") return [];
   if (call.tool_name === "Artifact" && input2.asset) return [];
   const urls = [...new Set(urlsIn(response))].filter((url3) => !/\/(?:api|oauth)\//.test(new URL(url3).pathname));
@@ -2997,7 +3003,7 @@ function readProductRecords(read, sinceEpoch, limit = 2e3, { database } = {}) {
     FROM deliverables WHERE created_at_epoch >= ? ORDER BY id DESC LIMIT ?`, [sinceEpoch, limit]);
   return { productCalls, productObservations, productDeliverables };
 }
-var FILE_KINDS, PUBLISHING_TOOLS, GITHUB_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, productKey, FILE_EXTENSION_PATTERN, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
+var FILE_KINDS, PUBLISHING_TOOLS, GITHUB_PULL_REQUEST_TOOL, GITHUB_CONNECTOR_PULL_REQUEST_TOOL, WORK_PRODUCT_FIELDS, LEGACY_KINDS, MAX_TITLE, short, GIT_OPTION_VALUE, GIT_GLOBAL_OPTION, GIT_PREFIX, gitPattern, GITHUB_REMOTE, SHA, unquote, matchingCommitSha, BASH_DOUBLE_QUOTE_ESCAPE, productKey, FILE_EXTENSION_PATTERN, PUBLISHING_PRODUCT_PREDICATE, GIT_PRODUCT_PREDICATE, productIndexes;
 var init_work_product = __esm({
   "src/services/work-view/work-product.mjs"() {
     "use strict";
@@ -3027,6 +3033,7 @@ var init_work_product = __esm({
       { match: /sites__save_version_and_deploy/, kind: "deployment" }
     ];
     GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
+    GITHUB_CONNECTOR_PULL_REQUEST_TOOL = "mcp__codex_apps__github_create_pull_request";
     WORK_PRODUCT_FIELDS = /* @__PURE__ */ new Set(["work_product", "work_products", "deliverable", "deliverables"]);
     LEGACY_KINDS = { docs_url: "documentation", documentation_url: "documentation", promo_url: "promotion", announcement_url: "promotion", pr_url: "pull-request", deck_url: "deck", artifact_url: "artifact" };
     MAX_TITLE = 140;
@@ -3036,7 +3043,9 @@ var init_work_product = __esm({
       const codePoints = [...text6];
       return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join("").trimEnd()}\u2026` : text6;
     };
-    GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+-[Cc]\s+(?:"[^"]*"|'[^']*'|\S+))*\s+`;
+    GIT_OPTION_VALUE = String.raw`(?:"(?:[^"\\]|\\[\s\S])*"|'[^']*'|[^\s"';&|()]+)`;
+    GIT_GLOBAL_OPTION = String.raw`(?:-[Cc]\s+${GIT_OPTION_VALUE}|--no-pager|-P|--no-optional-locks` + String.raw`|--(?:git-dir|work-tree)(?:=|\s+)${GIT_OPTION_VALUE}` + String.raw`|"--(?:git-dir|work-tree)=(?:[^"\\]|\\[\s\S])*"|'--(?:git-dir|work-tree)=[^']*')`;
+    GIT_PREFIX = String.raw`(?:^|[;&|(\n])\s*(?:rtk\s+)?(?:\/usr\/bin\/)?git(?:\s+${GIT_GLOBAL_OPTION})*\s+`;
     gitPattern = (subcommand, flags = "") => new RegExp(GIT_PREFIX + subcommand, flags);
     GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|(?:git@)?github\.com:|ssh:\/\/(?:git@)?(?:github\.com(?::22)?|ssh\.github\.com:443)\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
     SHA = "[0-9a-f]{7,40}";
@@ -3048,6 +3057,7 @@ var init_work_product = __esm({
     PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
+  OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
   OR (tool_name = 'Bash' AND tool_input LIKE '%gh pr create%'))`;
     GIT_PRODUCT_PREDICATE = `tool_name = 'Bash' AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
   AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
@@ -3785,17 +3795,28 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
   const flattened = (view.agents ?? []).flatMap((agent) => (agent.work ?? []).map((item) => ({ ...item, agentId: agent.id, agentLabel: agent.label, agentSessionId: agent.sessionId })));
   const subagentIds = new Set((view.agents ?? []).filter((agent) => agent.isSubagent).map((agent) => agent.id));
   const activityPool = /* @__PURE__ */ new Map();
+  const agentsById = /* @__PURE__ */ new Map();
+  const agentsBySession = /* @__PURE__ */ new Map();
+  for (const [order, agent] of (view.agents ?? []).entries()) {
+    if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
+    if (!agentsBySession.has(agent.sessionId)) agentsBySession.set(agent.sessionId, []);
+    agentsBySession.get(agent.sessionId).push({ agent, order });
+  }
   for (const agent of view.agents ?? []) for (const activity of agent.activity ?? []) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
   for (const activity of view.recentActivity ?? []) {
-    const agent = (view.agents ?? []).find((candidate) => candidate.id === activity.agentGroupId);
+    const agent = agentsById.get(activity.agentGroupId);
     if (agent) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
+  }
+  const activityByAgent = /* @__PURE__ */ new Map();
+  for (const activity of activityPool.values()) {
+    if (!activityByAgent.has(activity.agentId)) activityByAgent.set(activity.agentId, []);
+    activityByAgent.get(activity.agentId).push(activity);
   }
   function activityFor(items, requestId, limit) {
     const matches = /* @__PURE__ */ new Map();
     for (const item of items) {
       const refs = new Set((item.sourceRefs ?? []).map((ref) => `${ref.kind}:${ref.id}`));
-      for (const activity of activityPool.values()) {
-        if (activity.agentId !== item.agentId) continue;
+      for (const activity of activityByAgent.get(item.agentId) ?? []) {
         const direct = refs.has(activity.id) || activity.sourceRef && refs.has(`${activity.sourceRef.kind}:${activity.sourceRef.id}`);
         const observationForPrompt = activity.kind === "observation" && item.request?.key && activity.requestKey === item.request.key;
         if (direct || observationForPrompt) matches.set(`${activity.agentId}:${activity.id}`, { ...activity, promptRequestKey: activity.requestKey ?? null, requestKey: requestId });
@@ -3929,7 +3950,13 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
   for (const request of requests.values()) {
     const merged = mergeProducts([...recordedProducts.get(request) ?? [], ...request.items.flatMap((item) => item.workProduct ?? [])]);
     request.sourceProductHash = createHash4("sha256").update(canonicalJson(JSON.parse(JSON.stringify(merged)))).digest("hex");
-    request.sourceProductRecordedAtEpoch = merged.every((product) => Number.isFinite(product.atEpoch) && product.atEpoch > 0) ? merged.reduce((latest, product) => Math.max(latest, product.atEpoch), 0) : null;
+    let latestProductEpoch = 0, allProductTimesKnown = true;
+    for (const product of merged) {
+      if (Number.isFinite(product.atEpoch) && product.atEpoch > 0) latestProductEpoch = Math.max(latestProductEpoch, product.atEpoch);
+      else allProductTimesKnown = false;
+    }
+    request.sourceProductRecordedAtEpoch = allProductTimesKnown ? latestProductEpoch : null;
+    request.updatedAtEpoch = Math.max(request.updatedAtEpoch, latestProductEpoch);
     const copies = localFiles ? merged.filter((product) => product.deliverable && product.sourcePath) : [];
     const coverage = new Map(copies.map((copy) => [copy, copyCoversSource(copy, copy.sourcePath)]));
     const covered = (product) => Boolean(product.path) && copies.some((copy) => copy.sourcePath === product.path && coverage.get(copy));
@@ -3942,7 +3969,8 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
     const related = [...relatedIds].flatMap((id) => promptsBySession.get(id) ?? []);
     request.updatedAtEpoch = Math.max(request.updatedAtEpoch, request.original.atEpoch ?? 0, ...related.map((prompt) => prompt.created_at_epoch ?? 0));
     if (!request.agentIds.length) {
-      for (const agent of view.agents ?? []) if (relatedIds.has(agent.sessionId) && !request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
+      const relatedAgents = [...relatedIds].flatMap((id) => agentsBySession.get(id) ?? []).sort((a, b) => a.order - b.order);
+      for (const { agent } of relatedAgents) if (!request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
     }
     request.scopeUpdates = related.filter((prompt) => !(request.original.source === "user-prompt" && prompt.id === request.original.sourceId) && requestText(prompt.prompt_text) && (request.original.promptNumber == null || prompt.prompt_number >= request.original.promptNumber)).sort((a, b) => {
       const first = conversationKey(sessions.get(a.session_db_id)) ?? "";
@@ -4184,7 +4212,7 @@ function parseSharedRow(row, localDeviceId2, { redactionReceipt = null } = {}) {
   }
   fail("unknown record type");
 }
-var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedWorkListSql, sharedRecordKey, sharedValueHash, fail, text, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
+var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedWorkListSql, sharedRecordKey, sharedValueHash, AUTO_RESOLVED_KINDS, sharedKindResolvesConflict, fail, text, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
 var init_shared_records = __esm({
   "src/services/work-view/shared-records.mjs"() {
     "use strict";
@@ -4200,6 +4228,8 @@ var init_shared_records = __esm({
   AND substr(${expression}, 12, instr(substr(${expression}, 12), ':') - 1) NOT GLOB '*[^0-9]*')`;
     sharedRecordKey = (kind, key) => canonicalJson([kind, key]);
     sharedValueHash = (kind, key, value, deleted = false) => sha256Base64Url(canonicalJson({ kind, key, value: deleted ? null : value, deleted }));
+    AUTO_RESOLVED_KINDS = /* @__PURE__ */ new Set(["copy", "story"]);
+    sharedKindResolvesConflict = (kind) => AUTO_RESOLVED_KINDS.has(kind);
     fail = (message) => {
       throw new TypeError(`Shared My Work: ${message}`);
     };
@@ -4757,7 +4787,12 @@ var init_my_rules = __esm({
     text3 = (value) => typeof value === "string" ? value.trim() : "";
     count = (value) => typeof value === "number" && Number.isFinite(value) ? value : null;
     quoteCount = (value) => Number.isSafeInteger(value) && value >= 0 ? value : null;
-    shortQuote = (quote2) => quote2.length > MAX_QUOTE_CHARS ? `${quote2.slice(0, MAX_QUOTE_CHARS - 1)}\u2026` : quote2;
+    shortQuote = (quote2) => {
+      if (quote2.length <= MAX_QUOTE_CHARS) return quote2;
+      let end = MAX_QUOTE_CHARS - 1;
+      if (/[\uD800-\uDBFF]/.test(quote2[end - 1]) && /[\uDC00-\uDFFF]/.test(quote2[end])) end -= 1;
+      return `${quote2.slice(0, end)}\u2026`;
+    };
     ruleScopeId = (tier, name) => tier === "everywhere" ? "everywhere" : `${tier}:${name}`;
   }
 });
@@ -5388,7 +5423,6 @@ var init_request_judge = __esm({
 import { createRequire } from "node:module";
 import { createHash as createHash6 } from "node:crypto";
 import { readFileSync as readFileSync9, readdirSync, statSync as statSync6 } from "node:fs";
-import { homedir as homedir9 } from "node:os";
 import { join as join11 } from "node:path";
 function placeholders(values2) {
   return values2.map(() => "?").join(",");
@@ -6557,8 +6591,9 @@ var init_request_groups = __esm({
     init_my_rules();
     init_progress_states();
     init_atomic_json();
+    init_data_dir();
     init_request_projection();
-    DATA_DIR2 = process.env.CLAUDE_MEM_DATA_DIR || join11(homedir9(), ".claude-mem");
+    DATA_DIR2 = resolveDataDir();
     LEDGER_DIR = join11(DATA_DIR2, "work-view");
     AGENT_WRITTEN_PROMPTS_FILE = "agent-written-prompts.json";
     DAY_MS2 = 864e5;
@@ -6616,6 +6651,7 @@ import { join as join13 } from "node:path";
 import { existsSync as existsSync6, readFileSync as readFileSync4 } from "node:fs";
 import { homedir as homedir5 } from "node:os";
 import { join as join7 } from "node:path";
+init_data_dir();
 init_expand_home();
 init_hook_constants();
 init_install_port();
@@ -6738,7 +6774,7 @@ function resolveHarnessWorkerUrl() {
   return normalizeWorkerBaseUrl(harnessSetting()("CLAUDE_MEM_WORKER_URL", "")) || resolveHarnessHostPortOrigin();
 }
 function resolveHarnessAuthHeaders(baseUrl = resolveHarnessWorkerUrl()) {
-  const settings2 = readHarnessSettingsFile(dataDirectory());
+  const settings2 = readHarnessSettingsFile(resolveDataDir());
   const token = normalizeLocalApiToken(settings2.CLAUDE_MEM_LOCAL_API_TOKEN);
   if (!token) return {};
   try {
@@ -6991,12 +7027,13 @@ function readAgentRecords(database, { observationLimit = 300, summaryLimit = 100
       return [];
     }
   });
-  const groupedSessions = [];
-  for (let index = 0; index < grouped.length; index += 400) {
-    const chunk = grouped.slice(index, index + 400);
-    groupedSessions.push(...safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => "(?, ?)").join(",")})`, chunk.flat()));
+  const linked = [...new Map([...grouped, ...productDeliverables.map((row) => [row.platform_source, row.content_session_id])].map((pair) => [JSON.stringify(pair), pair])).values()];
+  const linkedSessions = [];
+  for (let index = 0; index < linked.length; index += 400) {
+    const chunk = linked.slice(index, index + 400);
+    linkedSessions.push(...safeRead(database, `SELECT ${columns} FROM sdk_sessions WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => "(?, ?)").join(",")})`, chunk.flat()));
   }
-  for (const session of [...recentAsks, ...groupedSessions]) if (!loaded.has(session.id)) loaded.set(session.id, session);
+  for (const session of [...recentAsks, ...linkedSessions]) if (!loaded.has(session.id)) loaded.set(session.id, session);
   const sessions = withDerivedProjects(database, [...loaded.values()]);
   const sessionIds = sessions.map((session) => session.id);
   const prompts = sessionIds.length ? safeRead(database, `SELECT id, session_db_id, prompt_number, substr(prompt_text, 1, 1200) AS prompt_text, created_at_epoch
@@ -28285,7 +28322,7 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
     const current = recordOf(latest);
     heads.set(identity, sameRevision.map(recordOf));
     if (history && latest.kind === "group") history.set(identity, entries.map(recordOf));
-    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1) {
+    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({
         kind: latest.kind,
         key: latest.key,
@@ -28735,20 +28772,22 @@ var SharedLedgerAdapter = class {
           const key = sharedRecordKey(update.kind, update.key);
           if (resolving.size && update.kind === "group" && !resolving.has(key)) return [];
           const existing = shared.records.get(key);
-          if (conflicted.has(key) && !resolving.has(key)) {
+          const autoResolve = sharedKindResolvesConflict(update.kind);
+          if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
             throw new Error("Shared My Work has a conflicting decision; retained the local file");
           }
-          return [{ ...update, expectedHash: resolving.has(key) ? existing?.hash ?? null : prior.bases[key] ?? null }];
+          return [{ ...update, expectedHash: resolving.has(key) || autoResolve ? existing?.hash ?? null : prior.bases[key] ?? null }];
         });
         for (const key of /* @__PURE__ */ new Set([...prior.keys, ...resolving])) if (!nextKeys.has(key)) {
           const existing = shared.records.get(key);
           if (existing) {
             if (resolving.size && existing.kind === "group" && !resolving.has(key)) continue;
-            if (conflicted.has(key) && !resolving.has(key)) {
+            const autoResolve = sharedKindResolvesConflict(existing.kind);
+            if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
               if (existing.deleted) continue;
               throw new Error("Shared My Work has a conflicting decision; retained the local file");
             }
-            changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) ? existing.hash : prior.bases[key] ?? null });
+            changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) || autoResolve ? existing.hash : prior.bases[key] ?? null });
           }
         }
         for (const change of changes) {
