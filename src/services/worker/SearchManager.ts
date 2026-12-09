@@ -4,10 +4,11 @@ import { formatDeepSearch } from '../../shared/deep-search-format.js';
 import { AppError } from '../server/ErrorHandler.js';
 
 import { SessionSearch } from '../sqlite/SessionSearch.js';
+import { viewerRecordIdText } from '../sqlite/search-query.js';
 import { SessionStore } from '../sqlite/SessionStore.js';
 import type { ContextReadWorkerClient } from '../context/ContextReadWorkerClient.js';
 import { ChromaSync, type ChromaFallbackRowIds, type ChromaQueryProgress } from '../sync/ChromaSync.js';
-import { CHROMA_SEARCH_BUDGET_MS } from '../sync/chroma-search-budget.js';
+import { CHROMA_SEARCH_BUDGET_MS, withinSearchBudget } from '../sync/chroma-search-budget.js';
 import { FormattingService, singleLineTitle } from './FormattingService.js';
 import { TimelineService } from './TimelineService.js';
 import type { TimelineItem } from './TimelineService.js';
@@ -16,6 +17,10 @@ import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveDateBound } from '../../shared/date-bounds.js';
+import { sanitizeToolErrorMetadataForExport } from '../../shared/tool-error-qualification.js';
+import type { MemorySearchMatch } from '../../ui/memory-search-contract.js';
+import type { MeaningSearchState } from '../../ui/meaning-search-state.js';
+import { epochMs } from '../../ui/epoch-ms.js';
 import { formatDate, formatTime, formatDateTime, formatSystemLocaleDateTime, extractFirstFile, groupByDate, estimateTokens } from '../../shared/timeline-formatting.js';
 import { ModeManager } from '../domain/ModeManager.js';
 
@@ -25,11 +30,12 @@ import {
 } from './search/index.js';
 import type { SearchResults, StrategySearchResult, DateRange } from './search/index.js';
 import { assertSearchHasQueryOrFilter } from './search/SearchOrchestrator.js';
-import { isCategoryRequested } from './search/types.js';
+import { acceptsSemanticDistance, isCategoryRequested } from './search/types.js';
 import { ResultFormatter } from './search/ResultFormatter.js';
 import { ChromaUnavailableError } from './search/errors.js';
-import { buildProjectWhereFilter, projectReadKeysFor } from './search/project-where-filter.js';
+import { buildProjectWhereFilter, projectReadKeysFor, requestedSearchProjects } from './search/project-where-filter.js';
 import { scopeRowIdsFor } from './search/scope-row-ids.js';
+import { hydrateViewerSearchRows } from './PaginationHelper.js';
 
 /**
  * Ceiling for `depth_before` / `depth_after` on the timeline route. Every unit
@@ -54,30 +60,38 @@ export interface SearchTelemetryEnvelope {
 
 type ObservationSearchState = { status: 'not_requested' | 'success_empty' | 'success_nonempty' | 'error' };
 
+function viewerMatches<T extends { id: number }>(rows: T[], semanticRows: readonly { id: number }[] | undefined) {
+  const semanticIds = new Set(semanticRows?.map(row => row.id));
+  return rows.map(row => ({ ...row, matchedBy: (semanticIds.has(row.id) ? 'meaning' : 'keyword') satisfies MemorySearchMatch }));
+}
+
 export class SearchManager {
   private orchestrator: SearchOrchestrator;
 
   constructor(
     private sessionSearch: SessionSearch,
     private sessionStore: SessionStore,
-    private chromaSync: ChromaSync | null,
+    private readonly chromaSync: ChromaSync | null,
     private formatter: FormattingService,
     private timelineService: TimelineService,
     /**
      * Implicit window, in milliseconds, that date-less semantic searches
-     * apply (CLAUDE_MEM_SEARCH_RECENCY_DAYS). Defaults to the shipped 90
-     * days; 0 disables the window so every semantic match stays eligible.
-     * An explicit `dateRange` on a request always wins over it.
+     * apply (CLAUDE_MEM_SEARCH_RECENCY_DAYS), except a typed relevance
+     * search (see `search`). Defaults to the shipped 90 days; 0 disables the
+     * window so every semantic match stays eligible. An explicit `dateRange`
+     * on a request always wins over it.
      */
     private searchRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
     private contextReader: ContextReadWorkerClient | null = null,
-    private deepReader: DeepSearchExecutor | null = null
+    private deepReader: DeepSearchExecutor | null = null,
+    private maxDistance: number = Infinity
   ) {
     this.orchestrator = new SearchOrchestrator(
       sessionSearch,
       sessionStore,
       chromaSync,
-      searchRecencyWindowMs
+      searchRecencyWindowMs,
+      maxDistance
     );
   }
 
@@ -166,7 +180,8 @@ export class SearchManager {
     while (true) {
       const progress: ChromaQueryProgress = {};
       const chromaResults = await this.queryChroma(query, candidateLimit, whereFilter, requiredResults ? progress : undefined, fallbackRowIds, deadline);
-      const candidateIds = chromaResults.ids.filter((_id, index) => chromaResults.metadatas[index] != null);
+      const candidateIds = chromaResults.ids.filter((_id, index) => chromaResults.metadatas[index] != null
+        && acceptsSemanticDistance(chromaResults.distances?.[index], this.maxDistance));
       // Repeated ranked prefixes reuse successful and rejected native lookups.
       // Build results in the current Chroma order, including cached matches.
       const newIds = candidateIds.filter(id => !visited.has(id));
@@ -362,12 +377,6 @@ export class SearchManager {
     delete normalized.date_from;
     delete normalized.date_to;
 
-    if (normalized.isFolder === 'true') {
-      normalized.isFolder = true;
-    } else if (normalized.isFolder === 'false') {
-      normalized.isFolder = false;
-    }
-
     // Source-scoping (#2389): normalize the platform_source filter so that a
     // codex/cursor/etc. agent only sees its own memory. Accept both the
     // camelCase API param and the snake_case column name for robustness.
@@ -378,6 +387,12 @@ export class SearchManager {
       delete normalized.platformSource;
     }
     delete normalized.platform_source;
+
+    if (normalized.hasToolError === true || normalized.hasToolError === 'true') {
+      normalized.hasToolError = true;
+    } else {
+      delete normalized.hasToolError;
+    }
 
     return normalized;
   }
@@ -400,9 +415,15 @@ export class SearchManager {
    */
   private resolveTypeFilters(type: any, obs_type: any): { category: any; effectiveObsType: any } {
     const CATEGORY_TYPES = ['all', 'observations', 'sessions', 'prompts'];
+    const obsTypeValues = this.obsTypeValues(obs_type);
 
     if (type == null) {
-      return { category: type, effectiveObsType: obs_type };
+      // obs_type only applies to observations. Without this scope it left the
+      // sessions and prompts collections on, so a bugfix filter returned every
+      // summary and prompt as well. `type` already did this since #3281.
+      return obsTypeValues.length > 0
+        ? { category: 'observations', effectiveObsType: obsTypeValues }
+        : { category: type, effectiveObsType: obs_type };
     }
 
     const typeValues = Array.isArray(type) ? type : [type];
@@ -412,12 +433,17 @@ export class SearchManager {
       return { category: typeValues.includes('all') ? 'all' : type, effectiveObsType: obs_type };
     }
 
-    const existingObsType = Array.isArray(obs_type)
-      ? obs_type
-      : (obs_type != null ? [obs_type] : []);
-    const mergedObsType = Array.from(new Set([...existingObsType, ...typeValues]));
+    const mergedObsType = Array.from(new Set([...obsTypeValues, ...typeValues]));
 
     return { category: 'observations', effectiveObsType: mergedObsType };
+  }
+
+  /** Trim repeated query values without splitting: a stored type may contain a comma. */
+  private obsTypeValues(value: any): string[] {
+    const raw = Array.isArray(value) ? value : (value != null ? [value] : []);
+    return raw
+      .map((item) => (typeof item === 'string' ? item.trim() : String(item)))
+      .filter((item) => !/^[\s,]*$/.test(item));
   }
 
   /**
@@ -435,10 +461,11 @@ export class SearchManager {
     scope: { searchObservations: boolean; searchSessions: boolean; searchPrompts: boolean }
   ): Promise<SearchResults> {
     const limit = options.limit || SEARCH_CONSTANTS.DEFAULT_LIMIT;
+    const readEpoch = options.viewerSearch ? epochMs : (epoch: number) => epoch;
     const byDate = (a: { id: number; created_at_epoch: number }, b: { id: number; created_at_epoch: number }) =>
       dateOrder === 'date_desc'
-        ? b.created_at_epoch - a.created_at_epoch || b.id - a.id
-        : a.created_at_epoch - b.created_at_epoch || a.id - b.id;
+        ? readEpoch(b.created_at_epoch) - readEpoch(a.created_at_epoch) || b.id - a.id
+        : readEpoch(a.created_at_epoch) - readEpoch(b.created_at_epoch) || a.id - b.id;
     const mergeByDate = <T extends { id: number; created_at_epoch: number }>(chromaRows: T[], keywordRows: T[]): T[] => {
       const rowsById = new Map<number, T>();
       for (const row of [...chromaRows, ...keywordRows]) {
@@ -466,19 +493,29 @@ export class SearchManager {
     };
   }
 
-  async search(args: any, telemetryOut?: SearchTelemetryEnvelope): Promise<any> {
+  /**
+   * `recencyWindow`: per-prompt injection sets it, so a relevance search keeps
+   * the default recency window (CLAUDE_MEM_SEARCH_RECENCY_DAYS) on both legs.
+   * A typed search leaves it off and ranks Chroma and keyword matches of any
+   * age, as the server's hybrid search does (#6539).
+   */
+  async search(
+    args: any,
+    telemetryOut?: SearchTelemetryEnvelope,
+    { recencyWindow = false, viewer = false, chromaDeadlineMs }: { recencyWindow?: boolean; viewer?: boolean; chromaDeadlineMs?: number } = {}
+  ): Promise<any> {
     if (args.deep !== undefined && ![true, false, 'true', 'false'].includes(args.deep)) {
       throw new AppError('deep must be true or false', 400, 'INVALID_SEARCH_REQUEST');
     }
     const state: ObservationSearchState = { status: 'not_requested' };
-    const result = await this.searchMemory(args, telemetryOut, state);
+    const result = await this.searchMemory(args, telemetryOut, state, recencyWindow, viewer, chromaDeadlineMs);
     if (args.deep !== true && args.deep !== 'true') return result;
     const normalized = this.normalizeParams(args);
-    const { query, type, obs_type, concepts, files, format, ...options } = normalized;
+    const { query, type, obs_type, concepts, files, hasToolError, format, ...options } = normalized;
     const { effectiveObsType } = this.resolveTypeFilters(type, obs_type);
     // Existing search has no session/tool predicate. Do not silently discard a
     // filter that the raw tier cannot apply with the same observation semantics.
-    const unmapped = effectiveObsType || concepts?.length || files?.length
+    const unmapped = effectiveObsType || concepts?.length || files?.length || hasToolError === true
       || ['contentSessionId', 'sessionDbId', 'memorySessionId', 'session', 'toolName', 'agentId']
         .some(key => normalized[key] !== undefined);
     let raw: DeepSearchResult;
@@ -500,19 +537,26 @@ export class SearchManager {
         raw = emptyDeepResult('error');
       }
     }
-    if (format === 'json') return { ...result, ...raw };
+    if (format === 'json' || format === 'export') return { ...result, ...raw };
     return { ...result, ...raw, content: [...result.content, { type: 'text', text: formatDeepSearch(raw) }] };
   }
 
-  private async searchMemory(args: any, telemetryOut: SearchTelemetryEnvelope | undefined, state: ObservationSearchState): Promise<any> {
+  private async searchMemory(
+    args: any,
+    telemetryOut: SearchTelemetryEnvelope | undefined,
+    state: ObservationSearchState,
+    recencyWindow: boolean,
+    viewer = false,
+    chromaDeadlineMs?: number
+  ): Promise<any> {
     const normalized = this.normalizeParams(args);
-    const { query, type, obs_type, concepts, files, format, ...options } = normalized;
-    // Gate P2-5: every key the requested projects are stored under, so a
-    // checkout's search reaches what it wrote before a re-key. The SQLite paths
-    // receive the same list (scopedProjects prefers `projects` over `project`).
-    const projectReadKeys = projectReadKeysFor(this.sessionStore, options.project, options.projects);
-    if (projectReadKeys.length > 0) {
-      options.projects = projectReadKeys;
+    const { query, type, obs_type, concepts, files, hasToolError, format, ...options } = normalized;
+    // Match the timeline's direct project scope in the viewer. Checkout
+    // searches read historical keys too, so they can reach pre-re-key rows.
+    const projects = viewer ? requestedSearchProjects(options.project, options.projects)
+      : projectReadKeysFor(this.sessionStore, options.project, options.projects);
+    if (projects.length > 0) {
+      options.projects = projects;
     } else {
       delete options.projects;
     }
@@ -521,7 +565,10 @@ export class SearchManager {
     let prompts: UserPromptSearchResult[] = [];
     let chromaFailed = false;
     let chromaSupplementStrategy: StrategySearchResult['strategy'] = 'chroma';
+    let fusedWithKeywords = false;
     let chromaFailureReason: { message: string; isConnectionError: boolean } | null = null;
+    let semanticMatches: SearchResults | undefined;
+    let semanticBudgetReached = false;
 
     // `type` historically doubles as a document-category selector
     // ('observations' | 'sessions' | 'prompts'). But it is documented in the
@@ -540,27 +587,50 @@ export class SearchManager {
       obsType: effectiveObsType,
       concepts,
       files,
+      hasToolError,
     });
 
     const searchObservations = isCategoryRequested(category, 'observations');
-    const searchSessions = isCategoryRequested(category, 'sessions');
-    const searchPrompts = isCategoryRequested(category, 'prompts');
+    const searchSessions = !hasToolError && isCategoryRequested(category, 'sessions');
+    const searchPrompts = !hasToolError && isCategoryRequested(category, 'prompts');
+    const idText = viewer ? viewerRecordIdText(query) : undefined;
+    const recordId = Number(idText);
+    const exactId = Number.isSafeInteger(recordId);
+    const keywordOnly = viewer && (idText !== undefined || args.viewer_keyword_only === 'true');
+    const textSearch = Boolean(query);
+    delete options.recordId;
+    delete options.viewerSearch;
+    if (viewer) options.viewerSearch = true;
+    const pageOffset = Number(options.offset ?? 0);
+    const pageLimit = Number(options.limit ?? SEARCH_CONSTANTS.DEFAULT_LIMIT);
+    if (exactId) {
+      // A copied id takes priority within each kind. Page after merging with text results.
+      options.offset = 0;
+      options.limit = pageOffset + pageLimit;
+    }
+    // DatabaseManager supplies null when Chroma is disabled at startup. Decide
+    // before retrieving candidates; a failed or empty vector read must not
+    // change page boundaries.
+    const pagesMergedIndex = (!textSearch || this.chromaSync === null)
+      && format !== 'json' && format !== 'export' && !exactId && pageOffset > 0
+      && [searchObservations, searchSessions, searchPrompts].filter(Boolean).length > 1;
+    const sqliteOptions = pagesMergedIndex ? { ...options, offset: 0, limit: pageOffset + pageLimit } : options;
 
-    if (!query) {
+    if (!textSearch) {
       logger.debug('SEARCH', 'Filter-only query (no query text), using direct SQLite filtering', { enablesDateFilters: true });
-      const obsOptions = { ...options, type: effectiveObsType, concepts, files };
+      const obsOptions = { ...sqliteOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
       if (searchObservations) {
         observations = this.sessionSearch.searchObservations(undefined, obsOptions);
       }
       if (searchSessions) {
-        sessions = this.sessionSearch.searchSessions(undefined, options);
+        sessions = this.sessionSearch.searchSessions(undefined, sqliteOptions);
       }
       if (searchPrompts) {
-        prompts = this.sessionSearch.searchUserPrompts(undefined, options);
+        prompts = this.sessionSearch.searchUserPrompts(undefined, sqliteOptions);
       }
     }
     // PATH 2: CHROMA SEMANTIC SEARCH (query text + Chroma available)
-    else if (this.chromaSync) {
+    else if (this.chromaSync && !keywordOnly) {
       let chromaResult: StrategySearchResult | undefined;
       logger.debug('SEARCH', 'Using ChromaDB semantic search', { typeFilter: category || 'all' });
 
@@ -570,9 +640,14 @@ export class SearchManager {
       const dateOrdered = options.orderBy === 'date_desc' || options.orderBy === 'date_asc';
       const limit = options.limit ? Number(options.limit) : (dateOrdered ? SEARCH_CONSTANTS.DEFAULT_LIMIT : undefined);
       const candidateOptions = { ...options, offset: 0, limit: limit === undefined ? undefined : offset + limit };
+      // A typed relevance search ranks Chroma's matches of any age, as its
+      // keyword leg does; injection keeps the window (`recencyWindow`).
+      const relevanceOrder = (options.orderBy ?? 'relevance') === 'relevance';
 
       try {
-        chromaResult = await this.orchestrator.searchChroma({
+        const deadline = chromaDeadlineMs === undefined ? undefined
+          : Math.min(chromaDeadlineMs, Date.now() + CHROMA_SEARCH_BUDGET_MS);
+        chromaResult = await withinSearchBudget(() => this.orchestrator.searchChroma({
           ...candidateOptions,
           // The strategy resolves stored project keys itself; do not expand
           // the already-resolved candidateOptions.projects a second time.
@@ -582,10 +657,14 @@ export class SearchManager {
           obsType: effectiveObsType,
           concepts,
           files,
+          hasToolError,
           orderBy: options.orderBy ?? 'relevance',
           // Omitted-limit JSON searches historically expose the ranked window.
           limit: candidateOptions.limit ?? SEARCH_CONSTANTS.CHROMA_BATCH_SIZE,
-        });
+          keepCandidateWindow: relevanceOrder,
+          fixedCandidateWindow: viewer,
+          ...(relevanceOrder && !recencyWindow && { ignoreDefaultRecencyWindow: true }),
+        }, deadline), deadline);
       } catch (chromaError) {
         const errorObject = chromaError instanceof Error ? chromaError : new Error(String(chromaError));
         chromaFailureReason = {
@@ -594,50 +673,39 @@ export class SearchManager {
         };
         logger.warn('SEARCH', 'ChromaDB semantic search failed, falling back to FTS5 keyword search', {}, errorObject);
         chromaFailed = true;
-
-        // As on the Chroma-less path below: a keyword search that fails too
-        // leaves an empty answer, not a failed request.
-        try {
-          if (searchObservations) {
-            observations = this.contextReader
-              ? await this.contextReader.searchObservations(query, { ...options, type: effectiveObsType, concepts, files })
-              : this.sessionSearch.searchObservations(query, { ...options, type: effectiveObsType, concepts, files });
-          }
-          if (searchSessions) {
-            sessions = this.contextReader
-              ? await this.contextReader.searchSessions(query, options)
-              : this.sessionSearch.searchSessions(query, options);
-          }
-          if (searchPrompts) {
-            prompts = this.contextReader
-              ? await this.contextReader.searchUserPrompts(query, options)
-              : this.sessionSearch.searchUserPrompts(query, options);
-          }
-        } catch (ftsError) {
-          const ftsErrorObject = ftsError instanceof Error ? ftsError : new Error(String(ftsError));
-          logger.error('WORKER', 'FTS5 fallback search failed after a Chroma error', {}, ftsErrorObject);
-        }
       }
 
       // Only a failed semantic search should trigger the Chroma fallback.
       // A SQLite refill failure must escape, just as in SearchOrchestrator;
       // retrying it as a Chroma failure can silently discard semantic matches.
       if (chromaResult) {
-        // Same fallback policy as the orchestrator pipeline: SQLite refills every requested
-        // category Chroma left empty, or answers alone when Chroma left them all empty.
-        const supplemented = await this.orchestrator.supplementEmptyCategories(
-          {
-            ...candidateOptions,
-            limit: candidateOptions.limit ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT,
-            query,
-            searchType: category ?? 'all',
-            obsType: effectiveObsType,
-            concepts,
-            files,
-            orderBy: options.orderBy ?? 'relevance',
-          },
-          chromaResult
-        );
+        if (viewer) {
+          semanticMatches = chromaResult.results;
+          semanticBudgetReached = chromaResult.semanticBudgetReached === true;
+        }
+        // Same policies as the orchestrator pipeline. Relevance order fuses Chroma's rows
+        // with the keyword rows, as the server's hybrid search does. Date order refills
+        // every requested category Chroma left empty, then unions keyword matches by date below.
+        fusedWithKeywords = relevanceOrder;
+        const candidates = {
+          ...candidateOptions,
+          limit: candidateOptions.limit ?? offset + SEARCH_CONSTANTS.DEFAULT_LIMIT,
+          query,
+          searchType: category ?? 'all',
+          obsType: effectiveObsType,
+          concepts,
+          files,
+          hasToolError,
+          orderBy: options.orderBy ?? 'relevance',
+        };
+        const supplemented = fusedWithKeywords
+          ? await this.orchestrator.fuseWithKeywordMatches(candidates, chromaResult, {
+            keywordRecencyWindow: recencyWindow,
+            // Omitted-limit JSON searches keep exposing Chroma's ranked window.
+            keepSemanticWindow: candidateOptions.limit === undefined,
+            fixedKeywordWindow: viewer,
+          })
+          : await this.orchestrator.supplementEmptyCategories(candidates, chromaResult);
         ({ observations, sessions, prompts } = supplemented.results);
         chromaSupplementStrategy = supplemented.strategy;
       }
@@ -647,7 +715,7 @@ export class SearchManager {
           query,
           options.orderBy,
           { observations, sessions, prompts },
-          { ...candidateOptions, type: effectiveObsType, concepts, files },
+          { ...candidateOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) },
           candidateOptions,
           { searchObservations, searchSessions, searchPrompts }
         ));
@@ -660,29 +728,54 @@ export class SearchManager {
         prompts = prompts.slice(offset, end);
       }
     }
-    // PATH 3: FTS5 KEYWORD SEARCH (Chroma not initialized)
-    else if (query) {
-      logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
+    // Read the same keyword categories when Chroma is absent or its query failed.
+    if (textSearch && (!this.chromaSync || chromaFailed || keywordOnly)) {
+      if (!this.chromaSync) {
+        logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
+      }
       try {
+        const keywordOptions = recencyWindow && !options.dateRange && this.searchRecencyWindowMs > 0
+          ? { ...sqliteOptions, dateRange: { start: Date.now() - this.searchRecencyWindowMs } } : sqliteOptions;
         if (searchObservations) {
+          const obsKeywordOptions = { ...keywordOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}) };
           observations = this.contextReader
-            ? await this.contextReader.searchObservations(query, { ...options, type: effectiveObsType, concepts, files })
-            : this.sessionSearch.searchObservations(query, { ...options, type: effectiveObsType, concepts, files });
+            ? await this.contextReader.searchObservations(query, obsKeywordOptions)
+            : this.sessionSearch.searchObservations(query, obsKeywordOptions);
         }
         if (searchSessions) {
           sessions = this.contextReader
-            ? await this.contextReader.searchSessions(query, options)
-            : this.sessionSearch.searchSessions(query, options);
+            ? await this.contextReader.searchSessions(query, keywordOptions)
+            : this.sessionSearch.searchSessions(query, keywordOptions);
         }
         if (searchPrompts) {
           prompts = this.contextReader
-            ? await this.contextReader.searchUserPrompts(query, options)
-            : this.sessionSearch.searchUserPrompts(query, options);
+            ? await this.contextReader.searchUserPrompts(query, keywordOptions)
+            : this.sessionSearch.searchUserPrompts(query, keywordOptions);
         }
       } catch (ftsError) {
         const errorObject = ftsError instanceof Error ? ftsError : new Error(String(ftsError));
-        logger.error('WORKER', 'FTS5 fallback search failed', {}, errorObject);
+        // The exporter can replace an existing archive only after all requested reads succeed.
+        if (format === 'export' || viewer) throw errorObject;
+        const message = this.chromaSync ? 'FTS5 fallback search failed after a Chroma error' : 'FTS5 fallback search failed';
+        logger.error('WORKER', message, {}, errorObject);
         chromaFailed = true;
+      }
+    }
+
+    if (exactId) {
+      const exactOptions = { ...options, recordId, limit: 1, offset: 0 };
+      const pageWithExact = <T extends { id: number }>(exact: T[], text: T[]) =>
+        [...exact, ...text.filter(row => row.id !== exact[0]?.id)].slice(pageOffset, pageOffset + pageLimit);
+      if (searchObservations) {
+        observations = pageWithExact(this.sessionSearch.searchObservations(undefined, {
+          ...exactOptions, type: effectiveObsType, concepts, files, ...(hasToolError === true ? { hasToolError: true } : {}),
+        }), observations);
+      }
+      if (searchSessions) {
+        sessions = pageWithExact(this.sessionSearch.searchSessions(undefined, exactOptions), sessions);
+      }
+      if (searchPrompts) {
+        prompts = pageWithExact(this.sessionSearch.searchUserPrompts(undefined, exactOptions), prompts);
       }
     }
 
@@ -696,14 +789,15 @@ export class SearchManager {
     if (telemetryOut) {
       let searchStrategy: SearchTelemetryEnvelope['search_strategy'];
       let fallbackReason: SearchTelemetryEnvelope['fallback_reason'];
-      if (!query) {
+      if (!textSearch) {
         // PATH 1: filter-only SQLite (no query text; Chroma never consulted)
         searchStrategy = 'filter_only';
         fallbackReason = 'none';
-      } else if (this.chromaSync) {
+      } else if (this.chromaSync && !keywordOnly) {
         // PATH 2: Chroma semantic search. FTS5 answers alone on a Chroma error
-        // or when Chroma left every requested category empty; 'hybrid' means
-        // SQLite refilled only the categories Chroma left empty.
+        // or when Chroma left every requested category empty. In relevance order
+        // 'hybrid' means both legs ranked rows; in date order it means SQLite
+        // refilled only the categories Chroma left empty.
         if (chromaFailed) {
           searchStrategy = 'fts';
           fallbackReason = chromaFailureReason?.isConnectionError ? 'chroma_connection' : 'chroma_error';
@@ -712,7 +806,7 @@ export class SearchManager {
           fallbackReason = 'chroma_zero_results';
         } else if (chromaSupplementStrategy === 'hybrid') {
           searchStrategy = 'hybrid';
-          fallbackReason = 'chroma_zero_results';
+          fallbackReason = fusedWithKeywords ? 'none' : 'chroma_zero_results';
         } else {
           searchStrategy = 'chroma';
           fallbackReason = 'none';
@@ -720,38 +814,48 @@ export class SearchManager {
       } else {
         // PATH 3: FTS5 keyword search (Chroma not initialized)
         searchStrategy = 'fts';
-        fallbackReason = 'chroma_not_initialized';
+        fallbackReason = keywordOnly ? 'none' : 'chroma_not_initialized';
       }
-      telemetryOut.result_count = totalResults;
+      if (!pagesMergedIndex) telemetryOut.result_count = totalResults;
       telemetryOut.search_strategy = searchStrategy;
       telemetryOut.chroma_available = this.chromaSync !== null && !chromaFailed;
       telemetryOut.fallback_reason = fallbackReason;
     }
 
-    if (format === 'json') {
-      return {
-        observations,
-        sessions,
-        prompts,
-        totalResults,
-        query: query || ''
-      };
-    }
+    if (format === 'json' || format === 'export') {
+      if (!viewer) {
+        // Interactive JSON search and the viewer omit the raw metadata column so
+        // tool-error messages never leave the worker. The explicit exporter is a
+        // full round-trip archive: rehydrate metadata (media refs, line anchors,
+        // provenance) for it, and only for it.
+        const exportedObservations = format === 'export'
+          ? this.sessionStore.getObservationsByIds(observations.map(observation => observation.id), { orderBy: 'relevance' })
+            .map(observation => {
+              const metadata = (observation as { metadata?: unknown }).metadata;
+              return {
+                ...observation,
+                metadata: sanitizeToolErrorMetadataForExport(typeof metadata === 'string' ? metadata : null),
+              };
+            })
+          : observations;
+        return { observations: exportedObservations, sessions, prompts, totalResults, query: query || '' };
+      }
 
-    if (totalResults === 0) {
-      if (chromaFailureReason !== null) {
-        return {
-          content: [{
-            type: 'text' as const,
-            text: ResultFormatter.formatChromaFailureMessage(chromaFailureReason)
-          }]
-        };
+      const rows = hydrateViewerSearchRows(this.sessionStore.db, { observations, sessions, prompts });
+      let meaningSearch: MeaningSearchState | undefined;
+      if (textSearch && idText === undefined) {
+        if (!this.chromaSync || chromaFailed || keywordOnly) meaningSearch = 'unavailable';
+        else if (semanticBudgetReached) meaningSearch = 'limited';
       }
       return {
-        content: [{
-          type: 'text' as const,
-          text: `No results found matching "${query}"`
-        }]
+        ...(textSearch ? {
+          observations: viewerMatches(rows.observations, semanticMatches?.observations),
+          sessions: viewerMatches(rows.sessions, semanticMatches?.sessions),
+          prompts: viewerMatches(rows.prompts, semanticMatches?.prompts),
+        } : rows),
+        ...(meaningSearch && { meaningSearch }),
+        totalResults: rows.observations.length + rows.sessions.length + rows.prompts.length,
+        query: query || ''
       };
     }
 
@@ -789,7 +893,21 @@ export class SearchManager {
       allResults.sort((a, b) => a.epoch - b.epoch);
     }
 
-    const limitedResults = allResults.slice(0, options.limit || 20);
+    const limitedResults = pagesMergedIndex
+      ? allResults.slice(pageOffset, pageOffset + pageLimit)
+      : allResults.slice(0, options.limit || 20);
+    const resultCount = pagesMergedIndex ? limitedResults.length : totalResults;
+    if (pagesMergedIndex && telemetryOut) telemetryOut.result_count = resultCount;
+    if (resultCount === 0) {
+      return {
+        content: [{
+          type: 'text' as const,
+          text: chromaFailureReason !== null
+            ? ResultFormatter.formatChromaFailureMessage(chromaFailureReason)
+            : `No results found matching "${query}"`
+        }]
+      };
+    }
 
     const cwd = process.cwd();
     const resultsByDate = groupByDate(
@@ -801,26 +919,36 @@ export class SearchManager {
     );
 
     const lines: string[] = [];
-    lines.push(`Found ${totalResults} result(s) matching "${query}" (${observations.length} obs, ${sessions.length} sessions, ${prompts.length} prompts)`);
+    const observationCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'observation').length : observations.length;
+    const sessionCount = pagesMergedIndex ? limitedResults.filter(row => row.type === 'session').length : sessions.length;
+    const promptCount = resultCount - observationCount - sessionCount;
+    lines.push(`Found ${resultCount} result(s) matching "${query}" (${observationCount} obs, ${sessionCount} sessions, ${promptCount} prompts)`);
     lines.push('');
 
     for (const [day, dayResults] of resultsByDate) {
       lines.push(`### ${day}`);
       lines.push('');
 
-      const resultsByFile = new Map<string, CombinedResult[]>();
+      const dateOrdered = options.orderBy === 'date_asc' || options.orderBy === 'date_desc';
+      const fileGroups: Array<{ file: string; rows: CombinedResult[] }> = [];
+      const groupsByFile = new Map<string, (typeof fileGroups)[number]>();
       for (const result of dayResults) {
         let file = 'General';
         if (result.type === 'observation') {
           file = extractFirstFile(result.data.files_modified, cwd, result.data.files_read);
         }
-        if (!resultsByFile.has(file)) {
-          resultsByFile.set(file, []);
+        // A date-ordered result can revisit a file. Only combine adjacent rows
+        // in that case, or the file heading would pull a later row out of order.
+        let group = dateOrdered ? fileGroups.at(-1) : groupsByFile.get(file);
+        if (group?.file !== file) {
+          group = { file, rows: [] };
+          fileGroups.push(group);
+          if (!dateOrdered) groupsByFile.set(file, group);
         }
-        resultsByFile.get(file)!.push(result);
+        group.rows.push(result);
       }
 
-      for (const [file, fileResults] of resultsByFile) {
+      for (const { file, rows: fileResults } of fileGroups) {
         lines.push(`**${file}**`);
         lines.push(this.formatter.formatSearchTableHeader());
 
@@ -1078,11 +1206,12 @@ export class SearchManager {
         obs_type: options.type,
         format: 'json',
         limit,
-      }, undefined, { status: 'not_requested' });
+      }, undefined, { status: 'not_requested' }, false);
       results = retrieved.observations;
     } else {
       try {
-        results = this.sessionSearch.searchObservations(query, { ...options, limit });
+        const projects = projectReadKeysFor(this.sessionStore, options.project, options.projects);
+        results = this.sessionSearch.searchObservations(query, { ...options, projects, limit });
       } catch (ftsError) {
         logger.warn('SEARCH', 'FTS fallback failed for observations', {}, ftsError instanceof Error ? ftsError : undefined);
       }

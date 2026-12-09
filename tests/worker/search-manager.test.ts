@@ -133,6 +133,43 @@ describe('SearchManager platform-scoped Chroma hydration', () => {
     expect(text.indexOf('### Jan 6')).toBeLessThan(text.indexOf('### Jan 4'));
   });
 
+  it('keeps chronological text search in date order when the same file recurs', async () => {
+    const { FormattingService } = await import('../../src/services/worker/FormattingService.js');
+    const { ModeManager } = await import('../../src/services/domain/ModeManager.js');
+    ModeManager.getInstance().loadMode('code');
+    const store = new SessionStore(':memory:');
+    try {
+      const manager = new SearchManager(new SessionSearch(store.db), store, null, new FormattingService(), {} as any);
+      const insert = store.db.prepare(`
+        INSERT INTO observations (memory_session_id, project, type, title, files_modified, created_at, created_at_epoch)
+        VALUES (?, 'search-project', 'feature', ?, ?, ?, ?)
+      `);
+      const sessionId = store.createSDKSession('search-content', 'search-project', 'Search fixture');
+      store.updateMemorySessionId(sessionId, 'search-memory');
+      for (const [hour, title, file] of [
+        [10, 'First revision', 'src/a.ts'],
+        [11, 'Related revision', 'src/b.ts'],
+        [12, 'Final revision', 'src/a.ts'],
+        [13, 'Follow-up revision', 'src/a.ts'],
+      ] as const) {
+        const createdAt = new Date(2026, 0, 4, hour);
+        insert.run('search-memory', title, JSON.stringify([file]), createdAt.toISOString(), createdAt.getTime());
+      }
+
+      const ascend = await manager.search({ project: 'search-project', orderBy: 'date_asc', limit: '4' });
+      const descend = await manager.search({ project: 'search-project', orderBy: 'date_desc', limit: '4' });
+      const revisions = (result: typeof ascend) => result.content[0].text.match(/\b(?:First|Related|Final|Follow-up) revision\b/g);
+      expect(revisions(ascend)).toEqual(['First revision', 'Related revision', 'Final revision', 'Follow-up revision']);
+      expect(revisions(descend)).toEqual(['Follow-up revision', 'Final revision', 'Related revision', 'First revision']);
+      // Adjacent rows for the same file still share a heading and table.
+      const contiguous = await manager.search({ project: 'search-project', orderBy: 'date_desc', limit: '2' });
+      expect(revisions(contiguous)).toEqual(['Follow-up revision', 'Final revision']);
+      expect(contiguous.content[0].text.match(/\*\*src\/a\.ts\*\*/g)).toHaveLength(1);
+    } finally {
+      store.close();
+    }
+  });
+
   it('keeps Chroma at its candidate batch, hydrates in the requested date order, and adds FTS matches selected by date', async () => {
     const getObservationsByIds = mock(() => []);
     const getSessionSummariesByIds = mock(() => []);
@@ -817,7 +854,7 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     }));
   }
 
-  it('supplements empty observations from SQLite FTS when Chroma only surfaces prompts (CJK query)', async () => {
+  it('fills observations from SQLite FTS when Chroma only surfaces prompts (CJK query)', async () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
     const searchUserPrompts = mock(() => []);
@@ -836,7 +873,8 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
     const telemetry = {};
     const result = await manager.search({ query: 'テスト', format: 'json', limit: 10 }, telemetry);
 
-    expect(searchObservations).toHaveBeenCalledWith('テスト', expect.objectContaining({ limit: 10 }));
+    // Relevance order fuses the keyword leg, read to KEYWORD_LEG_CANDIDATES (#6539).
+    expect(searchObservations).toHaveBeenCalledWith('テスト', expect.objectContaining({ limit: 100, orderBy: 'relevance' }));
     expect(result.observations).toEqual([observation]);
     expect(result.prompts).toEqual([userPrompt]);
     expect(result.totalResults).toBe(2);
@@ -844,14 +882,14 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
       result_count: 2,
       search_strategy: 'hybrid',
       chroma_available: true,
-      fallback_reason: 'chroma_zero_results',
+      fallback_reason: 'none',
     }));
   });
 
-  it('does not touch SQLite when every requested category already has Chroma matches', async () => {
+  it('reads the keyword leg even when Chroma fills every requested category, and counts a row both legs rank once', async () => {
     const searchObservations = mock(() => [observation]);
     const searchSessions = mock(() => []);
-    const searchUserPrompts = mock(() => []);
+    const searchUserPrompts = mock(() => [userPrompt]);
     const getUserPromptsByIds = mock(() => [userPrompt]);
 
     const manager = makeSearchManager({
@@ -866,8 +904,9 @@ describe('SearchManager per-category SQLite supplement (unified /api/search path
 
     const result = await manager.search({ query: 'テスト', type: 'prompts', format: 'json', limit: 10 });
 
+    // Before #6539 a full Chroma page kept the keyword leg out of relevance order.
     expect(searchObservations).not.toHaveBeenCalled();
-    expect(searchUserPrompts).not.toHaveBeenCalled();
+    expect(searchUserPrompts).toHaveBeenCalledTimes(1);
     expect(result.prompts).toEqual([userPrompt]);
     expect(result.totalResults).toBe(1);
   });
@@ -1024,10 +1063,19 @@ describe('SearchManager recency window wiring (#4770)', () => {
 
   const keptIds = (rows: Array<{ id: number }>) => rows.map(row => row.id);
 
-  it('keeps the shipped 90-day window when the constructor gets no window (unified search)', async () => {
+  // A typed relevance search ranks Chroma matches of any age (#6758); the
+  // window applies to the per-prompt injection search (`recencyWindow`).
+  it('keeps the shipped 90-day window when the constructor gets no window (injection search)', async () => {
+    const { manager } = makeManager();
+    const results = await manager.search({ query: 'memory', type: 'observations', limit: 10, format: 'json' },
+      undefined, { recencyWindow: true });
+    expect(keptIds(results.observations)).toEqual([101]);
+  });
+
+  it('keeps every match for a typed relevance search (unified search)', async () => {
     const { manager } = makeManager();
     const results = await manager.search({ query: 'memory', type: 'observations', limit: 10, format: 'json' });
-    expect(keptIds(results.observations)).toEqual([101]);
+    expect(keptIds(results.observations)).toEqual([101, 102]);
   });
 
   it('keeps every match when the window is disabled with 0 (unified search)', async () => {
@@ -1036,9 +1084,10 @@ describe('SearchManager recency window wiring (#4770)', () => {
     expect(keptIds(results.observations)).toEqual([101, 102]);
   });
 
-  it('honors a custom window of 30 days (unified search)', async () => {
+  it('honors a custom window of 30 days (injection search)', async () => {
     const { manager } = makeManager(30 * DAY_MS);
-    const results = await manager.search({ query: 'memory', type: 'observations', limit: 10, format: 'json' });
+    const results = await manager.search({ query: 'memory', type: 'observations', limit: 10, format: 'json' },
+      undefined, { recencyWindow: true });
     expect(keptIds(results.observations)).toEqual([101]);
   });
 
@@ -1068,5 +1117,34 @@ describe('SearchManager recency window wiring (#4770)', () => {
     const custom = makeManager(30 * DAY_MS);
     const customResult = await custom.manager.getOrchestrator().search({ query: 'memory', type: 'observations' });
     expect(keptIds(customResult.results.observations)).toEqual([101]);
+  });
+});
+
+describe('SearchManager obs_type category scope', () => {
+  const resolve = (type: unknown, obsType: unknown) =>
+    (makeSearchManager() as unknown as {
+      resolveTypeFilters(t: unknown, o: unknown): { category: unknown; effectiveObsType: unknown };
+    }).resolveTypeFilters(type, obsType);
+
+  it('scopes a non-empty obs_type to observations', () => {
+    expect(resolve(null, 'bugfix')).toEqual({ category: 'observations', effectiveObsType: ['bugfix'] });
+  });
+
+  it('keeps a blank repeated obs_type as no filter', () => {
+    expect(resolve(null, ['', ''])).toEqual({ category: null, effectiveObsType: ['', ''] });
+    expect(resolve(null, [',', ''])).toEqual({ category: null, effectiveObsType: [',', ''] });
+    expect(resolve(null, [',,', ' '])).toEqual({ category: null, effectiveObsType: [',,', ' '] });
+    expect(resolve(null, ' , ')).toEqual({ category: null, effectiveObsType: ' , ' });
+  });
+
+  it('trims repeated obs_type values without splitting on commas', () => {
+    expect(resolve(null, [' bugfix ', 'type,with,commas'])).toEqual({
+      category: 'observations',
+      effectiveObsType: ['bugfix', 'type,with,commas'],
+    });
+  });
+
+  it('leaves the category selector alone when type names one', () => {
+    expect(resolve('sessions', 'bugfix')).toEqual({ category: 'sessions', effectiveObsType: 'bugfix' });
   });
 });

@@ -2,6 +2,9 @@
 // SubagentStop handlers, so it is PURE toward stdout/stderr: logger.* only,
 // never process.stdout.write / console.* / process.exit. Errors are caught by
 // the caller and never fail the hook.
+import { createHash } from 'node:crypto';
+import { isProjectExcluded } from '../utils/project-filter.js';
+import { stripMemoryTags } from '../utils/tag-stripping.js';
 import { execFileSync } from 'child_process';
 import { realpathSync, statSync } from 'fs';
 import { homedir, tmpdir } from 'os';
@@ -10,9 +13,9 @@ import { spoolHookEvent } from './spool-hook-event.js';
 import { logger } from '../utils/logger.js';
 import { loadFromFileOnce } from '../shared/hook-settings.js';
 import { normalizePlatformSource } from '../shared/platform-source.js';
-import { copyDeliverableIntoBucket } from '../shared/deliverables.js';
+import { copyDeliverableIntoBucket, sha256OfFile } from '../shared/deliverables.js';
 import { extractTranscriptFileActivity, type TranscriptWorkStateWrite } from '../shared/deliverables-transcript.js';
-import { DELIVERABLE_ERRORS_PER_EVENT, type SpooledDeliverable, type SpooledDeliverablesPayload } from '../shared/hook-spool.js';
+import { DELIVERABLE_ERRORS_PER_EVENT, type SpooledDeliverable, type SpooledDeliverablesPayload, type RemoteDeliverablesPayload } from '../shared/hook-spool.js';
 import { usesRemoteHookSpool } from '../shared/hook-spool-remote.js';
 import { getWorkerHost } from '../shared/worker-utils.js';
 import { resolveRuntimeContext } from '../services/hooks/runtime-selector.js';
@@ -38,8 +41,8 @@ import type { NormalizedHookInput } from './types.js';
  *    is a deliverable.
  *
  * Nothing is copied for a turn whose prompt was entirely <private>, the rule
- * the worker applies to observations and summaries, nor for a worker on
- * another host, which could not open a copy made on this disk. A file is
+ * the worker applies to observations and summaries. A worker on another host
+ * receives only the confirmed filenames and opaque revision identities. A file is
  * copied only from the checkout or the system temp folders (deliverableRoots):
  * a work-state field can name any path without a permission prompt, so a path
  * elsewhere is left out and logged.
@@ -75,7 +78,11 @@ interface Candidate {
 const shortText = (value: unknown): string | null => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
   if (!text) return null;
-  return text.length > MAX_TITLE ? `${text.slice(0, MAX_TITLE - 1).trimEnd()}…` : text;
+  // Count and cut whole code points, as deliverables.ts cuts a bucket name: a
+  // UTF-16 length counts an astral character twice, and a cut between its two
+  // units stores half of one (a lone surrogate) as the last thing in the title.
+  const codePoints = [...text];
+  return codePoints.length > MAX_TITLE ? `${codePoints.slice(0, MAX_TITLE - 1).join('').trimEnd()}…` : text;
 };
 
 /**
@@ -250,7 +257,7 @@ export interface CaptureDeliverablesOptions {
  * Copies this turn's deliverables into the project bucket and spools one
  * `deliverables` event for the worker. Returns how many files were copied,
  * reused or failed; nothing when capture is off, when there is no transcript,
- * when the turn is private, when the worker is on another host, or when the
+ * when the turn is private, or when the
  * turn made nothing for a person.
  */
 export function captureDeliverables(input: NormalizedHookInput, options: CaptureDeliverablesOptions = {}): { copied: number; reused: number; failed: number } | null {
@@ -260,16 +267,16 @@ export function captureDeliverables(input: NormalizedHookInput, options: Capture
   if (!isDeliverablesCaptureEnabled(process.env.CLAUDE_MEM_DELIVERABLES_ENABLED ?? settings.CLAUDE_MEM_DELIVERABLES_ENABLED)) return null;
   // Server runtime has no local worker to record the copies; the bucket is a worker-runtime feature.
   if (resolveRuntimeContext().runtime === 'server') return null;
-  // A worker on another host could not open a copy made on this disk, and My Work would hide its record: the bucket is for a worker that shares the disk.
-  const workerHost = getWorkerHost();
-  if (usesRemoteHookSpool(workerHost, 'auto', settings.CLAUDE_MEM_WORKER_URL)) {
-    logger.debug('HOOK', 'Deliverables are not captured for a worker on another host', { workerHost });
-    return null;
-  }
+  const remote = usesRemoteHookSpool(getWorkerHost(), 'auto', settings.CLAUDE_MEM_WORKER_URL);
+  if (remote && isProjectExcluded(cwd, settings.CLAUDE_MEM_EXCLUDED_PROJECTS)) return null;
 
   // The prompt that started the session's current turn decides its privacy, for a subagent's files too: they belong to
   // that turn. A prompt that cannot be read (no session transcript, none in it) decides nothing, and nothing is copied.
-  const turn = transcriptPath ? extractTranscriptFileActivity(transcriptPath, { currentTurnOnly: true }) : null;
+  const turn = transcriptPath ? extractTranscriptFileActivity(transcriptPath, {
+    currentTurnOnly: true, codexTurnId: input.turnId,
+    codexFinalAnswer: input.platform === 'codex' && input.lastAssistantMessage
+      ? { text: input.lastAssistantMessage, at: Date.now() } : undefined,
+  }) : null;
   if (!turn?.promptSeen) {
     logger.debug('HOOK', 'Deliverables are not captured when the turn\'s prompt cannot be read', { sessionId, transcriptPath: transcriptPath ?? null });
     return null;
@@ -297,8 +304,28 @@ export function captureDeliverables(input: NormalizedHookInput, options: Capture
   }
   if (candidates.size === 0) return null;
 
-  const project = getProjectContext(cwd).primary;
   const ordered = [...candidates.values()];
+  if (remote) {
+    const files: RemoteDeliverablesPayload['files'] = [];
+    for (const candidate of ordered.slice(0, DELIVERABLES_PER_STOP)) {
+      if (!Number.isSafeInteger(candidate.occurredAtEpoch) || candidate.occurredAtEpoch <= 0) continue;
+      try {
+        const real = realpathSync(candidate.path);
+        const stat = statSync(real);
+        if (!isWithinRoots(real, roots) || !stat.isFile()) continue;
+        // Repeated Stop deliveries see the same file revision. No file bytes or local paths leave this computer.
+        const contentHash = sha256OfFile(real, stat);
+        if (realpathSync(candidate.path) !== real) continue;
+        const version = createHash('sha256').update(JSON.stringify([real, contentHash])).digest('hex');
+        const rawName = basename(real);
+        const name = rawName.trim() && stripMemoryTags(rawName) === rawName && !/[\\/:<>\x00-\x1f\x7f]/u.test(rawName) && rawName.length <= 255 ? rawName : 'File';
+        files.push({name, version, occurredAtEpoch:candidate.occurredAtEpoch});
+      } catch { /* A file removed between the confirmed tool result and Stop has no current version. */ }
+    }
+    if (files.length) spoolHookEvent('remote_deliverables', {contentSessionId:sessionId, platformSource:normalizePlatformSource(input.platform), files});
+    return { copied:0, reused:0, failed:ordered.length - files.length };
+  }
+  const project = getProjectContext(cwd).primary;
   const files: SpooledDeliverable[] = [];
   const errors: Array<{ sourcePath: string; error: string }> = [];
   let reused = 0;

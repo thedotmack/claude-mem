@@ -1,3 +1,9 @@
+<p align="center">
+  <a href="https://cmem.ai">
+    <img src="../public/cloud-sync-bees.gif" alt="Herkese Bulut Eşitleme! Claude-Mem ana sayfasını ziyaret edin." width="480">
+  </a>
+</p>
+
 <h1 align="center">
   <br>
   <a href="https://github.com/thedotmack/claude-mem">
@@ -59,7 +65,7 @@
     <img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="Lisans">
   </a>
   <a href="../../package.json">
-    <img src="https://img.shields.io/badge/version-15.19.0-green.svg" alt="Sürüm">
+    <img src="https://img.shields.io/badge/version-17.2.4-green.svg" alt="Sürüm">
   </a>
   <a href="../../package.json">
     <img src="https://img.shields.io/badge/node-%5E20.19%20%7C%7C%20%3E%3D22.12-brightgreen.svg" alt="Node">

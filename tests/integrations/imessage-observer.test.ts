@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ChatWindowBatcher, type BatcherAction } from '../../src/integrations/imessage-observer/batcher';
-import { GroupChatObserver, projectNameFor, slugify } from '../../src/integrations/imessage-observer/observer';
+import { GroupChatObserver, projectNameFor, readState, slugify } from '../../src/integrations/imessage-observer/observer';
+import type { WindowUsage } from '../../src/integrations/imessage-observer/worker-sink';
 import { ReplaySource } from '../../src/integrations/imessage-observer/replay-source';
 import { cleanMessageText, formatTranscript, normalizeNames, personLabel } from '../../src/integrations/imessage-observer/transcript';
 import { fromPhotonGroupEvent, fromPhotonMessageEvent, PhotonSource } from '../../src/integrations/imessage-observer/photon-source';
@@ -177,7 +178,7 @@ describe('GroupChatObserver end to end with a stub worker', () => {
   let server: Server;
   let baseUrl: string;
   let requests: Array<{ route: string; body: Record<string, any> }>;
-  let failRoute: ((route: string, count: number) => boolean) | null;
+  let failRoute: ((route: string, count: number) => boolean | 'disconnect') | null;
   let dir: string;
 
   beforeEach(async () => {
@@ -192,8 +193,10 @@ describe('GroupChatObserver end to end with a stub worker', () => {
         const route = req.url ?? '';
         const body = JSON.parse(raw || '{}');
         if (route === '/api/sessions/observations') observationCount += 1;
-        if (failRoute?.(route, observationCount)) {
-          res.writeHead(503).end('{}');
+        const failure = failRoute?.(route, observationCount);
+        if (failure) {
+          if (failure === 'disconnect') req.socket.destroy();
+          else res.writeHead(503).end('{}');
           return;
         }
         requests.push({ route, body });
@@ -290,6 +293,23 @@ describe('GroupChatObserver end to end with a stub worker', () => {
     expect(run.deliveredWindows).toHaveLength(3);
   });
 
+  it.each([true, 'disconnect'] as const)('closes conversations after a failed summary handoff (%s)', async (failure) => {
+    let summaryAttempts = 0;
+    failRoute = route => {
+      if (route !== '/api/sessions/summarize') return false;
+      summaryAttempts += 1;
+      return failure;
+    };
+    await observer().run();
+
+    // A missed summary is not retried, but must not skip session-end metadata.
+    expect(summaryAttempts).toBe(3);
+    const ends = requests.filter(request => request.route === '/api/sessions/session-end');
+    const inits = requests.filter(request => request.route === '/api/sessions/init');
+    expect(ends.map(request => request.body.contentSessionId)).toEqual(inits.map(request => request.body.contentSessionId));
+    expect(requests.filter(request => request.route === '/api/sessions/observations')).toHaveLength(3);
+  });
+
   it('skips a window the worker could not take and never sends it later', async () => {
     failRoute = (route, count) => route === '/api/sessions/observations' && count === 1;
     const run = observer();
@@ -361,11 +381,18 @@ describe('GroupChatObserver end to end with a stub worker', () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
     const slow = async (route: string, body: unknown) => { await gate; return post(route, body); };
-    const run = new GroupChatObserver({ source: ReplaySource.fromFile(FEED), post: slow, log: silent, statePath: join(dir, 'chats.json'), clock: 'event', maxQueued: 1 });
+    const seen: WindowUsage[] = [];
+    const run = new GroupChatObserver({
+      source: ReplaySource.fromFile(FEED), post: slow, log: silent, statePath: join(dir, 'chats.json'),
+      clock: 'event', maxQueued: 1, onWindow: usage => seen.push(usage),
+    });
     setTimeout(release, 50);
     await run.run();
     expect(run.skippedWindows).toBeGreaterThan(0);
     expect(run.deliveredWindows.length).toBeLessThan(3);
+    const dropped = seen.filter(usage => usage.outcome === 'dropped');
+    expect(dropped.length).toBeGreaterThan(0);
+    expect(dropped.every(usage => usage.messageCount > 0 && usage.isGroup)).toBe(true);
   });
 });
 
@@ -565,5 +592,46 @@ describe('imessage setup', () => {
     expect(pickSetupMode({ ...none, envProject: true })).toBe('project');
     expect(pickSetupMode({ ...none, envLine: true })).toBe('line');
     expect(pickSetupMode(none)).toBeNull();
+  });
+});
+
+describe('observer state', () => {
+  it('quarantines a corrupt state file instead of dropping the chat map silently', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      writeFileSync(statePath, '{not json');
+      const warnings: string[] = [];
+      const state = readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } });
+      expect(state).toEqual({ chats: {} });
+      expect(readdirSync(dir).filter(name => name.startsWith('state.json.corrupt-'))).toHaveLength(1);
+      expect(warnings).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('quarantines valid JSON that is not a chat map', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      writeFileSync(statePath, '[]');
+      const warnings: string[] = [];
+      const state = readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } });
+      expect(state).toEqual({ chats: {} });
+      expect(readdirSync(dir).filter(name => name.startsWith('state.json.corrupt-'))).toHaveLength(1);
+      expect(warnings).toHaveLength(1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('reads a valid chat map without quarantining it', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'imessage-state-'));
+    try {
+      const statePath = join(dir, 'state.json');
+      const chats = { 'chat-guid': { project: 'imessage-friends-abc123', name: 'Friends' } };
+      writeFileSync(statePath, JSON.stringify({ chats }));
+      const warnings: string[] = [];
+      expect(readState(statePath, { info: () => {}, warn: (message: string) => { warnings.push(message); } })).toEqual({ chats });
+      expect(readdirSync(dir)).toEqual(['state.json']);
+      expect(warnings).toHaveLength(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

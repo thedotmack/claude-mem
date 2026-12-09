@@ -69,6 +69,7 @@ export interface SetupHistory { projects: number; sessions: number; observations
  */
 export interface HistoryImportProgress {
   state: Exclude<HistoryImportRunState, 'idle'>; percent: number; imported: number; error: string | null
+  errorStatus?: number; errorMessage?: string
   sent?: number; total?: number; skipped?: number; unconfirmed?: number
 }
 
@@ -141,6 +142,8 @@ export interface SetupSource {
   configureInstall(selection: SetupInstallSelection): Promise<void>
   /** Starts another scan only after the user chooses to retry a failure. */
   retryScan(): Promise<void>
+  /** Ends the 98% wait at once so setup can go on; the owner's own AI keeps refreshing (POST /api/setup/scan/continue). */
+  continueScan(): Promise<void>
   /** Changes the hosted setup results preference without pausing the scan or upload. */
   setImproveProduct(improveProduct: boolean): Promise<void>
   /** Answers the upload question: true sends the scanned prompts to cmem.ai, false keeps them on this machine. */
@@ -202,7 +205,11 @@ interface WorkerScanState extends Omit<SetupScanView, 'agents' | 'improveProduct
   agents: Array<Omit<SetupScanAgent, 'canRunSetup' | 'cannotRunReason' | 'uploadBytes'> & Partial<Pick<SetupScanAgent, 'canRunSetup' | 'cannotRunReason' | 'uploadBytes'>> & { fromMemory?: number; fromTranscripts?: number }>
   recentPrompts?: SetupRecentPrompt[]
 }
-interface WorkerHistoryImport { state: HistoryImportRunState; percent: number; imported: number; error: string | null; sent?: number; total?: number; skipped?: number; unconfirmed?: number }
+interface WorkerHistoryImport {
+  state: HistoryImportRunState; percent: number; imported: number; error: string | null
+  errorStatus?: number | null; errorMessage?: string | null
+  sent?: number; total?: number; skipped?: number; unconfirmed?: number
+}
 interface WorkerSetupState {
   choice?: SetupData['choice']
   install?: SetupInstallState | null
@@ -213,12 +220,19 @@ interface WorkerSetupState {
   history?: SetupHistory | null; historyImport?: WorkerHistoryImport | null
 }
 const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
+const httpStatus = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 100 && value <= 599 ? value : undefined
+const nonEmptyText = (value: unknown) => typeof value === 'string' && value.trim() ? value.trim() : undefined
 /** Whether the worker's word is a run state this page knows (the list's one definition is setup-funnel.ts). */
 const knownRunState = (state: unknown): state is HistoryImportRunState => HISTORY_IMPORT_RUN_STATES.includes(state as HistoryImportRunState)
-const toHistoryImport = (run: WorkerHistoryImport | null | undefined): HistoryImportProgress | null =>
+const toHistoryImport = (run: WorkerHistoryImport | null | undefined): HistoryImportProgress | null => {
   // No run yet, or a state this page cannot word (a newer worker's): nothing to show, and nothing called running.
-  !run || run.state === 'idle' || !knownRunState(run.state) ? null : {
+  if (!run || run.state === 'idle' || !knownRunState(run.state)) return null
+  const errorStatus = run.state === 'failed' ? httpStatus(run.errorStatus) : undefined
+  const errorMessage = run.state === 'failed' ? nonEmptyText(run.errorMessage) : undefined
+  return {
     state: run.state, percent: run.percent, imported: run.imported, error: run.state === 'failed' ? run.error : null,
+    ...(errorStatus !== undefined ? { errorStatus } : {}),
+    ...(errorMessage !== undefined ? { errorMessage } : {}),
     // Older workers send neither; the screen shows "<sent> of <total>" only when both are real counts.
     ...(count(run.sent) !== undefined && count(run.total) ? { sent: count(run.sent), total: count(run.total) } : {}),
     // Finish Setup's receipt says what the skipped ones were only when the worker counted them.
@@ -226,6 +240,7 @@ const toHistoryImport = (run: WorkerHistoryImport | null | undefined): HistoryIm
     // Only a stopped run has a batch whose answer never came; 0 means there was none.
     ...(run.state === 'stopped' && count(run.unconfirmed) ? { unconfirmed: count(run.unconfirmed) } : {}),
   }
+}
 
 async function workerJson<T>(url: string, init?: RequestInit): Promise<T> {
   let response: Response
@@ -266,6 +281,8 @@ let desiredImproveProduct: boolean | undefined
 let appliedImproveProduct: boolean | undefined
 let preferenceReady: Promise<void> = Promise.resolve()
 let retryLocalScan: (() => Promise<void>) | null = null
+/** Ends the 98% wait at once, set while the page is subscribed; the refresh keeps running. */
+let continueLocalScan: (() => Promise<void>) | null = null
 let acknowledgeInstallConnection: (() => void) | null = null
 /** Sends an import start or stop and shows the worker's answer (set while the page is subscribed). */
 let sendImportRequest: ((url: string) => Promise<void>) | null = null
@@ -381,6 +398,14 @@ export const localSetupSource: SetupSource = {
       const started = await postJson<WorkerScanState>('/api/setup/scan', desiredImproveProduct === undefined ? {} : { improveProduct: desiredImproveProduct })
       if (!closed && scanRevision === revision) applyScan(started)
     }
+    // The page's Continue at 98%: the worker finishes the wait and answers the finished scan, which the page shows
+    // before it moves on. The refresh itself keeps running in the background.
+    const continueScan = async () => {
+      const continued = await postJson<WorkerScanState>('/api/setup/scan/continue', {})
+      // Unlike a start, this answer is newer than every frame before it: the worker only answers after it finished
+      // the wait, so applying it unconditionally is what lets the page leave the scan on the same click.
+      if (!closed) applyScan(continued)
+    }
     let initialScanLoaded = false
     let startingScan = false
     const ensureScanStarted = async () => {
@@ -402,6 +427,7 @@ export const localSetupSource: SetupSource = {
     acknowledgeInstallConnection = acknowledgeConnection
     // Retrying may repeat hosted extraction, so only the page's explicit action invokes this.
     retryLocalScan = startScan
+    continueLocalScan = continueScan
     // The answer is the run as the worker held it when it took the request, so the page knows at once that the upload
     // runs or stopped, whichever of the answer and the event stream arrives first. An upload frame after the request is
     // at least as new (above).
@@ -444,6 +470,7 @@ export const localSetupSource: SetupSource = {
     return () => {
       closed = true
       if (retryLocalScan === startScan) retryLocalScan = null
+      if (continueLocalScan === continueScan) continueLocalScan = null
       if (acknowledgeInstallConnection === acknowledgeConnection) acknowledgeInstallConnection = null
       if (sendImportRequest === importRequest) sendImportRequest = null
       stream.close()
@@ -456,6 +483,10 @@ export const localSetupSource: SetupSource = {
     // Nothing was sent: the page has no connection to start from, so its words are the page's own (reload).
     if (!retryLocalScan) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
     await retryLocalScan()
+  },
+  async continueScan() {
+    if (!continueLocalScan) throw new SetupRequestError('page', 'The setup page is not connected to the worker. Reload it to try again.')
+    await continueLocalScan()
   },
   async setImproveProduct(improveProduct) {
     desiredImproveProduct = improveProduct

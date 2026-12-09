@@ -1,11 +1,16 @@
+import { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort, type OpenRouterReasoningEffort } from '../../ui/provider-options.js';
+export { OPENROUTER_REASONING_EFFORTS, parseOpenRouterReasoningEffort, type OpenRouterReasoningEffort } from '../../ui/provider-options.js';
 
 import { getCredential } from '../../shared/EnvManager.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { isPersistedCmemTupleLocked, resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { openRouterAttributionHeaders, OPENROUTER_APP_TITLE } from '../../shared/openrouter-attribution.js';
 import { isMaxCompletionTokensCompatibilityError } from '../../shared/openrouter-token-compatibility.js';
 import { describeNetworkFailure, isConnectionRefused, networkFailureSuffix } from '../../shared/network-failure.js';
+import { withoutReasoningExtraBody, withoutTemperatureExtraBody } from '../../shared/chat-completions-extra-body.js';
+import { stripLeadingThinkBlock } from '../../shared/assistant-text.js';
 import { parseOpenRouterExtraBody, withOpenRouterExtraBody } from '../../shared/openrouter-extra-body.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { clearProFallbackOnGatewaySuccess, isCmemGatewayUrl, isKeyAllowedForEndpoint, keysForEndpoint } from '../../shared/cmem-gateway.js';
 import { clearCmemCapProbe, cmemCapProbeAllowed, noteCmemCapExhausted } from '../../shared/cmem-cap-probe.js';
@@ -13,9 +18,11 @@ import { logger } from '../../utils/logger.js';
 import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
+import { boundedInteger } from './CodexAppServerPool.js';
 import { randomUUID } from 'crypto';
 import { buildCmemCorrelationHeader, CMEM_CORRELATION_HEADER } from './cmem-request-correlation.js';
 import { CmemAllowanceExhaustedError, ClassifiedProviderError, isClassified, rateLimitUntilNextKey, type ProviderErrorClass } from './provider-errors.js';
+import { chatObserverUsage } from './observer-usage.js';
 import type { PaidSendBudget } from './paid-send-budget.js';
 import { withRetry, parseRetryAfterMs } from './retry.js';
 import {
@@ -44,11 +51,17 @@ import { isContextOverflowObserverOutput } from '../../sdk/output-classifier.js'
 import {
   claimReasoningBudgetRetry,
   combineBilledChatUsage,
+  endpointRejectsReasoningField,
+  endpointRejectsTemperature,
   isLengthTruncatedEmptyReply,
   isReasoningDisabledRejection,
+  isTemperatureRejection,
+  isUnknownReasoningParameter,
   reasoningBudgetGiveUpMessage,
   reasoningBudgetRetryMessage,
   reasoningBudgetSkippedMessage,
+  rememberEndpointRejectsReasoningField,
+  rememberEndpointRejectsTemperature,
   OBSERVER_REASONING_BUDGET_TOKENS_BY_EFFORT,
   requestDisablesReasoning,
   startReasoningRetryDeadline,
@@ -535,17 +548,6 @@ export interface OpenRouterConfig {
  * effort scale, the token-saving end of it). Unset leaves the body on its
  * default, which disables reasoning wherever the request reaches OpenRouter.
  */
-export const OPENROUTER_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high'] as const;
-export type OpenRouterReasoningEffort = typeof OPENROUTER_REASONING_EFFORTS[number];
-
-/** The setting as an effort, or undefined when unset or not one of the values. */
-export function parseOpenRouterReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undefined {
-  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
-  return (OPENROUTER_REASONING_EFFORTS as readonly string[]).includes(value)
-    ? value as OpenRouterReasoningEffort
-    : undefined;
-}
-
 /**
  * OpenRouter's `reasoning` field for an effort. `none` is sent as
  * `{ enabled: false }`, the shape the wrap-up already uses. Every other effort
@@ -685,12 +687,19 @@ export function buildOpenRouterRequestBody(input: {
    * left out entirely, including a reasoning key in the extra body.
    */
   omitReasoning?: boolean;
+  /**
+   * Leave `temperature` out of the request body (including any value merged
+   * from CLAUDE_MEM_OPENROUTER_TEMPERATURE or CLAUDE_MEM_OPENROUTER_EXTRA_BODY)
+   * when this endpoint and model reject explicit sampling temperature.
+   */
+  omitTemperature?: boolean;
 }): Record<string, unknown> {
   const isOpenRouter = isOpenRouterApiUrl(input.apiUrl);
   // openrouter.ai itself, or the cmem gateway, which forwards the body there.
   const reachesOpenRouter = isOpenRouter || isCmemGatewayUrl(input.apiUrl);
   const useFallbacks = isOpenRouter && input.fallbackModels.length > 0;
   const omitReasoning = input.omitReasoning === true;
+  const omitTemperature = input.omitTemperature === true;
   const force = input.forceReasoningOff === true;
   // A field condensation is a short rewrite like a wrap-up: a reasoning model
   // otherwise spends the whole output cap thinking and the pass is discarded
@@ -706,12 +715,18 @@ export function buildOpenRouterRequestBody(input: {
   // reasoning is mandatory rejects the disable with a 400, and that 400 is
   // otherwise unrecoverable.
   const defaultReasoningOff = !omitReasoning && (force || (reachesOpenRouter && !answerOnly && !typedReasoning));
+  let effectiveExtraBody = typedReasoning || force || omitReasoning
+    ? withoutReasoningExtraBody(input.extraBody)
+    : input.extraBody;
+  if (omitTemperature) {
+    effectiveExtraBody = withoutTemperatureExtraBody(effectiveExtraBody);
+  }
   return withOpenRouterExtraBody({
     ...(useFallbacks
       ? { models: [input.model, ...input.fallbackModels] }
       : { model: input.model }),
     messages: input.messages,
-    temperature: 0.3,  // Lower temperature for structured extraction
+    ...(omitTemperature ? {} : { temperature: 0.3 }),  // Lower temperature for structured extraction
     // The answer's budget plus reasoning's own budget, which `reasoning`
     // below caps, when this request turns reasoning on: reasoning counts
     // against max_tokens, so the answer keeps its whole budget.
@@ -745,20 +760,11 @@ export function buildOpenRouterRequestBody(input: {
     // OpenRouter. A custom gateway gets neither: strict ones 400 on unknown
     // body fields.
     ...(input.label && reachesOpenRouter ? openRouterRequestLabels(input.label) : {}),
-  }, typedReasoning || force || omitReasoning ? withoutReasoning(input.extraBody) : input.extraBody, input.apiUrl,
+  }, effectiveExtraBody, input.apiUrl,
   // A wrap-up, a field condensation that reaches OpenRouter, and a forced
   // retry own the reasoning field. A custom gateway's extra body keeps its
   // own control until that retry.
   Boolean(input.plainText) || force || (answerOnly && reachesOpenRouter));
-}
-
-/**
- * The extra body without its `reasoning` field: the typed
- * CLAUDE_MEM_OPENROUTER_REASONING_EFFORT setting decides reasoning when set.
- */
-function withoutReasoning(extraBody: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
-  if (!extraBody || !('reasoning' in extraBody)) return extraBody;
-  return Object.fromEntries(Object.entries(extraBody).filter(([key]) => key !== 'reasoning'));
 }
 
 /** The CLAUDE_MEM_OPENROUTER_EXTRA_BODY value a warning was last logged for: once per value, not per status poll. */
@@ -789,21 +795,25 @@ let lastWithheldCmemKeyUrl: string | null = null;
  */
 export function resolveOpenRouterConfig(
   settingsPath: string = USER_SETTINGS_PATH,
+  options: { readOnly?: boolean } = {},
 ): OpenRouterConfig {
-  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false);
-  const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
+  const persisted = SettingsDefaultsManager.loadFromFile(settingsPath, false, options);
+  const settings = SettingsDefaultsManager.loadFromFile(settingsPath, true, options);
+  return resolveOpenRouterConfigFromSettings(persisted, settings);
+}
+
+/** Resolve the tuple from a saved document and its effective settings. */
+export function resolveOpenRouterConfigFromSettings(persisted: SettingsDefaults, settings: SettingsDefaults): OpenRouterConfig {
   const persistedBaseUrl = typeof persisted.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
     ? persisted.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
     : '';
   const hasBaseOverride = hasProcessEnvOverride('CLAUDE_MEM_OPENROUTER_BASE_URL');
-  const lockPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl) && !hasBaseOverride;
+  const lockPersistedCmemTuple = isPersistedCmemTupleLocked(persisted.CLAUDE_MEM_OPENROUTER_BASE_URL);
 
-  const configuredBaseUrl = typeof settings.CLAUDE_MEM_OPENROUTER_BASE_URL === 'string'
-    ? settings.CLAUDE_MEM_OPENROUTER_BASE_URL.trim()
-    : '';
-  const baseUrl = lockPersistedCmemTuple
-    ? persistedBaseUrl
-    : configuredBaseUrl || process.env.OPENROUTER_BASE_URL?.trim() || '';
+  const baseUrl = resolveEffectiveOpenRouterBaseUrl(
+    persisted.CLAUDE_MEM_OPENROUTER_BASE_URL,
+    settings.CLAUDE_MEM_OPENROUTER_BASE_URL,
+  );
 
   const detachPersistedCmemTuple = isCmemGatewayUrl(persistedBaseUrl)
     && hasBaseOverride
@@ -927,6 +937,11 @@ function resolveReasoningEffort(raw: unknown): OpenRouterReasoningEffort | undef
 export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfig> {
   protected readonly providerName = 'OpenRouter';
   protected readonly syntheticIdPrefix = 'openrouter';
+  protected readonly observerUsageProvider = 'openrouter';
+
+  protected observerUsageBilling(config: OpenRouterConfig) {
+    return isOpenRouterApiUrl(config.apiUrl) ? 'api' as const : 'unknown' as const;
+  }
   protected readonly forwardEmptyMessageResponse = true;
 
   constructor(dbManager: DatabaseManager, sessionManager: SessionManager) {
@@ -946,6 +961,19 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     // gateways often fabricate or omit usage — let telemetry segment the two.
     session.endpointClass = isOpenRouterApiUrl(config.apiUrl) ? 'openrouter' : 'custom';
   }
+
+  /** Opt-in: queued same-context events per observation prompt (1-32). */
+  protected override observationBatchSize(): number {
+    const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
+    return boundedInteger(settings.CLAUDE_MEM_OPENROUTER_OBSERVATION_BATCH_SIZE, 1, 32);
+  }
+
+  /**
+   * A batched turn claims extra events, so an aborted session must neither
+   * send it nor keep its billed reply (same contract as Codex and the
+   * OpenAI-compatible provider).
+   */
+  protected override readonly rejectAbortedObservation = true;
 
   /**
    * Image side refs for the current observation turn, when image inference
@@ -1048,11 +1076,14 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     carriesImages: boolean = false,
     cmemCorrelationHeaderValue?: string,
   ): Promise<ChatCompletionExchange> {
-    const send = (omitReasoning: boolean) => {
-      const request = {
-        model, fallbackModels, messages, apiUrl, plainText, maxOutputTokens, extraBody, reasoningEffort, label, forceReasoningOff,
-        ...(omitReasoning ? { omitReasoning: true } : {}),
-      };
+    const isCustomEndpoint = !isOpenRouterApiUrl(apiUrl) && !isCmemGatewayUrl(apiUrl);
+    const buildRequest = (omitReasoning: boolean, omitTemperature: boolean) => ({
+      model, fallbackModels, messages, apiUrl, plainText, maxOutputTokens, extraBody, reasoningEffort, label, forceReasoningOff,
+      ...(omitReasoning ? { omitReasoning: true } : {}),
+      ...(omitTemperature ? { omitTemperature: true } : {}),
+    });
+    const send = (omitReasoning: boolean, omitTemperature: boolean) => {
+      const request = buildRequest(omitReasoning, omitTemperature);
       return sendChatCompletion({
         url: apiUrl,
         headers: {
@@ -1071,6 +1102,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
         signal: attemptSignal,
         liveness,
         label: 'OpenRouter',
+        onBilledFailure: (usage, servedModel) => label?.onUsage?.(chatObserverUsage(usage), servedModel || model),
         // max_completion_tokens is never sent with images: an endpoint that
         // requires it rejects the image request, which goes out again text-only.
         allowMaxCompletionTokensRetry: !carriesImages,
@@ -1089,33 +1121,69 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
       });
     };
 
-    // The length-truncated retry is already the send that forces reasoning
-    // off. A mandatory-reasoning 400 there is the caller's give-up, not a
-    // second copy of the request that just burned the budget.
-    if (forceReasoningOff) return send(false);
+    let omitReasoning = isCustomEndpoint && endpointRejectsReasoningField(apiUrl);
+    let omitTemperature = endpointRejectsTemperature(apiUrl, model);
+    // One original send plus at most one strip per optional field
+    // (temperature, reasoning): each strip sets its flag and is only taken
+    // while the flag is clear, so a third failure always throws below.
+    const MAX_SENDS = 3;
+    for (let attempt = 0; attempt < MAX_SENDS; attempt += 1) {
+      try {
+        return await send(omitReasoning, omitTemperature);
+      } catch (error) {
+        const text = error instanceof Error ? error.message : String(error);
+        if (!isClassified(error) || error.kind !== 'unrecoverable' || error.paidSendOutcome === 'output_failure') {
+          throw error;
+        }
 
-    try {
-      return await send(false);
-    } catch (error) {
-      // #5029 disables reasoning by default so a reasoning model cannot spend
-      // the answer budget thinking. An endpoint where reasoning is mandatory
-      // rejects that body with a 400, which is unrecoverable and drops the
-      // batch (#5265). Resend once without the field. Not remembered against
-      // the URL: a router serves a different model on the next request, and
-      // the ones that accept the disable should keep getting it. A refusal that
-      // arrives after the reply started is an output failure: that send was
-      // billed, so it is never resent.
-      const text = error instanceof Error ? error.message : String(error);
-      if (!isClassified(error) || error.kind !== 'unrecoverable' || error.paidSendOutcome === 'output_failure' || !isReasoningDisabledRejection(text)) {
+        // These 400s are rejected before any work, so withRetry never records
+        // them as paid sends and checks the batch budget itself before the
+        // resend; gating them here too would count unbilled rejections.
+
+        // A fixed-temperature model 400s on an explicit `temperature`. Remember
+        // the (apiUrl, model) pair and resend without the field.
+        if (!omitTemperature && isTemperatureRejection(text)) {
+          if (rememberEndpointRejectsTemperature(apiUrl, model)) {
+            logger.warn('SDK', 'OpenRouter rejected temperature; resending without it', { url: apiUrl, model });
+          }
+          omitTemperature = true;
+          continue;
+        }
+
+        if (!omitReasoning) {
+          // Strict custom endpoints (such as vLLM) 400 on an unknown `reasoning`
+          // field. Remember the URL and resend once without it unless this is
+          // already the forced-reasoning-off retry.
+          if (isCustomEndpoint && isUnknownReasoningParameter(text)) {
+            if (rememberEndpointRejectsReasoningField(apiUrl)) {
+              logger.warn('SDK', 'OpenRouter custom endpoint rejected the reasoning field; resending without it', { url: apiUrl });
+            }
+            if (forceReasoningOff) throw error;
+            omitReasoning = true;
+            continue;
+          }
+
+          // #5029 disables reasoning by default so a reasoning model cannot spend
+          // the answer budget thinking. An endpoint where reasoning is mandatory
+          // rejects that body with a 400, which is unrecoverable and drops the
+          // batch (#5265). Resend once without the field. Not remembered against
+          // the URL: a router serves a different model on the next request, and
+          // the ones that accept the disable should keep getting it.
+          if (!forceReasoningOff && isReasoningDisabledRejection(text)
+            && requestDisablesReasoning(buildOpenRouterRequestBody(buildRequest(omitReasoning, omitTemperature)))) {
+            logger.warn('SDK', 'OpenRouter refused to disable reasoning; resending once without the reasoning field', { url: apiUrl });
+            omitReasoning = true;
+            continue;
+          }
+        }
+
         throw error;
       }
-      const sent = buildOpenRouterRequestBody({
-        model, fallbackModels, messages, apiUrl, plainText, maxOutputTokens, extraBody, reasoningEffort, label, forceReasoningOff,
-      });
-      if (!requestDisablesReasoning(sent)) throw error;
-      logger.warn('SDK', 'OpenRouter refused to disable reasoning; resending once without the reasoning field', { url: apiUrl });
-      return send(true);
     }
+    // Unreachable: the last allowed send has both optional fields stripped, so
+    // its failure is rethrown inside the loop. Kept so the function cannot fall
+    // through silently if another optional field is added without raising MAX_SENDS.
+    throw new Error('OpenRouter request failed after stripping optional fields');
   }
 
   private async queryOpenRouterMultiTurn(
@@ -1254,7 +1322,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
       }
       if (responseData.error) {
         // Per OpenRouter spec, errors can come in 200 responses too.
-        throw classifyOpenRouterError({
+        const failure = classifyOpenRouterError({
           status: exchange.status,
           requestUrl: apiUrl,
           bodyText: JSON.stringify(responseData),
@@ -1262,8 +1330,13 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           cause: new Error(`OpenRouter API error: ${responseData.error.code} - ${responseData.error.message}`),
           ...(requestId ? { requestId } : {}),
         });
+        if (failure.paidSendOutcome === 'output_failure') {
+          label?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || model);
+        }
+        throw failure;
       }
 
+      label?.onUsage?.(chatObserverUsage(responseData.usage), responseData.model || model);
       return responseData;
     }, {
       label: `OpenRouter ${model}`, abortSignal: signal, perAttemptTimeoutMs, paidSendBudget, clientAttemptId,
@@ -1286,8 +1359,9 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     const choice = data.choices?.[0];
     let message = choice?.message;
     // OpenAI-compatible gateways may represent assistant text as content
-    // blocks. Never substitute reasoning or tool arguments for the answer.
-    let content = assistantText(message?.content);
+    // blocks. Never substitute reasoning or tool arguments for the answer,
+    // and strip any leading <think>…</think> block emitted inline.
+    let content = stripLeadingThinkBlock(assistantText(message?.content));
     // `length`: generation stopped at the output-token limit. A block cut off
     // mid-tag never closes, so the parser drops it: silently when earlier blocks
     // parsed, taking the whole batch when none did. Logged before the plain-text
@@ -1320,8 +1394,12 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     // allowance. A non-streamed retry gets the same per-attempt deadline
     // withRetry would have armed; a streamed one is already capped by liveness.
     // Already-disabled requests (openrouter.ai, cmem, effort "none") give up
-    // loudly instead of sending the same body again.
-    if (isLengthTruncatedEmptyReply(content, finishReason) && !disabledOnSend) {
+    // loudly instead of sending the same body again. So does a custom endpoint
+    // remembered as rejecting the `reasoning` field: its forced-off retry would
+    // omit the field again and resend an identical, billed body.
+    const retryResendsSameBody = !isOpenRouterApiUrl(apiUrl) && !isCmemGatewayUrl(apiUrl)
+      && endpointRejectsReasoningField(apiUrl);
+    if (isLengthTruncatedEmptyReply(content, finishReason) && !disabledOnSend && !retryResendsSameBody) {
       if (!claimReasoningBudgetRetry(paidSendBudget)) {
         logger.error('SDK', reasoningBudgetSkippedMessage('OpenRouter', paidSendBudget?.spentPaidSends ?? 0), {
           model: data.model ?? model,
@@ -1349,18 +1427,23 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
           finalRequestId = requestId;
           const retryData = exchange.body as OpenRouterResponse;
           if (retryData.error) {
-            throw classifyOpenRouterError({
+            const failure = classifyOpenRouterError({
               status: exchange.status,
               bodyText: JSON.stringify(retryData),
               headers: exchange.headers,
               cause: new Error(`OpenRouter API error: ${retryData.error.code} - ${retryData.error.message}`),
               ...(requestId ? { requestId } : {}),
             });
+            if (failure.paidSendOutcome === 'output_failure') {
+              label?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || model);
+            }
+            throw failure;
           }
+          label?.onUsage?.(chatObserverUsage(retryData.usage), retryData.model || model);
           data = withCombinedOpenRouterUsage(firstUsage, retryData);
           const retryChoice = data.choices?.[0];
           message = retryChoice?.message;
-          content = assistantText(message?.content);
+          content = stripLeadingThinkBlock(assistantText(message?.content));
           finishReason = typeof retryChoice?.finish_reason === 'string' ? retryChoice.finish_reason : undefined;
           warnIfCutOff(finishReason, data, content.length, true);
           if (isLengthTruncatedEmptyReply(content, finishReason)) {

@@ -4,13 +4,10 @@ import { translateViewerError } from '../../i18n/errors';
 import { FeedItem } from '../types';
 import type { DeletableItemType } from '../utils/feed-deletion';
 import { useFeedDeletes } from '../hooks/useFeedItemDelete';
-import { ObservationCard } from './ObservationCard';
-import { SummaryCard, type SummarySectionMode } from './SummaryCard';
-import { PromptCard } from './PromptCard';
+import { RecordRow } from './RecordRow';
 import { ScrollToTop } from './ScrollToTop';
 import { UI } from '../constants/ui';
 import { WindowedFeed, type WindowedFeedHandle } from './WindowedFeed';
-import type { ObservationViewMode } from './ObservationCard';
 import { FEED_ENDING_WORDS, feedEnding, feedItemKey, foldPromptRepeats, memoriesBefore, memoryCount } from '../utils/feed-display';
 import { formatCount, formatDayLabel, formatShortDate, formatShortTime, localDayKey } from '../utils/formatters';
 import { ArrowUpIcon, StackIcon, WarningIcon } from './icons';
@@ -30,13 +27,16 @@ interface FeedProps {
    * so "<n> times in a row" stays true under a search (foldPromptRepeats).
    */
   matches?: (item: FeedItem) => boolean;
-  /** Rendered at the top of the scrolling column (view tabs, session header). */
+  /** Rendered at the top of the scrolling column (the heading, tabs and toolbar; a session's header). */
   header?: React.ReactNode;
+  /** The whole-memory results share the timeline's scroll area and mounted toolbar. */
+  searchResults?: React.ReactNode;
+  supportsSearch?: boolean;
   onLoadMore: () => void;
   onDeleted: (itemType: DeletableItemType, id: number) => void;
   /**
-   * The cards' deletes, when the page keeps them across views (App does, so a refused
-   * delete is still on its card after the reader leaves and comes back); otherwise the feed keeps its own.
+   * The rows' deletes, when the page keeps them across views (App does, so a refused
+   * delete is still on its row after the reader leaves and comes back); otherwise the feed keeps its own.
    */
   deletes?: ReturnType<typeof useFeedDeletes>;
   isLoading: boolean;
@@ -54,28 +54,24 @@ interface FeedProps {
    * the whole history on its own, so the reader asks with a button instead.
    */
   autoLoad?: boolean;
+  /** Say each row's project under its title; a session's own page passes false (every row there is that session's). */
+  showProject?: boolean;
   /**
-   * Memories the page shows above the list, in its header (a session's summary pinned at the top). They come
-   * first in the position bar's count and in the end line's, so every count on the page agrees.
+   * "{count} memories loaded" beside the first day heading. A session's page leaves it out: its own heading already
+   * counts the session's memories ("29 memories"), and two counts of the same rows would disagree while pages load.
    */
-  leadCount?: number;
-}
-
-/** Drop remembered row state (open facts, opened prompts) for rows no longer loaded. */
-function keepLoaded<T>(previous: Record<string, T>, keys: Set<string>): Record<string, T> {
-  const kept = Object.fromEntries(Object.entries(previous).filter(([key]) => keys.has(key)));
-  return Object.keys(kept).length === Object.keys(previous).length ? previous : kept;
+  showLoadedCount?: boolean;
 }
 
 interface PositionBarHandle { show(index: number, atStart: boolean): void }
 
 /**
  * The slim bar pinned over the list once it scrolls: the current row's day and time,
- * its place among the memories shown, and Top. Counts memories, as the kind chips and
- * the end line do (a folded repeat counts each time).
+ * its place among the memories shown, and Top. Counts memories, as the All types menu
+ * and the end line do (a folded repeat counts each time).
  */
-const PositionBar = forwardRef<PositionBarHandle, { rows: FeedItem[]; before: number[]; memoryCount: number; leadCount: number; onTop: () => void }>(
-  function PositionBar({ rows, before, memoryCount, leadCount, onTop }, ref) {
+const PositionBar = forwardRef<PositionBarHandle, { rows: FeedItem[]; before: number[]; memoryCount: number; onTop: () => void }>(
+  function PositionBar({ rows, before, memoryCount, onTop }, ref) {
     const { t } = useI18n();
     const [position, setPosition] = useState<{ index: number; atStart: boolean }>({ index: 0, atStart: true });
     useImperativeHandle(ref, () => ({
@@ -85,26 +81,31 @@ const PositionBar = forwardRef<PositionBarHandle, { rows: FeedItem[]; before: nu
     const row = rows[index];
     const hidden = position.atStart || !row;
     return (
-      <div className="feed-position" aria-hidden={hidden || undefined}>
-        <div className="feed-position-bar" hidden={hidden}>
-          {row && <span className="feed-position-when">{formatDayLabel(row.created_at_epoch)} · {formatShortTime(row.created_at_epoch)}</span>}
-          <span className="feed-position-count">
+      <div className="mem-position" aria-hidden={hidden || undefined}>
+        <div className="mem-position-bar" hidden={hidden}>
+          {row && <span className="mem-position-when">{formatDayLabel(row.created_at_epoch)} · {formatShortTime(row.created_at_epoch)}</span>}
+          <span className="mem-position-count">
             {interpolate(t('{position} of {total} loaded'), {
-              position: formatCount(leadCount + (before[index] ?? 0) + 1),
-              total: formatCount(leadCount + memoryCount),
+              position: formatCount((before[index] ?? 0) + 1),
+              total: formatCount(memoryCount),
             })}
           </span>
-          <button type="button" className="feed-position-top" onClick={onTop} tabIndex={hidden ? -1 : undefined}>
-            <ArrowUpIcon size={14} />{t('Top')}
+          <button type="button" className="mem-btn mem-position-top" onClick={onTop} tabIndex={hidden ? -1 : undefined}>
+            <ArrowUpIcon size={16} />{t('Top')}
           </button>
         </div>
       </div>
     );
   });
 
+/**
+ * The timeline (and a session's rows): one row per record under a heading per day, the first heading saying how many
+ * memories are loaded. One row is open at a time. Long histories are windowed (WindowedFeed), with the pinned
+ * position bar and the day rail; older pages load at the end, which says why it stopped.
+ */
 export function Feed({
   items, matches, header, onLoadMore, onDeleted, deletes: pageDeletes, isLoading, hasMore, loadError, canRetry = true,
-  offsetCapReachedAt = null, emptyHint, autoLoad = true, leadCount = 0,
+  offsetCapReachedAt = null, emptyHint, autoLoad = true, showProject = true, showLoadedCount = true, searchResults, supportsSearch,
 }: FeedProps) {
   const { t, locale } = useI18n();
   const loadMoreRef = useRef<HTMLDivElement>(null);
@@ -113,12 +114,9 @@ export function Feed({
   const positionRef = useRef<PositionBarHandle>(null);
   const ownDeletes = useFeedDeletes(onDeleted);
   const deletes = pageDeletes ?? ownDeletes;
-  const [observationModes, setObservationModes] = useState<Record<string, ObservationViewMode>>({});
-  const [expandedPrompts, setExpandedPrompts] = useState<Record<string, boolean>>({});
-  const [summaryModes, setSummaryModes] = useState<Record<string, SummarySectionMode>>({});
-  const [openRepeats, setOpenRepeats] = useState<Record<string, boolean>>({});
-  const [openSubtitles, setOpenSubtitles] = useState<Record<string, boolean>>({});
+  const [openKey, setOpenKey] = useState<string | null>(null);
   const onLoadMoreRef = useRef(onLoadMore);
+  const showingSearch = !!searchResults;
   const { rows, repeats } = useMemo(() => foldPromptRepeats(items, matches), [items, matches]);
   const before = useMemo(() => memoriesBefore(rows, repeats), [rows, repeats]);
   // The memories the rows show, a folded repeat counting each time: the pinned bar's and the end line's count.
@@ -128,18 +126,18 @@ export function Feed({
     index === 0 || localDayKey(rows[index - 1].created_at_epoch) !== localDayKey(row.created_at_epoch)
       ? [{ index, label: formatShortDate(row.created_at_epoch, locale) }] : []), [rows, locale]);
   const dayStarts = useMemo(() => new Set(dayMarks.map(mark => mark.index)), [dayMarks]);
-  // Rows shown above the list (leadCount) are rows too: a page with only its pinned summary is not empty.
-  const shownRows = leadCount + rows.length;
-  const ending = feedEnding({ rowCount: shownRows, loadedCount: leadCount + items.length, isLoading, hasMore, loadError, autoLoad, filtered: !!matches });
+  const shownRows = rows.length;
+  const loadedCount = items.length;
+  const ending = feedEnding({ rowCount: shownRows, loadedCount, isLoading, hasMore, loadError, autoLoad, filtered: !!matches });
+  // "151 memories loaded" on the first day heading; "+" while older pages remain.
+  const loadedLegend = interpolate(t(loadedCount === 1 && !hasMore ? '{count} memory loaded' : '{count} memories loaded'), {
+    count: `${formatCount(loadedCount)}${hasMore ? '+' : ''}`,
+  });
 
+  // The open row is forgotten once it is no longer loaded (deleted, or another scope's rows).
   useEffect(() => {
-    const keys = new Set(items.map(feedItemKey));
-    setObservationModes(previous => keepLoaded(previous, keys));
-    setExpandedPrompts(previous => keepLoaded(previous, keys));
-    setSummaryModes(previous => keepLoaded(previous, keys));
-    setOpenRepeats(previous => keepLoaded(previous, keys));
-    setOpenSubtitles(previous => keepLoaded(previous, keys));
-  }, [items]);
+    if (openKey !== null && !items.some(item => feedItemKey(item) === openKey)) setOpenKey(null);
+  }, [items, openKey]);
 
   useEffect(() => {
     onLoadMoreRef.current = onLoadMore;
@@ -174,99 +172,104 @@ export function Feed({
       }
       observer.disconnect();
     };
-  }, [hasMore, isLoading, loadError, autoLoad]);
+  }, [hasMore, isLoading, loadError, autoLoad, showingSearch]);
 
   const reportTop = useCallback((index: number, atStart: boolean) => positionRef.current?.show(index, atStart), []);
   const toStart = useCallback(() => windowRef.current?.scrollToEdge('start'), []);
+  const toggle = useCallback((key: string) => setOpenKey(current => current === key ? null : key), []);
 
   const renderRow = (item: FeedItem, index: number) => {
     const key = feedItemKey(item);
-    const dayLabel = dayStarts.has(index) ? <h3 className="feed-day">{formatDayLabel(item.created_at_epoch)}</h3> : null;
-    let card: React.ReactNode;
-    if (item.itemType === 'observation') {
-      card = <ObservationCard observation={item} onDeleted={onDeleted} deletion={deletes.forRow(key, 'observation', item.id)}
-        viewMode={observationModes[key] ?? 'summary'} onViewModeChange={mode => setObservationModes(previous => ({ ...previous, [key]: mode }))}
-        subtitleOpen={openSubtitles[key] ?? false} onSubtitleOpenChange={open => setOpenSubtitles(previous => ({ ...previous, [key]: open }))} />;
-    } else if (item.itemType === 'summary') {
-      card = <SummaryCard summary={item} onDeleted={onDeleted} deletion={deletes.forRow(key, 'summary', item.id)}
-        sectionMode={summaryModes[key] ?? 'folded'} onSectionModeChange={mode => setSummaryModes(previous => ({ ...previous, [key]: mode }))} />;
-    } else {
-      card = <PromptCard prompt={item} expanded={expandedPrompts[key] ?? false} onExpandedChange={expanded => setExpandedPrompts(previous => ({ ...previous, [key]: expanded }))}
-        repeats={repeats.get(key)} repeatsOpen={openRepeats[key] ?? false} onRepeatsOpenChange={open => setOpenRepeats(previous => ({ ...previous, [key]: open }))} />;
-    }
-    return <>{dayLabel}{card}</>;
+    return (
+      <>
+        {dayStarts.has(index) && (
+          <div className={`mem-sectionline mem-record-day${index === 0 ? ' mem-record-day--first' : ''}`}>
+            <h2 className="mem-section-title">{formatDayLabel(item.created_at_epoch)}</h2>
+            {index === 0 && showLoadedCount && <span className="mem-legend">{loadedLegend}</span>}
+          </div>
+        )}
+        <RecordRow item={item} open={openKey === key} onToggle={toggle} showProject={showProject}
+          repeats={item.itemType === 'prompt' ? repeats.get(key) : undefined}
+          deletion={item.itemType === 'prompt' ? undefined : deletes.forRow(key, item.itemType, item.id)} />
+      </>
+    );
   };
 
   return (
-    <main className="feed" ref={feedRef} aria-label={t('Memory timeline')} style={{ overflowAnchor: 'none' }}>
-      <ScrollToTop targetRef={feedRef} onTop={toStart} />
-      <div className="feed-content">
-        <PositionBar ref={positionRef} rows={rows} before={before} memoryCount={shownMemories} leadCount={leadCount} onTop={toStart} />
+    <main className={`mem-scroll mem-feed${supportsSearch ? ' mem-feed--searchable' : ''}`} ref={feedRef} aria-label={t('Memory timeline')} style={{ overflowAnchor: 'none' }}>
+      <ScrollToTop targetRef={feedRef} onTop={showingSearch ? undefined : toStart} />
+      <div className="mem-page">
+        {!showingSearch && <PositionBar ref={positionRef} rows={rows} before={before} memoryCount={shownMemories} onTop={toStart} />}
         {header}
+        {searchResults ?? <>
         <WindowedFeed ref={windowRef} items={rows} itemKey={feedItemKey} scrollRef={feedRef} onTopIndexChange={reportTop} renderItem={renderRow}
           dayMarks={dayMarks} keepMounted={deletes.active} />
         {ending === 'first-load' && (
-          <div className="feed-skeleton" aria-busy="true">
+          <div className="mem-skeleton" aria-busy="true">
             <span className="visually-hidden" role="status">{FEED_ENDING_WORDS['first-load'](t)}</span>
-            {/* Three placeholder cards fill the first screen at 1440x900 (the heading takes about 300px, a card about 170px). */}
-            {[0, 1, 2].map(index => (
-              <div key={index} className="feed-skeleton-row" aria-hidden="true">
-                <span className="feed-skeleton-line feed-skeleton-line--short" />
-                <span className="feed-skeleton-line" />
-                <span className="feed-skeleton-line feed-skeleton-line--mid" />
+            {/* Six placeholder rows fill the first screen at 1440x900 under the heading, tabs and toolbar (a row is about 84px). */}
+            {[0, 1, 2, 3, 4, 5].map(index => (
+              <div key={index} className="mem-skeleton-row" aria-hidden="true">
+                <span className="mem-skeleton-line mem-skeleton-line--time" />
+                <span className="mem-skeleton-mark" />
+                <span className="mem-skeleton-body">
+                  <span className="mem-skeleton-line" />
+                  <span className="mem-skeleton-line mem-skeleton-line--short" />
+                </span>
               </div>
             ))}
           </div>
         )}
         {ending === 'loading' && (
-          <div className="feed-ending feed-ending--loading" role="status">
+          <div className="mem-ending mem-ending--loading" role="status">
             <span className="spinner" aria-hidden="true" />
             {FEED_ENDING_WORDS.loading(t)}
           </div>
         )}
         {(ending === 'empty' || ending === 'no-match' || (ending === 'more' && shownRows === 0)) && (
-          <div className="memory-empty-state">
-            <StackIcon size={40} />
-            <h3>{FEED_ENDING_WORDS[ending === 'more' ? (matches ? 'no-match' : 'empty') : ending](t)}</h3>
-            <p>{emptyHint
+          <div className="mem-panel mem-empty">
+            <span className="mem-mark" aria-hidden="true"><StackIcon size={20} /></span>
+            <h2 className="mem-empty-title">{FEED_ENDING_WORDS[ending === 'more' ? (matches ? 'no-match' : 'empty') : ending](t)}</h2>
+            <p className="mem-meta">{emptyHint
               ? t('Observations appear here as you work.')
               : t('Observations appear here as you work. If a filter is selected, try another project or category.')}</p>
-            {emptyHint?.detail && <p className="memory-empty-detail">{emptyHint.detail}</p>}
+            {emptyHint?.detail && <p className="mem-meta mem-empty-detail">{emptyHint.detail}</p>}
             {((emptyHint && emptyHint.actions.length > 0) || ending === 'more') && (
-              <div className="memory-empty-actions">
-                {emptyHint?.actions.map(action => <button key={action.label} type="button" onClick={action.onClick}>{action.label}</button>)}
-                {ending === 'more' && <button type="button" onClick={onLoadMore}>{FEED_ENDING_WORDS.more(t)}</button>}
+              <div className="mem-footeracts">
+                {emptyHint?.actions.map(action => <button key={action.label} type="button" className="mem-btn" onClick={action.onClick}>{action.label}</button>)}
+                {ending === 'more' && <button type="button" className="mem-btn" onClick={onLoadMore}>{FEED_ENDING_WORDS.more(t)}</button>}
               </div>
             )}
           </div>
         )}
         {ending === 'failed' && loadError && (
           // G17: the plain words, the raw reason folded under Details in monospace, then Retry.
-          <div className="feed-ending feed-ending--failed" role="alert">
+          <div className="mem-ending mem-ending--failed" role="alert">
             <WarningIcon size={18} />
-            <div className="feed-ending-text">
-              <p className="feed-ending-plain">{FEED_ENDING_WORDS.failed(t)}</p>
-              <details className="feed-ending-details">
+            <div className="mem-ending-text">
+              <p className="mem-ending-plain">{FEED_ENDING_WORDS.failed(t)}</p>
+              <details className="mem-ending-details">
                 <summary>{t('Details')}</summary>
                 <pre>{translateViewerError(loadError, t)}</pre>
               </details>
             </div>
-            {canRetry && <button type="button" onClick={onLoadMore}>{t('Retry')}</button>}
+            {canRetry && <button type="button" className="mem-btn" onClick={onLoadMore}>{t('Retry')}</button>}
           </div>
         )}
-        {ending === null && <div ref={loadMoreRef} className="feed-sentinel" aria-hidden="true" />}
+        {ending === null && <div ref={loadMoreRef} className="mem-sentinel" aria-hidden="true" />}
         {ending === 'more' && shownRows > 0 && (
-          <div className="feed-ending feed-ending--more">
-            <button type="button" onClick={onLoadMore}>{FEED_ENDING_WORDS.more(t)}</button>
+          <div className="mem-ending mem-ending--more">
+            <button type="button" className="mem-btn" onClick={onLoadMore}>{FEED_ENDING_WORDS.more(t)}</button>
           </div>
         )}
         {ending === 'end' && (
-          <div className="feed-ending feed-ending--end">
+          <div className="mem-ending mem-ending--end">
             {offsetCapReachedAt !== null
               ? interpolate(t('This list stops at the newest {count} items. Filter by project to see older ones.'), { count: formatCount(offsetCapReachedAt) })
-              : interpolate(t('{ending} · {count} shown'), { ending: FEED_ENDING_WORDS.end(t), count: formatCount(leadCount + shownMemories) })}
+              : interpolate(t('{ending} · {count} shown'), { ending: FEED_ENDING_WORDS.end(t), count: formatCount(shownMemories) })}
           </div>
         )}
+        </>}
       </div>
     </main>
   );

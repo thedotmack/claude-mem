@@ -82,6 +82,16 @@ function spawnPlugin(bunPath: string, args: string[], cwd: string, startFailureL
   });
 }
 
+/** Use this CLI's matching worker bundle so a PR can be tested alongside an older installation. */
+export function runHistoricalChatImportCommand(args: string[]): void {
+  spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'import-chats', ...args], process.cwd());
+}
+
+/** Use this CLI's matching worker bundle for explicit local work-state recovery. */
+export function runWorkStateRecoverCommand(args: string[]): void {
+  spawnPlugin(resolveBunOrExit(), [packagePluginScriptPath('worker-service.cjs'), 'work-state-recover', ...args], process.cwd());
+}
+
 function spawnBunWorkerCommand(command: string, extraArgs: string[] = []): void {
   const pluginRoot = pluginRootOrExit();
   const bunPath = resolveBunOrExit();
@@ -334,4 +344,12 @@ export function runTranscriptWatchCommand(): void {
 // with --source, which resolves against this directory.
 export function runMemoryIngestCommand(extraArgs: string[] = []): void {
   spawnBunWorkerCommand('memory', ['ingest', '--cwd', process.cwd(), ...extraArgs]);
+}
+
+export function runObserverGapsCommand(extraArgs: string[] = []): void {
+  spawnBunWorkerCommand('observer', ['gaps', ...extraArgs]);
+}
+
+export function runObserverSubcommand(subcommand: 'gaps' | 'recover', extraArgs: string[] = []): void {
+  spawnBunWorkerCommand('observer', [subcommand, ...extraArgs]);
 }

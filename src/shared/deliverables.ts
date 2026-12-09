@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'crypto';
-import fs, { closeSync, constants, copyFileSync, lstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from 'fs';
+import fs, { closeSync, constants, copyFileSync, fstatSync, type Stats, lstatSync, mkdirSync, openSync, readSync, renameSync, statSync, unlinkSync } from 'fs';
 import { basename, extname, join, relative, isAbsolute } from 'path';
 import { resolveDataDir } from './paths.js';
 
@@ -76,13 +76,26 @@ export interface DeliverableBucketCopy {
   reused: boolean;
 }
 
-export function sha256OfFile(path: string): string {
+/** When an expected client file is given, hash a bounded snapshot of that same regular file. */
+export function sha256OfFile(path: string, expected?: Stats): string {
   const hash = createHash('sha256');
-  const fd = openSync(path, 'r');
+  const fd = openSync(path, expected ? constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0) : 'r');
   try {
     const buffer = Buffer.alloc(HASH_CHUNK_BYTES);
-    let read = 0;
-    while ((read = readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, read));
+    const sameVersion = () => {
+      const actual = fstatSync(fd);
+      return !expected || (actual.isFile() && actual.dev === expected.dev && actual.ino === expected.ino
+        && actual.size === expected.size && actual.mtimeMs === expected.mtimeMs && actual.ctimeMs === expected.ctimeMs);
+    };
+    if (expected && (expected.size > DELIVERABLE_MAX_BYTES || !sameVersion())) throw new Error('Deliverable changed before capture or exceeds the size limit');
+    let remaining = expected?.size ?? Infinity;
+    while (remaining > 0) {
+      const read = readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null);
+      if (!read) break;
+      hash.update(buffer.subarray(0, read));
+      remaining -= read;
+    }
+    if (expected && (remaining !== 0 || !sameVersion())) throw new Error('Deliverable changed during capture');
   } finally {
     closeSync(fd);
   }

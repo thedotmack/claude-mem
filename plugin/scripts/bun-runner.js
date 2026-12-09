@@ -20,6 +20,34 @@ function fixBrokenScriptPath(argPath) {
   return argPath;
 }
 
+// Every hook is a separate process, so a Bun path discovered through where.exe
+// is remembered on disk. The next hook reads it back instead of paying another
+// synchronous PATH scan (#6761). Mirrors src/launcher/bun-runtime.ts.
+function bunPathCacheFile() {
+  const dataDir = process.env.CLAUDE_MEM_DATA_DIR
+    ? expandHome(process.env.CLAUDE_MEM_DATA_DIR)
+    : join(homedir(), '.claude-mem');
+  return join(dataDir, 'run', 'bun-path');
+}
+
+function readCachedBunPath(cacheFile, notInCwd) {
+  try {
+    const cachedPath = readFileSync(cacheFile, 'utf-8').trim();
+    return cachedPath && notInCwd(cachedPath) && existsSync(cachedPath) ? cachedPath : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedBunPath(cacheFile, bunPath) {
+  try {
+    mkdirSync(dirname(cacheFile), { recursive: true, mode: 0o700 });
+    writeFileSync(cacheFile, `${bunPath}\n`, { mode: 0o600 });
+  } catch {
+    // A read-only or unwritable data directory only costs the next where.exe.
+  }
+}
+
 function findBun() {
   const bunInstall = typeof process.env.BUN_INSTALL === 'string' ? process.env.BUN_INSTALL.trim() : '';
   const bunEnv = typeof process.env.BUN === 'string' ? process.env.BUN.trim() : '';
@@ -72,6 +100,14 @@ function findBun() {
   const cwdNorm = normalizeForCwdCompare(process.cwd());
   const notInCwd = line => normalizeForCwdCompare(dirname(line)) !== cwdNorm;
 
+  const cacheFile = IS_WINDOWS ? bunPathCacheFile() : null;
+  if (cacheFile) {
+    const cachedBunPath = readCachedBunPath(cacheFile, notInCwd);
+    if (cachedBunPath) {
+      return cachedBunPath;
+    }
+  }
+
   const pathCheck = IS_WINDOWS
     ? spawnSync(whereExe, ['bun'], {
         encoding: 'utf-8',
@@ -105,10 +141,12 @@ function findBun() {
         : [];
       const bunExePath = firstInstallPaths.find(line => line.toLowerCase().endsWith('bun.exe'));
       if (bunExePath) {
+        writeCachedBunPath(cacheFile, bunExePath);
         return bunExePath;
       }
       const bunCmdPath = firstInstallPaths.find(line => line.toLowerCase().endsWith('bun.cmd'));
       if (bunCmdPath) {
+        writeCachedBunPath(cacheFile, bunCmdPath);
         return bunCmdPath;
       }
       // The official installer ships bun.exe only (no bun.cmd shim). Return
@@ -117,6 +155,7 @@ function findBun() {
       // cmd.exe drops entirely when it exceeds ~8191 chars (issue #3196).
       const firstWherePath = bunPaths.find(Boolean);
       if (firstWherePath) {
+        writeCachedBunPath(cacheFile, firstWherePath);
         return firstWherePath;
       }
       // Every where hit was garbled or stale (#4694): fall through to the
@@ -141,7 +180,10 @@ function isPluginDisabledInClaudeSettings() {
     const configDir = process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude');
     const settingsPath = join(configDir, 'settings.json');
     if (!existsSync(settingsPath)) return false;
-    const settings = JSON.parse(readFileSync(settingsPath, 'utf-8'));
+    // Strip a UTF-8 BOM, as the worker's own plugin-state reader does for the
+    // same file: a settings.json saved by Notepad or PowerShell starts with
+    // one, and this runner must reach the same answer as the worker.
+    const settings = JSON.parse(readFileSync(settingsPath, 'utf-8').replace(/^\uFEFF/, ''));
     // No optional chaining (?.) here: this launcher must parse on the oldest
     // Node that any host might invoke it with. Some Claude Code installs run
     // hooks under a bundled pre-ES2020 Node whose ESM loader throws
@@ -215,7 +257,10 @@ function collectStdin(input = process.stdin, options = {}) {
       chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
       // Codex can keep stdin open after delivering the complete hook object.
       // Other commands retain their EOF framing.
-      if (options.json) {
+      // Same gate as the launcher's collectStdin: a complete object ends in
+      // `}`, so skip the full concat + parse for chunks that cannot end one
+      // (a large payload would otherwise be re-parsed once per chunk).
+      if (options.json && chunk.toString('utf8').trimEnd().endsWith('}')) {
         const data = buffered();
         try {
           const value = JSON.parse(data.toString('utf8').trim());
@@ -339,27 +384,23 @@ if (child.stdin) {
 
       // IO discipline (see src/shared/hook-io.ts intent vocabulary):
       // - this stderr write is a USER_HINT (Claude Code surfaces it inline).
-      // - the CAPTURE_BROKEN marker file below is a DIAGNOSTIC durable signal for
-      //   the next session-start hint.
+      // - the runner-errors.log entry below is the DIAGNOSTIC durable record.
       // - exit 0 below is the EXIT_SIGNAL per CLAUDE.md (Windows Terminal tab
-      //   management); the marker file, not the exit code, is the durable failure
-      //   signal. bun-runner runs in its own node process BEFORE hookCommand's
+      //   management); the log entry, not the exit code, is the durable failure
+      //   record. bun-runner runs in its own node process BEFORE hookCommand's
       //   stderr buffer is installed, so this write is never swallowed.
 
       // Write to stderr so Claude Code surfaces the diagnostic.
       console.error(diagnostic);
 
-      // Persist diagnostic to the runner-errors log and drop a CAPTURE_BROKEN marker
-      // file so the next session-start hint can surface the failure. We exit 0 to
-      // honor the project's exit-code strategy (worker/hook errors exit 0 to
-      // prevent Windows Terminal tab pileup) — the marker file is the durable
-      // signal that something is wrong, not the exit code.
+      // Persist the diagnostic to the runner-errors log. We exit 0 to honor the
+      // project's exit-code strategy (worker/hook errors exit 0 to prevent
+      // Windows Terminal tab pileup) — the log entry is the durable record that
+      // something is wrong, not the exit code.
       try {
         const logsDir = join(dataDir, 'logs');
         mkdirSync(logsDir, { recursive: true });
         appendFileSync(join(logsDir, 'runner-errors.log'), diagnostic + '\n\n');
-        mkdirSync(dataDir, { recursive: true });
-        writeFileSync(join(dataDir, 'CAPTURE_BROKEN'), diagnostic + '\n');
       } catch (writeErr) {
         console.error(`[bun-runner] failed to persist diagnostic: ${writeErr && writeErr.message ? writeErr.message : writeErr}`);
       }

@@ -40,13 +40,14 @@
 // (stamp/DELETE). Any malformed or incomplete 200 response is rejected
 // before acknowledgment state changes and enters the normal backoff path.
 
-import { syncablePromptSql } from '../prompt-import/transcript-origin.mjs';
+import { syncablePromptSql, workspaceAccountSql } from '../prompt-import/transcript-origin.mjs';
 import type { Database } from 'bun:sqlite';
 import { hostname } from 'os';
 import { randomUUID } from 'crypto';
 import { logger } from '../../utils/logger.js';
 import { updateSettingsDocument } from '../../shared/settings-document.js';
-import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
+import { CANONICAL_CLOUD_SYNC_HUB_URL, SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
+import { checkCloudSyncHubUrl, isCloudSyncConfigured } from '../../shared/cloud-sync-hub-url.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { isSharedWorkList, sharedWorkListSql } from '../work-view/shared-records.mjs';
 import {
@@ -346,7 +347,7 @@ function jsonPayloadColumn(value: unknown, name: string, expected: 'array' | 'ob
   return parsed;
 }
 
-const KINDS: KindSpec[] = [
+const contentKindSpecs = (accountSql?: string): KindSpec[] => [
   {
     kind: 'observation',
     localTable: 'observations',
@@ -454,7 +455,7 @@ const KINDS: KindSpec[] = [
         s.memory_session_id AS memory_session_id, s.project AS project,
         s.platform_source AS platform_source
       FROM user_prompts up LEFT JOIN sdk_sessions s ON up.session_db_id = s.id
-      WHERE up.synced_at IS NULL AND up.origin_device_id IS NULL AND ${syncablePromptSql('up.native_prompt_id')}
+      WHERE up.synced_at IS NULL AND up.origin_device_id IS NULL AND ${syncablePromptSql('up.native_prompt_id', accountSql)}
       ORDER BY up.id LIMIT ?`,
     selectOneSql: `
       SELECT CAST(up.id AS TEXT) AS id, CAST(up.sync_rev AS TEXT) AS sync_rev,
@@ -464,7 +465,7 @@ const KINDS: KindSpec[] = [
         s.memory_session_id AS memory_session_id, s.project AS project,
         s.platform_source AS platform_source
       FROM user_prompts up LEFT JOIN sdk_sessions s ON up.session_db_id = s.id
-      WHERE up.id = ? AND up.origin_device_id IS NULL AND ${syncablePromptSql('up.native_prompt_id')}`,
+      WHERE up.id = ? AND up.origin_device_id IS NULL AND ${syncablePromptSql('up.native_prompt_id', accountSql)}`,
     toBody: (r) => ({
       content_session_id: r.content_session_id ?? null,
       prompt_number: decimalPayload(r.prompt_number, 'prompt_number'),
@@ -506,10 +507,16 @@ const KINDS: KindSpec[] = [
 ];
 
 /** Shared recovery/repair reader uses precisely the normal upload canonical mapping. */
-export const CONTENT_KIND_SPECS = KINDS;
-export function getNativeContentOperation(db: Database, kind: ContentKind, id: string, deviceId: string, revision?: string) {
-  const spec = KINDS.find(item => item.kind === kind);
+export const CONTENT_KIND_SPECS = contentKindSpecs();
+export function nativeContentSpec(db: Database, kind: ContentKind, account?: string) {
+  const specs = kind === 'prompt' ? contentKindSpecs(workspaceAccountSql(db, account)) : CONTENT_KIND_SPECS;
+  const spec = specs.find(item => item.kind === kind);
   if (!spec) throw new Error('Unsupported content kind');
+  return spec;
+}
+
+export function getNativeContentOperation(db: Database, kind: ContentKind, id: string, deviceId: string, revision?: string, account?: string) {
+  const spec = nativeContentSpec(db, kind, account);
   const row = db.prepare(spec.selectOneSql).get(assertCanonicalDecimal(id)) as LocalRow | undefined;
   if (!row) return null;
   const localRevision = assertCanonicalDecimal(row.sync_rev, { positive: true });
@@ -598,14 +605,22 @@ export interface CloudSyncStatus {
   };
 }
 
-/**
- * Cloud sync is active iff token, user id and Hub URL are all non-empty. The
- * one shared predicate (CloudSync, DatabaseManager and the media cloud plane).
- */
-export function isCloudSyncConfigured(settings: Pick<SettingsDefaults, 'CLAUDE_MEM_CLOUD_SYNC_TOKEN' | 'CLAUDE_MEM_CLOUD_SYNC_USER_ID' | 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL'>): boolean {
-  return (settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '') !== ''
-    && (settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? '') !== ''
-    && (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim() !== '';
+// The one configured predicate lives beside the hub URL check so the CLI can share it.
+export { isCloudSyncConfigured };
+
+/** Checkout authorizes personal prompt history at exactly the cmem.ai SyncHub. */
+export function workspaceSyncDestinationAccount(hubUrl: string, userId: string): string {
+  return hubUrl.trim().replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL ? userId : '';
+}
+
+/** Scheme and host only: never userinfo, path or query, which can carry secrets. */
+function hubUrlForLog(raw: string): { scheme: string | null; host: string | null } {
+  try {
+    const url = new URL(raw.trim());
+    return { scheme: url.protocol.replace(/:$/, ''), host: url.host };
+  } catch {
+    return { scheme: null, host: null };
+  }
 }
 
 export class CloudSync {
@@ -613,7 +628,14 @@ export class CloudSync {
   private readonly db: Database;
   private readonly token: string;
   private readonly userId: string;
+  private readonly accountSql: string | undefined;
+  private readonly contentKinds: KindSpec[];
+  /** Validated request URL; '' when the setting is empty or refused. */
   private readonly hubUrl: string;
+  /** The setting is non-empty (sync is configured), even if it was refused. */
+  private readonly hubUrlSet: boolean;
+  /** Why a non-empty hub URL was refused; null when it is usable or empty. */
+  private readonly hubUrlRefusal: string | null;
   private readonly deviceName: string;
   private readonly sharedWorkWritesEnabled: boolean;
   private readonly fetchImpl: typeof fetch;
@@ -654,6 +676,8 @@ export class CloudSync {
   private ackedOpsThisFlush = 0;
   private flushing = false;
   private flushAgainRequested = false;
+  /** The running flush, so a caller can wait for it instead of only marking a re-run. */
+  private flushRun: Promise<void> | null = null;
   private stopped = false;
   private lastFlushAt: number | null = null;
   private lastError: string | null = null;
@@ -696,8 +720,15 @@ export class CloudSync {
     this.token = settings.CLAUDE_MEM_CLOUD_SYNC_TOKEN ?? '';
     this.userId = settings.CLAUDE_MEM_CLOUD_SYNC_USER_ID ?? '';
     // Launch contract: the Hub URL has no default. Empty means sync is off;
-    // there is no application-API or per-kind fallback lane.
-    this.hubUrl = (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim().replace(/\/+$/, '');
+    // there is no application-API or per-kind fallback lane. A value that
+    // cannot carry the bearer token safely stays configured (the outbox is
+    // kept and the device id resolved) but sends nothing, and says why.
+    const hub = checkCloudSyncHubUrl(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL);
+    this.hubUrl = hub.url;
+    this.hubUrlSet = (settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? '').trim() !== '';
+    this.hubUrlRefusal = this.isConfigured() ? hub.refusal : null;
+    this.accountSql = workspaceAccountSql(db, this.workspaceSyncAccount());
+    this.contentKinds = contentKindSpecs(this.accountSql);
     // Human-readable device label for the dashboard's Devices panel.
     this.deviceName = (settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_NAME || hostname() || '').slice(0, 80);
     this.sharedWorkWritesEnabled = settings.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === 'true';
@@ -723,26 +754,43 @@ export class CloudSync {
     if (this.isConfigured()) {
       this.deviceId = this.resolveDeviceId(settings.CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID ?? '');
     }
+    if (this.hubUrlRefusal) {
+      this.lastError = this.hubUrlRefusal;
+      this.hubStatus.error = this.hubUrlRefusal;
+      logger.warn('CLOUD_SYNC', `${this.hubUrlRefusal}; nothing is sent until CLAUDE_MEM_CLOUD_SYNC_HUB_URL is fixed, and queued uploads stay on this device`,
+        hubUrlForLog(settings.CLAUDE_MEM_CLOUD_SYNC_HUB_URL ?? ''));
+    }
     this.recovery = new SyncRecovery(db, this.deviceId, {
-      snapshotNative: (kind, id) => getNativeContentOperation(db, kind, id, this.deviceId),
-      flags: () => ({ deviceId: this.deviceId, sharedWorkWritesEnabled: this.sharedWorkWritesEnabled,
-        workStateSupported: this.hubAcceptsKind('work_state') }),
+      snapshotNative: (kind, id) => getNativeContentOperation(db, kind, id, this.deviceId, undefined, this.workspaceSyncAccount()),
+      flags: () => this.recoveryFlags(),
     });
   }
 
-  /** Active ⇔ token AND user id AND hub URL are all non-empty. */
+  /** Configured ⇔ token AND user id AND hub URL are all non-empty (isCloudSyncConfigured). */
   isConfigured(): boolean {
-    return this.token !== '' && this.userId !== '' && this.hubUrl !== '';
+    return this.token !== '' && this.userId !== '' && this.hubUrlSet;
   }
 
+  /** The validated hub URL for token-bearing clients, or null when it is refused or empty. */
+  requestHubUrl(): string | null {
+    return this.isConfigured() && this.hubUrl !== '' ? this.hubUrl : null;
+  }
+
+  workspaceSyncAccount(): string { return workspaceSyncDestinationAccount(this.hubUrl, this.userId); }
+
   recoveryFlags(): SyncQueueFlags {
-    return { deviceId: this.deviceId, sharedWorkWritesEnabled: this.sharedWorkWritesEnabled,
+    return { deviceId: this.deviceId, workspaceAccount: this.workspaceSyncAccount(), sharedWorkWritesEnabled: this.sharedWorkWritesEnabled,
       workStateSupported: this.hubAcceptsKind('work_state') };
   }
 
   /** Configured AND holding a usable device id (resolution can fail closed). */
-  private isActive(): boolean {
+  private hasIdentity(): boolean {
     return this.isConfigured() && this.deviceId !== '';
+  }
+
+  /** Holding an identity AND a hub URL that may carry the token: the only state that sends. */
+  private isActive(): boolean {
+    return this.hasIdentity() && this.hubUrl !== '';
   }
 
   /** SyncClient wiring: called with head_seq after every successful push. */
@@ -832,6 +880,37 @@ export class CloudSync {
       this.flushAgainRequested = true;
       return;
     }
+    const run = this.runFlush();
+    this.flushRun = run;
+    try {
+      await run;
+    } finally {
+      if (this.flushRun === run) this.flushRun = null;
+    }
+  }
+
+  /**
+   * Flush and wait until the drain that covers rows written before this call
+   * has finished. flush() returns at once while another flush runs (it only
+   * marks a re-run), so a caller reporting what the hub acknowledged would read
+   * the counts too early. The running flush re-runs its drain loop for that
+   * mark before it settles, so awaiting it covers the rows. Returns false when
+   * `deadlineMs` passed first; the flush keeps going and the rows stay queued.
+   */
+  async flushUntilIdle(deadlineMs: number): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const deadline = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), deadlineMs); });
+    try {
+      const running = this.flushRun;
+      if (running) this.flushAgainRequested = true;
+      const drained = running ?? this.flush();
+      return await Promise.race([drained.then(() => true as const), deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async runFlush(): Promise<void> {
     this.flushing = true;
     // A hub draining a backlog under contention (projection_busy) acks some
     // requests and refuses the next. That is progress, not a failing hub, so
@@ -865,7 +944,7 @@ export class CloudSync {
         let progressed: boolean;
         do {
           progressed = await this.drainMutationPage();
-          for (const kind of KINDS) {
+          for (const kind of this.contentKinds) {
             if (this.stopped) return;
             if (this.hubAcceptsKind(kind.kind)) progressed = await this.drainContentPage(kind) || progressed;
           }
@@ -928,8 +1007,7 @@ export class CloudSync {
         tombstones: this.countPendingTombstones(),
       },
       queue: {
-        ...this.queueEvidenceReader.getSnapshot({ sharedWorkWritesEnabled: this.sharedWorkWritesEnabled,
-          workStateSupported: this.hubAcceptsKind('work_state'), deviceId: this.deviceId }),
+        ...this.queueEvidenceReader.getSnapshot(this.recoveryFlags()),
         blockedMutation: this.blockedMutation ? { ...this.blockedMutation } : null,
         progress: structuredClone(this.queueProgress),
         backfill: { configured: this.recovery.available || !!this.selectBackfillPage, pageBudget: this.contentBatchSize, selected: this.backfillSelected },
@@ -943,7 +1021,7 @@ export class CloudSync {
         : null,
       health: {
         state: this.healthStateName(),
-        message: this.authFailure?.message ?? (this.consecutiveFailures > 0 ? this.lastError : null),
+        message: this.authFailure?.message ?? this.hubUrlRefusal ?? (this.consecutiveFailures > 0 ? this.lastError : null),
         consecutiveFailures: this.consecutiveFailures,
         failingSinceAt: this.failingSinceAt,
       },
@@ -953,7 +1031,7 @@ export class CloudSync {
 
   private healthStateName(): SyncHealthState['state'] {
     if (this.authFailure) return 'auth_paused';
-    return this.consecutiveFailures > 0 ? 'failing' : 'ok';
+    return this.consecutiveFailures > 0 || this.hubUrlRefusal ? 'failing' : 'ok';
   }
 
   /** 401/403: stop the retry ladder, keep one clear status, log once per cause. */
@@ -1159,6 +1237,7 @@ export class CloudSync {
       const signal = AbortSignal.timeout(this.statusTimeoutMs);
       const response = await this.fetchImpl(`${this.hubUrl}/v1/sync/status`, {
         method: 'GET',
+        redirect: 'error',
         headers: {
           'Authorization': `Bearer ${this.token}`,
           'X-User-Id': this.userId,
@@ -1244,7 +1323,7 @@ export class CloudSync {
    * durable in sync_content_outbox until Hub projection acknowledges it.
    */
   queueDelete(kind: RowKind, originLocalId: string, deletedAt = new Date().toISOString()): string {
-    if (!this.isActive()) throw new Error('cloud sync must be configured before queueDelete');
+    if (!this.hasIdentity()) throw new Error('cloud sync must be configured before queueDelete');
     assertCanonicalDecimal(originLocalId);
     const entityId = stableDocumentId(kind, this.deviceId, originLocalId);
     const table = TABLE_BY_KIND[kind];
@@ -1346,6 +1425,8 @@ export class CloudSync {
     return this.db.prepare(`
       SELECT o.body, o.operation_sha256 FROM sync_content_outbox o
       WHERE o.kind = ? AND ${eligible}
+        ${kind === 'prompt' ? `AND (o.deleted = 1 OR EXISTS (SELECT 1 FROM user_prompts p WHERE p.id = o.origin_local_id
+          AND p.origin_device_id IS NULL AND ${syncablePromptSql('p.native_prompt_id', this.accountSql)}))` : ''}
         AND (o.kind != 'work_state' OR ${this.sharedWorkAllowedSql("CASE WHEN json_valid(o.body) THEN json_extract(o.body, '$.payload.list_name') END")})
       ORDER BY o.deleted DESC, ${prerequisite} o.id LIMIT ?
     `).all(kind, ...(this.blockedMutationScope
@@ -1516,7 +1597,7 @@ export class CloudSync {
       const discarded = this.db.prepare(`
         DELETE FROM sync_content_outbox AS o WHERE kind = 'prompt' AND deleted = 0
           AND NOT EXISTS (SELECT 1 FROM user_prompts p WHERE p.id = o.origin_local_id
-            AND p.origin_device_id IS NULL AND ${syncablePromptSql('p.native_prompt_id')})
+            AND p.origin_device_id IS NULL AND ${syncablePromptSql('p.native_prompt_id', this.accountSql)})
         RETURNING entity_id, origin_local_id, entity_rev
       `).all() as Array<{ entity_id: string; origin_local_id: string; entity_rev: string }>;
       for (const row of discarded) {
@@ -1561,7 +1642,7 @@ export class CloudSync {
     let selected = 0;
     let settled = this.recovery.itemsSettledByLastPage;
     for (const selection of selections) {
-      const kind = KINDS.find(item => item.kind === selection.kind);
+      const kind = this.contentKinds.find(item => item.kind === selection.kind);
       if (!kind || !this.hubAcceptsKind(kind.kind)) continue;
       this.db.transaction(() => {
         const row = this.db.prepare(kind.selectOneSql).get(assertCanonicalDecimal(selection.originLocalId)) as LocalRow | undefined;
@@ -1683,6 +1764,17 @@ export class CloudSync {
         // skip the stamp. The hub dedupes on (origin_device, kind, origin_id,
         // rev), so re-pushing these ops on next start is harmless.
         if (this.stopped) return;
+        // The hub's log may have been reset while this POST was in flight. Its
+        // 200 acknowledges the old log, not the rebuilt one; stamping it would
+        // mark the rows synced and delete the outbox entries that still need
+        // to reach the new epoch. Leave everything pending and re-send.
+        if (this.recovery.currentEpoch() !== acknowledgementEpoch) {
+          logger.warn('CLOUD_SYNC', 'sync hub epoch changed during push; keeping the acknowledged batch pending', {
+            dispatchedEpoch: acknowledgementEpoch,
+            currentEpoch: this.recovery.currentEpoch(),
+          });
+          return;
+        }
         this.validatePushResponse(response, remaining);
         this.stampAcked(response.acked, remaining, acknowledgementEpoch);
         this.ackedOpsThisFlush += response.acked.length;
@@ -1975,6 +2067,7 @@ export class CloudSync {
     }
     const res = await this.fetchImpl(`${this.hubUrl}/v1/sync/ops`, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this.token}`,
@@ -2208,7 +2301,7 @@ export class CloudSync {
     now: number,
   ): void {
     if (body.kind === 'mutation' || body.origin_local_id === null) return;
-    const spec = KINDS.find(item => item.kind === body.kind);
+    const spec = this.contentKinds.find(item => item.kind === body.kind);
     if (!spec) return;
     const current = this.db.prepare(spec.selectOneSql).get(body.origin_local_id) as LocalRow | undefined;
 
@@ -2335,7 +2428,7 @@ export class CloudSync {
   private countPending(table: string): number {
     const row = this.db.prepare(
       `SELECT COUNT(*) AS n FROM ${table} WHERE synced_at IS NULL AND origin_device_id IS NULL
-      ${table === 'user_prompts' ? `AND ${syncablePromptSql('native_prompt_id')}` : ''}
+      ${table === 'user_prompts' ? `AND ${syncablePromptSql('native_prompt_id', this.accountSql)}` : ''}
       ${table === 'work_state_entries' ? `AND ${this.sharedWorkAllowedSql('list_name')}` : ''}`
     ).get() as { n: number };
     return row.n;

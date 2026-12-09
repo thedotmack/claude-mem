@@ -337,6 +337,34 @@ await new Promise((resolve) => {
 });
 const fb = received.find(r => r.url.startsWith('/api/hooks/ingest'));
 check('~/.claude-mem/settings.json fallback used', fb?.auth === 'Bearer cm_test_fallback');
+// 7c: the same fallback tolerates a UTF-8 BOM (an editor that writes one, common on Windows)
+received = [];
+writeFileSync(join(unpairedHome, '.claude-mem/settings.json'), '\uFEFF' + JSON.stringify({
+  CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'cm_bom_fallback', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'u-bom', CLAUDE_MEM_WORKER_PORT: '37777',
+}));
+await new Promise((resolve) => {
+  const child = execFile(process.execPath, [join(blankPlugin, 'scripts/cmem-hook.mjs'), 'observation'], {
+    env: { ...process.env, HOME: unpairedHome, USERPROFILE: unpairedHome, CLAUDE_CONFIG_DIR: unpairedHome + '/.claude', CMEM_API_BASE: `http://127.0.0.1:${PORT}`, CMEM_API_KEY: '', CMEM_USER_ID: '', CMEM_SYNC_HUB_URL: '' },
+    encoding: 'utf8', timeout: 45000
+  }, () => resolve());
+  child.stdin.end(JSON.stringify({ session_id: 's1', tool_name: 'Write', tool_use_id: 'tu_9c' }));
+});
+const fbBom = received.find(r => r.url.startsWith('/api/hooks/ingest'));
+check('~/.claude-mem/settings.json fallback tolerates a BOM', fbBom?.auth === 'Bearer cm_bom_fallback');
+
+// 7d: the plugin's own config.json tolerates a BOM too (an editor that writes one)
+received = [];
+rmSync(join(unpairedHome, '.claude-mem/settings.json'), { force: true });
+writeFileSync(blankConfigPath, '\uFEFF' + JSON.stringify({ apiKey: 'cm_cfg_bom', userId: 'u-cfg-bom', syncHubUrl: '' }));
+await new Promise((resolve) => {
+  const child = execFile(process.execPath, [join(blankPlugin, 'scripts/cmem-hook.mjs'), 'observation'], {
+    env: { ...process.env, HOME: unpairedHome, USERPROFILE: unpairedHome, CLAUDE_CONFIG_DIR: unpairedHome + '/.claude', CMEM_API_BASE: `http://127.0.0.1:${PORT}`, CMEM_API_KEY: '', CMEM_USER_ID: '', CMEM_SYNC_HUB_URL: '' },
+    encoding: 'utf8', timeout: 45000
+  }, () => resolve());
+  child.stdin.end(JSON.stringify({ session_id: 's1', tool_name: 'Write', tool_use_id: 'tu_9d' }));
+});
+const cfgBom = received.find(r => r.url.startsWith('/api/hooks/ingest'));
+check('plugin config.json tolerates a BOM', cfgBom?.auth === 'Bearer cm_cfg_bom');
 
 // ---- 8. server down → skip inference, then fresh capture ----
 console.log('\n[8] failed inference is not replayed');
@@ -640,6 +668,13 @@ const took = Date.now() - t0;
 j = out.trim() ? JSON.parse(out) : null;
 check('slow cloud: notice still emitted within the budget', took < 12000 && j?.hookSpecificOutput?.additionalContext.includes("can't reach cmem.ai"), `${took}ms ${out.slice(0, 80)}`);
 mode = 'full';
+
+// the settings read must resolve under the same home as the spool, or an unset
+// HOME turns it into a cwd-relative .claude-mem/settings.json a repo could plant
+const hookSource = readFileSync(HOOK, 'utf8');
+check('settings path shares the spool HOME fallback (never cwd when HOME is unset)',
+  /const HOME_DIR = process\.env\.HOME \|\| homedir\(\)/.test(hookSource) &&
+  /join\(HOME_DIR, '\.claude-mem', 'settings\.json'\)/.test(hookSource));
 
 server.close();
 rmSync(TESTHOME, { recursive: true, force: true });

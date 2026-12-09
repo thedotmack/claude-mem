@@ -31,6 +31,7 @@ interface FakeCodex {
 interface FakeCodexOptions {
   authHomeName?: string;
   usage?: Record<string, number>;
+  omitUsageAfterFirstTurn?: boolean;
   instructionSources?: string[];
   writeOnShutdown?: boolean;
   terminalItemType?: string;
@@ -55,7 +56,7 @@ const FAKE_CODEX_SOURCE = [
   "import { dirname, join } from 'node:path';",
   "const authHome = dirname(realpathSync(join(process.env.CODEX_HOME, 'auth.json')));",
   `const config = JSON.parse(readFileSync(join(dirname(authHome), ${JSON.stringify(FAKE_CODEX_CONFIG_FILE)}), 'utf8'));`,
-  'const { trace, instructionSources, mode, writeOnShutdown, terminalItemType, usage } = config;',
+  'const { trace, instructionSources, mode, writeOnShutdown, terminalItemType, usage, omitUsageAfterFirstTurn } = config;',
   "const rejectInit = mode === 'reject-first-init' && !existsSync(trace);",
   "const record = value => appendFileSync(trace, JSON.stringify(value) + '\\n');",
   // hold-first-turn: turn 1 finishes only when the test sends SIGUSR1.
@@ -106,7 +107,7 @@ const FAKE_CODEX_SOURCE = [
   "      const terminalItems = terminalItemType ? [{ type: terminalItemType }] : [];",
   "      const content = JSON.stringify({ content: mode === 'empty-always' || (mode === 'empty-first-turn' && turn === 1) ? '   ' : '<observation><type>discovery</type><title>Turn ' + turn + '</title><narrative>Captured.</narrative></observation>' });",
   "      const finish = () => {",
-  "        send({ method: 'thread/tokenUsage/updated', params: { threadId: message.params.threadId, tokenUsage: { total: usage ?? { inputTokens: 10, cachedInputTokens: 2, outputTokens: 3, reasoningOutputTokens: 1, totalTokens: 13 } } } });",
+  "        if (!omitUsageAfterFirstTurn || turn === 1) send({ method: 'thread/tokenUsage/updated', params: { threadId: message.params.threadId, tokenUsage: { total: usage ?? { inputTokens: 10, cachedInputTokens: 2, outputTokens: 3, reasoningOutputTokens: 1, totalTokens: 13 } } } });",
   "        if (mode !== 'missing-message') send({ method: 'item/completed', params: { threadId: message.params.threadId, turnId, item: { type: 'agentMessage', phase: 'final_answer', text: content } } });",
   "        send({ method: 'turn/completed', params: { threadId: message.params.threadId, turn: { id: turnId, status: 'completed', items: terminalItems } } });",
   '      };',
@@ -163,6 +164,7 @@ function createFakeCodex(options: FakeCodexOptions = {}): FakeCodex {
     terminalItemType: options.terminalItemType,
     networkUrl: options.networkUrl,
     usage: options.usage,
+    omitUsageAfterFirstTurn: options.omitUsageAfterFirstTurn,
   }));
   let executable = sharedFakeCodexExecutable();
   if (options.privateExecutable) {
@@ -594,6 +596,37 @@ describe('CodexAppServerClient transport', () => {
     }
   });
 
+  itPosix('uses the active Codex turn cache split without carrying prior figures', async () => {
+    const fake = createFakeCodex({ omitUsageAfterFirstTurn: true, mode: 'missing-message' });
+    const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
+    const receipts: unknown[] = [];
+    const options = { codexPath: fake.executable, model: '', reasoningEffort: null,
+      prompt: 'Return one observation.', timeoutMs: 5_000, onUsage: (usage: unknown) => receipts.push(usage) };
+    try {
+      await expect(client.runTurn(options)).rejects.toThrow('without a final agent message');
+      await expect(client.runTurn(options)).rejects.toThrow('without a final agent message');
+      expect(receipts).toEqual([{ inputTokens: 10, cachedInputTokens: 2, outputTokens: 3, tokensUsed: 13 }, {}]);
+    } finally {
+      await client.close();
+      rmSync(fake.root, { recursive: true, force: true });
+    }
+  });
+
+  itPosix('keeps a total-only receipt out of the legacy turn accounting', async () => {
+    const fake = createFakeCodex({ usage: { totalTokens: 11 } });
+    const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
+    const receipts: unknown[] = [];
+    try {
+      const result = await client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
+        prompt: 'Return one observation.', timeoutMs: 5_000, onUsage: usage => receipts.push(usage) });
+      expect(result.tokensUsed).toBeUndefined();
+      expect(receipts).toEqual([{ tokensUsed: 11 }]);
+    } finally {
+      await client.close();
+      rmSync(fake.root, { recursive: true, force: true });
+    }
+  });
+
   for (const usage of [
     // The native app-server turn_start.rs fixture: both detail counts are
     // already included in the parent's input/output count (30 + 7 = 37).
@@ -974,9 +1007,11 @@ for (const stop of ['abort', 'timeout'] as const) {
     const fake = createFakeCodex({ mode: 'finish-during-interrupt' });
     const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
     const controller = new AbortController();
+    const receipts: unknown[] = [];
     try {
       const turn = client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
-        prompt: 'Summarize.', timeoutMs: 1000, signal: controller.signal })
+        prompt: 'Summarize.', timeoutMs: 1000, signal: controller.signal,
+        onUsage: usage => receipts.push(usage) })
         .then(value => ({ value, error: null }), error => ({ value: null, error }));
       if (stop === 'abort') {
         const deadline = Date.now() + 5000;
@@ -990,6 +1025,7 @@ for (const stop of ['abort', 'timeout'] as const) {
       expect(result.error).toBeInstanceOf(Error);
       expect(result.error.message).toContain(stop === 'abort' ? 'aborted' : 'timed out');
       expect(result.value).toBeNull();
+      expect(receipts).toEqual([expect.objectContaining({ inputTokens: 10, outputTokens: 3 })]);
       expect(readTrace(fake.trace).filter(entry => entry.method === 'turn/interrupt')).toHaveLength(1);
     } finally {
       await client.close();

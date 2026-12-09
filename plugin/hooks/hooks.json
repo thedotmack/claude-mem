@@ -48,7 +48,7 @@
         ]
       },
       {
-        "matcher": "startup",
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",
@@ -56,7 +56,7 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/scripts/ensure-launcher.cjs"
             ],
-            "timeout": 180
+            "timeout": 300
           }
         ]
       }

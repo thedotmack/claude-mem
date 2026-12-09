@@ -4,7 +4,36 @@ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import type { Request, Response } from 'express';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { SettingsRoutes } from '../../../../src/services/worker/http/routes/SettingsRoutes.js';
+import { SettingsDefaultsManager } from '../../../../src/shared/SettingsDefaultsManager.js';
+import { SETTINGS_SCHEMA, SETTING_KEYS } from '../../../../src/shared/settings-schema.js';
 import { paths } from '../../../../src/shared/paths.js';
+
+// The GET mask allowlist at b27640dc2, before it was partly derived from the schema.
+const LEGACY_MASKED_KEYS = [
+  'CLAUDE_MEM_CHROMA_API_KEY',
+  'CLAUDE_MEM_CLOUD_SYNC_TOKEN',
+  'CLAUDE_MEM_GEMINI_API_KEY',
+  'CLAUDE_MEM_GEMINI_API_KEYS',
+  'CLAUDE_MEM_GROK_BOT_WEBHOOK_SECRET',
+  'CLAUDE_MEM_GROK_BOT_WEBHOOK_URL',
+  'CLAUDE_MEM_LOCAL_API_TOKEN',
+  'CLAUDE_MEM_NOTION_TOKEN',
+  'CLAUDE_MEM_ONLINE_SIGNUP_EMAIL',
+  'CLAUDE_MEM_ONLINE_SIGNUP_NOTE',
+  'CLAUDE_MEM_OPENAI_COMPAT_API_KEY',
+  'CLAUDE_MEM_OPENAI_COMPAT_API_KEYS',
+  'CLAUDE_MEM_OPENAI_COMPAT_FALLBACK_API_KEY',
+  'CLAUDE_MEM_OPENROUTER_API_KEY',
+  'CLAUDE_MEM_OPENROUTER_API_KEYS',
+  'CLAUDE_MEM_PRO_MEMORY_KEY',
+  'CLAUDE_MEM_PRO_TRIAL_EMAIL',
+  'CLAUDE_MEM_REDIS_URL',
+  'CLAUDE_MEM_SERVER_API_KEY',
+  'CLAUDE_MEM_SERVER_BETA_API_KEY',
+  'CLAUDE_MEM_TELEGRAM_BOT_TOKEN',
+  'CLAUDE_MEM_TELEGRAM_WRAPUP_ROUTES',
+  'CLAUDE_MEM_WORKER_INGEST_TOKEN',
+] as const;
 
 // Wave 3 gate R4-8: GET /api/settings is unauthenticated. A key pool written
 // as a JSON array (api-key-pool accepts arrays) came back in cleartext. These
@@ -54,6 +83,31 @@ describe('GET /api/settings masks every secret shape', () => {
     CLAUDE_MEM_OPENAI_COMPAT_API_KEYS: 'nvapi-lineSECRET0006\nnvapi-lineSECRET0007',
     CLAUDE_MEM_OPENAI_COMPAT_API_KEY: 'nvapi-singleSECRET0008',
   };
+
+  it('masks exactly the pre-schema GET key set, including every known _TOKEN and _KEY setting', () => {
+    const tokenAndKeyNames = Object.keys(SettingsDefaultsManager.getAllDefaults()).filter(key => /_(TOKEN|KEY)$/.test(key));
+    const displayPrefs = ['CLAUDE_MEM_CONTEXT_SHOW_READ_TOKENS', 'CLAUDE_MEM_CONTEXT_SHOW_WORK_TOKENS'];
+    const candidates = [...new Set([...LEGACY_MASKED_KEYS, ...SETTING_KEYS, ...tokenAndKeyNames])];
+    const priorEnv = candidates.map(key => [key, process.env[key]] as const);
+    const fixtures = Object.fromEntries(candidates.map((key, index) => [key, `fixture-credential-${index}-tail`]));
+    Object.assign(fixtures, Object.fromEntries(displayPrefs.map(key => [key, 'true'])));
+    try {
+      for (const key of candidates) delete process.env[key];
+      writeFileSync(settingsPath, JSON.stringify(fixtures));
+      const shown = call(handlers()['GET /api/settings']).payload;
+      const masked = candidates.filter(key => typeof shown[key] === 'string' && /^\*+tail$/.test(shown[key])).sort();
+      expect(masked).toEqual([...LEGACY_MASKED_KEYS]);
+      for (const key of tokenAndKeyNames) expect(masked).toContain(key);
+      for (const key of displayPrefs) expect(shown[key]).toBe('true');
+      for (const key of LEGACY_MASKED_KEYS) expect(shown[key]).toBe(`${'*'.repeat(fixtures[key].length - 4)}tail`);
+      for (const key of SETTING_KEYS.filter(key => SETTINGS_SCHEMA[key].secret)) expect(masked).toContain(key);
+    } finally {
+      for (const [key, value] of priorEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
 
   it('never returns a stored key in cleartext, whether a string, a comma or newline list, or an array', () => {
     writeFileSync(settingsPath, JSON.stringify(STORED));

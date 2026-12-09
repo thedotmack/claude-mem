@@ -7,6 +7,7 @@ import { stripMemoryTags } from '../../../utils/tag-stripping.js';
 import { isProjectExcluded } from '../../../utils/project-filter.js';
 import { shouldSkipAgentObservation } from '../../../shared/should-skip-agent-observation.js';
 import { isToolSkipped } from '../../../shared/is-tool-skipped.js';
+import { isShellCommandSkipped } from '../../../shared/shell-command-skip.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { isObserverCaptureEnabled } from '../../../shared/observer-capture.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
@@ -23,15 +24,15 @@ import { committedMediaEventResult } from '../../media/linkage.js';
 import { captureObservationMedia } from '../../media/capture.js';
 import type { MediaEventIdentity } from '../../../shared/media-contract.js';
 import type { SpooledDeliverablesPayload } from '../../../shared/hook-spool.js';
-import { isInsideDeliverablesDir, resolveDeliverablesDir } from '../../../shared/deliverables.js';
+import { admitDeliverableReviews, safeReviewBucketPath } from '../../work-view/automatic-deliverable-reviews.js';
 import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
-import { statSync } from 'fs';
 import { isExpiredObserverEvent } from '../../../shared/observer-work-policy.js';
 
 export interface IngestContext {
   sessionManager: SessionManager;
   dbManager: DatabaseManager;
   eventBroadcaster: SessionEventBroadcaster;
+  notifyReviewStackChanged?: () => void;
   ensureGeneratorRunning?: (sessionDbId: number, source: string) => void | Promise<void>;
 }
 
@@ -57,87 +58,6 @@ const KIMI_BOOKKEEPING_TOOLS = new Set([
 const HERMES_FILTER_TOOL_NAMES = new Map([
   ['terminal', 'Bash'], ['read_file', 'Read'], ['write_file', 'Write'], ['patch', 'Edit'],
 ]);
-
-// Compile each CLAUDE_MEM_SKIP_BASH_PATTERNS value once, not per observation:
-// ingestObservation runs on the hot path. A cached `null` marks a value that
-// failed to compile, so an invalid regex warns once instead of on every Bash
-// command until the setting is fixed.
-const bashPatternCache = new Map<string, RegExp | null>();
-
-function getBashSkipPattern(pattern: string): RegExp | null {
-  const cached = bashPatternCache.get(pattern);
-  if (cached !== undefined) return cached;
-
-  let compiled: RegExp | null = null;
-  try {
-    compiled = new RegExp(pattern);
-  } catch (error) {
-    logger.warn('INGEST', 'Invalid CLAUDE_MEM_SKIP_BASH_PATTERNS regex — ignoring', {
-      pattern,
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-  bashPatternCache.set(pattern, compiled);
-  return compiled;
-}
-
-// This is deliberately not a shell parser. When syntax is ambiguous across
-// Bash and PowerShell, retain the observation rather than drop part of it.
-function simpleCommandSegments(command: string): string[] | null {
-  const segments: string[] = [];
-  let start = 0;
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < command.length; i++) {
-    const char = command[i];
-    // cmd.exe expands %VAR% even inside quotes; ^ and ! also have shell-
-    // specific meanings. Without the actual shell, don't guess their effect.
-    if ('%^!'.includes(char)) return null;
-    if (quote === "'") {
-      // cmd.exe does not treat single quotes as quoting. Shell operators or
-      // a double quote here could change command boundaries or redirect IO.
-      if ('&|;\n\r"<>(){}'.includes(char)) return null;
-      if (char === "'") quote = null;
-      continue;
-    }
-    if (char === '`' || char === '\\' || char === '$') return null;
-    if (quote === '"') {
-      if (char === '\n' || char === '\r') return null;
-      if (char === '"') quote = null;
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      quote = char;
-      continue;
-    }
-    if ('<>(){}#'.includes(char)) return null;
-    if (';|&\n\r'.includes(char)) {
-      const segment = command.slice(start, i).trim();
-      if (segment) segments.push(segment);
-      if ((char === '|' || char === '&') && command[i + 1] === char) i++;
-      start = i + 1;
-    }
-  }
-  if (quote) return null;
-  const last = command.slice(start).trim();
-  if (last) segments.push(last);
-  return segments.length ? segments : null;
-}
-
-// The shell command CLAUDE_MEM_SKIP_BASH_PATTERNS is matched against. Claude
-// Code sends `Bash` + `command` (Cursor and Windsurf adapters normalize to the
-// same shape); the Codex transcript watcher sends `exec_command` + `cmd`; on
-// Windows the primary shell arrives as `PowerShell` + `command` (issue #4745 —
-// without this branch the setting silently did nothing there); Antigravity's
-// agy sends `run_command`, and its adapter copies `CommandLine` to `command`.
-function shellCommandOf(toolName: string, toolInput: unknown): string {
-  if (!toolInput || typeof toolInput !== 'object') return '';
-  const input = toolInput as { command?: unknown; cmd?: unknown };
-  const command =
-    toolName === 'Bash' || toolName === 'PowerShell' || toolName === 'run_command' ? input.command
-    : toolName === 'exec_command' ? input.cmd
-    : undefined;
-  return typeof command === 'string' ? command : '';
-}
 
 export function setIngestContext(next: IngestContext): void {
   ctx = next;
@@ -296,18 +216,8 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
     return { ok: true, status: 'skipped', reason: 'tool_excluded' };
   }
 
-  const skipBashPatterns = settings.CLAUDE_MEM_SKIP_BASH_PATTERNS.trim();
-  const command = skipBashPatterns ? shellCommandOf(filterToolName, payload.toolInput) : '';
-  if (command) {
-    // A bad user regex never throws here — getBashSkipPattern returns null, so the
-    // command is captured as if no pattern was set.
-    const pattern = getBashSkipPattern(skipBashPatterns);
-    const segments = settings.CLAUDE_MEM_SKIP_BASH_PATTERNS_MATCH_EVERY_SEGMENT === 'true'
-      ? simpleCommandSegments(command)
-      : [command];
-    if (pattern && pattern.test(command) && segments && segments.every(segment => pattern.test(segment))) {
-      return { ok: true, status: 'skipped', reason: 'bash_pattern_excluded' };
-    }
+  if (isShellCommandSkipped(filterToolName, payload.toolInput, settings)) {
+    return { ok: true, status: 'skipped', reason: 'bash_pattern_excluded' };
   }
 
   // #2736 — defense in depth: the hook handler already filters subagent
@@ -601,7 +511,15 @@ export async function ingestSummarize(
     }
   }
 
-  const promptNumber = store.getPromptNumberFromUserPrompts(contentSessionId, sessionDbId, payload.enqueuedAtEpochMs);
+  const promptNumber = store.getPromptNumberFromUserPrompts(
+    contentSessionId, sessionDbId, payload.enqueuedAtEpochMs,
+    // A summary belongs to the turn whose reply it summarizes. With the Stop
+    // hook's enqueue time that turn resolves at or before it, private anchor
+    // included, so a private turn's own summary is dropped. Without a time
+    // there is no moment to place, so it is filed under the last recorded turn
+    // as before: a late Stop must not be mistaken for a private turn that has
+    // since started.
+    { includePrivateTurns: payload.enqueuedAtEpochMs !== undefined });
 
   const privacy = PrivacyCheckValidator.checkUserPromptPrivacy(
     store,
@@ -647,10 +565,6 @@ export interface DeliverablesIngestResult {
   unavailable: number;
 }
 
-function isRegularFile(path: string): boolean {
-  try { return statSync(path).isFile(); } catch { return false; }
-}
-
 /**
  * Records the bucket copies a Stop (or SubagentStop) hook made
  * (src/cli/deliverables-capture.ts). The files are already in the bucket; this
@@ -694,43 +608,48 @@ export function ingestDeliverables(
     }
   }
 
-  const deliverablesDir = resolveDeliverablesDir();
+  const ids: number[] = [];
   let stored = 0;
   let duplicates = 0;
   let unavailable = 0;
   let beforeDeletion = 0;
-  for (const file of files) {
-    // A recreated session takes only deliverables made after the deletion.
-    if (sessionDeleted && store.isBeforeSessionDeletion(platformSource, contentSessionId, file.occurredAtEpoch)) {
-      beforeDeletion++;
-      continue;
+  const reviewChanges = store.db.transaction(() => {
+    for (const file of files) {
+      // A recreated session takes only deliverables made after the deletion.
+      if (sessionDeleted && store.isBeforeSessionDeletion(platformSource, contentSessionId, file.occurredAtEpoch)) {
+        beforeDeletion++;
+        continue;
+      }
+      if (!safeReviewBucketPath(file.bucketPath)) {
+        unavailable++;
+        logger.warn('HOOK', 'A deliverable names a bucket copy this worker cannot open; not recorded', { project, bucketPath: file.bucketPath, sourcePath: file.sourcePath });
+        continue;
+      }
+      const result = store.recordDeliverable({
+        project,
+        contentSessionId,
+        platformSource,
+        agentId: agentId ?? null,
+        title: file.title,
+        kind: file.kind,
+        sourcePath: file.sourcePath,
+        bucketPath: file.bucketPath,
+        bytes: file.bytes,
+        sha256: file.sha256,
+        declared: file.declared,
+        listName: file.list ?? null,
+        field: file.field ?? null,
+        toolUseId: file.toolUseId ?? null,
+        occurredAtEpoch: file.occurredAtEpoch,
+        createdAtEpoch: payload.enqueuedAtEpochMs,
+      });
+      ids.push(result.id);
+      if (result.inserted) stored++;
+      else duplicates++;
     }
-    if (!isInsideDeliverablesDir(file.bucketPath, deliverablesDir) || !isRegularFile(file.bucketPath)) {
-      unavailable++;
-      logger.warn('HOOK', 'A deliverable names a bucket copy this worker cannot open; not recorded', { project, bucketPath: file.bucketPath, sourcePath: file.sourcePath, deliverablesDir });
-      continue;
-    }
-    const result = store.recordDeliverable({
-      project,
-      contentSessionId,
-      platformSource,
-      agentId: agentId ?? null,
-      title: file.title,
-      kind: file.kind,
-      sourcePath: file.sourcePath,
-      bucketPath: file.bucketPath,
-      bytes: file.bytes,
-      sha256: file.sha256,
-      declared: file.declared,
-      listName: file.list ?? null,
-      field: file.field ?? null,
-      toolUseId: file.toolUseId ?? null,
-      occurredAtEpoch: file.occurredAtEpoch,
-      createdAtEpoch: payload.enqueuedAtEpochMs,
-    });
-    if (result.inserted) stored++;
-    else duplicates++;
-  }
+    return admitDeliverableReviews(store, ids, settings);
+  }).immediate();
+  if (reviewChanges && ctx?.dbManager === dbManager) ctx.notifyReviewStackChanged?.();
   if (beforeDeletion > 0) {
     logDeletedSessionSkip(`${beforeDeletion} deliverable(s)`, 'not_newer_than_deletion', platformSource, contentSessionId);
   }

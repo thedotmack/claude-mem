@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, it, expect } from 'bun:test';
 import express from 'express';
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,16 +9,19 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { formatDeepSearch } from '../../src/shared/deep-search-format.js';
 import type { DeepSearchResult } from '../../src/services/sqlite/tool-use-search.js';
 import { expectSafeMcpToolNames } from './mcp-tool-name-assertions.js';
+import { WORK_STATE_WRITE_ARGS_ERROR } from '../../src/shared/work-state-batch.js';
+import { treeSitterCliUnavailableMessage } from '../../src/services/smart-file-read/tree-sitter-bin-path.js';
 
 const mcpServerPath = fileURLToPath(new URL('../../src/servers/mcp-server.ts', import.meta.url));
 
-type ListedTool = { name: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] } };
+type ListedTool = { name: string; description?: string; inputSchema: { properties?: Record<string, unknown>; required?: string[] } };
 
 /** tools/list and a work_state round trip from the real stdio server, against a stub worker. */
 async function withServer(
   runtime: 'worker' | 'server',
   run: (client: Client, workerRequests: Array<{ path: string; body: any; query: any }>, cwd: string) => Promise<void>,
   autostart = false,
+  extraEnv: Record<string, string> = {},
 ): Promise<void> {
   const workerRequests: Array<{ path: string; body: any; query: any }> = [];
   const app = express();
@@ -34,8 +37,17 @@ async function withServer(
     ]});
   });
   app.post('/api/tool-uses/batch', (_req, res) => res.json([]));
+  app.post('/api/observations/batch', (_req, res) => res.json([]));
   app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
-  app.post('/api/work-state/entries', (_req, res) => res.json({ entries: [] }));
+  app.post('/api/work-state/entries', (req, res) => {
+    if (req.body?.fields?.task === 'drop') { res.destroy(); return; }
+    if (req.body?.fields?.task === 'plain-refusal') {
+      res.status(409).type('text/plain').send('Not saved: Read its current state and retry.');
+      return;
+    }
+    if (req.body?.fields?.task === 'fail') { res.status(400).json({ error: 'Worker refused item: fail' }); return; }
+    res.json({ entries: [] });
+  });
   app.get('/api/work-state', (_req, res) => res.json({ entries: [] }));
   const deckUrl = 'http://localhost/?view=review-stack';
   app.get('/api/work-view/review-stack', (_req, res) => res.json({ itemCount: 1, deckUrl }));
@@ -64,6 +76,7 @@ async function withServer(
       CLAUDE_MEM_RUNTIME: runtime,
       CLAUDE_MEM_SERVER_URL: `http://127.0.0.1:${port}`,
       CLAUDE_MEM_SERVER_API_KEY: 'schema-fixture-key',
+      ...extraEnv,
     } as Record<string, string>,
   });
   const client = new Client({ name: 'tool-schema-fixture', version: '1' });
@@ -98,7 +111,7 @@ describe('MCP tool inputSchema declarations', () => {
   it.each([
     ['search', ['query', 'limit', 'project', 'orderBy']],
     ['timeline', ['anchor', 'query', 'depth_before', 'depth_after', 'project']],
-    ['get_observations', ['ids']],
+    ['get_observations', ['ids', 'project', 'projectId', 'orderBy', 'limit']],
     ['session_start_context', ['project', 'projects', 'platformSource', 'full', 'colors']],
     ['observation_add', ['content']],
     ['observation_record_event', ['eventType', 'platformSource']],
@@ -124,6 +137,67 @@ describe('MCP tool inputSchema declarations', () => {
     expect(tools.has('observation_context')).toBe(true);
     expect(required('observation_context')).toEqual([]);
   });
+
+  it('work_state_write description states one call per entry and fields as scalar values, not tasks', () => {
+    const description = tools.get('work_state_write')?.description ?? '';
+    expect(description).toContain('one call per entry');
+    expect(description).toContain('fields is an object of scalar values, not an array of tasks');
+  });
+});
+
+// OpenHands Agent Canvas rejected an undeclared `project` on get_observations, which
+// left projectId, and the local worker does not apply projectId as a project
+// filter. The refusal covers all three recall tools.
+describe('worker recall project scope', () => {
+  const recallPaths = ['/api/search', '/api/timeline', '/api/observations/batch'];
+  const textOf = (result: unknown) => (result as { content: Array<{ text: string }> }).content.map(block => block.text).join('\n');
+
+  it.each([
+    ['search', { query: 'restore', projectId: 'other-project' }],
+    ['timeline', { query: 'restore', projectId: 'other-project' }],
+    ['get_observations', { ids: [1], projectId: 'other-project' }],
+    ['search', { query: 'restore', project: '  ', projectId: 'other-project' }],
+    ['get_observations', { ids: [1], project: '', projectId: 'other-project' }],
+  ])('%s refuses projectId instead of reading every project', async (name, args) => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({ name, arguments: args });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('project');
+      expect(requests.filter(request => recallPaths.includes(request.path))).toEqual([]);
+    });
+  }, 30_000);
+
+  it('get_observations advertises the worker filters to local clients', async () => {
+    await withServer('worker', async client => {
+      const tool = (await client.listTools()).tools.find(candidate => candidate.name === 'get_observations');
+      expect(tool?.inputSchema.properties).toMatchObject({
+        project: { type: 'string' },
+        orderBy: { type: 'string', enum: ['date_desc', 'date_asc'] },
+        limit: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+      });
+    });
+  }, 30_000);
+
+  it('get_observations sends the declared project to the worker', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({ name: 'get_observations', arguments: { ids: [1], project: 'memory-practice' } });
+      expect(result.isError).toBeFalsy();
+      const batch = requests.find(request => request.path === '/api/observations/batch');
+      expect(batch?.body.project).toBe('memory-practice');
+    });
+  }, 30_000);
+
+  it('get_observations keeps scoping by project when projectId comes with it', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({
+        name: 'get_observations',
+        arguments: { ids: [1], project: 'memory-practice', projectId: 'server-project' },
+      });
+      expect(result.isError).toBeFalsy();
+      const batch = requests.find(request => request.path === '/api/observations/batch');
+      expect(batch?.body.project).toBe('memory-practice');
+    });
+  }, 30_000);
 });
 
 describe('work_state tools', () => {
@@ -136,6 +210,135 @@ describe('work_state tools', () => {
       expect(write?.body.cwd).toBe(cwd);
       expect(read?.query.cwd).toBe(cwd);
     });
+  }, 30_000);
+});
+
+describe('work_state_write grouped writes (opt-in)', () => {
+  // The server runs as a child process: the flag must travel in the transport env.
+  const enabled = { CLAUDE_MEM_WORK_STATE_BATCH_ENABLED: 'true' };
+  const textOf = (result: unknown) => (result as { content: Array<{ text: string }> }).content.map(block => block.text).join('\n');
+  const writes = (requests: Array<{ path: string }>) => requests.filter(request => request.path === '/api/work-state/entries');
+
+  it('advertises items and requires only list when the flag is on', async () => {
+    await withServer('server', async client => {
+      const tool = (await client.listTools()).tools.find(candidate => candidate.name === 'work_state_write') as ListedTool;
+      expect(tool.inputSchema.required).toEqual(['list']);
+      const properties = tool.inputSchema.properties as Record<string, any>;
+      expect(properties.items.type).toBe('array');
+      expect(properties.items.minItems).toBe(1);
+      expect(properties.items.maxItems).toBe(25);
+      expect(properties.items.items.type).toBe('object');
+      expect(properties.items.items.additionalProperties.type).toEqual(['string', 'number', 'boolean', 'null']);
+      expect(tool.description).toContain('Call once per entry, or pass `items` to append several entries in one call.');
+      expect(tool.description).toContain('`fields` is an object of scalar keys, not an array. Supply exactly one of `fields` or `items`.');
+      expect(tool.description).toContain('Params: list (required), plus exactly one of fields or items.');
+      // The single-entry wording must not reach the form that accepts a batch.
+      expect(tool.description).not.toContain('not a batch of tasks');
+      expect(tool.description).not.toContain('fields (required)');
+    }, false, enabled);
+  }, 30_000);
+
+  it('writes both entries through the real stdio handler', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({
+        name: 'work_state_write',
+        arguments: { list: 'schema-fixture', items: [{ task: 'a', status: 'todo' }, { task: 'b', status: 'todo' }] },
+      });
+      expect(result.isError).toBeFalsy();
+      const posted = writes(requests);
+      expect(posted).toHaveLength(2);
+      expect(posted.map(request => request.body.fields.task)).toEqual(['a', 'b']);
+      expect(posted.every(request => request.body.list === 'schema-fixture')).toBe(true);
+    }, false, enabled);
+  }, 30_000);
+
+  it('returns the handler error in the same turn for {list} alone, with no POST', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({ name: 'work_state_write', arguments: { list: 'schema-fixture' } });
+      expect(result.isError).toBe(true);
+      expect(textOf(result).trim()).toBe(WORK_STATE_WRITE_ARGS_ERROR);
+      expect(writes(requests)).toEqual([]);
+    }, false, enabled);
+  }, 30_000);
+
+  it('refuses an unsafe integer and a reserved list before any POST', async () => {
+    await withServer('worker', async (client, requests) => {
+      const unsafe = await client.callTool({
+        name: 'work_state_write',
+        arguments: { list: 'schema-fixture', items: [{ task: 'ok' }, { status: 9007199254740993 }] },
+      });
+      const reserved = await client.callTool({
+        name: 'work_state_write',
+        arguments: { list: '__my_work_v1:entry', items: [{ task: 'ok' }] },
+      });
+      expect(unsafe.isError).toBe(true);
+      expect(reserved.isError).toBe(true);
+      expect(textOf(unsafe).trim()).toBe(WORK_STATE_WRITE_ARGS_ERROR);
+      expect(textOf(reserved).trim()).toBe(WORK_STATE_WRITE_ARGS_ERROR);
+      expect(writes(requests)).toEqual([]);
+    }, false, enabled);
+  }, 30_000);
+
+  it('names the failing index and relays the raw worker error without rollback', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({
+        name: 'work_state_write',
+        arguments: { list: 'schema-fixture', items: [{ task: 'a' }, { task: 'fail' }, { task: 'never' }] },
+      });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('failed at item 2/3');
+      expect(textOf(result)).toContain('1 earlier entry was confirmed saved');
+      expect(textOf(result)).toContain('The outcome of this item is unknown');
+      expect(textOf(result)).toContain('read the list before retrying');
+      expect(textOf(result)).toContain('Worker refused item: fail');
+      const posted = writes(requests);
+      expect(posted.map(request => request.body.fields.task)).toEqual(['a', 'fail']);
+    }, false, enabled);
+  }, 30_000);
+
+  it('never claims a save outcome it cannot know when the first reply fails', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({
+        name: 'work_state_write',
+        arguments: { list: 'schema-fixture', items: [{ task: 'fail' }, { task: 'never' }] },
+      });
+      const text = textOf(result);
+      expect(result.isError).toBe(true);
+      expect(text).toContain('failed at item 1/2');
+      expect(text).toContain('No entries were confirmed saved by this call.');
+      expect(text).toContain('The outcome of this item is unknown');
+      expect(text).toContain('read the list before retrying');
+      expect(writes(requests).map(request => request.body.fields.task)).toEqual(['fail']);
+    }, false, enabled);
+  }, 30_000);
+
+  it('reports a confirmed save when a later reply is lost', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({
+        name: 'work_state_write',
+        arguments: { list: 'schema-fixture', items: [{ task: 'a' }, { task: 'drop' }, { task: 'never' }] },
+      });
+      const text = textOf(result);
+      expect(result.isError).toBe(true);
+      expect(text).toContain('failed at item 2/3');
+      expect(text).toContain('1 earlier entry was confirmed saved');
+      expect(text).toContain('The outcome of this item is unknown');
+      expect(text).toContain('read the list before retrying');
+      expect(writes(requests).map(request => request.body.fields.task)).toEqual(['a', 'drop']);
+    }, false, enabled);
+  }, 30_000);
+
+  it('relays a plain-text worker refusal through the real stdio handler', async () => {
+    await withServer('worker', async (client, requests) => {
+      const result = await client.callTool({
+        name: 'work_state_write',
+        arguments: { list: 'schema-fixture', items: [{ task: 'plain-refusal' }] },
+      });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('failed at item 1/1');
+      expect(textOf(result)).toContain('Not saved: Read its current state and retry.');
+      expect(writes(requests).map(request => request.body.fields.task)).toEqual(['plain-refusal']);
+    }, false, enabled);
   }, 30_000);
 });
 
@@ -210,4 +413,51 @@ describe('raw-tool deep search MCP contract', () => {
       expect(requests.filter(r => /search|tool-uses/.test(r.path))).toEqual([]);
     });
   }, 30_000);
+});
+
+describe('smart_search file paths', () => {
+  // smart_outline and smart_unfold resolve file_path from the workspace, so a
+  // path smart_search reports must open from there, with or without `path`.
+  // Each of the three lists smart_search prints names files on its own:
+  // widget-store.ts has a matching symbol, so it is listed under Matching
+  // Symbols and Folded File Views; widget-notes.ts matches by path only.
+  // Without a runnable tree-sitter CLI no symbols are extracted, so both files
+  // are path matches and only the Matching Files list can be checked. The
+  // first search compiles the TypeScript grammar into the fresh data dir.
+  it('reports paths that smart_outline opens in every list, when path narrows the search and when it does not', async () => {
+    const symbolsExtracted = treeSitterCliUnavailableMessage() === null;
+    await withServer('worker', async (client, _requests, cwd) => {
+      mkdirSync(join(cwd, 'pkg', 'inner'), { recursive: true });
+      writeFileSync(join(cwd, 'pkg', 'inner', 'widget-store.ts'), 'export function widgetStore() { return 1; }\n');
+      writeFileSync(join(cwd, 'pkg', 'inner', 'widget-notes.ts'), 'export const notes = 1;\n');
+      const store = join('pkg', 'inner', 'widget-store.ts');
+      const notes = join('pkg', 'inner', 'widget-notes.ts');
+      for (const path of ['pkg', './pkg/', join(cwd, 'pkg'), undefined]) {
+        const label = String(path);
+        const search = await client.callTool({ name: 'smart_search', arguments: { query: 'widget', ...(path ? { path } : {}) } });
+        const text = (search.content as Array<{ text: string }>)[0].text;
+        expect(text.includes('symbol extraction is unavailable'), label).toBe(!symbolsExtracted);
+        if (symbolsExtracted) {
+          expect(text, label).toContain(`function widgetStore (${store}:1)`);
+          expect(text, label).toContain(`📁 ${store} (`);
+        } else {
+          expect(text, label).toContain(`\n  ${store} (`);
+        }
+        expect(text, label).toContain(`\n  ${notes} (`);
+        // Not `\S*`: the symbol line wraps the path in `(`, which must not be
+        // taken as part of it.
+        const reportedStore = [...text.matchAll(/([^\s(]*widget-store\.ts)/g)].map(match => match[1]);
+        const reportedNotes = [...text.matchAll(/([^\s(]*widget-notes\.ts)/g)].map(match => match[1]);
+        expect(reportedStore.length, label).toBe(symbolsExtracted ? 2 : 1);
+        expect(reportedNotes.length, label).toBe(1);
+        for (const filePath of reportedStore) expect(filePath, label).toBe(store);
+        for (const filePath of reportedNotes) expect(filePath, label).toBe(notes);
+        for (const filePath of new Set([...reportedStore, ...reportedNotes])) {
+          const outline = await client.callTool({ name: 'smart_outline', arguments: { file_path: filePath } });
+          expect(outline.isError, `${label} ${filePath}`).not.toBe(true);
+          expect(JSON.stringify(outline.content), `${label} ${filePath}`).not.toContain('ENOENT');
+        }
+      }
+    });
+  }, 120_000);
 });

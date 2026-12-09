@@ -23,6 +23,7 @@ import { getFirstObservationCreatedAt } from '../../../sqlite/observations/recen
 import { getParkedSlotWaiterCount } from '../../../../supervisor/process-registry.js';
 import { getUptimeSeconds } from '../../../../shared/uptime.js';
 import { readObserverHealth } from '../../../../shared/observer-health.js';
+import { readObserverLoss, toObserverLossStatus } from '../../../../shared/observer-loss.js';
 import { assertCanonicalDecimal, type ContentKind } from '../../../sync/CanonicalContent.js';
 import type { CloudSync } from '../../../sync/CloudSync.js';
 import { emitContextInvalidation } from '../../../../shared/context-invalidation.js';
@@ -33,9 +34,10 @@ import { listingOffsetCapMessage, capListingPage } from '../../../../shared/list
 import { parseStringListField } from '../../../sync/string-list-field.js';
 import { projectReadKeysFor } from '../../search/project-where-filter.js';
 import { scheduleChromaRowCleanup, type IndexedRowKind } from '../../../sync/chroma-row-cleanup.js';
+import { eraseDeliverableReviews } from '../../../work-view/automatic-deliverable-reviews.js';
 import { withObservationMedia } from '../../../media/feed.js';
 import type { StoredSummary, StoredUserPrompt } from '../../../sync/ChromaSync.js';
-import { ChromaSyncState } from '../../../sync/ChromaSyncState.js';
+import { ChromaSyncState, type DocKind } from '../../../sync/ChromaSyncState.js';
 
 // The MCP get_observations schema advertises `number | string` ids, so array
 // elements may arrive as numeric strings; non-numeric strings stay invalid.
@@ -790,6 +792,7 @@ export class DataRoutes extends BaseRouteHandler {
         SELECT COUNT(*) AS n FROM deliverables
         WHERE content_session_id = ? AND platform_source = ?
       `).get(contentSessionId, platformSource) as { n: number };
+      eraseDeliverableReviews(store, platformSource, contentSessionId);
       store.db.prepare(`
         DELETE FROM deliverables WHERE content_session_id = ? AND platform_source = ?
       `).run(contentSessionId, platformSource);
@@ -821,6 +824,9 @@ export class DataRoutes extends BaseRouteHandler {
     // /api/health keep reporting green (one installation went 26 h with no
     // saves behind an "ok" health check).
     const lastSuccessfulStoreAt = readObserverHealth()?.lastSuccessAt ?? null;
+    // Cumulative live-input losses survive restarts in a dedicated ledger; the
+    // existing per-worker counters keep their "this worker's lifetime" meaning.
+    const loss = toObserverLossStatus(readObserverLoss());
     // #5405 — additive: sessions the response-stall pacer abandoned, with the
     // messages they hold, so a stuck-looking queue can be told apart from a
     // busy one. Reporting only — nothing here resumes or discards them.
@@ -829,6 +835,13 @@ export class DataRoutes extends BaseRouteHandler {
     // lifetime. Expired work is never replayed, so a rising counter is the only
     // signal that a parallel-session burst outran the observer.
     const expiredObserverInputs = this.sessionManager.getExpiredObserverInputCount();
+    // Additive: parked inputs (never resent) evicted to keep the buffer's hard
+    // caps while new live input arrives.
+    const evictedParkedObserverInputs = this.sessionManager.getEvictedParkedObserverInputCount();
+    // Additive: live inputs rejected because the buffer was full, and every
+    // explicit discard, over this worker's lifetime.
+    const skippedFullBufferObserverInputs = this.sessionManager.getSkippedFullBufferObserverInputCount();
+    const discardedObserverInputs = this.sessionManager.getDiscardedObserverInputCount();
     res.json({
       isProcessing,
       queueDepth,
@@ -836,6 +849,10 @@ export class DataRoutes extends BaseRouteHandler {
       lastSuccessfulStoreAt,
       abandonedStallSessions,
       expiredObserverInputs,
+      evictedParkedObserverInputs,
+      skippedFullBufferObserverInputs,
+      discardedObserverInputs,
+      ...loss,
     });
   });
 
@@ -902,6 +919,15 @@ export class DataRoutes extends BaseRouteHandler {
     const store = this.dbManager.getSessionStore();
     const chromaSync = this.dbManager.getChromaSync();
     const chromaJobs: Array<() => Promise<void>> = [];
+    const pending = new Map<string, Record<DocKind, number[]>>();
+    const notePending = (project: string, kind: DocKind, id: number): void => {
+      let ids = pending.get(project);
+      if (!ids) {
+        ids = { observations: [], summaries: [], prompts: [] };
+        pending.set(project, ids);
+      }
+      ids[kind].push(id);
+    };
     const importedSummaryIds: number[] = [];
     const importedPrompts: Array<{ id: number; platformSource: string }> = [];
     const importedMemorySessionIds = new Map<string, string>();
@@ -996,7 +1022,7 @@ export class DataRoutes extends BaseRouteHandler {
           try { return JSON.parse(val); } catch { return []; }
         };
 
-        const syncOne = async ({ id, obs }: { id: number; obs: any }) => {
+        const syncOne = async ({ id, obs }: { id: number; obs: any }, project: string) => {
           // Index the canonical string columns SQLite actually saved, including
           // accepted numeric/boolean legacy values coerced by its TEXT affinity.
           const lists = store.db.prepare('SELECT text, facts, concepts FROM observations WHERE id = ?')
@@ -1029,7 +1055,7 @@ export class DataRoutes extends BaseRouteHandler {
           await chromaSync.syncObservation(
             id,
             obs.memory_session_id,
-            obs.project,
+            project,
             parsedObs,
             obs.prompt_number || 0,
             obs.created_at_epoch,
@@ -1039,7 +1065,17 @@ export class DataRoutes extends BaseRouteHandler {
           });
         };
 
-        for (const row of importedObservations) chromaJobs.push(() => syncOne(row));
+        for (const row of importedObservations) {
+          let project = row.obs.project;
+          if (typeof project !== 'string') {
+            // For legacy scalars, use SQLite's TEXT value for both the checkpoint and the write.
+            const saved = store.db.query('SELECT project FROM observations WHERE id = ?').get(row.id) as { project: string } | null;
+            if (!saved) continue;
+            project = saved.project;
+          }
+          notePending(project, 'observations', row.id);
+          chromaJobs.push(() => syncOne(row, project));
+        }
       }
     }
 
@@ -1088,12 +1124,6 @@ export class DataRoutes extends BaseRouteHandler {
     });
 
     if (chromaSync) {
-      const pending = new Map<string, { summaries: number[]; prompts: number[] }>();
-      const notePending = (project: string, kind: 'summaries' | 'prompts', id: number): void => {
-        let ids = pending.get(project);
-        if (!ids) { ids = { summaries: [], prompts: [] }; pending.set(project, ids); }
-        ids[kind].push(id);
-      };
       // Read committed SQLite values, including TEXT affinity and the local
       // session chosen during restore. Exported row/session IDs are not local IDs.
       const loadSummary = (id: number): StoredSummary | undefined => store.db.query(`
@@ -1113,8 +1143,6 @@ export class DataRoutes extends BaseRouteHandler {
       for (const id of importedSummaryIds) {
         const row = loadSummary(id);
         if (!row) continue;
-        // A later live write can advance the watermark while an import waits
-        // or fails. Keep every accepted row retryable until its write succeeds.
         notePending(row.project, 'summaries', id);
         chromaJobs.push(async () => {
           const current = loadSummary(id);
@@ -1138,8 +1166,10 @@ export class DataRoutes extends BaseRouteHandler {
           ).catch(err => logChromaWriteFailure('CHROMA', 'Imported prompt ChromaDB sync failed', { id }, err));
         });
       }
-      // Persist each project's batch once, not once per imported row.
+      // A later write can advance the watermark before a queued job starts.
+      // Persist the accepted IDs by project and kind before dispatching any jobs.
       for (const [project, ids] of pending) {
+        if (ids.observations.length) ChromaSyncState.markPending(project, 'observations', ids.observations);
         if (ids.summaries.length) ChromaSyncState.markPending(project, 'summaries', ids.summaries);
         if (ids.prompts.length) ChromaSyncState.markPending(project, 'prompts', ids.prompts);
       }

@@ -25,7 +25,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Claude-Mem Messages uses your contacts' names in its notes, instead of phone numbers. Names stay on this Mac.</string>
+	<string>Claude-Mem Messages shows your contacts' names in the chat list and in notes, instead of phone numbers. Names stay on this Mac.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

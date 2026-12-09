@@ -1,13 +1,81 @@
 ---
 title: Kiro
-description: Explicit memory save and project-scoped recall using Kiro's MCP support.
+description: Automatic capture, session-start context and MCP memory search for Kiro IDE.
 ---
 
-Kiro IDE can use Claude-Mem's existing stdio MCP server. This guide covers explicit save, search and selected observation retrieval. It adds no automatic capture and no context injection. It runs locally and needs no CMEM Pro plan. Kiro's own login and plan are still needed for chat. Kiro CLI was not tested.
+Kiro IDE can record each chat in Claude-Mem and get your memory back at the start of the next one. One command sets up Kiro hooks and Claude-Mem's MCP search server. It runs locally and needs no CMEM Pro plan. Kiro's own login and plan are still needed for chat.
 
-Tested on macOS with Kiro IDE 1.3.0 and Node 22. Official references: [MCP configuration](https://kiro.dev/docs/mcp/configuration/) and [MCP overview](https://kiro.dev/docs/mcp/).
+Official references: [hooks](https://kiro.dev/docs/hooks/), [MCP configuration](https://kiro.dev/docs/mcp/configuration/) and [MCP overview](https://kiro.dev/docs/mcp/).
 
-## Connect
+## Capture
+
+Tested on macOS (Apple Silicon) with Kiro IDE 1.6.32. Windows, Linux and Kiro CLI were not tested.
+
+```bash
+npx claude-mem install --ide kiro
+```
+
+Or manage the integration directly:
+
+```bash
+npx claude-mem kiro install
+npx claude-mem kiro status
+npx claude-mem kiro uninstall
+```
+
+The installer writes two files:
+
+- `~/.kiro/hooks/claude-mem.json`: Claude-Mem's own hook file. Kiro loads every file in `~/.kiro/hooks` for each workspace. If a file with this name exists and Claude-Mem did not write it, the installer stops and changes nothing.
+- `~/.kiro/settings/mcp.json`: the installer adds the `claude-mem` server and keeps your other servers. It saves a backup next to it first (`mcp.json.bak-YYYYMMDD`, once per day, readable only by you). If the file is not valid JSON, or `mcpServers` is not an object, it stops and does not change `mcp.json`. The hooks are still installed, and the command exits with an error.
+
+Each hook runs the Bun runtime and the Claude-Mem worker by absolute path. If you move or reinstall Bun, run `npx claude-mem kiro install` again.
+
+### Trusted workspaces only
+
+Kiro runs hooks only in a trusted workspace, and this includes the global hooks in `~/.kiro/hooks`. Kiro may not ask you about trust. In an untrusted workspace, Kiro's log shows `hooks.v2.executionDisabledUntrustedWorkspace` and nothing is captured. To trust a folder, run **Workspaces: Manage Workspace Trust** from the command palette.
+
+### Wired triggers
+
+| Kiro trigger | Claude-Mem event | What it does |
+| --- | --- | --- |
+| `SessionStart` | `context` | Kiro adds your memory to the model context. The handler starts the worker if it is not running. |
+| `UserPromptSubmit` | `session-init` | Records the prompt. It prints nothing unless `CLAUDE_MEM_SEMANTIC_INJECT` is on, and then Kiro adds the related memories to your prompt. It never blocks a prompt. |
+| `PostToolUse` | `observation` | Sends each tool call to the worker. Kiro does not show this output to the model. |
+
+The hooks have no `matcher`, so every tool is sent. Use `CLAUDE_MEM_SKIP_TOOLS` to skip tools. On the first prompt of a chat, Kiro fires `UserPromptSubmit` just before `SessionStart`.
+
+Kiro sends its own tool names. Claude-Mem maps the ones that have a Claude Code counterpart (`read_file` to `Read`, `fs_write` to `Write`, `str_replace` to `Edit`, `execute_bash` to `Bash`, `grep_search` to `Grep`, `file_search` to `Glob`, `web_fetch` to `WebFetch`, `remote_web_search` to `WebSearch`). `execute_pwsh` keeps its Kiro name.
+
+Kiro's [hook documentation](https://kiro.dev/docs/hooks/types/) describes MCP tool names as sanitized internal tool IDs. For example, Kiro identifies `search` on the installed `claude-mem` server as `mcp_claude_mem_search`. Claude-Mem recognizes these IDs so recall results and explicit memory write results do not feed the observer. MCP tools outside the recognized memory server prefixes keep their Kiro names.
+
+### Not wired
+
+- **`Stop`**: Kiro sends no assistant text and no transcript, so there is nothing to summarize.
+- **`SessionEnd`**: it did not fire when we closed the chat tab or quit Kiro.
+- **`PreToolUse`**: its output can block or change tool calls, so Claude-Mem does not register it.
+- **`PostFileSave` and the other file triggers**: edits made by the agent already arrive through `PostToolUse`.
+
+### Context size
+
+Kiro keeps up to 3,000 characters of `SessionStart` output in the model context. For longer output it keeps the start, adds `...[truncated]`, and saves the full text to a file it names in the context.
+
+### What is captured and sent
+
+- **Captured**: your prompts and each tool call (name, input and result). Kiro sends no tool call ID and no assistant messages.
+- **Where it goes**: the hooks send this to the Claude-Mem worker on your computer. The worker sends it to the observer you chose with `CLAUDE_MEM_PROVIDER` (by default Claude, through your Claude account) to write observations. Memory is stored in `~/.claude-mem/`. If the worker is not reachable, the hook skips the event. It is not saved for later.
+- **Opt out**: wrap text in [`<private>` tags](/usage/private-tags) to keep it out of memory, or list tools in `CLAUDE_MEM_SKIP_TOOLS`. To stop capture, run `npx claude-mem kiro uninstall`, or set `"enabled": false` on a hook in `~/.kiro/hooks/claude-mem.json` (a later `kiro install` writes the file again).
+
+### Status and uninstall
+
+`npx claude-mem kiro status` prints `installed`, `not installed`, or that `claude-mem.json` was not written by Claude-Mem.
+
+`npx claude-mem kiro uninstall` deletes `~/.kiro/hooks/claude-mem.json` (only if Claude-Mem wrote it) and removes only the `claude-mem` entry from `mcp.json`. If `mcp.json` cannot be read, the hook file is still deleted and the command exits with an error. `npx claude-mem uninstall` does the same as part of a full uninstall. Saved memories stay in `~/.claude-mem/`.
+
+## Manual MCP setup
+
+Use this if you want memory search without automatic capture. Tested on macOS with Kiro IDE 1.3.0 and Node 22.
+
+### Connect
 
 1. Add this entry to `~/.kiro/settings/mcp.json`. Replace both paths with absolute paths on your machine. Get the first with `which node`:
 
@@ -31,7 +99,7 @@ The MCP server starts the Claude-Mem worker by itself if it is not running. A wo
 
 If the worker runs somewhere else, add `"env": {"CLAUDE_MEM_WORKER_URL": "http://127.0.0.1:PORT"}` to the entry. Auto-start is then off, and a stopped worker gives a tool error. Use literal values in `env`, not `${VAR}`: Kiro asks for extra approval to expand variables.
 
-## Save and recall
+### Save and recall
 
 Ask Kiro, for example: `Use claude-mem save_memory to save "Restore must reject snapshots missing required tables." with project "memory-practice". Return the saved ID.`
 
@@ -41,7 +109,7 @@ Project arguments restrict the query; they are not a multi-user authorization bo
 
 Always pass `project`. Kiro starts this server outside your project folder, so a save without `project` goes to `unknown-project`, and `CLAUDE_MEM_EXCLUDED_PROJECTS` cannot match your checkout.
 
-## Verification and disconnect
+### Verification and disconnect
 
 With current Claude-Mem bundles built, run:
 

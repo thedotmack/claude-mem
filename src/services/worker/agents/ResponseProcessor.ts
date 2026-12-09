@@ -1,7 +1,7 @@
 
 import { logger } from '../../../utils/logger.js';
 import { hasStorableTitle } from '../../sqlite/observations/store.js';
-import { maskXmlLiteralMarkup, parseAgentXml, OBSERVATION_OPEN_TAG, OBSERVATION_BLOCK, SUMMARY_BLOCK, SKIP_SUMMARY_TAG, type ParsedObservation, type ParsedSummary } from '../../../sdk/parser.js';
+import { hasUnfinishedObservationBlock, parseAgentXml, type ParsedObservation, type ParsedSummary } from '../../../sdk/parser.js';
 import {
   classifyObserverOutput,
   isAnthropicVerificationHoldObserverOutput,
@@ -33,7 +33,7 @@ import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.j
 import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
-import type { ActiveSession, PendingMessage } from '../../worker-types.js';
+import type { ActiveSession, PendingMessage, PendingMessageWithId } from '../../worker-types.js';
 import type { DatabaseManager } from '../DatabaseManager.js';
 import type { SessionManager } from '../SessionManager.js';
 import type { WorkerRef, StorageResult } from './types.js';
@@ -44,6 +44,11 @@ import { linkAttachmentRefs, type ResponseMediaContext } from '../../media/infer
 import { observationMediaFromMetadata } from '../../media/feed.js';
 import { captureOnlyLinkWrites, hasWaitingCaptureOnlyEvents, skippedTurnCaptureOnlyLinkWrites, withWaitingCaptureOnlyLinkWrites, writeMediaEventResults, writeObservationMediaLinks, type MediaLinkageWriteResult, type ObservationLinkWrite } from '../../media/linkage.js';
 import { deriveLineAnchors, lineAnchorsForObservation, withLineAnchors, type LineAnchor } from '../../../shared/line-anchors.js';
+import {
+  projectToolErrorQualification,
+  summarizeBatchToolErrorQualification,
+  withToolErrorQualification,
+} from '../../../shared/tool-error-qualification.js';
 import { normalizePlatformSource } from '../../../shared/platform-source.js';
 import { hasSummaryProgress } from './summary-content.js';
 import type { Database } from 'bun:sqlite';
@@ -115,6 +120,29 @@ export function extractObservationFileEvidence(messages: ReadonlyArray<Observati
 function toolResponseIndicatesError(toolResponse: unknown): boolean {
   const record = maybeParseObject(toolResponse);
   return record !== null && (record.is_error === true || record.isError === true);
+}
+
+/**
+ * Build the `observations.metadata` JSON string for one stored observation by
+ * merging optional line anchors with privacy-safe tool-error qualification from
+ * the claimed batch (set only when every tool call in the batch failed).
+ * Returns null when neither is present.
+ */
+export function deriveObservationMetadata(
+  observation: { files_read?: readonly string[]; files_modified?: readonly string[] },
+  lineAnchors: ReadonlyArray<LineAnchor>,
+  claimedMessages: ReadonlyArray<Pick<PendingMessage, 'type' | 'tool_response'>>,
+  batchError: ReturnType<typeof summarizeBatchToolErrorQualification> = summarizeBatchToolErrorQualification(claimedMessages),
+): string | null {
+  const anchors = lineAnchorsForObservation(observation, lineAnchors);
+  let metadata = anchors.length > 0 ? withLineAnchors(null, anchors) : null;
+  if (batchError.hasToolError) {
+    metadata = withToolErrorQualification(metadata, {
+      isError: batchError.hasToolError,
+      validationIssueCount: batchError.validationIssueCount,
+    });
+  }
+  return metadata;
 }
 
 /**
@@ -392,12 +420,31 @@ export function snapshotResponseContext(session: ActiveSession, media?: Response
  */
 interface TurnMediaEventKeys { attributed: string[]; unattributed: string[] }
 
-function turnMediaEventKeys(context: ResponseContext, sessionManager: SessionManager, sessionDbId: number): TurnMediaEventKeys {
-  const claimed = typeof sessionManager.getClaimedMessages === 'function'
-    ? [...new Set(sessionManager.getClaimedMessages(sessionDbId)
-      .map(message => message.mediaEventKey)
-      .filter((key): key is string => typeof key === 'string' && key.length > 0))]
-    : [];
+function claimedMessagesFor(session: ActiveSession, sessionManager: SessionManager): PendingMessageWithId[] {
+  if (session.transientMessageSource) return session.transientMessageSource.getClaimedMessages();
+  return typeof sessionManager.getClaimedMessages === 'function' ? sessionManager.getClaimedMessages(session.sessionDbId) : [];
+}
+
+async function confirmClaimedFor(session: ActiveSession, sessionManager: SessionManager): Promise<void> {
+  if (session.transientMessageSource) {
+    session.transientMessageSource.confirmClaimedMessages();
+    return;
+  }
+  await sessionManager.confirmClaimedMessages(session.sessionDbId);
+}
+
+async function resetProcessingFor(session: ActiveSession, sessionManager: SessionManager): Promise<void> {
+  if (session.transientMessageSource) {
+    session.transientMessageSource.resetProcessingToPending();
+    return;
+  }
+  await sessionManager.resetProcessingToPending(session.sessionDbId);
+}
+
+function turnMediaEventKeys(context: ResponseContext, session: ActiveSession, sessionManager: SessionManager): TurnMediaEventKeys {
+  const claimed = [...new Set(claimedMessagesFor(session, sessionManager)
+    .map(message => message.mediaEventKey)
+    .filter((key): key is string => typeof key === 'string' && key.length > 0))];
   if (!context.media) return { attributed: claimed, unattributed: [] };
   const attributed = context.media.events.map(event => event.eventKey);
   return { attributed, unattributed: claimed.filter(key => !attributed.includes(key)) };
@@ -454,7 +501,10 @@ function releaseQuotaBreaker(session: ActiveSession): void {
   if (session.currentProvider === 'codex') {
     syncObserverHealthQuotaCooldown();
   } else if (session.currentProvider && !session.claudeAuthOverride) {
-    clearQuotaCooldown(session.currentProvider);
+    clearQuotaCooldown(session.currentProvider, {
+      ...(session.observerModel ? { sessionModel: session.observerModel } : {}),
+      ...(session.observerProvider ? { sessionProvider: session.observerProvider } : {}),
+    });
   }
 }
 
@@ -468,7 +518,7 @@ async function confirmWithoutStorage(
 ): Promise<void> {
   session.lastSummaryStored = false;
   try {
-    recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, sessionManager, session.sessionDbId), session.sessionDbId, context.promptNumber);
+    recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, session, sessionManager), session.sessionDbId, context.promptNumber);
   } catch (error) {
     // A DB failure cannot turn an answered batch into another paid request.
     // Keep original media evidence; report the missing result/link separately.
@@ -477,7 +527,7 @@ async function confirmWithoutStorage(
     });
   }
   const toolUseIds = Array.from(new Set(
-    sessionManager.getClaimedMessages(session.sessionDbId)
+    claimedMessagesFor(session, sessionManager)
       .map(message => message.toolUseId)
       .filter((id): id is string => typeof id === 'string' && id.length > 0)
   ));
@@ -500,7 +550,7 @@ async function confirmWithoutStorage(
   }
   session.pendingAgentId = null;
   session.pendingAgentType = null;
-  await sessionManager.confirmClaimedMessages(session.sessionDbId);
+  await confirmClaimedFor(session, sessionManager);
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
 }
@@ -700,21 +750,7 @@ export function isOutputCapFinishReason(finishReason: string | null | undefined)
   return reason === 'length' || reason === 'max_tokens';
 }
 
-/**
- * Whether the reply ends in an `<observation>` the parser cannot store. Every
- * whole block the parser reads is removed first, using its own matches
- * (parseAgentXml: observations, the summary, a skip_summary), so an
- * `<observation>` written inside a block's content (CDATA, prose about the
- * format) is not mistaken for an unfinished block. Any opening left has no
- * close after it, so it begins the cut-off tail.
- */
-export function hasUnfinishedObservationBlock(text: string): boolean {
-  const outsideWholeBlocks = maskXmlLiteralMarkup(text)
-    .replace(new RegExp(OBSERVATION_BLOCK.source, 'gi'), '')
-    .replace(new RegExp(SUMMARY_BLOCK.source, 'gi'), '')
-    .replace(new RegExp(SKIP_SUMMARY_TAG.source, 'gi'), '');
-  return OBSERVATION_OPEN_TAG.test(outsideWholeBlocks);
-}
+export { hasUnfinishedObservationBlock } from '../../../sdk/parser.js';
 
 export async function processAgentResponse(
   text: string,
@@ -787,7 +823,7 @@ export async function processAgentResponse(
         preview: previewOutput(text),
       });
 
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = 'quota:observer_text';
       try {
         session.abortController.abort();
@@ -809,7 +845,7 @@ export async function processAgentResponse(
         preview: previewOutput(text),
       });
 
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON;
       try {
         session.abortController.abort();
@@ -821,7 +857,7 @@ export async function processAgentResponse(
     }
 
     if (isAnthropicVerificationHoldObserverOutput(text)) {
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = 'auth:observer_verification_hold';
       try {
         session.abortController.abort();
@@ -844,7 +880,7 @@ export async function processAgentResponse(
       // observer, but /login cannot fix it (#4677): keep it apart so the
       // runner books the API-key / admin remedy instead.
       const orgDisabledSubscription = isOrgDisabledSubscriptionObserverOutput(text);
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = orgDisabledSubscription ? 'auth:observer_org_policy' : 'auth:observer_text';
       try {
         session.abortController.abort();
@@ -872,7 +908,7 @@ export async function processAgentResponse(
     // it here would turn a transient network fault into permanent data loss
     // (#3752).
     if (isTransportFailureObserverOutput(text)) {
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = 'transport:observer_text';
       try {
         session.abortController.abort();
@@ -922,7 +958,7 @@ export async function processAgentResponse(
         preview,
         ...replyDiagnostics,
       });
-      await sessionManager.resetProcessingToPending(session.sessionDbId);
+      await resetProcessingFor(session, sessionManager);
       session.abortReason = `output_retry:${outputClass}`;
       try {
         session.abortController.abort();
@@ -940,7 +976,7 @@ export async function processAgentResponse(
       // take the work, hold the provider briefly and hand the batch there in a
       // fresh generation instead of dropping it. Once there, the batch gets
       // the same one retry; the fallback is never routed around itself.
-      const fallback = session.currentProvider
+      const fallback = session.currentProvider && !session.isTransientRecovery
         ? routeAroundUnservableProviderIfLoaded(
           session.currentProvider,
           `The observer answered a queued batch twice without observation XML (${outputClass})`,
@@ -955,7 +991,7 @@ export async function processAgentResponse(
           preview,
           ...replyDiagnostics,
         });
-        await sessionManager.resetProcessingToPending(session.sessionDbId);
+        await resetProcessingFor(session, sessionManager);
         session.abortReason = `output_retry:${outputClass}`;
         try {
           session.abortController.abort();
@@ -972,7 +1008,7 @@ export async function processAgentResponse(
         ...replyDiagnostics,
       });
       recordObserverFailure(providerName, `The observer answered a queued batch twice without observation XML (${outputClass}); the batch was dropped`);
-      recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, sessionManager, session.sessionDbId), session.sessionDbId, context.promptNumber);
+      recordSkippedMediaEvents(dbManager, turnMediaEventKeys(context, session, sessionManager), session.sessionDbId, context.promptNumber);
     } else {
       logger.warn('PARSER', `${agentName} returned non-XML ${outputClass} response to a prompt with no queued batch`, {
         sessionId: session.sessionDbId,
@@ -982,7 +1018,7 @@ export async function processAgentResponse(
         consecutiveContextOverflows: session.consecutiveContextOverflows,
       });
     }
-    await sessionManager.confirmClaimedMessages(session.sessionDbId);
+    await confirmClaimedFor(session, sessionManager);
     session.earliestPendingTimestamp = null;
     return null;
   }
@@ -1055,12 +1091,12 @@ export async function processAgentResponse(
     // Reset any claimed-but-undelivered messages back to pending so they don't
     // count as "in progress" and trigger a respawn loop while we wait for the
     // memory session id to appear. The next generator pass will re-claim them.
-    await sessionManager.resetProcessingToPending(session.sessionDbId);
+    await resetProcessingFor(session, sessionManager);
     return null;
   }
 
   const { observations, summary } = parsed;
-  const claimedMessages = sessionManager.getClaimedMessages(session.sessionDbId);
+  const claimedMessages = claimedMessagesFor(session, sessionManager);
   const claimedToolUseIds = Array.from(new Set(
     claimedMessages
       .map(message => message.toolUseId)
@@ -1102,7 +1138,7 @@ export async function processAgentResponse(
   // was sent, and only when that accepted request carried the pixels. A
   // text-only turn or fallback gets capture-only links instead, and a turn
   // that stores nothing hands its images on within its prompt.
-  const mediaEventKeys = turnMediaEventKeys(context, sessionManager, session.sessionDbId);
+  const mediaEventKeys = turnMediaEventKeys(context, session, sessionManager);
   const attachmentLinkage = context.media?.imagesDelivered
     ? linkAttachmentRefs(sanitizedObservations, context.media.images.map(image => ({ label: image.requestLabel, event: image.eventOrdinal })))
     : null;
@@ -1122,13 +1158,16 @@ export async function processAgentResponse(
   const lineAnchors = storableObservations.length > 0
     ? captureLineAnchors(claimedMessages, session.sessionDbId, session.platformSource)
     : [];
+  // Summarize the batch once: every stored observation shares the same tool-error
+  // qualification, and re-parsing each tool_response per observation is wasted work.
+  const batchError = summarizeBatchToolErrorQualification(claimedMessages);
   const labeledObservations = storableObservations.map(({ attachments: _attachmentLabels, ...obs }) => {
-    const anchors = lineAnchorsForObservation(obs, lineAnchors);
+    const metadata = deriveObservationMetadata(obs, lineAnchors, claimedMessages, batchError);
     return {
       ...obs,
       agent_type: context.pendingAgentType,
       agent_id: context.pendingAgentId,
-      ...(anchors.length > 0 ? { metadata: withLineAnchors(null, anchors) } : {}),
+      ...(metadata !== null ? { metadata } : {}),
     };
   });
 
@@ -1210,7 +1249,7 @@ export async function processAgentResponse(
   // Storage is the irreversible step: confirm the batch at once, before the
   // telemetry and integration side effects below, so an exception in any of
   // them cannot replay an already-stored batch as duplicate observations.
-  await sessionManager.confirmClaimedMessages(session.sessionDbId);
+  await confirmClaimedFor(session, sessionManager);
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
 
@@ -1404,7 +1443,9 @@ export async function processAgentResponse(
   );
 
   if (result.summaryId) {
-    sessionManager.deliverRequestedSessionWrapup?.(session.sessionDbId);
+    if (!session.isTransientRecovery) {
+      sessionManager.deliverRequestedSessionWrapup?.(session.sessionDbId);
+    }
   }
   return result;
 }
@@ -1502,7 +1543,7 @@ function freshlyStoredObservations<T>(
 }
 
 async function syncAndBroadcastObservations(
-  observations: ParsedObservation[],
+  observations: Array<ParsedObservation & { metadata?: string }>,
   result: StorageResult,
   session: ActiveSession,
   context: ResponseContext,
@@ -1580,6 +1621,7 @@ async function syncAndBroadcastObservations(
         )
       : undefined;
 
+    const qualification = projectToolErrorQualification(obs.metadata);
     broadcastObservation(worker, {
       id: obsId,
       memory_session_id: memorySessionId,
@@ -1598,6 +1640,7 @@ async function syncAndBroadcastObservations(
       project: context.project,
       prompt_number: context.promptNumber,
       created_at_epoch: result.createdAtEpoch,
+      ...qualification,
       ...(media ? { media } : {}),
     });
   }

@@ -3,7 +3,7 @@ import { CodexProvider, classifyCodexError, CODEX_EXIT_REPORT_LINES } from '../.
 import { logger } from '../../src/utils/logger.js';
 import { CODEX_SETUP_REQUIRED_CODE } from '../../src/services/worker/CodexAppServerClient.js';
 import { SessionRoutes } from '../../src/services/worker/http/routes/SessionRoutes.js';
-import { SettingsRoutes } from '../../src/services/worker/http/routes/SettingsRoutes.js';
+import { validateSettings } from '../../src/services/worker/http/routes/settings-validation.js';
 import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManager.js';
 import { ClassifiedProviderError } from '../../src/services/worker/provider-errors.js';
 import { getSelectedProvider, selectProviderForGenerator } from '../../src/services/worker/provider-dispatch.js';
@@ -345,8 +345,7 @@ describe('Codex provider integration', () => {
     expect(defaults.CLAUDE_MEM_PROVIDER).toBe('claude');
     expect(defaults.CLAUDE_MEM_CODEX_MODEL).toBe('');
     expect(defaults.CLAUDE_MEM_CODEX_REASONING_EFFORT).toBe('low');
-    const routes = Object.create(SettingsRoutes.prototype) as any;
-    expect(routes.validateSettings({ CLAUDE_MEM_PROVIDER: 'codex' }).valid).toBe(true);
+    expect(validateSettings({ CLAUDE_MEM_PROVIDER: 'codex' }).valid).toBe(true);
   });
 
   for (const [kind, pause] of [

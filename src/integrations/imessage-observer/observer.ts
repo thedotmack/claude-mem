@@ -8,13 +8,14 @@
  * - The chat-to-project map is the only thing written to disk. It holds
  *   names, not messages.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { parseJsonWithBom } from '../../shared/atomic-json.js';
 import { isProjectExcluded } from '../../utils/project-filter.js';
 import { ChatWindowBatcher, DEFAULT_BATCHER_OPTIONS, type BatcherAction, type BatcherOptions } from './batcher.js';
 import { conversationPrompt, normalizeNames, type ChatVia, type PeopleBook } from './transcript.js';
 import type { ChatInfo, MessageSource, ObserverEvent } from './types.js';
-import { shortHash, WorkerSink, type SinkLog, type WorkerPost } from './worker-sink.js';
+import { shortHash, WorkerSink, type SinkLog, type WindowUsage, type WorkerPost } from './worker-sink.js';
 
 export interface ObserverOptions {
   source: MessageSource;
@@ -50,6 +51,8 @@ export interface ObserverOptions {
   excludedProjects?: string;
   /** Hand-overs allowed to wait for the worker at once; more are skipped. */
   maxQueued?: number;
+  /** Called with the shape of a window after it is sent, skipped, or dropped. */
+  onWindow?: (usage: WindowUsage) => void;
   /**
    * "wall" ticks on a timer (live use). "event" moves the clock with event
    * times (replays and tests), so a recorded day runs in a moment.
@@ -77,12 +80,25 @@ export function projectNameFor(chat: ChatInfo): string {
   return `imessage-${slug}-${shortHash(chat.guid)}`;
 }
 
-function readState(path: string): StateFile {
+export function readState(path: string, log: SinkLog): StateFile {
   try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8')) as StateFile;
-    return parsed && typeof parsed.chats === 'object' && parsed.chats ? parsed : { chats: {} };
+    const parsed = parseJsonWithBom<StateFile>(readFileSync(path, 'utf8'));
+    if (parsed && typeof parsed.chats === 'object' && parsed.chats) return parsed;
   } catch {
-    return { chats: {} };
+    // Unreadable or not JSON: quarantined below, the same as a wrong shape.
+  }
+  quarantineState(path, log);
+  return { chats: {} };
+}
+
+/** A chat map that cannot be read is kept as a sidecar instead of being dropped without a trace. */
+function quarantineState(path: string, log: SinkLog): void {
+  const backup = `${path}.corrupt-${Date.now()}`;
+  try {
+    copyFileSync(path, backup);
+    log.warn(`iMessage observer state was unreadable; kept a copy at ${backup} and started with an empty chat list.`);
+  } catch (error) {
+    log.warn(`iMessage observer state was unreadable and could not be copied to ${backup} (${error instanceof Error ? error.message : String(error)}); started with an empty chat list.`);
   }
 }
 
@@ -113,6 +129,7 @@ export class GroupChatObserver {
   /** Chats already looked up, so a hand-over can copy the chat as it is right now. */
   private readonly known = new Map<string, ChatInfo>();
   private readonly state: StateFile;
+  private stateDirty = false;
   private queue: Promise<void> = Promise.resolve();
   private timer: ReturnType<typeof setInterval> | null = null;
   private stopped = false;
@@ -127,8 +144,8 @@ export class GroupChatObserver {
     this.sink = new WorkerSink(options.post, book, options.log, chat => conversationPrompt(chat, book, {
       via: options.via,
       focus: options.focusFor?.(chat.guid),
-    }));
-    this.state = existsSync(options.statePath) ? readState(options.statePath) : { chats: {} };
+    }), options.onWindow);
+    this.state = existsSync(options.statePath) ? readState(options.statePath, options.log) : { chats: {} };
   }
 
   get deliveredWindows() { return this.sink.delivered; }
@@ -226,18 +243,23 @@ export class GroupChatObserver {
    * split the chat across two projects and slip past name-based exclusions.
    */
   private projectFor(chat: ChatInfo, nameKnown: boolean): string | null {
-    const known = this.state.chats[chat.guid];
-    if (known) return known.project;
-    if (!nameKnown) return null;
-    const project = projectNameFor(chat);
-    this.state.chats[chat.guid] = { project, name: chat.displayName };
-    try {
-      writeState(this.options.statePath, this.state);
-    } catch (error) {
-      this.options.log.warn(`Could not save the chat list: ${error instanceof Error ? error.message : String(error)}`);
+    let known = this.state.chats[chat.guid];
+    if (!known) {
+      if (!nameKnown) return null;
+      known = { project: projectNameFor(chat), name: chat.displayName };
+      this.state.chats[chat.guid] = known;
+      this.stateDirty = true;
+      this.options.log.info(`Observing "${chat.displayName}" as Claude-Mem project ${known.project}.`);
     }
-    this.options.log.info(`Observing "${chat.displayName}" as Claude-Mem project ${project}.`);
-    return project;
+    if (this.stateDirty) {
+      try {
+        writeState(this.options.statePath, this.state);
+        this.stateDirty = false;
+      } catch (error) {
+        this.options.log.warn(`Could not save the chat list: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return known.project;
   }
 
   private excluded(project: string, chat: ChatInfo): boolean {
@@ -264,11 +286,13 @@ export class GroupChatObserver {
       const stillSelected = () => this.currentPick(action.chatGuid) === action.conversation.selectionId;
       if (action.kind === 'window' && !stillSelected()) {
         this.droppedWindows += 1;
+        this.reportWindow(chat, action.entries, 'dropped');
         this.options.log.info(`Dropped ${action.entries.length} messages from "${chat.displayName}": it is no longer observed.`);
         continue;
       }
       if (action.kind === 'window' && this.queued >= limit) {
         this.droppedWindows += 1;
+        this.reportWindow(chat, action.entries, 'dropped');
         this.options.log.warn(`Skipped ${action.entries.length} messages from "${chat.displayName}": the worker is behind.`);
         continue;
       }
@@ -279,6 +303,7 @@ export class GroupChatObserver {
       this.queue = this.queue.then(async () => {
         if (action.kind === 'window' && !stillSelected()) {
           this.droppedWindows += 1;
+          this.reportWindow(chat, action.entries, 'dropped');
           this.options.log.info(`Dropped ${action.entries.length} messages from "${chat.displayName}": the original selection ended.`);
           return;
         }
@@ -286,13 +311,18 @@ export class GroupChatObserver {
         if (!project) {
           if (action.kind === 'window') {
             this.droppedWindows += 1;
+            this.reportWindow(chat, action.entries, 'dropped');
             this.options.log.warn(`Skipped ${action.entries.length} messages: the chat's details could not be read yet, so its project is not known.`);
           }
           return;
         }
-        if (this.excluded(project, chat)) return;
+        if (this.excluded(project, chat)) {
+          if (action.kind === 'window') this.reportWindow(chat, action.entries, 'excluded');
+          return;
+        }
         if (action.kind === 'window' && !this.eventClock && Date.now() - enqueuedAt > STALE_QUEUE_MS) {
           this.droppedWindows += 1;
+          this.reportWindow(chat, action.entries, 'dropped');
           this.options.log.warn(`Skipped ${action.entries.length} messages from "${chat.displayName}": they waited too long for the worker.`);
           return;
         }
@@ -301,6 +331,15 @@ export class GroupChatObserver {
         this.options.log.warn(`Hand-over failed: ${error instanceof Error ? error.message : String(error)}`);
       }).finally(() => { this.queued -= 1; });
     }
+  }
+
+  /** Usage shape only: counts and a closed outcome. The chat name stays in the log. */
+  private reportWindow(chat: ChatInfo, entries: { kind: string }[], outcome: WindowUsage['outcome']): void {
+    this.options.onWindow?.({
+      outcome,
+      messageCount: entries.filter(entry => entry.kind === 'message').length,
+      isGroup: chat.isGroup,
+    });
   }
 
   private get eventClock(): boolean {

@@ -1,7 +1,15 @@
 
 import { ChromaMcpManager } from './ChromaMcpManager.js';
 import { withinSearchBudget } from './chroma-search-budget.js';
-import { ChromaSyncState, ProjectWatermarks, type PendingRowDelete } from './ChromaSyncState.js';
+import {
+  CHROMA_FACT_MODES,
+  ChromaSyncState,
+  DEFAULT_CHROMA_FACT_MODE,
+  parseChromaFactMode,
+  ProjectWatermarks,
+  type ChromaFactMode,
+  type PendingRowDelete,
+} from './ChromaSyncState.js';
 import { isQueuedChromaRowDelete, runOnChromaRowCleanupLane } from './chroma-row-cleanup.js';
 import { parseStringListField } from './string-list-field.js';
 import { ParsedObservation, ParsedSummary } from '../../sdk/parser.js';
@@ -215,6 +223,28 @@ function observationTitleText(obs: Pick<StoredObservation, 'title' | 'subtitle'>
 const CHROMA_MCP_EMBEDDING_FUNCTIONS: ReadonlySet<string> = new Set([
   'default', 'openai', 'cohere', 'jina', 'voyageai', 'roboflow',
 ]);
+
+// Observation facts are indexed one document per fact by default. 'joined'
+// combines them into one document and 'off' leaves them out, so a large history
+// can keep semantic search with a much smaller index (#6818). A change rebuilds
+// the collection once (see ChromaSync.applyFactModeChange).
+const CHROMA_FACT_MODE_SETTING = 'CLAUDE_MEM_CHROMA_FACT_MODE';
+
+/** The configured fact mode; an unknown value warns and uses the default. */
+function readConfiguredFactMode(): ChromaFactMode {
+  const raw = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)[CHROMA_FACT_MODE_SETTING];
+  const mode = parseChromaFactMode(raw);
+  if (mode !== null) return mode;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    logger.warn('CHROMA_SYNC', 'Invalid observation fact mode; using the default', {
+      setting: CHROMA_FACT_MODE_SETTING,
+      value: raw,
+      allowed: CHROMA_FACT_MODES,
+      default: DEFAULT_CHROMA_FACT_MODE
+    });
+  }
+  return DEFAULT_CHROMA_FACT_MODE;
+}
 
 // Chroma's error for an HNSW segment that can no longer apply its write-ahead
 // log (#3202). Only this proves the collection itself is broken: an
@@ -446,6 +476,8 @@ export class ChromaSync {
    */
   private thinDocTypeFreeWindows = new Map<string, number>();
   private collectionCreation: Promise<void> | null = null;
+  /** Resolved once per instance; a settings change takes effect after restart. */
+  private factMode: ChromaFactMode | null = null;
   private readonly BATCH_SIZE = 100;
   // How many rows in a row may fail to write before a backfill run gives up
   // (#3928). Set per run in ensureBackfilled and read by runBackfillPipeline.
@@ -846,19 +878,10 @@ export class ChromaSync {
 
     ChromaSyncState.markAllForRebuild();
     try {
-      try {
-        await chromaMcp.callTool('chroma_delete_collection', {
-          collection_name: this.collectionName
-        });
-      } catch (error) {
-        // A lost reply or a deadline leaves the delete's outcome unknown, and
-        // the manager never replays a delete. One listing decides: gone means
-        // the delete landed. Still listed, or no usable listing, counts as a
-        // failed attempt against MAX_FAILED_DROP_ATTEMPTS below, and the
-        // restarted sweep retries the drop on the next corrupt batch.
-        if (!(error instanceof ChromaDeleteOutcomeUnknownError)) throw error;
-        if (await this.isCollectionListed(chromaMcp)) throw error;
-      }
+      // A delete that fails, or whose outcome stays unknown, counts as a failed
+      // attempt against MAX_FAILED_DROP_ATTEMPTS below, and the restarted
+      // sweep retries the drop on the next corrupt batch.
+      await this.deleteCollection(chromaMcp);
 
       ChromaSync.droppedCollections.add(this.collectionName);
       ChromaSync.corruptSegmentBatches.delete(this.collectionName);
@@ -882,8 +905,26 @@ export class ChromaSync {
   }
 
   /**
-   * One complete, unpaginated listing after a delete whose outcome is unknown.
-   * Throws when no usable listing comes back, so the drop counts as failed.
+   * Delete this collection. Resolves only when the delete landed: a lost reply
+   * or a deadline leaves its outcome unknown, and the manager never replays a
+   * delete, so one listing decides. Gone means the delete landed; still
+   * listed, or no usable listing, rethrows.
+   */
+  private async deleteCollection(chromaMcp: ChromaMcpManager): Promise<void> {
+    try {
+      await chromaMcp.callTool('chroma_delete_collection', {
+        collection_name: this.collectionName
+      });
+    } catch (error) {
+      if (!(error instanceof ChromaDeleteOutcomeUnknownError)) throw error;
+      if (await this.isCollectionListed(chromaMcp)) throw error;
+    }
+  }
+
+  /**
+   * One complete, unpaginated listing: after a delete whose outcome is
+   * unknown, or before a fact-mode rebuild. Throws when no usable listing
+   * comes back, so neither caller acts on a guess.
    */
   private async isCollectionListed(chromaMcp: ChromaMcpManager): Promise<boolean> {
     let names: unknown;
@@ -891,13 +932,13 @@ export class ChromaSync {
       names = await chromaMcp.callTool('chroma_list_collections', {});
     } catch (error) {
       throw new ChromaUnavailableError(
-        'Could not verify collection deletion after an ambiguous response',
+        'Could not list Chroma collections',
         error instanceof Error ? error : undefined
       );
     }
     if (!Array.isArray(names) || !names.every((name: unknown) => typeof name === 'string')) {
       throw new ChromaUnavailableError(
-        'Could not verify collection deletion after an ambiguous response: unexpected chroma_list_collections reply'
+        'Could not list Chroma collections: unexpected chroma_list_collections reply'
       );
     }
     return names.includes(this.collectionName);
@@ -920,10 +961,16 @@ export class ChromaSync {
     });
   }
 
+  private resolveFactMode(): ChromaFactMode {
+    this.factMode ??= readConfiguredFactMode();
+    return this.factMode;
+  }
+
   private formatObservationDocs(obs: StoredObservation): ChromaDocument[] {
     const documents: ChromaDocument[] = [];
 
     const facts = parseStringListField(obs.facts, 'facts', obs.id);
+    const factMode = this.resolveFactMode();
     const concepts = parseStringListField(obs.concepts, 'concepts', obs.id);
     // parseFileList is SQLite-shaped (`bun:sqlite` in the import chain) —
     // resolve it through the deferred loader so this method stays out of
@@ -975,13 +1022,21 @@ export class ChromaSync {
       });
     }
 
-    facts.forEach((fact: string, index: number) => {
+    if (facts.length > 0 && factMode === 'joined') {
       documents.push({
-        id: `obs_${obs.id}_fact_${index}`,
-        document: fact,
-        metadata: { ...baseMetadata, field_type: 'fact', fact_index: index }
+        id: `obs_${obs.id}_facts`,
+        document: facts.join('\n'),
+        metadata: { ...baseMetadata, field_type: 'fact', fact_count: facts.length }
       });
-    });
+    } else if (factMode === 'separate') {
+      facts.forEach((fact: string, index: number) => {
+        documents.push({
+          id: `obs_${obs.id}_fact_${index}`,
+          document: fact,
+          metadata: { ...baseMetadata, field_type: 'fact', fact_index: index }
+        });
+      });
+    }
 
     // An observation with no narrative, text or facts still has a title. It
     // used to produce no document at all, so it was never searchable while the
@@ -1137,18 +1192,142 @@ export class ChromaSync {
     for (let i = 0; i < safeDocuments.length; i += this.BATCH_SIZE) {
       const batch = safeDocuments.slice(i, i + this.BATCH_SIZE);
 
-      const cleanMetadatas = batch.map(d =>
+      const cleanFor = (docs: ChromaDocument[]) => docs.map(d =>
         Object.fromEntries(
           Object.entries(d.metadata).filter(([_, v]) => v !== null && v !== undefined && v !== '')
         )
       );
+
+      // Reconcile without delete+add. Document IDs are deterministic
+      // (e.g. obs_<sqlite_id>_narrative), so every resync, backfill, retry, or
+      // interruption collides on the same IDs. HNSW deletions are soft-deletes:
+      // a delete+add cycle leaves the old graph nodes in link_lists.bin while
+      // appending new ones, so the on-disk index grows without bound and can
+      // exhaust disk/RAM.
+      //
+      // chroma_add_documents rejects the WHOLE batch when any single ID already
+      // exists, so a mixed batch may contain both colliding IDs and
+      // genuinely-new IDs. chroma_update_documents silently ignores IDs that are
+      // not already present, so a blanket update would overwrite the duplicates
+      // but never insert the new docs — while still advancing the watermark
+      // past them (data loss). So split the batch: update the existing IDs in
+      // place, add only the new ones, and count each part only if it actually
+      // succeeds.
+      //
+      // Updating a document makes Chroma embed it again, which is the whole cost
+      // of a write. A rebuild that restarts after an interruption replays rows
+      // that are already indexed with the same text, so only re-send the text
+      // when it changed and refresh the metadata alone otherwise.
+      const reconcile = async (
+        docs: ChromaDocument[],
+        existing: { ids?: string[]; documents?: (string | null)[] },
+        retryMissingOnConflict = true
+      ): Promise<void> => {
+        const batchIds = new Set(docs.map(d => d.id));
+        const storedText = new Map<string, string | null>();
+        (existing?.ids ?? []).forEach((id, index) => {
+          if (batchIds.has(id)) storedText.set(id, existing?.documents?.[index] ?? null);
+        });
+
+        const toUpdate = docs.filter(d => storedText.has(d.id) && storedText.get(d.id) !== d.document);
+        const unchanged = docs.filter(d => storedText.has(d.id) && storedText.get(d.id) === d.document);
+        const toAdd = docs.filter(d => !storedText.has(d.id));
+
+        if (toUpdate.length > 0) {
+          await chromaMcp.callTool('chroma_update_documents', {
+            collection_name: this.collectionName,
+            ids: toUpdate.map(d => d.id),
+            documents: toUpdate.map(d => d.document),
+            metadatas: cleanFor(toUpdate)
+          });
+          written += toUpdate.length;
+        }
+
+        if (unchanged.length > 0) {
+          await chromaMcp.callTool('chroma_update_documents', {
+            collection_name: this.collectionName,
+            ids: unchanged.map(d => d.id),
+            metadatas: cleanFor(unchanged)
+          });
+          written += unchanged.length;
+        }
+
+        if (toAdd.length > 0) {
+          try {
+            await chromaMcp.callTool('chroma_add_documents', {
+              collection_name: this.collectionName,
+              ids: toAdd.map(d => d.id),
+              documents: toAdd.map(d => d.document),
+              metadatas: cleanFor(toAdd)
+            });
+            written += toAdd.length;
+          } catch (error) {
+            // A concurrent writer can insert an ID between our lookup and the
+            // add. Reconcile only the missing subset so the existing IDs we
+            // already updated are not written or counted twice.
+            const message = error instanceof Error ? error.message : String(error);
+            if (!retryMissingOnConflict || !message.includes('already exist')) throw error;
+            const latest = await chromaMcp.callTool('chroma_get_documents', {
+              collection_name: this.collectionName,
+              ids: toAdd.map(d => d.id),
+              include: ['documents']
+            }) as { ids?: string[]; documents?: (string | null)[] };
+            await reconcile(toAdd, latest, false);
+          }
+        }
+
+        logger.info('CHROMA_SYNC', 'Batch reconciled via in-place update + add', {
+          collection: this.collectionName,
+          batchStart: i,
+          batchSize: docs.length,
+          updated: toUpdate.length,
+          metadataOnly: unchanged.length,
+          added: toAdd.length
+        });
+      };
+
+      // Look up the batch IDs before adding. chroma_add_documents detects
+      // duplicates by loading every ID in the collection, so replaying rows
+      // that a rebuild already wrote would cost a full-collection scan per
+      // batch. A get by IDs is a direct lookup; it also lets unchanged replayed
+      // rows refresh metadata without re-sending their text.
+      let existingBeforeAdd: { ids?: string[]; documents?: (string | null)[] } | null = null;
+      try {
+        existingBeforeAdd = await chromaMcp.callTool('chroma_get_documents', {
+          collection_name: this.collectionName,
+          ids: batch.map(d => d.id),
+          include: ['documents']
+        }) as { ids?: string[]; documents?: (string | null)[] };
+      } catch {
+        // Preserve the add-first path when the lookup itself is unavailable; a
+        // real duplicate conflict still reconciles after the add fails.
+        existingBeforeAdd = null;
+      }
+
+      if (existingBeforeAdd && (existingBeforeAdd.ids?.length ?? 0) > 0) {
+        try {
+          await reconcile(batch, existingBeforeAdd);
+          // A write that lands proves the segment is not stuck.
+          ChromaSync.corruptSegmentBatches.delete(this.collectionName);
+        } catch (error) {
+          if (ChromaSync.isCorruptSegmentError(error)) {
+            await this.handleCorruptSegmentFailure(batch, error);
+          }
+          logger.error('CHROMA_SYNC', 'Batch reconcile (update+add) failed — watermark will not advance for this batch', {
+            collection: this.collectionName,
+            batchStart: i,
+            batchSize: batch.length
+          }, error as Error);
+        }
+        continue;
+      }
 
       try {
         await chromaMcp.callTool('chroma_add_documents', {
           collection_name: this.collectionName,
           ids: batch.map(d => d.id),
           documents: batch.map(d => d.document),
-          metadatas: cleanMetadatas
+          metadatas: cleanFor(batch)
         });
         written += batch.length;
         // A write that lands proves the segment is not stuck.
@@ -1157,81 +1336,12 @@ export class ChromaSync {
         const errMsg = error instanceof Error ? error.message : String(error);
         if (errMsg.includes('already exist')) {
           try {
-            // Reconcile without delete+add. Document IDs are deterministic
-            // (e.g. obs_<sqlite_id>_narrative), so every resync, backfill,
-            // retry, or interruption collides on the same IDs. HNSW deletions
-            // are soft-deletes: a delete+add cycle leaves the old graph nodes
-            // in link_lists.bin while appending new ones, so the on-disk index
-            // grows without bound and can exhaust disk/RAM.
-            //
-            // chroma_add_documents rejects the WHOLE batch when any single ID
-            // already exists, so a mixed batch may contain both colliding IDs
-            // and genuinely-new IDs. chroma_update_documents silently ignores
-            // IDs that are not already present, so a blanket update would
-            // overwrite the duplicates but never insert the new docs — while
-            // still advancing the watermark past them (data loss). So split
-            // the batch: update the existing IDs in place, add only the new
-            // ones, and count each part only if it actually succeeds.
-            //
-            // Updating a document makes Chroma embed it again, which is the
-            // whole cost of a write. A rebuild that restarts after an
-            // interruption replays rows that are already indexed with the same
-            // text, so only re-send the text when it changed and refresh the
-            // metadata alone otherwise.
             const existing = await chromaMcp.callTool('chroma_get_documents', {
               collection_name: this.collectionName,
               ids: batch.map(d => d.id),
               include: ['documents']
             }) as { ids?: string[]; documents?: (string | null)[] };
-            const storedText = new Map<string, string | null>();
-            (existing?.ids ?? []).forEach((id, index) => storedText.set(id, existing?.documents?.[index] ?? null));
-
-            const toUpdate = batch.filter(d => storedText.has(d.id) && storedText.get(d.id) !== d.document);
-            const unchanged = batch.filter(d => storedText.has(d.id) && storedText.get(d.id) === d.document);
-            const toAdd = batch.filter(d => !storedText.has(d.id));
-            const cleanFor = (docs: ChromaDocument[]) => docs.map(d =>
-              Object.fromEntries(
-                Object.entries(d.metadata).filter(([_, v]) => v !== null && v !== undefined && v !== '')
-              )
-            );
-
-            if (toUpdate.length > 0) {
-              await chromaMcp.callTool('chroma_update_documents', {
-                collection_name: this.collectionName,
-                ids: toUpdate.map(d => d.id),
-                documents: toUpdate.map(d => d.document),
-                metadatas: cleanFor(toUpdate)
-              });
-              written += toUpdate.length;
-            }
-
-            if (unchanged.length > 0) {
-              await chromaMcp.callTool('chroma_update_documents', {
-                collection_name: this.collectionName,
-                ids: unchanged.map(d => d.id),
-                metadatas: cleanFor(unchanged)
-              });
-              written += unchanged.length;
-            }
-
-            if (toAdd.length > 0) {
-              await chromaMcp.callTool('chroma_add_documents', {
-                collection_name: this.collectionName,
-                ids: toAdd.map(d => d.id),
-                documents: toAdd.map(d => d.document),
-                metadatas: cleanFor(toAdd)
-              });
-              written += toAdd.length;
-            }
-
-            logger.info('CHROMA_SYNC', 'Batch reconciled via in-place update + add after duplicate conflict', {
-              collection: this.collectionName,
-              batchStart: i,
-              batchSize: batch.length,
-              updated: toUpdate.length,
-              metadataOnly: unchanged.length,
-              added: toAdd.length
-            });
+            await reconcile(batch, existing);
             ChromaSync.corruptSegmentBatches.delete(this.collectionName);
           } catch (reconcileError) {
             if (ChromaSync.isCorruptSegmentError(reconcileError)) {
@@ -1815,11 +1925,12 @@ export class ChromaSync {
 
     const rebuilding = ChromaSyncState.isRebuildPending(project);
     if (rebuilding) {
-      // This project's documents went with a dropped corrupt collection
-      // (#3202). Start from zero: live writes may have bumped its watermark
-      // since the drop, and that must not hide older rows from the rebuild.
+      // This project's documents went with a dropped collection (corrupt,
+      // #3202, or a fact-mode change, #6818). Start from zero: live writes may
+      // have bumped its watermark since the drop, and that must not hide older
+      // rows from the rebuild.
       ChromaSyncState.resetForRebuild(project);
-      logger.info('CHROMA_SYNC', 'Rebuilding project from SQLite after a corrupt collection was dropped', { project });
+      logger.info('CHROMA_SYNC', 'Rebuilding project from SQLite after the collection was dropped', { project });
     }
     const watermarks = ChromaSyncState.get(project);
 
@@ -2619,7 +2730,7 @@ export class ChromaSync {
         seen.add(dedupeKey);
         ids.push(sqliteId);
         metadatas.push(rawMetadatas[i] ?? null);
-        distances.push(rawDistances[i] ?? 0);
+        distances.push(rawDistances[i] ?? Number.NaN);
       }
     }
 
@@ -2663,6 +2774,7 @@ export class ChromaSync {
       if (recoveryDrain) {
         await recoveryDrain;
       }
+      await ChromaSync.applyFactModeChange();
       for (;;) {
         const generation = ChromaSync.collectionGeneration;
         const completed = await ChromaSync.sweepAllProjects(store, generation);
@@ -2682,6 +2794,56 @@ export class ChromaSync {
       }
     } finally {
       ChromaSync.backfillInProgress = false;
+    }
+  }
+
+  /**
+   * Make a changed CLAUDE_MEM_CHROMA_FACT_MODE apply to the rows already
+   * indexed (#6818). The mode only shapes documents as they are written, and
+   * rows already indexed are not written again, so the old documents would
+   * stay. Deleting them in place would not shrink the index either: Chroma's
+   * HNSW file keeps deleted slots until the collection is rebuilt. So a change
+   * takes the corrupt-collection path (#3202): every project is flagged for a
+   * rebuild from zero, the collection is deleted, and the sweep that follows
+   * re-indexes every row from SQLite in the new shape, paced like any
+   * backfill.
+   *
+   * No recorded mode counts as the default, so an install that never changed
+   * the mode never rebuilds. The new mode is recorded only after the delete
+   * landed (or there was no collection to delete); if anything fails, the
+   * next worker start tries again.
+   */
+  private static async applyFactModeChange(): Promise<void> {
+    if (shutdownBegan()) return;
+    const configured = readConfiguredFactMode();
+    const applied = ChromaSyncState.getAppliedFactMode() ?? DEFAULT_CHROMA_FACT_MODE;
+    if (configured === applied) return;
+
+    const sync = new ChromaSync('claude-mem');
+    const chromaMcp = ChromaMcpManager.getInstance();
+    logger.info('CHROMA_SYNC', 'Observation fact mode changed; rebuilding the collection from SQLite', {
+      collection: sync.collectionName,
+      from: applied,
+      to: configured
+    });
+    try {
+      if (await sync.isCollectionListed(chromaMcp)) {
+        ChromaSyncState.markAllForRebuild();
+        try {
+          await sync.deleteCollection(chromaMcp);
+        } finally {
+          // As with a corrupt drop, the delete may have landed even when the
+          // call rejected, so no instance may keep writing into it.
+          ChromaSync.collectionGeneration += 1;
+        }
+      }
+      ChromaSyncState.recordAppliedFactMode(configured);
+    } catch (error) {
+      logger.error('CHROMA_SYNC', 'Could not rebuild the collection for the changed observation fact mode; the next worker start tries again', {
+        collection: sync.collectionName,
+        from: applied,
+        to: configured
+      }, error instanceof Error ? error : new Error(String(error)));
     }
   }
 

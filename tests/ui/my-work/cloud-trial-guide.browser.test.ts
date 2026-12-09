@@ -60,7 +60,7 @@ browserTest('private Work View supports a full trial handoff and card setup on a
   const now = Date.now();
   const startedAt = new Date(now - 4 * 86_400_000).toISOString();
   const endsAt = new Date(now + 26 * 86_400_000).toISOString();
-  let status: { trialEndsAt: string | null; onboarding: { startedAt: string; endsAt: string } | null } = {
+  let status: { trialEndsAt: string | null; annualUpgradeAvailable?: boolean; onboarding: { startedAt: string; endsAt: string } | null } = {
     trialEndsAt: endsAt, onboarding: { startedAt, endsAt },
   };
   let statusReads = 0;
@@ -102,6 +102,17 @@ browserTest('private Work View supports a full trial handoff and card setup on a
       return [a.getAttribute('href'), b.getBoundingClientRect().top, b.scrollWidth, a.getBoundingClientRect().height >= 44, b.textContent.includes('$12/month')];
     })()`)).toEqual(['/cloud-sync/renew?owner=first-owner', 0, 320, true, true]);
     expect(await page.evaluate(`document.querySelector('${guide} select').value`)).toBe('3');
+    expect(await page.evaluate(`document.querySelector('${banner}').textContent.includes('$99')`)).toBe(false);
+    status.annualUpgradeAvailable = true;
+    await page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))");
+    await waitFor(page, `document.querySelector('${banner} a')?.textContent === 'Choose a plan'`);
+    expect(await page.evaluate(`(() => {
+      const b = document.querySelector('${banner}'), a = b.querySelector('a');
+      return [a.getAttribute('href'), b.scrollWidth, a.getBoundingClientRect().height >= 44, b.textContent.includes('$99'), b.textContent.includes('$45'), b.textContent.includes('$12/month')];
+    })()`)).toEqual(['/cloud-sync/renew?owner=first-owner', 320, true, true, true, true]);
+    delete status.annualUpgradeAvailable;
+    await page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))");
+    await waitFor(page, `document.querySelector('${banner} a')?.textContent === 'Add a card'`);
 
     // Copy on one tap, retaining the exact payload so the fixture never opens an external agent.
     await page.evaluate(`Object.defineProperty(navigator, 'clipboard', { configurable: true,
@@ -229,9 +240,14 @@ browserTest('private Work View supports a full trial handoff and card setup on a
 
     await chooseUseCase(page, 10);
     expect(await page.evaluate(`document.querySelector('${guide} textarea').value`)).toContain('unresolved blocker');
-    for (const [action, anchor] of [['Open Focus Areas', 'focus-areas'], ['All requests', 'all-requests']]) {
+    // Each opens its page (Focus areas, a page of its own since design pass Phase 6, on its Current tab since Phase 7;
+    // Requests since Phase 5). The guide sits on My Work's home page, so Back returns to it, where the next action is tried.
+    for (const [action, view, landed] of [['Open Focus Areas', 'focus', '#focus-areas'], ['All requests', 'requests', '[data-requests-lead]']]) {
+      await chooseUseCase(page, 10);
       await clickGuideAction(page, action);
-      await waitFor(page, `location.hash === '#${anchor}' && !!document.getElementById('${anchor}')`);
+      await waitFor(page, `new URLSearchParams(location.search).get('view') === '${view}' && !!document.querySelector('${landed}')`);
+      await page.evaluate('history.back()');
+      await waitFor(page, `!new URLSearchParams(location.search).get('view') && !!document.querySelector('${guide} select')`);
     }
 
     await chooseUseCase(page, 14);

@@ -32,7 +32,7 @@ import type { AgentRole, InstructionState, WorkStateOutcome } from './work-state
  * each file all-or-nothing.
  */
 
-export const HOOK_SPOOL_KINDS = ['observation', 'file_edit', 'summarize', 'session_end', 'subagent_stop', 'advisor_calls', 'deliverables', 'work_state_telemetry'] as const;
+export const HOOK_SPOOL_KINDS = ['observation', 'file_edit', 'summarize', 'session_end', 'subagent_stop', 'advisor_calls', 'deliverables', 'remote_deliverables', 'work_state_telemetry'] as const;
 export type HookSpoolKind = typeof HOOK_SPOOL_KINDS[number];
 /** Inference kinds are legacy read/wire shapes, not writable spool kinds. */
 export type DurableHookSpoolKind = Exclude<HookSpoolKind, 'observation' | 'file_edit' | 'summarize'>;
@@ -135,6 +135,12 @@ export interface SpooledDeliverablesPayload {
   errors?: Array<{ sourcePath: string; error: string }>;
 }
 
+/** Name and opaque revision of an output on a direct remote worker client's disk. */
+export interface RemoteDeliverablesPayload {
+  contentSessionId: string;
+  platformSource: string;
+  files: { name: string; version: string; occurredAtEpoch: number }[];
+}
 export interface HookSpoolPayloadByKind {
   observation: SpooledObservationPayload;
   file_edit: SpooledObservationPayload;
@@ -143,6 +149,7 @@ export interface HookSpoolPayloadByKind {
   subagent_stop: SpooledSubagentStopPayload;
   advisor_calls: SpooledAdvisorCallsPayload;
   deliverables: SpooledDeliverablesPayload;
+  remote_deliverables: RemoteDeliverablesPayload;
   work_state_telemetry: {
     contentSessionId: string;
     platformSource: string;
@@ -317,6 +324,9 @@ function parseHookSpoolEntry(raw: string): HookSpoolEntry | { corruptReason: str
   }
   if (kind === 'advisor_calls' && (!Array.isArray(payload.calls) || payload.calls.length === 0)) {
     return { corruptReason: 'advisor_calls payload has no calls' };
+  }
+  if (kind === 'remote_deliverables' && (!Array.isArray(payload.files) || !payload.files.length || payload.files.length > 50)) {
+    return { corruptReason: 'remote deliverable metadata has no valid file list' };
   }
   if (kind === 'deliverables' && (!Array.isArray(payload.files) || payload.files.length === 0 || !isNonEmptyString(payload.project))) {
     return { corruptReason: 'deliverables payload has no files or no project' };
@@ -556,7 +566,15 @@ export class HookSpool {
       if (accepted === 'expired') {
         // Ingest's verdict: this entry can never succeed (it was not handed
         // off — no marker was written). Retire it the way the retry window
-        // does, to expired/, never silently deleted.
+        // does (to expired/), except a session_end, which carries nothing
+        // worth keeping and is deleted with a debug log.
+        if (file.entry.kind === 'session_end') {
+          // A session_end holds only the session id and platform: nothing
+          // worth keeping once the init race is over.
+          if (await this.dropStaleSessionEnd(file)) expired++;
+          else retained++;
+          continue;
+        }
         if (await this.expireIfPastWindow(file, HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS, 'unknown-session grace window')) {
           expired++;
         } else {
@@ -642,6 +660,30 @@ export class HookSpool {
         error instanceof Error ? error : new Error(String(error)));
     }
     return false;
+  }
+
+  /**
+   * Deletes a `session_end` for a never-registered session once past the
+   * unknown-session grace window, with a debug log. True when the file is gone.
+   */
+  private async dropStaleSessionEnd(file: HookSpoolFile): Promise<boolean> {
+    const ageMs = Date.now() - file.entry.enqueuedAtEpochMs;
+    if (ageMs <= HOOK_SPOOL_SESSION_END_UNKNOWN_GRACE_MS) return false;
+    try {
+      await unlink(file.path);
+    } catch (error) {
+      // ENOENT: a concurrent drain (another worker process) already removed it.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      logger.warn('HOOK', 'Stale session_end for an unknown session could not be removed; keeping it', { file: file.filename },
+        error instanceof Error ? error : new Error(String(error)));
+      return false;
+    }
+    logger.debug('HOOK', 'Dropped session_end for a session that never started', {
+      contentSessionId: file.entry.payload.contentSessionId,
+      ageMinutes: Math.round(ageMs / 60_000),
+      file: file.filename,
+    });
+    return true;
   }
 
   /**

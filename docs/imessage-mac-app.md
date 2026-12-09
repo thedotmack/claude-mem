@@ -22,19 +22,35 @@ Choose **Messages on this Mac** to take notes on chats you pick, or **Photon lin
 
 ### Pick chats
 
-Your chats appear on the left, newest first. Use the filter for **Group chats**
+Your chats appear on the left, **newest first**. The line under the filters
+says so. The time on the right is the latest message: a clock time for today,
+then Yesterday, a weekday, and then the date. Use the filter for **Group chats**
 or **Observing**, or search by name or person.
 
+- **Names.** The list uses your Contacts. The first time it opens, macOS asks
+  for Contacts access. Allow it and a one-to-one chat shows the person's name.
+  A group shows its Messages name, or the people's names when the group has
+  none. If you decline, or a number is not in Contacts, the row stays
+  "Phone ending 1234" and the list keeps working. A note in the sidebar opens
+  Contacts settings if you want names later. Declining does not ask again on
+  the next launch. The same names are used in notes and saved on this Mac in
+  `~/.claude-mem/imessage-observer/contacts.json`. **Use Names from Contacts**
+  on the overview reads Contacts again. If the names changed and listening is
+  already on, it starts the listener again so notes use the new names. An
+  unchanged address book does not interrupt listening.
 - **Tick a chat** to observe it. Untick it to stop. The listener picks up the
   change on its own, without a restart.
+- **Hide a chat** with a right-click (**Hide Chat**) or a swipe. **Hidden (n)**
+  lists the hidden ones, and **Show in List** puts one back. Hidden chats stay
+  hidden after you quit. Hiding does not stop observing: a ticked chat keeps
+  being read, and it stays in the listening count. Untick it to stop, including
+  from the hidden list. The command-line chat list is unchanged; hiding is
+  remembered by the app only.
 - **Observe for:** select a chat and write what matters in it, like "plans,
   dates and who's bringing what" or "money: who paid, who owes". Claude-Mem
   gives that the most attention when it writes notes on that chat. Chats
   without their own use the **Observe for, in every chat** text on the
   overview.
-- **Use Names from Contacts** puts people's names in the notes instead of
-  "Phone ending 1234". macOS asks once for Contacts access. Names are saved
-  on your Mac in `~/.claude-mem/imessage-observer/contacts.json`.
 
 Click **Listen** in the toolbar (it starts by itself once you tick a chat).
 Closing the window keeps it listening from the menu bar; **Quit** there stops

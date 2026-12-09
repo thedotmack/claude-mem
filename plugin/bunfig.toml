@@ -1,0 +1,4 @@
+[install]
+# Bundled scripts resolve runtime imports from plugin/node_modules. Keep this
+# layout when the optional server dependency workspace is installed.
+linker = "hoisted"

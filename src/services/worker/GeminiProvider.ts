@@ -22,7 +22,7 @@ import {
   parseGeminiErrorDetails,
 } from '../../shared/gemini-error-details.js';
 import { readGeminiAnswerText, type GeminiPart } from '../../shared/gemini-answer-text.js';
-import { OpenAICompatibleProvider, type ProviderQueryResult } from './OpenAICompatibleProvider.js';
+import { OpenAICompatibleProvider, type ObserverRequestLabel, type ProviderQueryResult } from './OpenAICompatibleProvider.js';
 import { resolveContextWindowTokens, resolveObserverMaxOutputTokens } from './context-window.js';
 import {
   claimReasoningBudgetRetry,
@@ -295,6 +295,7 @@ interface GeminiResponse {
   }>;
   usageMetadata?: {
     promptTokenCount?: number;
+    cachedContentTokenCount?: number;
     candidatesTokenCount?: number;
     thoughtsTokenCount?: number;
     totalTokenCount?: number;
@@ -326,6 +327,9 @@ interface GeminiConfig {
 export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
   protected readonly providerName = 'Gemini';
   protected readonly syntheticIdPrefix = 'gemini';
+  protected readonly observerUsageProvider = 'gemini';
+
+  protected observerUsageBilling() { return 'api' as const; }
   protected readonly forwardEmptyMessageResponse = false;
 
   constructor(dbManager: DatabaseManager, sessionManager: SessionManager) {
@@ -405,6 +409,7 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
     signal?: AbortSignal,
     perAttemptTimeoutMs?: number,
     paidSendBudget?: PaidSendBudget,
+    label?: ObserverRequestLabel,
   ): Promise<ProviderQueryResult> {
     // Rotation wraps withRetry rather than living inside it: the inner retry
     // still owns transient failures against one key, and this outer sweep moves
@@ -412,7 +417,7 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
     return withKeyPool(
       { poolId: 'gemini', keys: resolvePoolKeys(config), label: 'Gemini', rateLimitUntilNextKey },
       ({ key, poolSize }) => this.queryGeminiMultiTurn(
-        history, key, poolSize, config.model, config.rateLimitingEnabled, signal, perAttemptTimeoutMs, paidSendBudget,
+        history, key, poolSize, config.model, config.rateLimitingEnabled, signal, perAttemptTimeoutMs, paidSendBudget, label,
       ),
     );
   }
@@ -462,6 +467,7 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
     signal?: AbortSignal,
     perAttemptTimeoutMs?: number,
     paidSendBudget?: PaidSendBudget,
+    label?: ObserverRequestLabel,
   ): Promise<ProviderQueryResult> {
     // An observer generation's framing prompt goes out as systemInstruction,
     // its user request as the first user turn (anchorFraming, #3868).
@@ -486,6 +492,26 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
     const clientAttemptId = paidSendBudget?.clientAttemptId ?? randomUUID();
     // The id of the response actually returned, for the cut-off warning.
     let finalRequestId: string | undefined;
+
+    const readReply = async (response: Response): Promise<GeminiResponse> => {
+      let reply: GeminiResponse;
+      try {
+        reply = await response.json() as GeminiResponse;
+      } catch (error) {
+        label?.onUsage?.({}, model);
+        throw error;
+      }
+      const usage = reply?.usageMetadata;
+      const candidate = usage?.candidatesTokenCount;
+      const thoughts = usage?.thoughtsTokenCount;
+      label?.onUsage?.({
+        inputTokens: usage?.promptTokenCount,
+        cachedInputTokens: usage?.cachedContentTokenCount,
+        outputTokens: candidate === undefined && thoughts === undefined ? undefined : (candidate ?? 0) + (thoughts ?? 0),
+        tokensUsed: usage?.totalTokenCount,
+      }, reply?.modelVersion || model);
+      return reply;
+    };
 
     let data = await withRetry<GeminiResponse>(async (attemptSignal) => {
       let response: Response;
@@ -514,7 +540,7 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
       }
 
       try {
-        return await response.json() as GeminiResponse;
+        return await readReply(response);
       } catch (bodyError: unknown) {
         // The response arrived, so the work ran and was billed; only reading
         // its body failed. Never resent.
@@ -570,7 +596,7 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
               body: errorBody.slice(0, 300),
             });
           } else {
-            const retryData = await response.json() as GeminiResponse;
+            const retryData = await readReply(response);
             const retryCandidate = retryData.candidates?.[0];
             const retryReason = typeof retryCandidate?.finishReason === 'string' ? retryCandidate.finishReason : undefined;
             const retryText = readGeminiAnswerText(retryCandidate?.content?.parts);
@@ -680,15 +706,15 @@ export class GeminiProvider extends OpenAICompatibleProvider<GeminiConfig> {
  * cm_pro_ key pasted into either setting is dropped rather than sent to Google.
  */
 function resolveGeminiKeys(settings: ReturnType<typeof SettingsDefaultsManager.loadFromFile>): string[] {
-  const primaryKey = settings.CLAUDE_MEM_GEMINI_API_KEY || getCredential('GEMINI_API_KEY') || '';
+  const stored = settings.CLAUDE_MEM_GEMINI_API_KEY;
+  const primaryKey = (typeof stored === 'string' ? stored : '') || getCredential('GEMINI_API_KEY') || '';
   return keysForEndpoint(GEMINI_API_URL, buildKeyPool(
     primaryKey,
     settings.CLAUDE_MEM_GEMINI_API_KEYS || getCredential('GEMINI_API_KEYS') || '',
   ));
 }
 
-export function isGeminiAvailable(): boolean {
-  const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
+export function isGeminiAvailable(settings = SettingsDefaultsManager.loadFromFile(paths.settings())): boolean {
   // A pool-only install (no CLAUDE_MEM_GEMINI_API_KEY, keys supplied as a list)
   // is still available — dispatch must not silently fall through to Claude.
   return resolveGeminiKeys(settings).length > 0;

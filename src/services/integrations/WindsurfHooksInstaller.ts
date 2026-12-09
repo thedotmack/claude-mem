@@ -6,6 +6,8 @@ import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { getWorkerBaseUrl, withWorkerAuth } from '../../shared/worker-utils.js';
 import { parseJsonWithBom, writeJsonFileAtomic, writeTextFileAtomic } from '../../shared/atomic-json.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
+import { toBmpSafe } from '../../utils/bmp-safe.js';
 import { DATA_DIR } from '../../shared/paths.js';
 import { getBunAbsolutePath as findBunPath, getWorkerServiceAbsolutePath as findWorkerServicePath } from './install-paths.js';
 
@@ -31,6 +33,9 @@ const WINDSURF_HOOKS_DIR = path.join(homedir(), '.codeium', 'windsurf');
 const WINDSURF_HOOKS_JSON_PATH = path.join(WINDSURF_HOOKS_DIR, 'hooks.json');
 
 const WINDSURF_CONTEXT_CHAR_LIMIT = 6000;
+
+/** Kept inside the cap, so a truncated file is still at most WINDSURF_CONTEXT_CHAR_LIMIT characters. */
+const WINDSURF_TRUNCATION_NOTE = '\n\n*[Truncated — use MCP search for full history]*\n';
 
 const WINDSURF_REGISTRY_FILE = path.join(DATA_DIR, 'windsurf-projects.json');
 
@@ -86,19 +91,24 @@ export function writeWindsurfContextFile(workspacePath: string, context: string)
 
   mkdirSync(rulesDir, { recursive: true });
 
+  // Windsurf auto-loads this file into every prompt, so it gets the same
+  // BMP-only text as every other auto-loaded writer (#2787).
   let content = `# Memory Context from Past Sessions
 
 The following context is from claude-mem, a persistent memory system that tracks your coding sessions.
 
-${context}
+${toBmpSafe(context)}
 
 ---
 *Auto-updated by claude-mem after each session. Use MCP search tools for detailed queries.*
 `;
 
   if (content.length > WINDSURF_CONTEXT_CHAR_LIMIT) {
-    content = content.slice(0, WINDSURF_CONTEXT_CHAR_LIMIT - 50) +
-      '\n\n*[Truncated — use MCP search for full history]*\n';
+    // Cut on a code point boundary, the same cut the work-product title makes
+    // (#6613). The context is BMP-only already; this keeps the cut whole if the
+    // fixed header ever gains a character outside the BMP.
+    const room = WINDSURF_CONTEXT_CHAR_LIMIT - WINDSURF_TRUNCATION_NOTE.length;
+    content = retainTextHeadTail(content, room, 0).head + WINDSURF_TRUNCATION_NOTE;
   }
 
   writeTextFileAtomic(rulesFile, content);
@@ -131,6 +141,37 @@ function isClaudeMemWindsurfHook(hook: unknown): boolean {
   return /^bun(?:\.exe)?$/i.test(runtime) && /(?:^|[\\/])worker-service\.cjs$/.test(match[2]);
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * hooks.json belongs to the user and other tools write to it, so a shape the
+ * merge cannot read is refused instead of rewritten.
+ *
+ * `hooks: []` used to slip through the `!hooks` test (an array is truthy),
+ * accept the per-event assignment, and serialise back as `[]` — the install
+ * printed "Installation complete!" with no hook registered. A string under one
+ * of our event names failed one line later with "(...).filter is not a
+ * function" instead of a message the person can act on.
+ *
+ * Only the events claude-mem writes are checked: a value under any other event
+ * name is copied back verbatim, which is what the Muse Code installer settled
+ * on for the same guard. A missing or null `hooks` keeps its old meaning (no
+ * hooks yet) and is replaced with an empty object.
+ */
+function assertMergeableHooksJson(parsed: unknown): asserts parsed is WindsurfHooksJson {
+  if (!isPlainObject(parsed)) throw new Error('top-level value is not an object');
+  if (parsed.hooks === undefined || parsed.hooks === null) return;
+  if (!isPlainObject(parsed.hooks)) throw new Error('"hooks" is not an object');
+  for (const eventName of WINDSURF_HOOK_EVENTS) {
+    const entries = parsed.hooks[eventName];
+    if (entries !== undefined && !Array.isArray(entries)) {
+      throw new Error(`"hooks.${eventName}" is not an array`);
+    }
+  }
+}
+
 function mergeAndWriteHooksJson(
   bunPath: string,
   workerServicePath: string,
@@ -141,16 +182,14 @@ function mergeAndWriteHooksJson(
   if (existsSync(WINDSURF_HOOKS_JSON_PATH)) {
     try {
       existingConfig = parseJsonWithBom<WindsurfHooksJson>(readFileSync(WINDSURF_HOOKS_JSON_PATH, 'utf-8'));
+      assertMergeableHooksJson(existingConfig);
       if (!existingConfig.hooks) {
         existingConfig.hooks = {};
       }
     } catch (error) {
-      if (error instanceof Error) {
-        logger.error('WORKER', 'Corrupt hooks.json, refusing to overwrite', { path: WINDSURF_HOOKS_JSON_PATH }, error);
-      } else {
-        logger.error('WORKER', 'Corrupt hooks.json, refusing to overwrite', { path: WINDSURF_HOOKS_JSON_PATH }, new Error(String(error)));
-      }
-      throw new Error(`Corrupt hooks.json at ${WINDSURF_HOOKS_JSON_PATH}, refusing to overwrite`);
+      const cause = error instanceof Error ? error : new Error(String(error));
+      logger.error('WORKER', 'Corrupt hooks.json, refusing to overwrite', { path: WINDSURF_HOOKS_JSON_PATH }, cause);
+      throw new Error(`Corrupt hooks.json at ${WINDSURF_HOOKS_JSON_PATH}, refusing to overwrite (${cause.message})`);
     }
   }
 
@@ -325,21 +364,31 @@ export function uninstallWindsurfHooks(): number {
 
 function removeClaudeMemHookEntries(): void {
   const parsed = parseJsonWithBom<Partial<WindsurfHooksJson>>(readFileSync(WINDSURF_HOOKS_JSON_PATH, 'utf-8'));
-  const config: WindsurfHooksJson = { hooks: parsed.hooks ?? {} };
+  // Uninstalling claude-mem is not a licence to rewrite the file down to
+  // `{ hooks }`: hooks.json is shared with other tools and with the person, so
+  // every key this installer does not own is carried back unchanged. A file
+  // that held nothing but our hooks and no other key still goes away.
+  // A shape we cannot edit is refused, never coerced to `{}`: the caller then
+  // leaves the file intact instead of deleting it or dropping the value.
+  if (!isPlainObject(parsed)) throw new Error('hooks.json is not an object we can edit');
+  if (parsed.hooks !== undefined && parsed.hooks !== null && !isPlainObject(parsed.hooks)) {
+    throw new Error('"hooks" in hooks.json is not an object we can edit');
+  }
+  const config: Record<string, unknown> = { ...parsed };
+  const hooks = { ...(parsed.hooks ?? {}) } as Record<string, unknown>;
 
   for (const eventName of WINDSURF_HOOK_EVENTS) {
-    const eventHooks = config.hooks[eventName] ?? [];
-    if (eventHooks.length > 0) {
-      config.hooks[eventName] = eventHooks.filter(
-        (hook) => !isClaudeMemWindsurfHook(hook),
-      );
-      if (config.hooks[eventName].length === 0) {
-        delete config.hooks[eventName];
-      }
-    }
+    const eventHooks = hooks[eventName];
+    if (!Array.isArray(eventHooks) || eventHooks.length === 0) continue;
+    const kept = eventHooks.filter((hook) => !isClaudeMemWindsurfHook(hook));
+    if (kept.length === 0) delete hooks[eventName];
+    else hooks[eventName] = kept;
   }
 
-  if (Object.keys(config.hooks).length === 0) {
+  if (Object.keys(hooks).length === 0) delete config.hooks;
+  else config.hooks = hooks;
+
+  if (Object.keys(config).length === 0) {
     unlinkSync(WINDSURF_HOOKS_JSON_PATH);
     console.log(`  Removed hooks.json (no hooks remaining)`);
   } else {

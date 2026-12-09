@@ -17,6 +17,9 @@
  * - When the memory hooks cannot work (no plugin root, Bun missing, compile
  *   error, a foreign binary at the launcher path, the launcher not on PATH,
  *   shadowed by another `claude-mem`, or plugin dependencies missing), prints exactly ONE JSON object
+ *   after first running the plugin's Setup dependency installer when its
+ *   declared dependencies are absent (a marketplace update skips Setup), so a
+ *   fresh version folder heals itself instead of warning every session.
  *   `{"systemMessage": "..."}` to stdout. Output that starts with `{` and ends
  *   with `}` is parsed as JSON output, and `systemMessage` is a "Warning
  *   message shown to the user" (same page, "JSON output"). It reaches the user
@@ -40,24 +43,36 @@
  *   runtime-skills.ts that claude-mem reads at runtime), or failed. When
  *   another notice is printed too, both share the one systemMessage, one per
  *   line, so stdout stays a single JSON object.
+ * - Also prints that one object when re-applying
+ *   CLAUDE_MEM_HOOKS_MODULE_DISABLED (hooks-module-selection.ts) changed the
+ *   installed hooks.json, or could not, sharing the one systemMessage the same way.
  * - Never exits non-zero. Diagnostics go to stderr, which for an exit-0 hook
  *   "goes to the debug log only, never the transcript" (same page).
  * - Fast when current: one `claude-mem --version` spawn plus the POSIX rc-file
  *   read and a PATH walk (no spawn), one small JSON read for the auto-update
  *   state (the install-shape checks run only for an attempt whose supervisor
  *   is gone), one settings.json read for the skill selection (the install
- *   checks and the lock run only when a skill is or was disabled), no Bun
- *   lookup and no PowerShell spawn.
+ *   checks and the lock run only when a skill is or was disabled), one
+ *   settings.json and one hooks.json read for the hooks module selection (the
+ *   install checks run only when hooks.json must change), no Bun lookup and no
+ *   PowerShell spawn.
  * - Runs under plain `node`, so it imports only the light launcher modules,
  *   the installer's Bun discovery (tool-path.ts), the data-dir rule
  *   (data-dir.ts), Claude Code's install locations
  *   (claude-code-plugin-paths.ts), the install-shape checks, the
  *   auto-update state file's reader, and the skill selection
  *   (skill-selection.ts, with runtime-skills.ts, settings-document-shape.ts
- *   and atomic-json.ts), never the worker.
+ *   and atomic-json.ts) with the hooks module selection
+ *   (hooks-module-selection.ts), never the worker.
  */
 import { applyConfiguredSkillSelection, skillSelectionFailureMessage } from '../shared/skill-selection.js';
-import { existsSync, readFileSync, realpathSync, writeSync } from 'fs';
+import {
+  applyConfiguredHooksModuleSelection,
+  HOOKS_MODULE_SELECTION_RESTART_NOTICE,
+  hooksModuleSelectionFailureMessage,
+} from '../shared/hooks-module-selection.js';
+import { spawnSync } from 'child_process';
+import { closeSync, existsSync, openSync, readFileSync, realpathSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
 import {
   ensureLauncherOnPath,
@@ -88,6 +103,13 @@ const claudeCodeHookProcessPath = process.env.PATH ?? '';
 const REINSTALL_FIX = 'Fix: run `npx claude-mem install`, then restart Claude Code.';
 const RESTART_FIX = 'Fix: restart Claude Code from a new terminal so it picks up the updated PATH.';
 const MISSING_DEPENDENCIES_LOG_LIMIT = 5;
+// The Setup installer's own `bun install` timeout is 120 s; leave it room to
+// finish and report rather than killing it at its own deadline.
+const DEPENDENCY_SELF_HEAL_TIMEOUT_MS = 130_000;
+// Created before the one self-heal attempt a version folder gets and never
+// removed, so a failing or hanging install blocks session start once, not on
+// every session, and two sessions starting together never run two installs.
+const DEPENDENCY_SELF_HEAL_MARKER = '.dependency-self-heal-attempted';
 
 interface EnsureLauncherFailure {
   reason: string;
@@ -214,8 +236,59 @@ function findMissingPluginDependencies(pluginRoot: string): string[] {
     !existsSync(join(pluginRoot, 'node_modules', ...dependencyName.split('/'), 'package.json')));
 }
 
+/**
+ * Claim this version folder's single self-heal attempt by creating the marker
+ * exclusively. False when an earlier or concurrent session already claimed it,
+ * or when the marker cannot be written (then no install runs, so an unwritable
+ * folder can never retry on every session).
+ */
+function claimDependencySelfHealAttempt(pluginRoot: string): boolean {
+  const markerPath = join(pluginRoot, DEPENDENCY_SELF_HEAL_MARKER);
+  try {
+    closeSync(openSync(markerPath, 'wx'));
+    return true;
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EEXIST') {
+      writeStderrLine(`skipped the plugin dependency self-heal: could not create ${markerPath} (${error instanceof Error ? error.message : String(error)})`);
+    }
+    return false;
+  }
+}
+
+/**
+ * Run the plugin's own Setup dependency installer, the same version-check.js
+ * hook `claude --init` runs. Claude Code's marketplace update writes a fresh
+ * version folder without node_modules and never fires Setup, so the first
+ * SessionStart after the update heals it here. Its stdout is discarded: that
+ * script may print a Codex-shaped JSON hint, and this hook's stdout must stay
+ * one systemMessage or empty. Its stderr carries the install diagnostics to
+ * the hook debug log. A missing script, or an attempt already made in this
+ * version folder, leaves the banner below as the fix.
+ */
+function selfHealPluginDependencies(pluginRoot: string): void {
+  const versionCheckPath = join(pluginRoot, 'scripts', 'version-check.js');
+  if (!existsSync(versionCheckPath)) return;
+  if (!claimDependencySelfHealAttempt(pluginRoot)) return;
+  // No env block: the installer inherits the hook's environment exactly as the
+  // Setup hook gives it to version-check.js, so registry and proxy variables
+  // that `bun install` needs are kept.
+  const result = spawnSync(process.execPath, [versionCheckPath], {
+    cwd: pluginRoot,
+    encoding: 'utf-8',
+    timeout: DEPENDENCY_SELF_HEAL_TIMEOUT_MS,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.error) writeStderrLine(`could not self-heal the plugin dependencies: ${result.error.message}`);
+}
+
 function missingDependenciesFailure(pluginRoot: string): EnsureLauncherFailure | null {
-  const missingDependencies = findMissingPluginDependencies(pluginRoot);
+  let missingDependencies = findMissingPluginDependencies(pluginRoot);
+  if (missingDependencies.length === 0) return null;
+  selfHealPluginDependencies(pluginRoot);
+  missingDependencies = findMissingPluginDependencies(pluginRoot);
   if (missingDependencies.length === 0) return null;
   const listedDependencies = missingDependencies.slice(0, MISSING_DEPENDENCIES_LOG_LIMIT).join(', ');
   const remainingCount = missingDependencies.length - MISSING_DEPENDENCIES_LOG_LIMIT;
@@ -256,6 +329,18 @@ try {
   skillSelectionNotice = skillSelectionFailureMessage(error);
 }
 
+// Same reconciliation for CLAUDE_MEM_HOOKS_MODULE_DISABLED: a marketplace
+// update brings a fresh hooks.json that lists the module again. Claude Code
+// read hooks.json before this hook ran, so a change applies after a restart.
+let hooksModuleSelectionNotice: string | null = null;
+try {
+  if (process.env.CLAUDE_PLUGIN_ROOT && applyConfiguredHooksModuleSelection(process.env.CLAUDE_PLUGIN_ROOT) !== 'unchanged') {
+    hooksModuleSelectionNotice = HOOKS_MODULE_SELECTION_RESTART_NOTICE;
+  }
+} catch (error) {
+  hooksModuleSelectionNotice = hooksModuleSelectionFailureMessage(error);
+}
+
 let failure: EnsureLauncherFailure | null;
 try {
   failure = runEnsureLauncher();
@@ -276,6 +361,6 @@ try {
 }
 if (failure !== null) writeStderrLine(failure.reason);
 const systemMessage = autoUpdateNotice ?? (failure === null ? null : launcherFailureMessage(failure));
-const notices = [systemMessage, skillSelectionNotice].filter(Boolean);
+const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice].filter(Boolean);
 if (notices.length) printUserVisibleSystemMessage(notices.join('\n'));
 process.exit(0);

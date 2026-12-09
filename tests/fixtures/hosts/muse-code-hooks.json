@@ -1,0 +1,112 @@
+{
+  "host": "Muse Code 1.4.25 (macOS)",
+  "source": "Raw stdin and MUSE_* env captured from real Muse Code hooks by a probe script (log-hook.sh) in a scratch workspace",
+  "capturedAt": "2026-11-29",
+  "note": "Real payloads with only these changes: workspace and home paths replaced by /Users/example/..., session/thread/turn/subagent/tool-call ids replaced by fixed placeholders, long last_assistant_message and tool_response texts shortened, file contents replaced by tiny probe text. Each entry is { env, payload } because the adapter reads MUSE_SESSION_ID (always the parent session) and MUSE_THREAD_ID (the current thread; the child thread inside a subagent). transcript_path is always null.",
+  "payloads": {
+    "SessionStartStartup": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"SessionStart","source":"startup","session_id":"00000000-0000-4000-8000-000000000001","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "SessionStartCompact": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"SessionStart","source":"compact","session_id":"00000000-0000-4000-8000-000000000001","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "UserPromptSubmit": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"UserPromptSubmit","prompt":"Read notes.txt and tell me the marker.","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseReadRelative": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"read_file","tool_input":{"path":"notes.txt"},"tool_use_id":"call_00000000000000000000000000000001","tool_response":"Read text file `notes.txt`.\n1|line one\n2|line two marker\n3|line three","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseReadRange": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"read_file","tool_input":{"path":"notes.txt","offset":2,"limit":1},"tool_use_id":"call_00000000000000000000000000000002","tool_response":"Read text file `notes.txt`.\n(1 line(s) above)\n2|line two marker\n(more lines below)","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseReadAbsolute": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"read_file","tool_input":{"path":"/Users/example/projects/outside/other.txt"},"tool_use_id":"call_00000000000000000000000000000003","tool_response":"Read text file `/Users/example/projects/outside/other.txt`.\n1|outside file","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseFailureRead": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUseFailure","tool_name":"read_file","tool_input":{"path":"missing-file.txt"},"tool_use_id":"call_00000000000000000000000000000004","error":"tool failed: No such file or directory (os error 2); requested relative path \"missing-file.txt\"; resolved candidate \"/Users/example/projects/muse-test-project/missing-file.txt\"; Active Workspace Root \"/Users/example/projects/muse-test-project\". Relative paths resolve from the Active Workspace Root.","is_interrupt":false,"duration_ms":7,"session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PreToolUseReadRelative": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PreToolUse","tool_name":"read_file","tool_input":{"path":"src/big.ts"},"tool_use_id":"call_00000000000000000000000000000011","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PreToolUseReadTilde": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PreToolUse","tool_name":"read_file","tool_input":{"path":"~/.zshrc"},"tool_use_id":"call_00000000000000000000000000000005","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseBash": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"bash","tool_input":{"command":"ls -1 *.txt; echo \"---\"; cat a.txt","description":"List txt files and show a.txt","workdir":"/Users/example/projects/muse-test-project"},"tool_use_id":"call_00000000000000000000000000000006","tool_response":"{\n  \"chunk_id\": \"exec-1-1\",\n  \"command\": \"ls -1 *.txt; echo \\\"---\\\"; cat a.txt\",\n  \"description\": \"List txt files and show a.txt\",\n  \"exit_code\": 0,\n  \"terminal_status\": \"completed\",\n  \"output\": \"a.txt\\nnotes.txt\\n---\\ntwo\",\n  \"original_output_bytes\": 23,\n  \"original_output_tokens\": 6,\n  \"truncated\": false\n}","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-wonder-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseWrite": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"write_file","tool_input":{"path":"a.txt","content":"one"},"tool_use_id":"call_00000000000000000000000000000007","tool_response":{"filePath":"/Users/example/projects/muse-test-project/a.txt","structuredPatch":[{"oldStart":1,"oldLines":0,"newStart":1,"newLines":1,"lines":["+one"]}]},"session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-wonder-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseEdit": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"edit_file","tool_input":{"path":"a.txt","find":"one","replace":"two"},"tool_use_id":"call_00000000000000000000000000000008","tool_response":{"filePath":"/Users/example/projects/muse-test-project/a.txt","structuredPatch":[{"oldStart":1,"oldLines":1,"newStart":1,"newLines":1,"lines":["-one","+two"]}]},"session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-wonder-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseSearch": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"search","tool_input":{"pattern":"^","glob":["**/*.txt"],"output_mode":"files_with_matches"},"tool_use_id":"call_00000000000000000000000000000009","tool_response":"","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-wonder-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseWebFetch": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"web_fetch","tool_input":{"url":"https://example.com"},"tool_use_id":"call_00000000000000000000000000000010","tool_response":"Example Domain\n\nThis domain is for use in documentation examples without needing permission.\n\nSource: https://example.com/\nStatus: 200 OK\nContent-Type: text/html; charset=utf-8\nTruncated: false","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-wonder-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseMcpSearch": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"mcp__claude_mem__search","tool_input":{"query":"test"},"tool_use_id":"call_00000000000000000000000000000011","tool_response":"Found 1 result(s) matching \"test\" (1 obs, 0 sessions, 0 prompts)\n\n**~/projects/muse-test-project/notes.txt**\n| ID | Time | T | Title | Read |\n|----|------|---|-------|------|\n| #1 | 10:16 AM | ○ | Probe project notes.txt read | ~264 |\n","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PreToolUseReminder": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000003" },
+      "payload": {"hook_event_name":"PreToolUse","tool_name":"submit_reminder_decision","tool_input":{"decision":"none","next_step":null,"reason":"All explicit deliverables present."},"tool_use_id":"call_00000000000000000000000000000012","session_id":"00000000-0000-4000-8000-000000000003","turn_id":"00000000-0000-4000-8000-000000000003","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseReminder": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000003" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"submit_reminder_decision","tool_input":{"decision":"none","next_step":null,"reason":"All explicit deliverables present."},"tool_use_id":"call_00000000000000000000000000000012","tool_response":"reminder decision recorded","session_id":"00000000-0000-4000-8000-000000000003","turn_id":"00000000-0000-4000-8000-000000000003","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseSubagentRead": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000002" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"read_file","tool_input":{"path":"notes.txt"},"tool_use_id":"call_00000000000000000000000000000013","tool_response":"Read text file `notes.txt`.\n1|alpha\n2|subagent marker 7f3e\n3|gamma","session_id":"00000000-0000-4000-8000-000000000002","turn_id":"00000000-0000-4000-8000-000000000002","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseSubagentSpawn": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"subagent_spawn","tool_input":{"command_id":"probe-read-notes-001","objective":"Use your read_file tool to read the file notes.txt in the workspace and report the marker line exactly as it appears.","role":"reader","task_name":"read notes marker"},"tool_use_id":"call_00000000000000000000000000000014","tool_response":"{\"status\":\"accepted\",\"subagent_id\":\"00000000-0000-4000-8000-000000000004\",\"work_id\":\"work.v2.native_subagent.sha256.0000000000000000000000000000000000000000000000000000000000000000\",\"agent_path\":\"main/read notes marker/1\",\"task_ref\":\"task/00000000-0000-4000-8000-000000000005#0\"}","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "PostToolUseSubagentWait": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"PostToolUse","tool_name":"subagent_wait","tool_input":{"command_id":"probe-wait-notes-001","subagent_id":"00000000-0000-4000-8000-000000000004","timeout_ms":60000,"wait_for":"result_ready"},"tool_use_id":"call_00000000000000000000000000000015","tool_response":"{\"status\":\"ready\",\"subagent_id\":\"00000000-0000-4000-8000-000000000004\",\"task_ref\":\"task/00000000-0000-4000-8000-000000000005#5\",\"summary\":\"subagent marker 7f3e\",\"workspace\":{\"placement\":\"shared\",\"setup\":\"active\",\"parent_changes\":\"not_recorded\"},\"evidence_refs\":[\"/Users/example/.local/share/muse/sessions/2026/11/29/00000000-0000-4000-8000-000000000001/subagent/00000000-0000-4000-8000-000000000002/session.jsonl\"]}","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "SubagentStartUser": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000002" },
+      "payload": {"hook_event_name":"SubagentStart","subagent_id":"00000000-0000-4000-8000-000000000004","child_session_id":"00000000-0000-4000-8000-000000000002","session_id":"00000000-0000-4000-8000-000000000002","turn_id":"00000000-0000-4000-8000-000000000002","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "SubagentStopUser": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000002" },
+      "payload": {"hook_event_name":"SubagentStop","subagent_id":"00000000-0000-4000-8000-000000000004","child_session_id":"00000000-0000-4000-8000-000000000002","stop_hook_active":false,"last_assistant_message":"subagent marker 7f3e","session_id":"00000000-0000-4000-8000-000000000002","turn_id":"00000000-0000-4000-8000-000000000002","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "SubagentStartReminder": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000003" },
+      "payload": {"hook_event_name":"SubagentStart","subagent_id":"goal-reminder","child_session_id":"00000000-0000-4000-8000-000000000003","session_id":"00000000-0000-4000-8000-000000000003","turn_id":"00000000-0000-4000-8000-000000000003","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "SubagentStopReminder": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000003" },
+      "payload": {"hook_event_name":"SubagentStop","subagent_id":"goal-reminder","child_session_id":"00000000-0000-4000-8000-000000000003","stop_hook_active":false,"last_assistant_message":null,"session_id":"00000000-0000-4000-8000-000000000003","turn_id":"00000000-0000-4000-8000-000000000003","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "Stop": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"Marker from [notes.txt](/Users/example/projects/muse-test-project/notes.txt): `line two marker`","session_id":"00000000-0000-4000-8000-000000000001","turn_id":"00000000-0000-4000-8000-0000000000a1","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    },
+    "SessionEnd": {
+      "env": { "MUSE_SESSION_ID": "00000000-0000-4000-8000-000000000001", "MUSE_THREAD_ID": "00000000-0000-4000-8000-000000000001" },
+      "payload": {"hook_event_name":"SessionEnd","reason":"other","session_id":"00000000-0000-4000-8000-000000000001","cwd":"/Users/example/projects/muse-test-project","transcript_path":null,"model":"muse-ember-1.0","permission_mode":"default","model_provider":"meta"}
+    }
+  }
+}

@@ -4,6 +4,7 @@ import type { ObservationSearchResult } from '../../sqlite/types.js';
 import type { SessionStore } from '../../sqlite/SessionStore.js';
 import type { SearchOrchestrator } from '../search/SearchOrchestrator.js';
 import { parseStringListField } from '../../sync/string-list-field.js';
+import { epochMs } from '../../../shared/epoch-ms.js';
 import { CorpusRenderer } from './CorpusRenderer.js';
 import { CorpusStore } from './CorpusStore.js';
 import type { CorpusFile, CorpusFilter, CorpusObservation, CorpusStats } from './types.js';
@@ -136,8 +137,11 @@ export class CorpusBuilder {
     for (const obs of observations) {
       typeBreakdown[obs.type] = (typeBreakdown[obs.type] || 0) + 1;
 
-      if (obs.created_at_epoch < earliestEpoch) earliestEpoch = obs.created_at_epoch;
-      if (obs.created_at_epoch > latestEpoch) latestEpoch = obs.created_at_epoch;
+      // Legacy rows may hold seconds (see shared/epoch-ms.ts); raw, one would
+      // drag the earliest bound back to 1970 and drop out of the latest max.
+      const epoch = epochMs(obs.created_at_epoch);
+      if (epoch < earliestEpoch) earliestEpoch = epoch;
+      if (epoch > latestEpoch) latestEpoch = epoch;
     }
 
     const earliest = observations.length > 0

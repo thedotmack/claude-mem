@@ -6,11 +6,32 @@ import {
   extractLastAssistantModel,
   extractLastAssistantModelFromJsonl,
   extractLastAssistantTurn,
+  extractLastMessageFromJsonl,
 } from '../../src/shared/transcript-parser.js';
 
 function claudeCodeLine(type: string, message: Record<string, unknown>): string {
   return JSON.stringify({ type, message });
 }
+
+describe('non-object JSONL lines', () => {
+  const content = [
+    claudeCodeLine('assistant', { role: 'assistant', model: 'claude-old-model', content: 'first answer' }),
+    claudeCodeLine('assistant', { role: 'assistant', model: 'claude-fable-5-1', content: 'last answer' }),
+    'null',
+    '[]',
+    '"text"',
+    '42',
+    'true',
+  ].join('\n');
+
+  it('finds the last assistant text', () => {
+    expect(extractLastMessageFromJsonl(content, 'assistant', false)).toBe('last answer');
+  });
+
+  it('finds the last assistant model', () => {
+    expect(extractLastAssistantModelFromJsonl(content)).toBe('claude-fable-5-1');
+  });
+});
 
 describe('extractLastAssistantModelFromJsonl', () => {
   it('returns the model of the last assistant line (Claude Code `type` form)', () => {

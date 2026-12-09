@@ -854,8 +854,8 @@ describe('observation media feeds (phase 6)', () => {
     const batch = await call(handlers.get('/api/observations/batch')!, { body: { ids: [id] } });
     for (const row of [paged.items[0], byId, batch[0], sse[0]]) expect('media' in row).toBe(false);
     expect(Object.keys(paged.items[0]).sort()).toEqual([
-      'concepts', 'content_session_id', 'created_at', 'created_at_epoch', 'facts', 'files_modified', 'files_read', 'id',
-      'memory_session_id', 'merged_into_project', 'narrative', 'platform_source', 'project', 'prompt_number', 'subtitle', 'text', 'title', 'type',
+      'concepts', 'content_session_id', 'created_at', 'created_at_epoch', 'facts', 'files_modified', 'files_read', 'hasToolError', 'id',
+      'memory_session_id', 'merged_into_project', 'narrative', 'platform_source', 'project', 'prompt_number', 'subtitle', 'text', 'title', 'type', 'validationIssueCount',
     ]);
   });
 

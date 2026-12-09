@@ -16,9 +16,10 @@ import { buildKeyPool } from '../../shared/api-key-pool.js';
 import { getCredential } from '../../shared/EnvManager.js';
 import { isCmemGatewayUrl, isKeyAllowedForEndpoint } from '../../shared/cmem-gateway.js';
 import { isOpenRouterApiUrl, resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-base-url.js';
+import { resolveEffectiveOpenRouterBaseUrl } from '../../shared/openrouter-endpoint.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
-import { applyDecisions, groupIdFor, groupingInput, LEDGER_DIR, placeholderTitleFromAsk, readCandidates, readLedger, writeJsonAtomic } from './request-groups.mjs';
+import { applyDecisions, groupIdFor, groupingInput, LEDGER_DIR, placeholderTitleFromAsk, readCandidates, readHashOf, readLedger, writeJsonAtomic } from './request-groups.mjs';
 
 const DAY_MS = 86400000;
 const iso = (epoch) => new Date(epoch).toISOString();
@@ -174,10 +175,10 @@ export function jevClient({ url, apiKey, model = null, fetchImpl = fetch }) {
 /** The Jev client this install can use, from the worker's own provider settings: the CMEM Pro gateway
  * (`<base>/decisions` with the cm_pro_ key) or openrouter.ai (the Decisions API with the user's key),
  * with the gateway/key lock every provider applies. Any other provider or endpoint: null, no judge. */
-export function jevClientFromSettings(settings, { credential = (name) => getCredential(name), fetchImpl } = {}) {
+export function jevClientFromSettings(settings, { credential = (name) => getCredential(name), fetchImpl, persistedBaseUrl, env } = {}) {
   if (settings?.CLAUDE_MEM_PROVIDER !== 'openrouter') return null;
   const apiKey = String(settings.CLAUDE_MEM_OPENROUTER_API_KEY ?? '').trim() || credential('OPENROUTER_API_KEY') || '';
-  const base = String(settings.CLAUDE_MEM_OPENROUTER_BASE_URL ?? '').trim();
+  const base = resolveEffectiveOpenRouterBaseUrl(persistedBaseUrl ?? '', settings.CLAUDE_MEM_OPENROUTER_BASE_URL, env);
   if (isCmemGatewayUrl(base)) {
     // The gateway key is account-delivered: never a pool key, as the provider's own config holds.
     const url = `${base.replace(/\/+$/, '')}/decisions`;
@@ -192,7 +193,10 @@ export function jevClientFromSettings(settings, { credential = (name) => getCred
 }
 
 export function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
-  const client = jevClientFromSettings(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }));
+  const client = jevClientFromSettings(
+    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
+    { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
+  );
   return client ? jevJudge(client) : null;
 }
 
@@ -228,7 +232,9 @@ export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null,
   const skip = new Set();
   const routed = [], unplaced = [];
   let working = ledger.groups;
-  const persist = () => { if (apply) writeJsonAtomic(join(dir, 'request-groups.json'), working); };
+  // The hash of the request-groups.json `working` was read from: a shared write refuses it once another writer replaced that file.
+  let readHash = readHashOf(ledger, 'request-groups.json');
+  const persist = () => { if (apply) writeJsonAtomic(join(dir, 'request-groups.json'), working, { readHash }); };
   for (;;) {
     const input = groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
     if (!input.conversations.length) break;
@@ -261,9 +267,14 @@ export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null,
       }
       // Applied runs re-read the ledger before each write: the owner may have answered a suggestion (or
       // another run decided this conversation) while the judge was awaited, and that answer must survive.
-      // Between this read and persist() nothing is awaited, so no other write can land in between.
+      // Nothing is awaited between this read and persist(), but another process (the worker, a CLI) can still
+      // write the file in between. With shared state on, persist() passes this read's hash and the shared write
+      // refuses the decision when the file changed since; running the judge again re-reads and decides again.
+      // With shared state off there is no such check: a write landing in that window is overwritten.
       if (apply) {
-        working = readLedger(dir).groups;
+        const current = readLedger(dir);
+        working = current.groups;
+        readHash = readHashOf(current, 'request-groups.json');
         if (working.conversations[key] || working.ignored?.[key]) { skip.add(key); continue; }
       }
       // The request picked, as the ledger holds it now: an owner Join meanwhile may have moved it into another

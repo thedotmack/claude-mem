@@ -6,6 +6,7 @@ import path from 'path';
 import type { AutoUpdateApplyDeps } from '../../../src/services/auto-update/auto-update-apply.js';
 import {
   AUTO_UPDATE_APPLY_COMMAND,
+  AUTO_UPDATE_HOP_EXIT_BUDGET_MS,
   AutoUpdateApplyUsageError,
   FORBID_REAL_AUTO_UPDATE_ENV,
   autoUpdateApplyArgv,
@@ -38,7 +39,7 @@ import { AUTO_UPDATE_SUPERVISOR_DEADLINE_MS, WORKER_PID_CAPTURE_TIMEOUT_MS } fro
 import { autoUpdateStatePath, defaultAutoUpdateState, type AutoUpdateState } from '../../../src/services/auto-update/auto-update-state.js';
 import { LATEST_SCHEMA_VERSION } from '../../../src/services/sqlite/connection.js';
 import type { PidInfo } from '../../../src/supervisor/process-registry.js';
-import { spawnDaemon } from '../../../src/services/infrastructure/ProcessManager.js';
+import { getPlatformTimeout, spawnDaemon, WORKER_BOOT_PROBE_TIMEOUT_MS } from '../../../src/services/infrastructure/ProcessManager.js';
 import { Server, type ServerOptions } from '../../../src/services/server/Server.js';
 import { InitPhaseTracker } from '../../../src/services/server/init-phase.js';
 import { INSTALL_RUN_BY_AUTO_UPDATE_ENV, withoutNpmSettingsFromAutoUpdateNpxFlags } from '../../../src/shared/auto-update-install-run.js';
@@ -903,6 +904,12 @@ describe('launchAutoUpdateSupervisor (the worker\'s side)', () => {
   it('records the supervisor deadline gate 3 uses, as this worker computes it', () => {
     expect(autoUpdateLaunchDeps({ scriptPath: '/never/run/worker-service.cjs' }).supervisorDeadlineMs).toBe(AUTO_UPDATE_SUPERVISOR_DEADLINE_MS);
   });
+
+  it('gives the detached hop its own 15 s base exit budget, above the boot probe budget', () => {
+    expect(AUTO_UPDATE_HOP_EXIT_BUDGET_MS).toBe(getPlatformTimeout(15_000));
+    expect(AUTO_UPDATE_HOP_EXIT_BUDGET_MS).toBeGreaterThan(getPlatformTimeout(WORKER_BOOT_PROBE_TIMEOUT_MS));
+    expect(autoUpdateLaunchDeps({ scriptPath: '/never/run/worker-service.cjs' }).hopExitBudgetMs).toBe(AUTO_UPDATE_HOP_EXIT_BUDGET_MS);
+  });
 });
 
 describe('runAutoUpdateApplyCommand', () => {
@@ -931,6 +938,44 @@ describe('runAutoUpdateApplyCommand', () => {
     expect(harness.calls).toEqual([`start-supervisor ${JSON.stringify(attempt)}`]);
     expect(harness.unrefs()).toBe(1);
   });
+
+  it('records hop milestones in the attempt log before the supervisor spawn', async () => {
+    const logPath = freshLogPath();
+    const launcher = new URL('../../../src/services/auto-update/auto-update-launch.ts', import.meta.url).href;
+    const hop = await startDetachedAutoUpdateProcess(process.execPath, ['-e', `
+      import assert from 'node:assert/strict';
+      import { EventEmitter } from 'node:events';
+      import { readFileSync } from 'node:fs';
+      import { runAutoUpdateApplyCommand, startDetachedAutoUpdateProcess } from ${JSON.stringify(launcher)};
+
+      const logPath = ${JSON.stringify(logPath)};
+      const readLog = () => readFileSync(logPath, 'utf8');
+      process.exit(await runAutoUpdateApplyCommand(${JSON.stringify(hopArgs)}, {
+        startSupervisor: (_attempt, beforeSpawn) => {
+          assert.match(readLog(), /Auto-update hop started/);
+          assert.doesNotMatch(readLog(), /Auto-update hop is spawning the supervisor/);
+          return startDetachedAutoUpdateProcess(process.execPath, [], {
+            logPath, beforeSpawn, env: {}, cwd: process.cwd(),
+            spawnImplementation: () => {
+              assert.match(readLog(), /Auto-update hop is spawning the supervisor/);
+              const child = Object.assign(new EventEmitter(), { pid: process.pid, unref() {} });
+              queueMicrotask(() => child.emit('spawn'));
+              return child;
+            },
+          });
+        },
+        buildApplyDeps: () => { throw new Error('unexpected supervisor code'); },
+        flushTelemetry: () => { throw new Error('unexpected telemetry'); },
+      }));
+    `], { logPath, env: { ...process.env }, cwd: runDirectory });
+    const exit = await hop.exited;
+
+    expect(readFileSync(logPath, 'utf8').trim().split('\n')).toEqual([
+      expect.stringMatching(/^\[auto-update .*\] Auto-update hop started$/),
+      expect.stringMatching(/^\[auto-update .*\] Auto-update hop is spawning the supervisor$/),
+    ]);
+    expect(exit).toEqual({ exitCode: 0, signal: null });
+  }, REAL_PROCESS_TEST_TIMEOUT_MS);
 
   it('as the hop: exits 1 when the supervisor cannot be started', async () => {
     const logs = silenceLogger();

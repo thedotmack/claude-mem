@@ -6,11 +6,13 @@ import type { EventHandler, NormalizedHookInput, HookResult } from '../types.js'
 import { spoolHookEvent } from '../spool-hook-event.js';
 import { logger } from '../../utils/logger.js';
 import { redactForLog } from '../../utils/redaction.js';
+import { stripMemoryTags } from '../../utils/tag-stripping.js';
 import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-observation.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
+import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 import { resolveRuntimeContext, logServerFallback } from '../../services/hooks/runtime-selector.js';
 import { isServerClientError, type ServerRecordEventRequest } from '../../services/hooks/server-client.js';
@@ -63,7 +65,11 @@ export const observationHandler: EventHandler = {
     }
 
     // A Bash command line or URL can carry a secret; logs get the redacted form.
-    const toolStr = redactForLog(logger.formatTool(toolName, scanMediaFields(toolInput, undefined, 'disabled').toolInput));
+    // Redact before stripping so a tag inside a secret cannot join its two
+    // halves and defeat the boundary-sensitive patterns.
+    const toolStr = stripMemoryTags(
+      redactForLog(logger.formatTool(toolName, scanMediaFields(toolInput, undefined, 'disabled').toolInput)),
+    );
 
     logger.dataIn('HOOK', `PostToolUse: ${toolStr}`, {});
 
@@ -105,6 +111,11 @@ export const observationHandler: EventHandler = {
       // CLAUDE_MEM_SKIP_TOOLS applies in worker runtime, so apply it here.
       if (isToolSkipped(toolName, loadFromFileOnce().CLAUDE_MEM_SKIP_TOOLS, input.nativeToolName)) {
         logger.debug('HOOK', 'Server runtime: tool excluded by CLAUDE_MEM_SKIP_TOOLS', { toolName });
+        return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
+      }
+      // CLAUDE_MEM_SKIP_BASH_PATTERNS is applied there too, for the same reason.
+      if (isShellCommandSkipped(toolName, toolInput, loadFromFileOnce())) {
+        logger.debug('HOOK', 'Server runtime: command excluded by CLAUDE_MEM_SKIP_BASH_PATTERNS', { toolName });
         return { continue: true, suppressOutput: true, exitCode: HOOK_EXIT_CODES.SUCCESS };
       }
       const event: ServerRecordEventRequest = {

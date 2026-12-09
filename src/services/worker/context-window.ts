@@ -1,3 +1,5 @@
+import { MIN_CONTEXT_WINDOW_TOKENS, OBSERVER_MAX_OUTPUT_TOKENS_BOUNDS } from '../../shared/settings-schema.js';
+export { MIN_CONTEXT_WINDOW_TOKENS, OBSERVER_MAX_OUTPUT_TOKENS_BOUNDS } from '../../shared/settings-schema.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { isOpenRouterApiUrl } from '../../shared/openrouter-base-url.js';
@@ -48,14 +50,6 @@ const FETCH_TIMEOUT_MS = 3_000;
  * window as 131,072 retires generations early rather than overflowing.
  */
 export const FALLBACK_CONTEXT_WINDOW_TOKENS = 131_072;
-
-/**
- * Floor for the CLAUDE_MEM_OBSERVER_CONTEXT_WINDOW override. Prompt
- * scaffolding alone is on the order of 1k tokens, so below this no budget
- * produces a request that fits (PR #3516 review); a smaller override is a
- * misconfiguration and is clamped up with a warning.
- */
-export const MIN_CONTEXT_WINDOW_TOKENS = 8_192;
 
 /**
  * Gemini has no models catalogue. All five allowlisted models are Flash-family
@@ -151,11 +145,10 @@ function toCatalogModel(raw: unknown): OpenRouterCatalogModel | null {
 }
 
 /**
- * The catalogue is fetched at most once per TTL window (idiom:
- * telemetry.ts consentCache) and cached whole, so one fetch serves every
- * context-window lookup and every image-capability qualification in the
- * window. A failed fetch is negative-cached for CATALOGUE_FAILURE_TTL_MS,
- * then retried.
+ * The catalogue is fetched at most once per TTL window and cached whole, so
+ * one fetch serves every context-window lookup and every image-capability
+ * qualification in the window. A failed fetch is negative-cached for
+ * CATALOGUE_FAILURE_TTL_MS, then retried.
  */
 const CATALOGUE_CACHE_TTL_MS = 60 * 60 * 1000;
 let catalogueCache: { value: OpenRouterCatalog; expiresAt: number } | null = null;
@@ -370,9 +363,6 @@ export function condenseInputMaxTokens(contextWindowTokens: number | undefined):
  * budget is not billed; a reply that hits it is reported (ResponseProcessor).
  */
 export const DEFAULT_OBSERVER_MAX_OUTPUT_TOKENS = 4096;
-
-/** Fewer cannot hold an observation or a summary; more is a typo. */
-export const OBSERVER_MAX_OUTPUT_TOKENS_BOUNDS = { min: 256, max: 1_000_000 } as const;
 
 /**
  * The output-token cap every HTTP observer request sends (#3868): OpenRouter's

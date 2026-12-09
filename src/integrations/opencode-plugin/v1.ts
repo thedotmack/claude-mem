@@ -43,8 +43,8 @@ export interface ToolExecuteAfterOutput {
 
 export interface ChatMessageInput {
   // OpenCode passes the host's selected model on the chat.message input. Only
-  // `modelID` is endpoint-ready; `providerID/modelID` is a display key, not an
-  // inference endpoint model name, so it must never be forwarded as one.
+  // `modelID` is endpoint-ready; `providerID` is the map key for the session's
+  // endpoints, never an inference model name and never concatenated into one.
   sessionID?: string;
   model?: { providerID?: string; modelID?: string };
 }
@@ -109,14 +109,19 @@ export function createV1Hooks(ctx: OpenCodePluginContextV1) {
       if (output.message?.role === "user") {
         const promptText = textOfParts(output.parts).trim();
         if (promptText) {
-          // Read the model from this prompt's own hook input; no cache, no
-          // system.transform handler. An absent or unreadable model must not
-          // fail the prompt, so forward it only as a non-empty string and let
-          // core omit the key (the worker's global fallback applies).
+          // Read the model and provider from this prompt's own hook input; no
+          // cache, no system.transform handler. An absent or unreadable model
+          // must not fail the prompt, so forward it only as a non-empty string
+          // and let core omit the key (the worker's global fallback applies).
           const modelID = input.model?.modelID;
           const observerModel =
             typeof modelID === "string" && modelID.trim() ? modelID : undefined;
-          await core.captureUserPrompt(sessionID, promptText, observerModel);
+          // The provider id rides beside the model, never concatenated into it:
+          // it selects a map entry in the session's endpoints, not a model name.
+          const providerID = input.model?.providerID;
+          const observerProvider =
+            typeof providerID === "string" && providerID.trim() ? providerID.trim() : undefined;
+          await core.captureUserPrompt(sessionID, promptText, observerModel, observerProvider);
           core.primeSemanticContext(sessionID, promptText);
         } else {
           core.forgetSemanticContext(sessionID);

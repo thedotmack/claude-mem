@@ -17,7 +17,7 @@ type Handler = (req: Request, res: Response) => void;
 let store: SessionStore;
 let search: SessionSearch;
 
-function seedObservation(memorySessionId: string, project: string, title: string, mergedInto: string | null = null): void {
+function seedObservation(memorySessionId: string, project: string, title: string, mergedInto: string | null = null, epoch?: number): void {
   const sessionDbId = store.createSDKSession(`content-${memorySessionId}`, project, `prompt about ${title}`);
   store.ensureMemorySessionIdRegistered(sessionDbId, memorySessionId);
   store.storeObservation(memorySessionId, project, {
@@ -29,7 +29,7 @@ function seedObservation(memorySessionId: string, project: string, title: string
     concepts: [],
     files_read: ['src/app.ts'],
     files_modified: [],
-  }, 1);
+  }, 1, 0, epoch);
   if (mergedInto) {
     store.db.prepare('UPDATE observations SET merged_into_project = ? WHERE memory_session_id = ?').run(mergedInto, memorySessionId);
   }
@@ -137,5 +137,48 @@ describe('GET /api/search/by-file scoped by a projects list', () => {
 
     expect(status).toBe(400);
     expect(body.code).toBe('INVALID_PROJECTS');
+  });
+});
+
+describe('GET /api/search/by-file folder flag', () => {
+  for (const backend of ['sqlite', 'hybrid']) {
+    it(`treats explicit false as a file lookup with ${backend}`, async () => {
+      const handler = byFileHandler(backend === 'hybrid' ? fakeChromaSync() : null);
+      const query = { filePath: 'src/app.ts', project: 'other', orderBy: 'date_desc' };
+      const lookup = async (options: Record<string, unknown>) => {
+        const result = await requestByFile(handler, options);
+        expect(result.status).toBe(200);
+        return titlesIn(result.body);
+      };
+      expect(await lookup(query)).toEqual(['UNRELATED_RECORD']);
+      expect(await lookup({ ...query, isFolder: 'false' })).toEqual(['UNRELATED_RECORD']);
+      expect(await lookup({ ...query, filePath: 'src', isFolder: 'true' })).toEqual(['UNRELATED_RECORD']);
+      expect(await lookup({ ...query, isFolder: 'true' })).toEqual([]);
+    });
+  }
+});
+
+describe('GET /api/search/by-file date order', () => {
+  it.each(['date_asc', 'date_desc', undefined])('orders dates and rows for orderBy=%s', async (orderBy) => {
+    const project = 'ordered-project';
+    const firstDay = Date.UTC(2026, 0, 1, 12);
+    seedObservation('mem-first', project, 'First', null, firstDay);
+    seedObservation('mem-last', project, 'Last', null, Date.UTC(2026, 0, 2, 12));
+    store.storeSummary('mem-first', project, {
+      request: 'Middle',
+      investigated: '',
+      learned: '',
+      completed: '',
+      next_steps: '',
+      notes: null,
+      files_read: ['src/app.ts'],
+    }, 1, 0, firstDay + 1);
+
+    const query = { filePath: 'src/app.ts', project, ...(orderBy === undefined ? {} : { orderBy }) };
+    const { status, body } = await requestByFile(byFileHandler(null), query);
+    expect(status).toBe(200);
+    const text: string = body.content[0].text;
+    const ascending = ['OBS First', 'SESSION Middle', 'OBS Last'];
+    expect(text.match(/^(?:OBS|SESSION) .+$/gm)).toEqual(orderBy === 'date_asc' ? ascending : ascending.reverse());
   });
 });

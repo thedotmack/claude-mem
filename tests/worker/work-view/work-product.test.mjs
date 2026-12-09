@@ -33,6 +33,28 @@ test('gh pr create reads the title from --title=, -t, unquoted values, and escap
   assert.equal(titleOf('gh pr create -t Fix -b x'), 'Fix');
 });
 
+test('a PR title and branches that still hold shell variables are kept as recorded, so saved checks keep their fingerprint (design pass Phase 9)', () => {
+  // The record keeps a command before the shell filled in $t, $head and $b. My Work names such a PR by its number and
+  // leaves such a branch out where it shows them (src/ui/my-work/src/lib/deliverables.ts); the worker changes nothing,
+  // because a request's products are hashed into its review fingerprint (sourceProductHash here, and the same title,
+  // branch and url in shared-reviews.mjs productMeaning). A changed product would uncheck every saved check on it.
+  const bash = (id, command, response) => call({ id, tool_name: 'Bash', tool_input: JSON.stringify({ command }), tool_response: JSON.stringify(response), created_at_epoch: 100 + id });
+  const sessions = [{ id: 7, platform_source: 'claude', content_session_id: 'c-7', memory_session_id: 'm-7', user_prompt: 'Rehost the fix.', started_at_epoch: 1 }];
+  const agents = [{ id: 'a7', label: 'Claude Code', sessionId: 7, work: [{ id: 7, title: 'work', kind: 'work-state', listId: 'l7', listName: 'l', project: 'p', lastUpdateEpoch: 5 }] }];
+  const productCalls = [
+    bash(1, 't="Rehost the fix"; gh pr create --title "$t (rehost #6241)" --body x', { stdout: 'https://github.com/o/r/pull/6242\n' }),
+    bash(2, 'git push origin HEAD:$head', { stdout: '', stderr: '' }),
+    bash(3, 'git checkout -b $b', { stdout: '', stderr: "Switched to a new branch 'feature-x'\n" }),
+  ];
+  const [request] = buildHumanRequests({ agents }, { sessions, prompts: [], productCalls }).humanRequests;
+  assert.deepEqual(request.workProduct.map(({ kind, title, branch }) => ({ kind, title, branch })), [
+    { kind: 'branch', title: '$head', branch: '$head' },
+    { kind: 'pull-request', title: '$t (rehost #6241)', branch: undefined },
+  ]);
+  // This same input run through request-projection.mjs and work-product.mjs at 580a04e17, the commit before Phase 9.
+  assert.equal(request.sourceProductHash, 'ee7581633d580c9553a853ec3284c85c6ed7cf4db6bc5df1689b0a7efc85cd4b');
+});
+
 test('observers record only human-facing files, with their position in the list', () => {
   const products = productsFromObservation({ id: 9, files_modified: JSON.stringify(['/w/src/app.ts', '/w/design/pass-01.png', '/w/report.html']), created_at_epoch: 50 });
   assert.deepEqual(products.map((product) => [product.kind, product.title, product.sourceRef.index]), [['image', 'pass-01.png', 1], ['page', 'report.html', 2]]);
@@ -54,6 +76,15 @@ test('several work products with titles arrive as one JSON string field', () => 
   const products = productsFromFields({ work_product: JSON.stringify([{ title: 'Q4 deck', url: 'https://docs.google.com/presentation/d/1' }, { path: '/w/out/hero.png' }]) });
   assert.deepEqual(products.map((product) => [product.kind, product.title]), [['link', 'Q4 deck'], ['image', 'hero.png']]);
   assert.deepEqual(productsFromFields({ work_product: '/w/out/report.pdf' }).map((product) => product.title), ['report.pdf']);
+});
+
+test('a long title is cut by whole code points, so an emoji at the boundary survives', () => {
+  // 138 ASCII characters put an astral one across index 138–139, where a
+  // 139-unit cut lands inside its surrogate pair.
+  const title = `${'a'.repeat(138)}😀${'b'.repeat(10)}`;
+  const [product] = productsFromFields({ work_product: JSON.stringify([{ title, path: '/w/out/hero.png' }]) });
+  assert.equal(product.title, `${'a'.repeat(138)}😀…`);
+  assert.doesNotMatch(product.title, /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
 });
 
 test('local paths are absolute for the platform, with no .. part', () => {

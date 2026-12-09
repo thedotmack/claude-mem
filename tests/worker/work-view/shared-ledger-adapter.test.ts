@@ -39,8 +39,8 @@ function groups(...ids: string[]) {
 }
 const state = (f: ReturnType<typeof fixture>) => readSharedRecords(f.store.db, { deviceId: f.deviceId, validateValue: isSharedProjectionValue });
 const count = (f: ReturnType<typeof fixture>) => (f.store.db.query('SELECT COUNT(*) AS count FROM work_state_entries').get() as { count: number }).count;
-function replicate(from: ReturnType<typeof fixture>, to: ReturnType<typeof fixture>) {
-  const rows = from.store.db.query('SELECT * FROM work_state_entries WHERE origin_device_id IS NULL ORDER BY id').all() as any[];
+function replicate(from: ReturnType<typeof fixture>, to: ReturnType<typeof fixture>, throughId = Number.MAX_SAFE_INTEGER) {
+  const rows = from.store.db.query('SELECT * FROM work_state_entries WHERE origin_device_id IS NULL AND id <= ? ORDER BY id').all(throughId) as any[];
   const apply = new SyncApply(to.store.db, { deviceId: to.deviceId });
   const cursor = Number(apply.getCursor());
   const wires = rows.map((row, i) => ({ seq: String(cursor + i + 1), ...buildContentOperation({ kind: 'work_state', originDeviceId: from.deviceId,
@@ -483,4 +483,88 @@ test('a replica that owns no activity does not rebuild the agent view on every p
   f.adapter.reconcile();
   expect(viewBuilds).toBe(1);
   expect([...state(f).records.values()].find(record => record.kind === 'provenance')?.value).toMatchObject({ session: { content_session_id: 'pulled-session' } });
+});
+
+// One publish takes at most 512 records, and request-groups.json writes one per group and per ignored conversation.
+const ids = (n: number) => Array.from({ length: n }, (_, i) => `c${String(i).padStart(4, '0')}`);
+function bigLedger(groupCount: number, ignoredCount = 0) {
+  const ledger = groups(...ids(groupCount));
+  ledger.ignored = Object.fromEntries(Array.from({ length: ignoredCount }, (_, i) =>
+    [key(`ignored-${i}`), 'Not a human goal']));
+  return ledger;
+}
+
+for (const [groupCount, ignoredCount] of [[512, 0], [513, 0], [600, 337]]) {
+  test(`request-groups.json with ${groupCount} groups and ${ignoredCount} ignored saves every record`, () => {
+    const f = fixture();
+    const ledger = bigLedger(groupCount, ignoredCount);
+    expect(f.adapter.updatesForFile('request-groups.json', ledger).length).toBe(groupCount + ignoredCount);
+    f.adapter.saveFile('request-groups.json', ledger);
+    const records = [...state(f).records.values()];
+    expect(records.filter(record => record.kind === 'group' && !record.deleted).length).toBe(groupCount);
+    expect(records.filter(record => record.kind === 'ignored' && !record.deleted).length).toBe(ignoredCount);
+    expect(Object.keys(readLedger(f.directory).groups.groups).length).toBe(groupCount);
+    // Saving the same file again changes nothing.
+    const before = count(f);
+    f.adapter.saveFile('request-groups.json', readLedger(f.directory).groups);
+    expect(count(f)).toBe(before);
+  });
+}
+
+test('a refusal in a later batch of a large request-groups.json saves nothing', () => {
+  const f = fixture();
+  const ledger = bigLedger(600);
+  const updates = f.adapter.updatesForFile('request-groups.json', ledger);
+  const last = updates.at(-1)!.key;
+  // The last record lands in the second batch; refuse it there.
+  f.store.db.run(`CREATE TEMP TRIGGER refuse_last BEFORE INSERT ON work_state_entries
+    WHEN instr(NEW.fields, '${last}') > 0 BEGIN SELECT RAISE(ABORT, 'refused in a later batch'); END`);
+  const before = count(f);
+  expect(() => f.adapter.saveFile('request-groups.json', ledger)).toThrow('refused in a later batch');
+  expect(count(f)).toBe(before);
+  expect(state(f).records.size).toBe(0);
+  expect(existsSync(join(f.directory, 'request-groups.json'))).toBe(false);
+});
+
+// A replica applies each batch once its commit row arrives, and a sync page (500 ops) can end between two batches of one
+// save. Every prefix of whole batches must be a state without a membership conflict.
+test('a replica that pulled only the first batches of a large regrouping sees no membership conflict', () => {
+  const f = fixture();
+  const ledger = bigLedger(600);
+  for (const id of ids(600)) ledger.conversations[key(`x${id}`)] = groupIdFor(key(id));
+  f.adapter.saveFile('request-groups.json', ledger);
+  const order = f.adapter.updatesForFile('request-groups.json', ledger).map(update => update.key);
+  const anchorOf = (group: string) => ledger.groups[group].anchor;
+  const extraOf = (group: string) => key(`x${JSON.parse(anchorOf(group))[2]}`);
+  const next = structuredClone(ledger);
+  // A deleted group's conversations join a group in the first batch.
+  const removed = order.at(-1)!;
+  for (const member of [anchorOf(removed), extraOf(removed)]) next.conversations[member] = order[0];
+  delete next.groups[removed];
+  // Two groups in different batches swap a conversation.
+  next.conversations[extraOf(order[1])] = order[597];
+  next.conversations[extraOf(order[597])] = order[1];
+  // A chain: one group gives a conversation to a group in the first batch and takes one from another.
+  next.conversations[extraOf(order[596])] = order[2];
+  next.conversations[extraOf(order[3])] = order[596];
+  // An unrelated change in the last batch, so the save stays more than one batch.
+  next.groups[order[595]].title = 'Renamed';
+  const lastRow = (f.store.db.query('SELECT MAX(id) AS id FROM work_state_entries').get() as { id: number }).id;
+  f.adapter.saveFile('request-groups.json', next);
+  const commits = (f.store.db.query(`SELECT id FROM work_state_entries WHERE id > ? AND list_name = '__my_work_v1:commit' ORDER BY id`)
+    .all(lastRow) as Array<{ id: number }>).map(row => row.id);
+  expect(commits.length).toBeGreaterThan(1);
+  for (const through of commits) {
+    const replica = fixture('device-b');
+    replicate(f, replica, through);
+    expect([...replica.adapter.conflictedKeys(state(replica))]).toEqual([]);
+  }
+  const replica = fixture('device-b');
+  replicate(f, replica);
+  const groupsOf = new Map([...state(replica).records.values()].filter(record => record.kind === 'group' && !record.deleted)
+    .map(record => [record.key, (record.value as { members: string[] }).members]));
+  expect(groupsOf.has(removed)).toBe(false);
+  expect(groupsOf.get(order[0])).toContain(anchorOf(removed));
+  expect(groupsOf.get(order[1])).toContain(extraOf(order[597]));
+  expect(groupsOf.get(order[2])).toContain(extraOf(order[596]));
 });

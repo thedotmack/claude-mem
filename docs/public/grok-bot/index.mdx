@@ -39,7 +39,7 @@ Grok Bot has no session-start, file-read, or tool-use hooks. Claude-mem wires up
 
 Do not install Claude CLI for this host. Do not pass an xAI API key. There is no `--provider grok` flag.
 
-Grok Bot does **not** use Claude Code hook stdin, so the `#2188` empty-stdin / `CAPTURE_BROKEN` path does not apply. Capture is the transcript watcher. Each watch now carries `agentId` into ingest so observations stay labeled with the bot they came from.
+Grok Bot does **not** use Claude Code hook stdin, so the `#2188` empty-stdin path does not apply. Capture is the transcript watcher. Each watch now carries `agentId` into ingest so observations stay labeled with the bot they came from.
 
 ## Install
 

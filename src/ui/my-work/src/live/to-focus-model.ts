@@ -1,8 +1,8 @@
-// My Focus from the snapshot: the my-focus areas (focusAreas), each request's placement (humanRequests[].focusAreaId),
-// and the owner-goals words behind each area and ask. Pure, so `node --test` can load it; nothing is re-ranked by
+// My Focus from the snapshot: the my-focus areas (focusAreas) with their sub focuses, each request's placement
+// (humanRequests[].focusAreaId and subFocusId), and the owner-goals words behind each area and ask. Pure, so `node --test` can load it; nothing is re-ranked by
 // guesswork: the owner's order wins, then the suggested priority, the same order the worker sorts by (my-focus.mjs).
-import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusAsk, type FocusChange, type Quote } from '../data.ts'
-import type { WorkViewFocusArea } from './work-view-api-types.ts'
+import { OTHER_FOCUS_AREA_ID, type FocusArea, type FocusAsk, type FocusChange, type Quote, type SubFocus } from '../data.ts'
+import type { WorkViewFocusArea, WorkViewSubFocus } from './work-view-api-types.ts'
 
 /** One owner-goals item (an area or an ask), already read by to-work-model's toGoalItem. */
 export interface MinedGoalItem {
@@ -17,7 +17,7 @@ export interface MinedGoalItem {
 
 /**
  * The words for a request that has no live area yet (no placement, or one in an area that is gone, dismissed or caught
- * in a merge loop), until the next refresh places it: the area chip (components/bits.tsx FocusAreaChip) and every
+ * in a merge loop), until the next refresh places it: Requests' rows (components/request-rows.tsx) and every
  * message that names where a request is (components/focus-change-message.ts) take them from here, in the reader's
  * language. It read "Sorting…" here while the chip said "Not sorted yet" for the same case (Phase 5 review L7).
  */
@@ -31,7 +31,7 @@ export const byFocusPriority = (a: FocusArea, b: FocusArea) =>
 /**
  * A suggested area asks the owner to keep or dismiss it, so its header (components/focus-header.tsx) holds the screen's
  * one solid orange button, Keep (G1: one primary per screen). The one rule: the header draws Keep and Dismiss by it,
- * and a focus page's summary (pages/my-work.tsx) asks it before giving Reply the orange.
+ * and a focus page's summary (pages/focus-area.tsx) asks it before giving Reply the orange.
  */
 export const asksToKeepOrDismiss = (area: Pick<FocusArea, 'status'>) => area.status === 'suggested'
 
@@ -91,14 +91,17 @@ export function focusAreaLabel(focusAreaId: string | undefined, areas: readonly 
 }
 
 /**
- * A request's place as the screens word it (components/bits.tsx FocusAreaChip): its area's own name, or "Other" and
- * "Not sorted yet" in the reader's language (`t`). A row that may cut the chip gives these whole words as its hover
- * text (pages/my-work.tsx ListTableRow).
+ * A request's place as the screens word it: its area's own name, or "Other" and "Not sorted yet" in the reader's
+ * language (`t`): Requests' rows say them under a request's
+ * name (components/request-rows.tsx RequestListRow).
  */
 export function focusAreaPlaceWords(focusAreaId: string | undefined, areas: readonly FocusArea[], t: (english: string) => string): string {
   const placed = resolveFocusAreaId(focusAreaId, areas)
   return placed === null ? t(NOT_SORTED_YET_LABEL) : placed === OTHER_FOCUS_AREA_ID ? t(OTHER_LABEL) : focusAreaLabel(focusAreaId, areas)
 }
+
+/** A sub focus as My Work holds it, from the worker's (the sample's are made the worker's way, data-sub-focuses.ts). */
+export const toSubFocus = (subFocus: WorkViewSubFocus): SubFocus => ({ id: subFocus.subFocusId, name: subFocus.name, decidedBy: subFocus.decidedBy })
 
 const toAsk = (item: MinedGoalItem): FocusAsk => ({ id: item.id, title: item.title, timesAsked: item.timesAsked, latestAt: item.latestAt, quotes: item.quotes })
 /** Prompt stamps are `MM-DD HH:MM`, `MM-DD` or '' (not recorded); as strings they sort in time order within a run. */
@@ -115,6 +118,7 @@ export function toFocusModel(raw: readonly WorkViewFocusArea[] | undefined, mine
     id: area.focusAreaId, name: area.name, goal: area.goal, about: area.about ?? null, status: area.status,
     ownerRank: area.ownerRank, priorityRank: area.priorityRank, source: area.source,
     mergedInto: area.mergedInto, evidence: area.evidence, doneAt: area.doneAt ?? null,
+    subFocuses: (area.subFocuses ?? []).map(toSubFocus),
     timesAsked: null, latestAt: null, quotes: [], asks: [],
   })).sort(byFocusPriority)
   const resolveArea = createFocusAreaResolver(areas)

@@ -160,18 +160,13 @@ work tracked in [issue #4068](https://github.com/thedotmack/claude-mem/issues/40
    npm install chromadb
    ```
 
-3. Check chromadb health:
-   ```bash
-   npm run chroma:health
-   ```
-
-4. Windows-specific: Ensure Python is in PATH:
+3. Windows-specific: Ensure Python is in PATH:
    ```bash
    where python
    # Should show Python installation path
    ```
 
-5. If Chroma continues to fail, hybrid search will gracefully degrade to SQLite FTS5 only
+4. If Chroma continues to fail, hybrid search will gracefully degrade to SQLite FTS5 only
 
 ### Turning off tool-hook capture (PreToolUse / PostToolUse)
 
@@ -332,110 +327,88 @@ Add that to `~/.claude/settings.json` (or export the variable in your shell). To
 
 ### Manual Recovery for Stuck Observations
 
-**Symptoms**: Observations stuck in processing queue after worker crash or restart, no new summaries appearing despite worker running.
+**Symptoms**: The worker is running, but `/api/processing-status` shows buffered work that is not moving, observations are saved but no summaries appear, or `lastSuccessfulStoreAt` is old.
 
-**Background**: As of v5.x, automatic queue recovery on worker startup is disabled. Users must manually trigger recovery to maintain explicit control over reprocessing and prevent unexpected duplicate observations.
+**Background**: Live work is buffered in memory and is never replayed automatically. A crash or restart loses whatever was buffered, so recovery cannot bring that work back; the Claude Code transcript JSONL remains the only record of it. Recovery only helps a running worker whose buffered work is not moving. See [Manual Recovery](usage/manual-recovery) for the full guide.
 
 **Solutions**:
 
 #### Option 1: Use CLI Recovery Tool (Recommended)
 
-The interactive CLI tool provides the safest and most user-friendly recovery experience:
-
 ```bash
-# Check queue status and prompt for recovery
+# Check status and prompt before recovering
 bun scripts/check-pending-queue.ts
 
-# Auto-process without prompting
+# Recover without prompting
 bun scripts/check-pending-queue.ts --process
-
-# Process up to 5 sessions
-bun scripts/check-pending-queue.ts --process --limit 5
 ```
 
 **What it does**:
-- ✅ Checks worker health before proceeding
-- ✅ Shows detailed queue summary (pending, processing, failed, stuck)
-- ✅ Groups messages by session with age and status breakdown
-- ✅ Prompts user to confirm processing (unless `--process` flag used)
-- ✅ Shows recently processed messages for feedback
+- Checks worker health before proceeding
+- Reads `/api/processing-status` and prints whether work is in flight and the queue depth
+- Exits if nothing is queued
+- Asks before it triggers processing (unless `--process` is passed), then prints the worker's reply
 
-**Interactive Example**:
+**Example**:
 ```
-Worker is healthy ✓
+=== Claude-Mem Pending Queue Status ===
+
+Worker status: Running at http://127.0.0.1:<your worker port>
 
 Queue Summary:
-  Pending: 12 messages
-  Processing: 2 messages (1 stuck)
-  Failed: 0 messages
-  Recently Processed: 5 messages in last 30 minutes
+  Processing: yes
+  Queue depth: 3
 
-Sessions with pending work: 3
-  Session 44: 5 pending, 1 processing (age: 2m)
-  Session 45: 4 pending, 1 processing (age: 7m - STUCK)
-  Session 46: 2 pending
-
-Would you like to process these pending queues? (y/n)
+Trigger processing for 3 queued items? [y/N]:
 ```
 
 #### Option 2: Use HTTP API Directly
 
 For automation or scripting scenarios:
 
-1. **Check queue status**:
+1. **Check processing status**:
    ```bash
-   curl http://127.0.0.1:$PORT/api/pending-queue
+   curl http://127.0.0.1:$PORT/api/processing-status
    ```
 
    Response shows:
-   - `queue.totalPending`: Messages waiting to process
-   - `queue.totalProcessing`: Messages currently processing
-   - `queue.stuckCount`: Processing messages >5 minutes old
-   - `sessionsWithPendingWork`: Session IDs needing recovery
+   - `isProcessing`: Whether any live work is buffered or in flight (a paused session still reports `true`)
+   - `queueDepth`: Live work waiting or in flight
+   - `parkedSessions`: Sessions waiting for a concurrency slot
+   - `lastSuccessfulStoreAt`: Last successful observation store
+   - `abandonedStallSessions`: Sessions the stall pacer abandoned
+   - `expiredObserverInputs`: Inputs discarded by expiry
 
-2. **Trigger manual recovery**:
+2. **Trigger processing**:
    ```bash
-   curl -X POST http://127.0.0.1:$PORT/api/pending-queue/process \
+   curl -X POST http://127.0.0.1:$PORT/api/processing \
      -H "Content-Type: application/json" \
-     -d '{"sessionLimit": 10}'
+     -d '{"isProcessing": false}'
    ```
 
-   Response includes:
-   - `totalPendingSessions`: Total sessions with pending messages
-   - `sessionsStarted`: Number of sessions we started processing
-   - `sessionsSkipped`: Sessions already processing (not restarted)
-   - `startedSessionIds`: Database IDs of sessions started
+   The route is localhost-only and rejects a foreign browser page on another local port.
 
-#### Understanding Queue States
+#### What Recovery Can and Cannot Do
 
-Messages progress through these states:
-
-1. **pending** - Queued, waiting to process
-2. **processing** - Currently being processed by SDK agent
-3. **processed** - Completed successfully
-4. **failed** - Failed after 3 retry attempts
-
-**Stuck Detection**: Messages in `processing` state for >5 minutes are considered stuck and automatically reset to `pending` on worker startup (but not automatically reprocessed).
+`POST /api/processing` starts generators for pending sessions and retries the pauses the automatic sweep leaves alone. It does not replay inputs discarded by quota or authentication pauses, or inputs that expired out of the in-memory buffer. The Claude Code transcript JSONL remains the durable source of truth.
 
 #### Recovery Strategy
 
 **When to use manual recovery**:
-- After worker crashes or unexpected restarts
-- When observations appear saved but no summaries generated
-- When queue status shows stuck messages (processing >5 minutes)
-- After system crashes or forced shutdowns
+- `/api/processing-status` shows work that is not moving
+- Observations are being saved but no summaries appear
+- `lastSuccessfulStoreAt` is old while the worker still reports healthy
 
 **Best practices**:
-1. Always check queue status before triggering recovery
-2. Use the CLI tool for interactive sessions (provides feedback)
-3. Use the HTTP API for automation/scripting
-4. Start with a low session limit (5-10) to avoid overwhelming the worker
-5. Monitor worker logs during recovery: `npm run worker:logs`
-6. Check recently processed messages to confirm recovery worked
+1. Check status before triggering recovery
+2. Use the CLI tool for interactive sessions and the HTTP API for scripts
+3. Recover one burst at a time: trigger once, watch `queueDepth` fall, then decide whether to trigger again
+4. Monitor worker logs during recovery: `npm run worker:logs`
+5. Verify with `lastSuccessfulStoreAt`: a moving timestamp is the real proof that storage recovered
 
 #### Troubleshooting Recovery Issues
 
-If recovery fails or messages remain stuck:
+If recovery fails or buffered work still does not move:
 
 1. **Verify worker is healthy**:
    ```bash
@@ -448,29 +421,18 @@ If recovery fails or messages remain stuck:
    sqlite3 ~/.claude-mem/claude-mem.db "PRAGMA integrity_check;"
    ```
 
-3. **View stuck messages directly**:
+3. **Read the live processing state**:
    ```bash
-   sqlite3 ~/.claude-mem/claude-mem.db "
-     SELECT id, session_db_id, status, retry_count,
-            (strftime('%s', 'now') * 1000 - started_processing_at_epoch) / 60000 as age_minutes
-     FROM pending_messages
-     WHERE status = 'processing'
-     ORDER BY started_processing_at_epoch;
-   "
+   curl -s http://127.0.0.1:$PORT/api/processing-status | jq
    ```
 
-4. **Force reset stuck messages** (nuclear option):
-   ```bash
-   sqlite3 ~/.claude-mem/claude-mem.db "
-     UPDATE pending_messages
-     SET status = 'pending', started_processing_at_epoch = NULL
-     WHERE status = 'processing';
-   "
-   ```
+   `queueDepth`, `abandonedStallSessions`, and `expiredObserverInputs` tell a busy observer from a stalled one. Inputs that expired are not replayed.
 
-   Then trigger recovery:
+4. **Trigger processing**:
    ```bash
-   bun scripts/check-pending-queue.ts --process
+   curl -X POST http://127.0.0.1:$PORT/api/processing \
+     -H "Content-Type: application/json" \
+     -d '{"isProcessing": false}'
    ```
 
 5. **Check worker logs for SDK errors**:
@@ -478,54 +440,19 @@ If recovery fails or messages remain stuck:
    npm run worker:logs | grep -i error
    ```
 
-#### Understanding the Queue Table
+#### About the `pending_messages` Table
 
-The `pending_messages` table tracks all messages with these key fields:
-
-```sql
-CREATE TABLE pending_messages (
-  id INTEGER PRIMARY KEY,
-  session_db_id INTEGER,          -- Foreign key to sdk_sessions
-  claude_session_id TEXT,          -- Claude session ID
-  message_type TEXT,               -- 'observation' | 'summarize'
-  status TEXT,                     -- 'pending' | 'processing' | 'processed' | 'failed'
-  retry_count INTEGER,             -- Current retry attempt (max: 3)
-  created_at_epoch INTEGER,        -- When message was queued
-  started_processing_at_epoch INTEGER,  -- When marked 'processing'
-  completed_at_epoch INTEGER       -- When completed/failed
-)
-```
-
-**Query examples**:
-
-```bash
-# Count messages by status
-sqlite3 ~/.claude-mem/claude-mem.db "
-  SELECT status, COUNT(*)
-  FROM pending_messages
-  GROUP BY status;
-"
-
-# Find sessions with pending work
-sqlite3 ~/.claude-mem/claude-mem.db "
-  SELECT session_db_id, COUNT(*) as pending_count
-  FROM pending_messages
-  WHERE status IN ('pending', 'processing')
-  GROUP BY session_db_id;
-"
-
-# View recent failures
-sqlite3 ~/.claude-mem/claude-mem.db "
-  SELECT id, session_db_id, message_type, retry_count,
-         datetime(completed_at_epoch/1000, 'unixepoch') as failed_at
-  FROM pending_messages
-  WHERE status = 'failed'
-  ORDER BY completed_at_epoch DESC
-  LIMIT 10;
-"
-```
+`pending_messages` is a **legacy** table. The live observer keeps its buffer in memory, and the Claude Code transcript JSONL is the durable source of truth. Do not write to `pending_messages` to unstick a session; use `/api/processing-status` and `/api/processing` instead.
 
 ## Hook Issues
+
+### Older Codex plugin hooks remain installed
+
+**Symptoms**: In an older installation, Claude-Mem can still be listed as the source of the hooks in Codex. After a plugin update, those hooks can need review again and memory capture can stop.
+
+**Solution**: Run `npx claude-mem@latest install` and select **Codex** to move the hooks into Codex's user `hooks.json`. Codex can keep the approval across plugin updates as long as a hook's definition and position stay the same. Review the hooks in Codex Desktop's **Settings > Hooks** or with `/hooks` in an interactive Codex session. See [Hooks architecture](/hooks-architecture) for details.
+
+Run `npx claude-mem doctor` to check the **Codex hooks** row. In a fresh Codex chat, send a prompt and run a harmless shell command. Confirm both appear in Claude-Mem's session activity. Worker health alone shows availability, not event intake.
 
 ### claude-mem: command not found in hooks
 
@@ -619,17 +546,12 @@ claude-mem: memory hooks are not active: <reason>. Fix: run `npx claude-mem inst
    sqlite3 ~/.claude-mem/claude-mem.db "SELECT COUNT(*) FROM session_summaries;"
    ```
 
-2. View recent sessions:
-   ```bash
-   npm run test:context:verbose
-   ```
-
-3. Check database integrity:
+2. Check database integrity:
    ```bash
    sqlite3 ~/.claude-mem/claude-mem.db "PRAGMA integrity_check;"
    ```
 
-4. Manually test context hook:
+3. Manually test context hook:
    ```bash
    npm run test:context
    ```
@@ -685,6 +607,16 @@ Failed with non-blocking status code: ""bun"" is not recognized as an internal o
    ```
 
 3. Trim duplicate or dead PATH entries (Windows merges the machine and user PATH, and many installers add both).
+
+### Windows: a new session hangs at "Running SessionStart hook…" (antivirus sandbox)
+
+**Symptoms**: In the Claude desktop app, a new session never answers and stays on "Running SessionStart hook…". In Task Manager, `claude-mem.exe start` stays with no CPU time and no `bun.exe` child, and it can't be ended until you reboot. The same `claude-mem.exe` starts instantly from a terminal.
+
+**Cause**: claude-mem builds its `claude-mem.exe` launcher on your computer, so every update produces a new, unsigned file. Norton 360's Auto-Sandbox (Avast and AVG share the same engine) can hold such a file in its sandbox before it runs. Neither Claude Code's hook timeout nor claude-mem can end a process the antivirus holds before its first instruction. To confirm, check `C:\ProgramData\Norton\Antivirus\log\autosandbox.log` for an `Autosandbox candidate: …\claude-mem\bin\claude-mem.exe` line at the time of the hang.
+
+**Fix**: In your antivirus, add an exception for `%LOCALAPPDATA%\claude-mem\bin\claude-mem.exe`. The Claude desktop app is an MSIX package and may see its own copy of that folder, so also add `%LOCALAPPDATA%\Packages\Claude_<id>\LocalCache\Local\claude-mem\bin\claude-mem.exe` (the `Claude_<id>` folder name differs per install). Then start a new session.
+
+Reported and diagnosed by [@Youriptv26](https://github.com/Youriptv26) in [issue #6723](https://github.com/thedotmack/claude-mem/issues/6723).
 
 ### Dependencies Not Installing
 

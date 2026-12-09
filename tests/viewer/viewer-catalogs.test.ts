@@ -8,6 +8,9 @@ import { viewerFr } from '../../src/ui/i18n/viewer-fr';
 import { settingsZh } from '../../src/ui/i18n/settings-zh';
 import { settingsKo } from '../../src/ui/i18n/settings-ko';
 import { settingsFr } from '../../src/ui/i18n/settings-fr';
+import { viewerJa } from '../../src/ui/i18n/viewer-ja';
+import { settingsJa } from '../../src/ui/i18n/settings-ja';
+import { FIND_WORK_PLACE, MEMORY_PLACE, MY_WORK_PLACES } from '../../src/ui/app-places';
 
 /**
  * Plan rule 4: every string the classic viewer shows has an entry in its own surface's catalogs (viewer-* for the
@@ -39,11 +42,18 @@ describe('the classic viewer\'s words are in the viewer\'s own catalogs', () => 
   const keys = literalKeys();
   for (const [locale, catalog] of [
     ['zh', { ...viewerZh, ...settingsZh }], ['ko', { ...viewerKo, ...settingsKo }], ['fr', { ...viewerFr, ...settingsFr }],
+    ['ja', { ...viewerJa, ...settingsJa }],
   ] as const) {
     it(`every literal t() key under src/ui/viewer has a viewer-${locale} or settings-${locale} entry`, () => {
       expect(keys.length).toBeGreaterThan(300);
       const missing = keys.filter(({ key }) => !(key in catalog) && key !== 'GitHub').map(({ path, key }) => `${path}: ${key}`);
       expect(missing).toEqual([]);
+    });
+
+    // Memory's bar draws My Work's places through t(place.label) (design pass Phase 11), which no literal key shows.
+    it(`every place Memory's bar names has a viewer-${locale} entry`, () => {
+      const words = [...MY_WORK_PLACES.flatMap(place => [place.label, place.shortLabel]), MEMORY_PLACE.label, FIND_WORK_PLACE.label];
+      expect(words.filter(word => !(word in catalog))).toEqual([]);
     });
   }
 });

@@ -2,6 +2,7 @@ import { ArrowRightIcon, CheckIcon, ExternalLinkIcon, InfoIcon } from 'lucide-re
 import { useState, type FormEvent } from 'react'
 import { Collapsible, CollapsibleContent, CollapsibleFoldTrigger } from '@/components/ui/collapsible'
 import { interpolate, useI18n } from '@/lib/i18n'
+import { CMEM_ACCOUNT_URL } from '../../../../../shared/setup-funnel.ts'
 import { CMEM_MCP_URL, type HistoryImportProgress, type SetupHistory, type SetupTool } from '../setup-data'
 import type { HistoryImportStatus, MemoryBranch } from '../setup-flow'
 import { CopyText, PageHeading, PrivateWorkViewLink, SetupActions, SetupButton, SetupError, ToolMark, type SetupBack } from './shared'
@@ -92,6 +93,15 @@ function ImportReceipt({ result }: { result: HistoryImportProgress | null }) {
   )
 }
 
+const isPlanRefusal = (result: HistoryImportProgress) => result.errorStatus === 402 || result.errorStatus === 403
+
+function importFailureCheck(result: HistoryImportProgress, t: (key: string) => string): string {
+  if (!isPlanRefusal(result)) return t('Try adding your saved memories again. Your account keeps each memory once.')
+  return result.errorMessage
+    ? interpolate(t('Your CMEM account’s plan doesn’t include importing saved memories: {reason}'), { reason: result.errorMessage })
+    : t('Your CMEM account’s plan doesn’t include importing saved memories.')
+}
+
 function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
   history: SetupHistory; status: HistoryImportStatus; result: HistoryImportProgress | null
   /** A Stop sent from here (a run found running after a reload) is on its way. */
@@ -100,6 +110,7 @@ function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
 }) {
   const { t } = useI18n()
   const [permission, setPermission] = useState(false)
+  const planRefused = result?.state === 'failed' && isPlanRefusal(result)
   return (
     <section className="panel is-memory history-panel" aria-labelledby="history-title">
       <h2 id="history-title">{t('Bring your existing memory')}</h2>
@@ -108,7 +119,18 @@ function HistoryPanel({ history, status, result, stopping, onImport, onStop }: {
         <>
           <p className="history-count tabular">{interpolate(t('{projects} projects · {sessions} sessions · {observations} memories'), { projects: history.projects, sessions: history.sessions, observations: number(history.observations) })}</p>
           {/* The last run, as the worker reports it. */}
-          {result?.state === 'failed' && <SetupError title={t(IMPORT_RUN_WORDS.failed)} check={t('Try adding your saved memories again. Your account keeps each memory once.')} detail={result.error} />}
+          {result?.state === 'failed' && (
+            <SetupError
+              title={t(IMPORT_RUN_WORDS.failed)}
+              check={importFailureCheck(result, t)}
+              detail={result.error}
+              action={planRefused ? (
+                <a className="secondary" href={CMEM_ACCOUNT_URL} target="_blank" rel="noopener noreferrer">
+                  {t('Open CMEM account')}<ExternalLinkIcon aria-hidden="true" />
+                </a>
+              ) : undefined}
+            />
+          )}
           {result?.state === 'stopped' && <ImportStopped result={result} />}
           {/* A run found running (after a reload): Stop is right here, with no tick box; the box below is for a start. */}
           {result?.state === 'running' && (

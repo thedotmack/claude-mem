@@ -17,6 +17,10 @@ import {
   QUOTA_PROBE_STALE_MS,
   isQuotaCooldownHolding,
   setClaudeProfileResolverForTesting,
+  setProviderScopeResolverForTesting,
+  recordAuthCooldown,
+  normalizeEndpointForScope,
+  hashCooldownScope,
   setQuotaFallbackResolver,
   type QuotaFallbackResolver,
 } from '../../src/shared/quota-cooldown.js';
@@ -579,5 +583,129 @@ describe('quota fallback annotation on the mirrored cooldown', () => {
     recordQuotaExhausted('gemini', 'Daily limit reached');
     expect(getQuotaCooldown('gemini')).not.toBeNull();
     expect(readObserverHealth(healthPath())?.quotaCooldown ?? null).toBeNull();
+  });
+});
+
+describe('multi-scope cooldowns for non-Claude providers (C1)', () => {
+  beforeEach(() => {
+    resetQuotaCooldownsForTesting();
+  });
+
+  afterEach(() => {
+    setProviderScopeResolverForTesting(null);
+    resetQuotaCooldownsForTesting();
+  });
+
+  it('normalizes scheme and host to lowercase and strips credentials, query, fragment, and trailing slash', () => {
+    expect(normalizeEndpointForScope('HTTPS://user:pass@Beam.Example/v1/chat/?token=abc#frag')).toBe('https://beam.example/v1/chat');
+    expect(normalizeEndpointForScope('')).toBe('unknown');
+    expect(normalizeEndpointForScope('not-a-url')).toBe('unknown');
+  });
+
+  it('keeps profile Claude-only so a Claude observerProfile never clears an openai-compatible session scope', () => {
+    setProviderScopeResolverForTesting((p, ctx) =>
+      p === 'openai-compatible'
+        ? { scope: hashCooldownScope(`https://beam.example/v1|${ctx?.sessionModel ?? 'beam'}`), endpointScope: hashCooldownScope('https://beam.example/v1') }
+        : undefined,
+    );
+    const ctx = { sessionModel: 'beam' };
+    const state = recordQuotaExhausted('openai-compatible', '429', 'rate_limit', 1_000, 'claude-acct-1', undefined, undefined, ctx);
+    expect(state.profile).toBeUndefined();
+    expect(state.scope).toMatch(/^[0-9a-f]{16}$/);
+    expect(state.endpointScope).toMatch(/^[0-9a-f]{16}$/);
+    expect(tryAdmitQuotaProbe('openai-compatible', 2_000, ctx)).toEqual({ admitted: false, claimId: null });
+  });
+
+  it('preserves Beam on Beam -> NVIDIA -> Beam switch-back, isolates concurrent MODEL_FROM_SESSION scopes, and caps at 8 scopes with mid-flight probe release', () => {
+    let active = 'https://beam.example/v1|beam';
+    setProviderScopeResolverForTesting((p, ctx) =>
+      p === 'openai-compatible'
+        ? { scope: hashCooldownScope(ctx?.sessionModel ? `https://beam.example/v1|${ctx.sessionModel}` : active) }
+        : undefined,
+    );
+    recordQuotaExhausted('openai-compatible', 'beam 429', 'rate_limit', 1_000, undefined, undefined, undefined, { sessionModel: 'beam' });
+    expect(tryAdmitQuotaProbe('openai-compatible', 2_000, { sessionModel: 'iceman' })).toEqual({ admitted: true, claimId: null });
+    expect(isQuotaCooldownHolding('openai-compatible', 2_000, { sessionModel: 'beam' })).toBe(true);
+
+    active = 'https://nvidia.example/v1|llama';
+    expect(isQuotaCooldownActive('openai-compatible', 2_000)).toBe(false);
+    expect(tryAdmitQuotaProbe('openai-compatible', 2_000)).toEqual({ admitted: true, claimId: null });
+    clearQuotaCooldown('openai-compatible');
+
+    active = 'https://beam.example/v1|beam';
+    expect(tryAdmitQuotaProbe('openai-compatible', 3_000)).toEqual({ admitted: false, claimId: null });
+
+    for (let i = 0; i < 10; i++) {
+      active = `scope-${i}`;
+      recordQuotaExhausted('openai-compatible', `err-${i}`, 'rate_limit', 10_000 + i);
+    }
+    // An active scoped hold is never evicted: scope-0 still holds, and the two
+    // holds past the cap were armed provider-wide, so an unrelated scope is held too.
+    active = 'scope-0';
+    expect(isQuotaCooldownHolding('openai-compatible', 11_000)).toBe(true);
+    active = 'never-refused';
+    expect(isQuotaCooldownHolding('openai-compatible', 11_000)).toBe(true);
+    active = 'scope-9';
+    const expiredAt = 10_009 + RATE_LIMIT_RECHECK_COOLDOWN_MS + 1;
+    const admitted = tryAdmitQuotaProbe('openai-compatible', expiredAt);
+    expect(admitted.admitted).toBe(true);
+    expect(admitted.claimId).not.toBeNull();
+    active = 'scope-8';
+    releaseQuotaProbe('openai-compatible', admitted.claimId);
+    active = 'scope-9';
+    expect(tryAdmitQuotaProbe('openai-compatible', expiredAt + 1).admitted).toBe(true);
+  });
+
+  it('drops only expired scoped holds to make room', () => {
+    let active = '';
+    setProviderScopeResolverForTesting((p) => (p === 'openai-compatible' ? { scope: hashCooldownScope(active) } : undefined));
+    for (let i = 0; i < 8; i++) {
+      active = `scope-${i}`;
+      recordQuotaExhausted('openai-compatible', `err-${i}`, 'rate_limit', 10_000 + i);
+    }
+    // Every earlier hold has expired by the time the ninth is armed: it gets its own scope.
+    const later = 10_000 + RATE_LIMIT_RECHECK_COOLDOWN_MS + 100;
+    active = 'scope-8';
+    const state = recordQuotaExhausted('openai-compatible', 'err-8', 'rate_limit', later);
+    expect(state.scope).toBe(hashCooldownScope('scope-8'));
+    active = 'never-refused';
+    expect(isQuotaCooldownHolding('openai-compatible', later + 1)).toBe(false);
+  });
+
+  it('holds a refused credential endpoint-wide, so another model on the same endpoint stays held', () => {
+    setProviderScopeResolverForTesting((p, ctx) =>
+      p === 'openai-compatible'
+        ? {
+          scope: hashCooldownScope(`https://beam.example/v1|${ctx?.sessionModel ?? 'a'}`),
+          endpointScope: hashCooldownScope(ctx?.sessionModel === 'other-endpoint' ? 'https://other.example/v1' : 'https://beam.example/v1'),
+        }
+        : undefined,
+    );
+    const now = Date.now();
+    recordAuthCooldown('openai-compatible', '401 invalid key', undefined, { sessionModel: 'a' });
+    expect(isQuotaCooldownHolding('openai-compatible', now + 1, { sessionModel: 'a' })).toBe(true);
+    expect(isQuotaCooldownHolding('openai-compatible', now + 1, { sessionModel: 'b' })).toBe(true);
+    expect(isQuotaCooldownHolding('openai-compatible', now + 1, { sessionModel: 'other-endpoint' })).toBe(false);
+  });
+
+  it('admits exactly 1 concurrent probe for a persisted legacy unscoped entry and scrubs URL path tenant tokens from BOTH scope and message', () => {
+    const filePath = join(paths.dataDir(), QUOTA_COOLDOWN_FILENAME);
+    resetQuotaCooldownsForTesting();
+    writeFileSync(filePath, JSON.stringify([{ provider: 'openai-compatible', message: '429', window: 'rate_limit', armedAtMs: 1_000 }]));
+    const afterExpiry = 1_000 + RATE_LIMIT_RECHECK_COOLDOWN_MS + 1;
+    const results = Array.from({ length: 10 }, () => tryAdmitQuotaProbe('openai-compatible', afterExpiry));
+    expect(results.filter((r) => r.admitted)).toHaveLength(1);
+
+    setProviderScopeResolverForTesting((p) => {
+      if (p !== 'openai-compatible') return undefined;
+      const ep = normalizeEndpointForScope('https://u:p@gw.example/v1/tenant-secret-xyz?api_key=leak');
+      return { scope: hashCooldownScope(`${ep}|m`), endpointScope: hashCooldownScope(ep) };
+    });
+    recordQuotaExhausted('openai-compatible', 'failed at https://u:p@gw.example/v1/tenant-secret-xyz/chat?token=secret123 sk-1234567890', 'rate_limit', 2_000);
+    const raw = readFileSync(filePath, 'utf-8');
+    for (const leak of ['tenant-secret-xyz', 'api_key', 'leak', 'secret123', 'sk-1234567890', 'u:p@']) {
+      expect(raw).not.toContain(leak);
+    }
+    expect(raw).toContain('https://gw.example/…');
   });
 });

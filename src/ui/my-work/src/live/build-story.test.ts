@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type { Request } from '../data.ts'
-import { datedHeading, fitLine, RECAP_LINE_MAX_CHARACTERS, storyChapters, storyHeadingInReaderClock, storyHeadingInstant, storyNumbers } from './build-story.ts'
+import { datedHeading, storyChapters, storyHeadingInReaderClock, storyHeadingInstant, storyNumbers } from './build-story.ts'
 
 test('a story from 16.0.0 carries its chapters; an older one is read by where its sentences end', () => {
   const chapters = [{ heading: 'Velocity', paragraphs: ['First part.'] }]
@@ -28,15 +28,6 @@ test('the numbers count waiting on you and still open, never closed requests; sh
   const requests = [request('shipped'), request('shipped'), request('your-move'), request('needs-check'), request('working'), request('idle'), request('idle', true)]
   // "Shipped within the story's period" cannot be derived (the story carries no period), so no shipped number is made up.
   assert.deepEqual(storyNumbers(requests), { waiting: 2, stillOpen: 2 })
-})
-
-test('a recap line is at most 75 characters, cut at a word with an ellipsis', () => {
-  assert.equal(fitLine('short line'), 'short line')
-  const long = 'The owner asked to finish the release, then a Fable review of every page and component in the app'
-  const fitted = fitLine(long)
-  assert.ok(fitted.length <= RECAP_LINE_MAX_CHARACTERS, `${fitted.length} characters`)
-  assert.ok(fitted.endsWith('…'))
-  assert.ok(long.startsWith(fitted.slice(0, -1)))
 })
 
 // A heading's day and time are UTC by contract (plugin/skills/request-progress/SKILL.md, step 4); the page shows them in

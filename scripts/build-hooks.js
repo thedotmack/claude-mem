@@ -184,11 +184,13 @@ const SESSION_INIT_HOOK_TIMEOUT_SECONDS = 15;
 // failure systemMessage reaches the user, so this bounds session start in the
 // worst case: the installed launcher's --version probe (10 s), the Bun lookup
 // (`bun --version`, normally well under 1 s), `bun build --compile` (120 s),
-// the compiled launcher's --version probe (10 s) and the Windows PowerShell
-// user-PATH write (30 s) back to back = 170 s plus node startup
-// (src/launcher/install-launcher.ts). When the launcher is current it is one
-// --version spawn and returns in milliseconds.
-const ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS = 180;
+// the compiled launcher's --version probe (10 s), the Windows PowerShell
+// user-PATH write (30 s) and the Setup dependency installer's 120 s
+// `bun install` when an update left the version folder without node_modules
+// (src/launcher/ensure-launcher.ts selfHealPluginDependencies) back to back =
+// 290 s plus node startup. When the launcher is current and the dependencies
+// are present it is one --version spawn and returns in milliseconds.
+const ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS = 300;
 
 // The only shell-form entry allowed in plugin/hooks/hooks.json. Setup fires
 // only on `claude --init` / `--maintenance` (SPIKE item 8), never at runtime.
@@ -253,11 +255,13 @@ export function shellTemplateManifest(buildShellCommand, buildCodexWindowsComman
         // No `resume`: a resumed session already has its timeline (#4423).
         'SessionStart.1.0': claudeExecHook(['hook', 'claude-code', 'context'], { timeout: 60 }, 'startup|clear|compact'),
         // Self-heal for marketplace-only installs (SPIKE Decision 1): compile the
-        // launcher onto PATH when it is missing or stale. `startup` only.
+        // launcher onto PATH when it is missing or stale. Runs on all
+        // SessionStart sources so `/plugin` update + `/reload-plugins` followed
+        // by `/clear`, `/compact`, or `resume` still self-heals (#4969).
         // Synchronous (no `async`): Claude Code shows a sync hook's
         // systemMessage to the user, which is how a failed self-heal is reported.
         'SessionStart.2.0': {
-          groupMatcher: 'startup',
+          groupMatcher: 'startup|resume|clear|compact',
           entry: { type: 'command', ...buildEnsureLauncherExecHook(), timeout: ENSURE_LAUNCHER_HOOK_TIMEOUT_SECONDS },
         },
         'UserPromptSubmit.0.0': claudeExecHook(['hook', 'claude-code', 'session-init'], { timeout: SESSION_INIT_HOOK_TIMEOUT_SECONDS }),
@@ -579,24 +583,12 @@ async function buildHooks() {
         'tree-sitter-delphi': '0.1.0',
         'shell-quote': '1.11.0',
       },
-      // The server's embedder, about 300 MB, which only server mode runs. The
-      // plugin install omits optional dependencies (installPluginDependencies),
-      // and `npx claude-mem server start` installs them before it starts a
-      // server; the Docker image's npm install includes them. LocalEmbedder
-      // reaches these through a request-time
-      // `await import('@huggingface/transformers')`, and they are kept EXTERNAL
-      // from the bundles below — so a server needs them in the plugin's own
-      // runtime closure or the lazy path dies with "Cannot find module
-      // 'onnxruntime-node'".
-      // sharp is declared above as a direct dependency (the media decoder);
-      // @huggingface/transformers depends on it too and shares the hoisted copy
-      // in plugin/node_modules when their ranges overlap. sharp 0.35
-      // ships no install/preinstall/postinstall script, so it passes
-      // scripts/check-postinstall-allowlist.js. It is still marked external in
-      // the bundles below so it resolves at runtime, never at build time.
-      optionalDependencies: {
-        '@huggingface/transformers': '^4.2.0',
-      },
+      // Keep the ~300 MB server embedder in its own dependency workspace.
+      // Plugin installs filter to this root instead of globally omitting
+      // optional dependencies, which sharp needs for its native decoder.
+      // Server starts and Docker installs include the workspace; bunfig.toml
+      // retains the hoisted module paths used by the external bundle imports.
+      workspaces: ['server-runtime'],
       overrides: {
         'tree-sitter': '^0.25.0',
         // MUST live here, not only in the root package.json. npm/bun apply
@@ -632,11 +624,15 @@ async function buildHooks() {
       allowScripts: allowScriptsMap(),
       engines: {
         node: '>=20.12.0',
-        bun: '>=1.1.31'
+        bun: packageJson.engines.bun
       }
     };
     fs.writeFileSync('plugin/package.json', JSON.stringify(pluginPackageJson, null, 2) + '\n');
     console.log('✓ plugin/package.json generated');
+    const serverRuntimePath = 'plugin/server-runtime/package.json';
+    const serverRuntimeManifest = JSON.parse(fs.readFileSync(serverRuntimePath, 'utf8'));
+    serverRuntimeManifest.version = version;
+    fs.writeFileSync(serverRuntimePath, JSON.stringify(serverRuntimeManifest, null, 2) + '\n');
 
     console.log('\n📋 Building React viewer...');
     const { spawn } = await import('child_process');

@@ -368,4 +368,22 @@ describe.skipIf(process.platform !== 'win32')('toSpaceFreePath on Windows', () =
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('does not let cmd.exe expand a %VAR% inside the path', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agy-short-'));
+    try {
+      const dir = join(root, 'with space %CD%');
+      mkdirSync(dir);
+      const file = join(dir, 'bun.exe');
+      writeFileSync(file, '');
+      const expected = spawnSync('powershell.exe', ['-NoProfile', '-Command',
+        '(New-Object -ComObject Scripting.FileSystemObject).GetFile($env:P).ShortPath'],
+        { encoding: 'utf-8', env: { ...process.env, P: file } }).stdout.trim();
+      // A volume without 8.3 names reports the long path; either way the answer
+      // must be this file's own name, never `%CD%` expanded into the path.
+      expect(toSpaceFreePath(file).toLowerCase()).toBe((expected.includes(' ') ? file : expected).toLowerCase());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

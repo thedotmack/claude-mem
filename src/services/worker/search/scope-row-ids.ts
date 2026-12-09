@@ -1,5 +1,6 @@
 import type { ChromaFallbackRowIds } from '../../sync/ChromaSync.js';
 import type { SessionStore } from '../../sqlite/SessionStore.js';
+import type { SearchProjectScope } from '../../sqlite/search-project-scope.js';
 
 /**
  * The rows one search can keep, listed from SQLite the first time a candidate
@@ -9,7 +10,7 @@ import type { SessionStore } from '../../sqlite/SessionStore.js';
 export function scopeRowIdsFor(
   store: SessionStore,
   categories: { observations: boolean; sessions: boolean; prompts: boolean },
-  scope: { project?: string; projects?: string[]; platformSource?: string }
+  scope: SearchProjectScope & { platformSource?: string }
 ): ChromaFallbackRowIds {
   let listed: { maxIds: number; ids: number[] | null } | undefined;
   return maxIds => {

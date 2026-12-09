@@ -9,12 +9,13 @@ import { myworkTr } from '../../../i18n/mywork-tr.ts'
 import { myworkZh } from '../../../i18n/mywork-zh.ts'
 import { SAMPLE_REQUESTS } from '../data.ts'
 import { myworkFr } from '../../../i18n/mywork-fr.ts'
+import { myworkJa } from '../../../i18n/mywork-ja.ts'
 import {
   CONTINUATION_STATE_WORDS, canContinueConversations, continuationEventConcernsConversation, continuationView, conversationAppActions,
   conversationReadFailureView, buttonLabelsKeepingTheirWidth, conversationControlNames, conversationRouteFailureSentence, focusAfterSendOrStop, folderPathForDisplay, isContinuableConversation,
   sentenceAroundFolder, readConversationContinuationAnswer, readConversationContinuationNotice, readConversationExchangeAnswer, readOpenedInAppAnswer,
   resumeCommandCopyFailureWords, unreachableWorkerSentence, unreadableAnswerSentence, type ButtonLabelInPlace, type ContinuationWords,
-  CONVERSATION_CALL_FAILURE_WORDS, REPLY_CARD_STATES, conversationIdChip, conversationKey, conversationNaming, defaultReplyConversation, folderPathsCutAtFolders, replyCardState,
+  CONVERSATION_CALL_FAILURE_WORDS, REPLY_CARD_STATES, conversationIdChip, conversationKey, conversationNaming, folderPathsCutAtFolders, isConversationKey, replyCardState,
 } from './conversation-continuation.ts'
 import { legacyUntitledConversationTitle } from './to-work-model.ts'
 import { createLocalSource } from './local-source.ts'
@@ -240,13 +241,13 @@ describe('what a row shows when a read of its conversation failed', () => {
 
   it('"Try again" in the words the drawer already has, and "Trying again…", in every language My Work speaks', () => {
     const { tryAgainLabel, tryingAgainLabel } = conversationReadFailureView('The worker answered 500.', true)!
-    for (const [language, catalog] of Object.entries({ zh: myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr })) {
+    for (const [language, catalog] of Object.entries({ zh: myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr, ja: myworkJa })) {
       for (const label of [tryAgainLabel, tryingAgainLabel]) assert.ok(catalog[label]?.trim(), `${language} has "${label}"`)
     }
   })
 })
 
-describe('what a conversation\'s message box, Send, Stop and "Reply here" are called for a screen reader', () => {
+describe('what a conversation\'s message box, Send and Stop are called for a screen reader', () => {
   const inEnglish = (words: ContinuationWords) => interpolate(words.english, words.values)
   // As the row names a conversation (conversationNaming, worded in the page's language): its name, then its id chip.
   const untitled = 'Claude Code conversation 0a1b2c3d'
@@ -258,8 +259,7 @@ describe('what a conversation\'s message box, Send, Stop and "Reply here" are ca
     assert.equal(inEnglish(first.messageBox), 'Your reply to Claude Code conversation 0a1b2c3d')
     assert.equal(inEnglish(first.sendButton), 'Send to Claude Code conversation 0a1b2c3d')
     assert.equal(inEnglish(first.stopButton), 'Stop the turn in Claude Code conversation 0a1b2c3d')
-    assert.equal(inEnglish(first.replyHere), 'Reply here to Claude Code conversation 0a1b2c3d')
-    for (const control of ['messageBox', 'sendButton', 'stopButton', 'replyHere'] as const) {
+    for (const control of ['messageBox', 'sendButton', 'stopButton'] as const) {
       assert.notEqual(inEnglish(first[control]), inEnglish(second[control]), control)
       // The mapper's English for an untitled conversation never names a control (rule 4).
       assert.doesNotMatch(inEnglish(first[control]), /“Conversation /, control)
@@ -281,10 +281,10 @@ describe('what a conversation\'s message box, Send, Stop and "Reply here" are ca
     const names = conversationControlNames(untitled)
     // Someone who speaks to their computer says the words they see, so a name holds them (WCAG 2.5.3, label in name).
     const shown: Array<[label: string, name: ContinuationWords]> = [
-      ['Your reply', names.messageBox], ['Send', names.sendButton], ['Stop', names.stopButton], ['Reply here', names.replyHere],
+      ['Your reply', names.messageBox], ['Send', names.sendButton], ['Stop', names.stopButton],
     ]
     for (const [label, name] of shown) assert.ok(name.english.startsWith(`${label} `), name.english)
-    for (const [locale, catalog] of Object.entries({ 'zh-CN': myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr })) {
+    for (const [locale, catalog] of Object.entries({ 'zh-CN': myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr, ja: myworkJa })) {
       const lower = (text: string) => text.toLocaleLowerCase(locale)
       for (const [label, name] of shown) {
         assert.ok(catalog[name.english]?.trim(), `${locale} has no words for ${name.english}`)
@@ -300,7 +300,7 @@ describe('a call that failed, in plain words (G17, fix round M1)', () => {
       assert.ok(sentence.trim(), call)
       // A sentence for people: no status code, no code word, no raw cause.
       assert.doesNotMatch(sentence, /\d{3}|Error|:/, call)
-      for (const [language, catalog] of Object.entries({ zh: myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr })) {
+      for (const [language, catalog] of Object.entries({ zh: myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr, ja: myworkJa })) {
         assert.ok(catalog[sentence]?.trim(), `${language} has words for the failed ${call}: ${sentence}`)
       }
     }
@@ -399,7 +399,7 @@ describe('what a row offers beside Send', () => {
       for (const [label, name] of buttons) assert.ok(name.english.startsWith(`${label}`), name.english)
       const words = [openInApp!.label.english, ...buttons.map(([label, name]) => [label, name.english]).flat(), runsInFolderNotice!.english,
         'Opening…', 'Copy it from here:']
-      for (const [locale, catalog] of Object.entries({ 'zh-CN': myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr })) {
+      for (const [locale, catalog] of Object.entries({ 'zh-CN': myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr, ja: myworkJa })) {
         for (const english of words) assert.ok(catalog[english]?.trim(), `${locale} has no words for ${english}`)
         const lower = (text: string) => text.toLocaleLowerCase(locale)
         for (const [label, name] of buttons) assert.ok(lower(catalog[name.english]).includes(lower(catalog[label])), `${locale}: ${catalog[name.english]}`)
@@ -430,7 +430,7 @@ describe('a folder as its row lays it out', () => {
     const folderGone: ContinuationWords = { english: 'Its folder is gone, so this turn will run in {folder}.', values: { folder: NEAREST_FOLDER } }
     assert.deepEqual(sentenceAroundFolder(folderGone.english, folderGone), { wordsBefore: 'Its folder is gone, so this turn will run in ', folder: NEAREST_FOLDER, wordsAfter: '.' })
     for (const words of [runsIn, folderGone]) {
-      for (const catalog of [myworkZh, myworkKo, myworkTr, myworkFr]) {
+      for (const catalog of [myworkZh, myworkKo, myworkTr, myworkFr, myworkJa]) {
         const translated = (catalog as Record<string, string>)[words.english]
         const sentence = sentenceAroundFolder(translated, words)
         assert.ok(sentence, `${translated} has a place for the folder`)
@@ -479,7 +479,7 @@ describe('what the row says when the clipboard does not take the command', () =>
       assert.equal(words.details, reason)
       assert.ok(!words.copyItFromHere.english.includes(reason), words.copyItFromHere.english)
       assert.deepEqual(words.copyItFromHere.values, {}, 'no value of the browser\'s is put in the words shown')
-      for (const [language, catalog] of [['zh-CN', myworkZh], ['ko', myworkKo], ['tr', myworkTr], ['fr', myworkFr]] as const) {
+      for (const [language, catalog] of [['zh-CN', myworkZh], ['ko', myworkKo], ['tr', myworkTr], ['fr', myworkFr], ['ja', myworkJa]] as const) {
         assert.ok(catalog[words.copyItFromHere.english]?.trim(), `${language} has words for ${words.copyItFromHere.english}`)
       }
     }
@@ -611,7 +611,7 @@ describe('the reply card', () => {
       const words = CONTINUATION_STATE_WORDS[state]
       if (state === READ_FAILURE) { assert.equal(words, null); continue }
       assert.ok(words?.trim(), state)
-      for (const [language, catalog] of Object.entries({ zh: myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr })) {
+      for (const [language, catalog] of Object.entries({ zh: myworkZh, ko: myworkKo, tr: myworkTr, fr: myworkFr, ja: myworkJa })) {
         assert.ok(catalog[words!]?.trim(), `${language} has words for the reply card's ${state} line: ${words}`)
       }
     }
@@ -637,13 +637,11 @@ describe('the reply card', () => {
     assert.equal(replyCardState({ conversationIsContinuable: true, read: read(runsInRecordedFolder), readFailed: true, sending: false }), IDLE)
   })
 
-  it('answers the first conversation it can continue, else the first listed (G19: no worker sends activity times yet)', () => {
-    const gemini = { tool: 'Gemini', at: 'Oct 20', title: 'Forecast', platform: 'gemini', conversationSessionId: SESSION }
+  it('keys a conversation by its platform and session id, and knows that shape in an address (design pass Phase 9: ?session=)', () => {
     const claude = { tool: 'Claude Code', at: 'Oct 20', title: 'Fix it', platform: 'claude', conversationSessionId: OTHER_SESSION }
-    assert.equal(defaultReplyConversation([gemini, claude]), claude)
-    assert.equal(defaultReplyConversation([gemini]), gemini)
-    assert.equal(defaultReplyConversation([]), undefined)
     assert.equal(conversationKey(claude), JSON.stringify(['claude', OTHER_SESSION]))
+    assert.equal(isConversationKey(conversationKey(claude)), true)
+    for (const value of [null, '', 'claude', '["claude"]', '["claude",""]', '["claude",1]', '["a","b","c"]', '{"a":1}', 'not json']) assert.equal(isConversationKey(value), false, String(value))
   })
 
   it('names a conversation by its recorded title, or by its tool when none is recorded (the mapper sends null), with its id as a chip', () => {

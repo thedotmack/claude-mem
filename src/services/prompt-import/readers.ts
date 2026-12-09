@@ -8,6 +8,8 @@
  */
 
 import { Database } from 'bun:sqlite';
+import { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
+export { CODEX_INJECTED_PREFIXES, CODEX_IMPORTED_TURN_PREFIX } from '../../shared/codex-rollout.js';
 import { createHash } from 'crypto';
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'fs';
 import { basename, join, resolve } from 'path';
@@ -61,7 +63,7 @@ export interface AgentPromptReader {
 // Shared helpers
 
 /** Streams plain or Codex-compressed JSONL without holding the file in memory. */
-export async function* readLines(path: string): AsyncGenerator<string> {
+export async function* readLines(path: string, maxBytes = Infinity): AsyncGenerator<string> {
   let decompressor: Transform | undefined;
   if (path.endsWith('.jsonl.zst')) {
     // Older supported runtimes must still load this module and read plain files.
@@ -84,7 +86,13 @@ export async function* readLines(path: string): AsyncGenerator<string> {
   stream.setEncoding('utf8');
   try {
     let pending: string[] = [];
+    let bytes = 0;
     for await (const chunk of stream as AsyncIterable<string>) {
+      // Bound decompressed input before buffering the line (it can contain a huge tool result).
+      if (maxBytes !== Infinity) {
+        bytes += Buffer.byteLength(chunk);
+        if (bytes > maxBytes) throw new Error('Transcript exceeds the selected import size limit.');
+      }
       // Search each decoded chunk once. A large tool payload may span many
       // chunks; repeatedly joining and searching that growing line is quadratic.
       let start = 0;
@@ -286,13 +294,6 @@ export function createClaudeCodeReader(): AgentPromptReader {
 // Codex: ~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl and archived_sessions/*.jsonl
 // (either may be .jsonl.zst for cold sessions)
 
-const CODEX_INJECTED_PREFIXES = ['# AGENTS.md', '<environment_context', '<user_instructions', '<permissions', '<INSTRUCTIONS', '<turn_aborted'];
-
-/** Codex Desktop copies another agent's conversation into a rollout as turns with this id prefix, every record
- * stamped with the import time. Those messages were typed in the other agent, earlier, and its own reader
- * reports them; the turns after the import are the owner's Codex prompts. */
-const CODEX_IMPORTED_TURN_PREFIX = 'external-import-turn-';
-
 /** Verified creator protocol: a fork persists its own settings before any child turn.
  * Resume retains the creation header; older/unknown creators keep their existing interpretation. */
 export function codexForkThreadId(meta: any): string | null {
@@ -340,6 +341,7 @@ export function createCodexReader(): AgentPromptReader {
     },
     async readPrompts(transcript, sink, sinceEpochMs) {
       let meta: any = null;
+      let cwd: string | null = null;
       let awaitingThreadId: string | null = null;
       let importedTurnId: string | null = null;
       for await (const line of readLines(transcript.path)) {
@@ -347,6 +349,7 @@ export function createCodexReader(): AgentPromptReader {
           const first = parseLine(line);
           if (!first || typeof first !== 'object') return;
           meta = first.payload ?? {};
+          cwd = typeof meta.cwd === 'string' ? meta.cwd : null;
           awaitingThreadId = codexForkThreadId(meta);
           if (meta.id) sink.session(String(meta.id));
           const isInteractiveSession = typeof meta.source === 'string' && meta.originator !== 'codex_exec' && meta.source !== 'exec';
@@ -360,6 +363,15 @@ export function createCodexReader(): AgentPromptReader {
               && record.payload.thread_id === awaitingThreadId) awaitingThreadId = null;
           }
           continue;
+        }
+        if (importedTurnId === null && line.includes('"turn_context"')) {
+          const record = parseLine(line);
+          if (record?.type === 'turn_context') {
+            // A resumed session can change checkouts without changing its
+            // creation header. Scope each prompt to its own native turn.
+            cwd = typeof record.payload?.cwd === 'string' ? record.payload.cwd : null;
+            continue;
+          }
         }
         if (line.includes('"task_started"') || line.includes('"task_complete"')) {
           const event = parseLine(line);
@@ -387,7 +399,7 @@ export function createCodexReader(): AgentPromptReader {
           sessionId,
           nativePromptId,
           at,
-          cwd: typeof meta.cwd === 'string' ? meta.cwd : null,
+          cwd,
           text,
         });
       }
@@ -716,14 +728,18 @@ function groupOpenCodeMessages(parts: OpenCodePart[], typedOnly: boolean): Array
   return [...messages.values()].map(message => ({ first: message.first, text: message.pieces.join('\n').trim() }));
 }
 
+export function resolveOpenCodeDbPath(homeDirectory = homedir()): string {
+  const data = nativeProfileDirectory(homeDirectory, 'XDG_DATA_HOME', '.local', 'share');
+  return join(data, 'opencode', 'opencode.db');
+}
+
 export function createOpenCodeReader(): AgentPromptReader {
   return {
     id: 'opencode',
     label: 'OpenCode',
     platformSource: 'opencode',
     locate(homeDirectory) {
-      const data = nativeProfileDirectory(homeDirectory, 'XDG_DATA_HOME', '.local', 'share');
-      const database = source(join(data, 'opencode', 'opencode.db'));
+      const database = source(resolveOpenCodeDbPath(homeDirectory));
       // SQLite commits can update only the WAL until the next checkpoint.
       const wal = database ? source(`${database.path}-wal`) : null;
       if (database && wal) database.mtimeMs = Math.max(database.mtimeMs, wal.mtimeMs);

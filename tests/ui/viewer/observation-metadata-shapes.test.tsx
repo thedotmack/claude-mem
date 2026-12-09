@@ -1,17 +1,29 @@
 import { describe, expect, it } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ObservationCard } from '../../../src/ui/viewer/components/ObservationCard.js';
+import { RecordRow } from '../../../src/ui/viewer/components/RecordRow.js';
 import type { Observation } from '../../../src/ui/viewer/types.js';
+import { searchExcerpt } from '../../../src/ui/viewer/utils/memory-search.js';
 import { parseStoredStringList } from '../../../src/ui/viewer/utils/stored-string-list.js';
 const base = { id: 1, project: 'owned', type: 'discovery', title: 'OWNED EVIDENCE',
   subtitle: 'Still readable', created_at_epoch: 1, facts: '[]', concepts: '[]',
   files_read: '[]', files_modified: '[]' } as Observation;
+// The opened row: everything the observation holds, in place under its row.
+const Opened = ({ observation }: { observation: Observation }) => <RecordRow item={{ ...observation, itemType: 'observation' }} open onToggle={() => {}} />;
 describe('observation metadata recovery', () => {
+  it('keeps cards and search excerpts readable when a stored list is a serialized BLOB', () => {
+    const files_read = JSON.parse(JSON.stringify(new Uint8Array([0x5b, 0x5d])));
+    const observation = { ...base, files_read };
+    expect(searchExcerpt({ ...observation, itemType: 'observation' }, 'readable')).toBe('Still readable');
+    const html = renderToStaticMarkup(<Opened observation={observation} />);
+    expect(html).toContain('Still readable');
+    expect(html).not.toContain('read:');
+  });
+
   for (const raw of ['null', '{"wrong":"shape"}', 'truncated[', '[null,4,{"bad":1},"src/good.ts"]']) {
     it(`keeps the observation readable when stored metadata is ${raw}`, () => {
-      const html = renderToStaticMarkup(<ObservationCard observation={{ ...base,
-        facts: raw, concepts: raw, files_read: raw, files_modified: raw }} onDeleted={() => {}} />);
+      const html = renderToStaticMarkup(<Opened observation={{ ...base,
+        facts: raw, concepts: raw, files_read: raw, files_modified: raw }} />);
       expect(html).toContain('OWNED EVIDENCE');
       expect(html).toContain('Still readable');
     });
@@ -24,31 +36,32 @@ describe('observation metadata recovery', () => {
       { ...base, id: 2, facts: '用户身份定位', concepts: '记忆检索' },
     ];
     const html = observations.map(observation => renderToStaticMarkup(
-      <ObservationCard observation={observation} viewMode="facts" onDeleted={() => {}} />,
+      <Opened observation={observation} />,
     )).join('');
-    expect([...html.matchAll(/<li>(.*?)<\/li>/g)].map(match => match[1])).toEqual(['VALID FACT', '用户身份定位']);
+    const facts = [...html.matchAll(/<ul class="mem-record-facts">(.*?)<\/ul>/g)].map(match => match[1]).join('');
+    expect([...facts.matchAll(/<li>(.*?)<\/li>/g)].map(match => match[1])).toEqual(['VALID FACT', '用户身份定位']);
     for (const text of ['VALID CONCEPT', '记忆检索', 'src/read.ts', 'src/changed.ts']) expect(html).toContain(text);
     expect(html).not.toContain('[object Object]');
   });
   // #3423: facts and concepts stored outside the JSON-array contract are still
-  // content. The card must offer its facts view for them, not drop them.
+  // content. The opened row must show them under Facts and Concepts, not drop them.
   for (const stored of [
     { label: 'plain-text CJK', facts: '用户身份定位', concepts: '记忆检索' },
     { label: 'a JSON string scalar', facts: '"一个事实"', concepts: '"一个概念"' },
   ]) {
-    it(`offers the facts view for ${stored.label} facts and concepts`, () => {
-      const html = renderToStaticMarkup(<ObservationCard observation={{ ...base,
-        facts: stored.facts, concepts: stored.concepts }} onDeleted={() => {}} />);
+    it(`shows ${stored.label} facts and concepts under their headings`, () => {
+      const html = renderToStaticMarkup(<Opened observation={{ ...base,
+        facts: stored.facts, concepts: stored.concepts }} />);
       expect(html).toContain('OWNED EVIDENCE');
-      expect(html).toMatch(/class="view-mode-toggle"[^>]*>Facts/);
+      expect(html).toContain('<h3 class="mem-record-heading">Facts</h3>');
+      expect(html).toContain('<h3 class="mem-record-heading">Concepts</h3>');
     });
   }
 });
 describe('observation file paths', () => {
   const filesShown = (files: string[]) => {
-    const html = renderToStaticMarkup(<ObservationCard observation={{ ...base, facts: '["a fact"]',
-      files_read: JSON.stringify(files), files_modified: JSON.stringify(files) }}
-      onDeleted={() => {}} viewMode="facts" />);
+    const html = renderToStaticMarkup(<Opened observation={{ ...base, facts: '["a fact"]',
+      files_read: JSON.stringify(files), files_modified: JSON.stringify(files) }} />);
     return [...html.matchAll(/(read|modified):<\/span> ([^<]*)/g)].map(match => `${match[1]}: ${match[2]}`);
   };
   it('shortens a Windows path the same way as a POSIX path', () => {
@@ -75,6 +88,11 @@ describe('parseStoredStringList', () => {
   });
   it('gives nothing for missing values and non-string JSON', () => {
     for (const raw of [null, undefined, '', 'null', '42', 'true', '{"wrong":"shape"}']) {
+      expect(parseStoredStringList(raw)).toEqual([]);
+    }
+  });
+  it('ignores non-string values before parsing or trimming', () => {
+    for (const raw of [new Uint8Array([0x5b, 0x5d]), { 0: 91, 1: 93 }, ['"coercible"'], 42, true]) {
       expect(parseStoredStringList(raw)).toEqual([]);
     }
   });

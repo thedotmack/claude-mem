@@ -112,7 +112,7 @@ jobs:
         shell: pwsh
         run: |
           $bun = Join-Path $env:USERPROFILE '.bun\\bin\\bun.exe'
-          & $bun test tests/hooks/file-context.test.ts tests/cli/adapters/shell-tilde-context.test.ts tests/shared/windows-listen-socket.test.ts tests/npm-install-windows-timeout.test.ts tests/scripts/resolve-data-dir-parity.test.ts --timeout 60000
+          & $bun test tests/hooks/file-context.test.ts tests/cli/adapters/shell-tilde-context.test.ts tests/shared/windows-listen-socket.test.ts tests/npm-install-windows-timeout.test.ts tests/scripts/resolve-data-dir-parity.test.ts tests/services/history-import/workspace.test.ts --timeout 60000
 
       - name: Context reader responsiveness and packaging
         shell: pwsh
@@ -175,6 +175,10 @@ jobs:
           Set-Content -Path (Join-Path $dep 'index.js') -Value 'installed'
 
           $env:USERPROFILE = $scratchHome
+          # The synthetic profile has no Windows user temp directory. Give Bun a writable
+          # directory on the same runner volume as the marketplace fixture.
+          $env:BUN_TMPDIR = Join-Path $env:RUNNER_TEMP 'marketplace-bun-tmp'
+          New-Item -ItemType Directory -Force -Path $env:BUN_TMPDIR | Out-Null
           node scripts/sync-marketplace.cjs
 
           if (-not (Test-Path (Join-Path $marketplace 'plugin\.claude-plugin\plugin.json'))) {

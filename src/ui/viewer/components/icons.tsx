@@ -16,7 +16,6 @@ export const ChevronDownIcon = ({ size }: { size?: number }) => <Icon size={size
 export const ChevronRightIcon = ({ size }: { size?: number }) => <Icon size={size}><polyline points="9 6 15 12 9 18" /></Icon>;
 export const ArrowUpIcon = ({ size }: { size?: number }) => <Icon size={size}><line x1="12" y1="19" x2="12" y2="5" /><polyline points="5 12 12 5 19 12" /></Icon>;
 export const ArrowRightIcon = ({ size }: { size?: number }) => <Icon size={size}><line x1="5" y1="12" x2="19" y2="12" /><polyline points="12 5 19 12 12 19" /></Icon>;
-export const ArrowLeftIcon = ({ size }: { size?: number }) => <Icon size={size}><line x1="19" y1="12" x2="5" y2="12" /><polyline points="12 19 5 12 12 5" /></Icon>;
 export const TrashIcon = ({ size }: { size?: number }) => (
   <Icon size={size}>
     <polyline points="3 6 5 6 21 6" />
@@ -67,7 +66,6 @@ export const TerminalIcon = ({ size }: { size?: number }) => <Icon size={size}><
 export const SparkleIcon = ({ size }: { size?: number }) => (
   <Icon size={size}><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" /></Icon>
 );
-export const FilterIcon = ({ size }: { size?: number }) => <Icon size={size}><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" /></Icon>;
 export const GearIcon = ({ size }: { size?: number }) => (
   <Icon size={size}>
     <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
@@ -78,13 +76,16 @@ export const WarningIcon = ({ size }: { size?: number }) => (
   <Icon size={size}><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" /><line x1="12" y1="9" x2="12" y2="13" /><line x1="12" y1="17" x2="12.01" y2="17" /></Icon>
 );
 export const SearchIcon = ({ size }: { size?: number }) => <Icon size={size}><circle cx="11" cy="11" r="8" /><line x1="21" y1="21" x2="16.65" y2="16.65" /></Icon>;
+export const CalendarIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M3 10h18M8 3v4m8-4v4" /></Icon>
+);
 export const FileIcon = ({ size }: { size?: number }) => (
   <Icon size={size}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><polyline points="14 2 14 8 20 8" /></Icon>
 );
 export const StackIcon = ({ size }: { size?: number }) => (
   <Icon size={size}><rect x="3" y="7" width="14" height="12" rx="2" /><path d="M7 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2" /></Icon>
 );
-// The logs drawer's controls (they replaced the ↻, ⬇, 🗑 and ✕ glyphs).
+// The logs page's controls (they replaced the ↻, ⬇, 🗑 and ✕ glyphs).
 export const RefreshIcon = ({ size }: { size?: number }) => (
   <Icon size={size}><polyline points="23 4 23 10 17 10" /><polyline points="1 20 1 14 7 14" /><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" /></Icon>
 );
@@ -92,13 +93,7 @@ export const ArrowDownToLineIcon = ({ size }: { size?: number }) => (
   <Icon size={size}><line x1="12" y1="3" x2="12" y2="15" /><polyline points="6 9 12 15 18 9" /><line x1="5" y1="21" x2="19" y2="21" /></Icon>
 );
 export const XIcon = ({ size }: { size?: number }) => <Icon size={size}><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></Icon>;
-export const MaximizeIcon = ({ size }: { size?: number }) => (
-  <Icon size={size}><polyline points="15 3 21 3 21 9" /><polyline points="9 21 3 21 3 15" /><line x1="21" y1="3" x2="14" y2="10" /><line x1="3" y1="21" x2="10" y2="14" /></Icon>
-);
-export const MinimizeIcon = ({ size }: { size?: number }) => (
-  <Icon size={size}><polyline points="4 14 10 14 10 20" /><polyline points="20 10 14 10 14 4" /><line x1="14" y1="10" x2="21" y2="3" /><line x1="3" y1="21" x2="10" y2="14" /></Icon>
-);
-// Settings dialog (Phase 10): read-only lock, show/hide a secret, the preview's note and the saved line (its close uses XIcon above).
+// Settings (Phase 10): read-only lock, show/hide a secret, the preview's note and the saved line (its close uses XIcon above).
 export const LockIcon = ({ size }: { size?: number }) => (
   <Icon size={size}><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></Icon>
 );
@@ -128,3 +123,73 @@ export function DotsIcon() {
     </svg>
   );
 }
+
+/* The bar's and the pages' marks (design pass Phase 11): the same Lucide drawings My Work uses (lucide-react, ISC), on
+   this file's 24px grid and 2px stroke, so Memory and My Work show the same marks. */
+export const HouseIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" /><path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></Icon>
+);
+export const LayersIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z" /><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12" /><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17" /></Icon>
+);
+export const ListChecksIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="m3 17 2 2 4-4" /><path d="m3 7 2 2 4-4" /><path d="M13 6h8" /><path d="M13 12h8" /><path d="M13 18h8" /></Icon>
+);
+export const GalleryVerticalEndIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M7 2h10" /><path d="M5 6h14" /><rect width="18" height="12" x="3" y="10" rx="2" /></Icon>
+);
+export const BookMarkedIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M10 2v8l3-3 3 3V2" /><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20" /></Icon>
+);
+export const LibraryIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="m16 6 4 14" /><path d="M12 6v14" /><path d="M8 8v12" /><path d="M4 4v16" /></Icon>
+);
+export const MoreHorizontalIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></Icon>
+);
+export const ChevronLeftIcon = ({ size }: { size?: number }) => <Icon size={size}><polyline points="15 18 9 12 15 6" /></Icon>;
+export const FolderIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></Icon>
+);
+export const ListFilterIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M3 6h18" /><path d="M7 12h10" /><path d="M10 18h4" /></Icon>
+);
+export const MessagesSquareIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z" /><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1" /></Icon>
+);
+export const FileTextIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" /><path d="M14 2v4a2 2 0 0 0 2 2h4" /><path d="M10 9H8" /><path d="M16 13H8" /><path d="M16 17H8" /></Icon>
+);
+export const SquarePenIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" /><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z" /></Icon>
+);
+export const BookOpenIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M12 7v14" /><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z" /></Icon>
+);
+
+/* The timeline's record marks (design pass Phase 11, timeline): one per kind (KIND_LOOK in RecordKind.tsx), the same
+   Lucide drawings (lucide-react, ISC) on this file's 24px grid and 2px stroke. */
+export const MessageSquareIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></Icon>
+);
+export const ClipboardListIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><rect width="8" height="4" x="8" y="2" rx="1" ry="1" /><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" /><path d="M12 11h4" /><path d="M12 16h4" /><path d="M8 11h.01" /><path d="M8 16h.01" /></Icon>
+);
+export const ScaleIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" /><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z" /><path d="M7 21h10" /><path d="M12 3v18" /><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2" /></Icon>
+);
+export const BugIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="m8 2 1.88 1.88" /><path d="M14.12 3.88 16 2" /><path d="M9 7.13v-1a3.003 3.003 0 1 1 6 0v1" /><path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6" /><path d="M12 20v-9" /><path d="M6.53 9C4.6 8.8 3 7.1 3 5" /><path d="M6 13H2" /><path d="M3 21c0-2.1 1.7-3.9 3.8-4" /><path d="M20.97 5c0 2.1-1.6 3.8-3.5 4" /><path d="M22 13h-4" /><path d="M17.2 17c2.1.1 3.8 1.9 3.8 4" /></Icon>
+);
+export const ShuffleIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="m18 14 4 4-4 4" /><path d="m18 2 4 4-4 4" /><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-7.6a4 4 0 0 1 3.3-1.7H22" /><path d="M2 6h1.972a4 4 0 0 1 3.6 2.2" /><path d="M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45" /></Icon>
+);
+export const GitCommitIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><circle cx="12" cy="12" r="3" /><line x1="3" x2="9" y1="12" y2="12" /><line x1="15" x2="21" y1="12" y2="12" /></Icon>
+);
+export const ShieldIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /></Icon>
+);
+export const ShieldAlertIcon = ({ size }: { size?: number }) => (
+  <Icon size={size}><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" /><path d="M12 8v4" /><path d="M12 16h.01" /></Icon>
+);

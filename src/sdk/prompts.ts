@@ -1,5 +1,6 @@
 
 import { retainTextHeadTail } from '../shared/text-truncation.js';
+import { epochMs } from '../shared/epoch-ms.js';
 import { logger } from '../utils/logger.js';
 import { REDACTION_MARKER_HINT, hasRedactionMarker } from '../utils/redaction.js';
 import type { ModeConfig } from '../services/domain/types.js';
@@ -384,7 +385,7 @@ function truncateObservationField(value: unknown, maxChars: number = OBS_PROMPT_
   return truncatePromptText(JSON.stringify(value, null, 2) ?? '', maxChars);
 }
 
-function truncatePromptText(raw: string, maxChars: number = OBS_PROMPT_FIELD_MAX_CHARS): string {
+export function truncatePromptText(raw: string, maxChars: number = OBS_PROMPT_FIELD_MAX_CHARS): string {
   if (raw.length <= maxChars) return raw;
   const headChars = Math.max(0, Math.floor(maxChars * OBS_PROMPT_FIELD_HEAD_RATIO));
   const tailChars = Math.max(0, Math.floor(maxChars * OBS_PROMPT_FIELD_TAIL_RATIO));
@@ -447,7 +448,7 @@ export function buildObservationPromptParts(
   return {
     header: `<observed_from_primary_session>
   <what_happened>${obs.tool_name}</what_happened>
-  <occurred_at>${new Date(obs.created_at_epoch).toISOString()}</occurred_at>${obs.cwd ? `\n  <working_directory>${obs.cwd}</working_directory>` : ''}`,
+  <occurred_at>${new Date(epochMs(obs.created_at_epoch)).toISOString()}</occurred_at>${obs.cwd ? `\n  <working_directory>${obs.cwd}</working_directory>` : ''}`,
     parameters: truncateObservationField(stripImagePayloadsFromField(toolInput), fieldMaxChars),
     outcome: truncateObservationField(stripImagePayloadsFromField(toolOutput), fieldMaxChars),
     restateSchema,

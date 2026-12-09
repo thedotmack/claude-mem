@@ -53,6 +53,63 @@ describe('token coverage uses the same source exclusions as token counts', () =>
     expect(summarizeTokenUsage(usage, null)).toMatchObject({ coverage: 'partial', persona: null });
   });
 
+  it.each(['current.jsonl', 'session/subagents/agent.jsonl'])('excludes a shortened observer project name from tokens and coverage: %s', async (file) => {
+    setup();
+    // Literal encoding already verified against Claude Code's native encoder.
+    const cwd = '/srv/' + 'deep/'.repeat(50) + 'repo';
+    const project = '-srv-' + 'deep-'.repeat(39) + '-wv1om1';
+    transcript(`${project}/${file}`, 'observer-current', NOW - DAY);
+    transcript(`${project}/old.jsonl`, 'observer-old', SINCE - DAY, SINCE - DAY);
+
+    const usage = await scan([cwd]);
+    expect(usage.agents[0]).toMatchObject({
+      tokens: 100, historyStartsBeforeWindow: false, firstRecordAt: new Date(NOW - DAY).toISOString(),
+    });
+    expect(summarizeTokenUsage(usage, null)).toMatchObject({ coverage: 'partial', persona: null });
+
+    // An explicit empty exclusion list still includes these actual records.
+    const included = await scan([]);
+    expect(included.agents[0]).toMatchObject({ tokens: 200, historyStartsBeforeWindow: true });
+  });
+
+  for (const { label, cwd, project } of [
+    { label: 'observer session', cwd: OBSERVER_CWD, project: `${OBSERVER_PROJECT}-123` },
+    { label: 'standalone observer session', cwd: OBSERVER_CWD, project: `${OBSERVER_PROJECT}--7` },
+    {
+      label: 'shortened observer session',
+      cwd: '/srv/' + 'deep/'.repeat(50) + 'observer-sessions',
+      project: '-srv-' + 'deep-'.repeat(39) + '-nfas40',
+    },
+    {
+      label: 'observer session at the directory-name length boundary',
+      cwd: '/' + 'd'.repeat(199),
+      project: '-' + 'd'.repeat(199) + '-tsfua0',
+    },
+  ]) {
+    it.each(['current.jsonl', 'session/subagents/agent.jsonl'])(`excludes ${label} children from tokens and coverage: %s`, async (file) => {
+      setup();
+      transcript(`${project}/${file}`, 'observer-current', NOW - DAY);
+      transcript(`${project}/old.jsonl`, 'observer-old', SINCE - DAY, SINCE - DAY);
+
+      const usage = await scan([cwd]);
+      expect(usage.agents[0]).toMatchObject({
+        tokens: 100, historyStartsBeforeWindow: false, firstRecordAt: new Date(NOW - DAY).toISOString(),
+      });
+      expect(summarizeTokenUsage(usage, null)).toMatchObject({ coverage: 'partial', persona: null });
+
+      const included = await scan([]);
+      expect(included.agents[0]).toMatchObject({ tokens: 200, historyStartsBeforeWindow: true });
+    });
+  }
+
+  it('keeps personal project names that merely extend the observer directory name', async () => {
+    setup();
+    transcript(`${OBSERVER_PROJECT}2/current.jsonl`, 'personal-neighbor', NOW - DAY);
+    transcript(`${OBSERVER_PROJECT}2/old.jsonl`, 'personal-neighbor-old', SINCE - DAY, SINCE - DAY);
+    const usage = await scan();
+    expect(usage.agents[0]).toMatchObject({ tokens: 200, historyStartsBeforeWindow: true });
+  });
+
   it('still recognizes old personal transcripts as evidence of a complete window', async () => {
     setup();
     transcript('-home-test-app/old.jsonl', 'personal-old', SINCE - DAY, SINCE - DAY);

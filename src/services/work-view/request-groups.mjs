@@ -17,10 +17,17 @@
 //   bun request-groups.mjs record-titles <file|->   persist written titles for those requests
 //   bun request-groups.mjs story-input              reviews whose facts changed since the last story (all without one)
 //   bun request-groups.mjs record-story <file|->    persist the build story and preferences
+//   bun request-groups.mjs dismissed-rules          the words of each rule the owner rejected in My Rules (owner-goals)
 //   bun request-groups.mjs focus-input [--limit 20]  focus areas + one batch of requests still to place
 //   bun request-groups.mjs focus-input --other       focus areas + the requests in Other, to propose areas from
 //   bun request-groups.mjs record-focus [--limit 20 | --other] <file|->
 //                                                   place requests and propose areas (saved through the worker)
+//   bun request-groups.mjs sub-focus-input           kept areas whose sub focuses are due, and those whose last pass
+//                                                   failed on the same requests (asked again only by the owner's Refresh)
+//   bun request-groups.mjs sub-focus-input --area <focusAreaId>
+//                                                   one area's sub focuses, members and requests to group
+//   bun request-groups.mjs record-sub-focus --area <focusAreaId> <file|->
+//                                                   group that area's requests into sub focuses (saved through the worker)
 //   bun request-groups.mjs refresh-needs [--days 14]  what the automatic refresh would do now
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
@@ -30,9 +37,13 @@ import { join } from 'node:path';
 import { conversationKey, copiesOpeningAsk, FOCUS_ASK_CHARS, isConversationKey, isHumanActionRequest, originalFor, placeholderTitleFromAsk, requestText } from './request-projection.mjs';
 import { GOAL_KINDS, goalKindOf, OWNER_GOALS_LIST } from './owner-goals.mjs';
 import { NO_PROJECT, projectRoot, upgradedGroupRoot, withDerivedProjects } from './session-project.mjs';
-import { isOwnerDismissedArea, isPlaceableArea, OTHER_FOCUS_AREA_ID, PROPOSAL_KINDS, readFocus } from './my-focus.mjs';
+import { isOwnerDismissedArea, isPlaceableArea, OTHER_FOCUS_AREA_ID, PROPOSAL_KINDS, readFocus, SUB_FOCUS_MIN_REQUESTS } from './my-focus.mjs';
+import { SUB_FOCUS_MIN_CARDS } from './sub-focus-rules.mjs';
 import { beforeSharedFileWrite } from './shared-file-hooks.mjs';
 import { isClosedWorkStateStatus } from './work-state-status.mjs';
+import { readWorkStateRows, reduceWorkState } from './work-state-reduce.mjs';
+import { buildRules, MY_RULES_LIST } from './my-rules.mjs';
+import { PROGRESS_STATES } from './progress-states.mjs';
 import { writeJsonFileAtomic } from '../../shared/atomic-json.js';
 
 const DATA_DIR = process.env.CLAUDE_MEM_DATA_DIR || join(homedir(), '.claude-mem');
@@ -44,7 +55,8 @@ const DAY_MS = 86400000;
 export const GOALS_STALE_MS = DAY_MS;
 // A list touched by many conversations is a shared bucket, not proof of one goal.
 const MAX_CONVERSATIONS_PER_LINKING_LIST = 8;
-export const PROGRESS_STATES = ['shipped', 'in-progress', 'stalled', 'abandoned', 'unknown'];
+// Finished reviews: grouping lists no request in these states as open, and none of them waits on the owner.
+const CLOSED_STATES = new Set(['shipped', 'abandoned']);
 export const PREFERENCE_KINDS = ['directive', 'correction', 'praise', 'frustration'];
 export const USAGE_LEVELS = ['in-use', 'some-use', 'no-evidence', 'unknown'];
 export const VALUE_LEVELS = ['high', 'medium', 'low', 'unclear'];
@@ -73,17 +85,84 @@ function queryInChunks(database, values, sqlFor, parametersFor = (chunk) => chun
   return rows;
 }
 
+const SESSION_COLUMNS = 'SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions';
+
+/** The recorded sessions of these conversations. 250 pairs (500 parameters) per query, under SQLite's 999-parameter
+ * limit before 3.32. */
+function sessionsOf(database, conversationKeys) {
+  const pairs = conversationKeys.map((key) => JSON.parse(key).slice(1));
+  return queryInChunks(database, pairs, (chunk) => `${SESSION_COLUMNS} WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`, (chunk) => chunk.flat(), 250);
+}
+
+/** The prompts of these sessions, each as a list by session id. */
+function promptsOf(database, sessionIds, { fullAsks = false } = {}) {
+  const prompts = queryInChunks(database, [...new Set(sessionIds)], (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? 'prompt_text' : 'substr(prompt_text, 1, 1200) AS prompt_text'}, created_at_epoch
+    FROM user_prompts WHERE session_db_id IN (${placeholders(chunk)})`);
+  const bySession = new Map();
+  for (const prompt of prompts) {
+    if (!bySession.has(prompt.session_db_id)) bySession.set(prompt.session_db_id, []);
+    bySession.get(prompt.session_db_id).push(prompt);
+  }
+  return bySession;
+}
+
+/** A conversation's opening human ask once the setup scan's agent-written prompts are left out, and the prompts that are
+ * its own. An excluded prompt is never an ask, and the session's stored opening prompt is a copy of its first prompt row,
+ * so a rejected first prompt stays rejected. My Work reads asks the same way (applySharedProjection drops the excluded
+ * prompts and the rejected opening before buildHumanRequests looks for an ask), so a conversation with no ask here is one
+ * My Work shows no card for. */
+function openingAsk(session, prompts, excludedPromptIds) {
+  const own = prompts.filter((prompt) => !excludedPromptIds?.has(prompt.id));
+  const openingRejected = prompts.some((prompt) => excludedPromptIds?.has(prompt.id) && (prompt.prompt_number === 1 || prompt.prompt_text === session.user_prompt));
+  return { own, original: conversationKey(session) ? originalFor(openingRejected ? { ...session, user_prompt: null } : session, own) : null };
+}
+
+/**
+ * The ledger requests My Work shows as cards (buildHumanRequests), as far as sessions and prompts tell: one with a
+ * conversation that holds a human ask (openingAsk), and one whose anchor conversation is not recorded on this computer,
+ * which My Work shows from the first ask the ledger stored. A request whose every ask the setup scan judged agent-written
+ * after it was grouped has no card (32 of the 251 requests on the owner's Mac on 2026-11-27), so no step that counts an
+ * area's requests counts it. All 219 shown requests on that Mac matched My Work's cards. My Work also reads work-state,
+ * shared records and its load limits, which this does not, so these requests are counted here and have no card there:
+ * - Explicit request ids: every asking conversation carries a work-state request_id. My Work files that work under an
+ *   explicit-request card, and the request's own card is not made while its anchor is recorded.
+ * - Another root: the request's stored root is unknown (none, or the "no project" root) and its only asking conversation
+ *   is from another root than the request's. My Work gives that conversation a card of its own.
+ * - Shared state and load limits: My Work also counts sessions known only from shared records and skips openings that
+ *   shared exclusions name, reads at most 12,000 prompts (agent-view.mjs) and the first session of each conversation.
+ *   This reads only this computer's sessions, every prompt, and agentWrittenPromptIds, so either side can count a
+ *   request the other does not.
+ * tests/work-view/request-groups.test.ts keeps the first two as fixture cases.
+ * Reads sessions and prompts only: readCandidates also reads work lists, observations and tool activity, 22 to 38 s
+ * over the 533 ledger conversations on that Mac, against 6 ms for these two reads.
+ */
+export function shownGroupIds(ledger, database) {
+  const keys = Object.keys(ledger.groups.conversations).filter(isConversationKey);
+  const sessions = sessionsOf(database, keys);
+  const prompts = promptsOf(database, sessions.map((session) => session.id));
+  const recorded = new Set(), asking = new Set();
+  for (const session of sessions) {
+    const key = conversationKey(session);
+    recorded.add(key);
+    if (openingAsk(session, prompts.get(session.id) ?? [], ledger.agentWrittenPromptIds).original) asking.add(key);
+  }
+  const shown = new Set();
+  for (const [key, groupId] of Object.entries(ledger.groups.conversations)) if (asking.has(key)) shown.add(groupId);
+  for (const [groupId, group] of Object.entries(ledger.groups.groups)) {
+    if (group.anchorAsk && !recorded.has(group.anchor) && !ledger.groups.ignored?.[group.anchor]) shown.add(groupId);
+  }
+  return shown;
+}
+
 // Pass sinceEpoch for a time window, or conversationKeys for specific conversations.
 // fullAsks returns every qualifying ask untruncated (for `show`); listings stay short.
 // Grouping needs the recent window; ordinary candidate listings keep the opening one.
 // excludedPromptIds: hook-recorded prompts the setup scan found an agent wrote (agent-written-prompts.json).
 export function readCandidates(database, { sinceEpoch = 0, conversationKeys = null, fullAsks = false, recentAsks = false, excludedPromptIds = null }) {
-  const columns = 'SELECT id, platform_source, content_session_id, project, user_prompt, started_at_epoch FROM sdk_sessions';
-  const pairs = conversationKeys?.map((key) => JSON.parse(key).slice(1));
-  const stored = pairs
-    ? queryInChunks(database, pairs, (chunk) => `${columns} WHERE (platform_source, content_session_id) IN (VALUES ${chunk.map(() => '(?, ?)').join(',')})`, (chunk) => chunk.flat(), 250)
+  const stored = conversationKeys
+    ? sessionsOf(database, conversationKeys)
     // Any recent activity counts: a new start, prompt, observation or recorded tool use (a commit, a push, a work-state write).
-    : database.prepare(`${columns} WHERE started_at_epoch >= ?
+    : database.prepare(`${SESSION_COLUMNS} WHERE started_at_epoch >= ?
         OR id IN (SELECT DISTINCT session_db_id FROM user_prompts WHERE created_at_epoch >= ?)
         OR id IN (SELECT DISTINCT session_db_id FROM tool_uses WHERE created_at_epoch >= ?)
         OR memory_session_id IN (SELECT DISTINCT memory_session_id FROM observations WHERE created_at_epoch >= ?)`).all(sinceEpoch, sinceEpoch, sinceEpoch, sinceEpoch);
@@ -91,8 +170,7 @@ export function readCandidates(database, { sinceEpoch = 0, conversationKeys = nu
   // A session started from an agent scratch folder takes the repo its tool calls touched.
   const sessions = withDerivedProjects(database, stored);
   const ids = [...new Set(sessions.map((session) => session.id))];
-  const prompts = queryInChunks(database, ids, (chunk) => `SELECT id, session_db_id, prompt_number, ${fullAsks ? 'prompt_text' : 'substr(prompt_text, 1, 1200) AS prompt_text'}, created_at_epoch
-    FROM user_prompts WHERE session_db_id IN (${placeholders(chunk)})`);
+  const promptsBySession = promptsOf(database, ids, { fullAsks });
   const writes = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, tool_input, created_at_epoch FROM tool_uses
     WHERE tool_name LIKE '%work_state_write%' AND session_db_id IN (${placeholders(chunk)})`);
   const observations = queryInChunks(database, ids, (chunk) => `SELECT s.id AS session_db_id, COUNT(*) AS count, MAX(o.created_at_epoch) AS last_epoch
@@ -103,19 +181,10 @@ export function readCandidates(database, { sinceEpoch = 0, conversationKeys = nu
   const toolActivity = queryInChunks(database, ids, (chunk) => `SELECT session_db_id, MAX(created_at_epoch) AS last_epoch FROM tool_uses
     WHERE session_db_id IN (${placeholders(chunk)}) GROUP BY session_db_id`);
   const lastToolUseBySession = new Map(toolActivity.map((row) => [row.session_db_id, row.last_epoch ?? 0]));
-  const promptsBySession = new Map();
-  for (const prompt of prompts) {
-    if (!promptsBySession.has(prompt.session_db_id)) promptsBySession.set(prompt.session_db_id, []);
-    promptsBySession.get(prompt.session_db_id).push(prompt);
-  }
   const candidates = new Map();
   for (const session of sessions) {
     const key = conversationKey(session);
-    const all = promptsBySession.get(session.id) ?? [];
-    const own = all.filter((prompt) => !excludedPromptIds?.has(prompt.id));
-    // The session's stored opening prompt is a copy of its first prompt row: a rejected first prompt stays rejected.
-    const openingRejected = all.some((prompt) => excludedPromptIds?.has(prompt.id) && (prompt.prompt_number === 1 || prompt.prompt_text === session.user_prompt));
-    const original = key ? originalFor(openingRejected ? { ...session, user_prompt: null } : session, own) : null;
+    const { own, original } = openingAsk(session, promptsBySession.get(session.id) ?? [], excludedPromptIds);
     if (!original) continue;
     own.sort((a, b) => a.created_at_epoch - b.created_at_epoch || a.id - b.id);
     const lastPrompt = own.at(-1)?.created_at_epoch ?? 0;
@@ -201,16 +270,36 @@ export function readGoals(database) {
   return { summary: listState.human_summary ?? null, generatedAt: listState.generated_at ?? null, mapPath: listState.map_path ?? null, goals };
 }
 
-function readJson(path, fallback) {
-  try { return JSON.parse(readFileSync(path, 'utf8')); }
-  catch (error) { if (error.code === 'ENOENT') return fallback; throw error; }
+/** A ledger file's bytes, or null when it does not exist. */
+function readBytes(path) {
+  try { return readFileSync(path); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
 }
 
-export function writeJsonAtomic(path, value) {
-  const finish = beforeSharedFileWrite(path, value);
-  const stored = finish && Object.hasOwn(finish, 'value') ? finish.value : value;
-  writeJsonFileAtomic(path, stored, { mode: 0o600 });
-  finish?.();
+/** The sha256 of a file's bytes as read, or 'missing'. A shared write compares it under its write lock with the file's
+ * hash then (SharedLedgerAdapter.stageFile readHash), so a value built from an older read is refused. Raw bytes, so the
+ * hash is of exactly what the reader parsed. */
+const bytesHash = (bytes) => bytes === null ? 'missing' : createHash('sha256').update(bytes).digest('hex');
+export const ledgerFileHash = (path) => bytesHash(readBytes(path));
+
+/** readHashes: when given, the read's hash (bytesHash) is recorded under `name`. */
+function readJson(path, fallback, readHashes = null, name = null) {
+  const bytes = readBytes(path);
+  if (readHashes) readHashes[name] = bytesHash(bytes);
+  return bytes === null ? fallback : JSON.parse(bytes.toString('utf8'));
+}
+
+/**
+ * Write one ledger file. With a shared writer registered (shared state on), that writer commits the shared records first
+ * and then puts the file in place itself, under its database write lock (SharedLedgerAdapter.finishWrite): a rename made
+ * after the lock was released could land after a newer write's and leave the older value in the file. readHash: the hash
+ * of the file this value was built from (readLedger's readHashes); the shared write refuses the value when another writer
+ * replaced that file since, instead of saving it over the newer decision.
+ */
+export function writeJsonAtomic(path, value, { readHash } = {}) {
+  const finish = beforeSharedFileWrite(path, value, readHash === undefined ? undefined : { readHash });
+  if (finish) finish();
+  else writeJsonFileAtomic(path, value, { mode: 0o600 });
 }
 
 const emptyGroups = () => ({ version: 1, updatedAt: null, conversations: {}, groups: {}, ignored: {} });
@@ -353,6 +442,9 @@ function reviewQuote(value, max, label, options) {
 
 function reviewList(value, max, label, options) {
   const list = value ?? [];
+  // On the retry, a list given as something else (a string, an object) is read as no entries (#6645): refused on
+  // both tries, that one optional field failed the whole refresh. The drop is named in `coercedFields`.
+  if (!Array.isArray(list) && options.coerce) { options.coercedFields.add(`${label} (not a list) dropped`); return []; }
   if (!Array.isArray(list)) throw new TypeError(`${label} must be an array of at most ${max}.`);
   if (list.length <= max) return list;
   if (!options.coerce) throw new TypeError(`${label} has ${list.length} items; it must have at most ${max}. Keep the ${max} that matter most.`);
@@ -392,13 +484,28 @@ export function validateOutcome(outcome, options = {}) {
   const text = (value, max, label, optional = false) => reviewText(value, max, label, { ...options, optional });
   const leveled = (entry, levels, label) => {
     if (entry == null) return null;
+    // On the retry, an entry whose level is outside the list is read as no entry (#6645), the way a landed entry with
+    // no text is: its text was written for a level that can't be saved, so none of it is kept. The drop is reported.
+    if (!levels.includes(entry.level) && options.coerce) { options.coercedFields.add(`${label} (invalid level) dropped`); return null; }
     if (!levels.includes(entry.level)) throw new TypeError(`${label}.level must be one of ${levels.join(', ')}.`);
     return { level: entry.level, text: text(entry.text, 400, `${label}.text`), evidence: evidenceList(entry.evidence) };
   };
   const regressions = reviewList(outcome.regressions, 10, 'outcome.regressions', options), changes = reviewList(outcome.changes, 12, 'outcome.changes', options);
   const dated = (value, label) => { if (!isIsoOrNull(value ?? null)) throw new TypeError(`${label} must be an ISO date or null.`); return value ?? null; };
+  // On the retry, a landed entry carrying no text is read as no landed entry (#6568): empty or non-string text
+  // refuses on both tries, so that review can never be saved and every refresh fails on its group. The text is
+  // all the entry says — where and how the work shipped — so without it there is nothing to keep, the way a
+  // preference without its words is dropped on the retry. A bare string in the entry's place is kept as its text.
+  // The drop is named in `coercedFields`, so the refresh reports it (its date and evidence go with it).
+  const landedEntry = outcome.landed !== null && typeof outcome.landed === 'object' ? outcome.landed : null;
+  const landedText = landedEntry ? landedEntry.text : options.coerce && typeof outcome.landed === 'string' ? outcome.landed : undefined;
+  const landedDropped = options.coerce && outcome.landed != null && (typeof landedText !== 'string' || !landedText.trim());
+  if (landedDropped) options.coercedFields.add('outcome.landed (no text) dropped');
+  const landed = outcome.landed == null || landedDropped ? null : {
+    text: text(landedText, 400, 'outcome.landed.text'), at: dated(landedEntry?.at, 'outcome.landed.at'), evidence: evidenceList(landedEntry?.evidence),
+  };
   return {
-    landed: outcome.landed == null ? null : { text: text(outcome.landed.text, 400, 'outcome.landed.text'), at: dated(outcome.landed.at, 'outcome.landed.at'), evidence: evidenceList(outcome.landed.evidence) },
+    landed,
     usage: leveled(outcome.usage, USAGE_LEVELS, 'outcome.usage'),
     value: leveled(outcome.value, VALUE_LEVELS, 'outcome.value'),
     regressions: regressions.map((regression, index) => ({
@@ -428,6 +535,18 @@ export function validateProgress(entry, knownGroups, options = {}) {
   if (entry.state === 'shipped' && (entry.percent !== 100 || !entry.shippedAt)) throw new TypeError('A shipped request needs percent 100 and shippedAt.');
   if (entry.state !== 'shipped' && entry.shippedAt) throw new TypeError('Only a shipped request has shippedAt.');
   const milestones = reviewList(entry.milestones, 12, 'milestones', options), preferences = reviewList(quotedPreferences(entry.preferences, options), 10, 'preferences', options);
+  // What the owner has to do next (confirm, reply, review, decide, merge), only while the next action is theirs. Its text
+  // cap is the milestones' (200). A finished review waits on no one.
+  // On the retry, an owner's move on a shipped or abandoned request is dropped instead of refused again (#6645): the
+  // state is the review's answer and the move contradicts it, so the move goes. The drop is named in `coercedFields`.
+  const ownerMoveDropped = options.coerce && entry.ownerMove != null && typeof entry.ownerMove === 'object' && !Array.isArray(entry.ownerMove) && CLOSED_STATES.has(entry.state);
+  if (ownerMoveDropped) options.coercedFields.add(`ownerMove (${entry.state}) dropped`);
+  if (entry.ownerMove != null && !ownerMoveDropped) {
+    if (typeof entry.ownerMove !== 'object' || Array.isArray(entry.ownerMove)) throw new TypeError('ownerMove must be an object with what and since, or left out.');
+    if (CLOSED_STATES.has(entry.state)) throw new TypeError(`A request reviewed as ${entry.state} waits on no one; leave ownerMove out.`);
+    if (!isIsoOrNull(entry.ownerMove.since ?? null)) throw new TypeError('ownerMove.since must be an ISO date or null.');
+  }
+  const ownerMove = entry.ownerMove == null || ownerMoveDropped ? null : { what: text(entry.ownerMove.what, 200, 'ownerMove.what'), since: entry.ownerMove.since ?? null };
   return {
     groupId: entry.groupId, state: entry.state, percent: entry.percent,
     startedAt: entry.startedAt ?? null, shippedAt: entry.shippedAt ?? null, lastActivityAt: entry.lastActivityAt ?? null,
@@ -443,6 +562,7 @@ export function validateProgress(entry, knownGroups, options = {}) {
       return { kind: preference.kind, preference: text(preference.preference, 200, `preferences[${index}].preference`), quote: reviewQuote(preference.quote, 300, `preferences[${index}].quote`, options), at: preference.at ?? null };
     }),
     outcome: validateOutcome(entry.outcome, options),
+    ...(ownerMove ? { ownerMove } : {}),
     evidence: evidenceList(entry.evidence, 20),
     // What the reviewer actually saw: later activity or membership changes make it due again.
     reviewedThrough: new Date(Date.parse(basis.checkedThrough)).toISOString(),
@@ -475,6 +595,7 @@ export function reviewIsCurrent(review, conversationKeys, lastActivityEpoch) {
 }
 
 export const STORY_NARRATIVE_MAX = 12000;
+const STORY_PREFERENCES_MAX = 30;
 // What a story aims for, well under the cap. Aimed at the cap, updates kept landing just over it (Oct 24–26: nine
 // answers refused at 12,108–13,614), and one update can add ~3,000 characters (7,026 → 10,030 after 12 groups were
 // re-reviewed). 8,000 leaves that much headroom; stories condensed by hand to 6,530–7,351 kept the whole history.
@@ -542,16 +663,25 @@ export function storyParts(narrative) {
 /** On the story's one retry, a preference over its 200-character cap is cut to the cap (at a word boundary, with an
  * ellipsis) instead of refused again: one preference a character over otherwise fails the whole story and its other
  * preferences. The narrative keeps its own refusal, which asks for a condensed rewrite. Each trimmed preference's label
- * is added to `coercedFields`, so the refresh can report the trim instead of cutting silently. */
-export function trimStoryPreferences(story, coercedFields = new Set()) {
+ * is added to `coercedFields`, so the refresh can report the trim instead of cutting silently.
+ *
+ * A list still over its cap of 30 on the retry loses its weakest preferences instead (31 and 32 failed the story on
+ * both tries, #6568): the ones the fewest requests showed (`supportCount`), the last listed first among equals. The
+ * rest keep the model's order. Each dropped preference's label is added to `droppedPreferences`. */
+export function trimStoryPreferences(story, coercedFields = new Set(), droppedPreferences = new Set()) {
   if (!Array.isArray(story?.preferences)) return story;
   const options = { coerce: true, coercedFields };
-  return { ...story, preferences: story.preferences.map((preference, index) => typeof preference?.preference === 'string' && preference.preference.trim()
-    ? { ...preference, preference: reviewText(preference.preference, 200, `preferences[${index}].preference`, options) } : preference) };
+  const support = (preference) => Number.isInteger(preference?.supportCount) && preference.supportCount > 0 ? preference.supportCount : 1;
+  const kept = new Set(story.preferences.map((_, index) => index)
+    .sort((a, b) => support(story.preferences[b]) - support(story.preferences[a]) || a - b).slice(0, STORY_PREFERENCES_MAX));
+  for (let index = 0; index < story.preferences.length; index++) if (!kept.has(index)) droppedPreferences.add(`preferences[${index}]`);
+  return { ...story, preferences: story.preferences.flatMap((preference, index) => !kept.has(index) ? []
+    : typeof preference?.preference === 'string' && preference.preference.trim()
+      ? [{ ...preference, preference: reviewText(preference.preference, 200, `preferences[${index}].preference`, options) }] : [preference]) };
 }
 
 export function validateStory(story) {
-  const preferences = boundedList(story?.preferences, 30, 'preferences');
+  const preferences = boundedList(story?.preferences, STORY_PREFERENCES_MAX, 'preferences');
   // The refusal names the target and the parts furthest over budget, so the retry condenses toward the target
   // instead of landing just under the cap again.
   const narrativeChars = typeof story?.narrative === 'string' ? story.narrative.length : 0;
@@ -580,9 +710,23 @@ export function validateStory(story) {
   };
 }
 
-/** The story step's input: the reviews to tell, the story they update and its budgets. `story-input` builds it from
- * the saved story; the worker builds each later part of a story written in parts (#6226) from the part before. */
-export function storyInput(groups, reviews, story) {
+/**
+ * What the owner rejected in My Rules: each dismissed learned rule's words, as its saved my-rules row keeps them. A
+ * suggestion's id is a hash of its exact words (my-rules.mjs ruleIdForPreference), so a reworded preference would come
+ * back as a new suggestion; the story step (story-input) and owner-goals (dismissed-rules) are given these words so
+ * they never propose one again in any wording. The row keeps the rule whole, so My Rules can put it back without the
+ * story (my-rules.mjs restoredSuggestionRowFields). An owner's own rule taken back is gone, not rejected (buildRules
+ * leaves it out). Rows only: the story's own preferences are what is being rewritten.
+ */
+export function dismissedRuleStatements(database, { localDeviceId = '' } = {}) {
+  const state = reduceWorkState(readWorkStateRows(database, { listName: MY_RULES_LIST }), { localDeviceId });
+  return buildRules(state, null).rules.filter((rule) => rule.status === 'dismissed').map((rule) => rule.then);
+}
+
+/** The story step's input: the reviews to tell, the story they update and its budgets, and the words of the rules the
+ * owner rejected (dismissedRuleStatements), never to be proposed again. `story-input` builds it from the saved story; the
+ * worker builds each later part of a story written in parts (#6226) from the part before, with the same rejected rules. */
+export function storyInput(groups, reviews, story, dismissedRules) {
   const update = Number.isFinite(Date.parse(story?.writtenAt ?? ''));
   // An update only ever added to the story until it reached the cap and every update was refused (Oct 24: 11,958 of 12,000),
   // so the agent is told the budget and the previous story's length up front.
@@ -595,6 +739,7 @@ export function storyInput(groups, reviews, story) {
     roomChars: Math.max(0, STORY_NARRATIVE_TARGET - previousNarrativeChars), condenseChars: Math.max(0, previousNarrativeChars - STORY_NARRATIVE_TARGET),
     previousParts: update ? storyParts(story.narrative) : [], mergeOldestChapters: update ? storyChaptersToMerge(story.narrative) : 0,
     reviews,
+    dismissedRules,
     // Rules owner-goals put in the story are its own (record-story carries them over): shown here, the story model
     // would echo them back without their source and when, leaving copies a later owner-goals save cannot replace.
     previousStory: story && { ...story, preferences: (story.preferences ?? []).filter((preference) => preference?.source !== OWNER_GOALS_LIST) } };
@@ -619,22 +764,29 @@ function readRefreshStatus(dir) {
   catch (error) { if (error instanceof SyntaxError) return null; throw error; }
 }
 
-/** Everything the monitor needs, read without touching the database. */
+/** Everything the monitor needs, read without touching the database. `readHashes` holds the hash of each file a command
+ * writes back (request-groups.json, story.json, progress/<groupId>.json) as this read found it; readHashOf names it. */
 export function readLedger(dir = LEDGER_DIR) {
-  const groups = readJson(join(dir, 'request-groups.json'), emptyGroups());
+  const readHashes = {};
+  const groups = readJson(join(dir, 'request-groups.json'), emptyGroups(), readHashes, 'request-groups.json');
   const progress = {};
   let names = [];
   try { names = readdirSync(join(dir, 'progress')).filter((name) => /^g_[0-9a-f]{12}\.json$/.test(name)); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   for (const name of names) {
-    const entry = readJson(join(dir, 'progress', name), null);
+    const entry = readJson(join(dir, 'progress', name), null, readHashes, `progress/${name}`);
     if (entry?.groupId && groups.groups[entry.groupId]) progress[entry.groupId] = { ...entry, title: groups.groups[entry.groupId].title };
   }
   return {
-    groups, progress, story: readJson(join(dir, 'story.json'), null), refresh: readRefreshStatus(dir),
+    groups, progress, story: readJson(join(dir, 'story.json'), null, readHashes, 'story.json'), refresh: readRefreshStatus(dir),
     agentWrittenPromptIds: new Set(readJson(join(dir, AGENT_WRITTEN_PROMPTS_FILE), { promptIds: [] }).promptIds ?? []),
+    readHashes,
   };
 }
+
+/** The hash a write built from `ledger` passes as readHash for the ledger file `name`: a progress file the read did not
+ * list did not exist then. */
+export const readHashOf = (ledger, name) => ledger.readHashes[name] ?? bytesHash(null);
 
 /** Cheap change detector for the monitor's one-second poll. */
 export function ledgerSignature(dir = LEDGER_DIR) {
@@ -909,6 +1061,177 @@ export function validateFocusAnswer(answer, input, ledger, { other = false } = {
   };
 }
 
+/** An area is grouped into sub focuses only once it holds enough placed requests for the cards: a sub focus holds
+ * SUB_FOCUS_MIN_REQUESTS or more, and an area shows sub focus cards only with SUB_FOCUS_MIN_CARDS of them
+ * (sub-focus-rules.mjs, docs/design/focus-areas.md), so fewer than that many groups' worth cannot make cards and is never
+ * asked about. */
+const SUB_FOCUS_AREA_MIN_REQUESTS = SUB_FOCUS_MIN_CARDS * SUB_FOCUS_MIN_REQUESTS;
+
+/** The ledger requests placed in each kept area (not merged) that My Work shows as cards (shownGroupIds): the areas the
+ * sub focus step groups. A sub focus card counts the served requests that name it (docs/design/focus-areas.md), so a
+ * request with no card is never asked about, never makes a group, and never counts toward an area's four. */
+function requestsByKeptArea(ledger, focus, database) {
+  const shown = shownGroupIds(ledger, database);
+  // placedGroupIds: every placed request, shown or not: the set a pass hash covered before passes counted only shown ones
+  // (subFocusAreas).
+  const kept = new Map(focus.focusAreas.filter((area) => area.status === 'kept' && !area.mergedInto).map((area) => [area.focusAreaId, { area, groupIds: [], placedGroupIds: [] }]));
+  for (const [groupId, group] of Object.entries(ledger.groups.groups)) {
+    const entry = kept.get(focus.focusAreaIdByAnchor.get(group.anchor));
+    if (!entry) continue;
+    entry.placedGroupIds.push(groupId);
+    if (shown.has(groupId)) entry.groupIds.push(groupId);
+  }
+  return [...kept.values()];
+}
+
+/** Which requests an area's sub focus pass looked at: the anchors of the requests placed in it, so the area is asked again
+ * only when that set changes (a request placed in it or moved out), never for a new review or a regrouping by the owner. */
+const subFocusPassHash = (ledger, groupIds) => createHash('sha256').update(JSON.stringify(groupIds.map((groupId) => ledger.groups.groups[groupId].anchor).sort())).digest('hex').slice(0, 16);
+
+/** Kept areas with SUB_FOCUS_AREA_MIN_REQUESTS or more placed requests My Work shows that this computer's last answered
+ * pass over the area did not look at. `due`: no pass failed on this set either, so any refresh asks the area. `failed`: this computer's
+ * last pass failed on exactly this set (refused twice, the model call failed, or its answer could not be saved). The same
+ * question would buy the same paid call again, and a quota reset, a login or a timer does not make it new
+ * (docs/architecture/observer-lifecycle.md), so no scheduled refresh asks it; it is due again once its set changes, and the
+ * owner's Refresh (OWNER_REFRESH_REASON) asks it.
+ * A hash recorded before passes counted only shown requests covers every request placed in the area. It still names the
+ * area's set while those placed requests are unchanged: an upgrade alone never asks an area again, neither one answered
+ * nor one whose pass failed, and the area is asked again when a request is next placed in it or moved out. */
+function subFocusAreas(ledger, focus, database) {
+  const due = [], failed = [];
+  for (const entry of requestsByKeptArea(ledger, focus, database)) {
+    if (entry.groupIds.length < SUB_FOCUS_AREA_MIN_REQUESTS) continue;
+    const hashes = [subFocusPassHash(ledger, entry.groupIds), subFocusPassHash(ledger, entry.placedGroupIds)];
+    if (hashes.includes(focus.subFocusPassHashes.get(entry.area.focusAreaId))) continue;
+    (hashes.includes(focus.subFocusFailedHashes.get(entry.area.focusAreaId)) ? failed : due).push(entry);
+  }
+  return { due, failed };
+}
+
+/**
+ * sub-focus-input --area: one kept area's sub focus question. `subFocuses` are its live sub focuses with their members;
+ * `requests` are the ones to decide now: not grouped in this area yet, left ungrouped by the router last time, or placed by
+ * the router in a sub focus that holds fewer than SUB_FOCUS_MIN_REQUESTS requests now (the owner moved one out, or one
+ * left the area), which is no group any more, so the pass groups them anew or leaves them ungrouped. A request the owner
+ * placed (in a sub focus or in none) is the owner's and never listed to decide. `alreadyUngrouped` names the listed
+ * requests the router left ungrouped last time: leaving one ungrouped again writes nothing. `passHash` names the requests
+ * the pass looks at; the answer's last part records it.
+ */
+export function subFocusInput(ledger, focus, focusAreaId, database) {
+  const entry = requestsByKeptArea(ledger, focus, database).find(({ area }) => area.focusAreaId === focusAreaId);
+  if (!entry) throw new TypeError(`${focusAreaId} is not a kept focus area.`);
+  const { area, groupIds } = entry;
+  const anchorOf = (groupId) => ledger.groups.groups[groupId].anchor;
+  const record = (groupId) => ({ anchor: anchorOf(groupId), title: ledger.groups.groups[groupId].title, summary: ledger.progress[groupId]?.summary ?? null });
+  const decisions = groupIds.map((groupId) => ({ groupId, decided: focus.subFocusPlacementFor(anchorOf(groupId), focusAreaId) }));
+  const held = new Map();
+  for (const { decided } of decisions) if (decided?.subFocusId) held.set(decided.subFocusId, (held.get(decided.subFocusId) ?? 0) + 1);
+  const members = new Map(area.subFocuses.map((subFocus) => [subFocus.subFocusId, []]));
+  const requests = [], alreadyUngrouped = [];
+  for (const { groupId, decided } of decisions) {
+    if (decided?.placedBy === 'owner') { if (decided.subFocusId) members.get(decided.subFocusId).push(record(groupId)); }
+    else if (decided?.subFocusId && held.get(decided.subFocusId) >= SUB_FOCUS_MIN_REQUESTS) members.get(decided.subFocusId).push(record(groupId));
+    else {
+      requests.push(record(groupId));
+      if (decided && !decided.subFocusId) alreadyUngrouped.push(anchorOf(groupId));
+    }
+  }
+  return {
+    area: { focusAreaId, name: area.name, goal: area.goal },
+    subFocuses: area.subFocuses.map((subFocus) => ({ subFocusId: subFocus.subFocusId, name: subFocus.name, members: members.get(subFocus.subFocusId) })),
+    requests,
+    alreadyUngrouped,
+    passHash: subFocusPassHash(ledger, groupIds),
+  };
+}
+
+/** Two sub focus names that differ only in case or spacing name one sub focus. */
+const subFocusNameKey = (name) => name.toLowerCase().replace(/\s+/g, '');
+
+/**
+ * A sub focus answer checked against the area input it answers: every listed request decided exactly once, by its anchor,
+ * in a listed sub focus by its exact id (`groups`), in a new sub focus (`newGroups`), or in none (`ungrouped`). An unknown
+ * request or sub focus id, a request listed twice, and a new group named like a listed sub focus (ignoring case and
+ * spaces) are refused. A listed sub focus left with fewer than SUB_FOCUS_MIN_REQUESTS requests, counting its members and
+ * every entry that joins it, is not a group, and neither is a new group of one: their listed requests are left ungrouped.
+ * A listed request the router left ungrouped last time (`alreadyUngrouped`) and left ungrouped again writes no placement:
+ * the decision stands, and repeating it would add a synced row on every pass.
+ * coerce (the refresh's one retry): an entry this check refuses is dropped instead, a new group named like a listed sub
+ * focus joins that sub focus, and a listed request the answer left out is left ungrouped, so a model that keeps leaving the
+ * same request out cannot fail every later refresh (#6432). Each new group the retry dropped, because its name or some of
+ * its requests were refused, is named in `droppedNewGroups`, so the refresh reports it.
+ * recordPass false (an earlier part of a large area): the pass is recorded only with the last part.
+ * Returns the body POST /api/work-view/focus/router takes.
+ */
+export function validateSubFocusAnswer(answer, input, { coerce = false, recordPass = true, droppedNewGroups = new Set() } = {}) {
+  for (const key of ['groups', 'newGroups', 'ungrouped']) if (!Array.isArray(answer?.[key])) throw new TypeError(`The answer needs a ${key} array (empty when it has none).`);
+  const listed = new Set(input.requests.map((request) => request.anchor));
+  const membersOf = new Map(input.subFocuses.map((subFocus) => [subFocus.subFocusId, subFocus.members.length]));
+  const listedByName = new Map(input.subFocuses.map((subFocus) => [subFocusNameKey(subFocus.name), subFocus.subFocusId]));
+  const refuse = (message) => { if (!coerce) throw new TypeError(message); };
+  const decided = new Set();
+  /** The anchors one entry places: listed, and not placed by an earlier entry. */
+  const take = (anchors, label) => (Array.isArray(anchors) ? anchors : []).filter((anchor, index) => {
+    if (!listed.has(anchor)) { refuse(`${label}[${index}] names ${JSON.stringify(anchor)}, which was not asked about.`); return false; }
+    if (decided.has(anchor)) { refuse(`${label}[${index}] places ${anchor} a second time; a request sits in one sub focus.`); return false; }
+    decided.add(anchor);
+    return true;
+  });
+  /** The listed requests each listed sub focus takes, decided once every entry is read. */
+  const joining = new Map();
+  const join = (subFocusId, anchors) => joining.set(subFocusId, [...(joining.get(subFocusId) ?? []), ...anchors]);
+  const ungrouped = [], newSubFocuses = [];
+  for (const [index, group] of answer.groups.entries()) {
+    const label = `groups[${index}]`;
+    if (!membersOf.has(group?.subFocusId)) {
+      refuse(`${label} names ${JSON.stringify(group?.subFocusId)}, which is not a listed sub focus. Use an exact subFocusId from "subFocuses", or put the requests in "newGroups".`);
+      continue;
+    }
+    join(group.subFocusId, take(group.anchors, `${label}.anchors`));
+  }
+  for (const [index, group] of answer.newGroups.entries()) {
+    const label = `newGroups[${index}]`;
+    let name;
+    try { name = boundedText(group?.name, AREA_NAME_MAX, `${label}.name`); }
+    catch (error) { if (!coerce) throw error; droppedNewGroups.add(label); continue; }
+    const same = listedByName.get(subFocusNameKey(name));
+    if (same) refuse(`${label} is named "${name}", like the listed sub focus ${same}. Put its requests in "groups" with "subFocusId": "${same}" instead of making a second one.`);
+    const asked = Array.isArray(group.anchors) ? group.anchors.length : 0;
+    const anchors = take(group.anchors, `${label}.anchors`);
+    if (same) { join(same, anchors); continue; }
+    // A group of one is not a group: its request stays ungrouped.
+    if (anchors.length < SUB_FOCUS_MIN_REQUESTS) {
+      if (anchors.length < asked) droppedNewGroups.add(label);
+      ungrouped.push(...anchors);
+    } else newSubFocuses.push({ name, anchorConversationKeys: anchors });
+  }
+  const placements = [];
+  for (const [subFocusId, anchors] of joining) {
+    if (membersOf.get(subFocusId) + anchors.length < SUB_FOCUS_MIN_REQUESTS) ungrouped.push(...anchors);
+    else placements.push(...anchors.map((anchor) => ({ anchorConversationKey: anchor, subFocusId })));
+  }
+  ungrouped.push(...take(answer.ungrouped, 'ungrouped'));
+  const missing = [...listed].filter((anchor) => !decided.has(anchor));
+  if (missing.length && !coerce) throw new TypeError(`Decide every request asked about, in a sub focus or in "ungrouped"; missing ${missing.join(', ')}.`);
+  ungrouped.push(...missing);
+  const unchanged = new Set(input.alreadyUngrouped);
+  return {
+    placements: [], proposals: [],
+    subFocus: {
+      focusAreaId: input.area.focusAreaId, newSubFocuses,
+      placements: [...placements, ...ungrouped.filter((anchor) => !unchanged.has(anchor)).map((anchor) => ({ anchorConversationKey: anchor, subFocusId: null }))],
+      passHash: recordPass ? input.passHash : null,
+    },
+  };
+}
+
+/** What a saved sub focus answer did, as record-sub-focus prints it and the refresh counts it. */
+export function subFocusAnswerCounts(body) {
+  const placements = body.subFocus?.placements ?? [], newSubFocuses = body.subFocus?.newSubFocuses ?? [];
+  const inNew = newSubFocuses.reduce((total, group) => total + group.anchorConversationKeys.length, 0);
+  return { grouped: inNew + placements.filter((placement) => placement.subFocusId !== null).length, ungrouped: placements.filter((placement) => placement.subFocusId === null).length, newSubFocuses: newSubFocuses.length };
+}
+
 /** Whether a request still shows a title copied from its opening ask, whoever copied it. */
 export function hasPlaceholderTitle(group) {
   return copiesOpeningAsk(group.title, group.anchorAsk?.text ?? null);
@@ -970,7 +1293,12 @@ export function refreshNeeds({ dir = LEDGER_DIR, database, now = Date.now(), day
   const queued = focusDue(ledger, focus, localDeviceId, requests);
   const otherHash = otherPassHash(ledger, routerOther(ledger, focus, new Set(queued)), requests);
   const otherChanged = otherHash !== null && otherHash !== focus.otherPassHash;
-  return { due: due.length, ungrouped, goalsStale, unplaced: queued.length, otherChanged, needed: Boolean(due.length || ungrouped || goalsStale || queued.length || otherChanged) };
+  // Kept areas whose set of placed requests changed since this computer last grouped them into sub focuses. An area whose
+  // last pass failed on its current set is counted apart and never makes a scheduled run needed.
+  const subFocus = subFocusAreas(ledger, focus, database);
+  const subFocusDue = subFocus.due.length;
+  return { due: due.length, ungrouped, goalsStale, unplaced: queued.length, otherChanged, subFocusDue, subFocusFailed: subFocus.failed.length,
+    needed: Boolean(due.length || ungrouped || goalsStale || queued.length || otherChanged || subFocusDue) };
 }
 
 function readInput(source) {
@@ -1020,7 +1348,6 @@ export const FOCUS_BATCH = GROUPING_BATCH;
  * named all 20 requests of a 20-request batch (a 55 KB title-input) in one answer, and validateTitleAnswer accepted
  * every title. It is the size grouping and focus already ask that model to answer for, one item each. */
 export const TITLE_BATCH = GROUPING_BATCH;
-const CLOSED_STATES = new Set(['shipped', 'abandoned']);
 
 /** One grouping question: only conversations the ledger has not decided,
  * earliest first and all from one project root, each judged from its opening
@@ -1144,10 +1471,11 @@ export function applyDecisions(stored, decisions, { database, now = Date.now(), 
 }
 
 /**
- * localDeviceId: the worker's sync device id ("" when cloud sync never started), required by focus-input, record-focus
- * and refresh-needs so my-focus rows replay in the worker's order.
- * saveFocus(body): writes a checked record-focus answer through the worker and resolves {placed, focusAreaIds};
- * it throws a TypeError when the worker refused the answer before writing anything. record-focus returns a promise.
+ * localDeviceId: the worker's sync device id ("" when cloud sync never started), required by focus-input, record-focus,
+ * sub-focus-input, record-sub-focus and refresh-needs so my-focus rows replay in the worker's order.
+ * saveFocus(body): writes a checked record-focus or record-sub-focus answer through the worker and resolves
+ * {placed, focusAreaIds}; it throws a TypeError when the worker refused the answer before writing anything. record-focus
+ * and record-sub-focus return a promise.
  * judge: the Jev judge for the `judge` command: undefined reads it from the install's settings
  * (request-judge.mjs configuredJudge), null routes with code links only. That command returns a promise.
  */
@@ -1181,7 +1509,7 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
   if (command === 'apply') {
     const ledger = readLedger(dir);
     const next = applyDecisions(ledger.groups, readInput(args[0] ?? '-'), { database: db(), now, excludedPromptIds: ledger.agentWrittenPromptIds });
-    writeJsonAtomic(join(dir, 'request-groups.json'), next);
+    writeJsonAtomic(join(dir, 'request-groups.json'), next, { readHash: readHashOf(ledger, 'request-groups.json') });
     return print({ groups: Object.keys(next.groups).length, conversations: Object.keys(next.conversations).length });
   }
   if (command === 'pending' || command === 'show') {
@@ -1224,13 +1552,13 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
     // The story is retold only from reviews whose facts moved; reworded prose and review timestamps are not news.
     const unchanged = previous && JSON.stringify(storyFacts(previous)) === JSON.stringify(storyFacts(reviewed));
     const entry = { ...reviewed, checkedAt, changedAt: unchanged ? previous.changedAt ?? previous.checkedAt : checkedAt, readings: appendReading(ledger.progress[reviewed.groupId], { at: checkedAt, percent: reviewed.percent }) };
-    writeJsonAtomic(join(dir, 'progress', `${entry.groupId}.json`), entry);
+    writeJsonAtomic(join(dir, 'progress', `${entry.groupId}.json`), entry, { readHash: readHashOf(ledger, `progress/${entry.groupId}.json`) });
     return print({ recorded: entry.groupId, state: entry.state, percent: entry.percent, readings: entry.readings.length, ...(coercedFields.size ? { coercedFields: [...coercedFields] } : {}),
       ...(droppedPreferences.size ? { droppedPreferences: [...droppedPreferences] } : {}) });
   }
   if (command === 'title-input') return print(titleInput(readLedger(dir), db(), { limit: option(args, 'limit', TITLE_BATCH) }));
   if (command === 'record-titles') {
-    const { groups } = readLedger(dir);
+    const ledger = readLedger(dir), { groups } = ledger;
     const answer = readInput(args[0] ?? '-');
     if (!Array.isArray(answer?.titles)) throw new TypeError('The answer needs a titles array.');
     let titled = 0;
@@ -1242,7 +1570,7 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
       const title = writtenTitle(entry.title, group.anchorAsk?.text ?? null, `titles[${index}].title`);
       if (hasPlaceholderTitle(group)) { group.title = title; titled++; }
     }
-    if (titled) { groups.updatedAt = iso(now); writeJsonAtomic(join(dir, 'request-groups.json'), groups); }
+    if (titled) { groups.updatedAt = iso(now); writeJsonAtomic(join(dir, 'request-groups.json'), groups, { readHash: readHashOf(ledger, 'request-groups.json') }); }
     return print({ titled, kept: answer.titles.length - titled });
   }
   if (command === 'story-input') {
@@ -1251,14 +1579,18 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
     // With a previous story, only reviews whose facts changed after it was written.
     const writtenAt = Date.parse(story?.writtenAt ?? '');
     return print(storyInput(Object.keys(groups.groups).length,
-      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews, story));
+      Number.isFinite(writtenAt) ? reviews.filter((review) => Date.parse(review.changedAt ?? review.checkedAt) > writtenAt) : reviews, story,
+      dismissedRuleStatements(db(), { localDeviceId })));
   }
+  // The words owner-goals is told never to propose again (plugin/skills/owner-goals/SKILL.md), read as story-input reads them.
+  if (command === 'dismissed-rules') return print({ dismissedRules: dismissedRuleStatements(db(), { localDeviceId }) });
   if (command === 'record-story') {
     const validated = validateStory(readInput(args[0] ?? '-'));
     // Rules owner-goals found in the owner's prompts (save_goals.py) are its to replace, not the story's.
-    const fromOwnerGoals = (readLedger(dir).story?.preferences ?? []).filter((preference) => preference?.source === OWNER_GOALS_LIST);
+    const ledger = readLedger(dir);
+    const fromOwnerGoals = (ledger.story?.preferences ?? []).filter((preference) => preference?.source === OWNER_GOALS_LIST);
     const story = { ...validated, preferences: [...validated.preferences, ...fromOwnerGoals], writtenAt: iso(now) };
-    writeJsonAtomic(join(dir, 'story.json'), story);
+    writeJsonAtomic(join(dir, 'story.json'), story, { readHash: readHashOf(ledger, 'story.json') });
     return print({ recorded: 'story', preferences: story.preferences.length });
   }
   // focus-input and record-focus take the same flags, so record-focus checks the answer against the input it answers.
@@ -1278,6 +1610,22 @@ export function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now
     const body = validateFocusAnswer(readInput(file), input, ledger, { other });
     return Promise.resolve(saveFocus(body)).then((saved) => print({ placed: saved.placed, proposed: saved.focusAreaIds.length, focusAreaIds: saved.focusAreaIds }));
   }
+  if (command === 'sub-focus-input' || command === 'record-sub-focus') {
+    const ledger = readLedger(dir), focus = readFocus(db(), { localDeviceId: requireDeviceId(localDeviceId) });
+    const focusAreaId = textOption(args, 'area');
+    if (command === 'sub-focus-input') {
+      if (focusAreaId) return print(subFocusInput(ledger, focus, focusAreaId, db()));
+      const listed = ({ area, groupIds }) => ({ focusAreaId: area.focusAreaId, name: area.name, requests: groupIds.length });
+      const { due, failed } = subFocusAreas(ledger, focus, db());
+      return print({ due: due.map(listed), failed: failed.map(listed) });
+    }
+    // Saved through the worker, like record-focus: sub focus rows are my-focus rows, which sync.
+    if (!saveFocus) throw new Error('record-sub-focus saves through the claude-mem worker, and none was given.');
+    if (!focusAreaId) throw new TypeError('record-sub-focus needs --area <focusAreaId>, the area sub-focus-input --area asked about.');
+    const file = args.filter((arg, index) => !arg.startsWith('--') && args[index - 1] !== '--area').at(-1) ?? '-';
+    const body = validateSubFocusAnswer(readInput(file), subFocusInput(ledger, focus, focusAreaId, db()));
+    return Promise.resolve(saveFocus(body)).then(() => print(subFocusAnswerCounts(body)));
+  }
   if (command === 'refresh-needs') return print(refreshNeeds({ dir, database: db(), now, days: option(args, 'days', 14), localDeviceId }));
-  throw new TypeError('Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|focus-input|record-focus|refresh-needs (see file header).');
+  throw new TypeError('Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).');
 }

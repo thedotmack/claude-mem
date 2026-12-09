@@ -285,7 +285,7 @@ export function querySummariesMulti(
 }
 
 /** Claude Code cuts a longer encoded project directory name to this length and appends a hash. */
-const CLAUDE_PROJECT_DIR_NAME_MAX_LENGTH = 200;
+export const CLAUDE_PROJECT_DIR_NAME_MAX_LENGTH = 200;
 
 /** Claude Code's 32-bit string hash over UTF-16 code units, in base 36: the suffix of a cut name. */
 function claudeProjectDirNameHash(cwd: string): string {
@@ -410,7 +410,11 @@ export function buildTimeline(
     || (typeof a.id === 'number' && typeof b.id === 'number' ? a.id - b.id : 0));
   const timeline: TimelineItem[] = [
     ...oldestFirst.map(obs => ({ type: 'observation' as const, data: obs })),
-    ...summaries.map(summary => ({ type: 'summary' as const, data: summary }))
+    // Summaries arrive newest first (created_at_epoch DESC, id DESC). The
+    // oldest one shown keeps its own time, which the next one borrows, so two
+    // can share a display time; oldest first keeps them in stored order and
+    // ends on the newest, whose details the context prints after the timeline.
+    ...[...summaries].reverse().map(summary => ({ type: 'summary' as const, data: summary }))
   ];
 
   timeline.sort((a, b) => {

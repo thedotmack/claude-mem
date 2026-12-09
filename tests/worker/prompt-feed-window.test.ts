@@ -57,7 +57,7 @@ const fixture = String.raw`
       unchanged: before === JSON.stringify(store.db.query('SELECT * FROM user_prompts ORDER BY id').all()),
     };
     helper.getPrompts(0, 100, 'repo', undefined, 'edge');
-    result.plan = prepare('EXPLAIN QUERY PLAN ' + feedSql).all('repo', 'edge', 10000, 101, 0);
+    result.plan = prepare('EXPLAIN QUERY PLAN ' + feedSql).all('repo', 'edge', 101, 0);
     console.log(JSON.stringify(result));
   } finally { store.close(); }
 `;

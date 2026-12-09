@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { readFileSync } from 'fs';
 import { join } from 'path';
+import { TINTED_MARK_TONES } from '../../src/ui/viewer/components/RecordKind';
 
 const viewerTemplate = readFileSync(join(import.meta.dir, '../../src/ui/viewer-template.html'), 'utf-8');
 
@@ -32,23 +33,22 @@ const themes = {
   dark: themeTokens('[data-theme="dark"] {'),
 };
 
-/** Surfaces a card, the page or the header can put text or a control on. */
-const SURFACES = ['--color-bg-primary', '--color-bg-card', '--color-bg-header', '--color-bg-card-hover', '--color-bg-summary', '--color-bg-prompt'];
+/** Surfaces a panel, the page or the bar can put text or a control on (design pass Phase 11: no tinted cards). */
+const SURFACES = ['--color-bg-primary', '--color-bg-card', '--color-bg-header', '--color-bg-card-hover'];
+const TONES = TINTED_MARK_TONES;
 
-/** [what, foreground tokens, background tokens, minimum ratio]. Text 4.5:1 (WCAG 1.4.3); control edges and focus 3:1 (1.4.11). */
+/** [what, foreground tokens, background tokens, minimum ratio]. Text 4.5:1 (WCAG 1.4.3); control edges, focus and marks 3:1 (1.4.11). */
 const PAIRS: Array<[string, string[], string[], number]> = [
-  ['body and meta text', ['--color-text-primary', '--color-text-secondary', '--color-text-tertiary', '--color-text-muted'], [...SURFACES, '--color-bg-control-hover'], 4.5],
-  ['links, selected chips and tabs', ['--color-accent-primary'], SURFACES, 4.5],
-  ['observation kind word', ['--color-type-badge-text'], ['--color-bg-card', '--color-bg-card-hover'], 4.5],
-  ['summary kind word and labels', ['--color-summary-badge-text', '--color-accent-summary', '--color-text-summary'], ['--color-bg-summary'], 4.5],
-  ['prompt kind word', ['--color-prompt-badge-text'], ['--color-bg-prompt'], 4.5],
-  ['tool chips', ['--color-source-claude-text', '--color-source-codex-text', '--color-source-cursor-text', '--color-source-antigravity-cli-text'], SURFACES, 4.5],
+  ['body and meta text', ['--color-text-primary', '--color-text-secondary', '--color-text-tertiary'], [...SURFACES, '--color-bg-control-hover'], 4.5],
+  ['links, the page shown, selected tabs', ['--color-accent-primary'], SURFACES, 4.5],
+  ['the page shown in the bar, on its tint', ['--color-tone-green'], ['--color-tone-green-bg'], 4.5],
   // The card menu's "Delete observation…" sits on the hover fill while it is pointed at or focused.
   ['delete and error text', ['--color-accent-error'], [...SURFACES, '--color-bg-control-hover'], 4.5],
-  ['primary button and queue count', ['--color-text-button'], ['--color-bg-button', '--color-bg-button-hover', '--color-bg-button-active'], 4.5],
+  ['primary button', ['--color-text-button'], ['--color-bg-button', '--color-bg-button-hover'], 4.5],
   ['control edges', ['--color-border-control'], [...SURFACES, '--color-bg-input', '--color-bg-control-hover'], 3],
   ['focus ring', ['--color-accent-focus'], ['--color-bg-primary', '--color-bg-card', '--color-bg-header'], 3],
-  ['log levels', ['--color-log-debug', '--color-log-info', '--color-log-warn', '--color-log-error', '--color-log-success', '--color-log-component'], ['--color-bg-primary'], 4.5],
+  ['log levels', ['--color-log-debug', '--color-log-info', '--color-log-warn', '--color-log-error', '--color-log-success', '--color-log-component'], ['--color-bg-primary', '--color-bg-card'], 4.5],
+  ...TONES.map(tone => [`the ${tone} record and session mark on its tint`, [`--color-tone-${tone}`], [`--color-tone-${tone}-bg`], 3] as [string, string[], string[], number]),
 ];
 
 describe('viewer token contrast', () => {
@@ -70,11 +70,34 @@ describe('viewer token contrast', () => {
     });
   }
 
-  it('keeps the decorative border token shared with the scrollbar thumb unchanged', () => {
-    // The scrollbar thumb and the decorative borders share #3a3834 in dark; control edges use their own token.
-    expect(themes.dark['--color-border-primary']).toBe('#3a3834');
-    expect(themes.dark['--color-bg-scrollbar-thumb']).toBe('#3a3834');
-    expect(themes.dark['--color-border-control']).not.toBe('#3a3834');
+  it('keeps the decorative border token shared with the scrollbar thumb, and control edges on their own token', () => {
+    // The scrollbar thumb and the decorative borders share one colour (My Work's --border, design pass Phase 11);
+    // control edges use their own 3:1 token (My Work's --control-edge).
+    for (const tokens of Object.values(themes)) {
+      expect(tokens['--color-bg-scrollbar-thumb']).toBe(tokens['--color-border-primary']);
+      expect(tokens['--color-border-control']).not.toBe(tokens['--color-border-primary']);
+    }
+  });
+
+  it('takes its colours from My Work (design pass Phase 11: one look)', () => {
+    const myWork = readFileSync(join(import.meta.dir, '../../src/ui/my-work/src/index.css'), 'utf-8');
+    const myWorkTokens = (opener: string) => {
+      const start = myWork.indexOf(opener);
+      const body = myWork.slice(start + opener.length, myWork.indexOf('}', start));
+      return Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map(match => [match[1], match[2].trim()]));
+    };
+    const pairs: Array<[string, string]> = [
+      ['--color-bg-primary', '--background'], ['--color-bg-card', '--card'], ['--color-bg-secondary', '--muted'],
+      ['--color-text-primary', '--foreground'], ['--color-text-secondary', '--muted-foreground'], ['--color-border-primary', '--border'],
+      ['--color-border-control', '--control-edge'], ['--color-bg-button', '--primary'], ['--color-text-button', '--primary-foreground'],
+      ['--color-accent-focus', '--ring'], ['--color-accent-error', '--destructive'], ['--color-accent-primary', '--place-active-foreground'],
+      // The brain mark's orange beside the product name, one token in each stylesheet.
+      ['--color-brand-mark', '--brand-mark'],
+    ];
+    for (const [themeName, opener] of [['light', ':root {'], ['dark', '.dark {']] as const) {
+      const mine = myWorkTokens(opener);
+      for (const [viewerToken, myWorkToken] of pairs) expect(`${viewerToken} ${themes[themeName][viewerToken]}`).toBe(`${viewerToken} ${mine[myWorkToken]}`);
+    }
   });
 
   it('never paints a hovered plain button with the blue fill', () => {
