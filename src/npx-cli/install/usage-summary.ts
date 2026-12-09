@@ -172,8 +172,14 @@ export function readUsageSummary(opts: ReadUsageSummaryOptions): Promise<UsageSu
 
 /** 1234 -> "1,234"; 4_200_000 -> "4.2M". */
 export function formatTokenCount(n: number): string {
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  // Pick the unit from the value the reader will see, not from the raw count:
+  // choosing by `n >= 1_000_000` first prints 999,999 as "1000K" and
+  // 999,999,999 as "1000M". A tenths value of 10 already reads as `1.0`, so
+  // that is where the next unit takes over.
+  for (const [divisor, unit] of [[1_000_000_000, 'B'], [1_000_000, 'M']] as const) {
+    const tenths = Math.round((n / divisor) * 10);
+    if (tenths >= 10) return `${(tenths / 10).toFixed(1).replace(/\.0$/, '')}${unit}`;
+  }
   if (n >= 10_000) return `${Math.round(n / 1_000)}K`;
   return n.toLocaleString('en-US');
 }

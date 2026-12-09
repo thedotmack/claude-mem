@@ -191,6 +191,16 @@ describe('installer output and wire body', () => {
     expect(formatTokenCount(2_000_000_000)).toBe('2B');
   });
 
+  it('picks the unit from the rounded value, so a near-million is not 1000K', () => {
+    expect(formatTokenCount(9_999)).toBe('9,999');
+    expect(formatTokenCount(10_000)).toBe('10K');
+    expect(formatTokenCount(949_999)).toBe('950K');
+    // Both of these round up to the next unit; printing the raw threshold
+    // instead produced "1000K" and "1000M".
+    expect(formatTokenCount(999_999)).toBe('1M');
+    expect(formatTokenCount(999_999_999)).toBe('1B');
+  });
+
   it('adds install_state and usage_summary only when known', () => {
     expect(buildInstallerOAuthStartBody('npx-installer', 'host')).toEqual({
       source: 'npx-installer', device_name: 'host',
