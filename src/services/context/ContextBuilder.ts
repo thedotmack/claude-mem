@@ -60,6 +60,7 @@ import {
   isObserverQuotaCooldownActive,
   isQuotaFailure,
   isQuotaGuardPause,
+  readWorkerStartedAtMs,
   renderObserverHealthWarning,
   renderObserverQuotaCooldownNotice,
 } from '../../shared/observer-health.js';
@@ -339,7 +340,7 @@ export function observerHealthWarning(forHuman: boolean = false): string {
     && (!isObserverUnhealthy(health) || (cooldown.notice && (isQuotaFailure(health) || isQuotaGuardPause(health))))) {
     notice = renderObserverQuotaCooldownNotice({ ...health, quotaCooldown: cooldown });
   } else if (isObserverUnhealthy(health)) {
-    notice = renderObserverHealthWarning(health);
+    notice = renderObserverHealthWarning(health, Date.now(), readWorkerStartedAtMs());
   }
   const sessionScopedHoldCount = (mirrored?.sessionScopedHolds ?? [])
     .filter((h) => h.until > Date.now() && isOtherActiveSessionScopeHold(h))

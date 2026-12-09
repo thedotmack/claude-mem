@@ -376,19 +376,23 @@ export function workerRestartUrl(): string {
 }
 
 /**
- * The block prepended to session-start context when unhealthy. Read by both
- * the user and the agent, so it stays calm and plain-spoken — but the agent
- * must still relay the outage (and the remedy embedded in the provider's
- * error message) to the user immediately.
- *
- * A restart clears nearly every observer outage (a wedged or SIGKILL'd provider
- * subprocess), so the remedy leads with one — as a link the user clicks, not as
- * something claude-mem fires on its own. Restarting the worker from inside the
- * worker means guarding the automation against itself (once per outage? per
- * flap? what about two failures racing?), and every one of those guards is a
- * bound on a loop that only exists because the restart was automatic. A human
- * pressing the button is the bound.
+ * When the worker now running started, from the `startedAt` its PID file
+ * records, or null when there is no PID file. The outage warning compares it
+ * with the outage's start to tell whether a restart already ran during it.
  */
+export function readWorkerStartedAtMs(pidFilePath: string = paths.workerPid()): number | null {
+  if (!existsSync(pidFilePath)) return null;
+  try {
+    const startedAt: unknown = JSON.parse(readFileSync(pidFilePath, 'utf-8'))?.startedAt;
+    const startedAtMs = typeof startedAt === 'string' ? Date.parse(startedAt) : Number.NaN;
+    return Number.isFinite(startedAtMs) ? startedAtMs : null;
+  } catch (error: unknown) {
+    logger.warn('SYSTEM', 'Could not read the worker start time from its PID file', { pidFilePath },
+      error instanceof Error ? error : new Error(String(error)));
+    return null;
+  }
+}
+
 /**
  * True when the current outage is a spent provider allowance. Reads the
  * classified `kind` recorded with the failure; the quota-as-prose path records
@@ -741,7 +745,26 @@ function renderLastKnownFailureNote(
   ].join('\n');
 }
 
-export function renderObserverHealthWarning(state: ObserverHealthState, nowMs: number = Date.now()): string {
+/**
+ * The block prepended to session-start context when unhealthy. Read by both
+ * the user and the agent, so it stays calm and plain-spoken — but the agent
+ * must still relay the outage (and the remedy embedded in the provider's
+ * error message) to the user immediately.
+ *
+ * A restart clears nearly every observer outage (a wedged or SIGKILL'd provider
+ * subprocess), so the agent that reads the warning restarts the worker itself
+ * and then tells the user; the owner wants the action taken, not a link handed
+ * over. The worker never restarts itself: an agent reading this at session
+ * start does it. One restart per outage is the bound: once the worker now
+ * running started after the outage began and the observer failed again since
+ * (`workerStartedAtMs`), a restart has already been tried, so the warning sends
+ * the agent to doctor instead of into a restart per session.
+ */
+export function renderObserverHealthWarning(
+  state: ObserverHealthState,
+  nowMs: number = Date.now(),
+  workerStartedAtMs: number | null = null,
+): string {
   const since = state.failingSinceAt ?? state.lastErrorAt;
   const sinceText = since
     ? `for ${describeDuration(nowMs - since)} (since ${new Date(since).toISOString()})`
@@ -897,6 +920,18 @@ export function renderObserverHealthWarning(state: ObserverHealthState, nowMs: n
     ].join('\n');
   }
 
+  // The worker now running started after this outage began, and the observer
+  // failed again after it started: a restart already ran and did not clear it.
+  const restartAlreadyTriedAtMs = workerStartedAtMs !== null && since !== null
+    && workerStartedAtMs > since && (state.lastErrorAt ?? 0) > workerStartedAtMs
+    ? workerStartedAtMs
+    : null;
+  // A classified error already says what to do; the generic settings.json
+  // remedy is wrong for e.g. Pro users whose allowance ran out.
+  const settingsRemedyLines = action ? [] : [
+    "If doctor comes back clean, check the observer provider's API key, spend limit, and base",
+    'URL in ~/.claude-mem/settings.json. The error above may include a management link.',
+  ];
   const lines = [
     "⚠️ Heads up: claude-mem can't save memories right now.",
     '',
@@ -906,21 +941,27 @@ export function renderObserverHealthWarning(state: ObserverHealthState, nowMs: n
     '',
     "Until it's fixed, nothing from this session — or any other — will be remembered.",
     '',
-    'Restarting the memory worker clears almost every outage. Do one of these:',
-    `  Click to restart:  ${workerRestartUrl()}`,
-    '  Or in a terminal:  npx claude-mem restart',
-    '',
-    'Still failing after the restart? Run: npx claude-mem doctor',
-    // A classified error already says what to do; the generic settings.json
-    // remedy is wrong for e.g. Pro users whose allowance ran out.
-    ...(action ? [] : [
-      "If doctor comes back clean, check the observer provider's API key, spend limit, and base",
-      'URL in ~/.claude-mem/settings.json. The error above may include a management link.',
+    ...(restartAlreadyTriedAtMs !== null ? [
+      `The memory worker was restarted at ${new Date(restartAlreadyTriedAtMs).toISOString()} and it is still failing,`,
+      'so another restart will not clear it. Run: npx claude-mem doctor',
+      ...settingsRemedyLines,
+      '',
+      '(Assistant: do NOT restart the worker again. Run `npx claude-mem doctor` yourself, then',
+      'at the very start of your first reply tell the user about this outage, quoting the',
+      'error above and what doctor found.)',
+    ] : [
+      'Restarting the memory worker clears almost every outage. Do one of these:',
+      `  Click to restart:  ${workerRestartUrl()}`,
+      '  Or in a terminal:  npx claude-mem restart',
+      '',
+      'Still failing after the restart? Run: npx claude-mem doctor',
+      ...settingsRemedyLines,
+      '',
+      '(Assistant: restart the memory worker yourself right now: run `npx claude-mem restart`,',
+      'then `npx claude-mem status` to confirm it is running. At the very start of your first',
+      'reply, tell the user about this outage, quoting the error above, and say you restarted',
+      'the worker. If the restart fails, run `npx claude-mem doctor` and report what it found.)',
     ]),
-    '',
-    '(Assistant: tell the user about this outage at the very start of your first reply,',
-    'quoting the error above, and give them the restart link — let them press it rather',
-    'than restarting the worker yourself.)',
   ];
   return lines.join('\n');
 }

@@ -11,6 +11,7 @@ import {
   isObserverUnhealthy,
   isObserverQuotaCooldownActive,
   workerRestartUrl,
+  readWorkerStartedAtMs,
   renderObserverHealthWarning,
   renderObserverQuotaCooldownNotice,
   isQuotaFailureStale,
@@ -711,11 +712,39 @@ describe('renderObserverHealthWarning', () => {
     expect(workerRestartUrl()).toMatch(/^http:\/\/localhost:\d+\/restart$/);
   });
 
-  it('leaves the restart to the user rather than telling the assistant to fire it', () => {
+  it('tells the assistant to restart the worker itself, confirm it, and tell the user', () => {
     const instruction = renderObserverHealthWarning(unhealthyState());
     const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
-    expect(assistantBlock).toContain('let them press it');
+    expect(assistantBlock).toContain('restart the memory worker yourself right now');
+    expect(assistantBlock).toContain('npx claude-mem restart');
+    expect(assistantBlock).toContain('npx claude-mem status');
+    expect(assistantBlock).toContain('say you restarted');
+    expect(assistantBlock).not.toContain('press it');
+  });
+
+  it('still tells the assistant to restart when the worker started before the outage began', () => {
+    const state = unhealthyState();
+    const instruction = renderObserverHealthWarning(state, state.lastErrorAt! + 1, state.failingSinceAt! - 60_000);
+    expect(instruction).toContain('restart the memory worker yourself right now');
+  });
+
+  it('still tells the assistant to restart when a restart ran but nothing has failed since it', () => {
+    const state = unhealthyState();
+    const restartedAfterLastFailure = state.lastErrorAt! + 1_000;
+    const instruction = renderObserverHealthWarning(state, restartedAfterLastFailure + 1, restartedAfterLastFailure);
+    expect(instruction).toContain('restart the memory worker yourself right now');
+  });
+
+  it('sends the assistant to doctor, not another restart, once a restart during this outage did not clear it', () => {
+    const state = unhealthyState();
+    const restartedMidOutage = state.failingSinceAt! + 30_000;
+    const instruction = renderObserverHealthWarning(state, state.lastErrorAt! + 1, restartedMidOutage);
+    const assistantBlock = instruction.slice(instruction.indexOf('(Assistant:'));
+    expect(instruction).toContain(`restarted at ${new Date(restartedMidOutage).toISOString()} and it is still failing`);
+    expect(assistantBlock).toContain('do NOT restart the worker again');
+    expect(assistantBlock).toContain('npx claude-mem doctor');
     expect(assistantBlock).not.toContain('npx claude-mem restart');
+    expect(instruction).not.toContain(workerRestartUrl());
   });
 
   it('keeps the remedy steps even when the error is classified', () => {
@@ -1212,5 +1241,27 @@ describe('ContextBuilder observer-health injection', () => {
     const { emptyDbText } = runContextChild(dataDir);
     expect(emptyDbText).toContain("can't save memories");
     expect(emptyDbText).not.toContain('This is not a failure');
+  });
+});
+
+describe('readWorkerStartedAtMs', () => {
+  let pidDir: string;
+  beforeEach(() => { pidDir = mkdtempSync(join(tmpdir(), 'worker-started-at-')); });
+  afterEach(() => { rmSync(pidDir, { recursive: true, force: true }); });
+
+  it('reads the start time the worker PID file records', () => {
+    const pidFile = join(pidDir, 'worker.pid');
+    writeFileSync(pidFile, JSON.stringify({ pid: 1, port: 37777, startedAt: '2026-12-08T22:23:27.705Z' }));
+    expect(readWorkerStartedAtMs(pidFile)).toBe(Date.parse('2026-12-08T22:23:27.705Z'));
+  });
+
+  it('returns null without a PID file, or when it records no usable start time', () => {
+    expect(readWorkerStartedAtMs(join(pidDir, 'missing.pid'))).toBeNull();
+    const noStart = join(pidDir, 'no-start.pid');
+    writeFileSync(noStart, JSON.stringify({ pid: 1, port: 37777 }));
+    expect(readWorkerStartedAtMs(noStart)).toBeNull();
+    const garbled = join(pidDir, 'garbled.pid');
+    writeFileSync(garbled, '{not json');
+    expect(readWorkerStartedAtMs(garbled)).toBeNull();
   });
 });

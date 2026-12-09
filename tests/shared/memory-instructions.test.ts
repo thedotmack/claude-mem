@@ -48,6 +48,14 @@ describe('MCP server instructions', () => {
     expect(mcpServerInstructions({ runtime: 'worker', workStateEnabled: false, memoryInstructionsEnabled: false })).toBe('');
   });
 
+  it('tells agents in both runtimes to carry out a restart a claude-mem notice asks for', () => {
+    for (const runtime of ['worker', 'server'] as const) {
+      const text = memoryInstructionsForRuntime(runtime);
+      expect(text).toContain('When a claude-mem notice says to restart claude-mem, run the restart command it names yourself');
+      expect(text).toContain("When a notice says not to restart, don't.");
+    }
+  });
+
   it('fits whole inside the length Claude Code keeps of an MCP server\'s instructions', () => {
     for (const runtime of ['worker', 'server'] as const) {
       const text = mcpServerInstructions({ runtime, workStateEnabled: true, memoryInstructionsEnabled: true });
