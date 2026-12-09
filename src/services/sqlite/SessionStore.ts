@@ -1545,6 +1545,13 @@ export class SessionStore {
       this.db.transaction(() => {
         this.db.run(newDdl);
         this.db.run(`INSERT INTO observations_new (${columnList}) SELECT ${columnList} FROM observations`);
+        // The copy records only surviving IDs, or zero when the table is empty.
+        this.db.run(`
+          UPDATE sqlite_sequence AS replacement SET seq = previous.seq
+          FROM sqlite_sequence AS previous
+          WHERE replacement.name = 'observations_new' AND previous.name = 'observations'
+            AND replacement.seq < previous.seq
+        `);
         this.db.run('DROP TABLE observations');
         this.db.run('ALTER TABLE observations_new RENAME TO observations');
         for (const sql of dependentSql) this.db.run(sql);
