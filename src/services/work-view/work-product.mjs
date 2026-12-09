@@ -407,6 +407,9 @@ export function productsFromToolUse(call) {
   }
   const publisher = PUBLISHING_TOOLS.find((tool) => tool.match.test(call.tool_name));
   if (!publisher || !response) return [];
+  // Failed tool envelopes can still carry a target or recovery URL. Keep the
+  // captured failure as evidence without treating its link as published work.
+  if (response.isError === true || response.is_error === true) return [];
   // An Artifact call that lists, reads or describes types publishes nothing.
   if (call.tool_name === 'Artifact' && (input.action ?? 'publish') !== 'publish') return [];
   if (call.tool_name === 'Artifact' && input.asset) return [];
