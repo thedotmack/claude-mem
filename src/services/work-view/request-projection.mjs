@@ -153,17 +153,30 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
   const flattened = (view.agents ?? []).flatMap((agent) => (agent.work ?? []).map((item) => ({ ...item, agentId: agent.id, agentLabel: agent.label, agentSessionId: agent.sessionId })));
   const subagentIds = new Set((view.agents ?? []).filter((agent) => agent.isSubagent).map((agent) => agent.id));
   const activityPool = new Map();
+  const agentsById = new Map();
+  const agentsBySession = new Map();
+  for (const [order, agent] of (view.agents ?? []).entries()) {
+    if (!agentsById.has(agent.id)) agentsById.set(agent.id, agent);
+    if (!agentsBySession.has(agent.sessionId)) agentsBySession.set(agent.sessionId, []);
+    agentsBySession.get(agent.sessionId).push({ agent, order });
+  }
   for (const agent of view.agents ?? []) for (const activity of agent.activity ?? []) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
   for (const activity of view.recentActivity ?? []) {
-    const agent = (view.agents ?? []).find((candidate) => candidate.id === activity.agentGroupId);
+    const agent = agentsById.get(activity.agentGroupId);
     if (agent) activityPool.set(`${agent.id}:${activity.id}`, { ...activity, agentId: agent.id, agentLabel: agent.label });
+  }
+  // Index the completed pool so a recent copy still replaces its local copy,
+  // and equal-time matches retain the pool's original insertion order.
+  const activityByAgent = new Map();
+  for (const activity of activityPool.values()) {
+    if (!activityByAgent.has(activity.agentId)) activityByAgent.set(activity.agentId, []);
+    activityByAgent.get(activity.agentId).push(activity);
   }
   function activityFor(items, requestId, limit) {
     const matches = new Map();
     for (const item of items) {
       const refs = new Set((item.sourceRefs ?? []).map((ref) => `${ref.kind}:${ref.id}`));
-      for (const activity of activityPool.values()) {
-        if (activity.agentId !== item.agentId) continue;
+      for (const activity of activityByAgent.get(item.agentId) ?? []) {
         const direct = refs.has(activity.id) || (activity.sourceRef && refs.has(`${activity.sourceRef.kind}:${activity.sourceRef.id}`));
         const observationForPrompt = activity.kind === 'observation' && item.request?.key && activity.requestKey === item.request.key;
         if (direct || observationForPrompt) matches.set(`${activity.agentId}:${activity.id}`, { ...activity, promptRequestKey: activity.requestKey ?? null, requestKey: requestId });
@@ -352,7 +365,11 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
     const related = [...relatedIds].flatMap((id) => promptsBySession.get(id) ?? []);
     // A new ask is activity on its request, even before any agent records work.
     request.updatedAtEpoch = Math.max(request.updatedAtEpoch, request.original.atEpoch ?? 0, ...related.map((prompt) => prompt.created_at_epoch ?? 0));
-    if (!request.agentIds.length) for (const agent of view.agents ?? []) if (relatedIds.has(agent.sessionId) && !request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
+    if (!request.agentIds.length) {
+      const relatedAgents = [...relatedIds].flatMap((id) => agentsBySession.get(id) ?? [])
+        .sort((a, b) => a.order - b.order);
+      for (const { agent } of relatedAgents) if (!request.agentIds.includes(agent.id)) request.agentIds.push(agent.id);
+    }
     request.scopeUpdates = related.filter((prompt) => !(request.original.source === 'user-prompt' && prompt.id === request.original.sourceId) && requestText(prompt.prompt_text) && (request.original.promptNumber == null || prompt.prompt_number >= request.original.promptNumber))
       .sort((a, b) => {
         const first = conversationKey(sessions.get(a.session_db_id)) ?? '';
