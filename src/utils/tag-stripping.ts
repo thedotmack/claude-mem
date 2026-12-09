@@ -218,11 +218,17 @@ const PROTOCOL_ONLY_REGEX = new RegExp(
   `^\\s*<(${PROTOCOL_ONLY_TAGS.join('|')})\\b[^>]*>(?:(?!<\\1\\b|</\\1\\b)[\\s\\S])*</\\1>\\s*$`,
 );
 
-const MAX_PROTOCOL_PAYLOAD_BYTES = 256 * 1024;
+// Bounds how much text PROTOCOL_ONLY_REGEX scans, so a malformed frame that
+// opens a protocol tag and never closes it is refused before the regex walks
+// the whole prompt. A JS regex scans UTF-16 code units, so the cap counts code
+// units (`text.length`), not UTF-8 bytes: a byte cap would refuse a real
+// non-ASCII frame the regex handles cheaply, and that frame would then be
+// stored as a user prompt and start a session.
+const MAX_PROTOCOL_PAYLOAD_CODE_UNITS = 256 * 1024;
 
 export function isInternalProtocolPayload(text: string): boolean {
   if (!text) return false;
-  if (text.length > MAX_PROTOCOL_PAYLOAD_BYTES) return false;
+  if (text.length > MAX_PROTOCOL_PAYLOAD_CODE_UNITS) return false;
   return PROTOCOL_ONLY_REGEX.test(text);
 }
 
