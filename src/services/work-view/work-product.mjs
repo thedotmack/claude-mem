@@ -33,6 +33,7 @@ const PUBLISHING_TOOLS = [
   { match: /sites__save_version_and_deploy/, kind: 'deployment' },
 ];
 const GITHUB_PULL_REQUEST_TOOL = /(?:^|__)create_pull_request$/;
+const GITHUB_CONNECTOR_PULL_REQUEST_TOOL = 'mcp__codex_apps__github_create_pull_request';
 // Work-state fields that name work product directly. `work_product` is the
 // field agents use to attach anything; *_url fields are read as links.
 const WORK_PRODUCT_FIELDS = new Set(['work_product', 'work_products', 'deliverable', 'deliverables']);
@@ -354,12 +355,15 @@ function pullRequestFrom(command, response, out, { atEpoch, sourceRef }) {
   return [{ kind: 'pull-request', title: short(titleText) ?? `PR #${url.split('/').at(-1)}`, url, atEpoch, sourceRef }];
 }
 
-/** GitHub's create tool returns a numeric ID and browser URL only after creation;
+/** Both GitHub creation protocols return a persisted identity and browser URL;
  * an interactive form awaiting submission is not a completed publication. */
-function pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef }) {
+function pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connector = false }) {
   const repoPart = value => typeof value === 'string' && /^[\w.-]+$/.test(value);
   const numericId = value => (typeof value === 'string' && /^[1-9]\d*$/.test(value)) || (Number.isSafeInteger(value) && value > 0);
-  if (!repoPart(input.owner) || !repoPart(input.repo)) return [];
+  const [owner, repo] = connector && typeof input.repository_full_name === 'string'
+    ? input.repository_full_name.split('/') : [input.owner, input.repo];
+  if (!repoPart(owner) || !repoPart(repo)
+    || (connector && input.repository_full_name !== `${owner}/${repo}`)) return [];
   const refused = value => value?.isError === true || value?.is_error === true
     || value?.error != null || value?.status === 'awaiting_user_submission';
   if (refused(response) || refused(response?.structuredContent)) return [];
@@ -367,12 +371,19 @@ function pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef }) {
   const candidates = [response?.structuredContent, response,
     ...(Array.isArray(blocks) ? blocks.filter(block => block?.type === 'text' && typeof block.text === 'string').map(block => parse(block.text)) : [])];
   for (const result of candidates) {
-    if (!result || typeof result !== 'object' || refused(result) || !numericId(result.id)) continue;
-    const url = safeWebUrl(result.html_url ?? result.url);
+    if (!result || typeof result !== 'object' || refused(result)) continue;
+    // The connector normalizes creation to a PR number and committed head,
+    // rather than the REST object's database ID. A prefilled form has neither.
+    const created = connector ? Number.isSafeInteger(result.number) && result.number > 0
+      && (result.state === 'open' || result.state === 'closed')
+      && typeof result.head_sha === 'string' && /^[0-9a-f]{40}$/i.test(result.head_sha) && !/^0+$/.test(result.head_sha)
+      : numericId(result.id);
+    if (!created) continue;
+    const url = safeWebUrl(connector ? result.url : result.html_url ?? result.url);
     if (!url) continue;
     const parsed = new URL(url), path = /^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)$/.exec(parsed.pathname);
     if (parsed.protocol !== 'https:' || parsed.hostname !== 'github.com' || parsed.port || parsed.search || parsed.hash || !path
-      || path[1].toLowerCase() !== input.owner.toLowerCase() || path[2].toLowerCase() !== input.repo.toLowerCase()
+      || path[1].toLowerCase() !== owner.toLowerCase() || path[2].toLowerCase() !== repo.toLowerCase()
       || (result.number !== undefined && (!numericId(result.number) || String(result.number) !== path[3]))) continue;
     return [{ kind: 'pull-request', title: short(result.title ?? input.title) ?? `PR #${path[3]}`, url, atEpoch, sourceRef }];
   }
@@ -400,7 +411,9 @@ export function productsFromToolUse(call) {
   const input = parse(call.tool_input) ?? {}, response = parse(call.tool_response);
   const sourceRef = { kind: 'tool-use', id: call.id };
   const atEpoch = call.created_at_epoch ?? null;
-  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name)) return pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef });
+  if (GITHUB_PULL_REQUEST_TOOL.test(call.tool_name) || call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL) {
+    return pullRequestFromGitHubTool(input, response, { atEpoch, sourceRef, connector: call.tool_name === GITHUB_CONNECTOR_PULL_REQUEST_TOOL });
+  }
   if (call.tool_name === 'Bash' && typeof input.command === 'string') {
     const out = outputText(call, response);
     return [...pullRequestFrom(input.command, response, out, { atEpoch, sourceRef }), ...gitProductsFromCommand(input.command, response, out, { atEpoch, sourceRef })];
@@ -571,6 +584,7 @@ const FILE_EXTENSION_PATTERN = Object.keys(FILE_KINDS).map((extension) => `files
 const PUBLISHING_PRODUCT_PREDICATE = `(tool_name IN ('Artifact', 'mcp__claude_ai_Notion__notion-create-pages', 'mcp__claude_ai_Claude_Docs__batch', 'mcp__claude_ai_Claude_Docs__create')
   OR tool_name LIKE '%chatgpt_space__create_page' OR tool_name LIKE '%sites__save_version_and_deploy%'
   OR tool_name = 'create_pull_request' OR tool_name GLOB '*__create_pull_request'
+  OR tool_name = '${GITHUB_CONNECTOR_PULL_REQUEST_TOOL}'
   OR (tool_name = 'Bash' AND tool_input LIKE '%gh pr create%'))`;
 const GIT_PRODUCT_PREDICATE = `tool_name = 'Bash' AND tool_input LIKE '%git%' AND tool_input NOT LIKE '%gh pr create%'
   AND (tool_input LIKE '%commit%' OR tool_input LIKE '%push%' OR tool_input LIKE '%checkout -b%' OR tool_input LIKE '%switch -c%')`;
