@@ -348,8 +348,15 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
     request.sourceProductHash = createHash('sha256').update(canonicalJson(JSON.parse(JSON.stringify(merged)))).digest('hex');
     // Legacy checks did not record this hash. Carry one forward only when all
     // current products have known source times that predate the check.
-    request.sourceProductRecordedAtEpoch = merged.every((product) => Number.isFinite(product.atEpoch) && product.atEpoch > 0)
-      ? merged.reduce((latest, product) => Math.max(latest, product.atEpoch), 0) : null;
+    let latestProductEpoch = 0, allProductTimesKnown = true;
+    for (const product of merged) {
+      if (Number.isFinite(product.atEpoch) && product.atEpoch > 0) latestProductEpoch = Math.max(latestProductEpoch, product.atEpoch);
+      else allProductTimesKnown = false;
+    }
+    request.sourceProductRecordedAtEpoch = allProductTimesKnown ? latestProductEpoch : null;
+    // A recorded publication or saved copy is new activity even when it
+    // arrives without an observation or another work-state update.
+    request.updatedAtEpoch = Math.max(request.updatedAtEpoch, latestProductEpoch);
     // A bucket copy that is on disk replaces the record that points at where the file was made (that place is often
     // deleted later), unless the file has been written since the copy: then the record is a newer version and stays.
     const copies = localFiles ? merged.filter((product) => product.deliverable && product.sourcePath) : [];
