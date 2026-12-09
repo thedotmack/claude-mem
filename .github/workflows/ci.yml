@@ -62,6 +62,12 @@ jobs:
       - name: Build (includes bundle-size guardrails)
         run: npm run build
 
+      # The build regenerates plugin/package.json's allowScripts from the
+      # allowlist; fail here if the manifests drift from it, before any artifact
+      # is published.
+      - name: Check the postinstall allowlist
+        run: npm run check:postinstall-allowlist
+
       - name: Provider import CLI and real-worker smoke
         run: python3 tests/fixtures/import-provider-smoke.py
 
