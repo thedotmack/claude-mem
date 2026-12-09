@@ -284,7 +284,7 @@ executables. Before adding a handler, check whether an existing event in
    do not print it yourself.
 
    For capture, handoff, or inference changes, read
-   [the observer lifecycle contract](../architecture/observer-lifecycle.md)
+   [the observer lifecycle contract](https://github.com/thedotmack/claude-mem/blob/main/docs/architecture/observer-lifecycle.md)
    first. Use the common live handoff and bounded `SessionMessageBuffer`;
    do not add a durable inference queue or automatically replay missed events.
 
@@ -312,7 +312,7 @@ executables. Before adding a handler, check whether an existing event in
    ```
 
    This is an existing mapping, not an additional hook to register. Use the
-   event name registered in step 3 when wiring your own handler.
+   event name you added to `EventType` above when wiring your own handler.
 
 4. Test the handler and adapter behavior, check the shared hook pipeline, and
    rebuild the installed bundles:
