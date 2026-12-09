@@ -253,6 +253,35 @@ describe('ChromaSync fact mode change on an existing index (#6818)', () => {
     }
   });
 
+  it('rebuilds from saved rows when a mode change finds no collection but old watermarks', async () => {
+    const store = storeWithObservations(2);
+    try {
+      expect(await ChromaSync.backfillAllProjects(store)).toBe(true);
+      expect(ChromaSyncState.get(project).observations).toBe(2);
+
+      // The collection was removed outside the worker; SQLite and its saved
+      // indexing progress still exist when the operator changes the mode.
+      collections.delete(COLLECTION);
+      ChromaSyncState.resetCacheForTests();
+      process.env.CLAUDE_MEM_CHROMA_FACT_MODE = 'joined';
+      addedIds = [];
+
+      expect(await ChromaSync.backfillAllProjects(store)).toBe(true);
+
+      expect(deletes()).toBe(0);
+      expect(indexedIds()).toEqual(['obs_1_facts', 'obs_1_narrative', 'obs_2_facts', 'obs_2_narrative']);
+      expect(ChromaSyncState.getAppliedFactMode()).toBe('joined');
+      expect(ChromaSyncState.isRebuildPending(project)).toBe(false);
+
+      addedIds = [];
+      ChromaSyncState.resetCacheForTests();
+      expect(await ChromaSync.backfillAllProjects(store)).toBe(true);
+      expect(addedIds).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('writes no fact documents at all after switching to off', async () => {
     const store = storeWithObservations(1);
     try {
