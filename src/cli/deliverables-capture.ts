@@ -18,6 +18,7 @@ import { getWorkerHost } from '../shared/worker-utils.js';
 import { resolveRuntimeContext } from '../services/hooks/runtime-selector.js';
 import { getProjectContext } from '../utils/project-name.js';
 import { fileKind, isWorkProductField } from '../services/work-view/work-product.mjs';
+import { retainTextHeadTail } from '../shared/text-truncation.js';
 import type { NormalizedHookInput } from './types.js';
 
 /**
@@ -75,7 +76,11 @@ interface Candidate {
 const shortText = (value: unknown): string | null => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
   if (!text) return null;
-  return text.length > MAX_TITLE ? `${text.slice(0, MAX_TITLE - 1).trimEnd()}…` : text;
+  if (text.length <= MAX_TITLE) return text;
+  // Keep whole code points: cutting between the halves of an emoji leaves a lone
+  // surrogate in a title that is stored and synced. The same cut `retainTextHeadTail`
+  // makes for work-product titles.
+  return `${retainTextHeadTail(text, MAX_TITLE - 1, 0).head.trimEnd()}…`;
 };
 
 /**

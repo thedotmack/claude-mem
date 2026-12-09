@@ -41,7 +41,14 @@ const LEGACY_KINDS = { docs_url: 'documentation', documentation_url: 'documentat
 const MAX_TITLE = 140;
 const short = (value) => {
   const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
-  return text ? text.length > MAX_TITLE ? `${text.slice(0, MAX_TITLE - 1).trimEnd()}…` : text : null;
+  if (!text) return null;
+  if (text.length <= MAX_TITLE) return text;
+  // Back off one code unit when the cut lands between the halves of a surrogate
+  // pair. A title goes into work-state JSON and syncs, and half an emoji is not
+  // a character: encoded as UTF-8 it becomes U+FFFD.
+  let end = MAX_TITLE - 1;
+  if (/[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) end -= 1;
+  return `${text.slice(0, end).trimEnd()}…`;
 };
 
 export function safeWebUrl(value) {
