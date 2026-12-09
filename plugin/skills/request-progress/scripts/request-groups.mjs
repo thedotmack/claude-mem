@@ -4184,7 +4184,7 @@ function parseSharedRow(row, localDeviceId2, { redactionReceipt = null } = {}) {
   }
   fail("unknown record type");
 }
-var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedWorkListSql, sharedRecordKey, sharedValueHash, AUTO_RESOLVED_KINDS, sharedKindResolvesConflict, fail, text, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
+var SHARED_WORK_PREFIX, SHARED_WORK_MAX_VALUE_BYTES, SHARED_WORK_MAX_MANIFEST_BYTES, SHARED_WORK_MAX_ROW_BYTES, SHARED_WORK_MAX_UPDATES, SHARED_WORK_MAX_PARTS, isSharedWorkList, sharedWorkListSql, sharedRecordKey, sharedValueHash, fail, text, hash, bytes, verifiedRedactionReference, verifiedReviewCard, hasVerifiedReviewCardDisclosure, exact, sharedEntryRef;
 var init_shared_records = __esm({
   "src/services/work-view/shared-records.mjs"() {
     "use strict";
@@ -4200,8 +4200,6 @@ var init_shared_records = __esm({
   AND substr(${expression}, 12, instr(substr(${expression}, 12), ':') - 1) NOT GLOB '*[^0-9]*')`;
     sharedRecordKey = (kind, key) => canonicalJson([kind, key]);
     sharedValueHash = (kind, key, value, deleted = false) => sha256Base64Url(canonicalJson({ kind, key, value: deleted ? null : value, deleted }));
-    AUTO_RESOLVED_KINDS = /* @__PURE__ */ new Set(["copy", "story"]);
-    sharedKindResolvesConflict = (kind) => AUTO_RESOLVED_KINDS.has(kind);
     fail = (message) => {
       throw new TypeError(`Shared My Work: ${message}`);
     };
@@ -28287,7 +28285,7 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
     const current = recordOf(latest);
     heads.set(identity, sameRevision.map(recordOf));
     if (history && latest.kind === "group") history.set(identity, entries.map(recordOf));
-    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
+    if (new Set(sameRevision.map((entry) => entry.hash)).size > 1) {
       diagnostics.conflicts.push({
         kind: latest.kind,
         key: latest.key,
@@ -28737,22 +28735,20 @@ var SharedLedgerAdapter = class {
           const key = sharedRecordKey(update.kind, update.key);
           if (resolving.size && update.kind === "group" && !resolving.has(key)) return [];
           const existing = shared.records.get(key);
-          const autoResolve = sharedKindResolvesConflict(update.kind);
-          if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
+          if (conflicted.has(key) && !resolving.has(key)) {
             throw new Error("Shared My Work has a conflicting decision; retained the local file");
           }
-          return [{ ...update, expectedHash: resolving.has(key) || autoResolve ? existing?.hash ?? null : prior.bases[key] ?? null }];
+          return [{ ...update, expectedHash: resolving.has(key) ? existing?.hash ?? null : prior.bases[key] ?? null }];
         });
         for (const key of /* @__PURE__ */ new Set([...prior.keys, ...resolving])) if (!nextKeys.has(key)) {
           const existing = shared.records.get(key);
           if (existing) {
             if (resolving.size && existing.kind === "group" && !resolving.has(key)) continue;
-            const autoResolve = sharedKindResolvesConflict(existing.kind);
-            if (conflicted.has(key) && !resolving.has(key) && !autoResolve) {
+            if (conflicted.has(key) && !resolving.has(key)) {
               if (existing.deleted) continue;
               throw new Error("Shared My Work has a conflicting decision; retained the local file");
             }
-            changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) || autoResolve ? existing.hash : prior.bases[key] ?? null });
+            changes.push({ kind: existing.kind, key: existing.key, deleted: true, expectedHash: resolving.has(key) ? existing.hash : prior.bases[key] ?? null });
           }
         }
         for (const change of changes) {
