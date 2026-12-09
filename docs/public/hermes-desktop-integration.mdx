@@ -6,7 +6,7 @@ icon: feather
 
 Connect Hermes One to Claude-Mem's MCP tools to find earlier project decisions and explicitly save a note for another chat.
 
-This guide covers the community Hermes One / Hermes Desktop app. It does not establish compatibility with the separate Nous Desktop product.
+This guide covers the community [Hermes One / Hermes Desktop app](https://github.com/fathah/hermes-desktop#readme). It does not establish compatibility with the separate Nous Desktop product.
 
 ## Verified scope
 
@@ -21,7 +21,7 @@ This guide covers the community Hermes One / Hermes Desktop app. It does not est
 Verified on 17 November 2026: in a fresh normal Desktop chat, `save_memory` without a project argument saved a note in the configured checkout. Project-filtered `search` and `get_observations` retrieved a previously saved fact, a search scoped to a second project returned no match, and the turn completed with its final response. The tested model was available to that account; use a model your account supports.
 
 <Info>
-This connection provides on-demand recall and explicit save. It does not enable automatic capture, automatic session-start context, or mirroring of Desktop's native memory-editor saves. The existing Hermes Agent provider is a separate integration.
+This connection provides on-demand recall and explicit save. It does not enable automatic capture, automatic session-start context, or mirroring of Desktop's native memory-editor saves.
 </Info>
 
 ## Before you connect
@@ -31,7 +31,7 @@ This connection provides on-demand recall and explicit save. It does not enable 
 3. Find the backend home and active profile that Desktop actually uses. Edit that profile's `config.yaml`; the Desktop executable directory is not the backend home. Named profiles have their own configuration. Back up the file, including any existing `memory.provider` and `mcp_servers.claude-mem` entry.
 4. Choose one absolute checkout directory. Find its Claude-Mem project key in an existing saved observation or the worker's project list; worktrees and configured overrides can make it differ from the folder name.
 
-Do not run `npx claude-mem install --ide hermes` for this MCP-only setup: that installer also selects the automatic Claude-Mem memory provider. See the separate [Hermes Agent guide](/hermes-integration) for its behavior.
+Use the MCP-only command below for explicit recall and save. Hermes One uses Hermes Agent as its backend, so the [Hermes Agent provider installer](/hermes-integration), `npx claude-mem install --ide hermes`, targets the same profile when you point `HERMES_HOME` at that profile's home. The installer selects `memory.provider: claude-mem` and the Agent backend loads the provider from that home. Automatic capture from the Desktop chat was outside the scope of this verification.
 
 ## Connect with the command
 
@@ -70,7 +70,7 @@ Desktop recognizes `openai-codex` as a keyless model provider. If Desktop reques
 
 ## Connect manually
 
-Skip this section if you used the command. Merge this entry into the existing `mcp_servers` mapping. Replace the three absolute paths. Windows forward slashes avoid backslash escapes in quoted YAML strings.
+Skip this section if you used the command. Merge this entry into the active profile's existing [`mcp_servers` mapping](https://hermesagent.com/docs/user-guide/features/mcp). Replace the three absolute paths. Windows forward slashes avoid backslash escapes in quoted YAML strings.
 
 ```yaml
 mcp_servers:
