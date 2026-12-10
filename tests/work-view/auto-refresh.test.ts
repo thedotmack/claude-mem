@@ -427,6 +427,8 @@ describe('automatic refresh scheduler', () => {
       const inFlight = deferred<typeof completed>();
       const worker = new AutoRefreshWorker({ ...options, runJob: () => inFlight.promise });
       const manual = worker.runNow({ reason: OWNER_REFRESH_REASON });
+      // readNeeds is async since #7012, so let runNow reach run() and write 'running' before reading the status.
+      await new Promise(resolve => setTimeout(resolve, 0));
       const interrupted = worker.status();
       inFlight.resolve(completed);
       await manual;
