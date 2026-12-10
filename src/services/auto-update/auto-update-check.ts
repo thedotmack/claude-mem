@@ -25,6 +25,7 @@ import { accessSync, constants as fsConstants, readdirSync, readFileSync } from 
 import path from 'path';
 import { readUserScopeRegisteredCacheVersions } from '../../npx-cli/utils/prune-cache.js';
 import { parseJsonWithBom, writeJsonFileAtomic } from '../../shared/atomic-json.js';
+import { readCappedBodyText } from '../../shared/capped-error-body.js';
 import { SettingsDefaultsManager, coercePersistedSettingValue, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { loadDocument, settingsTarget } from '../../shared/settings-document.js';
 import { isWorkerAutostartDisabled } from '../../shared/worker-autostart.js';
@@ -1733,10 +1734,17 @@ export function isWorkerQuietBySignals(signals: WorkerQuietSignals, nowMs: numbe
   return signals.getRunningBackgroundJobs().length === 0;
 }
 
-/** The production fetchJson: global fetch with a deadline. Bun's fetch also reads file:// URLs. */
+/**
+ * The documents this reads are a few kilobytes. The cap bounds a proxy, a
+ * mirror, or a redirect that answers with more: the JSON that follows is
+ * validated for shape, and a shape check cannot bound an allocation.
+ */
+export const MAX_AUTO_UPDATE_RESPONSE_BYTES = 1024 * 1024;
+
+/** The production fetchJson: global fetch with a deadline and a body cap. Bun's fetch also reads file:// URLs. */
 export async function fetchJsonWithTimeout(url: string, timeoutMs: number): Promise<FetchJsonResult> {
   const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), headers: { accept: 'application/json' } });
-  const text = await response.text();
+  const text = await readCappedBodyText(response, MAX_AUTO_UPDATE_RESPONSE_BYTES);
   if (!response.ok) return { ok: false, status: response.status, body: null };
   return { ok: true, status: response.status, body: JSON.parse(text) as unknown };
 }
