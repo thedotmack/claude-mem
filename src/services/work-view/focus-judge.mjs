@@ -8,9 +8,8 @@
 // unjudged with the reason; there are no retries and the state is never trimmed. While FOCUS_AUTO_PLACE_THRESHOLD is
 // null every pick is only a hint for the focus agent, which decides.
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
-import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { readCandidates } from './request-groups.mjs';
-import { answerOf, contextReader, jevClientFromSettings, MAX_CANDIDATE_REQUESTS } from './request-judge.mjs';
+import { answerOf, configuredDecisionClient, contextReader, MAX_CANDIDATE_REQUESTS } from './request-judge.mjs';
 
 /** The Jev confidence at or above which a pick is placed without the agent. Null: no pick places a request on its own.
  * Measured 2026-10-27: the live `my-focus` list held 0 owner placements (`placed_by: owner`), so nothing is labeled
@@ -33,10 +32,11 @@ async function askSet(client, request, areas) {
     { request, areas: Object.fromEntries(areas.map((area) => [area.focusAreaId, { name: area.name, goal: area.goal ?? null, about: area.about ?? null }])) },
     { area: { type: 'choice', instructions: AREA_INSTRUCTIONS, criteria: { ...Object.fromEntries(areas.map((area) => [area.focusAreaId, `\`areas.${area.focusAreaId}\`: ${area.name}`])), none: NONE_CRITERION } } },
   );
-  const pick = answerOf(answered, 'area', 'choice');
-  if (pick.choice !== 'none' && !areas.some((area) => area.focusAreaId === pick.choice)) throw new Error(`Jev picked "${pick.choice}", which was not offered.`);
+  const label = client.label ?? 'Jev';
+  const pick = answerOf(answered, 'area', 'choice', label);
+  if (pick.choice !== 'none' && !areas.some((area) => area.focusAreaId === pick.choice)) throw new Error(`${label} picked "${pick.choice}", which was not offered.`);
   const probability = pick.probabilities?.[pick.choice];
-  if (!Number.isFinite(probability)) throw new Error(`Jev gave no probability for "${pick.choice}".`);
+  if (!Number.isFinite(probability)) throw new Error(`${label} gave no probability for "${pick.choice}".`);
   return { choice: pick.choice, probability, model: typeof answered.model === 'string' && answered.model ? answered.model : client.model };
 }
 
@@ -65,21 +65,20 @@ export async function askFocusArea(client, request, areas) {
   const asked = tally.sets
     ? `${plural(areas.length, 'kept focus area')}, asked in ${plural(tally.sets, 'set')} of up to ${MAX_CANDIDATE_REQUESTS}${tally.finals ? ` and ${plural(tally.finals, 'final question')} over the set winners` : ''}`
     : plural(areas.length, 'kept focus area');
-  const p = `p ${picked.probability.toFixed(2)}`;
-  if (picked.choice === 'none') return { focusAreaId: 'other', confidence: picked.probability, evidence: `Judge jev (${picked.model}): none of ${asked} fits (${p}).` };
+  const p = `p ${picked.probability.toFixed(2)}`, judge = client.name ?? 'jev';
+  if (picked.choice === 'none') return { focusAreaId: 'other', confidence: picked.probability, evidence: `Judge ${judge} (${picked.model}): none of ${asked} fits (${p}).` };
   const area = areas.find((candidate) => candidate.focusAreaId === picked.choice);
-  return { focusAreaId: area.focusAreaId, confidence: picked.probability, evidence: `Judge jev (${picked.model}): "${area.name}" over ${asked} (${p}).` };
+  return { focusAreaId: area.focusAreaId, confidence: picked.probability, evidence: `Judge ${judge} (${picked.model}): "${area.name}" over ${asked} (${p}).` };
 }
 
-export const jevFocusJudge = (client) => ({ name: 'jev', pick: (request, areas) => askFocusArea(client, request, areas) });
+export const decisionFocusJudge = (client) => ({ name: client.name ?? 'jev', pick: (request, areas) => askFocusArea(client, request, areas) });
+export const jevFocusJudge = decisionFocusJudge;
 
-/** The focus judge this install can use (Jev on a CMEM Pro or OpenRouter install), or null: the agent places alone. */
+/** The focus judge this install can use (Jev on a CMEM Pro or OpenRouter install, or Drex when selected), or null:
+ * the agent places alone. */
 export function configuredFocusJudge(settingsPath = USER_SETTINGS_PATH) {
-  const client = jevClientFromSettings(
-    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
-    { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
-  );
-  return client ? jevFocusJudge(client) : null;
+  const client = configuredDecisionClient(settingsPath);
+  return client ? decisionFocusJudge(client) : null;
 }
 
 /** The context Jev reads for a request: its anchor conversation as request-judge.mjs measured it, plus the title. */

@@ -21,6 +21,7 @@ import type {
 } from './types.js';
 import { SUMMARY_LOOKAHEAD } from './types.js';
 import { CONCEPT_ARRAY_JSON_SQL } from '../sqlite/concept-array-sql.js';
+import { projectReadKeys } from '../sqlite/project-read-keys.js';
 
 type DatabaseOwner = { db: Database };
 
@@ -212,20 +213,23 @@ export function queryObservationsNewest(
   }
 }
 
-export function countObservationsByProjects(db: DatabaseOwner, projects: string[], platformSource?: string): number {
-  if (projects.length === 0) return 0;
-  const projectPlaceholders = projects.map(() => '?').join(',');
-  const statement = db.db.prepare(`
-    SELECT COUNT(*) as count
-    FROM observations o
-    LEFT JOIN sdk_sessions s ON o.memory_session_id = s.memory_session_id
-    WHERE (o.project COLLATE NOCASE IN (${projectPlaceholders})
-       OR o.merged_into_project COLLATE NOCASE IN (${projectPlaceholders}))
-      AND (? IS NULL OR s.platform_source = ?)
-  `);
+/** The welcome hint is for a checkout with neither kind of timeline memory. */
+export function hasContextMemory(db: DatabaseOwner, requestedProjects: string[], platformSource?: string): boolean {
+  const projects = projectReadKeys(db.db, requestedProjects);
+  if (projects.length === 0) return false;
+  // Reuse the same bindings in each branch. An all-projects request may have
+  // many keys, and the first matching row is enough.
+  const projectParams = projects.map((_, index) => `?${index + 1}`).join(',');
+  const sourceParam = `?${projects.length + 1}`;
+  const branches = ['observations', 'session_summaries'].map(table => `
+    SELECT 1 FROM ${table} m
+    LEFT JOIN sdk_sessions s ON m.memory_session_id = s.memory_session_id
+    WHERE (m.project COLLATE NOCASE IN (${projectParams})
+       OR m.merged_into_project COLLATE NOCASE IN (${projectParams}))
+      AND (${sourceParam} IS NULL OR s.platform_source = ${sourceParam})`);
+  const statement = db.db.prepare(`${branches.join(' UNION ALL ')} LIMIT 1`);
   try {
-    const row = statement.get(...projects, ...projects, platformSource ?? null, platformSource ?? null) as { count: number } | undefined;
-    return row?.count ?? 0;
+    return Boolean(statement.get(...projects, platformSource ?? null));
   } finally {
     statement.finalize();
   }

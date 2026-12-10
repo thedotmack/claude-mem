@@ -200,11 +200,23 @@ export function buildHumanRequests(view, records = {}, { titleCache = {}, ledger
   // A group decided before its project was known (the "no project" root) takes the repository its
   // members show now: the anchor's, else the one repository its other members went to. Members in any
   // other repository are not part of it.
+  let projectsByGroup;
   const rootFromMembers = (groupId, group) => {
     const anchorRoot = getProjectRoot(sessionsByKey.get(group.anchor)?.project);
     if (anchorRoot) return anchorRoot;
-    const memberRoots = new Set(Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId)
-      .map(([key]) => getProjectRoot(sessionsByKey.get(key)?.project)).filter(Boolean));
+    // Only loaded sessions can supply a project. Look up their assignments
+    // once, lazily, instead of scanning the full ledger for every missing root.
+    if (!projectsByGroup) {
+      projectsByGroup = new Map();
+      for (const [key, session] of sessionsByKey) {
+        const id = ledger.groups.conversations[key];
+        if (!id) continue;
+        if (!projectsByGroup.has(id)) projectsByGroup.set(id, []);
+        projectsByGroup.get(id).push(session.project);
+      }
+    }
+    const memberRoots = new Set((projectsByGroup.get(groupId) ?? [])
+      .map((project) => getProjectRoot(project)).filter(Boolean));
     return memberRoots.size === 1 ? [...memberRoots][0] : NO_PROJECT;
   };
   // The root of a group whose stored root is unknown: a group decided before roots were recorded takes

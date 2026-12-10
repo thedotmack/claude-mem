@@ -820,7 +820,9 @@ async function buildHooks() {
       external: ['bun:sqlite'],
       define: {
         ...DIRNAME_DEFINE,
-        'import.meta.url': '__IMPORT_META_URL__'
+        'import.meta.url': '__IMPORT_META_URL__',
+        // request-judge.mjs names this version on every Drex call.
+        '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version)
       },
       banner: {
         js: [
@@ -905,6 +907,8 @@ async function buildHooks() {
       outfile: REQUEST_GROUPS_CLI,
       logLevel: 'error',
       external: ['bun:sqlite'],
+      // The `judge` command can call Drex, which names this version on every call.
+      define: { '__DEFAULT_PACKAGE_VERSION__': JSON.stringify(version) },
     });
     console.log(`✓ ${REQUEST_GROUPS_CLI} built (${(fs.statSync(REQUEST_GROUPS_CLI).size / 1024).toFixed(2)} KB)`);
 

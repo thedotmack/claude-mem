@@ -41,6 +41,7 @@ import { isClaudeMemTool, WORK_STATE_WRITE_TOOL } from "../../shared/work-state-
 import { CompactionSaveRequests } from "./compaction-save.js";
 import { CONTEXT_TAG_CLOSE, CONTEXT_TAG_OPEN } from "../../utils/context-injection.js";
 import {
+  codePointHead,
   guidanceForPaths,
   hintForPath,
   MAX_ENRICHMENT_CHARS,
@@ -479,7 +480,7 @@ export function enrichValidationError(
 
   if (lines.length === 0) return false;
   // One emission bound; the host's prefix stays untouched and ours goes last.
-  const addition = `\n${lines.join("\n")}`.slice(0, MAX_ENRICHMENT_CHARS);
+  const addition = codePointHead(`\n${lines.join("\n")}`, MAX_ENRICHMENT_CHARS);
   try {
     error.message = original + addition;
     return true;
@@ -675,7 +676,7 @@ export async function setupV2(
         if (event.status === "completed" && trackable && droppedKeys.length > 0) {
           const names = renderKeyList(droppedKeys);
           if (!names) return;
-          const line = `Ignored unknown argument(s): ${names}`.slice(0, MAX_ENRICHMENT_CHARS);
+          const line = codePointHead(`Ignored unknown argument(s): ${names}`, MAX_ENRICHMENT_CHARS);
           const annotated = appendResultNote(event.result, line);
           if (annotated !== event.result) event.result = annotated;
           console.warn(`[claude-mem] dropped tool arguments: ${names} status=${event.status}`);

@@ -6,7 +6,7 @@ import {
   queryObservationsMulti,
   queryObservationsNewest,
   querySummariesMulti,
-  countObservationsByProjects,
+  hasContextMemory,
 } from '../../src/services/context/ObservationCompiler.js';
 import type { ContextConfig } from '../../src/services/context/types.js';
 
@@ -54,16 +54,16 @@ function captureStatements(db: Database) {
 }
 
 describe('context query statement ownership', () => {
-  it('releases read-key, observation, summary and count statements while keeping the shared connection open', () => {
+  it('releases read-key, observation, summary and memory presence statements while keeping the shared connection open', () => {
     const store = setup();
     const captured = captureStatements(store.db);
     try {
       const projects = projectReadKeys(store.db, ['app']);
       expect(queryObservationsMulti(store, projects, config).map(row => row.title)).toEqual(['Context record']);
       expect(querySummariesMulti(store, projects, config).map(row => row.request)).toEqual(['Context summary']);
-      expect(countObservationsByProjects(store, projects)).toBe(1);
-      expect(captured.statements).toHaveLength(4);
-      expect(captured.statements.map(statement => statement.toString() === '')).toEqual([true, true, true, true]);
+      expect(hasContextMemory(store, projects)).toBe(true);
+      expect(captured.statements).toHaveLength(5);
+      expect(captured.statements.every(statement => statement.toString() === '')).toBe(true);
       store.db.exec('SELECT 1');
     } finally {
       captured.cleanup();
