@@ -453,6 +453,7 @@ var init_install_port = __esm({
 // src/shared/paths.ts
 import { join as join5, dirname as dirname2, basename as basename2 } from "path";
 import { homedir as homedir4 } from "os";
+import { mkdirSync as mkdirSync2, chmodSync } from "fs";
 import { fileURLToPath } from "url";
 function getDirname() {
   if (typeof __dirname !== "undefined") {
@@ -460,7 +461,15 @@ function getDirname() {
   }
   return dirname2(fileURLToPath(import.meta.url));
 }
-var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, paths;
+function ensurePrivateDir(dirPath) {
+  mkdirSync2(dirPath, { recursive: true, mode: OWNER_ONLY_DIR_MODE });
+  if (process.platform === "win32") return;
+  try {
+    chmodSync(dirPath, OWNER_ONLY_DIR_MODE);
+  } catch {
+  }
+}
+var _dirname, DATA_DIR, DEFAULT_CLAUDE_CONFIG_DIR, CLAUDE_CONFIG_DIR, MARKETPLACE_ROOT, LOGS_DIR, USER_SETTINGS_PATH, DB_FILENAME, DB_PATH, OBSERVER_SESSIONS_DIR, OBSERVER_SESSIONS_PROJECT, OWNER_ONLY_DIR_MODE, paths;
 var init_paths = __esm({
   "src/shared/paths.ts"() {
     "use strict";
@@ -479,6 +488,7 @@ var init_paths = __esm({
     DB_PATH = join5(DATA_DIR, DB_FILENAME);
     OBSERVER_SESSIONS_DIR = join5(DATA_DIR, "observer-sessions");
     OBSERVER_SESSIONS_PROJECT = basename2(OBSERVER_SESSIONS_DIR);
+    OWNER_ONLY_DIR_MODE = 448;
     paths = {
       dataDir: () => DATA_DIR,
       workerPid: () => join5(DATA_DIR, "worker.pid"),
@@ -512,7 +522,7 @@ var init_paths = __esm({
 });
 
 // src/utils/logger.ts
-import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync2, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
+import { closeSync as closeSync2, existsSync as existsSync5, fstatSync, mkdirSync as mkdirSync3, openSync as openSync2, statSync as statSync2, writeSync as writeSync2 } from "fs";
 import { dirname as dirname3, join as join6 } from "path";
 function parseLogLevel(value) {
   const name = (value || "INFO").toString().toUpperCase();
@@ -562,7 +572,7 @@ var init_logger = __esm({
         try {
           const logsDir = paths.logsDir();
           if (!existsSync5(logsDir)) {
-            mkdirSync2(logsDir, { recursive: true });
+            ensurePrivateDir(logsDir);
           }
           this.logFilePath = join6(logsDir, `claude-mem-${date6}.log`);
           this.logFileInitialized = true;
@@ -604,7 +614,7 @@ var init_logger = __esm({
           if (!current) this.closeLogFd();
         }
         if (this.logFd === null) {
-          mkdirSync2(dirname3(path4), { recursive: true });
+          mkdirSync3(dirname3(path4), { recursive: true });
           this.logFd = openSync2(path4, "a");
         }
         try {
@@ -1058,6 +1068,9 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_SKILLS_DISABLED: "",
         // 'true' drops ./hooks-module.js from the installed hooks.json (hooks-module-selection.ts).
         CLAUDE_MEM_HOOKS_MODULE_DISABLED: "false",
+        // auto | compiled | node: what the installed hooks.json runs (hooks-launcher-selection.ts).
+        // File/env only, never settings-schema.ts: it decides what Claude Code executes.
+        CLAUDE_MEM_LAUNCHER: "auto",
         CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: "true",
         CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: "true",
         // Explicit JSON [{path, project, platformSource?}]. Empty means no files imported.
@@ -1544,6 +1557,15 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_NOTION_TOKEN: "",
         CLAUDE_MEM_NOTION_DATABASE_ID: "",
         CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: "true",
+        // Optional Hindsight export: each new observation is retained into a
+        // Hindsight memory bank, where Epimetheus (the pi coding agent's memory
+        // extension) can recall it. Off by default; a no-op until the server URL
+        // and bank id are set. The API key is file/env only and masked on
+        // GET /api/settings.
+        CLAUDE_MEM_HINDSIGHT_ENABLED: "false",
+        CLAUDE_MEM_HINDSIGHT_URL: "http://localhost:8888",
+        CLAUDE_MEM_HINDSIGHT_API_KEY: "",
+        CLAUDE_MEM_HINDSIGHT_BANK_ID: "claude-mem",
         // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
         // observations land. Default on; no-op when no Grok Bot seats exist.
         CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: "true",
@@ -4988,7 +5010,7 @@ var init_oauth_token = __esm({
 });
 
 // src/shared/EnvManager.ts
-import { existsSync as existsSync12, readFileSync as readFileSync8, writeFileSync as writeFileSync2, mkdirSync as mkdirSync3, chmodSync } from "fs";
+import { existsSync as existsSync12, readFileSync as readFileSync8, writeFileSync as writeFileSync2, mkdirSync as mkdirSync4, chmodSync as chmodSync2 } from "fs";
 import { parseEnv as parseEnv2 } from "util";
 function envFilePath() {
   return process.env.CLAUDE_MEM_ENV_FILE ?? paths.envFile();
@@ -5166,7 +5188,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.3.3";
+  if (true) return "17.3.4";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
@@ -6920,7 +6942,7 @@ import { existsSync as existsSync13 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
 init_request_groups();
-import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync4, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
+import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync5, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 
@@ -28631,7 +28653,7 @@ function observedFileHash(path4) {
   }
 }
 function writeTemporary(path4, value) {
-  mkdirSync4(join12(path4, ".."), { recursive: true });
+  mkdirSync5(join12(path4, ".."), { recursive: true });
   const temp = `${path4}.${randomUUID3()}.shared.tmp`;
   try {
     writeFileSync3(temp, `${JSON.stringify(value, null, 2)}
