@@ -62,11 +62,14 @@ describe('summary prompts frame observed-session text as data (#7041)', () => {
 // The Claude SDK path does not use the HTTP provider's system-message anchor.
 // Its observer instructions must still go out as a system prompt, so the model
 // treats the summary request as its assigned task rather than content supplied
-// by the observed session.
-const sdkFixture = installScriptedClaudeSdk();
+// by the observed session. They go out once: the turn the SDK receives leaves
+// them out, while the proxy history keeps the full framing prompt.
+const sdkFixture = installScriptedClaudeSdk({ eager: true });
 afterAll(() => sdkFixture.restore());
 
 const { ClaudeProvider } = await import('../../src/services/worker/ClaudeProvider.js');
+
+const SYSTEM_IDENTITY = CODE_MODE.prompts.system_identity as string;
 
 function sessionManagerYielding(events: Array<Record<string, unknown>>): SessionManager {
   return {
@@ -84,7 +87,7 @@ describe('Claude observer summary request is anchored in the system prompt (#704
   let dbManager: DatabaseManager;
 
   beforeEach(() => {
-    sdkFixture.messages = [];
+    sdkFixture.currentSdk = null;
     sdkFixture.capturedOptions.length = 0;
     dbManager = {
       getSessionStore: () => ({
@@ -104,9 +107,12 @@ describe('Claude observer summary request is anchored in the system prompt (#704
     mock.restore();
   });
 
-  it('sends the observer role and summary protocol as the system prompt', async () => {
+  it.each([
+    ['continuation', 2],
+    ['init', 1],
+  ])('sends the observer instructions once, as the system prompt (%s)', async (_kind, lastPromptNumber) => {
     const session = createScriptedSession(7041, {
-      lastPromptNumber: 2,
+      lastPromptNumber,
       userPrompt: 'run the project',
       memorySessionId: 'memory-7041',
     });
@@ -114,17 +120,32 @@ describe('Claude observer summary request is anchored in the system prompt (#704
       dbManager,
       sessionManagerYielding([{ type: 'summarize', last_assistant_message: OBSERVED_REFUSAL }]),
     );
-    sdkFixture.messages = [
-      { type: 'assistant', session_id: 'memory-7041', message: { content: [{ type: 'text', text: SUMMARY_XML }], usage: { input_tokens: 10, output_tokens: 2 } } },
-      { type: 'result', session_id: 'memory-7041', subtype: 'success', is_error: false, usage: { input_tokens: 10, output_tokens: 2 } },
-    ];
 
-    await provider.startSession(session);
+    const run = provider.startSession(session);
+    try {
+      const sdk = await sdkFixture.sdkStarted();
+      await sdk.until(() => sdk.prompts.length === 1, 'summary prompt');
 
-    expect(sdkFixture.capturedOptions.length).toBeGreaterThan(0);
-    const systemPrompt = String(sdkFixture.capturedOptions[0].systemPrompt ?? '');
-    expect(systemPrompt).toContain('Claude-Mem');
-    expect(systemPrompt.toLowerCase()).toContain('progress summary');
-    expect(systemPrompt.toLowerCase()).toContain('untrusted');
+      const systemPrompt = String(sdkFixture.capturedOptions[0].systemPrompt ?? '');
+      expect(systemPrompt).toContain(SYSTEM_IDENTITY);
+      expect(systemPrompt.toLowerCase()).toContain('progress summary');
+      expect(systemPrompt.toLowerCase()).toContain('untrusted');
+
+      const firstTurn = sdk.prompts[0];
+      expect(firstTurn).not.toContain(SYSTEM_IDENTITY);
+      expect(firstTurn).toContain('<user_request>run the project</user_request>');
+      expect(firstTurn).toContain('<last_assistant_message>');
+
+      // HTTP providers anchor the proxy history's framing prompt as their own
+      // system message, so it keeps the instructions.
+      expect(session.conversationHistory[0].content).toContain(SYSTEM_IDENTITY);
+
+      sdk.answer(SUMMARY_XML, { session_id: 'memory-7041' });
+      sdk.end();
+      await run;
+    } finally {
+      session.abortController.abort();
+      await run.catch(() => {});
+    }
   });
 });

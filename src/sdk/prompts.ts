@@ -144,22 +144,32 @@ function boundedUserRequest(userPrompt: string): string {
   return truncatePromptText(userPrompt, OBS_PROMPT_FIELD_MAX_CHARS);
 }
 
+/**
+ * Open a framing prompt with the observer instructions, or leave them out for
+ * a caller that already sends them as the system prompt. The Claude SDK
+ * observer passes them as `systemPrompt` (#7041), so repeating them in the
+ * first user turn would send the same instructions twice per generation.
+ */
+function withObserverInstructions(mode: ModeConfig, body: string, includeObserverInstructions: boolean): string {
+  return includeObserverInstructions ? `${observerInstructions(mode)}\n${body}` : body.trimStart();
+}
+
 export function buildInitPrompt(
   project: string,
   sessionId: string,
   userPrompt: string,
   mode: ModeConfig,
   priorContext: string = '',
+  includeObserverInstructions: boolean = true,
 ): string {
-  return `${observerInstructions(mode)}
-${wrapPriorContext(priorContext)}
+  return withObserverInstructions(mode, `${wrapPriorContext(priorContext)}
 
 <observed_from_primary_session>
   <user_request>${boundedUserRequest(userPrompt)}</user_request>
   <requested_at>${new Date().toISOString().split('T')[0]}</requested_at>
 </observed_from_primary_session>
 
-${getPrompt(mode, 'header_memory_start')}`;
+${getPrompt(mode, 'header_memory_start')}`, includeObserverInstructions);
 }
 
 /**
@@ -547,9 +557,9 @@ export function buildContinuationPrompt(
   contentSessionId: string,
   mode: ModeConfig,
   priorContext: string = '',
+  includeObserverInstructions: boolean = true,
 ): string {
-  return `${observerInstructions(mode)}
-
+  return withObserverInstructions(mode, `
 ${getPrompt(mode, 'continuation_greeting')}
 ${wrapPriorContext(priorContext)}
 
@@ -560,7 +570,7 @@ ${wrapPriorContext(priorContext)}
 
 ${getPrompt(mode, 'continuation_instruction')}
 
-${getPrompt(mode, 'header_memory_continued')}`;
+${getPrompt(mode, 'header_memory_continued')}`, includeObserverInstructions);
 }
 
 /** The user-request block buildInitPrompt and buildContinuationPrompt embed. */

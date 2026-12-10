@@ -1595,13 +1595,18 @@ export class ClaudeProvider {
     // session gets, so a conversation that starts partway through continues from
     // the memory rather than from nothing (#3800).
     const priorContext = await loadSessionStartContext(session, cwdTracker.lastCwd);
-    const initPrompt = isInitPrompt
-      ? buildInitPrompt(session.project, session.contentSessionId, session.userPrompt, mode, priorContext)
-      : buildContinuationPrompt(session.userPrompt, session.lastPromptNumber, session.contentSessionId, mode, priorContext);
+    const buildFramingPrompt = (includeObserverInstructions: boolean): string => isInitPrompt
+      ? buildInitPrompt(session.project, session.contentSessionId, session.userPrompt, mode, priorContext, includeObserverInstructions)
+      : buildContinuationPrompt(session.userPrompt, session.lastPromptNumber, session.contentSessionId, mode, priorContext, includeObserverInstructions);
+    // The observer instructions already go out as the SDK system prompt
+    // (#7041), so the turn the SDK receives leaves them out. The proxy history
+    // keeps the full framing prompt: it stands in for the whole conversation
+    // the SDK holds, system prompt included, when the budget is checked.
+    const initPrompt = buildFramingPrompt(false);
     activeResponseContext.current = snapshotResponseContext(session);
 
     // This SDK process never resumes, so the proxy history starts over with it.
-    openObserverGeneration(session, initPrompt);
+    openObserverGeneration(session, buildFramingPrompt(true));
 
     // By default the init prompt is not a turn of its own: it goes out in the
     // same message as the first observation or summary prompt.
