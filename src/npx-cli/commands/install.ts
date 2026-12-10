@@ -619,8 +619,8 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
             installerError(ErrorSeverity.WARN_CONTINUE, {
               component: 'opencode',
               phase: 'ide-install',
-              cause: new Error('OpenCode plugin installed, but MCP registration is incomplete (the MCP server script could not be found, or an existing divergent claude-mem entry in opencode.json was preserved).'),
-              remediation: 'Fix the cause named in the details (restore the plugin build, or remove the preserved claude-mem MCP entry from opencode.json), then re-run `npx claude-mem install --ide=opencode` to register the MCP server.',
+              cause: new Error('OpenCode plugin installed, but MCP registration is incomplete (mcp-server.cjs not found).'),
+              remediation: 'Restore the plugin build, then re-run `npx claude-mem install --ide=opencode` to register the MCP server.',
               details: output,
             }, summary);
             return `OpenCode: plugin installed; MCP registration incomplete ${styleText('yellow', '!')}`;

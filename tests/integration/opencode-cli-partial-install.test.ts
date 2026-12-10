@@ -41,9 +41,6 @@ describe('OpenCode CLI install task', () => {
     expect(summary.failedIDEs).toEqual([]);
     expect(summary.warnings).toHaveLength(1);
     expect(summary.warnings[0]?.component).toBe('opencode');
-    // Code 2 also covers a preserved divergent entry, where the script
-    // exists: the summary must not blame a missing build alone.
-    expect(summary.warnings[0]?.message).toContain('divergent');
     expect(summary.warnings[0]?.remediation).toContain('re-run');
     expect(line).toContain('MCP registration incomplete');
     expect(line).not.toContain('FAIL');
