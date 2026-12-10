@@ -13,6 +13,7 @@ import { resolveInstallerProviderChoice } from './installer-provider-choice.js';
 import { parseWebRef } from './install/web-ref.js';
 import { SETUP_MODES, type SetupMode } from '../shared/setup-install.js';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
+import { commandRequestsHelp } from './help-gate.js';
 import { cliCommandFeature } from '../services/telemetry/usage.js';
 
 const args = process.argv.slice(2);
@@ -222,7 +223,7 @@ async function main(): Promise<void> {
   // call. Install, update, uninstall, hook and start already have their own
   // events and are not counted here.
   const feature = cliCommandFeature(command);
-  const cliCommandCapture = feature && !(HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h'))
+  const cliCommandCapture = feature && !commandRequestsHelp(command, args, HELP_AWARE_COMMANDS)
     ? captureCliEvent('cli_command', { feature })
     : undefined;
   try {
@@ -234,7 +235,7 @@ async function main(): Promise<void> {
 
 async function runCommand(): Promise<void> {
   // `uninstall --help` must show help, not run the uninstall.
-  if (HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
+  if (commandRequestsHelp(command, args, HELP_AWARE_COMMANDS) && command !== '--help' && command !== '-h' && command !== 'help') {
     if (command === 'devin' && args[1]?.toLowerCase() === 'connect') {
       const { DEVIN_CONNECT_HELP } = await import('./commands/devin-connect.js');
       console.log(DEVIN_CONNECT_HELP);

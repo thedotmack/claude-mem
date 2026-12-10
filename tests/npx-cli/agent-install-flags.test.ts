@@ -173,8 +173,16 @@ describe('non-interactive install flags', () => {
     const events = result.stdout.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     expect(events.some(event => event.event === 'pairing' && event.user_code === userCode && String(event.authorization_url).startsWith('https://cmem.ai/login'))).toBe(true);
     expect(events.some(event => event.event === 'email' && event.status === 'code_sent')).toBe(true);
-    expect(events.some(event => event.event === 'briefing' && String(event.text).includes('Ship the terminal signup'))).toBe(true);
-    expect(events.some(event => event.event === 'setup_summary' && event.cloud_sync?.status === 'off' && event.cloud_sync?.display === '$12/month' && event.cloud_sync?.trial_days === 30 && event.cloud_sync?.card_required === false && event.cloud_sync?.ends_automatically === true)).toBe(true);
+    expect(events.some(event => event.event === 'briefing' && String(event.text).includes('found 0 past sessions'))).toBe(true);
+    expect(events.some(event => event.event === 'setup_summary'
+      && event.cloud_sync?.status === 'off'
+      && event.cloud_sync?.display === '$12/month'
+      && event.cloud_sync?.trial_days === 30
+      && event.cloud_sync?.card_required === false
+      && event.cloud_sync?.ends_automatically === true
+      && event.cloud_sync?.privacy_url === 'https://cmem.ai/privacy'
+      && event.cloud_sync?.privacy_summary_url === 'https://cmem.ai/api/public/privacy'
+      && String(event.cloud_sync?.data_synced).includes('observations, summaries, prompts'))).toBe(true);
     expect(events.some(event => event.event === 'install_finished')).toBe(true);
   });
 });

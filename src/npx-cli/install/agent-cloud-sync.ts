@@ -435,6 +435,18 @@ export const SETUP_SUMMARY_COMMANDS = [
   'npx claude-mem cloud trial --approve-code <device code>',
 ] as const;
 
+export const CLOUD_SYNC_PRIVACY_URL = 'https://cmem.ai/privacy';
+export const CLOUD_SYNC_PRIVACY_SUMMARY_URL = 'https://cmem.ai/api/public/privacy';
+
+/**
+ * What a Cloud Sync upload sends. Text rows are observations, session summaries,
+ * and prompts (CloudSync content kinds). Each of those carries a project name.
+ * Work-state lists upload when the hub accepts that kind. Captured images are
+ * optional WebP copies on the same hub (media/cloud.ts), only while capture is on.
+ * The hub stores them without end-to-end encryption.
+ */
+export const CLOUD_SYNC_DATA_LINE = 'What syncs: the memory claude-mem saved on this machine (observations, summaries, prompts, project names, work-state lists, and any captured images) goes to cmem.ai. It is not end-to-end encrypted. Nothing syncs until they say yes. Privacy: ' + CLOUD_SYNC_PRIVACY_URL;
+
 /**
  * Status table after the memory briefing. Cloud Sync is a setting with one choice.
  * Price text is the server's `display`. A missing offer does not invent a price.
@@ -454,18 +466,27 @@ export function renderSetupSummary(offer: PublicCloudSyncOffer | null, cloudSync
   lines.push(
     '  Cloud Sync       off. One choice for the user: keep memory local, or sync',
     `                   it across their machines. ${detail}`,
+    `                   ${CLOUD_SYNC_DATA_LINE}`,
     `                   To turn on after they agree:  ${SETUP_SUMMARY_COMMANDS[0]}, then ${SETUP_SUMMARY_COMMANDS[1]}`,
   );
   return lines.join('\n');
+}
+
+function syncPrivacyFields(): { data_synced: string; privacy_url: string; privacy_summary_url: string } {
+  return {
+    data_synced: CLOUD_SYNC_DATA_LINE,
+    privacy_url: CLOUD_SYNC_PRIVACY_URL,
+    privacy_summary_url: CLOUD_SYNC_PRIVACY_SUMMARY_URL,
+  };
 }
 
 export function setupSummaryEvent(offer: PublicCloudSyncOffer | null, cloudSyncOn: boolean): {
   event: 'setup_summary';
   cloud_sync: Record<string, unknown>;
 } {
-  if (cloudSyncOn) return { event: 'setup_summary', cloud_sync: { status: 'on' } };
+  if (cloudSyncOn) return { event: 'setup_summary', cloud_sync: { status: 'on', ...syncPrivacyFields() } };
   const commands = [...SETUP_SUMMARY_COMMANDS];
-  if (!offer) return { event: 'setup_summary', cloud_sync: { status: 'off', terms_loaded: false, commands } };
+  if (!offer) return { event: 'setup_summary', cloud_sync: { status: 'off', terms_loaded: false, commands, ...syncPrivacyFields() } };
   return {
     event: 'setup_summary',
     cloud_sync: {
@@ -476,6 +497,7 @@ export function setupSummaryEvent(offer: PublicCloudSyncOffer | null, cloudSyncO
       card_required: false,
       ends_automatically: true,
       commands,
+      ...syncPrivacyFields(),
     },
   };
 }

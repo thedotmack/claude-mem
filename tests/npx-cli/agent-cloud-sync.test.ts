@@ -223,6 +223,8 @@ it('omits price and trial length when the offer did not load', async () => {
   });
   const text = renderSetupSummary(loaded, false);
   expect(text).toContain('Free for 30 days, no card. The trial ends on its own unless they choose to continue at $12/month.');
+  expect(text).toContain('What syncs: the memory claude-mem saved on this machine (observations, summaries, prompts, project names, work-state lists, and any captured images) goes to cmem.ai. It is not end-to-end encrypted. Nothing syncs until they say yes. Privacy: https://cmem.ai/privacy');
+  expect(text).not.toContain('suggested question');
   expect(text).not.toContain('cancel anytime');
   expect(text).toContain('across their machines');
   expect(text).not.toContain('Claude, ChatGPT, Cursor');
