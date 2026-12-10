@@ -224,6 +224,7 @@
     "typescript": "^7.0.2",
     "typescript-compiler-api": "npm:typescript@^6.0.3",
     "unified": "^11.0.5",
+    "undici": "^7.30.5",
     "unist-util-visit": "^5.1.0",
     "typebox": "1.1.24"
   },

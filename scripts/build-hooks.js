@@ -1190,7 +1190,8 @@ async function buildHooks() {
       target: 'node18',
       format: 'esm',
       outfile: `${npxCliOutDir}/index.js`,
-      banner: { js: '#!/usr/bin/env node' },
+      // The bundled proxy dispatcher is CommonJS and requires Node built-ins.
+      banner: { js: "#!/usr/bin/env node\nimport { createRequire as createBundleRequire } from 'node:module';\nconst require = createBundleRequire(import.meta.url);" },
       minify: true,
       logLevel: 'error',
       external: [
