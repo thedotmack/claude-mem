@@ -64,10 +64,13 @@ export class AutoRefreshWorker {
    *   rows replay in its order; required
    * @param {(() => Promise<object | null>) | null} [options.labelWorkState] Jev labels for open work-state items
    *   (work-state-labels.mjs labelOpenWorkState); null when the install has no Jev. Runs on every check while refresh is on.
+   * @param {((input: {dir: string, now: number, localDeviceId: string}) => object | Promise<object>) | null} [options.readNeeds]
+   *   reads what is due off the worker's event loop (WorkViewNeedsReader); null uses openDatabase on this thread.
+   * @param {(() => void | Promise<void>) | null} [options.closeReadNeeds] stops that off-thread reader on close.
    */
-  constructor({ dir, openDatabase, runJob, enabled = () => true, setupRunning = () => false, checkMs = TEN_MINUTES_MS, now = Date.now, log = () => {}, localDeviceId, labelWorkState = null }) {
+  constructor({ dir, openDatabase, runJob, enabled = () => true, setupRunning = () => false, checkMs = TEN_MINUTES_MS, now = Date.now, log = () => {}, localDeviceId, labelWorkState = null, readNeeds = null, closeReadNeeds = null }) {
     if (typeof localDeviceId !== 'function') throw new TypeError('AutoRefreshWorker needs localDeviceId, the worker\'s sync device id.');
-    Object.assign(this, { dir, openDatabase, runJob, enabled, setupRunning, checkMs, now, log, localDeviceId, labelWorkState });
+    Object.assign(this, { dir, openDatabase, runJob, enabled, setupRunning, checkMs, now, log, localDeviceId, labelWorkState, readNeedsImpl: readNeeds, closeReadNeeds });
     this.timer = null; this.closed = false; this.busy = false; this.repairPending = false; this.labeling = null;
   }
 
@@ -144,14 +147,15 @@ export class AutoRefreshWorker {
   /** A timer check: a failure (e.g. no database yet) is logged and the next check tries again. */
   tick() { this.check().catch((error) => this.log('warn', 'Work view refresh check failed', { error: String(error?.message ?? error) })); }
 
-  close() { this.closed = true; clearInterval(this.timer); }
+  close() { this.closed = true; clearInterval(this.timer); void this.closeReadNeeds?.(); }
 
   iso(epoch = this.now()) { return new Date(epoch).toISOString(); }
 
   /** The wait after `failures` failed runs in a row: doubling from one interval, up to four hours or one interval if longer. */
   failureWaitMs(failures) { return Math.min(this.checkMs * 2 ** (failures - 1), Math.max(MAX_FAILURE_BACKOFF_MS, this.checkMs)); }
 
-  readNeeds() {
+  async readNeeds() {
+    if (this.readNeedsImpl) return await this.readNeedsImpl({ dir: this.dir, now: this.now(), localDeviceId: this.localDeviceId() });
     const database = this.openDatabase();
     try { return refreshNeeds({ dir: this.dir, database, now: this.now(), localDeviceId: this.localDeviceId() }); }
     finally { database.close(); }
@@ -168,7 +172,7 @@ export class AutoRefreshWorker {
     if (this.otherWorkerIsRunning(previous)) return 'running';
     // Backing off after failed runs, or ok runs that left groups without a review: wait for the time the last one set.
     if (previous?.failures && this.now() < Date.parse(previous.nextAt)) return 'backing-off';
-    const needs = this.readNeeds();
+    const needs = await this.readNeeds();
     if (!needs.needed) {
       // A run this worker never finished was cut off by a restart.
       const interrupted = previous?.state === 'running';
@@ -189,7 +193,7 @@ export class AutoRefreshWorker {
     const startedAt = this.iso();
     try {
       let needs;
-      try { needs = this.readNeeds(); }
+      try { needs = await this.readNeeds(); }
       catch (error) {
         // Surface failures that happen before run() can write its normal status, so My Work can explain
         // why an on-demand refresh did not start (for example, a database or saved-ledger read failure).

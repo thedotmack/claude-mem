@@ -1,6 +1,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { WorkStateSource } from './data-source.mjs';
-import { boundedDurationMs, type WorkViewReaderMessage, type WorkViewReadResponse, type WorkViewReadStarted } from './WorkViewReadProtocol.js';
+import { boundedDurationMs, type WorkViewNeedsReadRequest, type WorkViewNeedsReadResponse, type WorkViewReaderMessage, type WorkViewReadResponse, type WorkViewReadStarted } from './WorkViewReadProtocol.js';
+import { refreshNeeds } from './request-groups.mjs';
 import { readHistoricalSyncScope } from '../sync/read-history-scope.js';
 import { Database } from 'bun:sqlite';
 import { SharedLedgerAdapter } from './shared-ledger-adapter.mjs';
@@ -63,6 +64,27 @@ if (workerData.kind === 'shared-work-sync') {
     let count: number | null = null;
     try { count = readHistoricalSyncScope(workerData.databasePath); } catch { /* Scope is unknown on read failure. */ }
     parentPort!.postMessage(count);
+  });
+} else if (workerData.kind === 'refresh-needs') {
+  // A large database's due-work read runs here, not on the worker's HTTP event loop (#7003).
+  parentPort.on('message', (request: WorkViewNeedsReadRequest) => {
+    const startedAtNs = process.hrtime.bigint();
+    const timing = () => ({ readMs: boundedDurationMs(Number(process.hrtime.bigint() - startedAtNs) / 1e6) });
+    let response: WorkViewNeedsReadResponse;
+    try {
+      const database = new Database(workerData.databasePath, { readonly: true, create: false });
+      database.exec('PRAGMA busy_timeout = 1500');
+      try {
+        response = { id: request.id, ok: true,
+          needs: refreshNeeds({ dir: workerData.ledgerDir, database, now: request.now, localDeviceId: request.localDeviceId }),
+          timing: timing() };
+      } finally { database.close(); }
+    } catch (error) {
+      response = { id: request.id, ok: false,
+        error: { name: error instanceof Error ? error.name : 'Error', message: error instanceof Error ? error.message : String(error) },
+        timing: timing() };
+    }
+    parentPort!.postMessage(response);
   });
 } else {
   const source = new WorkStateSource(workerData);

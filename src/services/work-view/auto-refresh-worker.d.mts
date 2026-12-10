@@ -46,6 +46,10 @@ export class AutoRefreshWorker {
     localDeviceId: () => string;
     /** Jev labels for open work-state items (work-state-labels.mjs); null when the install has no Jev. */
     labelWorkState?: (() => Promise<LabelRunResult | null>) | null;
+    /** Reads what is due off the worker's event loop (WorkViewNeedsReader); absent reads on this thread. */
+    readNeeds?: ((input: { dir: string; now: number; localDeviceId: string }) => RefreshNeeds | Promise<RefreshNeeds>) | null;
+    /** Stops that off-thread reader when this scheduler closes. */
+    closeReadNeeds?: (() => void | Promise<void>) | null;
   });
   /** Starts a labeling run unless one is going; the promise never rejects. Null without labelWorkState. */
   labelInBackground(): Promise<LabelRunResult | null> | null;
