@@ -54,8 +54,10 @@
  *   is gone), one settings.json read for the skill selection (the install
  *   checks and the lock run only when a skill is or was disabled), one
  *   settings.json and one hooks.json read for the hooks module selection (the
- *   install checks run only when hooks.json must change), no Bun lookup and no
- *   PowerShell spawn.
+ *   install checks run only when hooks.json must change), no Bun lookup and —
+ *   unless this Windows version folder has not yet spent its one user-Path
+ *   repair with `claude-mem` nowhere on the session PATH
+ *   (WINDOWS_PATH_SELF_HEAL_MARKER, #6499) — no PowerShell spawn.
  * - Runs under plain `node`, so it imports only the light launcher modules,
  *   the installer's Bun discovery (tool-path.ts), the data-dir rule
  *   (data-dir.ts), Claude Code's install locations
@@ -110,6 +112,10 @@ const DEPENDENCY_SELF_HEAL_TIMEOUT_MS = 130_000;
 // removed, so a failing or hanging install blocks session start once, not on
 // every session, and two sessions starting together never run two installs.
 const DEPENDENCY_SELF_HEAL_MARKER = '.dependency-self-heal-attempted';
+// Created before the one Windows user-Path repair attempt a version folder
+// gets and never removed, so a failing repair delays the fix by one version,
+// not one session, and two sessions starting together never run two repairs.
+const WINDOWS_PATH_SELF_HEAL_MARKER = '.windows-path-self-heal-attempted';
 
 interface EnsureLauncherFailure {
   reason: string;
@@ -181,6 +187,12 @@ function launcherPathLookupFailure(ensureResult: LauncherEnsureResult): EnsureLa
     if (pathWasJustUpdated) {
       return {
         reason: `the launcher was just installed at ${placedLauncherBinaryPath} and ${dirname(placedLauncherBinaryPath)} was added to your PATH, which this Claude Code session started without`,
+        fix: RESTART_FIX,
+      };
+    }
+    if (ensureResult.pathSetupOutcome === 'already-on-user-path') {
+      return {
+        reason: `the launcher is at ${placedLauncherBinaryPath} and its directory is already on your user Path, but this Claude Code session started without it`,
         fix: RESTART_FIX,
       };
     }
@@ -257,6 +269,27 @@ function claimDependencySelfHealAttempt(pluginRoot: string): boolean {
 }
 
 /**
+ * Claim this version folder's single Windows user-Path repair by creating the
+ * marker exclusively, the way claimDependencySelfHealAttempt bounds the
+ * dependency self-heal. False when an earlier or concurrent session already
+ * claimed it, or when the marker cannot be written (then the repair waits for
+ * the next version folder instead of spawning PowerShell on every session).
+ */
+function claimWindowsUserPathSelfHealAttempt(pluginRoot: string): boolean {
+  const markerPath = join(pluginRoot, WINDOWS_PATH_SELF_HEAL_MARKER);
+  try {
+    closeSync(openSync(markerPath, 'wx'));
+    return true;
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EEXIST') {
+      writeStderrLine(`skipped the Windows user Path self-heal: could not create ${markerPath} (${error instanceof Error ? error.message : String(error)})`);
+    }
+    return false;
+  }
+}
+
+/**
  * Run the plugin's own Setup dependency installer, the same version-check.js
  * hook `claude --init` runs. Claude Code's marketplace update writes a fresh
  * version folder without node_modules and never fires Setup, so the first
@@ -307,6 +340,7 @@ function runEnsureLauncher(): EnsureLauncherFailure | null {
     resolveBunPath: findBunExecutablePath,
     logger: stderrLogger,
     invocationContext: 'session-start-self-heal',
+    claimWindowsUserPathSelfHealAttempt: () => claimWindowsUserPathSelfHealAttempt(pluginRoot),
   });
   return ensureResultFailure(ensureResult) ?? missingDependenciesFailure(pluginRoot);
 }

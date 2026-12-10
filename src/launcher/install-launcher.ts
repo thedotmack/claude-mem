@@ -234,6 +234,26 @@ export function findExecutableOnPath(
   return null;
 }
 
+/**
+ * Whether a Windows session-start self-heal whose launcher is already placed
+ * still edits the user Path. While this session can resolve `claude-mem` on
+ * PATH at all, there is nothing to repair — and a shadowing copy is not a
+ * Path problem — so no hidden PowerShell runs (#5835). When `claude-mem` is
+ * nowhere on the session's PATH, no restart of Claude Code can fix the
+ * session, and the persistent user Path may be the thing that is broken: an
+ * install-time write that failed, or a directory later removed from the user
+ * Path, would otherwise warn on every session and never heal. That repair
+ * runs here, at most once per version folder, gated by `claimSelfHealAttempt`
+ * (#6499).
+ */
+export function windowsSelfHealEditsUserPath(options: {
+  claudeMemFoundOnPath: string | null;
+  claimSelfHealAttempt: () => boolean;
+}): boolean {
+  if (options.claudeMemFoundOnPath !== null) return false;
+  return options.claimSelfHealAttempt();
+}
+
 // ---------------------------------------------------------------------------
 // POSIX: shell rc appender (moved from install.ts applyClaudeCodePathSetupIfNeeded,
 // generalized so it runs whenever ~/.local/bin is not on PATH).
@@ -666,10 +686,12 @@ const runAdhocCodesign = createAdhocCodesigner(runCodesignCommand);
 
 /**
  * Who runs the ensure flow. The SessionStart self-heal never downgrades (an
- * installed protocol >= ours is current) and skips the Windows registry
- * check (a PowerShell spawn) when nothing was placed, to keep session start
- * cheap. The npx installer wants an exact protocol match, warns on a newer
- * one, and always re-checks the user Path.
+ * installed protocol >= ours is current) and keeps session start cheap by
+ * skipping the Windows registry check (a PowerShell spawn) unless nothing
+ * was placed and `claude-mem` is nowhere on the session PATH — the one
+ * repair a version folder then makes so a lost user Path entry heals itself
+ * (#6499, windowsSelfHealEditsUserPath). The npx installer wants an exact
+ * protocol match, warns on a newer one, and always re-checks the user Path.
  */
 export type LauncherEnsureInvocationContext = 'npx-installer' | 'session-start-self-heal';
 
@@ -911,6 +933,14 @@ export function ensureLauncherOnPath(options: {
   readBunVersion?: LauncherBunVersionReader;
   runCodesign?: LauncherCodesignRunner;
   runPowerShell?: PowerShellRunner;
+  /**
+   * Gates the one Windows user-Path repair a session-start self-heal makes
+   * when `claude-mem` is nowhere on the session PATH
+   * (windowsSelfHealEditsUserPath). The bundled ensure-launcher claims a
+   * marker in the version folder, so at most one repair runs per version; a
+   * caller without a gate always attempts the (idempotent) repair.
+   */
+  claimWindowsUserPathSelfHealAttempt?: () => boolean;
   placementFileOperations?: LauncherPlacementFileOperations;
 }): LauncherEnsureResult {
   const { logger, invocationContext } = options;
@@ -921,7 +951,18 @@ export function ensureLauncherOnPath(options: {
 
   const runPathSetup = (binaryWasJustPlaced: boolean) => {
     if (host.platform !== 'win32') return ensureLocalBinOnShellPath({ purposeLabel: 'claude-mem', logger, host });
-    if (!binaryWasJustPlaced && invocationContext === 'session-start-self-heal') return null;
+    if (!binaryWasJustPlaced && invocationContext === 'session-start-self-heal') {
+      const claudeMemFoundOnPath = findExecutableOnPath(
+        'claude-mem',
+        host.environmentVariables.PATH ?? '',
+        host.platform,
+        host.environmentVariables.PATHEXT,
+      );
+      if (!windowsSelfHealEditsUserPath({
+        claudeMemFoundOnPath,
+        claimSelfHealAttempt: options.claimWindowsUserPathSelfHealAttempt ?? (() => true),
+      })) return null;
+    }
     return ensureDirectoryOnWindowsUserPath({ directory: binDirectory, logger, host, runPowerShell: options.runPowerShell });
   };
 
