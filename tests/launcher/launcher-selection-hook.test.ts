@@ -55,3 +55,15 @@ it('a recorded App Control fallback switches the built hook to Node in auto mode
   expect(systemMessageOf(child.stdout)).toContain('hooks are configured to run through the Node launcher');
   expect(hooks().UserPromptSubmit[0].hooks[0].command).toBe('node');
 });
+
+// A marketplace update writes the new version folder without node_modules in
+// either launcher mode, so Node mode must still run the dependency check and
+// self-heal instead of returning before it.
+it('Node mode still checks the plugin dependencies a marketplace update left uninstalled', () => {
+  writeFileSync(join(home, '.claude-mem', 'launcher-node-fallback.json'), '{"reason":"blocked"}');
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'claude-mem-plugin', dependencies: { zod: '^3' } }));
+  const child = run();
+  expect(child.status).toBe(0);
+  expect(systemMessageOf(child.stdout)).toContain('plugin dependencies are missing (zod)');
+  expect(hooks().UserPromptSubmit[0].hooks[0].command).toBe('node');
+});

@@ -344,8 +344,10 @@ function runEnsureLauncher(): EnsureLauncherFailure | null {
   const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT;
   if (!pluginRoot) return { reason: 'CLAUDE_PLUGIN_ROOT is not set', fix: REINSTALL_FIX };
   // The Node launcher is selected explicitly or after a blocked probe: do not
-  // compile and execute the unsigned launcher again on every session.
-  if (readLauncherMode() === 'node') return null;
+  // compile and execute the unsigned launcher again on every session. The
+  // plugin-dependency self-heal still runs, because a marketplace update
+  // leaves the new version folder without node_modules in either mode.
+  if (readLauncherMode() === 'node') return missingDependenciesFailure(pluginRoot);
   const ensureResult = ensureLauncherOnPath({
     pluginRoot,
     resolveBunPath: findBunExecutablePath,
@@ -363,7 +365,7 @@ function runEnsureLauncher(): EnsureLauncherFailure | null {
     } catch (error: unknown) {
       writeStderrLine(`could not switch the hooks to the Node launcher: ${error instanceof Error ? error.message : String(error)}`);
     }
-    return {
+    return missingDependenciesFailure(pluginRoot) ?? {
       reason: `the compiled claude-mem launcher at ${ensureResult.binaryPath} cannot run on this Windows app-control policy`,
       fix: 'Fix: restart Claude Code so its hooks run through the signed Node launcher.',
     };
