@@ -809,6 +809,7 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
     case 'goose':
     case 'roo-code':
     case 'warp':
+    case 'amp':
     case 'zed': {
       const allIDEs = detectInstalledIDEs();
       const ideInfo = allIDEs.find((i) => i.id === ideId);
