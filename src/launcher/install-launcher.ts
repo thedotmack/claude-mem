@@ -198,6 +198,31 @@ function probeCompiledLauncher(binaryPath: string, platform: NodeJS.Platform): L
   return probeLauncherVersion(binaryPath, timeoutMs);
 }
 
+/**
+ * Windows reports an App Control block as a spawn failure (`could not start`)
+ * or as the process exiting with an NTSTATUS code in formatExitStatus's
+ * `exited <decimal> (0x<hex>)` shape: STATUS_ACCESS_DENIED (0xC0000022) or
+ * STATUS_INVALID_IMAGE_HASH (0xC0000428, Code Integrity refusing an unsigned
+ * image). Anything else, including a crash such as STATUS_DLL_INIT_FAILED,
+ * stays a launcher failure: the fallback marker is permanent, so a one-off
+ * failure must not pin the machine to Node.
+ */
+const WINDOWS_EXECUTION_BLOCK_FAILURE = /^(could not start\b|exited \d+ \(0x(C0000022|C0000428)\)(:|$))/i;
+
+/**
+ * True when the just-compiled launcher could not be executed at all, rather
+ * than answering with the wrong protocol. A compiled launcher that the OS or
+ * an App Control policy refuses to start is exactly the case a Node fallback
+ * can serve, so the installer hands the decision to the caller instead of
+ * failing the whole install. `failedToStart` also covers a plain permission
+ * error on POSIX, where the same fallback is useful.
+ */
+export function isLauncherExecutionBlock(platform: NodeJS.Platform, probe: LauncherVersionProbe): boolean {
+  if (probe.protocol !== null) return false;
+  if (probe.failedToStart) return true;
+  return platform === 'win32' && probe.failure !== null && WINDOWS_EXECUTION_BLOCK_FAILURE.test(probe.failure);
+}
+
 const DEFAULT_WINDOWS_PATH_EXTENSIONS = '.COM;.EXE;.BAT;.CMD';
 
 /** Returns the directory represented by one PATH entry. */
@@ -700,7 +725,8 @@ export type LauncherEnsureStatus =
   | 'newer-protocol-kept'
   | 'installed'
   | 'bun-not-found'
-  | 'foreign-binary-kept';
+  | 'foreign-binary-kept'
+  | 'launcher-execution-blocked';
 
 export interface LauncherEnsureResult {
   status: LauncherEnsureStatus;
@@ -1047,6 +1073,14 @@ export function ensureLauncherOnPath(options: {
     // have renamed its own build over the target.
     const compiledProbe = probeCompiledLauncher(temporaryOutfilePath, host.platform);
     if (compiledProbe.protocol !== LAUNCHER_PROTOCOL) {
+      if (isLauncherExecutionBlock(host.platform, compiledProbe)) {
+        // Windows Smart App Control / WDAC (and some antivirus sandboxes)
+        // refuse to start the freshly compiled, unsigned .exe. Executing the
+        // temporary probe is what triggers the block; the caller switches the
+        // installed hooks to the signed Node launcher instead.
+        logger.warn(`${binaryPath} cannot be executed (--version ${compiledProbe.failure ?? 'printed no protocol'}); Windows App Control may be blocking the unsigned launcher`);
+        return { status: 'launcher-execution-blocked', binaryPath, pathSetupOutcome: null };
+      }
       const probeFailure = compiledProbe.failure ? ` (--version ${compiledProbe.failure})` : '';
       // An unusable signature is the usual reason the probe cannot run the
       // binary (macOS SIGKILLs it on exec), and its stderr is the actionable

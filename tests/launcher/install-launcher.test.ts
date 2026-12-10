@@ -12,6 +12,7 @@ import {
   launcherSignatureFixHint,
   ensureLocalBinOnShellPath,
   findExecutableOnPath,
+  isLauncherExecutionBlock,
   launcherFileEmbedsBundle,
   probeLauncherVersion,
   removeInstalledLauncher,
@@ -512,6 +513,32 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
   });
 
+  // #7060: Smart App Control refuses to start the freshly compiled, unsigned
+  // launcher (here: a file the OS cannot execute at all). That is a policy
+  // block, not a broken build, so the caller must be able to switch the hooks
+  // to the signed Node launcher instead of failing placement forever.
+  it.skipIf(!isPosixHost)('reports a launcher the OS refuses to execute instead of throwing', () => {
+    const scratchHome = makeScratchHome();
+    const host = posixHost(scratchHome);
+    const compileUnstartableLauncher: LauncherCompileRunner = (_bunPath, compileArguments) => {
+      const outfilePath = compileArguments[compileArguments.indexOf('--outfile') + 1];
+      // The shebang runtime does not exist, so spawnSync fails to start the
+      // file exactly as Windows App Control refuses the unsigned .exe.
+      writeFileSync(outfilePath, '#!/definitely/not/a/runtime\necho ' + LAUNCHER_PROTOCOL + '\n');
+      return { status: 0, stderr: '' };
+    };
+
+    const ensureResult = ensureLauncherOnPath({
+      pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host,
+      runCompile: compileUnstartableLauncher, runCodesign: codesignNoop, invocationContext: 'npx-installer',
+    });
+
+    expect(ensureResult.status).toBe('launcher-execution-blocked');
+    expect(ensureResult.binaryPath).toBe(resolveLauncherBinaryPath(host));
+    expect(existsSync(ensureResult.binaryPath)).toBe(false);
+    expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
+  });
+
   it.skipIf(!isPosixHost)('puts the --version failure in the error when the compiled binary does not run', () => {
     const scratchHome = makeScratchHome();
     const compileCrashingLauncher: LauncherCompileRunner = (_bunPath, compileArguments) => {
@@ -815,6 +842,24 @@ describe.skipIf(!isPosixHost)('probeLauncherVersion says why no protocol came ba
 
   it('reports a missing file', () => {
     expect(probeLauncherVersion(path.join(makeScratchHome(), 'claude-mem')).failure).toBe('file not found');
+  });
+});
+
+describe('isLauncherExecutionBlock (#7060)', () => {
+  const probe = (failure: string, failedToStart = false) => ({ protocol: null, failure, failedToStart, signal: null });
+
+  it('treats an access-denied or Code Integrity NTSTATUS exit on Windows as an App Control block', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225506 (0xC0000022)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221226536 (0xC0000428): image hash invalid'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('could not start: spawn UNKNOWN', true))).toBe(true);
+  });
+
+  it('keeps other failures as launcher failures, so a one-off crash never pins the machine to Node', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 1: blocked by nothing'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 4551'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225794 (0xC0000142)'))).toBe(false);
+    expect(isLauncherExecutionBlock('linux', probe('exited 3221225506 (0xC0000022)'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', { protocol: 7, failure: null, failedToStart: false, signal: null })).toBe(false);
   });
 });
 

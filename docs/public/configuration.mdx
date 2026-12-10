@@ -140,6 +140,29 @@ search, the command hooks and the plain-text context at session start work as
 before. An invalid value leaves `hooks.json` unchanged and is reported; the session
 starts as usual.
 
+### Choose how the hooks run the launcher
+
+Claude Code's hooks run claude-mem's compiled launcher (`claude-mem hook …`). On
+Windows that launcher is compiled on your machine and is not signed, so Smart App
+Control or a WDAC policy can refuse to start it. When the session-start check sees
+that refusal, it records it in `~/.claude-mem/launcher-node-fallback.json` and
+rewrites the installed `hooks/hooks.json` to run the same launcher through Node
+(`node ${CLAUDE_PLUGIN_ROOT}/scripts/claude-mem-launcher.cjs hook …`). Restart
+Claude Code once when it asks. To choose yourself, set:
+
+```json
+{
+  "CLAUDE_MEM_LAUNCHER": "node"
+}
+```
+
+`auto` (the default) uses the compiled launcher unless that refusal was recorded;
+`node` always uses Node; `compiled` always uses the compiled launcher and clears a
+recorded refusal. The environment variable of the same name overrides the file. It is
+read from the file or the environment only; the settings API and viewer cannot change it.
+The setting is applied at every session start, so it survives updates. Only the installed
+plugin copy is rewritten. See [Windows Smart App Control](/troubleshooting#windows-smart-app-control-blocks-the-launcher).
+
 ### Core Settings
 
 | Setting                       | Default                         | Description                           |

@@ -252,6 +252,7 @@ function migratedCloudSyncHubUrl(raw: unknown): string | null {
 export interface SettingsDefaults {
   CLAUDE_MEM_SKILLS_DISABLED: string;
   CLAUDE_MEM_HOOKS_MODULE_DISABLED: string;
+  CLAUDE_MEM_LAUNCHER: string;
   CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: string;
   CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: string;
   CLAUDE_MEM_MEMORY_WATCH_ROOTS: string;
@@ -602,6 +603,9 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_SKILLS_DISABLED: '',
     // 'true' drops ./hooks-module.js from the installed hooks.json (hooks-module-selection.ts).
     CLAUDE_MEM_HOOKS_MODULE_DISABLED: 'false',
+    // auto | compiled | node: what the installed hooks.json runs (hooks-launcher-selection.ts).
+    // File/env only, never settings-schema.ts: it decides what Claude Code executes.
+    CLAUDE_MEM_LAUNCHER: 'auto',
     CLAUDE_MEM_MEMORY_SEARCH_HOOK_ENABLED: 'true',
     CLAUDE_MEM_MEMORY_INSTRUCTIONS_ENABLED: 'true',
     // Explicit JSON [{path, project, platformSource?}]. Empty means no files imported.
