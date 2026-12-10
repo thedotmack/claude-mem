@@ -47,6 +47,11 @@ export function refreshIntervalMs(minutes) {
 // asks the model for the same groups again, which is the Oct 25 loop. Such a run was a failed run before #6432, so
 // the model is asked for those groups exactly as often as it was.
 const MAX_FAILURE_BACKOFF_MS = 4 * 60 * 60000;
+// The wait above slows repeated failures but never stops them. After this many failed runs in a row, the
+// scheduled check stops asking the agent until the owner presses Refresh: #6992's four runs (three different
+// failures, then the Claude session limit) were exactly that loop. The count, not the wait, is the limit.
+const MAX_FAILED_RUNS = 3;
+const PAUSED_AFTER_FAILURES = `Scheduled refresh is paused after ${MAX_FAILED_RUNS} failed runs in a row. Press Refresh to try again.`;
 
 const processIsAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
@@ -139,7 +144,11 @@ export class AutoRefreshWorker {
     catch (error) { this.log('warn', 'Work view refresh status could not be read at startup', { error: String(error?.message ?? error) }); return; }
     if (previous?.state !== 'running' || this.otherWorkerIsRunning(previous)) return;
     this.repairPending = false;
-    try { this.write({ ...previous, state: 'failed', error: 'The previous refresh stopped before finishing.', finishedAt: this.iso(), nextAt: this.iso(this.now() + this.checkMs) }); }
+    const error = 'The previous refresh stopped before finishing.';
+    try {
+      this.write({ ...previous, state: 'failed', error: previous.paused ? `${error} ${PAUSED_AFTER_FAILURES}` : error,
+        finishedAt: this.iso(), nextAt: previous.paused ? null : this.iso(this.now() + this.checkMs) });
+    }
     catch (error) {
       this.repairPending = true;
       this.log('warn', 'Work view refresh status could not be repaired at startup; the next check tries again', { error: String(error?.message ?? error) });
@@ -182,6 +191,8 @@ export class AutoRefreshWorker {
     if (this.busy) return 'running';
     const previous = this.replaceableStatus();
     if (this.otherWorkerIsRunning(previous)) return 'running';
+    // The circuit is open after repeated failed runs: only the owner's explicit Refresh tries again.
+    if (previous?.paused) return 'paused';
     // Backing off after failed runs, or ok runs that left groups without a review: wait for the time the last one set.
     if (previous?.failures && this.now() < Date.parse(previous.nextAt)) return 'backing-off';
     // Off-thread readNeeds (#7003) can take minutes on a large database. A check that is still reading is not a
@@ -227,8 +238,11 @@ export class AutoRefreshWorker {
         const failures = Number(previous?.failures ?? 0) + 1;
         const message = String(error?.message ?? error).slice(0, 500);
         const finishedAt = this.iso();
+        const paused = failures >= MAX_FAILED_RUNS;
         const wait = this.failureWaitMs(failures);
-        this.write({ state: 'failed', reason, startedAt, finishedAt, needs: null, result: null, error: message, nextAt: this.iso(this.now() + wait), failures });
+        this.write({ state: 'failed', reason, startedAt, finishedAt, needs: null, result: null,
+          error: paused ? `${message} ${PAUSED_AFTER_FAILURES}` : message,
+          nextAt: paused ? null : this.iso(this.now() + wait), failures, ...(paused ? { paused: true } : {}) });
         this.log('warn', `Work view refresh failed before starting (${reason})`, { error: message });
         return 'failed';
       }
@@ -245,21 +259,31 @@ export class AutoRefreshWorker {
     this.busy = true;
     try {
       // With no logged-in agent yet the job says 'waiting-for-agent', and the next ten-minute check tries again.
-      const previousFailures = this.replaceableStatus()?.failures ?? 0;
+      const previous = this.replaceableStatus();
+      const previousFailures = previous?.failures ?? 0;
       const startedAt = this.iso();
-      this.write({ state: 'running', pid: process.pid, reason, startedAt, needs, nextAt: null });
+      // An interrupted on-demand retry must not reopen the circuit to scheduled work after a restart.
+      this.write({ state: 'running', pid: process.pid, reason, startedAt, needs, nextAt: null,
+        ...(previous?.paused ? { paused: true, failures: previousFailures } : {}) });
       this.log('info', `Work view refresh started (${reason})`, { needs });
       let outcome;
       try { outcome = await this.runJob({ needs, reason }); }
       catch (error) { outcome = { state: 'failed', agent: null, result: null, error: String(error?.message ?? error).slice(0, 500) }; }
       const finishedAt = this.iso();
       const leftReviewsDue = outcome.state === 'ok' && outcome.groupsLeftWithoutReview > 0;
-      const failures = outcome.state === 'failed' || leftReviewsDue ? previousFailures + 1 : 0;
+      const failed = outcome.state === 'failed';
+      // Only failed runs open the circuit; an on-demand retry that could not run does not close it.
+      const keptPause = previous?.paused && outcome.state !== 'ok';
+      const failures = failed || leftReviewsDue ? previousFailures + 1 : keptPause ? previousFailures : 0;
+      const paused = keptPause || (failed && failures >= MAX_FAILED_RUNS);
       const wait = failures ? this.failureWaitMs(failures) : this.checkMs;
       this.write({
         state: outcome.state, reason, agent: outcome.agent ?? null, startedAt, finishedAt, needs,
-        result: outcome.result ?? null, error: outcome.error ?? null, nextAt: this.iso(this.now() + wait),
+        result: outcome.result ?? null,
+        error: paused ? [outcome.error, PAUSED_AFTER_FAILURES].filter(Boolean).join(' ') : outcome.error ?? null,
+        nextAt: paused ? null : this.iso(this.now() + wait),
         ...(failures ? { failures } : {}),
+        ...(paused ? { paused: true } : {}),
         // Per-step timings for measuring runs; My Work does not show them.
         ...(outcome.steps ? { steps: outcome.steps } : {}),
       });
