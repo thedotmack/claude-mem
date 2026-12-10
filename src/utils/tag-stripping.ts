@@ -1,6 +1,6 @@
 
 import { logger } from './logger.js';
-import { getRedactionConfig, redactSensitive } from './redaction.js';
+import { getRedactionConfig, redactForLog, redactSensitive } from './redaction.js';
 
 /** The memory tags (<private> and the rest) whose blocks never reach memory or a screen. */
 export const TAG_NAMES = [
@@ -184,6 +184,18 @@ function finishStrippedTags(
 
 export function stripMemoryTags(content: string): string {
   return stripTags(content).stripped;
+}
+
+/**
+ * A tool name and its input as one log line: redacted first, then stripped of
+ * memory tags, so a `<private>` block never reaches the log, the viewer or a
+ * bug-report bundle, and a tag inside a secret cannot join its two halves
+ * before the boundary-sensitive redaction patterns run. Every log line that
+ * carries tool input reads this one form, so a new call site cannot keep the
+ * tags by running redaction alone.
+ */
+export function logSafeToolSummary(toolName: string, toolInput: unknown): string {
+  return stripMemoryTags(redactForLog(logger.formatTool(toolName, toolInput)));
 }
 
 /**
