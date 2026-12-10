@@ -10,6 +10,7 @@ import type { AutoRefresh, BuildStory, StoryChapter } from './work-data-source.t
 import { measuredEstimate } from './measured-estimate.ts'
 import { repeatsOwnerWords } from './prompt-echo.ts'
 import { SOLO_REQUESTER } from './work-view-overview.ts'
+import { retainTextHeadTail } from '../../../../shared/text-truncation.ts'
 import type { WorkViewAgent, WorkViewBuildStory, WorkViewGoalItem, WorkViewGoalList, WorkViewHumanRequest, WorkViewProgress, WorkViewRefresh, WorkViewRule, WorkViewSnapshot, WorkViewWorkProduct } from './work-view-api-types.ts'
 
 export const THIS_COMPUTER: Device = { id: 'this-computer', name: 'This computer', syncedMinutesAgo: 0, online: true }
@@ -197,7 +198,7 @@ export function evidenceShown(source: Request['evidence'][number]): { kind: Evid
 // cleanText is copied from claude-mem v15.0.1 plugin/ui/work-view/view-model.js:6-20: it drops injected
 // instructions, code fences, markup and markdown from recorded text, then shortens at a word boundary.
 const meaningful = (value: unknown): value is string => typeof value === 'string' && !!value.trim() && !/^(true|false|null|undefined|\d+)$/i.test(value.trim())
-function cleanText(value: unknown, max = 150): string {
+export function cleanText(value: unknown, max = 150): string {
   if (!meaningful(value)) return ''
   const text = value
     .replace(/<(environment_context|instructions|system-reminder|INSTRUCTIONS|AGENTS)[\s\S]*?<\/\1>/gi, ' ')
@@ -208,7 +209,9 @@ function cleanText(value: unknown, max = 150): string {
     .replace(/^#+\s*/gm, '').replace(/\s+/g, ' ').trim()
   if (/^(?:AGENTS\.md instructions|You are (?:Codex|an AI)|[/{]["']?\w+["']?\s*:)/i.test(text)) return ''
   if (text.length <= max) return text
-  const cut = text.slice(0, max - 1)
+  // Whole code points only: an emoji straddling the cut would keep a lone
+  // surrogate, which renders as a replacement character.
+  const cut = retainTextHeadTail(text, max - 1, 0).head
   const boundary = cut.lastIndexOf(' ')
   return `${cut.slice(0, boundary > max * 0.65 ? boundary : max - 1).replace(/[,:;\-\s]+$/, '')}…`
 }
