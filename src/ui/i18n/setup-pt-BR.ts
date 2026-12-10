@@ -292,6 +292,8 @@ export const setupPtBr: Record<string, string> = {
   'Couldn’t open checkout.': 'Não foi possível abrir a página de pagamento.',
   'Couldn’t start the import.': 'Não foi possível iniciar a importação.',
   'Couldn’t connect to the setup program.': 'Não foi possível conectar ao programa de configuração.',
+  'claude-mem is still starting. This page retries on its own; no action is needed.': 'O claude-mem ainda está iniciando. Esta página tenta de novo sozinha; não é preciso fazer nada.',
+  'claude-mem is still starting on this computer. Setup continues by itself when it is ready.': 'O claude-mem ainda está iniciando neste computador. A configuração continua sozinha quando ele ficar pronto.',
   'Setup stopped.': 'A configuração foi interrompida.',
   'The setup program on this computer stopped before it finished. Retry setup to start it again.': 'O programa de configuração deste computador parou antes de concluir. Tente configurar novamente para reiniciá-lo.',
   'These are the tools you chose. Continue to your memory scan.': 'Estas são as ferramentas que você escolheu. Continue para verificar suas memórias.',

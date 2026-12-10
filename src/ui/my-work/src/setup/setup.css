@@ -142,6 +142,9 @@
 
 /* Failures (G17): what failed and what to check, then the raw words folded under Details in monospace. */
 .cmem-setup .setup-error { margin: 0 0 20px; padding: 14px 18px; border-color: var(--danger); background: #fff; font-size: 15px; text-align: left; }
+/* The worker is still starting (the init gate's 503): a neutral status line where an alert would be (#6908). The
+   page retries on its own, so there is nothing to check and nothing to try again. */
+.cmem-setup .setup-connecting { margin: 0 0 20px; color: var(--muted); font-size: 15px; line-height: 1.4; }
 .cmem-setup .setup-error [data-slot="alert-title"] { color: var(--danger); font-size: 17px; font-weight: 650; }
 .cmem-setup .setup-error [data-slot="alert-description"] { color: var(--muted); font-size: 15px; text-wrap: pretty; }
 .cmem-setup .setup-error [data-slot="alert-kind-icon"] { width: 20px; height: 20px; color: var(--danger); }

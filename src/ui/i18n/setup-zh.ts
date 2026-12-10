@@ -320,6 +320,8 @@ export const setupZh: Record<string, string> = {
   'Couldn’t open checkout.': '无法打开结账。',
   'Couldn’t start the import.': '无法开始导入。',
   'Couldn’t connect to the setup program.': '无法连接到设置程序。',
+  'claude-mem is still starting. This page retries on its own; no action is needed.': 'claude-mem 仍在启动。本页面会自动重试，无需操作。',
+  'claude-mem is still starting on this computer. Setup continues by itself when it is ready.': 'claude-mem 正在这台电脑上启动。就绪后设置会自动继续。',
   'Setup stopped.': '设置已停止。',
   'The setup program on this computer stopped before it finished. Retry setup to start it again.': '这台电脑上的设置程序在完成前停止了。请点击“重试设置”重新启动它。',
   'These are the tools you chose. Continue to your memory scan.': '这些是您选择的工具。继续进行记忆扫描。',

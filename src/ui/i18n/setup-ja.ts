@@ -289,6 +289,8 @@ export const setupJa: Record<string, string> = {
   'Couldn’t open checkout.': '支払い画面を開けませんでした。',
   'Couldn’t start the import.': 'インポートを開始できませんでした。',
   'Couldn’t connect to the setup program.': 'セットアッププログラムに接続できませんでした。',
+  'claude-mem is still starting. This page retries on its own; no action is needed.': 'claude-mem はまだ起動中です。このページは自動的に再試行します。操作は不要です。',
+  'claude-mem is still starting on this computer. Setup continues by itself when it is ready.': 'claude-mem はこのコンピュータで起動中です。準備ができたら設定は自動的に続行します。',
   'Setup stopped.': '設定が停止しました。',
   'The setup program on this computer stopped before it finished. Retry setup to start it again.': 'この端末のセットアッププログラムが途中で停止しました。「設定を再試行」を押すと、再度開始できます。',
   'These are the tools you chose. Continue to your memory scan.': '選択したツールです。続けると記憶のスキャンを始めます。',

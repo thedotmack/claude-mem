@@ -320,6 +320,8 @@ export const setupFr: Record<string, string> = {
   'Couldn’t open checkout.': 'Impossible d’ouvrir la page de paiement.',
   'Couldn’t start the import.': 'Impossible de lancer l’importation.',
   'Couldn’t connect to the setup program.': 'Impossible de joindre le programme de configuration.',
+  'claude-mem is still starting. This page retries on its own; no action is needed.': 'claude-mem est encore en cours de démarrage. Cette page réessaie d’elle-même ; aucune action n’est nécessaire.',
+  'claude-mem is still starting on this computer. Setup continues by itself when it is ready.': 'claude-mem est en cours de démarrage sur cet ordinateur. La configuration continue d’elle-même dès qu’il est prêt.',
   'Setup stopped.': 'La configuration s’est arrêtée.',
   'The setup program on this computer stopped before it finished. Retry setup to start it again.': 'Le programme de configuration de cet ordinateur s’est arrêté avant la fin. Relancez la configuration pour le redémarrer.',
   'These are the tools you chose. Continue to your memory scan.': 'Voici les outils que vous avez choisis. Continuez vers l’analyse de votre mémoire.',

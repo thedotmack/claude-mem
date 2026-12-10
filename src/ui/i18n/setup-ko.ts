@@ -297,6 +297,8 @@ export const setupKo: Record<string, string> = {
   'Couldn’t open checkout.': '결제 페이지를 열지 못했습니다.',
   'Couldn’t start the import.': '가져오기를 시작하지 못했습니다.',
   'Couldn’t connect to the setup program.': '초기 설정 프로그램에 연결하지 못했습니다.',
+  'claude-mem is still starting. This page retries on its own; no action is needed.': 'claude-mem이 아직 시작 중입니다. 이 페이지는 자동으로 다시 시도하므로 조작이 필요 없습니다.',
+  'claude-mem is still starting on this computer. Setup continues by itself when it is ready.': 'claude-mem이 이 컴퓨터에서 시작 중입니다. 준비되면 설정이 자동으로 계속됩니다.',
   'Setup stopped.': '초기 설정이 중단되었습니다.',
   'The setup program on this computer stopped before it finished. Retry setup to start it again.': '이 컴퓨터의 초기 설정 프로그램이 끝나기 전에 멈췄습니다. 설정 다시 시도를 눌러 다시 시작하세요.',
   'These are the tools you chose. Continue to your memory scan.': '선택한 도구입니다. 메모리 스캔으로 계속하세요.',

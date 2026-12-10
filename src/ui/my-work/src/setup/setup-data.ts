@@ -75,10 +75,12 @@ export interface HistoryImportProgress {
 
 /**
  * Why something the page asked of the worker failed, as the page words it (plan G17): no answer arrived at all (the
- * worker is down or restarting), the worker answered and refused, or the page itself failed, before or after asking
- * (it is not connected, or it could not read the answer). The one definition; the screens' words are a Record over it.
+ * worker is down or restarting), the worker answered and refused, the worker answered that it is still starting (the
+ * init gate's 503 — setup cannot go on until it finishes, and the page retries on its own), or the page itself
+ * failed, before or after asking (it is not connected, or it could not read the answer). The one definition; the
+ * screens' words are a Record over it.
  */
-export type SetupFailureKind = 'unreachable' | 'refused' | 'page'
+export type SetupFailureKind = 'unreachable' | 'refused' | 'initializing' | 'page'
 
 /** A failed request whose kind is known. `message` keeps the browser's or the worker's own words, for the Details fold. */
 export class SetupRequestError extends Error {
@@ -252,6 +254,12 @@ async function workerJson<T>(url: string, init?: RequestInit): Promise<T> {
   try { answer = await response.json() } catch { /* A body that isn't JSON leaves only the status to report. */ }
   if (!response.ok) {
     const reason = (answer as { error?: unknown } | null)?.error
+    // The init gate's 503 (the worker answers every gated route with it until background init settles) is not a
+    // refusal: setup cannot go on until the worker finishes starting, so the page words it as "still starting"
+    // instead of a failed request (#6908).
+    if (response.status === 503 && reason === 'Service initializing') {
+      throw new SetupRequestError('initializing', 'Service initializing', response.status)
+    }
     throw new SetupRequestError('refused', typeof reason === 'string' ? reason : `The worker answered ${response.status} for ${url}.`, response.status)
   }
   return answer as T
@@ -439,7 +447,7 @@ export const localSetupSource: SetupSource = {
     sendImportRequest = importRequest
     let requestedAtRevision = scanRevision
     const requestedStateRevision = stateRevision
-    void (async () => {
+    const readInitialState = async (): Promise<void> => {
       const [scan, state] = await Promise.all([workerJson<WorkerScanState>('/api/setup/scan'), workerJson<WorkerSetupState>('/api/setup/state')])
       if (closed) return
       if (stateRevision === requestedStateRevision) applyState(state)
@@ -457,16 +465,32 @@ export const localSetupSource: SetupSource = {
         }
       }
       await ensureScanStarted()
-    })().catch((error: unknown) => {
-      // A late startup error must not replace progress or results already received from the stream.
-      if (!closed && (scanRevision === requestedAtRevision || data.scan.phase === 'idle')) {
+    }
+    // While the worker is still starting (the init gate's 503), re-read on a short interval instead of stopping at
+    // the first answer: setup cannot go on until the worker finishes starting, and the page must go on by itself
+    // when it does (#6908). Any other failure still stops here.
+    const INITIALIZING_RETRY_MS = 3_000
+    const runInitialRead = async (): Promise<void> => {
+      try {
+        await readInitialState()
+      } catch (error) {
         const failure = toSetupFailure(error)
-        // The page shows this once: in the stopped scan when the scan screen is up, otherwise above the heading.
-        // `install` stays as the worker last said (undefined when it never answered): the page shows the stopped scan
-        // without claiming the installation finished.
-        publish({ connectionError: failure.detail, connectionErrorKind: failure.kind, scan: { ...data.scan, phase: 'failed', error: failure.detail, errorKind: failure.kind } })
+        if (closed) return
+        if (failure.kind === 'initializing') {
+          publish({ connectionError: failure.detail, connectionErrorKind: failure.kind })
+          setTimeout(() => { if (!closed) void runInitialRead() }, INITIALIZING_RETRY_MS)
+          return
+        }
+        // A late startup error must not replace progress or results already received from the stream.
+        if (scanRevision === requestedAtRevision || data.scan.phase === 'idle') {
+          // The page shows this once: in the stopped scan when the scan screen is up, otherwise above the heading.
+          // `install` stays as the worker last said (undefined when it never answered): the page shows the stopped scan
+          // without claiming the installation finished.
+          publish({ connectionError: failure.detail, connectionErrorKind: failure.kind, scan: { ...data.scan, phase: 'failed', error: failure.detail, errorKind: failure.kind } })
+        }
       }
-    }).finally(ready)
+    }
+    void runInitialRead().finally(ready)
     return () => {
       closed = true
       if (retryLocalScan === startScan) retryLocalScan = null
