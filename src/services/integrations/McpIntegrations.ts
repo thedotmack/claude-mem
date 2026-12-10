@@ -848,9 +848,11 @@ export function uninstallZedMcpIntegration(configPath: string = getZedSettingsPa
 export const AMP_MCP_SERVERS_KEY = 'amp.mcpServers';
 
 export function getAmpSettingsPath(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  // On macOS and Linux, homedir() already returns $HOME; calling it (as
+  // getZedSettingsPath does) keeps a scoped homedir() in tests authoritative.
   const home = platform === 'win32'
     ? (env.USERPROFILE || homedir())
-    : (env.HOME || homedir());
+    : homedir();
   const joinPath = platform === 'win32' ? path.win32.join : path.join;
   // Amp resolves settings under XDG_CONFIG_HOME when it is set, else
   // ~/.config; on Windows the documented default is %USERPROFILE%\.config.
