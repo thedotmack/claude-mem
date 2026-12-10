@@ -411,11 +411,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
           <SetupError title={t(handOffError.title)} failure={handOffError.failure}
             action={handOffError.retry && <SetupButton look="outline" busy={handOffRetrying} onClick={() => void retryHandOff()}>{t('Try again')}</SetupButton>} />
         )}
-        {connectionFailure?.kind === 'initializing'
-          // The worker answered that it is still starting: a status, not an alert. Setup goes on by itself when the
-          // worker finishes starting (the initial read retries; see setup-data.ts).
-          ? <p className="setup-connecting" role="status">{t('claude-mem is still starting on this computer. Setup continues by itself when it is ready.')}</p>
-          : connectionFailure && <SetupError title={t('Couldn’t connect to the setup program.')} failure={connectionFailure} />}
+        {connectionFailure && <SetupError title={t('Couldn’t connect to the setup program.')} failure={connectionFailure} />}
         {installerFailed && (
           <SetupError title={t('Setup stopped.')} check={t('The setup program on this computer stopped before it finished. Retry setup to start it again.')}
             detail={data.installer?.error}

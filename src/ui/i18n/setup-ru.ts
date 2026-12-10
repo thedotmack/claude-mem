@@ -316,8 +316,6 @@ export const setupRu: Record<string, string> = {
   'Couldn’t open checkout.': 'Не удалось открыть оформление.',
   'Couldn’t start the import.': 'Не удалось начать импорт.',
   'Couldn’t connect to the setup program.': 'Не удалось связаться с программой настройки.',
-  'claude-mem is still starting. This page retries on its own; no action is needed.': 'claude-mem ещё запускается. Эта страница повторяет попытку сама; действия не требуются.',
-  'claude-mem is still starting on this computer. Setup continues by itself when it is ready.': 'claude-mem запускается на этом компьютере. Настройка продолжится сама, когда он будет готов.',
   'Setup stopped.': 'Настройка остановилась.',
   'The setup program on this computer stopped before it finished. Retry setup to start it again.': 'Программа настройки на этом компьютере остановилась до завершения. Нажмите «Повторить настройку», чтобы запустить её снова.',
   'These are the tools you chose. Continue to your memory scan.': 'Это выбранные вами инструменты. Перейдите к сканированию памяти.',

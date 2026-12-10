@@ -132,13 +132,11 @@ export function SetupActions({ back, start, waiting, className, children }: {
  * The second line of a failed request: what to check, by what went wrong (plan G17). The worker refuses a setup
  * request when setup is not where this page thinks it is (409: the installer applied a choice, setup finished, the
  * scan is past that question) or a part of it is not ready yet (503), so the check is a reload, which reads where
- * setup is now. The worker's own reason stays under Details. The init gate's 503 ("Service initializing") is its own
- * kind: the page retries it on its own, so the words say to wait, not to reload.
+ * setup is now. The worker's own reason stays under Details.
  */
 const FAILURE_CHECK: Record<SetupFailureKind, string> = {
   unreachable: 'Can’t reach claude-mem on this computer. It may be restarting. Wait a moment, then try again.',
   refused: 'claude-mem is running but turned this down. This page may be out of date: reload it, then try again.',
-  initializing: 'claude-mem is still starting. This page retries on its own; no action is needed.',
   page: 'This page ran into a problem. Reload it, then try again.',
 }
 
