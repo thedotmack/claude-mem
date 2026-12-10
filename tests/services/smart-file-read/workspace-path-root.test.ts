@@ -16,18 +16,19 @@ describe('filesystem-root workspaces', () => {
 
   afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
-  it('allows an existing file under the filesystem root', async () => {
-    expect(await resolveWithinWorkspace(file, root)).toBe(realpathSync(file));
+  // A stdio MCP server started with cwd at the filesystem root has no project:
+  // treating the root as the workspace would let the file tools read the whole
+  // disk (#3861), so the tools refuse and the message names the fix.
+  it('refuses an existing file when the workspace is the filesystem root', async () => {
+    await expect(resolveWithinWorkspace(file, root)).rejects.toThrow(/filesystem root/);
   });
 
-  it('allows a relative path under the filesystem root', async () => {
-    const target = realpathSync(file);
-    expect(await resolveWithinWorkspace(relative(root, target), root)).toBe(target);
+  it('refuses a relative path when the workspace is the filesystem root', async () => {
+    await expect(resolveWithinWorkspace(relative(root, realpathSync(file)), root)).rejects.toThrow(/filesystem root/);
   });
 
-  it('preserves the missing-file path under the filesystem root', async () => {
-    const missing = join(realpathSync(workspace), 'missing.txt');
-    expect(await resolveWithinWorkspace(missing, root)).toBe(missing);
+  it('refuses a missing file when the workspace is the filesystem root', async () => {
+    await expect(resolveWithinWorkspace(join(realpathSync(workspace), 'missing.txt'), root)).rejects.toThrow(/filesystem root/);
   });
 
   it('still refuses a sibling whose name starts with the workspace name', async () => {
