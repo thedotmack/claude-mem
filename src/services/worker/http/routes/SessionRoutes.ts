@@ -1248,23 +1248,27 @@ export class SessionRoutes extends BaseRouteHandler {
       contextInjected
     });
 
-    if (platformSource !== 'cursor') {
-      const session = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
+    const observerSession = platformSource === 'cursor'
+      ? undefined
+      : this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
+    if (observerSession) {
       if (observerClaudeConfigDir !== undefined) {
-        session.observerClaudeConfigDir = observerClaudeConfigDir;
+        observerSession.observerClaudeConfigDir = observerClaudeConfigDir;
       }
       // Only a prompt that carried a model changes the choice: the host's model read is best-effort (V2 gives it
       // 250 ms), so a prompt without one is a missed read, not a session that went back to the configured model.
       // A provider is stored only with the model that arrived with it: an
       // unchanged model keeps the provider that already translates it, a new
       // model carries its own provider or none.
-      applyObserverSelection(session, observerModel, observerProvider);
+      applyObserverSelection(observerSession, observerModel, observerProvider);
+    }
 
-      // The row this request saved, by id. A newest-by-timestamp lookup can
-      // return a neighbouring turn saved in the same millisecond.
-      const savedUserPrompt = store.getUserPromptById(savedUserPromptId);
+    // The row this request saved, by id. A newest-by-timestamp lookup can
+    // return a neighbouring turn saved in the same millisecond.
+    const savedUserPrompt = store.getUserPromptById(savedUserPromptId);
 
-      if (savedUserPrompt) {
+    if (savedUserPrompt) {
+      if (observerSession) {
         this.eventBroadcaster.broadcastNewPrompt({
           id: savedUserPrompt.id,
           content_session_id: savedUserPrompt.content_session_id,
@@ -1274,38 +1278,41 @@ export class SessionRoutes extends BaseRouteHandler {
           prompt_text: savedUserPrompt.prompt_text,
           created_at_epoch: savedUserPrompt.created_at_epoch
         });
-
-        const chromaStart = Date.now();
-        const promptText = savedUserPrompt.prompt_text;
-        this.dbManager.getChromaSync()?.syncUserPrompt(
-          savedUserPrompt.id,
-          savedUserPrompt.memory_session_id,
-          savedUserPrompt.project,
-          promptText,
-          savedUserPrompt.prompt_number,
-          savedUserPrompt.created_at_epoch,
-          savedUserPrompt.platform_source
-        ).then(() => {
-          const chromaDuration = Date.now() - chromaStart;
-          const truncatedPrompt = promptText.length > 60
-            ? promptText.substring(0, 60) + '...'
-            : promptText;
-          logger.debug('CHROMA', 'User prompt synced', {
-            promptId: savedUserPrompt.id,
-            duration: `${chromaDuration}ms`,
-            prompt: truncatedPrompt
-          });
-        }).catch((error) => {
-          logChromaWriteFailure('CHROMA', 'User prompt sync failed, continuing without vector search', {
-            promptId: savedUserPrompt.id,
-            prompt: promptText.length > 60 ? promptText.substring(0, 60) + '...' : promptText
-          }, error);
-        });
       }
 
+      // Index the saved row even when Cursor defers observer startup.
+      const chromaStart = Date.now();
+      const promptText = savedUserPrompt.prompt_text;
+      this.dbManager.getChromaSync()?.syncUserPrompt(
+        savedUserPrompt.id,
+        savedUserPrompt.memory_session_id,
+        savedUserPrompt.project,
+        promptText,
+        savedUserPrompt.prompt_number,
+        savedUserPrompt.created_at_epoch,
+        savedUserPrompt.platform_source
+      ).then(() => {
+        const chromaDuration = Date.now() - chromaStart;
+        const truncatedPrompt = promptText.length > 60
+          ? promptText.substring(0, 60) + '...'
+          : promptText;
+        logger.debug('CHROMA', 'User prompt synced', {
+          promptId: savedUserPrompt.id,
+          duration: `${chromaDuration}ms`,
+          prompt: truncatedPrompt
+        });
+      }).catch((error) => {
+        logChromaWriteFailure('CHROMA', 'User prompt sync failed, continuing without vector search', {
+          promptId: savedUserPrompt.id,
+          prompt: promptText.length > 60 ? promptText.substring(0, 60) + '...' : promptText
+        }, error);
+      });
+    }
+
+    if (observerSession) {
       await this.ensureGeneratorRunning(sessionDbId, 'init');
 
-      this.eventBroadcaster.broadcastSessionStarted(sessionDbId, session.project);
+      this.eventBroadcaster.broadcastSessionStarted(sessionDbId, observerSession.project);
     } else {
       // Cursor creates its observer lazily, but accepted prompts still update an existing session.
       if (this.sessionManager.getSession(sessionDbId)) {

@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { SearchManager } from '../../src/services/worker/SearchManager.js';
 import { SessionSearch } from '../../src/services/sqlite/SessionSearch.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
-import type { ObservationSearchResult } from '../../src/services/sqlite/types.js';
+import type { ObservationSearchResult, SearchOptions } from '../../src/services/sqlite/types.js';
 
 const READ_KEYS_STUB = { getProjectReadKeys: (projects: string[]) => projects } as any;
 
@@ -17,12 +17,13 @@ function lastStdoutJson(result: Bun.SyncSubprocess): any {
   return JSON.parse(new TextDecoder().decode(result.stdout).trim().split('\n').at(-1)!);
 }
 
-function spawnFixture(directory: string, mode: 'worker' | 'inline'): { child: ReturnType<typeof spawn>; portPromise: Promise<number>; searchStarted: Promise<void> } {
+function spawnFixture(directory: string, mode: 'worker' | 'inline', chroma = false): { child: ReturnType<typeof spawn>; portPromise: Promise<number>; searchStarted: Promise<void> } {
   const child = spawn(process.execPath, ['-e', SEARCH_FIXTURE_SCRIPT], {
     cwd: process.cwd(),
     env: {
       ...process.env,
       SEARCH_FIXTURE_MODE: mode,
+      SEARCH_FIXTURE_CHROMA: String(chroma),
       CLAUDE_MEM_DATA_DIR: directory,
       CLAUDE_CONFIG_DIR: directory,
       CLAUDE_MEM_TELEMETRY_ENABLED: 'false',
@@ -74,23 +75,36 @@ import { SearchManager } from './src/services/worker/SearchManager.ts';
 import { FormattingService } from './src/services/worker/FormattingService.ts';
 import { TimelineService } from './src/services/worker/TimelineService.ts';
 import { ContextReadWorkerClient } from './src/services/context/ContextReadWorkerClient.ts';
+import { SessionSearch } from './src/services/sqlite/SessionSearch.ts';
+import { Database } from 'bun:sqlite';
+import { DB_PATH } from './src/shared/paths.ts';
 
-const slowSyncRead = () => {
-  const startedAt = Date.now();
-  while (Date.now() - startedAt < 1500);
-  return [];
-};
-const slowInlineSearch = {
-  searchObservations: slowSyncRead,
-  searchSessions: slowSyncRead,
-  searchUserPrompts: slowSyncRead,
-};
+// Open before the test acquires its lock. Both the inline and worker paths
+// read real SQLite; an inline regression blocks this server's event loop.
+const inlineDb = new Database(DB_PATH, { readonly: true, create: false });
+inlineDb.run('PRAGMA busy_timeout = 5000');
+const inlineSearch = new SessionSearch(inlineDb, { readOnly: true });
 
 // Worker mode reads the database the test seeded and holds locked; it opens no writer of its own.
-const readKeysStub = { getProjectReadKeys: (projects) => projects };
+const semanticObservation = {
+  id: 999, memory_session_id: 'semantic-session', project: 'fixtureproj', type: 'discovery',
+  title: 'semantic-only match', created_at_epoch: Date.now(),
+};
+const chroma = process.env.SEARCH_FIXTURE_CHROMA === 'true' ? {
+  queryChroma: async () => ({
+    ids: [999], distances: [0.1],
+    metadatas: [{ sqlite_id: 999, doc_type: 'observation', created_at_epoch: semanticObservation.created_at_epoch }],
+  }),
+} : null;
+const readKeysStub = {
+  getProjectReadKeys: (projects) => projects,
+  getObservationsByIds: () => [semanticObservation],
+  getSessionSummariesByIds: () => [],
+  getUserPromptsByIds: () => [],
+};
 const searchManager = process.env.SEARCH_FIXTURE_MODE === 'worker'
-  ? new SearchManager(slowInlineSearch, readKeysStub, null, new FormattingService(), new TimelineService(), undefined, new ContextReadWorkerClient())
-  : new SearchManager(slowInlineSearch, readKeysStub, null, new FormattingService(), new TimelineService());
+  ? new SearchManager(inlineSearch, readKeysStub, chroma, new FormattingService(), new TimelineService(), undefined, new ContextReadWorkerClient())
+  : new SearchManager(inlineSearch, readKeysStub, chroma, new FormattingService(), new TimelineService());
 
 const server = Bun.serve({
   hostname: '127.0.0.1',
@@ -100,7 +114,7 @@ const server = Bun.serve({
     if (path === '/health') return Response.json({ status: 'ok' });
     if (path !== '/search') return new Response('Not found', { status: 404 });
     console.log('SEARCH_STARTED');
-    const result = await searchManager.search({ query: 'hippoquarx', format: 'json' });
+    const result = await searchManager.search({ query: 'hippoquarx', type: 'observations', limit: 5, format: 'json' });
     return Response.json(result);
   },
 });
@@ -141,6 +155,65 @@ describe('SearchManager keyword-read delegation', () => {
 
     expect(inlineSearch).toHaveBeenCalledTimes(1);
     expect(result.observations).toEqual([sentinel]);
+  });
+
+  it('delegates the keyword fusion leg after a successful Chroma query', async () => {
+    const semantic = { ...sentinel, id: 8, title: 'semantic match', created_at_epoch: Date.now() };
+    const readerSearch = mock(async (_query: string | undefined, _options: SearchOptions) => [sentinel]);
+    const inlineSearch = mock(() => []);
+    const chroma = { queryChroma: mock(async () => ({
+      ids: [semantic.id], distances: [0.1],
+      metadatas: [{ sqlite_id: semantic.id, doc_type: 'observation', created_at_epoch: semantic.created_at_epoch }],
+    })) };
+    const manager = new SearchManager(
+      { searchObservations: inlineSearch } as any,
+      { ...READ_KEYS_STUB, getObservationsByIds: () => [semantic] },
+      chroma as any, {} as any, {} as any, undefined,
+      { searchObservations: readerSearch } as any,
+    );
+    const result = await manager.search({
+      query: 'zen garden', type: 'observations', project: 'proj', obs_type: 'discovery', concepts: 'gotcha',
+      limit: 5, format: 'json',
+    }, undefined, { recencyWindow: true });
+
+    expect(chroma.queryChroma).toHaveBeenCalled();
+    expect(readerSearch).toHaveBeenCalledTimes(1);
+    expect(readerSearch.mock.calls[0][1]).toMatchObject({
+      projects: ['proj'], type: ['discovery'], concepts: ['gotcha'], orderBy: 'relevance', limit: 100,
+      dateRange: { start: expect.any(Number) },
+    });
+    expect(inlineSearch).not.toHaveBeenCalled();
+    expect(new Set(result.observations.map((row: { id: number }) => row.id))).toEqual(new Set([7, 8]));
+
+    readerSearch.mockRejectedValueOnce(new Error('Context reader queue is full'));
+    await expect(manager.search({ query: 'zen garden', type: 'observations', limit: 5, format: 'json' }))
+      .rejects.toThrow('Context reader queue is full');
+    expect(inlineSearch).not.toHaveBeenCalled();
+  });
+
+  it('uses the reader for summary and prompt supplementation after an empty Chroma result', async () => {
+    const summary = { id: 2, request: 'garden plan', created_at_epoch: 1 };
+    const prompt = { id: 3, prompt_text: 'zen garden', created_at_epoch: 1 };
+    const reader = {
+      searchObservations: mock(async () => []),
+      searchSessions: mock(async () => [summary]),
+      searchUserPrompts: mock(async () => [prompt]),
+    };
+    const inline = {
+      searchObservations: mock(() => []), searchSessions: mock(() => []), searchUserPrompts: mock(() => []),
+    };
+    const manager = new SearchManager(inline as any, READ_KEYS_STUB,
+      { queryChroma: async () => ({ ids: [], distances: [], metadatas: [] }) } as any,
+      {} as any, {} as any, undefined, reader as any);
+    const result = await manager.search({ query: 'zen garden', limit: 5, orderBy: 'date_desc', format: 'json' });
+
+    expect(result.sessions).toEqual([summary]);
+    expect(result.prompts).toEqual([prompt]);
+    expect(reader.searchSessions).toHaveBeenCalled();
+    expect(reader.searchUserPrompts).toHaveBeenCalled();
+    expect(inline.searchObservations).not.toHaveBeenCalled();
+    expect(inline.searchSessions).not.toHaveBeenCalled();
+    expect(inline.searchUserPrompts).not.toHaveBeenCalled();
   });
 
   it('propagates a later context-reader failure for an export and keeps ordinary search best effort', async () => {
@@ -262,7 +335,7 @@ describe('search reads through the context read worker', () => {
     }
   }, 30_000);
 
-  it('keeps /health responsive while a keyword search read is blocked on the read worker', async () => {
+  for (const chroma of [false, true]) it(`keeps /health responsive while a keyword ${chroma ? 'fusion' : 'fallback'} read is blocked on the read worker`, async () => {
     const directory = mkdtempSync(join(tmpdir(), 'search-read-http-'));
     const databasePath = join(directory, 'claude-mem.db');
     // Seed in a separate process so no connection of this one is left open when the journal mode changes.
@@ -284,7 +357,7 @@ describe('search reads through the context read worker', () => {
     // worker's read waits on SQLite's busy timeout until the test releases it.
     const lock = new Database(databasePath);
     lock.exec('PRAGMA journal_mode=DELETE');
-    const { child, portPromise, searchStarted } = spawnFixture(directory, 'worker');
+    const { child, portPromise, searchStarted } = spawnFixture(directory, 'worker', chroma);
     let locked = false;
     try {
       const port = await portPromise;
@@ -293,6 +366,9 @@ describe('search reads through the context read worker', () => {
       let searchSettled = false;
       const searchResponse = fetch(`http://127.0.0.1:${port}/search`, { signal: AbortSignal.timeout(15_000) })
         .finally(() => { searchSettled = true; });
+      // A failed health assertion still tears down the child in finally.
+      // Keep that teardown's rejected request handled until it can be awaited.
+      void searchResponse.catch(() => {});
       await searchStarted;
       await delay(100);
 
@@ -307,7 +383,8 @@ describe('search reads through the context read worker', () => {
       expect(search.ok).toBe(true);
       const result = await search.json();
       expect(result.totalResults).toBeGreaterThan(0);
-      expect(result.observations[0].title).toContain('hippoquarx');
+      expect(result.observations.some((row: { title: string }) => row.title.includes('hippoquarx'))).toBe(true);
+      if (chroma) expect(result.observations.some((row: { id: number }) => row.id === 999)).toBe(true);
     } finally {
       if (locked) lock.exec('ROLLBACK');
       lock.close();

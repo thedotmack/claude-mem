@@ -103,12 +103,13 @@ function timelineRows(project?: string) {
   };
 }
 
-for (const [capture, elapsed, olderNativeId, newerNativeId, visibleCount] of [
+for (const [capture, elapsed, olderNativeId, newerNativeId, visibleCount, seconds] of [
   ['legacy retry at ten seconds', 10_000, undefined, undefined, 1],
   ['legacy retry at the same timestamp', 0, undefined, undefined, 1],
   ['older capture with a native ID', 1, 'native-older', undefined, 2],
   ['newer capture with a native ID', 1, undefined, 'native-newer', 2],
   ['legacy captures more than ten seconds apart', 10_001, undefined, undefined, 2],
+  ['legacy seconds captures a minute apart', 60_000, undefined, undefined, 2, true],
 ] as const) {
   for (const keywordOnly of [true, false]) {
     it(`pages ${capture} like the timeline in ${keywordOnly ? 'keyword-only' : 'hybrid'} viewer search`, async () => {
@@ -118,6 +119,7 @@ for (const [capture, elapsed, olderNativeId, newerNativeId, visibleCount] of [
       const session = store.createSDKSession(contentId, project, prompt);
       const older = store.saveUserPrompt(contentId, 1, prompt, session, olderNativeId, undefined, oldest);
       const newer = store.saveUserPrompt(contentId, 2, prompt, session, newerNativeId, undefined, oldest + elapsed);
+      if (seconds) store.db.run('UPDATE user_prompts SET created_at_epoch = created_at_epoch / 1000 WHERE session_db_id = ?', [session]);
       const ids = [newer, older];
       const expected = ids.slice(0, visibleCount);
       expect(timelineRows(project).prompts.map(row => row.id)).toEqual(expected);

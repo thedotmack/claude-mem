@@ -30,7 +30,7 @@ import {
 } from './connection.js';
 import { projectScopeSql, scopedProjects } from './project-read-keys.js';
 import { promptSearchProjectScopeSql, searchProjectScopeSql } from './search-project-scope.js';
-import { pageMatchingRows } from './stream-rows.js';
+import { pageMatchingRows, streamRows } from './stream-rows.js';
 import { VISIBLE_USER_PROMPT_SQL } from './user-prompt-visibility.js';
 import { projectToolErrorQualification, toolErrorMetadataSqlPredicate } from '../../shared/tool-error-qualification.js';
 
@@ -1403,13 +1403,14 @@ export class SessionSearch {
     limit: number,
     offset: number
   ): UserPromptSearchResult[] {
+    if (limit === 0) return [];
     let terms = substringTerms(query);
     if (terms.length === 0) terms = [query];
     const patterns = terms.map(term => `%${term.replace(/[\\%_]/g, '\\$&')}%`);
     const where = scopeConditions.length > 0 ? `WHERE ${scopeConditions.join(' AND ')}` : '';
     const index = terms.map((_, i) => i);
     // SQLite's lower() on both sides: LIKE folds ASCII case only.
-    const rows = this.db.prepare(`
+    const statement = this.db.prepare(`
       WITH scope AS MATERIALIZED (
         SELECT up.id, up.created_at_epoch, length(up.prompt_text) AS len,
           ${index.map(i => `(up.prompt_text LIKE ? ESCAPE '\\') AS m${i}`).join(', ')}
@@ -1427,26 +1428,46 @@ export class SessionSearch {
       CROSS JOIN stats
       JOIN user_prompts up ON up.id = scope.id
       WHERE ${index.map(i => `scope.m${i}`).join(' AND ')}
-    `).all(...patterns, ...scopeParams, ...terms) as Array<Record<string, number>>;
-    if (rows.length === 0) return [];
+    `);
 
     const k1 = 1.2;
     const b = 0.75;
-    const n = rows[0].n;
-    const avgLength = rows[0].avg_len || 1;
-    const idf = index.map(i => Math.log(1 + (n - rows[0][`df${i}`] + 0.5) / (rows[0][`df${i}`] + 0.5)));
+    let avgLength = 1;
+    let idf: number[] | undefined;
     // SQLite's length() counts code points; a JS string's length counts UTF-16
     // units, so a supplementary character such as 𠮷 would count as half an occurrence.
     const termLengths = terms.map(term => Array.from(term).length);
-    const ranked = rows.map(row => {
-      const norm = k1 * (1 - b + b * row.len / avgLength);
-      const score = index.reduce((sum, i) => {
-        const tf = row[`c${i}`] / termLengths[i];
-        return sum + idf[i] * tf * (k1 + 1) / (tf + norm);
-      }, 0);
-      return { id: row.id, createdAt: row.created_at_epoch, score };
-    }).sort((x, y) => y.score - x.score || y.createdAt - x.createdAt || y.id - x.id)
-      .slice(offset, offset + limit);
+    type RankedPrompt = { id: number; createdAt: number; score: number };
+    const compare = (x: RankedPrompt, y: RankedPrompt) =>
+      y.score - x.score || y.createdAt - x.createdAt || y.id - x.id;
+    let ranked: RankedPrompt[] = [];
+    // Only the prefix through the requested page can be returned. Stream the
+    // term-statistic rows and prune at twice that size, so a common query does
+    // not retain every match (and every term's statistics) in the JS heap.
+    // Unusual direct callers keep Array.slice's existing coercion semantics.
+    const keep = Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(limit) && limit > 0
+      ? offset + limit : Infinity;
+    try {
+      for (const row of streamRows(statement, ...patterns, ...scopeParams, ...terms) as Iterable<Record<string, number>>) {
+        if (!idf) {
+          avgLength = row.avg_len || 1;
+          idf = index.map(i => Math.log(1 + (row.n - row[`df${i}`] + 0.5) / (row[`df${i}`] + 0.5)));
+        }
+        const norm = k1 * (1 - b + b * row.len / avgLength);
+        const score = index.reduce((sum, i) => {
+          const tf = row[`c${i}`] / termLengths[i];
+          return sum + idf![i] * tf * (k1 + 1) / (tf + norm);
+        }, 0);
+        ranked.push({ id: row.id, createdAt: row.created_at_epoch, score });
+        if (ranked.length >= keep * 2) {
+          ranked.sort(compare);
+          ranked.length = keep;
+        }
+      }
+    } finally {
+      statement.finalize();
+    }
+    ranked = ranked.sort(compare).slice(offset, offset + limit);
     if (ranked.length === 0) return [];
 
     const byId = new Map((this.db.prepare(`

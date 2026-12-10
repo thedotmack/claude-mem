@@ -76,16 +76,23 @@ export function createSharedBatch(entries, { batchId, writer }) {
   if (!Array.isArray(entries) || !entries.length || entries.length > SHARED_WORK_MAX_UPDATES) fail('invalid batch size');
   const identities = new Set();
   const groups = [[]];
+  let groupBytes = 2; // Array brackets; canonical JSON adds one comma between references.
   for (const entry of entries) {
     if (entry.batch !== batchId || entry.writer !== writer) fail('entry belongs to another batch');
     const identity = sharedIdentity(entry.kind, entry.key);
     if (identities.has(identity)) fail('duplicate logical object in batch');
     identities.add(identity);
     const ref = sharedEntryRef(entry);
+    const refBytes = bytes(canonicalJson(ref));
+    if (refBytes + 2 > SHARED_WORK_MAX_MANIFEST_BYTES) fail('manifest reference exceeds byte limit');
     let group = groups.at(-1);
-    if (bytes(canonicalJson([...group, ref])) > SHARED_WORK_MAX_MANIFEST_BYTES) { group = []; groups.push(group); }
+    if (group.length && groupBytes + 1 + refBytes > SHARED_WORK_MAX_MANIFEST_BYTES) {
+      group = [];
+      groups.push(group);
+      groupBytes = 2;
+    }
+    groupBytes += (group.length ? 1 : 0) + refBytes;
     group.push(ref);
-    if (bytes(canonicalJson(group)) > SHARED_WORK_MAX_MANIFEST_BYTES) fail('manifest reference exceeds byte limit');
   }
   if (groups.length > SHARED_WORK_MAX_PARTS) fail('too many manifest parts');
   const manifests = groups.map((refs, part) => {
