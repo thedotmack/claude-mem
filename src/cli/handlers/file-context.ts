@@ -211,19 +211,26 @@ function formatFileContextTimeline(history: FileObservationHistory): string {
 }
 
 // The `Full-file Read blocked by claude-mem:` line is the read-gate eval's trace
-// anchor (tests/evals/read-gate) — keep it verbatim.
+// anchor (tests/evals/read-gate) — keep it verbatim. It opens the message: the
+// first line is all a permission-denied notice shows, so it must say what
+// blocked the Read, with the `Current:` timestamp down by the timeline (#7045).
 function formatFullFileReadDenyReason(history: FileObservationHistory): string {
   const safePath = escapePathForHint(history.filePath);
   const displayedIds = history.displayedObservations.map(obs => obs.id).join(', ');
   return [
-    `Current: ${formatHeaderDateTime()}`,
     `Full-file Read blocked by claude-mem: ${safePath} has prior observations (listed below). Get what you need without reading the whole file:`,
     `- Current code: call smart_outline(file_path="${safePath}") for its symbols and line numbers, then smart_unfold(file_path="${safePath}", symbol_name="<name>") for the ones you need (MCP tools mcp__plugin_claude-mem_mcp-search__smart_outline / __smart_unfold; load them with ToolSearch if they are deferred).`,
     `- Past work: call get_observations(ids=[${displayedIds}]) for the observations below that matter (~300 tokens each).`,
-    `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. Partial reads are allowed and satisfy Edit's read requirement.`,
+    `- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported, then edit with the built-in Edit tool. Partial reads are allowed and satisfy Edit's read requirement.`,
+    // #7045 — Claude Code's REPL edit() helper runs a whole-file Read permission
+    // check on every call, so no earlier Read unblocks it; say so instead of
+    // sending the agent down a bounded-Read path that cannot help the helper.
+    `- Claude Code REPL helpers: edit(path, oldText, newText) re-runs its whole-file Read permission check on every call, so a bounded Read does not unblock it — edit this file with the built-in Edit tool after a bounded Read instead.`,
+    `To let whole-file Reads through, turn the gate off: set CLAUDE_MEM_FILE_READ_GATE_ENABLED=false.`,
     ...(showsFoundLineAnchor(history)
       ? [LINE_ANCHOR_DENY_HINT]
       : []),
+    `Current: ${formatHeaderDateTime()}`,
     `The titles below are history from earlier sessions, not the file's current contents.`,
     ...formatObservationTimeline(history.displayedObservations, history.lineAnchorStatus),
   ].join('\n');

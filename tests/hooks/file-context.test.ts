@@ -777,6 +777,21 @@ describe('fileContextHandler — File Read Gate', () => {
     expect(reason).toMatch(new RegExp(`^${GATED_OBSERVATION_ID} \\S+ \\S+ Rate table refactor$`, 'm'));
   });
 
+  it('denies with the marker as the first line and names the REPL edit() way out (#7045)', async () => {
+    answerWithFileHistory();
+
+    const output = (await fileContextHandler.execute(claudeCodeRead({ file_path: gatedFile }))).hookSpecificOutput!;
+    const lines = output.permissionDecisionReason!.split('\n');
+
+    // Claude Code surfaces the first line as "Permission denied for Read: <line>",
+    // so it must say what blocked the Read; the timestamp sits by the timeline.
+    expect(lines[0]).toBe(DENY_MARKER_LINE(gatedFile.replace(/\\/g, '\\\\')));
+    expect(lines).toContain(DENY_REPL_HELPER_HINT);
+    expect(lines).toContain(DENY_GATE_OFF_HINT);
+    expect(lines.some(line => /^Current: /.test(line))).toBe(true);
+    expect(lines[0]).not.toMatch(/^Current: /);
+  });
+
   it('gives a Muse Code whole-file Read of a gated file the timeline as context and never denies; a second Read adds nothing', async () => {
     answerWithFileHistory();
 
@@ -1187,6 +1202,9 @@ describe('fileHasMoreLinesThan', () => {
 const fixtureLine = (index: number) => `export const fixtureValue${index} = ${index}; // read-gate fixture line`;
 const CONTEXT_LINE_HINT = '- **Need the code past work touched?** Read with offset and limit around its @L number: where that line is now, found again by its text. (code changed since) means the line is gone; no number is guessed.';
 const DENY_LINE_HINT = '- Lines of past work: the @L numbers below are where that code is now, found again by its text; call Read with offset and limit around them. (code changed since) means the line is gone.';
+const DENY_REPL_HELPER_HINT = '- Claude Code REPL helpers: edit(path, oldText, newText) re-runs its whole-file Read permission check on every call, so a bounded Read does not unblock it — edit this file with the built-in Edit tool after a bounded Read instead.';
+const DENY_GATE_OFF_HINT = 'To let whole-file Reads through, turn the gate off: set CLAUDE_MEM_FILE_READ_GATE_ENABLED=false.';
+const DENY_MARKER_LINE = (hintPath: string) => `Full-file Read blocked by claude-mem: ${hintPath} has prior observations (listed below). Get what you need without reading the whole file:`;
 const CHANGED_FILE_NOTE = 'The file changed after these observations: @L numbers are where their code is now; (code changed since) marks code that is gone.';
 
 interface AnchoredObservation {
@@ -1327,20 +1345,19 @@ describe('fileContextHandler — line anchors (#4943)', () => {
     expect(timelineRow(output?.additionalContext ?? '', 1)).toEndWith('Still there @L200');
   });
 
-  it('keeps the deny marker line and adds the line hint and @L rows to the deny reason', async () => {
+  it('keeps the deny marker line first and adds the REPL way out, the opt-out, the line hint and @L rows to the deny reason', async () => {
     answerWithRows(anchoredRows([{ id: 4242, createdAtEpoch: currentEpoch(), title: 'Fixed value 300', anchors: [{ line: 301, text: fixtureLine(300) }] }]));
 
     const output = (await fileContextHandler.execute(wholeFileAnchorRead())).hookSpecificOutput!;
     const lines = output.permissionDecisionReason!.split('\n');
-    const hintPath = gatedFile.replace(/\\/g, '\\\\');
     const exactLinesIndex = lines.findIndex(line => line.startsWith('- Exact lines, e.g. before an Edit:'));
 
     expect(output.permissionDecision).toBe('deny');
-    expect(lines[1]).toBe(`Full-file Read blocked by claude-mem: ${hintPath} has prior observations (listed below). Get what you need without reading the whole file:`);
-    expect(lines.slice(exactLinesIndex + 1, exactLinesIndex + 3)).toEqual([
-      DENY_LINE_HINT,
-      "The titles below are history from earlier sessions, not the file's current contents.",
-    ]);
+    expect(lines[0]).toBe(DENY_MARKER_LINE(gatedFile.replace(/\\/g, '\\\\')));
+    expect(lines.slice(exactLinesIndex + 1, exactLinesIndex + 3)).toEqual([DENY_REPL_HELPER_HINT, DENY_GATE_OFF_HINT]);
+    expect(lines[exactLinesIndex + 3]).toBe(DENY_LINE_HINT);
+    expect(lines[exactLinesIndex + 4]).toMatch(/^Current: /);
+    expect(lines[exactLinesIndex + 5]).toBe("The titles below are history from earlier sessions, not the file's current contents.");
     expect(timelineRow(output.permissionDecisionReason!, 4242)).toEndWith('Fixed value 300 @L301');
   });
 

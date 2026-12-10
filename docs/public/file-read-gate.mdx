@@ -99,11 +99,13 @@ Every whole-file Read of a gated file is blocked, not only the first one.
 When the gate blocks a Read, Claude Code cancels it and gives Claude this message in its place. In the transcript it appears as a `PreToolUse:Read hook error`; that is the gate at work, not a failure.
 
 ```
-Current: 2026-10-05 3:25pm PDT
 Full-file Read blocked by claude-mem: /Users/you/code/acme-api/src/billing/invoice-service.ts has prior observations (listed below). Get what you need without reading the whole file:
 - Current code: call smart_outline(file_path="/Users/you/code/acme-api/src/billing/invoice-service.ts") for its symbols and line numbers, then smart_unfold(file_path="/Users/you/code/acme-api/src/billing/invoice-service.ts", symbol_name="<name>") for the ones you need (MCP tools mcp__plugin_claude-mem_mcp-search__smart_outline / __smart_unfold; load them with ToolSearch if they are deferred).
 - Past work: call get_observations(ids=[41890, 42298, 42301]) for the observations below that matter (~300 tokens each).
-- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. Partial reads are allowed and satisfy Edit's read requirement.
+- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported, then edit with the built-in Edit tool. Partial reads are allowed and satisfy Edit's read requirement.
+- Claude Code REPL helpers: edit(path, oldText, newText) re-runs its whole-file Read permission check on every call, so a bounded Read does not unblock it — edit this file with the built-in Edit tool after a bounded Read instead.
+To let whole-file Reads through, turn the gate off: set CLAUDE_MEM_FILE_READ_GATE_ENABLED=false.
+Current: 2026-10-05 3:25pm PDT
 The titles below are history from earlier sessions, not the file's current contents.
 ### Sep 28, 2026
 41890 4:30p 🟣 Added proration for mid-cycle plan changes
@@ -113,6 +115,8 @@ The titles below are history from earlier sessions, not the file's current conte
 ```
 
 Each timeline line is `<id> <time> <type> <title>`, grouped by day, oldest first. Type icons: 🔴 bugfix, 🟣 feature, 🔄 refactor, 🔵 discovery, ⚖️ decision, ✅ change. With [line anchors](#line-anchors) on, a line can end with where that observation's code is now (`@L212`) or `(code changed since)`.
+
+The first line is what Claude Code shows when a call is denied, so it names what blocked the Read; the timestamp sits with the timeline. Script helpers such as the REPL tool's `edit(path, oldText, newText)` run a whole-file Read permission check on every call, so the gate denies them whatever was Read before — editing a gated file goes through the built-in `Edit` tool after a bounded `Read`.
 
 <Note>
 The block goes to Claude, not to you. There is no approval prompt to click through. To let whole-file Reads through, [turn the gate off](#how-to-turn-it-off).
