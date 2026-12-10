@@ -211,9 +211,9 @@ export function hindsightFailureReason(error: unknown): string {
  * wins over the backoff). Each observation is retained with a stable
  * `document_id`, so a retried or replayed write replaces its earlier copy
  * instead of duplicating memories. A missing bank is created once with the
- * default profile; auth or not-found errors after that disable the export
- * until settings change. Failures are logged and the item dropped; capture
- * never waits on Hindsight.
+ * default profile; a 404 after that skips the item, and a 401/403 disables
+ * the export until settings change. Failures are logged and the item dropped;
+ * capture never waits on Hindsight.
  */
 export class HindsightExporter {
   readonly baseUrl: string;
@@ -257,7 +257,7 @@ export class HindsightExporter {
 
   enqueue(record: HindsightObservationRecord): void {
     if (this.disabledReason) {
-      logger.warn('HINDSIGHT', 'Hindsight export is disabled after an auth or not-found error, observation not exported', {
+      logger.warn('HINDSIGHT', 'Hindsight export is disabled after an auth error (401/403), observation not exported', {
         observationId: record.observationId,
         reason: this.disabledReason,
       });
