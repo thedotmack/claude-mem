@@ -11,6 +11,10 @@ import { groupIdFor, writeJsonAtomic } from '../../../src/services/work-view/req
 import { getSharedReviews, sharedSuggestionDescriptor } from '../../../src/services/work-view/shared-reviews.mjs';
 import { publishSharedRecords } from '../../../src/services/work-view/shared-record-store.mjs';
 import { isSharedProjectionValue } from '../../../src/services/work-view/shared-projection.mjs';
+import { SyncApply } from '../../../src/services/sync/SyncApply.js';
+import { decodeChanges } from '../../../src/services/sync/SyncClient.js';
+import { buildContentOperation } from '../../../src/services/sync/CanonicalContent.js';
+import { emitContextInvalidation } from '../../../src/shared/context-invalidation.js';
 
 const disposals: Array<() => void> = [];
 afterEach(async () => { for (const dispose of disposals.splice(0).reverse()) await dispose(); });
@@ -54,6 +58,71 @@ for (const ownerAction of [false, true]) {
     expect(sync.status()).toMatchObject({ invalid: 0, files: [] });
   }, 15_000);
 }
+
+// The compatibility interval is deliberately one minute. These tests never
+// request another reconcile after committing the change being observed.
+async function waitForCommit(predicate: () => boolean, timeoutMs = 5_000): Promise<void> {
+  const until = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() >= until) throw new Error('Committed Work View change did not reconcile');
+    await Bun.sleep(20);
+  }
+}
+
+test('a native prompt commit wakes shared capture without a viewer or compatibility tick', async () => {
+  const f = fixture(), sync = createSync(f);
+  sync.start();
+  await sync.reconcile();
+  const id = f.store.createSDKSession('commit-wake-session', 'org/repo', 'Keep the latest work');
+  f.store.saveUserPrompt('commit-wake-session', 1, 'Keep the latest work', id);
+  await waitForCommit(() => [...readSharedRecords(f.store.db, { deviceId: f.options.deviceId }).records.values()]
+    .some(record => record.kind === 'provenance'
+      && (record.value as any)?.session?.content_session_id === 'commit-wake-session'));
+}, 15_000);
+
+test('a committed remote batch wakes local file materialization without a viewer or compatibility tick', async () => {
+  const local = fixture(), remote = fixture();
+  const sync = createSync(local);
+  sync.start();
+  await sync.reconcile();
+  const remoteDevice = 'remote-runtime-device';
+  remote.store.setLocalSyncDeviceId(remoteDevice);
+  const remoteSync = new SharedWorkSync(remote.store.db, { ...remote.options, deviceId: remoteDevice });
+  disposals.push(() => remoteSync.close());
+  remoteSync.saveFile('story.json', { narrative: 'A remote edit', preferences: [] });
+  const rows = remote.store.db.query('SELECT * FROM work_state_entries WHERE origin_device_id IS NULL ORDER BY id').all() as Array<Record<string, any>>;
+  const wires = rows.map((row, i) => ({
+    ...buildContentOperation({ kind: 'work_state', originDeviceId: remoteDevice, originLocalId: String(row.id),
+      entityRev: String(row.sync_rev), payload: { project: row.project, list_name: row.list_name,
+        fields: JSON.parse(row.fields), created_at: row.created_at, created_at_epoch: String(row.created_at_epoch) } }),
+    seq: String(i + 1),
+  }));
+  const applied = new SyncApply(local.store.db, { deviceId: local.options.deviceId }).applyOps(decodeChanges(wires));
+  expect(applied.applied).toBeGreaterThan(0);
+  const story = join(local.ledger, 'story.json');
+  await waitForCommit(() => {
+    try { return readFileSync(story, 'utf8').includes('A remote edit'); } catch { return false; }
+  });
+}, 15_000);
+
+test('shared work ignores its own notification and cancels a queued commit wake on close', async () => {
+  const f = fixture(), sync = createSync(f);
+  sync.start();
+  await sync.reconcile();
+  const runtime = sync as unknown as { commitWake: ReturnType<typeof setTimeout> | null };
+  expect(runtime.commitWake).toBeNull();
+  emitContextInvalidation('all', 'SharedWorkSync.changed', 'additive', { kinds: ['work_state'] });
+  expect(runtime.commitWake).toBeNull();
+  emitContextInvalidation('all', 'SyncApply.applyOps', 'additive', { kinds: ['work_state'] });
+  const wake = runtime.commitWake;
+  expect(wake).not.toBeNull();
+  emitContextInvalidation('all', 'SyncApply.applyOps', 'additive', { kinds: ['work_state'] });
+  expect(runtime.commitWake).toBe(wake);
+  sync.close();
+  expect(runtime.commitWake).toBeNull();
+  emitContextInvalidation('all', 'SyncApply.applyOps', 'additive', { kinds: ['work_state'] });
+  expect(runtime.commitWake).toBeNull();
+});
 
 test('disabled runtime leaves legacy file writers active and does not capture shared rows', async () => {
   const f = fixture();
