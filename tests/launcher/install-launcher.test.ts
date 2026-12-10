@@ -512,6 +512,32 @@ describe.skipIf(!isPosixHost)('ensureLauncherOnPath', () => {
     expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
   });
 
+  // #7060: Smart App Control refuses to start the freshly compiled, unsigned
+  // launcher (here: a file the OS cannot execute at all). That is a policy
+  // block, not a broken build, so the caller must be able to switch the hooks
+  // to the signed Node launcher instead of failing placement forever.
+  it.skipIf(!isPosixHost)('reports a launcher the OS refuses to execute instead of throwing', () => {
+    const scratchHome = makeScratchHome();
+    const host = posixHost(scratchHome);
+    const compileUnstartableLauncher: LauncherCompileRunner = (_bunPath, compileArguments) => {
+      const outfilePath = compileArguments[compileArguments.indexOf('--outfile') + 1];
+      // The shebang runtime does not exist, so spawnSync fails to start the
+      // file exactly as Windows App Control refuses the unsigned .exe.
+      writeFileSync(outfilePath, '#!/definitely/not/a/runtime\necho ' + LAUNCHER_PROTOCOL + '\n');
+      return { status: 0, stderr: '' };
+    };
+
+    const ensureResult = ensureLauncherOnPath({
+      pluginRoot, resolveBunPath: () => '/fake/bun', logger: recordingLogger(), host,
+      runCompile: compileUnstartableLauncher, runCodesign: codesignNoop, invocationContext: 'npx-installer',
+    });
+
+    expect(ensureResult.status).toBe('launcher-execution-blocked');
+    expect(ensureResult.binaryPath).toBe(resolveLauncherBinaryPath(host));
+    expect(existsSync(ensureResult.binaryPath)).toBe(false);
+    expect(readdirSync(path.join(scratchHome, '.local', 'bin'))).toEqual([]);
+  });
+
   it.skipIf(!isPosixHost)('puts the --version failure in the error when the compiled binary does not run', () => {
     const scratchHome = makeScratchHome();
     const compileCrashingLauncher: LauncherCompileRunner = (_bunPath, compileArguments) => {

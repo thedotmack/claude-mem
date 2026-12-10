@@ -482,6 +482,20 @@ describe('npx doctor Windows hook launcher', () => {
     expect(probe).toHaveBeenCalledTimes(1);
     expect(probe).toHaveBeenCalledWith(launcherPath);
   });
+
+  it('passes when the hooks use the Node launcher instead of a blocked exe', () => {
+    const probe = spyOn(launcher, 'probeLauncherVersion');
+    const result = hookLauncherCheck(
+      { homeDirectory, platform: 'win32', environmentVariables: { PATH: 'C:\\Windows' } },
+      runningCli,
+      undefined,
+      null,
+      () => 'node',
+    );
+    expect(result.status).toBe('ok');
+    expect(result.detail).toContain('Node launcher');
+    expect(probe).not.toHaveBeenCalled();
+  });
 });
 
 // The Auto-update row, from fixtures: the state file as the worker and the

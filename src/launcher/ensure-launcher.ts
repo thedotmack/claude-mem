@@ -73,6 +73,12 @@ import {
   HOOKS_MODULE_SELECTION_RESTART_NOTICE,
   hooksModuleSelectionFailureMessage,
 } from '../shared/hooks-module-selection.js';
+import {
+  applyConfiguredHooksLauncherSelection,
+  applyHooksLauncherSelection,
+  readLauncherMode,
+  recordLauncherFallback,
+} from '../shared/hooks-launcher-selection.js';
 import { spawnSync } from 'child_process';
 import { closeSync, existsSync, openSync, readFileSync, realpathSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
@@ -222,6 +228,8 @@ function ensureResultFailure(ensureResult: LauncherEnsureResult): EnsureLauncher
       return { reason: 'Bun was not found, so the claude-mem launcher could not be compiled', fix: REINSTALL_FIX };
     case 'foreign-binary-kept':
       return { reason: `${ensureResult.binaryPath} is not the claude-mem hook launcher and was left in place`, fix: REINSTALL_FIX };
+    case 'launcher-execution-blocked':
+      return { reason: `the compiled launcher at ${ensureResult.binaryPath} cannot run under this Windows app-control policy`, fix: 'Fix: restart Claude Code so its hooks run through Node.' };
     case 'already-current':
     case 'newer-protocol-kept':
     case 'installed':
@@ -335,6 +343,9 @@ function missingDependenciesFailure(pluginRoot: string): EnsureLauncherFailure |
 function runEnsureLauncher(): EnsureLauncherFailure | null {
   const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT;
   if (!pluginRoot) return { reason: 'CLAUDE_PLUGIN_ROOT is not set', fix: REINSTALL_FIX };
+  // The Node launcher is selected explicitly or after a blocked probe: do not
+  // compile and execute the unsigned launcher again on every session.
+  if (readLauncherMode() === 'node') return null;
   const ensureResult = ensureLauncherOnPath({
     pluginRoot,
     resolveBunPath: findBunExecutablePath,
@@ -342,6 +353,21 @@ function runEnsureLauncher(): EnsureLauncherFailure | null {
     invocationContext: 'session-start-self-heal',
     claimWindowsUserPathSelfHealAttempt: () => claimWindowsUserPathSelfHealAttempt(pluginRoot),
   });
+  if (ensureResult.status === 'launcher-execution-blocked') {
+    // Smart App Control / WDAC refuses the locally compiled, unsigned .exe.
+    // Signed Node can run the same launcher bundle, so keep the hooks working
+    // without asking the person to weaken the policy.
+    recordLauncherFallback(`the compiled launcher at ${ensureResult.binaryPath} could not be executed`);
+    try {
+      applyHooksLauncherSelection(pluginRoot, 'node');
+    } catch (error: unknown) {
+      writeStderrLine(`could not switch the hooks to the Node launcher: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return {
+      reason: `the compiled claude-mem launcher at ${ensureResult.binaryPath} cannot run on this Windows app-control policy`,
+      fix: 'Fix: restart Claude Code so its hooks run through the signed Node launcher.',
+    };
+  }
   return ensureResultFailure(ensureResult) ?? missingDependenciesFailure(pluginRoot);
 }
 
@@ -375,6 +401,23 @@ try {
   hooksModuleSelectionNotice = hooksModuleSelectionFailureMessage(error);
 }
 
+// A marketplace update also brings back the compiled-launcher hook entries.
+// Keep the installed hooks on the mode this machine can run; the fallback
+// marker is written when a Windows app-control policy refused the probe.
+let launcherSelectionNotice: string | null = null;
+try {
+  if (process.env.CLAUDE_PLUGIN_ROOT) {
+    const selection = applyConfiguredHooksLauncherSelection(process.env.CLAUDE_PLUGIN_ROOT);
+    if (selection.changed) {
+      launcherSelectionNotice = selection.mode === 'node'
+        ? 'claude-mem: hooks are configured to run through the Node launcher. Restart Claude Code to apply it.'
+        : 'claude-mem: hooks are configured to use the compiled launcher. Restart Claude Code to apply it.';
+    }
+  }
+} catch (error) {
+  launcherSelectionNotice = `claude-mem: could not apply the launcher selection: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 let failure: EnsureLauncherFailure | null;
 try {
   failure = runEnsureLauncher();
@@ -395,6 +438,6 @@ try {
 }
 if (failure !== null) writeStderrLine(failure.reason);
 const systemMessage = autoUpdateNotice ?? (failure === null ? null : launcherFailureMessage(failure));
-const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice].filter(Boolean);
+const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice, launcherSelectionNotice].filter(Boolean);
 if (notices.length) printUserVisibleSystemMessage(notices.join('\n'));
 process.exit(0);

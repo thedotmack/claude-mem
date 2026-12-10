@@ -97,6 +97,7 @@ import {
   MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN,
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
+import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
 
 type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -613,9 +614,25 @@ export function hookLauncherCheck(
   runningCliPath: string | undefined = process.argv[1],
   verifySignature: LauncherCodesignRunner = verifyLauncherSignature,
   bunVersion: string | null = null,
+  launcherMode: () => 'node' | 'compiled' = readLauncherMode,
 ): CheckResult {
   const name = 'Hook launcher';
   const reinstallHint = 'run `npx claude-mem install`';
+  let activeLauncherMode: 'node' | 'compiled' = 'compiled';
+  try {
+    activeLauncherMode = launcherMode();
+  } catch {
+    // An unreadable launcher setting does not answer this row; keep checking
+    // the launcher itself.
+  }
+  if (activeLauncherMode === 'node') {
+    return {
+      name,
+      status: 'ok',
+      detail: 'hooks run through the Node launcher (CLAUDE_MEM_LAUNCHER=node or a Windows App Control fallback); the compiled launcher is not used',
+      required: true,
+    };
+  }
   const searchPath = pathWithoutRunningCli(host.environmentVariables.PATH ?? '', host.platform, runningCliPath);
   const launcherOnPath = findExecutableOnPath('claude-mem', searchPath, host.platform);
   if (!launcherOnPath) {
