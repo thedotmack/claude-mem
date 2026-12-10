@@ -10,6 +10,7 @@ import { SSEBroadcaster } from '../../SSEBroadcaster.js';
 import { DatabaseManager } from '../../DatabaseManager.js';
 import { SessionManager } from '../../SessionManager.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
+import { isForeignBrowserRead, isOwnViewerOrigin } from './SettingsRoutes.js';
 
 // Read on first request, not at import. Hook processes share this module but
 // never serve the viewer, so reading at import made every
@@ -218,7 +219,8 @@ export class ViewerRoutes extends BaseRouteHandler {
     private sseBroadcaster: SSEBroadcaster,
     private dbManager: DatabaseManager,
     private sessionManager: SessionManager,
-    private getSyncStatus?: () => ViewerSyncStatus
+    private getSyncStatus?: () => ViewerSyncStatus,
+    private publicViewerUrl = ''
   ) {
     super();
   }
@@ -306,6 +308,15 @@ export class ViewerRoutes extends BaseRouteHandler {
   });
 
   private handleSSEStream = this.wrapHandler((req: Request, res: Response): void => {
+    // The feed carries the project catalog and live observation events, and it
+    // accepts any caller as loopback-trusted. A page other than the viewer's
+    // own must not subscribe: refuse a foreign browser read before the client
+    // is added, so nothing is emitted to it. Hooks and the MCP server send no
+    // browser headers and keep working, as does a same-origin EventSource.
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'The event stream is only available to the viewer\'s own page' });
+      return;
+    }
     try {
       this.dbManager.getSessionStore();
     } catch (initError: unknown) {
