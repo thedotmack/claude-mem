@@ -1,6 +1,7 @@
 import { SessionSearch } from '../../sqlite/SessionSearch.js';
 import { SessionStore } from '../../sqlite/SessionStore.js';
 import { ChromaSync } from '../../sync/ChromaSync.js';
+import type { ContextReadWorkerClient } from '../../context/ContextReadWorkerClient.js';
 
 import { ChromaSearchStrategy } from './strategies/ChromaSearchStrategy.js';
 import { SQLiteSearchStrategy } from './strategies/SQLiteSearchStrategy.js';
@@ -86,9 +87,16 @@ export class SearchOrchestrator {
      * `ignoreDefaultRecencyWindow`.
      */
     private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
-    maxDistance: number = Infinity
+    maxDistance: number = Infinity,
+    /**
+     * Optional off-thread reader handed to the SQLite strategy, so text-query
+     * keyword legs (FTS5 match plus substring/any-term fallbacks) do not run
+     * on the worker's event loop (#7019). Null keeps the historical inline
+     * behavior for callers without a reader (tests, tooling).
+     */
+    contextReader: ContextReadWorkerClient | null = null
   ) {
-    this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch);
+    this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch, contextReader);
 
     if (chromaSync) {
       this.chromaStrategy = new ChromaSearchStrategy(chromaSync, sessionStore, defaultRecencyWindowMs, maxDistance);

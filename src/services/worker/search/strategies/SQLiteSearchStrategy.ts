@@ -9,10 +9,24 @@ import {
   UserPromptSearchResult
 } from '../types.js';
 import { SessionSearch } from '../../../sqlite/SessionSearch.js';
+import type { ContextReadWorkerClient } from '../../../context/ContextReadWorkerClient.js';
 import { logger } from '../../../../utils/logger.js';
 
 export class SQLiteSearchStrategy {
-  constructor(private sessionSearch: SessionSearch) {}
+  constructor(
+    private sessionSearch: SessionSearch,
+    /**
+     * Optional off-thread reader for the keyword legs. A text query's FTS5
+     * match and its substring/any-term fallbacks do per-term work that grows
+     * with the prompt length (#7019); inline, that blocks the worker's event
+     * loop for the whole read, so /api/health stops answering and hooks
+     * reclaim the worker. When a context reader is wired (the worker service
+     * always has one), the legs run there under its deadline instead.
+     * Filter-only reads stay inline: they are indexed lookups, not per-term
+     * scans.
+     */
+    private contextReader: ContextReadWorkerClient | null = null
+  ) {}
 
   async search(options: StrategySearchOptions): Promise<StrategySearchResult> {
     const {
@@ -54,6 +68,9 @@ export class SQLiteSearchStrategy {
     } : null;
 
     try {
+      if (query && this.contextReader) {
+        return await this.executeReaderSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);
+      }
       return this.executeSqliteSearch(query, obsOptions, searchSessions, searchPrompts, baseOptions);
     } catch (error) {
       const errorObj = error instanceof Error ? error : new Error(String(error));
@@ -82,6 +99,34 @@ export class SQLiteSearchStrategy {
     if (searchPrompts) {
       prompts = this.sessionSearch.searchUserPrompts(query, baseOptions);
     }
+
+    return {
+      results: { observations, sessions, prompts },
+      usedChroma: false,
+      strategy: 'sqlite'
+    };
+  }
+
+  /**
+   * The same legs as executeSqliteSearch, run on the context reader thread.
+   * The reader answers one message at a time and enforces its own read
+   * deadline, so a pathological query burns its worker, not this one. A read
+   * failure (including ContextReadTimeoutError) propagates to the caller, the
+   * same contract as the inline legs.
+   */
+  private async executeReaderSearch(
+    query: string,
+    obsOptions: Record<string, any> | null,
+    searchSessions: boolean,
+    searchPrompts: boolean,
+    baseOptions: Record<string, any>
+  ): Promise<StrategySearchResult> {
+    const reader = this.contextReader!;
+    const [observations, sessions, prompts] = await Promise.all([
+      obsOptions ? reader.searchObservations(query, obsOptions) : Promise.resolve<ObservationSearchResult[]>([]),
+      searchSessions ? reader.searchSessions(query, baseOptions) : Promise.resolve<SessionSummarySearchResult[]>([]),
+      searchPrompts ? reader.searchUserPrompts(query, baseOptions) : Promise.resolve<UserPromptSearchResult[]>([]),
+    ]);
 
     return {
       results: { observations, sessions, prompts },

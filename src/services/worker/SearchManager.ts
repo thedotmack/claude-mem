@@ -91,7 +91,10 @@ export class SearchManager {
       sessionStore,
       chromaSync,
       searchRecencyWindowMs,
-      maxDistance
+      maxDistance,
+      // The keyword legs of every fused/supplemented search run here instead
+      // of blocking the worker's event loop (#7019).
+      contextReader
     );
   }
 
