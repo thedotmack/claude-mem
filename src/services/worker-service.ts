@@ -951,6 +951,8 @@ export class WorkerService implements WorkerRef {
    * this never fails or restarts the worker — a serving worker that keeps
    * answering while an await hangs is still the owner's running install.
    */
+  // 60s: one line a minute keeps a multi-hour stall to about 60 log lines an
+  // hour while still dating the stall to the minute.
   private startInitWatchdog(intervalMs: number = 60_000): void {
     this.stopInitWatchdog();
     this.initWatchdogStartedAt = Date.now();
