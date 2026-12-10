@@ -1389,6 +1389,18 @@ describe('databaseFileCheck', () => {
     expect(row.detail).toContain('SHM present');
   });
 
+  it('reads a size that rounds up to a mebibyte as one, never as 1024.0 KiB', () => {
+    const db = join(root, 'claude-mem.db');
+    // The last half KiB under a mebibyte: the rounded figure reaches the next unit, so the smaller one
+    // cannot be the unit either — before this it printed "1024.0 KiB database" and then "1.0 MiB" one
+    // byte later. A database file this size is ordinary; the row is what the user reads.
+    writeFileSync(db, Buffer.alloc(1024 * 1024 - 1));
+
+    const row = databaseFileCheck(db, 10 * 1024 * 1024);
+    expect(row.detail).toContain('1.0 MiB database');
+    expect(row.detail).not.toContain('1024.0 KiB');
+  });
+
   it('warns when the WAL is past the threshold', () => {
     const db = join(root, 'claude-mem.db');
     writeFileSync(db, Buffer.alloc(64));
