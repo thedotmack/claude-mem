@@ -308,14 +308,19 @@ function foldSharedRows(items, context, includeHistory, values, previousValues =
         revision: entry.revision, writer: entry.writer, hash: entry.hash, batchId: entry.batch, base: entry.base,
         valueHash: sharedValueHash(entry.kind, entry.key, entry.value, entry.deleted) };
     };
-    const current = recordOf(latest);
-    heads.set(identity, sameRevision.map(recordOf));
-    if (history && latest.kind === 'group') history.set(identity, entries.map(recordOf));
+    // Materialize each head once: recordOf hashes the entire local value, which can
+    // differ from the writer's hash. Keep the three views' metadata independent.
+    const currentHeads = sameRevision.map(recordOf);
+    heads.set(identity, currentHeads);
+    if (history && latest.kind === 'group') {
+      const earlier = entries.slice(0, -currentHeads.length).map(recordOf);
+      history.set(identity, earlier.concat(currentHeads.map(head => ({ ...head }))));
+    }
     if (new Set(sameRevision.map(entry => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({ kind: latest.kind, key: latest.key, revision: latest.revision,
         writers: [...new Set(sameRevision.map(entry => entry.writer))].sort() });
     }
-    records.set(identity, current);
+    records.set(identity, { ...currentHeads.at(-1) });
   }
   diagnostics.conflicts.sort((a, b) => compareText(sharedRecordKey(a.kind, a.key), sharedRecordKey(b.kind, b.key)));
   const revision = sha256Base64Url(canonicalJson([...records].sort(([a], [b]) => compareText(a, b))
