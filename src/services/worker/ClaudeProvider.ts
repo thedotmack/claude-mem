@@ -2,7 +2,7 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { logger } from '../../utils/logger.js';
-import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt } from '../../sdk/prompts.js';
+import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt, buildObserverSystemPrompt } from '../../sdk/prompts.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, paths } from '../../shared/paths.js';
 import {
@@ -663,6 +663,11 @@ export class ClaudeProvider {
           env: isolatedEnv,  // Use isolated credentials from ~/.claude-mem/.env, not process.env
           pathToClaudeCodeExecutable: claudePath,
           abortController: session.abortController,
+          // Anchor the observer framing as the system prompt. Without it the
+          // init/summary text and the observed transcript all arrive as user
+          // turns, and a small model can read the summary request as an
+          // instruction injected by the session it is observing (#7041).
+          systemPrompt: buildObserverSystemPrompt(ModeManager.getInstance().getActiveMode()),
           // #4732: the thinking param is operator-configurable, and a session
           // whose gateway already refused `disabled` sends nothing at all —
           // re-sending a refused request would just reproduce the 400.
