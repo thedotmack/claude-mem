@@ -34,6 +34,7 @@ import {
   recordCodexCliSetupRequired,
 } from '../../../shared/dependency-health.js';
 import { canCmemGatewayServe } from '../../../shared/cmem-gateway.js';
+import { sessionObserverProfileKey } from '../../../shared/observer-account.js';
 import {
   releaseQuotaProbe,
   recordAuthCooldown,
@@ -45,10 +46,14 @@ import {
 
 function scopeContextOf(session: ActiveSession): ProviderScopeContext {
   const hostCwd = getLastSessionHostCwd(session);
+  // #6996: undefined unless CLAUDE_MEM_OBSERVER_ACCOUNT=session, so the
+  // worker-wide path keeps its single Claude breaker exactly as before.
+  const claudeProfile = sessionObserverProfileKey(session);
   return {
     ...(session.observerModel ? { sessionModel: session.observerModel } : {}),
     ...(session.observerProvider ? { sessionProvider: session.observerProvider } : {}),
     ...(hostCwd ? { hostCwd } : {}),
+    ...(claudeProfile ? { claudeProfile } : {}),
   };
 }
 import {
@@ -564,7 +569,7 @@ export async function startGeneratorWithProvider(
         && (session.fallbackFrom != null || session.claudeAuthOverride != null)
         && (reason === 'auth:observer_text' || reason === 'auth:observer_org_policy' || reason === 'auth:observer_verification_hold');
       if (claudeStandInAuthBlocked) {
-        recordAuthCooldown('claude', 'Claude Code refused the fallback observer', session.observerProfile);
+        recordAuthCooldown('claude', 'Claude Code refused the fallback observer', session.observerProfile, scopeContextOf(session));
       }
       // The org-policy refusal (#4677) goes down the same preserved auth path,
       // but logging in again cannot lift it, so it carries the notice's own

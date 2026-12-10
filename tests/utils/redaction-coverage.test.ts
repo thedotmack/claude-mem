@@ -12,6 +12,7 @@ import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManage
 import { summarizeRequestBody } from '../../src/services/worker/http/middleware.js';
 import { observationHandler } from '../../src/cli/handlers/observation.js';
 import { logger } from '../../src/utils/logger.js';
+import { logSafeToolSummary } from '../../src/utils/tag-stripping.js';
 
 const OPENAI_KEY = 'sk-ABCDEFGHIJ1234567890abcdef';
 const MARKER = "<redacted type='openai_key'/>";
@@ -126,6 +127,24 @@ describe('tool summaries in logs are redacted while redaction is on', () => {
       tool_input: { command: `export OPENAI_API_KEY=${OPENAI_KEY}` },
     });
     expect(summary).toBe(`tool=Bash(export OPENAI_API_KEY=${MARKER})`);
+  });
+
+  // #6902 fixed the PostToolUse hook line; the worker request log and the queue
+  // line carried the same tool input through redaction alone, so a <private>
+  // block reached the log, the viewer and a bug-report bundle from both.
+  it('the worker request log keeps a <private> block out of the tool summary', () => {
+    const summary = summarizeRequestBody('POST', '/api/sessions/observations', {
+      tool_name: 'Bash',
+      tool_input: { command: 'echo <private>canary</private>' },
+    });
+    expect(summary).not.toContain('canary');
+    expect(summary).toBe('tool=Bash(echo )');
+  });
+
+  it('logSafeToolSummary strips memory tags, still redacts a secret, and keeps plain input', () => {
+    expect(logSafeToolSummary('Bash', { command: 'echo <private>canary</private>' })).toBe('Bash(echo )');
+    expect(logSafeToolSummary('Bash', { command: `curl -H "Authorization: Bearer ${OPENAI_KEY}"` })).toContain(MARKER);
+    expect(logSafeToolSummary('Bash', { command: 'npm test' })).toBe('Bash(npm test)');
   });
 
   it('the PostToolUse hook logs the Bash command without its secret', async () => {

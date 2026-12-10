@@ -63,7 +63,11 @@ function safeRead(database, sql, params = []) {
 
 export function activitySignature(database) {
   const heads = ['observations', 'session_summaries', 'tool_uses', 'user_prompts'].map((table) => {
-    const row = safeRead(database, `SELECT MAX(id) AS id, COUNT(*) AS count FROM ${table}`)[0];
+    // Separate aggregates let SQLite seek the last rowid and count b-tree
+    // entries. Combining them walks every row on each activity check.
+    const row = safeRead(database, `SELECT
+      (SELECT MAX(id) FROM ${table}) AS id,
+      (SELECT COUNT(*) FROM ${table}) AS count`)[0];
     return `${table}:${row?.id ?? 0}:${row?.count ?? 0}`;
   });
   const sessions = safeRead(database, `SELECT MAX(id) AS id, COUNT(*) AS count, MAX(completed_at_epoch) AS completed,

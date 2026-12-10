@@ -97,6 +97,8 @@ export interface UserPrompt {
 export interface SessionCatalogEntry {
   content_session_id: string;
   project: string;
+  /** Filter project when the worker included this session through a whole-project merge. */
+  merged_into_project?: string;
   platform_source: string;
   custom_title: string | null;
   /**

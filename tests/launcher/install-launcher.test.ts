@@ -18,6 +18,7 @@ import {
   renameLauncherWithRetry,
   resolveLauncherBinaryPath,
   shellPathSetupMarkerComment,
+  windowsSelfHealEditsUserPath,
   type LauncherPlacementFileOperations,
   type LauncherCodesignRunner,
   type LauncherCompileRunner,
@@ -908,6 +909,31 @@ describe('ensureDirectoryOnWindowsUserPath', () => {
       expect(logger.lines[0]).toStartWith('warn: Could not update the user Path: ');
       expect(host.environmentVariables.PATH).toBe('C:\\Windows');
     }
+  });
+});
+
+describe('windowsSelfHealEditsUserPath (#6499)', () => {
+  const claimMustNotRun = (): boolean => {
+    throw new Error('claim must not run while this session can resolve claude-mem');
+  };
+
+  it('runs no PowerShell while this session can resolve claude-mem anywhere (#5835)', () => {
+    for (const found of [
+      'C:\\Users\\alex\\AppData\\Local\\claude-mem\\bin\\claude-mem.exe',
+      'C:\\Users\\alex\\AppData\\Roaming\\npm\\claude-mem.cmd',
+    ]) {
+      expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: found, claimSelfHealAttempt: claimMustNotRun })).toBe(false);
+    }
+  });
+
+  it('repairs the user Path once when claude-mem is nowhere on the session PATH (#6499)', () => {
+    let claims = 0;
+    expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: null, claimSelfHealAttempt: () => { claims += 1; return true; } })).toBe(true);
+    expect(claims).toBe(1);
+  });
+
+  it('spends no second PowerShell once this version folder already claimed its repair (#6499)', () => {
+    expect(windowsSelfHealEditsUserPath({ claudeMemFoundOnPath: null, claimSelfHealAttempt: () => false })).toBe(false);
   });
 });
 

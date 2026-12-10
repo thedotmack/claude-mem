@@ -232,6 +232,13 @@ export interface ActiveSession {
   observerProvider?: string;
   /** Billing posture of the observed Claude Code session (closed enum, see observed-billing.ts) — telemetry observed_billing. */
   observedBilling?: string;
+  /**
+   * The CLAUDE_CONFIG_DIR this observed session exported, or null for Claude
+   * Code's default login. Live only: set from the hook when
+   * CLAUDE_MEM_OBSERVER_ACCOUNT=session; undefined means the opt-in is off (or
+   * an older hook sent no marker) and the worker-wide account applies.
+   */
+  observerClaudeConfigDir?: string | null;
   /** Whether the OpenRouter provider targets openrouter.ai or a custom OpenAI-compatible gateway — telemetry endpoint_class. */
   endpointClass?: 'openrouter' | 'custom';
   /**

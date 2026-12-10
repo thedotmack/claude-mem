@@ -12,9 +12,11 @@ const fixture = String.raw`
   const codex = store.createSDKSession('edge', 'repo', 'Owned fixture', undefined, 'codex');
   const other = store.createSDKSession('other', 'other-repo', 'Owned fixture');
   let sequence = 0;
-  const add = (session, content, text, time, nativeId = null) => Number(store.db.prepare(
+  const base = Date.UTC(2024, 0, 1);
+  const add = (session, content, text, offset, nativeId = null, seconds = false) => Number(store.db.prepare(
     'INSERT INTO user_prompts (session_db_id, content_session_id, prompt_number, prompt_text, created_at, created_at_epoch, native_prompt_id) VALUES (?, ?, ?, ?, ?, ?, ?)'
-  ).run(session, content, ++sequence, text, new Date(time).toISOString(), time, nativeId).lastInsertRowid);
+  ).run(session, content, ++sequence, text, new Date(base + offset).toISOString(),
+    seconds ? (base + offset) / 1000 : base + offset, nativeId).lastInsertRowid);
   const ids = {};
   ids.exactOld = add(edge, 'edge', 'exact window', 1000);
   ids.exactNew = add(edge, 'edge', 'exact window', 11000);
@@ -30,6 +32,19 @@ const fixture = String.raw`
   ids.legacyNew = add(native, 'native', 'repeated turn', 42000);
   ids.codex = add(codex, 'edge', 'exact window', 21000);
   ids.other = add(other, 'other', 'exact window', 21000);
+  const mixed = store.createSDKSession('mixed', 'repo', 'Mixed-unit fixture');
+  const pair = (name, firstOffset, secondOffset, firstInSeconds, secondInSeconds) => [
+    add(mixed, 'mixed', name, firstOffset, null, firstInSeconds),
+    add(mixed, 'mixed', name, secondOffset, null, secondInSeconds),
+  ];
+  const pairs = {
+    minute: pair('sixty seconds apart', 0, 60000, true, true),
+    inside: pair('seconds retry', 0, 5000, true, true),
+    edge: pair('seconds then milliseconds', 0, 10000, true, false),
+    outside: pair('fractional boundary', 999, 11000, false, true),
+    reversed: pair('newer seconds row', 501, 10000, false, true),
+    tie: pair('same instant, newer id in seconds', 1000, 1000, false, true),
+  };
   const before = JSON.stringify(store.db.query('SELECT * FROM user_prompts ORDER BY id').all());
   // Exercise an existing database that already has native identity columns.
   store.db.run('DROP INDEX IF EXISTS idx_user_prompts_legacy_window');
@@ -46,6 +61,8 @@ const fixture = String.raw`
     const edgePage = (offset, limit) => helper.getPrompts(offset, limit, 'repo', 'claude', 'edge');
     const result = {
       ids,
+      pairs,
+      mixed: helper.getPrompts(0, 100, 'repo', 'claude', 'mixed'),
       full: edgePage(0, 100),
       first: edgePage(0, 2),
       second: edgePage(2, 2),
@@ -82,6 +99,13 @@ beforeAll(() => {
 
 const idsOf = (page: any): number[] => page.items.map((row: any) => row.id);
 describe('bounded legacy prompt retry lookup in the feed', () => {
+  it('applies the same real-time window and id tie break to both stored epoch units', () => {
+    const { minute, inside, edge, outside, reversed, tie } = result.pairs;
+    expect(new Set(idsOf(result.mixed))).toEqual(new Set([
+      ...minute, inside[1], edge[1], ...outside, reversed[1], tie[1],
+    ]));
+  });
+
   it('preserves the inclusive ten-second window and newest-id tie break', () => {
     const id = result.ids;
     expect(idsOf(result.full)).toEqual([id.tieNew, id.insideNew, id.beyondNew, id.exactNew, id.beyondOld]);
@@ -113,11 +137,12 @@ describe('bounded legacy prompt retry lookup in the feed', () => {
   });
 
   it('uses both time bounds for the actual feed subquery after reopening existing storage', () => {
-    const boundedLookup = result.plan.some((row: { detail: string }) =>
+    const boundedLookups = result.plan.filter((row: { detail: string }) =>
       /\bduplicate\b/.test(row.detail)
+      && row.detail.includes('idx_user_prompts_legacy_window')
       && row.detail.includes('created_at_epoch>?')
       && row.detail.includes('created_at_epoch<?'));
-    expect(boundedLookup).toBe(true);
+    expect(boundedLookups).toHaveLength(2);
     expect(result.unchanged).toBe(true);
   });
 });

@@ -2,14 +2,16 @@
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { logger } from '../../utils/logger.js';
-import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt } from '../../sdk/prompts.js';
+import { buildInitPrompt, buildObservationPrompt, buildSummaryPrompt, buildContinuationPrompt, buildObserverSystemPrompt } from '../../sdk/prompts.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, OBSERVER_WORKING_DIRECTORY_ERROR_PREFIX, paths } from '../../shared/paths.js';
 import {
   buildIsolatedEnvWithFreshOAuth,
   getAuthMethodDescription,
   resolveConfigDirProfileKey,
+  resolveSessionConfigDirProfileKey,
 } from '../../shared/EnvManager.js';
+import { sessionObserverConfigDir } from '../../shared/observer-account.js';
 import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import type { ActiveSession, PendingMessageWithId, SDKUserMessage } from '../worker-types.js';
 import { extendObservationPrompt } from './observation-batch.js';
@@ -610,9 +612,13 @@ export class ClaudeProvider {
     let turnUsage: ReturnType<typeof collectClaudeTurnUsage> | undefined;
     try {
       session.unusableClaudeLoginReason = null;
+      // #6996: with the opt-in on, this session's own account fixes the SDK
+      // child's env for its whole life, just as the worker-wide profile did.
+      const sessionConfigDir = sessionObserverConfigDir(session);
       const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
         standIn: session.claudeAuthOverride ?? undefined,
         onUnusableLogin: reason => { session.unusableClaudeLoginReason = reason; },
+        ...(sessionConfigDir !== undefined ? { sessionConfigDir } : {}),
       }));
       session.observerAuth = observerCredentialOf(isolatedEnv);
       turnUsage = collectClaudeTurnUsage(observerCallRecorder(() => this.dbManager.getSessionStore().db, {
@@ -628,7 +634,9 @@ export class ClaudeProvider {
       // its OAuth identity) is fixed at spawn, even if the setting changes
       // while it runs. Quota snapshots are tagged with it and checked against
       // it, and a refusal it hits arms the breaker under it.
-      const observerProfile = resolveConfigDirProfileKey();
+      const observerProfile = sessionConfigDir !== undefined
+        ? resolveSessionConfigDirProfileKey(sessionConfigDir)
+        : resolveConfigDirProfileKey();
       session.observerProfile = observerProfile;
 
       logger.info('SDK', 'Starting SDK query', {
@@ -663,6 +671,11 @@ export class ClaudeProvider {
           env: isolatedEnv,  // Use isolated credentials from ~/.claude-mem/.env, not process.env
           pathToClaudeCodeExecutable: claudePath,
           abortController: session.abortController,
+          // Anchor the observer framing as the system prompt. Without it the
+          // init/summary text and the observed transcript all arrive as user
+          // turns, and a small model can read the summary request as an
+          // instruction injected by the session it is observing (#7041).
+          systemPrompt: buildObserverSystemPrompt(ModeManager.getInstance().getActiveMode()),
           // #4732: the thinking param is operator-configurable, and a session
           // whose gateway already refused `disabled` sends nothing at all —
           // re-sending a refused request would just reproduce the 400.
@@ -1293,6 +1306,8 @@ export class ClaudeProvider {
       thinkingStripped?: boolean;
       /** The session's quota-fallback credential (ActiveSession.claudeAuthOverride). */
       standIn?: ClaudeCredential;
+      /** The session's own observer account (#6996), when the opt-in is on. */
+      sessionConfigDir?: string | null;
       /**
        * Stream partial messages (`includePartialMessages: true`) so condense
        * calls can track thinking tokens and reply text live (#6503). Absent on
@@ -1313,7 +1328,11 @@ export class ClaudeProvider {
     modelId: string,
     claudePath: string,
   ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens' } | null> {
-    const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, { standIn: context.standIn }));
+    const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
+      standIn: context.standIn,
+      ...(Object.prototype.hasOwnProperty.call(context, 'sessionConfigDir')
+        ? { sessionConfigDir: context.sessionConfigDir } : {}),
+    }));
     const turnUsage = context.recordFieldCompressionUsage
       ? collectClaudeTurnUsage(observerCallRecorder(() => this.dbManager.getSessionStore().db, {
         sessionDbId: context.sessionDbId, provider: 'claude',
@@ -1508,6 +1527,7 @@ export class ClaudeProvider {
         signals: [signal, session.abortController.signal],
         thinkingStripped: session.observerThinkingStripped,
         standIn: session.claudeAuthOverride ?? undefined,
+        sessionConfigDir: sessionObserverConfigDir(session),
         includePartialMessages: true,
         recordFieldCompressionUsage: true,
         streamBudgets: {
@@ -1590,13 +1610,18 @@ export class ClaudeProvider {
     // session gets, so a conversation that starts partway through continues from
     // the memory rather than from nothing (#3800).
     const priorContext = await loadSessionStartContext(session, cwdTracker.lastCwd);
-    const initPrompt = isInitPrompt
-      ? buildInitPrompt(session.project, session.contentSessionId, session.userPrompt, mode, priorContext)
-      : buildContinuationPrompt(session.userPrompt, session.lastPromptNumber, session.contentSessionId, mode, priorContext);
+    const buildFramingPrompt = (includeObserverInstructions: boolean): string => isInitPrompt
+      ? buildInitPrompt(session.project, session.contentSessionId, session.userPrompt, mode, priorContext, includeObserverInstructions)
+      : buildContinuationPrompt(session.userPrompt, session.lastPromptNumber, session.contentSessionId, mode, priorContext, includeObserverInstructions);
+    // The observer instructions already go out as the SDK system prompt
+    // (#7041), so the turn the SDK receives leaves them out. The proxy history
+    // keeps the full framing prompt: it stands in for the whole conversation
+    // the SDK holds, system prompt included, when the budget is checked.
+    const initPrompt = buildFramingPrompt(false);
     activeResponseContext.current = snapshotResponseContext(session);
 
     // This SDK process never resumes, so the proxy history starts over with it.
-    openObserverGeneration(session, initPrompt);
+    openObserverGeneration(session, buildFramingPrompt(true));
 
     // By default the init prompt is not a turn of its own: it goes out in the
     // same message as the first observation or summary prompt.
