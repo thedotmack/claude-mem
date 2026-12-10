@@ -16,7 +16,6 @@ import { logger } from '../../../../utils/logger.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { WorkStateSource, type WorkViewSnapshot } from '../../../work-view/data-source.mjs';
 import { WorkViewReadWorkerClient } from '../../../work-view/WorkViewReadWorkerClient.js';
-import { WorkViewNeedsReader } from '../../../work-view/WorkViewNeedsReader.js';
 import { boundedDurationMs, type WorkViewReadPurpose } from '../../../work-view/WorkViewReadProtocol.js';
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
 import { workViewOverview, workViewRequestDetail } from '../../../work-view/overview.js';
@@ -34,6 +33,7 @@ import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
 import { resolveOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
+import { readNeedsOffThread } from '../../../work-view/refresh-needs-reader.mjs';
 import { buildRefreshTask } from '../../../work-view/refresh-task.js';
 import { HostedIntent } from '../../../work-view/hosted-intent.js';
 import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js';
@@ -506,16 +506,12 @@ export function configuredHumanCopyProvider(settingsPath = USER_SETTINGS_PATH): 
 /** My Work's automatic refresh on the user's own logged-in agent, unless
  * CLAUDE_MEM_WORK_VIEW_AUTO_REFRESH is 'false' (checked on every tick). */
 export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTINGS_PATH, setupPath = setupStatePath(), setupActive = () => false,
-  localDeviceId: () => string, saveFocus: (body: RouterFocusBody) => { placed: number; focusAreaIds: string[] } | Promise<{ placed: number; focusAreaIds: string[] }>,
-  databasePath = DB_PATH): AutoRefreshWorker {
+  localDeviceId: () => string, saveFocus: (body: RouterFocusBody) => { placed: number; focusAreaIds: string[] } | Promise<{ placed: number; focusAreaIds: string[] }>): AutoRefreshWorker {
   const openDatabase = () => {
-    const database = new Database(databasePath, { readonly: true, create: false });
+    const database = new Database(DB_PATH, { readonly: true, create: false });
     database.exec('PRAGMA busy_timeout = 1500');
     return database;
   };
-  // The scheduled check's due-work read runs off the worker's event loop: on a large database it reads most of the DB
-  // and blocked /api/health for minutes at every boot (#7003).
-  const needsReader = new WorkViewNeedsReader({ databasePath, ledgerDir });
   // Scheduled and manual refresh wait while the setup scan uses the worker.
   const setupRunning = () => {
     const state = readSetupState(setupPath);
@@ -524,8 +520,10 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
   return new AutoRefreshWorker({
     dir: ledgerDir,
     openDatabase,
-    readNeeds: ({ now, localDeviceId }) => needsReader.read(now, localDeviceId),
-    closeReadNeeds: () => needsReader.close(),
+    // readNeeds off the HTTP event loop (#7003): on a multi-GiB database the scheduled check's refreshNeeds walk
+    // blocks the worker for minutes, /api/health times out, and the wedged-worker reclaim restarts the worker
+    // into the same walk. A reader that cannot start falls back to the synchronous read inside the worker.
+    readNeedsOffThread: () => readNeedsOffThread({ databasePath: DB_PATH, dir: ledgerDir, localDeviceId: localDeviceId() }),
     setupRunning,
     checkMs: refreshIntervalMs(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_REFRESH_INTERVAL_MIN),
     enabled: () => !setupRunning()
@@ -647,7 +645,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // A test or demo with its own ledger never starts an agent unless it passes one in.
     this.autoRefresh = options.autoRefresh === undefined
       ? (options.ledgerDir === undefined && ledgerDir ? defaultAutoRefresh(ledgerDir, options.settingsPath, options.setupStatePath,
-        () => this.setupIsActive(), () => this.getLocalDeviceId(), body => this.recordRouterFocus(body), this.databasePath) : null)
+        () => this.setupIsActive(), () => this.getLocalDeviceId(), body => this.recordRouterFocus(body)) : null)
       : options.autoRefresh;
     this.autoRefresh?.start();
     this.appendWorkStateEntry = options.appendWorkStateEntry ?? null;

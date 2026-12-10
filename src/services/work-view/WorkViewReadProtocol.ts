@@ -40,13 +40,6 @@ export interface WorkViewReadRequest {
   localDeviceId: string;
   kind?: 'view' | 'rules';
 }
-/** The refresh scheduler's due-work read, kept off the HTTP thread like a projection read. */
-export interface WorkViewNeedsReadRequest {
-  id: number;
-  kind: 'refresh-needs';
-  now: number;
-  localDeviceId: string;
-}
 export type WorkViewReaderMessage = WorkViewReadRequest | { kind: 'invalidate-activity'; workState?: boolean };
 
 export interface WorkViewRulesReadResult {
@@ -74,19 +67,3 @@ export interface WorkViewReadErrorReply {
 }
 
 export type WorkViewReadResponse = WorkViewReadStarted | WorkViewReadReply | WorkViewReadErrorReply;
-
-export interface WorkViewNeedsReadReply {
-  id: number;
-  ok: true;
-  needs: import('./request-groups.mjs').RefreshNeeds;
-  timing?: WorkViewReadTiming;
-}
-
-export interface WorkViewNeedsReadErrorReply {
-  id: number;
-  ok: false;
-  error: { name: string; message: string };
-  timing?: WorkViewReadTiming;
-}
-
-export type WorkViewNeedsReadResponse = WorkViewNeedsReadReply | WorkViewNeedsReadErrorReply;

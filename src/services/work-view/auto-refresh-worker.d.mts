@@ -42,14 +42,14 @@ export class AutoRefreshWorker {
     checkMs?: number;
     now?: () => number;
     log?: (level: 'info' | 'warn', message: string, data?: Record<string, unknown>) => void;
+    /** Reads what is due in a worker thread (refresh-needs-reader.mjs, #7003) so a multi-GiB database cannot block
+     *  the worker's event loop; null keeps the synchronous read. A spawn failure (code REFRESH_NEEDS_SPAWN_FAILED)
+     *  falls back to the synchronous read; any other rejection counts like a failed run. */
+    readNeedsOffThread?: () => Promise<RefreshNeeds>;
     /** The worker's sync device id ('' when cloud sync never started), so my-focus rows replay in its order. */
     localDeviceId: () => string;
     /** Jev labels for open work-state items (work-state-labels.mjs); null when the install has no Jev. */
     labelWorkState?: (() => Promise<LabelRunResult | null>) | null;
-    /** Reads what is due off the worker's event loop (WorkViewNeedsReader); absent reads on this thread. */
-    readNeeds?: ((input: { dir: string; now: number; localDeviceId: string }) => RefreshNeeds | Promise<RefreshNeeds>) | null;
-    /** Stops that off-thread reader when this scheduler closes. */
-    closeReadNeeds?: (() => void | Promise<void>) | null;
   });
   /** Starts a labeling run unless one is going; the promise never rejects. Null without labelWorkState. */
   labelInBackground(): Promise<LabelRunResult | null> | null;
@@ -60,6 +60,7 @@ export class AutoRefreshWorker {
   repairInterrupted(): void;
   start(): void;
   close(): void;
-  check(): Promise<'closed' | 'disabled' | 'running' | 'backing-off' | 'idle' | RefreshJobOutcome['state']>;
+  /** 'superseded': a Refresh now that finished while this check's (minutes-long, #7003) read was in flight already ran what was due. */
+  check(): Promise<'closed' | 'disabled' | 'running' | 'reading' | 'backing-off' | 'idle' | 'superseded' | RefreshJobOutcome['state']>;
   runNow(options: { reason: string }): Promise<'closed' | 'setup-running' | 'running' | 'idle' | RefreshJobOutcome['state']>;
 }
