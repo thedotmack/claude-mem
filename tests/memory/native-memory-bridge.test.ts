@@ -252,7 +252,13 @@ const result=saveMemory(manager,'p',{text:'note',metadata:{sourceFingerprint:'sh
     db.exec('BEGIN IMMEDIATE');
     const existing = db.query('INSERT INTO observations (title, project, metadata) VALUES (?, ?, ?)')
       .run('existing note', 'p', JSON.stringify({sourceFingerprint:'shared-race-fingerprint'}));
-    const child = Bun.spawn([process.execPath, worker], { stdout: 'pipe', stderr: 'pipe' });
+    // saveMemory reads the redaction settings; give the child its own data dir
+    // with a settings file, so it never creates one in the real home (and
+    // never prints that it did) on a fresh machine such as CI.
+    writeFileSync(path.join(root, 'settings.json'), '{}');
+    const child = Bun.spawn([process.execPath, worker], {
+      stdout: 'pipe', stderr: 'pipe', env: { ...process.env, CLAUDE_MEM_DATA_DIR: root },
+    });
     let committed = false;
     try {
       const reader = child.stdout.getReader();
