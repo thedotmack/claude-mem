@@ -83,25 +83,21 @@ import {
 } from '../install/claude-code-version.js';
 import {
   currentLauncherHostEnvironment,
-  describeLauncherImagePolicyBlock,
   findExecutableOnPath,
-  LAUNCHER_IMAGE_POLICY_EXPLANATION,
   launcherFileEmbedsBundle,
-  launcherProbeBlockedByImagePolicy,
   pathEntryDirectory,
   probeLauncherVersion,
-  readLauncherOsBlockedMarker,
   resolveLauncherBinaryPath,
   verifyLauncherSignature,
   type LauncherCodesignRunner,
   type LauncherHostEnvironment,
-  type LauncherVersionProbeRunner,
 } from '../../launcher/install-launcher.js';
 import {
   bunVersionHonoursMacosSignatureFix,
   MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN,
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
+import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
 
 type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -596,8 +592,7 @@ function realPathOrNull(path: string): string | null {
  * prints, and one timed `--version` round trip. Hooks call `claude-mem` in exec
  * form, so a missing launcher surfaces in Claude Code as
  * `Executable not found in $PATH: "claude-mem"` on every hook. Required: a
- * missing launcher, a launcher macOS killed for its signature, a Windows
- * code-integrity policy blocking the launcher (Smart App Control, #7060), or a
+ * missing launcher, a launcher macOS killed for its signature, or a
  * `claude-mem` on PATH that is not the launcher fails doctor. An older protocol
  * only warns, because the SessionStart self-heal (ensure-launcher.cjs) replaces
  * it on the next startup.
@@ -619,53 +614,41 @@ export function hookLauncherCheck(
   runningCliPath: string | undefined = process.argv[1],
   verifySignature: LauncherCodesignRunner = verifyLauncherSignature,
   bunVersion: string | null = null,
-  probeLauncher: LauncherVersionProbeRunner = probeLauncherVersion,
+  launcherMode: () => 'node' | 'compiled' = readLauncherMode,
 ): CheckResult {
   const name = 'Hook launcher';
   const reinstallHint = 'run `npx claude-mem install`';
+  let activeLauncherMode: 'node' | 'compiled' = 'compiled';
+  try {
+    activeLauncherMode = launcherMode();
+  } catch {
+    // An unreadable launcher setting does not answer this row; keep checking
+    // the launcher itself.
+  }
+  if (activeLauncherMode === 'node') {
+    return {
+      name,
+      status: 'ok',
+      detail: 'hooks run through the Node launcher (CLAUDE_MEM_LAUNCHER=node or a Windows App Control fallback); the compiled launcher is not used',
+      required: true,
+    };
+  }
   const searchPath = pathWithoutRunningCli(host.environmentVariables.PATH ?? '', host.platform, runningCliPath);
   const launcherOnPath = findExecutableOnPath('claude-mem', searchPath, host.platform);
   if (!launcherOnPath) {
     const placedBinaryPath = resolveLauncherBinaryPath(host);
-    if (!existsSync(placedBinaryPath)) {
-      const osBlockedMarker = readLauncherOsBlockedMarker(host);
-      if (osBlockedMarker !== null) {
-        return {
-          name,
-          status: 'fail',
-          detail: `claude-mem not on PATH — recorded ${osBlockedMarker.blockedAt}: ${describeLauncherImagePolicyBlock({ failure: osBlockedMarker.reason })}; the installer placed nothing. ${LAUNCHER_IMAGE_POLICY_EXPLANATION} \`npx claude-mem install\` retries the placement.`,
-          required: true,
-        };
-      }
-      return {
-        name,
-        status: 'fail',
-        detail: `claude-mem not on PATH — hooks fail with 'Executable not found in $PATH: "claude-mem"'; ${reinstallHint}`,
-        required: true,
-      };
-    }
     return {
       name,
       status: 'fail',
-      detail: `installed at ${placedBinaryPath} but its directory is not on PATH — open a new terminal, or ${reinstallHint}`,
+      detail: existsSync(placedBinaryPath)
+        ? `installed at ${placedBinaryPath} but its directory is not on PATH — open a new terminal, or ${reinstallHint}`
+        : `claude-mem not on PATH — hooks fail with 'Executable not found in $PATH: "claude-mem"'; ${reinstallHint}`,
       required: true,
     };
   }
   const probeStartedAt = performance.now();
-  const versionProbe = probeLauncher(launcherOnPath);
-  const { protocol: printedProtocol, failure: probeFailure, signal } = versionProbe;
+  const { protocol: printedProtocol, failure: probeFailure, signal } = probeLauncherVersion(launcherOnPath);
   const roundTripMilliseconds = Math.round(performance.now() - probeStartedAt);
-  if (printedProtocol === null && launcherProbeBlockedByImagePolicy(versionProbe)) {
-    // Windows refuses the image outright, so no protocol can ever come back;
-    // the SessionStart self-heal removes the blocked copy (os-blocked in
-    // install-launcher.ts), and no install can place one the policy accepts.
-    return {
-      name,
-      status: 'fail',
-      detail: `${launcherOnPath} is the hook launcher, but ${describeLauncherImagePolicyBlock(versionProbe)}. ${LAUNCHER_IMAGE_POLICY_EXPLANATION} The SessionStart self-heal removes the blocked copy on the next startup.`,
-      required: true,
-    };
-  }
   // Only a file that is our launcher is verified: one that answered, or one a
   // signal killed that embeds the launcher bundle (install-launcher.ts
   // inspectExistingLauncherBinary uses the same rule to rebuild it).

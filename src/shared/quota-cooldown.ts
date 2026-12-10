@@ -41,7 +41,7 @@ import { createHash, randomUUID } from 'crypto';
 import { dirname, join } from 'path';
 import { paths } from './paths.js';
 import { logger } from '../utils/logger.js';
-import { resolveConfigDirProfileKey } from './EnvManager.js';
+import { resolveClaudeCredentialIdentity, resolveConfigDirProfileKey, type ClaudeCredentialIdentity } from './EnvManager.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import {
   clearObserverQuotaCooldown,
@@ -95,6 +95,8 @@ interface PersistedQuotaCooldown {
   armedAtMs: number;
   cause?: 'auth';
   auth?: ClaudeCredential;
+  /** 'claude' only: non-reversible identity of the credential that armed it. */
+  credentialKey?: string;
   reason?: ObserverQuotaReason;
 }
 
@@ -124,6 +126,19 @@ export function setClaudeProfileResolverForTesting(resolver: (() => string) | nu
 /** The Claude account a caller's context selects, else the worker-wide one. */
 function claudeProfileOf(scopeContext?: ProviderScopeContext): string {
   return scopeContext?.claudeProfile ?? resolveClaudeProfile();
+}
+
+/**
+ * The credential identity a stored 'claude' hold should match: the primary
+ * credential for a hold tagged with one, or both configured credentials for an
+ * untagged hold (armed when primary and fallback were both spent), so a change
+ * to either drops it.
+ */
+function claudeCredentialKeyFor(primaryAuth?: string): string {
+  const identity: ClaudeCredentialIdentity = resolveClaudeCredentialIdentity();
+  return primaryAuth === undefined && identity.fallbackKey
+    ? `${identity.key}+${identity.fallbackKey}`
+    : identity.key;
 }
 
 let defaultProviderScopeResolver: ProviderScopeResolver | null = null;
@@ -251,10 +266,26 @@ function roomForScopedCooldown(provider: QuotaProvider, newKey: string, nowMs: n
 }
 
 export function cooldownAppliesToCurrentAccount(
-  cooldown: { provider: string; profile?: string; scope?: string; endpointScope?: string; accountScoped?: boolean },
+  cooldown: {
+    provider: string;
+    profile?: string;
+    scope?: string;
+    endpointScope?: string;
+    accountScoped?: boolean;
+    auth?: string;
+    credentialKey?: string;
+  },
   scopeContext?: ProviderScopeContext,
 ): boolean {
   if (cooldown.provider === 'claude') {
+    // A credential swapped in ~/.claude-mem/.env is another account, even when
+    // the config dir is the same: a hold armed on the old one must not pause
+    // it until that credential's timer expires. Legacy holds without an
+    // identity keep the profile-only behavior.
+    if (cooldown.credentialKey !== undefined
+      && cooldown.credentialKey !== claudeCredentialKeyFor(cooldown.auth)) {
+      return false;
+    }
     // A per-account hold asked about without naming an account (the
     // session-start notice, the health mirror): a seat is paused, so it shows.
     if (cooldown.accountScoped && scopeContext?.claudeProfile === undefined) return true;
@@ -318,6 +349,7 @@ function hydrateFromDisk(filePath: string = defaultCooldownFilePath()): void {
         ...(entry.endpointScope ? { endpointScope: entry.endpointScope } : {}),
         ...(entry.cause === 'auth' ? { cause: 'auth' as const } : {}),
         ...(entry.auth === 'api-key' || entry.auth === 'subscription' ? { auth: entry.auth } : {}),
+        ...(entry.credentialKey ? { credentialKey: entry.credentialKey } : {}),
         ...(entry.reason ? { reason: entry.reason } : {}),
         armedAtMs: entry.armedAtMs,
         // Never restored: the process that could have held this is gone.
@@ -354,6 +386,7 @@ function persistToDisk(filePath: string = defaultCooldownFilePath()): void {
         armedAtMs: state.armedAtMs,
         ...(state.cause ? { cause: state.cause } : {}),
         ...(state.auth ? { auth: state.auth } : {}),
+        ...(state.credentialKey ? { credentialKey: state.credentialKey } : {}),
         ...(state.reason ? { reason: state.reason } : {}),
       }));
     if (rows.length === 0) {
@@ -468,6 +501,12 @@ export interface QuotaCooldownState {
    * when a quota-fallback run was refused too: both are spent.
    */
   auth?: ClaudeCredential;
+  /**
+   * 'claude' only: non-reversible identity of the credential that armed the
+   * hold. Switching the credential in ~/.claude-mem/.env drops it on the next
+   * admission (cooldownAppliesToCurrentAccount). Absent on legacy ledgers.
+   */
+  credentialKey?: string;
   /** Structured facts for the SessionStart notice, independent of log wording. */
   reason?: ObserverQuotaReason;
   /**
@@ -579,6 +618,7 @@ function armCooldown(
     ...rest,
     message: sanitizeCooldownMessage(message),
     ...(armed.provider === 'claude' ? { profile: profile ?? claudeProfileOf(scopeContext) } : {}),
+    ...(armed.provider === 'claude' ? { credentialKey: claudeCredentialKeyFor(armed.auth) } : {}),
     ...(armed.provider === 'claude' && scopeContext?.claudeProfile !== undefined ? { accountScoped: true as const } : {}),
     ...(scope ? { scope } : {}),
     ...(scope && resolvedScope?.endpointScope ? { endpointScope: resolvedScope.endpointScope } : {}),
@@ -923,6 +963,7 @@ export function syncObserverHealthQuotaCooldown(
         ...(state.accountScoped ? { accountScoped: true } : {}),
         ...(state.scope ? { scope: state.scope } : {}),
         ...(state.endpointScope ? { endpointScope: state.endpointScope } : {}),
+        ...(state.credentialKey ? { credentialKey: state.credentialKey } : {}),
         armedAt: state.armedAtMs,
         until,
         ...(state.auth ? { auth: state.auth } : {}),
@@ -951,6 +992,7 @@ export function syncObserverHealthQuotaCooldown(
       ...(latest.accountScoped ? { accountScoped: true } : {}),
       ...(latest.scope ? { scope: latest.scope } : {}),
       ...(latest.endpointScope ? { endpointScope: latest.endpointScope } : {}),
+      ...(latest.credentialKey ? { credentialKey: latest.credentialKey } : {}),
       ...(sessionScopedHolds.length > 0 ? { sessionScopedHolds } : {}),
       armedAt: latest.armedAtMs,
       until: latestUntil,

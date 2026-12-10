@@ -62,6 +62,7 @@ const SECRET_SETTING_KEYS = new Set<string>([
   'CLAUDE_MEM_GROK_BOT_WEBHOOK_SECRET',
   'CLAUDE_MEM_GROK_BOT_WEBHOOK_URL',
   'CLAUDE_MEM_NOTION_TOKEN',
+  'CLAUDE_MEM_HINDSIGHT_API_KEY',
   // Contact details, not credentials, but this GET answers any localhost page.
   // The viewer never shows them, and HTTP cannot write them.
   'CLAUDE_MEM_ONLINE_SIGNUP_EMAIL',
@@ -227,7 +228,10 @@ export function isForeignBrowserRead(req: Pick<Request, 'headers'>, isOwnOrigin?
 
 // The worker's Host middleware runs before routes. A TLS terminator can forward
 // over HTTP or change Host, so also recognize the configured public viewer URL.
-function isSettingsViewerOrigin(req: Request, origin: string, publicUrl: string): boolean {
+// Shared by every viewer read that refuses a foreign page (the SSE stream,
+// logs, Chroma status): the viewer's own page (loopback, LAN, or the published
+// URL) passes, any other page does not.
+export function isOwnViewerOrigin(req: Request, origin: string, publicUrl: string): boolean {
   const site = req.get('sec-fetch-site');
   if (site && site !== 'same-origin') return false;
   if (!URL.canParse(origin)) return false;
@@ -275,6 +279,14 @@ export class SettingsRoutes extends BaseRouteHandler {
   }
 
   private handleGetSettings = this.wrapHandler((req: Request, res: Response): void => {
+    // Read guard, same rule as /api/settings/metadata: a page other than the
+    // viewer's own must not read the settings document, even masked. CORS
+    // admits any http://localhost:* page, so without this a co-resident dev
+    // server (or an npm postinstall's page) reads the worker's config.
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Settings are only available to the worker\'s own viewer' });
+      return;
+    }
     const settingsPath = paths.settings();
     ensureSettingsDocument(settingsPath, SettingsDefaultsManager.defaultsForSettingsPath(settingsPath));
     const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
@@ -283,7 +295,7 @@ export class SettingsRoutes extends BaseRouteHandler {
 
   private handleGetSettingsMetadata = this.wrapHandler((req: Request, res: Response): void => {
     res.set('Cache-Control', 'no-store');
-    if (isForeignBrowserRead(req, origin => isSettingsViewerOrigin(req, origin, this.publicViewerUrl))) {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
       res.status(403).json({ error: "Settings metadata is only available to the worker's own viewer" });
       return;
     }

@@ -333,6 +333,12 @@ export function observerHealthWarning(forHuman: boolean = false): string {
         profile: hold.profile ?? mirrored.profile,
         accountScoped: hold.accountScoped ?? mirrored.accountScoped,
         scope: hold.scope ?? mirrored.scope,
+        // A hold that carries its own credential identity is checked against
+        // its own auth only; borrowing the latest hold's auth would compare it
+        // against another hold's key. Only a legacy hold borrows both.
+        ...(hold.credentialKey !== undefined
+          ? { auth: hold.auth, credentialKey: hold.credentialKey }
+          : { auth: hold.auth ?? mirrored.auth, credentialKey: mirrored.credentialKey }),
       })) } }
     : mirrored;
   let notice: string | null = null;

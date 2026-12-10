@@ -17,6 +17,7 @@ import { updateCursorContextForProject } from '../../integrations/CursorHooksIns
 import { updateGrokContextForProject } from '../../integrations/GrokBuildRules.js';
 import { notifyTelegram } from '../../integrations/TelegramNotifier.js';
 import { notifyNotion } from '../../integrations/NotionExporter.js';
+import { notifyHindsight } from '../../integrations/HindsightExporter.js';
 import { notifyGrokBotAwareness } from '../../integrations/GrokBotAwarenessPusher.js';
 import { notifyGrokBotBrainbeat } from '../../integrations/GrokBotBrainbeat.js';
 import { notifyGrokBotIndex } from '../../integrations/GrokBotIndexWriter.js';
@@ -1410,6 +1411,16 @@ export async function processAgentResponse(
   // Optional Notion export (off unless CLAUDE_MEM_NOTION_ENABLED). Queues and
   // returns; the upserts run in the background and never fail capture.
   notifyNotion({
+    observations: fresh.observations,
+    observationIds: fresh.observationIds,
+    project: context.project,
+    memorySessionId: registeredMemorySessionId,
+    createdAtEpoch: result.createdAtEpoch,
+  });
+
+  // Optional Hindsight export (off unless CLAUDE_MEM_HINDSIGHT_ENABLED). Queues
+  // and returns; the retains run in the background and never fail capture.
+  notifyHindsight({
     observations: fresh.observations,
     observationIds: fresh.observationIds,
     project: context.project,

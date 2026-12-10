@@ -3269,8 +3269,6 @@ function placeHookLauncherOnPath(pluginRoot: string, summary: InstallSummary): s
     } else if (ensureResult.status === 'bun-not-found') {
       warnHookLauncher(new Error('Bun not found, the claude-mem launcher was not compiled'));
       return 'claude-mem launcher not placed (Bun not found)';
-    } else if (ensureResult.status === 'os-blocked') {
-      return 'claude-mem launcher not placed (Windows code-integrity policy blocked it; see warnings below)';
     }
     return launcherStatusLines.join('\n  ');
   } catch (error: unknown) {

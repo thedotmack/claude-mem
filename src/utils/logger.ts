@@ -1,7 +1,7 @@
 
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, statSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
-import { paths } from '../shared/paths.js';
+import { ensurePrivateDir, paths } from '../shared/paths.js';
 import { emitDiagnostic } from '../shared/hook-io.js';
 import { readJsonFileWithBom } from '../shared/atomic-json.js';
 import { settingsTarget } from '../shared/settings-document.js';
@@ -46,6 +46,7 @@ export type Component =
   | 'HTTP'
   | 'IMPORT'
   | 'INGEST'
+  | 'HINDSIGHT'
   | 'NOTION'
   | 'OAUTH'
   | 'OMP'
@@ -150,8 +151,11 @@ class Logger {
     try {
       const logsDir = paths.logsDir();
 
+      // Logs hold absolute paths and captured tool output, so the directory is
+      // created owner-only like the data directory (ensurePrivateDir). On
+      // Windows this is just the mkdir; the profile ACL bounds the folder.
       if (!existsSync(logsDir)) {
-        mkdirSync(logsDir, { recursive: true });
+        ensurePrivateDir(logsDir);
       }
 
       this.logFilePath = join(logsDir, `claude-mem-${date}.log`);
