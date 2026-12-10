@@ -9,7 +9,9 @@ import {
   buildIsolatedEnvWithFreshOAuth,
   getAuthMethodDescription,
   resolveConfigDirProfileKey,
+  resolveSessionConfigDirProfileKey,
 } from '../../shared/EnvManager.js';
+import { sessionObserverConfigDir } from '../../shared/observer-account.js';
 import { findClaudeExecutable } from '../../shared/find-claude-executable.js';
 import type { ActiveSession, PendingMessageWithId, SDKUserMessage } from '../worker-types.js';
 import { extendObservationPrompt } from './observation-batch.js';
@@ -610,9 +612,13 @@ export class ClaudeProvider {
     let turnUsage: ReturnType<typeof collectClaudeTurnUsage> | undefined;
     try {
       session.unusableClaudeLoginReason = null;
+      // #6996: with the opt-in on, this session's own account fixes the SDK
+      // child's env for its whole life, just as the worker-wide profile did.
+      const sessionConfigDir = sessionObserverConfigDir(session);
       const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
         standIn: session.claudeAuthOverride ?? undefined,
         onUnusableLogin: reason => { session.unusableClaudeLoginReason = reason; },
+        ...(sessionConfigDir !== undefined ? { sessionConfigDir } : {}),
       }));
       session.observerAuth = observerCredentialOf(isolatedEnv);
       turnUsage = collectClaudeTurnUsage(observerCallRecorder(() => this.dbManager.getSessionStore().db, {
@@ -628,7 +634,9 @@ export class ClaudeProvider {
       // its OAuth identity) is fixed at spawn, even if the setting changes
       // while it runs. Quota snapshots are tagged with it and checked against
       // it, and a refusal it hits arms the breaker under it.
-      const observerProfile = resolveConfigDirProfileKey();
+      const observerProfile = sessionConfigDir !== undefined
+        ? resolveSessionConfigDirProfileKey(sessionConfigDir)
+        : resolveConfigDirProfileKey();
       session.observerProfile = observerProfile;
 
       logger.info('SDK', 'Starting SDK query', {
@@ -1298,6 +1306,8 @@ export class ClaudeProvider {
       thinkingStripped?: boolean;
       /** The session's quota-fallback credential (ActiveSession.claudeAuthOverride). */
       standIn?: ClaudeCredential;
+      /** The session's own observer account (#6996), when the opt-in is on. */
+      sessionConfigDir?: string | null;
       /**
        * Stream partial messages (`includePartialMessages: true`) so condense
        * calls can track thinking tokens and reply text live (#6503). Absent on
@@ -1318,7 +1328,11 @@ export class ClaudeProvider {
     modelId: string,
     claudePath: string,
   ): Promise<{ text: string; stopReason: 'end_turn' | 'max_tokens' } | null> {
-    const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, { standIn: context.standIn }));
+    const isolatedEnv = sanitizeEnv(await buildIsolatedEnvWithFreshOAuth(true, {
+      standIn: context.standIn,
+      ...(Object.prototype.hasOwnProperty.call(context, 'sessionConfigDir')
+        ? { sessionConfigDir: context.sessionConfigDir } : {}),
+    }));
     const turnUsage = context.recordFieldCompressionUsage
       ? collectClaudeTurnUsage(observerCallRecorder(() => this.dbManager.getSessionStore().db, {
         sessionDbId: context.sessionDbId, provider: 'claude',
@@ -1513,6 +1527,7 @@ export class ClaudeProvider {
         signals: [signal, session.abortController.signal],
         thinkingStripped: session.observerThinkingStripped,
         standIn: session.claudeAuthOverride ?? undefined,
+        sessionConfigDir: sessionObserverConfigDir(session),
         includePartialMessages: true,
         recordFieldCompressionUsage: true,
         streamBudgets: {

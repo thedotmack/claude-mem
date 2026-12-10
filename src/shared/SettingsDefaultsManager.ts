@@ -9,7 +9,7 @@ import { parseJsonWithBom, stripUtf8Bom, writeJsonFileAtomic } from './atomic-js
 import { isOpenRouterApiUrl } from './openrouter-base-url.js';
 import { settingsTarget, withoutStaleRootCopies } from './settings-document.js';
 import { expandHome } from './expand-home.js';
-import { getDefaultServerPort, getDefaultWorkerPort } from './install-port.js';
+import { getDefaultServerPort, getDefaultWorkerPort, parseWorkerPortValue } from './install-port.js';
 
 // A fresh settings.json is seeded with EVERY default (see loadFromFile), and
 // persisted values then win over DEFAULTS. So any install created after the
@@ -281,6 +281,8 @@ export interface SettingsDefaults {
   CLAUDE_MEM_PROVIDER: string;
   CLAUDE_MEM_PROVIDER_BY_SOURCE: string;          // JSON object mapping a platform source to a provider, e.g. {"codex":"codex"}; empty = off, global provider for every source
   CLAUDE_MEM_OBSERVER_ENABLED: string;
+  /** 'session' bills each observed session to its own CLAUDE_CONFIG_DIR account; '' keeps one worker-wide account. */
+  CLAUDE_MEM_OBSERVER_ACCOUNT: string;
   CLAUDE_MEM_REVIEW_STACK_IMAGE_PREVIEWS: string;
   CLAUDE_MEM_MEDIA_CAPTURE_ENABLED: string;
   CLAUDE_MEM_MEDIA_INFERENCE_ENABLED: string;
@@ -646,6 +648,7 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_PROVIDER: 'claude',
     CLAUDE_MEM_PROVIDER_BY_SOURCE: '',
     CLAUDE_MEM_OBSERVER_ENABLED: 'true',  // 'false' disables new observation and session-summary capture calls
+    CLAUDE_MEM_OBSERVER_ACCOUNT: '', // '' = one worker-wide Claude account; 'session' = each session's own CLAUDE_CONFIG_DIR account
     // Image capture is on: the viewer's "Keep images" switch turns it off.
     // No total local cap, by the owner's call (2026-11-05): each image is
     // bounded (MEDIA_LIMITS in media-contract.ts: 3 MiB canonical, 256 KiB
@@ -992,10 +995,10 @@ export class SettingsDefaultsManager {
   static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
     const defaults = { ...this.DEFAULTS };
     const dataDir = dirname(settingsPath);
-    const workerPort = String(getDefaultWorkerPort(dataDir));
+    const workerPort = String(parseWorkerPortValue(process.env.CLAUDE_MEM_WORKER_PORT) ?? getDefaultWorkerPort(dataDir));
     const serverPort = process.env.CLAUDE_MEM_SERVER_PORT ?? String(getDefaultServerPort(dataDir));
     defaults.CLAUDE_MEM_WORKER_PORT = workerPort;
-    defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${process.env.CLAUDE_MEM_WORKER_PORT ?? workerPort}`;
+    defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${workerPort}`;
     defaults.CLAUDE_MEM_SERVER_URL = `http://127.0.0.1:${serverPort}`;
     defaults.CLAUDE_MEM_SERVER_BETA_URL = `http://127.0.0.1:${serverPort}`;
     return defaults;

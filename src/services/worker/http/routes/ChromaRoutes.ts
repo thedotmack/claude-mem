@@ -6,7 +6,7 @@ import { logger } from '../../../../utils/logger.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 import type { ChromaStatus } from '../../../../shared/chroma-status.js';
-import { isForeignBrowserRead, isSettingsViewerOrigin } from './SettingsRoutes.js';
+import { isForeignBrowserRead, isOwnViewerOrigin } from './SettingsRoutes.js';
 
 export class ChromaRoutes extends BaseRouteHandler {
   constructor(private readonly publicViewerUrl = '') {
@@ -21,7 +21,7 @@ export class ChromaRoutes extends BaseRouteHandler {
     // Read guard like the other worker reads: a foreign page must not read the
     // Chroma status, and `?deep=1` would otherwise let it trigger the upstream
     // semantic-search probe at will (an amplification vector).
-    if (isForeignBrowserRead(req, origin => isSettingsViewerOrigin(req, origin, this.publicViewerUrl))) {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
       res.status(403).json({ error: 'Chroma status is only available to the worker\'s own viewer' });
       return;
     }

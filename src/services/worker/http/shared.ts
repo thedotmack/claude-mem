@@ -27,6 +27,7 @@ import type { SpooledDeliverablesPayload } from '../../../shared/hook-spool.js';
 import { admitDeliverableReviews, safeReviewBucketPath } from '../../work-view/automatic-deliverable-reviews.js';
 import { isPrivatePrompt } from '../../../shared/deliverables-transcript.js';
 import { isExpiredObserverEvent } from '../../../shared/observer-work-policy.js';
+import { normalizeSessionObserverConfigDir, observerUsesSessionAccount } from '../../../shared/observer-account.js';
 
 export interface IngestContext {
   sessionManager: SessionManager;
@@ -126,6 +127,8 @@ export interface ObservationPayload {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** Per-session observer account (#6996); only honored with the opt-in on. */
+  observerClaudeConfigDir?: string | null;
   mediaEventIdentity?: MediaEventIdentity;
   /**
    * Receipt join keys (frozen 2026-09-06). Both nullable and both pass-through:
@@ -399,6 +402,13 @@ export async function ingestObservation(payload: ObservationPayload, handoff: In
   if (payload.enqueuedAtEpochMs !== undefined && isExpiredObserverEvent(payload.enqueuedAtEpochMs)) {
     return { ok: true, status: 'skipped', reason: 'expired_live_capture' };
   }
+  if (observerUsesSessionAccount(settings)) {
+    const observerClaudeConfigDir = normalizeSessionObserverConfigDir(payload.observerClaudeConfigDir);
+    if (observerClaudeConfigDir !== undefined) {
+      sessionManager.setObserverClaudeConfigDir(sessionDbId, observerClaudeConfigDir);
+    }
+  }
+
   const queuedMessageId = sessionManager.queueObservation(sessionDbId, {
     tool_name: payload.toolName,
     tool_input: cleanedToolInput,
@@ -453,6 +463,8 @@ export interface SummarizePayload {
   agentId?: string;
   observedModel?: string;
   observedBilling?: string;
+  /** Per-session observer account (#6996); only honored with the opt-in on. */
+  observerClaudeConfigDir?: string | null;
   /** The checkout, from hosts that cannot check exclusions themselves. */
   cwd?: string;
   /** When the hook saw the Stop (hook spool entries only); see ObservationPayload. */
@@ -538,6 +550,12 @@ export async function ingestSummarize(
     : payload.lastAssistantMessage;
   if (payload.enqueuedAtEpochMs !== undefined && isExpiredObserverEvent(payload.enqueuedAtEpochMs)) {
     return { status: 'skipped', reason: 'expired_live_capture' };
+  }
+  if (observerUsesSessionAccount(settings)) {
+    const observerClaudeConfigDir = normalizeSessionObserverConfigDir(payload.observerClaudeConfigDir);
+    if (observerClaudeConfigDir !== undefined) {
+      sessionManager.setObserverClaudeConfigDir(sessionDbId, observerClaudeConfigDir);
+    }
   }
   const queuedMessageId = sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage, promptNumber, payload.enqueuedAtEpochMs, payload.cwd);
   if (queuedMessageId === 0) return { status: 'skipped', reason: 'live_buffer_limit' };

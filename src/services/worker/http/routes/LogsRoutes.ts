@@ -5,7 +5,7 @@ import { join } from 'path';
 import { logger } from '../../../../utils/logger.js';
 import { paths } from '../../../../shared/paths.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
-import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isSettingsViewerOrigin } from './SettingsRoutes.js';
+import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 
 export function readLastLines(filePath: string, lineCount: number): { lines: string; totalEstimate: number } {
   const fd = openSync(filePath, 'r');
@@ -91,7 +91,7 @@ export class LogsRoutes extends BaseRouteHandler {
     // Read guard, like the other worker reads: a page other than the viewer's
     // own must not read the log file (absolute path + content). CORS admits any
     // http://localhost:* page, so without this a co-resident page reads both.
-    if (isForeignBrowserRead(req, origin => isSettingsViewerOrigin(req, origin, this.publicViewerUrl))) {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
       res.status(403).json({ error: 'Logs are only available to the worker\'s own viewer' });
       return;
     }
