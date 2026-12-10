@@ -295,16 +295,9 @@ async function readBodyText(chunks: AsyncIterable<Uint8Array>, maxBytes: number)
     const part = chunk.byteLength > remainingBytes ? chunk.subarray(0, remainingBytes) : chunk;
     bytesRead += part.byteLength;
     text += decoder.decode(part, { stream: true });
-    if (bytesRead >= maxBytes) {
-      // We are discarding the rest of the body, so a multibyte character split
-      // at the cut is expected; it must not surface as a read error. Only the
-      // success path treats `truncated` as a failure (see sendChatCompletion).
-      try {
-        return { text: text + decoder.decode(), truncated: true };
-      } catch {
-        return { text, truncated: true };
-      }
-    }
+    // Leaving the loop cancels the rest of the body. Only the success path
+    // treats `truncated` as a failure (see sendChatCompletion).
+    if (bytesRead >= maxBytes) return { text: text + decoder.decode(), truncated: true };
   }
   return { text: text + decoder.decode(), truncated: false };
 }
@@ -360,7 +353,10 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
     // than let JSON.parse fail on the truncated tail.
     if (successBodyCapped) {
       request.onBilledFailure?.();
-      throw outputFailure(`${request.label} response body is too large (over ${MAX_SUCCESS_BODY_BYTES} bytes)`);
+      throw outputFailure(
+        `${request.label} response body is too large (over ${MAX_SUCCESS_BODY_BYTES} bytes)`,
+        new Error(`body exceeded ${MAX_SUCCESS_BODY_BYTES} bytes`),
+      );
     }
 
     if (streamThisSend && isStreamingFieldRefusal(opened.status, bodyText)) {
