@@ -227,9 +227,9 @@ export function isForeignBrowserRead(req: Pick<Request, 'headers'>, isOwnOrigin?
 
 // The worker's Host middleware runs before routes. A TLS terminator can forward
 // over HTTP or change Host, so also recognize the configured public viewer URL.
-// Shared with the viewer's SSE read, which refuses a foreign browser page the
-// same way: the viewer's own page (loopback, LAN, or the published URL) passes,
-// any other page does not.
+// Shared by every viewer read that refuses a foreign page (the SSE stream,
+// logs, Chroma status): the viewer's own page (loopback, LAN, or the published
+// URL) passes, any other page does not.
 export function isOwnViewerOrigin(req: Request, origin: string, publicUrl: string): boolean {
   const site = req.get('sec-fetch-site');
   if (site && site !== 'same-origin') return false;
