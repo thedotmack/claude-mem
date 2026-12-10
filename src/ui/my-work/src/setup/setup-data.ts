@@ -529,7 +529,12 @@ export { CMEM_MCP_URL, SETUP_TOOLS, type SetupTool } from './agent-connections'
 export function setupToolsForInstall(install: SetupInstallState | null | undefined): SetupTool[] {
   if (!install?.selection) return SETUP_TOOLS
   const local = install.catalog.agents.filter(agent => install.selection!.agents.includes(agent.id)).map((agent): SetupTool => ({
-    id: agent.id, name: agent.label, kind: 'local', installed: true,
+    id: agent.id, name: agent.label, kind: 'local',
+    // Claude Code is connected only when it is on this computer. Selecting it, or the
+    // fallback that names it when nothing else was detected, is not an installation.
+    installed: agent.id === 'claude-code'
+      ? agent.detected || install.selection!.installClaudeCode
+      : true,
   }))
   return [...local, ...SETUP_TOOLS.filter(tool => tool.kind === 'cloud')]
 }
