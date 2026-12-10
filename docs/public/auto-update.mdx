@@ -138,14 +138,19 @@ It also stays off when you run the worker yourself
 (`CLAUDE_MEM_WORKER_URL` is set), and when claude-mem runs from a source
 checkout.
 
-Run `npx claude-mem doctor` to see whether it is on, and why not.
+Run `npx claude-mem doctor` to see whether it is on, and why not. It also
+shows when the next retry is scheduled.
 
 ## When an update fails
 
 claude-mem leaves you on a working version:
 
 - **Nothing changed yet** (for example, the download failed): your version
-  keeps running. The next daily check tries again.
+  keeps running. The next daily check tries again. If the promoted release file
+  cannot be read because the network is not ready yet, for example right after
+  the computer wakes, claude-mem retries no sooner than 1, 5 and 15 minutes
+  later (after a restart the first retry runs at the first worker tick, up to
+  5 minutes after boot) before it waits for the next daily check.
 - **Some files changed:** claude-mem marks the new version's folder so nothing
   uses it, reinstalls your previous version with that version's own installer,
   and checks that the worker starts on it. A version that failed this way is
