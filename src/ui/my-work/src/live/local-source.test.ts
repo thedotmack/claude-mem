@@ -686,39 +686,50 @@ describe('compact local source', () => {
     } finally { stop?.() }
   })
 
-  it('retains a bounded HTTP fallback while the compact stream is unhealthy', async () => {
-    const original = globalThis.setInterval
+  it('retains the last model without periodic HTTP reads while the compact stream reconnects', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
     const originalNow = performance.now
-    let now = 0
-    performance.now = () => now
-    let age: (() => void) | undefined
-    globalThis.setInterval = ((callback: () => void, milliseconds: number) => {
-      if (milliseconds === 60_000) age = callback
-      return original(() => {}, 1_000_000)
-    }) as typeof setInterval
+    performance.now = () => Date.now()
     let gets = 0
     const { local, streams } = harness(async () => { gets++; return json(overview(SECOND)) })
     const shown: WorkModel[] = []
-    let stop: (() => void) | undefined
-    try { stop = local.subscribeToLiveUpdates((model) => shown.push(model), () => {}) }
-    finally { globalThis.setInterval = original }
+    const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
     try {
       streams[0].emit('work-view-overview', overview())
       streams[0].onerror?.()
-      age?.()
-      await settle()
-      assert.equal(gets, 1)
+      for (let minute = 0; minute < 10; minute++) {
+        t.mock.timers.tick(60_000)
+        await settle()
+      }
+      assert.equal(gets, 0)
+      assert.equal(shown.at(-1)?.requests[0].contentFingerprint, FIRST)
+      streams[0].onopen?.()
+      streams[0].emit('work-view-overview', overview(SECOND))
       assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
-      assert.equal(shown.at(-1)?.connection.isLive, false)
-      now += 60_000
-      age?.()
-      await settle()
-      assert.equal(gets, 1)
-      now += 60_000
-      age?.()
-      await settle()
-      assert.equal(gets, 2)
-    } finally { stop?.(); performance.now = originalNow }
+      assert.equal(shown.at(-1)?.connection.isLive, true)
+    } finally { stop(); performance.now = originalNow }
+  })
+
+  it('reopens a silent connected transport for a fresh snapshot instead of polling', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+    const originalNow = performance.now
+    performance.now = () => Date.now()
+    let gets = 0
+    const { local, streams } = harness(async () => { gets++; return json(overview(SECOND)) })
+    const shown: WorkModel[] = []
+    const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
+    try {
+      streams[0].emit('work-view-overview', overview())
+      t.mock.timers.tick(36_000)
+      assert.equal(streams[0].closed, true)
+      t.mock.timers.tick(1000)
+      assert.equal(streams.length, 2)
+      streams[0].emit('work-view-overview', overview(THIRD))
+      assert.equal(shown.at(-1)?.requests[0].contentFingerprint, FIRST)
+      streams[1].emit('work-view-overview', overview(SECOND))
+      assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
+      assert.equal(gets, 0)
+    } finally { stop(); performance.now = originalNow }
   })
 })
 
@@ -828,7 +839,7 @@ describe('a hidden cloud tab', () => {
     } finally { stop(); clock.restore() }
   })
 
-  it('changes nothing on this computer: the stream stays open and the fallback read still runs', async (t) => {
+  it('keeps local streams independent of page visibility without polling', async (t) => {
     const clock = simulatedClock(t)
     const page = new FakePage()
     const fetched: string[] = []
@@ -843,7 +854,7 @@ describe('a hidden cloud tab', () => {
       await clock.minutes(10)
       assert.equal(streams.length, 1)
       assert.equal(streams[0].closed, false)
-      assert.equal(fetched.length, 5)
+      assert.equal(fetched.length, 0)
     } finally { stop(); clock.restore() }
   })
 })
@@ -1184,6 +1195,51 @@ it('an open rule draft cannot overwrite a change that arrived with a newer cloud
   assert.deepEqual(posts, [])
   await local.saveRuleChange({ ...draft, expectedRuleVersion: ruleVersion(current) })
   assert.deepEqual(posts, [{ revision: SECOND, body: draft }])
+})
+
+it('recovers a failed owner-scoped invalidation on reconnect without polling or accepting old frames', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+  let reads = 0
+  const shown: WorkModel[] = []
+  const { local, streams } = harness(async () => {
+    reads++
+    return reads === 1 ? json({}, 503) : json(overview(SECOND))
+  }, 100, { sharedOwner: 'alice' })
+  const stop = local.subscribeToLiveUpdates(model => shown.push(model), () => {})
+  try {
+    streams[0].emit('work-view-changed', {})
+    await settle()
+    assert.equal(streams[0].closed, true)
+    assert.equal(reads, 1)
+    t.mock.timers.tick(1000)
+    assert.equal(streams.length, 2)
+    streams[0].emit('work-view-changed', {})
+    streams[1].emit('work-view-changed', {})
+    await settle()
+    assert.equal(reads, 2)
+    assert.equal(shown.at(-1)?.requests[0].contentFingerprint, SECOND)
+  } finally { stop() }
+})
+
+it('backs off repeated closed streams and resets after a successful snapshot', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: Date.now() })
+  const { local, streams } = harness(async () => { throw new Error('no HTTP fallback') })
+  const stop = local.subscribeToLiveUpdates(() => {}, () => {})
+  try {
+    const fail = (stream: FakeStream) => { stream.readyState = 2; stream.onerror?.() }
+    fail(streams[0])
+    t.mock.timers.tick(1000)
+    assert.equal(streams.length, 2)
+    fail(streams[1])
+    t.mock.timers.tick(1000)
+    assert.equal(streams.length, 2)
+    t.mock.timers.tick(1000)
+    assert.equal(streams.length, 3)
+    streams[2].emit('work-view-overview', overview())
+    fail(streams[2])
+    t.mock.timers.tick(1000)
+    assert.equal(streams.length, 4)
+  } finally { stop() }
 })
 
 it('shared streams deliver private work only through fresh owner-checked reads and coalesce simultaneous hints', async () => {
