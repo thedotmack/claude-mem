@@ -10,9 +10,6 @@ import type {
   StrategySearchOptions,
   StrategySearchResult,
   ObservationSearchResult,
-  SessionSummarySearchResult,
-  UserPromptSearchResult,
-  SearchOptions,
   SearchResults,
   SearchCategory
 } from './types.js';
@@ -73,17 +70,6 @@ export function assertSearchHasQueryOrFilter(input: SearchRequestInput): void {
   }
 }
 
-/**
- * The subset of the context reader the relevance path needs. Kept structural so
- * the orchestrator does not import the context client, and so corpus builders
- * and tests that never need a reader can construct it without one.
- */
-export interface KeywordSearchReader {
-  searchObservations(query: string | undefined, options: SearchOptions): Promise<ObservationSearchResult[]>;
-  searchSessions(query: string | undefined, options: SearchOptions): Promise<SessionSummarySearchResult[]>;
-  searchUserPrompts(query: string | undefined, options: SearchOptions): Promise<UserPromptSearchResult[]>;
-}
-
 export class SearchOrchestrator {
   private chromaStrategy: ChromaSearchStrategy | null = null;
   private sqliteStrategy: SQLiteSearchStrategy;
@@ -100,13 +86,7 @@ export class SearchOrchestrator {
      * `ignoreDefaultRecencyWindow`.
      */
     private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
-    maxDistance: number = Infinity,
-    /**
-     * Relevance keyword reads run here when present, so a long prompt's FTS /
-     * substring fallback does not block the worker's HTTP event loop. The
-     * fallback for a Chroma error uses the same reader in SearchManager.
-     */
-    private keywordReader: KeywordSearchReader | null = null
+    maxDistance: number = Infinity
   ) {
     this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch);
 
@@ -185,56 +165,6 @@ export class SearchOrchestrator {
   }
 
   /**
-   * The keyword leg. Read through the context reader when the worker has one,
-   * so a pasted long prompt's FTS/substring work never runs on the HTTP event
-   * loop (#7019). Same categories and filters as SQLiteSearchStrategy.
-   */
-  private async searchKeywords(options: StrategySearchOptions): Promise<StrategySearchResult> {
-    if (!this.keywordReader) return await this.sqliteStrategy.search(options);
-
-    const {
-      query,
-      searchType = 'all',
-      obsType,
-      concepts,
-      files,
-      hasToolError,
-      viewerSearch,
-      limit = SEARCH_CONSTANTS.DEFAULT_LIMIT,
-      offset = 0,
-      project,
-      projects,
-      platformSource,
-      dateRange,
-      orderBy = 'date_desc',
-    } = options;
-
-    const searchObservations = isCategoryRequested(searchType, 'observations');
-    const searchSessions = !hasToolError && isCategoryRequested(searchType, 'sessions');
-    const searchPrompts = !hasToolError && isCategoryRequested(searchType, 'prompts');
-    const baseOptions: SearchOptions = {
-      limit, offset, orderBy, project, projects, platformSource, dateRange,
-      ...(viewerSearch && { viewerSearch }),
-    };
-    const observationOptions: SearchOptions = {
-      ...baseOptions, type: obsType as SearchOptions['type'], concepts, files,
-      ...(hasToolError === true ? { hasToolError: true } : {}),
-    };
-
-    const [observations, sessions, prompts] = await Promise.all([
-      searchObservations ? this.keywordReader.searchObservations(query, observationOptions) : [],
-      searchSessions ? this.keywordReader.searchSessions(query, baseOptions) : [],
-      searchPrompts ? this.keywordReader.searchUserPrompts(query, baseOptions) : [],
-    ]);
-
-    return {
-      results: { observations, sessions, prompts },
-      usedChroma: false,
-      strategy: 'sqlite',
-    };
-  }
-
-  /**
    * Relevance order: rank each requested category by reciprocal rank fusion of
    * Chroma's rows and the keyword (FTS5) rows, as the server's hybrid search
    * does. A keyword match counts whether or not Chroma ranked it, so an exact
@@ -263,7 +193,7 @@ export class SearchOrchestrator {
     const dateRange = keywordRecencyWindow && !options.dateRange
       && !options.ignoreDefaultRecencyWindow && this.defaultRecencyWindowMs > 0
       ? { start: Date.now() - this.defaultRecencyWindowMs } : options.dateRange;
-    const keyword = await this.searchKeywords({
+    const keyword = await this.sqliteStrategy.search({
       ...options, dateRange, orderBy: 'relevance', offset: 0,
       limit: Math.max(limit, SEARCH_CONSTANTS.KEYWORD_LEG_CANDIDATES),
     });
