@@ -92,6 +92,22 @@ export function appendWorkStateEntry(
 }
 
 /**
+ * A row whose `fields` blob no longer parses (corrupted or half-written) reads
+ * as empty fields instead of failing the whole list. The row stays in place, so
+ * a later repair still sees it and the rest of the history keeps replaying.
+ */
+function parseWorkStateFields(raw: string, entryId: number): WorkStateFields {
+  try {
+    return JSON.parse(raw) as WorkStateFields;
+  } catch (error) {
+    logger.warn('DB', 'Work state row has unparseable fields; reading it as empty', {
+      entryId,
+    }, error instanceof Error ? error : new Error(String(error)));
+    return {};
+  }
+}
+
+/**
  * Every entry stored under these project keys (and one list, when named), in
  * write order, the order cmem.ai folds in: the write clock, then the writing
  * device, then its rowid there. A row pulled from another device replays where
@@ -124,7 +140,7 @@ export function getWorkStateEntries(
   `);
   try {
     const rows = statement.all(...projects, ...(listName === undefined ? [] : [listName]), localDeviceId) as Array<Omit<WorkStateEntry, 'fields'> & { fields: string }>;
-    return rows.map(row => ({ ...row, fields: JSON.parse(row.fields) as WorkStateFields }));
+    return rows.map(row => ({ ...row, fields: parseWorkStateFields(row.fields, row.id) }));
   } finally {
     statement.finalize();
   }
