@@ -12,6 +12,7 @@ import {
   hookLauncherCheck,
   legacyAliasCheck,
   observerProviderCheck,
+  chromaChecksFromDoctorHealth,
   probeChromaDiagnostics,
   probeWorkerDependencies,
   resolveDoctorOpenAICompatKeys,
@@ -86,6 +87,16 @@ function chromaState(overrides: Record<string, unknown> = {}) {
   };
 }
 
+const lagFixture = {
+  totalBehind: 12,
+  projectCount: 2,
+  projects: [
+    { project: 'maxma', behind: 9, kinds: { observations: 6, prompts: 3 } },
+    { project: 'other', behind: 3, kinds: { summaries: 3 } },
+  ],
+  truncatedProjectCount: 0,
+};
+
 describe('npx doctor Chroma diagnostics', () => {
   beforeEach(() => {
     requestedUrls = [];
@@ -122,6 +133,69 @@ describe('npx doctor Chroma diagnostics', () => {
     const [row] = await probeChromaDiagnostics(WORKER_URL);
 
     expect(row.detail).toContain('3 unexpected exit(s) since the worker started, last by exit code 139');
+  });
+
+  it('renders the lag row from a valid payload without a crash state', () => {
+    const checks = chromaChecksFromDoctorHealth({ chroma: { indexLag: lagFixture } });
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({ name: 'Chroma index lag', status: 'warn', required: false });
+    expect(checks[0].detail).toContain('largest: maxma');
+  });
+
+  it('incoherent lag payload yields no lag row but keeps crash rows', () => {
+    const health = { chroma: { ...chromaState(), indexLag: { totalBehind: 5, projectCount: 3, truncatedProjectCount: 2, projects: [] } } };
+    const checks = chromaChecksFromDoctorHealth(health);
+
+    expect(checks.map(c => c.name)).toEqual(['Chroma child exits']);
+  });
+
+  it('zero-behind listed project or truncated-total mismatch is rejected', () => {
+    const zeroBehind = { ...lagFixture, projects: [{ project: 'p', behind: 0, kinds: {} }] };
+    expect(chromaChecksFromDoctorHealth({ chroma: { indexLag: zeroBehind } })).toEqual([]);
+    const mismatch = { ...lagFixture, truncatedProjectCount: 0, totalBehind: 999 };
+    expect(chromaChecksFromDoctorHealth({ chroma: { indexLag: mismatch } })).toEqual([]);
+  });
+
+  it('no row when indexLag is absent (older worker) or totalBehind is 0', () => {
+    expect(chromaChecksFromDoctorHealth({ chroma: {} })).toEqual([]);
+    const zero = { totalBehind: 0, projectCount: 0, projects: [], truncatedProjectCount: 0 };
+    expect(chromaChecksFromDoctorHealth({ chroma: { indexLag: zero } })).toEqual([]);
+  });
+
+  it('exotic project names are sanitised in the detail', () => {
+    const fx = {
+      totalBehind: 9,
+      projectCount: 1,
+      truncatedProjectCount: 0,
+      projects: [{ project: 'evil\n\x1b[31mname', behind: 9, kinds: { observations: 9 } }],
+    };
+    const checks = chromaChecksFromDoctorHealth({ chroma: { indexLag: fx } });
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0].detail).not.toContain('\n');
+    expect(checks[0].detail).not.toContain('\x1b');
+  });
+
+  it('empty project name renders as (empty)', () => {
+    const fx = {
+      totalBehind: 3,
+      projectCount: 1,
+      truncatedProjectCount: 0,
+      projects: [{ project: '', behind: 3, kinds: { observations: 3 } }],
+    };
+    const checks = chromaChecksFromDoctorHealth({ chroma: { indexLag: fx } });
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0].detail).toContain('(empty)');
+  });
+
+  it('truncation suffix when projects are omitted', () => {
+    const fx = { totalBehind: 20, projectCount: 6, truncatedProjectCount: 4, projects: lagFixture.projects };
+    const checks = chromaChecksFromDoctorHealth({ chroma: { indexLag: fx } });
+
+    expect(checks).toHaveLength(1);
+    expect(checks[0].detail).toContain('+4 more');
   });
 
   it('warns when the prewarm breaker has paused or stopped spawning uvx', async () => {

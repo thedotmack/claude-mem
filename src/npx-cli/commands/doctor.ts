@@ -98,6 +98,7 @@ import {
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
 import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
+import type { ChromaIndexLag, ChromaIndexLagProject, DocKind } from '../../services/sync/ChromaSyncState.js';
 
 type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -238,6 +239,107 @@ export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<Worker
   }
 }
 
+const INDEX_LAG_KINDS = ['observations', 'summaries', 'prompts'] as const;
+
+/**
+ * Most projects one lag payload may list: mirrors the producer cap
+ * (CHROMA_INDEX_LAG_MAX_PROJECTS in ChromaSyncState), duplicated as a literal
+ * so this CLI guard stays independent of the worker's sync modules. Anything
+ * past the cap arrives as a count, never as more rows to parse.
+ */
+const INDEX_LAG_MAX_LISTED_PROJECTS = 10;
+
+/**
+ * Longest project name printed in the lag detail, in characters. A project
+ * name comes from a directory name and can be pathological; one detail line
+ * stays one readable line, with an ellipsis marking the cut.
+ */
+const INDEX_LAG_PROJECT_NAME_MAX_CHARS = 80;
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+    && Number.isInteger(value) && value >= 0;
+}
+
+function parseChromaIndexLagProject(value: unknown): ChromaIndexLagProject | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.project !== 'string') return null;
+  if (!isNonNegativeInteger(entry.behind) || entry.behind < 1) return null;
+  if (!entry.kinds || typeof entry.kinds !== 'object' || Array.isArray(entry.kinds)) return null;
+  const kinds: Partial<Record<DocKind, number>> = {};
+  let kindsSum = 0;
+  for (const [kind, count] of Object.entries(entry.kinds)) {
+    if (!(INDEX_LAG_KINDS as readonly string[]).includes(kind) || !isNonNegativeInteger(count)) return null;
+    kinds[kind as DocKind] = count;
+    kindsSum += count;
+  }
+  if (entry.behind !== kindsSum) return null;
+  return { project: entry.project, behind: entry.behind, kinds };
+}
+
+/**
+ * Coherence guard for `health.chroma.indexLag`, independent of the crash-state
+ * guard: the lag can ride a payload with no crash state at all, and a crash
+ * payload from an older worker carries no lag. Any internal inconsistency —
+ * counts that do not add up, a listed project with nothing behind it, a
+ * truncation claim the totals contradict — rejects the whole lag (null)
+ * rather than rendering wrong figures. Never throws.
+ */
+export function parseChromaIndexLag(value: unknown): ChromaIndexLag | null {
+  try {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const lag = value as Record<string, unknown>;
+    if (!isNonNegativeInteger(lag.totalBehind)
+      || !isNonNegativeInteger(lag.projectCount)
+      || !isNonNegativeInteger(lag.truncatedProjectCount)
+      || !Array.isArray(lag.projects)
+      || lag.projects.length > INDEX_LAG_MAX_LISTED_PROJECTS) return null;
+    const projects: ChromaIndexLagProject[] = [];
+    for (const entry of lag.projects) {
+      const project = parseChromaIndexLagProject(entry);
+      if (!project) return null;
+      projects.push(project);
+    }
+    if (lag.projectCount !== projects.length + lag.truncatedProjectCount) return null;
+    if (lag.totalBehind > 0 && projects.length === 0) return null;
+    const listedBehind = projects.reduce((sum, project) => sum + project.behind, 0);
+    if (lag.truncatedProjectCount === 0 && lag.totalBehind !== listedBehind) return null;
+    if (lag.truncatedProjectCount > 0 && lag.totalBehind <= listedBehind) return null;
+    return {
+      totalBehind: lag.totalBehind,
+      projectCount: lag.projectCount,
+      projects,
+      truncatedProjectCount: lag.truncatedProjectCount,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Project name as printed in one detail line: control characters removed (a
+ * newline would forge continuation lines in doctor's aligned output, and
+ * escape bytes belong to a terminal, not a diagnostic), length capped, and
+ * the valid empty project name shown as (empty) instead of vanishing.
+ */
+function displayIndexLagProjectName(project: string): string {
+  const cleaned = project.replace(/[\u0000-\u001f\u007f]/g, '');
+  if (cleaned === '') return '(empty)';
+  return cleaned.length > INDEX_LAG_PROJECT_NAME_MAX_CHARS
+    ? `${cleaned.slice(0, INDEX_LAG_PROJECT_NAME_MAX_CHARS)}…`
+    : cleaned;
+}
+
+function describeIndexLagKinds(project: ChromaIndexLagProject): string {
+  return INDEX_LAG_KINDS
+    .flatMap(kind => {
+      const count = project.kinds[kind];
+      return count ? [`${kind}: ${count}`] : [];
+    })
+    .join(', ');
+}
+
 /**
  * Warn rows from the `health.chroma` block. These are optional: a missing or
  * malformed payload yields no rows and never changes the worker's own status.
@@ -245,7 +347,24 @@ export async function fetchWorkerDoctorHealth(workerUrl: string): Promise<Worker
 export function chromaChecksFromDoctorHealth(health: WorkerDoctorHealth | null): CheckResult[] {
   try {
     const chroma = health?.chroma;
-    return isChromaCrashState(chroma) ? chromaDiagnosticChecks(chroma) : [];
+    const checks = isChromaCrashState(chroma) ? chromaDiagnosticChecks(chroma) : [];
+    try {
+      const lag = parseChromaIndexLag((chroma as { indexLag?: unknown } | undefined)?.indexLag);
+      if (lag && lag.totalBehind > 0) {
+        // The largest lag is recomputed here; payload order is not trusted.
+        const top = lag.projects.reduce((largest, candidate) =>
+          candidate.behind > largest.behind ? candidate : largest, lag.projects[0]);
+        checks.push({
+          name: 'Chroma index lag',
+          status: 'warn',
+          required: false,
+          detail: `${lag.totalBehind} document(s) behind the index across ${lag.projectCount} project(s) (largest: ${displayIndexLagProjectName(top.project)}, ${top.behind} behind on ${describeIndexLagKinds(top)}); semantic search is incomplete until the backfill catches up${lag.truncatedProjectCount > 0 ? `; +${lag.truncatedProjectCount} more project(s)` : ''}`,
+        });
+      }
+    } catch {
+      // Lag diagnostics are optional too: rows already collected stand alone.
+    }
+    return checks;
   } catch {
     // Diagnostics are optional and must not change worker health status.
     return [];

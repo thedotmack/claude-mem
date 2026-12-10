@@ -45,6 +45,7 @@ import { logger } from '../utils/logger.js';
 import { isHookStdoutClosed } from '../shared/hook-io.js';
 import { ChromaMcpManager } from './sync/ChromaMcpManager.js';
 import { ChromaSync } from './sync/ChromaSync.js';
+import type { ChromaIndexLag } from './sync/ChromaSyncState.js';
 import { openConfiguredSqliteDatabase } from './sqlite/connection.js';
 import { pruneExpiredObserverCallUsage } from './sqlite/observer-usage-store.js';
 import { configureSupervisorSignalHandlers, getSupervisor, startSupervisor } from '../supervisor/index.js';
@@ -104,6 +105,17 @@ const packageVersion = typeof __DEFAULT_PACKAGE_VERSION__ !== 'undefined' ? __DE
 // duplicate suppression and Windows Terminal tab management, so a genuine dead
 // boot is never laundered as success.
 export const WORKER_BOOT_FAILED_EXIT_CODE = 78;
+
+/**
+ * How long one computed index lag stays reusable, in milliseconds. The lag
+ * recomputes the project discovery plus per-project counts, and doctor/status
+ * polls would replay that work on every read; 30 s keeps the cost negligible
+ * next to the doctor CLI's 3 s fetch timeout while bounding staleness: a lag
+ * born inside the window shows at the next refresh. Only non-null values are
+ * cached — a null (pre-bootstrap, deadline, unavailable sync) retries on the
+ * next read instead of sticking for the whole window.
+ */
+export const CHROMA_INDEX_LAG_CACHE_MS = 30_000;
 
 /** Subcommands that read or write the caller's project, so they run in its directory (#4628). */
 export const COMMANDS_THAT_ACT_ON_CALLER_PROJECT: ReadonlySet<string> = new Set(['generate', 'clean', 'adopt', 'memory', 'cursor', 'grok', 'aider']);
@@ -499,6 +511,11 @@ export class WorkerService implements WorkerRef {
     const localApiToken = readLocalApiToken();
     this.localApiTokenEnabled = localApiToken !== '';
 
+    // One computed lag serves every doctor/status read for the cache window
+    // (see CHROMA_INDEX_LAG_CACHE_MS). Scoped to this construction so a
+    // rebuilt server never inherits a stale value from a previous one.
+    let chromaIndexLagCache: { value: ChromaIndexLag; expiresAt: number } | null = null;
+
     this.server = new Server({
       getInitializationComplete: () => this.initializationCompleteFlag,
       initPhaseSource: this.initPhaseTracker,
@@ -508,6 +525,25 @@ export class WorkerService implements WorkerRef {
       getChromaCrashState: () => this.chromaMcpManager
         ? { ...this.chromaMcpManager.getCrashState(), collectionDrop: ChromaSync.getLastCollectionDrop() }
         : undefined,
+      getChromaIndexLag: () => {
+        try {
+          if (chromaIndexLagCache && Date.now() < chromaIndexLagCache.expiresAt) {
+            return chromaIndexLagCache.value;
+          }
+          const sync = this.dbManager.getChromaSync();
+          // SQLite-only or closed: no lag to show, and never instantiate a
+          // fresh ChromaSync just to compute one.
+          if (!sync) return null;
+          return sync.getIndexLag(this.dbManager.getSessionStore())
+            .then(lag => {
+              if (lag) {
+                chromaIndexLagCache = { value: lag, expiresAt: Date.now() + CHROMA_INDEX_LAG_CACHE_MS };
+              }
+              return lag;
+            })
+            .catch(() => null);
+        } catch { return null; }
+      },
       onShutdown: (reason) => this.shutdown(reason ?? 'stop'),
       onRestart: () => this.shutdown('restart'),
       workerPath: __filename,
