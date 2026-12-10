@@ -46,6 +46,7 @@ export type Component =
   | 'HTTP'
   | 'IMPORT'
   | 'INGEST'
+  | 'HINDSIGHT'
   | 'NOTION'
   | 'OAUTH'
   | 'OMP'

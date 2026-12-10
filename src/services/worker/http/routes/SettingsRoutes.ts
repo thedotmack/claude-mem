@@ -62,6 +62,7 @@ const SECRET_SETTING_KEYS = new Set<string>([
   'CLAUDE_MEM_GROK_BOT_WEBHOOK_SECRET',
   'CLAUDE_MEM_GROK_BOT_WEBHOOK_URL',
   'CLAUDE_MEM_NOTION_TOKEN',
+  'CLAUDE_MEM_HINDSIGHT_API_KEY',
   // Contact details, not credentials, but this GET answers any localhost page.
   // The viewer never shows them, and HTTP cannot write them.
   'CLAUDE_MEM_ONLINE_SIGNUP_EMAIL',

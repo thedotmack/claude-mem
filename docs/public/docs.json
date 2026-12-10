@@ -138,6 +138,7 @@
           "aider-integration",
           "eve-integration",
           "notion-export",
+          "hindsight-export",
           "obsidian"
         ]
       },

@@ -537,6 +537,10 @@ export interface SettingsDefaults {
   CLAUDE_MEM_NOTION_TOKEN: string;
   CLAUDE_MEM_NOTION_DATABASE_ID: string;
   CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: string;
+  CLAUDE_MEM_HINDSIGHT_ENABLED: string;
+  CLAUDE_MEM_HINDSIGHT_URL: string;
+  CLAUDE_MEM_HINDSIGHT_API_KEY: string;
+  CLAUDE_MEM_HINDSIGHT_BANK_ID: string;
   CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: string;
   CLAUDE_MEM_GROK_BOT_INJECT_AGENT_IDS: string;
   CLAUDE_MEM_GROK_BOT_INJECT_TIER: string;
@@ -921,6 +925,15 @@ export class SettingsDefaultsManager {
     CLAUDE_MEM_NOTION_TOKEN: '',
     CLAUDE_MEM_NOTION_DATABASE_ID: '',
     CLAUDE_MEM_NOTION_AUTO_CREATE_PROPERTIES: 'true',
+    // Optional Hindsight export: each new observation is retained into a
+    // Hindsight memory bank, where Epimetheus (the pi coding agent's memory
+    // extension) can recall it. Off by default; a no-op until the server URL
+    // and bank id are set. The API key is file/env only and masked on
+    // GET /api/settings.
+    CLAUDE_MEM_HINDSIGHT_ENABLED: 'false',
+    CLAUDE_MEM_HINDSIGHT_URL: 'http://localhost:8888',
+    CLAUDE_MEM_HINDSIGHT_API_KEY: '',
+    CLAUDE_MEM_HINDSIGHT_BANK_ID: 'claude-mem',
     // Live Grok Bot Memory INDEX. Worker writes zz-claude-mem-inject.md as
     // observations land. Default on; no-op when no Grok Bot seats exist.
     CLAUDE_MEM_GROK_BOT_INJECT_ENABLED: 'true',

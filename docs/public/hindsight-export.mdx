@@ -1,0 +1,94 @@
+---
+title: "Hindsight / Epimetheus Export"
+description: "Push each new claude-mem observation to a Hindsight memory bank that Epimetheus (pi) can recall."
+---
+
+claude-mem can retain every newly stored observation into a [Hindsight](https://github.com/vectorize-io/hindsight) memory bank as it is captured. Hindsight is the memory backend that [Epimetheus](https://github.com/noctuid/epimetheus) — the pi coding agent's memory extension — recalls from, so exporting is the bridge between the two tools: work captured in Claude Code becomes recallable in pi sessions.
+
+This is an **export** connection: claude-mem pushes observations out. It does not capture pi sessions, does not import Hindsight memories into claude-mem, and does not change claude-mem's own capture, search, or recall. The export is off by default, runs in the background, and never slows down or breaks capture: if the Hindsight server is down or misconfigured, errors are logged and capture carries on.
+
+## The workflow
+
+You use Claude Code (with claude-mem capturing observations) and pi (with Epimetheus retaining sessions and recalling memories), both pointed at the same Hindsight server. Each new claude-mem observation is retained into the bank, where Hindsight extracts facts and observations from it. Epimetheus then recalls that knowledge in pi — through auto-recall, the `hindsight_recall` tool, or reflect — exactly as it recalls anything else in the bank.
+
+Capabilities, stated exactly: **export** (new claude-mem observations leave your machine for the Hindsight server you configure). No capture, no explicit save, no recall, and no injection are added on the claude-mem side.
+
+## Requirements
+
+- A Hindsight server you control: self-hosted (MIT-licensed; the default local address is `http://localhost:8888`) or Hindsight Cloud. Verified against hindsight-api-slim 1.3.1 (the 1.3 API; [API reference](https://hindsight.ai/oss/api-reference), [OpenAPI spec](https://hindsight.ai/oss/openapi.json)).
+- The bank's fact extraction runs server-side and needs an LLM configured on the server (any [supported provider](https://hindsight.ai/oss/developer/models), including local ones via Ollama).
+- Any OS that runs claude-mem and the server. No Hindsight account is needed for a self-hosted server; the cloud needs an API key.
+
+## Setup
+
+1. **Run a Hindsight server.** For a self-hosted install, follow the [quickstart](https://hindsight.ai/oss/developer/api/quickstart) (default `http://localhost:8888`). Configure an LLM provider for fact extraction.
+2. **Configure claude-mem** in `~/.claude-mem/settings.json`, then restart the worker:
+
+```json
+{
+  "CLAUDE_MEM_HINDSIGHT_ENABLED": "true",
+  "CLAUDE_MEM_HINDSIGHT_URL": "http://localhost:8888",
+  "CLAUDE_MEM_HINDSIGHT_BANK_ID": "claude-mem"
+}
+```
+
+Each setting can also be supplied as an environment variable of the same name. The API key is masked by `GET /api/settings` and cannot be set through the viewer.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_HINDSIGHT_ENABLED` | `false` | Turn the export on |
+| `CLAUDE_MEM_HINDSIGHT_URL` | `http://localhost:8888` | Server base URL (http/https, no path) |
+| `CLAUDE_MEM_HINDSIGHT_API_KEY` | — | Bearer key; needed for Hindsight Cloud or an authenticated proxy, not for a default self-hosted server |
+| `CLAUDE_MEM_HINDSIGHT_BANK_ID` | `claude-mem` | Bank id (letters, digits, dots, underscores, hyphens). The bank is created on first export |
+
+## What is sent
+
+One text document per observation: title, subtitle, narrative, the facts as bullets, and the file/concept lists. Retained with:
+
+- **`document_id`** `claude-mem-<source id>-obs-<observation id>` — stable across retries, so a re-retain **replaces** the earlier copy instead of duplicating memories (Hindsight's documented upsert). The source id is a random id per install, kept in `~/.claude-mem/hindsight-export-source-id`, so two computers exporting into one bank keep their documents apart.
+- **`tags`** `source:claude-mem` and `project:<project>` — Hindsight visibility tags. An Epimetheus recall without tag filters sees everything in the bank; with tag filters these keep Claude Code memories separable by origin and project. Project/session/account isolation rules: each observation carries its own project tag and session id; memories of different projects are never merged.
+- **`metadata`** `source`, `project`, `session_id`, `observation_id`, `type` (strings, returned on every recalled memory for client-side filtering).
+- **`timestamp`** when the observation was stored, and a short `context` naming the project.
+
+Nothing else is sent: no prompts, no transcripts, no settings, no credentials. Existing history is not backfilled, and bulk memory-file ingest is not exported — new observations only. Pointing the export at a server you do not control sends your observation text to that server; the URL is where your memories go.
+
+## How it behaves
+
+- **Written once.** Every write carries the stable `document_id`, so a retried or replayed observation never accumulates duplicate memories; Hindsight replaces the earlier copy.
+- **Non-blocking.** Observations go onto an in-memory queue (up to 1,000; past that the oldest is dropped and each drop is logged as an error) and are sent in order by one background loop. Items still waiting when the worker stops are not sent.
+- **Async retention.** The retain request uses Hindsight's async mode, like Epimetheus does: the server accepts the document and extracts facts in the background.
+- **Retries.** Rate limits (429), conflicts (409), server errors (5xx), timeouts and network failures are retried up to 5 times with exponential backoff (1s, 2s, 4s, ... capped at 60s). A 429's `Retry-After` header is honored. Other errors (such as a 400 validation error) skip that observation.
+- **Fails closed.** A 401 or 403 means the API key is wrong; the exporter logs one error listing the observations it dropped, stops calling the server until the settings change, and logs a warning for each observation it skips meanwhile. A missing bank is created automatically on the first export.
+- **Preserves claude-mem's privacy filters.** Projects excluded from claude-mem's tracking are not exported; the export hooks the same save path as Notion's and never bypasses capture rules, excluded projects, or storage rules.
+
+## Verify
+
+With the exporter enabled and a worker restarted, save or capture one observation, then recall it from the bank — the same call Epimetheus makes:
+
+```bash
+curl -s http://localhost:8888/v1/default/banks/claude-mem/memories/recall \
+  -H 'content-type: application/json' \
+  -d '{"query": "<a phrase from the observation>"}'
+```
+
+A recalled result should name the observation's facts and carry `metadata.source = "claude-mem"`. In pi with Epimetheus installed, `hindsight_recall` with the same phrase returns the same memory. Fact extraction is asynchronous: give the server a moment before recalling, and make sure the server's LLM provider is configured (see Troubleshooting).
+
+## Disconnect
+
+Set `CLAUDE_MEM_HINDSIGHT_ENABLED` to `"false"` (or remove the settings) and restart the worker. The exporter adds no hooks, plugins, or MCP entries, so there is nothing else to uninstall; claude-mem's own memories are untouched. Documents already retained stay in the bank — remove them from the Hindsight side (its delete APIs) if you want them gone.
+
+## Limitations
+
+- **One-way.** Export only. Memories retained by Epimetheus in pi are not imported into claude-mem.
+- **Extraction is server-side and asynchronous.** A retain that answers 200 only means the document was accepted; if the server has no working LLM configured, extraction fails later and nothing is recallable. Verify with a recall, and disclose that step when reporting.
+- **New observations only.** No backfill of existing history; the queue is in-memory and lost on worker stop.
+- **Unfiltered recall sees everything.** Tags partition the bank, but a pi user recalling without tag filters gets Claude Code memories mixed in. For hard isolation, point the export at a dedicated `CLAUDE_MEM_HINDSIGHT_BANK_ID` — banks are fully isolated stores.
+
+## Troubleshooting
+
+Errors are logged under the `HINDSIGHT` component in the worker log (`~/.claude-mem/logs/`). The API key is never logged.
+
+- **`HTTP 401` / export disabled** — the API key is wrong or missing for an authenticated server. Fix `CLAUDE_MEM_HINDSIGHT_API_KEY` and restart the worker.
+- **Connection refused / timeouts, observations skipped** — the server is down or `CLAUDE_MEM_HINDSIGHT_URL` is wrong. Check `GET <url>/health`.
+- **Retain succeeds but recall finds nothing** — fact extraction runs on the server with the LLM you configured there (`HINDSIGHT_API_LLM_*`); without it, accepted documents never become memories. Check the server logs and re-export.
+- **`HTTP 400` on retain** — the server rejected an item (log has the status and server detail). Verify the server version speaks the 1.3 API (`POST /v1/default/banks/{bank_id}/memories`).
