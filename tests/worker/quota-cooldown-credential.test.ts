@@ -1,10 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   cooldownAppliesToCurrentAccount,
   getQuotaCooldown,
+  QUOTA_COOLDOWN_FILENAME,
   recordQuotaExhausted,
   resetQuotaCooldownsForTesting,
   tryAdmitQuotaProbe,
@@ -103,6 +104,48 @@ describe('quota cooldown breaker — per-credential claude env', () => {
 
     expect(tryAdmitQuotaProbe('claude')).toEqual({ admitted: true, claimId: null });
     expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  // ANTHROPIC_BASE_URL decides first at spawn (buildIsolatedEnvWithFreshOAuth),
+  // so the same key on another gateway, or on direct Anthropic, is another account.
+  it('drops a gateway breaker when the gateway changes but the key stays the same', () => {
+    writeEnv('ANTHROPIC_BASE_URL=https://gw-a.example\nANTHROPIC_API_KEY=k1\n');
+    recordQuotaExhausted('claude', 'Credit balance is too low', undefined, undefined, undefined, 'api-key');
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(false);
+
+    writeEnv('ANTHROPIC_BASE_URL=https://gw-b.example\nANTHROPIC_API_KEY=k1\n');
+
+    expect(tryAdmitQuotaProbe('claude')).toEqual({ admitted: true, claimId: null });
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it('drops a gateway breaker when the base URL is removed and the same key goes direct', () => {
+    writeEnv('ANTHROPIC_BASE_URL=https://gw-a.example\nANTHROPIC_API_KEY=k1\n');
+    recordQuotaExhausted('claude', 'Credit balance is too low', undefined, undefined, undefined, 'api-key');
+
+    writeApiKey('k1');
+
+    expect(tryAdmitQuotaProbe('claude')).toEqual({ admitted: true, claimId: null });
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it('keeps a legacy breaker without a credential identity on the profile-only rule', () => {
+    writeApiKey('sk-ant-old');
+    recordQuotaExhausted('claude', 'Credit balance is too low', undefined, undefined, undefined, 'api-key');
+    const ledgerPath = join(paths.dataDir(), QUOTA_COOLDOWN_FILENAME);
+    const legacyRows = JSON.parse(readFileSync(ledgerPath, 'utf-8')).map(
+      ({ credentialKey: _credentialKey, ...row }: Record<string, unknown>) => row,
+    );
+    expect(legacyRows[0].credentialKey).toBeUndefined();
+
+    // A fresh process hydrates the ledger an older build wrote.
+    resetQuotaCooldownsForTesting();
+    mkdirSync(paths.dataDir(), { recursive: true });
+    writeFileSync(ledgerPath, JSON.stringify(legacyRows), 'utf-8');
+    writeApiKey('sk-ant-new');
+
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(false);
+    expect(getQuotaCooldown('claude')?.credentialKey).toBeUndefined();
   });
 
   it('mirrors the armed credential so SessionStart stops showing a switched-away pause', () => {

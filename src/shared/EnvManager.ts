@@ -76,15 +76,19 @@ export function resolveClaudeCredentialIdentity(): ClaudeCredentialIdentity {
   const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
   const fallbackKey = env.ANTHROPIC_FALLBACK_API_KEY?.trim();
   const oauthToken = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  // Same precedence as buildIsolatedEnvWithFreshOAuth: ANTHROPIC_BASE_URL
+  // decides first, so two gateways sharing one key, or a gateway and direct
+  // Anthropic, are different accounts. The fallback key is never used under a
+  // gateway, so it is no part of a gateway identity.
   let key: string;
-  if (apiKey) key = `api-key#${fingerprintCredential(apiKey)}`;
+  if (baseUrl) key = `gateway#${fingerprintCredential(`${baseUrl}\0${apiKey ?? ''}\0${authToken ?? ''}`)}`;
+  else if (apiKey) key = `api-key#${fingerprintCredential(apiKey)}`;
   else if (authToken) key = `auth-token#${fingerprintCredential(authToken)}`;
-  else if (baseUrl) key = `gateway#${fingerprintCredential(`${baseUrl}\0${authToken ?? ''}`)}`;
   else if (oauthToken) key = `subscription#${fingerprintCredential(oauthToken)}`;
   else key = 'subscription';
   return {
     key,
-    fallbackKey: fallbackKey ? `api-key#${fingerprintCredential(fallbackKey)}` : null,
+    fallbackKey: fallbackKey && !baseUrl ? `api-key#${fingerprintCredential(fallbackKey)}` : null,
   };
 }
 
