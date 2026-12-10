@@ -321,6 +321,34 @@ for (const otherAuth of [
   });
 }
 
+itPosix('syncs the scoped auth copy around every turn (#7044 wiring)', async () => {
+  const fake = createFakeCodex();
+  const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
+  const syncs: Array<{ native: string; scoped: string; mode: string } | null> = [];
+  // The copy fallback itself is Windows-only; on POSIX the real hook no-ops,
+  // so the wiring is observed through the gate's captured provision state.
+  (client as unknown as { syncScopedAuth: () => void }).syncScopedAuth = () => {
+    syncs.push((client as unknown as { scopedAuth: { native: string; scoped: string; mode: string } | null }).scopedAuth);
+  };
+  try {
+    await client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
+      prompt: 'Summarize the supplied text.', timeoutMs: 5000 });
+    // Once before the turn (adopt the user's newer login) and once in the
+    // turn's finally (publish the observer's refresh back).
+    expect(syncs).toHaveLength(2);
+    for (const auth of syncs) {
+      expect(auth).not.toBeNull();
+      expect(auth!.mode).toBe('symlink');
+      expect(auth!.native).toBe(join(fake.authHome, 'auth.json'));
+      // The scoped side is the private codex-home copy, not the user's file.
+      expect(dirname(auth!.scoped)).not.toBe(fake.authHome);
+      expect(auth!.scoped.endsWith(join('codex-home', 'auth.json'))).toBe(true);
+    }
+  } finally {
+    await client.close(); rmSync(fake.root, { recursive: true, force: true });
+  }
+});
+
 itPosix('keeps usage-limit details from app-server error notifications', async () => {
   const fake = createFakeCodex({ mode: 'usage-limit' });
   const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
