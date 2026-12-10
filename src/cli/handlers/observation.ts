@@ -11,6 +11,7 @@ import { HOOK_EXIT_CODES } from '../../shared/hook-constants.js';
 import { shouldTrackProject } from '../../shared/should-track-project.js';
 import { shouldSkipAgentObservation } from '../../shared/should-skip-agent-observation.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
+import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isToolSkipped } from '../../shared/is-tool-skipped.js';
 import { isShellCommandSkipped } from '../../shared/shell-command-skip.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
@@ -33,6 +34,8 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
   // Same pre-dispatch bound as the server path: image bodies survive for
   // worker-side capture unless they would push the event past the JSON cap.
   const bounded = boundObservationDispatch({ tool_input: input.toolInput, tool_response: input.toolResponse });
+  // #6996: only the opt-in changes the shape; undefined keeps the old payload.
+  const observerClaudeConfigDir = observerConfigDirForHook(loadFromFileOnce());
   spoolHookEvent('observation', {
     contentSessionId: input.sessionId,
     platformSource,
@@ -45,6 +48,7 @@ function spoolObservation(input: NormalizedHookInput, platformSource: string): H
     agentId: input.agentId,
     agentType: input.agentType,
     toolUseId: input.toolUseId,
+    ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
     // The hook's own clock: this tool use is happening now.
     eventOccurredAtEpochMs: Date.now(),
   });

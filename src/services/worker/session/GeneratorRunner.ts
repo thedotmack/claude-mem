@@ -49,6 +49,7 @@ function scopeContextOf(session: ActiveSession): ProviderScopeContext {
     ...(session.observerModel ? { sessionModel: session.observerModel } : {}),
     ...(session.observerProvider ? { sessionProvider: session.observerProvider } : {}),
     ...(hostCwd ? { hostCwd } : {}),
+    ...(session.observerProfile ? { claudeProfile: session.observerProfile } : {}),
   };
 }
 import {

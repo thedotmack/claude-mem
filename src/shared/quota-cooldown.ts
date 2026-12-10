@@ -67,6 +67,8 @@ export interface ProviderScopeContext {
   sessionModel?: string;
   sessionProvider?: string;
   hostCwd?: string;
+  /** 'claude' only: the account a per-session observer will spawn under (#6996). */
+  claudeProfile?: string;
 }
 
 export interface ResolvedProviderScope {
@@ -116,6 +118,11 @@ let resolveClaudeProfile: () => string = resolveConfigDirProfileKey;
 
 export function setClaudeProfileResolverForTesting(resolver: (() => string) | null): void {
   resolveClaudeProfile = resolver ?? resolveConfigDirProfileKey;
+}
+
+/** The Claude account a caller's context selects, else the worker-wide one. */
+function claudeProfileOf(scopeContext?: ProviderScopeContext): string {
+  return scopeContext?.claudeProfile ?? resolveClaudeProfile();
 }
 
 let defaultProviderScopeResolver: ProviderScopeResolver | null = null;
@@ -231,7 +238,7 @@ export function cooldownAppliesToCurrentAccount(
   scopeContext?: ProviderScopeContext,
 ): boolean {
   if (cooldown.provider === 'claude') {
-    return cooldown.profile === resolveClaudeProfile();
+    return cooldown.profile === claudeProfileOf(scopeContext);
   }
   if (!cooldown.scope || cooldown.provider === 'cmem-gateway') {
     return true;
@@ -542,7 +549,7 @@ function armCooldown(
   const state: QuotaCooldownState = {
     ...rest,
     message: sanitizeCooldownMessage(message),
-    ...(armed.provider === 'claude' ? { profile: profile ?? resolveClaudeProfile() } : {}),
+    ...(armed.provider === 'claude' ? { profile: profile ?? claudeProfileOf(scopeContext) } : {}),
     ...(scope ? { scope } : {}),
     ...(scope && resolvedScope?.endpointScope ? { endpointScope: resolvedScope.endpointScope } : {}),
     // Re-arming ends whatever probe was in flight: this IS that probe failing.
@@ -558,15 +565,24 @@ function armCooldown(
 /** Clear the breaker — call on any successful generation for that provider. */
 export function clearQuotaCooldown(provider: QuotaProvider, scopeContext?: ProviderScopeContext): void {
   hydrateFromDisk();
-  const resolved = resolveProviderScope(provider, scopeContext);
-  if (resolved?.scope) {
-    cooldowns.delete(`${provider}::${resolved.scope}`);
+  if (provider === 'claude') {
+    // A success only clears the breaker of the account that just ran; another
+    // seat's pause must survive this session's good request (#6996).
+    const state = cooldowns.get(provider);
+    if (!state?.profile || state.profile === claudeProfileOf(scopeContext)) {
+      cooldowns.delete(provider);
+    }
+  } else {
+    const resolved = resolveProviderScope(provider, scopeContext);
+    if (resolved?.scope) {
+      cooldowns.delete(`${provider}::${resolved.scope}`);
+    }
+    // A success on this endpoint proves its credential works again.
+    if (resolved?.endpointScope) {
+      cooldowns.delete(`${provider}::${resolved.endpointScope}`);
+    }
+    cooldowns.delete(provider);
   }
-  // A success on this endpoint proves its credential works again.
-  if (resolved?.endpointScope) {
-    cooldowns.delete(`${provider}::${resolved.endpointScope}`);
-  }
-  cooldowns.delete(provider);
   persistToDisk();
   syncObserverHealthQuotaCooldown();
 }
@@ -650,8 +666,19 @@ export function tryAdmitQuotaProbe(
   // first account once; one request is cheaper than keeping a breaker per
   // account.
   if (state && state.provider === 'claude' && !cooldownAppliesToCurrentAccount(state, scopeContext)) {
-    clearQuotaCooldown(provider, scopeContext);
-    state = undefined;
+    if (scopeContext?.claudeProfile !== undefined) {
+      // A per-session account is only asking about its own seat: leave the
+      // other seat's breaker armed and admit this one. The stored window stays
+      // for when that seat's sessions run again (#6996).
+      state = undefined;
+    } else {
+      // Worker-wide account switch: the old account's breaker no longer
+      // describes the login now selected, so drop it and its health mirror.
+      cooldowns.delete(provider);
+      persistToDisk();
+      syncObserverHealthQuotaCooldown();
+      state = undefined;
+    }
   }
   if (!state) return { admitted: true, claimId: null };
 

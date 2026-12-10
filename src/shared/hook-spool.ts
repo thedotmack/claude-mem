@@ -51,6 +51,8 @@ export interface SpooledObservationPayload {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** The session's own account marker (#6996); see observer-account.ts. */
+  observerClaudeConfigDir?: string | null;
   /** When the tool use happened at its source; see ObservationPayload.eventOccurredAtEpochMs. */
   eventOccurredAtEpochMs?: number | null;
 }
@@ -62,6 +64,8 @@ export interface SpooledSummarizePayload {
   observedModel?: string;
   observedBilling?: string;
   cwd?: string;
+  /** The session's own account marker (#6996); see observer-account.ts. */
+  observerClaudeConfigDir?: string | null;
 }
 
 export interface SpooledSessionEndPayload {

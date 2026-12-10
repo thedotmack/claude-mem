@@ -198,12 +198,14 @@ function scopeContextFrom(
   sessionModel?: string,
   sessionProvider?: string,
   hostCwd?: string,
+  claudeProfile?: string,
 ): ProviderScopeContext | undefined {
-  if (!sessionModel && !sessionProvider && !hostCwd) return undefined;
+  if (!sessionModel && !sessionProvider && !hostCwd && !claudeProfile) return undefined;
   return {
     ...(sessionModel ? { sessionModel } : {}),
     ...(sessionProvider ? { sessionProvider } : {}),
     ...(hostCwd ? { hostCwd } : {}),
+    ...(claudeProfile ? { claudeProfile } : {}),
   };
 }
 
@@ -405,8 +407,9 @@ export function getSelectedProvider(
   sessionModel?: string,
   sessionProvider?: string,
   hostCwd?: string,
+  claudeProfile?: string,
 ): SelectableProvider {
-  const scopeContext = scopeContextFrom(sessionModel, sessionProvider, hostCwd);
+  const scopeContext = scopeContextFrom(sessionModel, sessionProvider, hostCwd, claudeProfile);
   return routedProviderFor(primaryFor(platformSource, sessionModel), platformSource, sessionModel, scopeContext);
 }
 
@@ -613,8 +616,9 @@ export function selectProviderForGenerator(
   sessionModel?: string,
   sessionProvider?: string,
   hostCwd?: string,
+  claudeProfile?: string,
 ): ProviderSelection {
-  const scopeContext = scopeContextFrom(sessionModel, sessionProvider, hostCwd);
+  const scopeContext = scopeContextFrom(sessionModel, sessionProvider, hostCwd, claudeProfile);
   return selectForPrimary(primaryFor(platformSource, sessionModel), platformSource, sessionModel, scopeContext);
 }
 

@@ -57,6 +57,7 @@ import {
 import { isClassified, type ClassifiedProviderError } from '../../provider-errors.js';
 import { classifyClaudeError } from '../../ClaudeProvider.js';
 import { isSessionParkedForSlot } from '../../../../supervisor/process-registry.js';
+import { normalizeSessionObserverConfigDir, sessionObserverProfileKey } from '../../../../shared/observer-account.js';
 import {
   canAttemptClaudeCliSelfHeal,
   recordClaudeCliSelfHealAttempt,
@@ -183,9 +184,18 @@ export class SessionRoutes extends BaseRouteHandler {
 
   private formatTelegramWrapup = async (input: TelegramWrapupFormatterInput): Promise<string> => {
     const activeSession = this.sessionManager.getSession(input.sessionDbId);
+    const claudeProfile = activeSession ? sessionObserverProfileKey(activeSession) : undefined;
     const selection = activeSession?.currentProvider
       ? { provider: activeSession.currentProvider, gatewayProbeClaimId: null }
-      : selectProviderForGenerator(activeSession?.platformSource ?? input.platformSource, activeSession?.observerModel);
+      : claudeProfile === undefined
+        ? selectProviderForGenerator(activeSession?.platformSource ?? input.platformSource, activeSession?.observerModel)
+        : selectProviderForGenerator(
+            activeSession?.platformSource ?? input.platformSource,
+            activeSession?.observerModel,
+            activeSession?.observerProvider,
+            getLastSessionHostCwd(activeSession),
+            claudeProfile,
+          );
     if (selection.capBlocked) throw new Error('CMEM credits are exhausted and the configured fallback is unavailable');
     const activeModelId = activeSession?.currentProvider ? activeSession.lastModelId : undefined;
 
@@ -239,12 +249,16 @@ export class SessionRoutes extends BaseRouteHandler {
       sessionIds = sessionIds.filter(sessionDbId => {
         const session = this.sessionManager.getSession(sessionDbId);
         const hostCwd = getLastSessionHostCwd(session);
+        const claudeProfile = session ? sessionObserverProfileKey(session) : undefined;
         const scopeContext: ProviderScopeContext = {
           ...(session?.observerModel ? { sessionModel: session.observerModel } : {}),
           ...(session?.observerProvider ? { sessionProvider: session.observerProvider } : {}),
           ...(hostCwd ? { hostCwd } : {}),
+          ...(claudeProfile ? { claudeProfile } : {}),
         };
-        const provider = getSelectedProvider(session?.platformSource, session?.observerModel, session?.observerProvider, hostCwd);
+        const provider = claudeProfile === undefined
+          ? getSelectedProvider(session?.platformSource, session?.observerModel, session?.observerProvider, hostCwd)
+          : getSelectedProvider(session?.platformSource, session?.observerModel, session?.observerProvider, hostCwd, claudeProfile);
         const cooldown = getQuotaCooldown(provider, scopeContext);
         // The quota-fallback credential serves while the primary one is held, so it paces nothing.
         if (!cooldown || !cooldownAppliesToCurrentAccount(cooldown, scopeContext)
@@ -328,12 +342,21 @@ export class SessionRoutes extends BaseRouteHandler {
 
     // The claiming variant: this path is about to SEND, so it must take the
     // single gateway re-probe rather than merely reading the clock.
-    const selection = selectProviderForGenerator(
-      session.platformSource,
-      session.observerModel,
-      session.observerProvider,
-      getLastSessionHostCwd(session),
-    );
+    const claudeProfile = sessionObserverProfileKey(session);
+    const selection = claudeProfile === undefined
+      ? selectProviderForGenerator(
+          session.platformSource,
+          session.observerModel,
+          session.observerProvider,
+          getLastSessionHostCwd(session),
+        )
+      : selectProviderForGenerator(
+          session.platformSource,
+          session.observerModel,
+          session.observerProvider,
+          getLastSessionHostCwd(session),
+          claudeProfile,
+        );
     const selectedProvider = selection.provider;
     if (selection.capBlocked || (source === 'cmem-cap-fallback' && selectedProvider === 'openrouter')) {
       releaseCmemGatewayProbe(selection.gatewayProbeClaimId);
@@ -577,10 +600,12 @@ export class SessionRoutes extends BaseRouteHandler {
       // sees the window elapse at the same instant, so a bare check would let
       // them all through together.
       const hostCwd = getLastSessionHostCwd(session);
+      const claudeProfile = sessionObserverProfileKey(session);
       const scopeContext: ProviderScopeContext = {
         ...(session.observerModel ? { sessionModel: session.observerModel } : {}),
         ...(session.observerProvider ? { sessionProvider: session.observerProvider } : {}),
         ...(hostCwd ? { hostCwd } : {}),
+        ...(claudeProfile ? { claudeProfile } : {}),
       };
       const admission = tryAdmitQuotaProbe(selectedProvider, undefined, scopeContext);
       // The primary Claude credential is held: run on the quota-fallback one
@@ -744,6 +769,23 @@ export class SessionRoutes extends BaseRouteHandler {
     return value === undefined ? Date.now() : null;
   }
 
+  /**
+   * The per-session account marker (#6996). The canonical key is
+   * observerClaudeConfigDir; the aliases let older/newer HTTP hosts deliver the
+   * same fact without a protocol change. undefined = omitted (keep the
+   * session's current/worker-wide account), null = the default profile.
+   */
+  private static observerClaudeConfigDirFromBody(body: Record<string, unknown>): string | null | undefined {
+    for (const key of ['observerClaudeConfigDir', 'observerConfigDir', 'claudeConfigDir', 'CLAUDE_CONFIG_DIR']) {
+      if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
+      const value = body[key];
+      if (value === null) return null;
+      if (typeof value === 'string') return value.trim() ? value : null;
+      return undefined;
+    }
+    return undefined;
+  }
+
   private static readonly sessionInitByClaudeIdSchema = z.object({
     contentSessionId: z.string().min(1),
     project: z.string().optional(),
@@ -763,6 +805,7 @@ export class SessionRoutes extends BaseRouteHandler {
     // session's endpoints, never a model name. Same drop-don't-fail rule; it
     // must also be a single token (no whitespace or control characters).
     observerProvider: z.string().min(1).max(200).refine(value => value.trim().length > 0 && !/[\s\x00-\x1f\x7f]/.test(value)).optional().catch(undefined),
+    observerClaudeConfigDir: z.string().min(1).max(4096).nullable().optional(),
   }).passthrough();
 
   private static readonly observationsByClaudeIdSchema = z.object({
@@ -777,6 +820,7 @@ export class SessionRoutes extends BaseRouteHandler {
     platformSource: z.string().optional(),
     tool_use_id: z.string().optional(),
     toolUseId: z.string().optional(),
+    observerClaudeConfigDir: z.string().min(1).max(4096).nullable().optional(),
     // Receipt join keys (frozen 2026-09-06). Pure pass-through onto tool_uses;
     // Claude-Mem never derives them and stores no cost field of its own.
     or_generation_id: z.string().optional(),
@@ -792,6 +836,7 @@ export class SessionRoutes extends BaseRouteHandler {
     platformSource: z.string().optional(),
     observedModel: z.string().min(1).max(200).optional(),
     observedBilling: z.string().min(1).max(40).optional(),
+    observerClaudeConfigDir: z.string().min(1).max(4096).nullable().optional(),
     // The checkout, from hosts that cannot check exclusions themselves.
     cwd: z.string().optional(),
   }).passthrough();
@@ -825,6 +870,7 @@ export class SessionRoutes extends BaseRouteHandler {
     const result = await ingestObservation({
       contentSessionId,
       toolName: tool_name,
+      observerClaudeConfigDir: SessionRoutes.observerClaudeConfigDirFromBody(req.body),
       nativeToolName: native_tool_name,
       toolInput: tool_input,
       toolResponse: tool_response,
@@ -865,6 +911,7 @@ export class SessionRoutes extends BaseRouteHandler {
       agentId,
       observedModel,
       observedBilling,
+      observerClaudeConfigDir: SessionRoutes.observerClaudeConfigDirFromBody(req.body),
       cwd,
     }, this.ingestDeps());
 
@@ -899,6 +946,12 @@ export class SessionRoutes extends BaseRouteHandler {
 
   private handleSessionInitByClaudeId = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
     const { contentSessionId, observerModel, observerProvider } = req.body;
+    // #6996: remember this session's own account before any prompt gate can
+    // return, so its first observation/summary bills the same login. A session
+    // that already exists (retry, duplicate) is updated on the live object.
+    const observerClaudeConfigDir = normalizeSessionObserverConfigDir(
+      SessionRoutes.observerClaudeConfigDirFromBody(req.body),
+    );
 
     const rawPrompt = typeof req.body.prompt === 'string' ? req.body.prompt : undefined;
     const platformSource = this.getPlatformSourceFromRequest(req);
@@ -1013,6 +1066,11 @@ export class SessionRoutes extends BaseRouteHandler {
     // anything: the next observation's ingest records the checkout itself.
     if (checkoutCwd.trim() && isProjectKeySource(projectKeySource)) {
       store.setSessionCwd(sessionDbId, checkoutCwd, projectKeySource);
+    }
+
+    const existingSession = this.sessionManager.getSession(sessionDbId);
+    if (existingSession && observerClaudeConfigDir !== undefined) {
+      existingSession.observerClaudeConfigDir = observerClaudeConfigDir;
     }
 
     const dbSession = store.getSessionById(sessionDbId);
@@ -1192,6 +1250,9 @@ export class SessionRoutes extends BaseRouteHandler {
 
     if (platformSource !== 'cursor') {
       const session = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
+      if (observerClaudeConfigDir !== undefined) {
+        session.observerClaudeConfigDir = observerClaudeConfigDir;
+      }
       // Only a prompt that carried a model changes the choice: the host's model read is best-effort (V2 gives it
       // 250 ms), so a prompt without one is a missed read, not a session that went back to the configured model.
       // A provider is stored only with the model that arrived with it: an
@@ -1249,6 +1310,9 @@ export class SessionRoutes extends BaseRouteHandler {
       // Cursor creates its observer lazily, but accepted prompts still update an existing session.
       if (this.sessionManager.getSession(sessionDbId)) {
         const session = this.sessionManager.initializeSession(sessionDbId, sdkPrompt, promptNumber, project);
+        if (observerClaudeConfigDir !== undefined) {
+          session.observerClaudeConfigDir = observerClaudeConfigDir;
+        }
         // Same pair rule as the OpenCode branch: an unchanged model keeps its
         // provider, a new model carries its own provider or none.
         applyObserverSelection(session, observerModel, observerProvider);

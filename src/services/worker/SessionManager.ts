@@ -347,6 +347,17 @@ export class SessionManager {
     this.telegramWrapupFormatter = formatter;
   }
 
+  /**
+   * Note the account a live session exports (#6996). No session is created
+   * here: callers run after queueObservation/queueSummarize or an explicit
+   * initializeSession, so a missing entry only means the event was skipped
+   * before it could carry work.
+   */
+  setObserverClaudeConfigDir(sessionDbId: number, configDir: string | null): void {
+    const session = this.sessions.get(sessionDbId);
+    if (session) session.observerClaudeConfigDir = configDir;
+  }
+
   initializeSession(
     sessionDbId: number,
     currentUserPrompt?: string,

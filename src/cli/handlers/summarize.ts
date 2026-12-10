@@ -18,6 +18,7 @@ import { isServerClientError } from '../../services/hooks/server-client.js';
 import { extractAdvisorCalls } from '../../shared/advisor-transcript.js';
 import { isPrivatePrompt } from '../../shared/deliverables-transcript.js';
 import { loadFromFileOnce } from '../../shared/hook-settings.js';
+import { observerConfigDirForHook } from '../../shared/observer-account.js';
 import { isObserverCaptureEnabled } from '../../shared/observer-capture.js';
 import { captureDeliverables } from '../deliverables-capture.js';
 
@@ -230,6 +231,11 @@ export const summarizeHandler: EventHandler = {
 
     const platformSource = normalizePlatformSource(input.platform);
 
+    // #6996: opt-in per-session observer account. undefined leaves the payload
+    // unchanged, so the default worker-wide billing path is byte-for-byte the
+    // same as before the feature.
+    const observerClaudeConfigDir = observerConfigDirForHook(loadFromFileOnce());
+
     // Observed-session billing posture for telemetry (NOT the observer
     // provider). `.claude.json` is Claude Code specific, so billing detection
     // is skipped on other platforms.
@@ -264,6 +270,7 @@ export const summarizeHandler: EventHandler = {
       lastAssistantMessage,
       observedModel,
       observedBilling,
+      ...(observerClaudeConfigDir !== undefined ? { observerClaudeConfigDir } : {}),
     });
 
     logger.debug('HOOK', 'Summary request spooled, exiting hook');
