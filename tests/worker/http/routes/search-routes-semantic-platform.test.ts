@@ -467,3 +467,76 @@ describe('/api/context/semantic Chroma budget', () => {
     expect(queryChroma).not.toHaveBeenCalled();
   });
 });
+
+describe('/api/context/semantic keyword leg', () => {
+  let store: SessionStore;
+  let search: SessionSearch;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:');
+    search = new SessionSearch(store.db);
+  });
+
+  afterEach(() => {
+    store.close();
+  });
+
+  it('runs a long prompt keyword read on the context reader, not the worker event loop', async () => {
+    const sessionId = store.createSDKSession('semantic-reader-content', 'semantic-reader-project', 'prompt');
+    store.ensureMemorySessionIdRegistered(sessionId, 'semantic-reader-memory');
+    const now = Date.now();
+    const targetId = store.storeObservation('semantic-reader-memory', 'semantic-reader-project', {
+      type: 'discovery',
+      title: 'Keyword target survives long prompts',
+      subtitle: null,
+      narrative: 'Found through the keyword leg.',
+      facts: [],
+      concepts: [],
+      files_read: [],
+      files_modified: [],
+    }, 1, 0, now).id;
+
+    const reads: Array<Record<string, unknown>> = [];
+    const reader = {
+      async searchObservations(_query: string, options: Record<string, unknown>) {
+        reads.push(options);
+        return store.getObservationsByIds([targetId], {});
+      },
+      async searchSessions() { return []; },
+      async searchUserPrompts() { return []; },
+    };
+    const chroma = {
+      async queryChroma(_query: string, limit: number) {
+        return {
+          ids: [targetId],
+          distances: [0.1],
+          metadatas: [{ sqlite_id: targetId, doc_type: 'observation',
+            project: 'semantic-reader-project', created_at_epoch: now }],
+        };
+      },
+    };
+    const mainThreadRead = spyOn(search, 'searchObservations');
+    try {
+      const manager = new SearchManager(search, store, chroma as any, {} as any, {} as any,
+        undefined, reader as any);
+      const handler = captureSemanticHandler(new SearchRoutes(manager));
+      const response = makeResponse();
+      const longPrompt = `${Array.from({ length: 80 }, (_, index) => `pasted${index}`).join(' ')} keyword target`;
+
+      handler(makeRequest({
+        body: { q: longPrompt, project: 'semantic-reader-project', limit: 5 },
+      }), response.res);
+      for (let turn = 0; turn < 10 && response.json.mock.calls.length === 0; turn++) {
+        await flushAsyncHandlers();
+      }
+
+      expect(mainThreadRead).not.toHaveBeenCalled();
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toEqual(expect.objectContaining({ limit: 100, orderBy: 'relevance' }));
+      expect(response.json).toHaveBeenCalledTimes(1);
+      expect((response.json as any).mock.calls[0][0]).toEqual(expect.objectContaining({ count: 1 }));
+    } finally {
+      mainThreadRead.mockRestore();
+    }
+  });
+});

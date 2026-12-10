@@ -475,6 +475,9 @@ jobs:
 
       # See note in the build job: no committed lockfile, so npm install.
       - name: Install dependencies
+        env:
+          # This CPU-only job uses the bundled ONNX runtime. Skip the CUDA download from NuGet.
+          ONNXRUNTIME_NODE_INSTALL: skip
         run: npm install --no-audit --no-fund
 
       - name: Verify Docker is available

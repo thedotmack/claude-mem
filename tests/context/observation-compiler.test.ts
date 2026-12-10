@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import {
   buildTimeline,
-  countObservationsByProjects,
+  hasContextMemory,
   prepareSummariesForTimeline,
   queryObservationsMulti,
   queryObservationsNewest,
@@ -299,9 +299,9 @@ describe('context compiler platform scoping', () => {
       expect(codexSummaries.map(summary => summary.request)).toEqual(['CODEX_CONTEXT_SUMMARY']);
       expect(codexSummaries[0].platform_source).toBe('codex');
 
-      expect(countObservationsByProjects(store, ['context-platform-project'], 'codex')).toBe(1);
-      expect(countObservationsByProjects(store, ['context-platform-project'], 'claude')).toBe(1);
-      expect(countObservationsByProjects(store, ['context-platform-project'])).toBe(2);
+      expect(hasContextMemory(store, ['context-platform-project'], 'codex')).toBe(true);
+      expect(hasContextMemory(store, ['context-platform-project'], 'claude')).toBe(true);
+      expect(hasContextMemory(store, ['context-platform-project'])).toBe(true);
     } finally {
       store.close();
     }
@@ -399,7 +399,7 @@ describe('case-insensitive project retrieval (#3531)', () => {
 
       expect(queryObservationsMulti(store, ['pasteypal'], contextConfig).map(o => o.title)).toEqual(['CASE_OBS']);
       expect(querySummariesMulti(store, ['pasteypal'], contextConfig).map(s => s.request)).toEqual(['CASE_SUMMARY']);
-      expect(countObservationsByProjects(store, ['pasteypal'])).toBe(1);
+      expect(hasContextMemory(store, ['pasteypal'])).toBe(true);
     } finally {
       store.close();
     }
@@ -627,7 +627,7 @@ describe('context compiler main-agent-only injection filtering', () => {
     }
   });
 
-  it('includes subagent observations when mainAgentOnly is false (backward compat) and leaves the count query unfiltered', () => {
+  it('includes subagent observations when mainAgentOnly is false (backward compat) and recognizes a subagent-only project as nonempty', () => {
     const store = new SessionStore(':memory:');
     try {
       seedMix(store, 'agent-scope-project');
@@ -639,9 +639,9 @@ describe('context compiler main-agent-only injection filtering', () => {
       );
       expect(observations.map(obs => obs.title).sort()).toEqual(['MAIN_OBS', 'SUB_OBS']);
 
-      // Guard the "don't over-filter" constraint: the count query has no
-      // agent_id filter, so it still sees both main and subagent rows.
-      expect(countObservationsByProjects(store, ['agent-scope-project'])).toBe(2);
+      // The welcome hint checks whether anything was stored in the project.
+      store.db.run("DELETE FROM observations WHERE title = 'MAIN_OBS'");
+      expect(hasContextMemory(store, ['agent-scope-project'])).toBe(true);
     } finally {
       store.close();
     }

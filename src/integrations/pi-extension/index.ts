@@ -18,6 +18,7 @@ import {
 } from '../tool-call-issues.js';
 import { MAX_ENRICHMENT_CHARS } from '../opencode-plugin/tool-call-guidance.js';
 import { stripMemoryTags } from '../../utils/tag-stripping.js';
+import { retainTextHeadTail } from '../../shared/text-truncation.js';
 
 interface PiMessage {
   role?: string;
@@ -359,7 +360,8 @@ export default function claudeMemPi(pi: PiExtensionAPI): void {
       await worker.post('/api/sessions/observations', {
         contentSessionId: session.id, cwd: session.cwd, platformSource: 'pi',
         tool_name: toolName, tool_input: toolInput,
-        tool_response: qualified ?? text.slice(0, MAX_TOOL_ERROR_CHARS),
+        // Whole code points only: a lone surrogate has no UTF-8 form and lands as U+FFFD.
+        tool_response: qualified ?? retainTextHeadTail(text, MAX_TOOL_ERROR_CHARS, 0).head,
         tool_use_id: toolCallId,
         telemetryToolEpochMs,
       });

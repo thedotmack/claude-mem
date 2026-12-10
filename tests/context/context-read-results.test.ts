@@ -5,6 +5,7 @@ import { join } from 'node:path';
 
 const seedScript = `
   import { SessionStore } from './src/services/sqlite/SessionStore.ts';
+  import { mergeProjectInto } from './src/services/infrastructure/ProjectMerge.ts';
   const store = new SessionStore(process.env.CLAUDE_MEM_DATA_DIR + '/claude-mem.db');
   const seed = (id, project, title, target, epoch = 1700000000000) => {
     const session = store.createSDKSession('content-' + id, project, 'prompt');
@@ -22,7 +23,17 @@ const seedScript = `
   store.appendWorkStateEntry({ project: 'folder', listName: 'next', fields: { step: 1 } });
   store.appendWorkStateEntry({ project: 'acme/app', listName: 'next', fields: { step: 2 } });
   store.appendWorkStateEntry({ project: 'legacy', listName: 'next', fields: { status: 'open' } });
+  for (const [project, platformSource] of [['old, app', 'claude'], ['middle-app', 'codex']]) {
+    const id = store.createSDKSession(project, project, 'prompt', undefined, platformSource);
+    store.ensureMemorySessionIdRegistered(id, 'summary-' + project);
+    store.storeSummary('summary-' + project, project, { request: 'Request', investigated: '', learned: '',
+      completed: 'MERGED_SUMMARY_' + platformSource, next_steps: '', notes: null }, 1);
+  }
   store.close();
+  // This fixture uses SQLite only. The CLI also remaps Chroma metadata when enabled.
+  process.env.CLAUDE_MEM_CHROMA_ENABLED = 'false';
+  await mergeProjectInto({ from: 'old, app', into: 'middle-app' });
+  await mergeProjectInto({ from: 'middle-app', into: 'renamed-app' });
 `;
 
 const readScript = `
@@ -39,6 +50,7 @@ const readScript = `
     const state = await reader.workState(projects);
     const present = await reader.hasObservations(projects);
     const absent = await reader.hasObservations(['never-seen']);
+    const renamed = await reader.hasObservations(['renamed-app'], 'claude');
     const mode = ModeManager.getInstance().getActiveMode();
     const discovery = mode.observation_types.find(type => type.id === 'discovery');
     if (!discovery) throw new Error('Fixture mode has no discovery type');
@@ -50,7 +62,7 @@ const readScript = `
     const dispatched = await generateContextWithStats(input, false, { execution: 'worker', reader, config });
     console.log(JSON.stringify({
       keys: keys.sort(), scopes: state.map(entry => entry.scope_project ?? entry.project),
-      present, absent,
+      present, absent, renamed,
       sameStats: JSON.stringify(inline.stats) === JSON.stringify(isolated.stats), text: isolated.text, inlineText: inline.text, dispatchedText: dispatched.text,
     }));
   } finally {
@@ -78,6 +90,7 @@ describe('isolated context read results', () => {
         expect(result.scopes).toEqual(['acme/app', 'acme/app', 'legacy']);
         expect(result.present).toBe(true);
         expect(result.absent).toBe(false);
+        expect(result.renamed).toBe(true);
         expect(result.text).toBe(result.inlineText);
         expect(result.dispatchedText).toBe(result.inlineText);
         expect(result.sameStats).toBe(true);
