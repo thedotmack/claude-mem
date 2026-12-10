@@ -247,20 +247,9 @@ export function parseRuntimeChecksum(checksums: string, assetName: string): stri
 
 async function downloadRuntimeAsset(url: string, timeoutMs: number): Promise<Buffer> {
   const signal = timeoutMs === 0 ? undefined : AbortSignal.timeout(timeoutMs);
-  const { https_proxy, HTTPS_PROXY, http_proxy, HTTP_PROXY } = process.env;
-  // Bun's fetch already reads the proxy environment. Supported Node versions
-  // include ones that cannot opt into proxy support at process startup.
-  const dispatcher = !process.versions.bun && (https_proxy || HTTPS_PROXY || http_proxy || HTTP_PROXY)
-    ? new (await import('undici')).EnvHttpProxyAgent()
-    : undefined;
-  try {
-    const request = { signal, redirect: 'follow', dispatcher } as const;
-    const response = await fetch(url, request);
-    if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
-    return Buffer.from(await response.arrayBuffer());
-  } finally {
-    await dispatcher?.destroy();
-  }
+  const response = await fetch(url, { signal, redirect: 'follow' });
+  if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
+  return Buffer.from(await response.arrayBuffer());
 }
 
 /** Read selected regular files only; archive paths are never used as disk paths. */
@@ -755,7 +744,7 @@ export async function provisionTreeSitterCli(
   severity: ErrorSeverity.ABORT | ErrorSeverity.WARN_CONTINUE,
   summary: InstallSummary,
   installTimeoutMs: number = INSTALL_TIMEOUT_MS,
-  downloadReleaseAsset: TreeSitterReleaseAssetDownload = downloadRuntimeAsset,
+  downloadReleaseAsset?: TreeSitterReleaseAssetDownload,
 ): Promise<boolean> {
   try {
     await ensureTreeSitterCliBinary(targetDir, installTimeoutMs, undefined, undefined, downloadReleaseAsset, true);

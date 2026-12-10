@@ -1,15 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, chmodSync, readdirSync, copyFileSync, symlinkSync, statSync } from 'fs';
-import { execFile, spawnSync } from 'child_process';
+import { spawnSync } from 'child_process';
 import * as childProcess from 'node:child_process';
 import { createHash } from 'crypto';
-import { createServer } from 'node:http';
 import { delimiter, dirname, join } from 'path';
 import { tmpdir } from 'os';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 import { gzipSync } from 'zlib';
-import { build } from 'esbuild';
 import {
   readInstallMarker,
   writeInstallMarker,
@@ -609,59 +605,6 @@ describe('verified runtime release installation', () => {
       expect(downloads[1]).toEndWith('/bun-darwin-x64.zip');
     });
   });
-
-  it('uses HTTPS_PROXY for Bun and uv downloads in Node and honors NO_PROXY', async () => {
-    const scriptPath = join(root, 'runtime-proxy.cjs');
-    await build({
-      stdin: {
-        resolveDir: fileURLToPath(new URL('..', import.meta.url)),
-        contents: `
-          import { installRuntimeRelease } from './src/npx-cli/install/setup-runtime.ts';
-          const fetchWithOptions = globalThis.fetch;
-          globalThis.fetch = (url, options) =>
-            fetchWithOptions(new URL(new URL(url).pathname, 'https://' + process.argv[2]), options);
-          Promise.allSettled(['bun', 'uv'].map(tool => installRuntimeRelease(tool, 'unused')))
-            .then(results => {
-              if (results.some(result => result.status !== 'rejected' || result.reason.message !== 'fetch failed')) {
-                throw new Error('Expected both loopback downloads to fail');
-              }
-            });
-        `,
-      },
-      outfile: scriptPath,
-      bundle: true,
-      platform: 'node',
-      format: 'cjs',
-      external: ['bun:sqlite'],
-      logLevel: 'silent',
-    });
-
-    const tunnels: string[] = [];
-    const proxy = createServer();
-    proxy.on('connect', (request, socket) => {
-      tunnels.push(request.url!);
-      socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n');
-    });
-    await new Promise<void>(resolve => proxy.listen(0, '127.0.0.1', resolve));
-    try {
-      const address = proxy.address();
-      if (!address || typeof address === 'string') throw new Error('Expected a TCP proxy address');
-      const endpoint = `127.0.0.1:${address.port}`;
-      const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-        !/^(https?_proxy|no_proxy|node_use_env_proxy|node_options)$/i.test(key)));
-      const run = (noProxy: string) => promisify(execFile)('node', [scriptPath, endpoint], {
-        env: { ...env, HTTPS_PROXY: `http://${endpoint}`, NO_PROXY: noProxy },
-        timeout: 5_000,
-      });
-      await run('');
-      expect(tunnels).toEqual([endpoint, endpoint]);
-      tunnels.length = 0;
-      await run('127.0.0.1');
-      expect(tunnels).toEqual([]);
-    } finally {
-      await new Promise<void>(resolve => proxy.close(() => resolve()));
-    }
-  }, 15_000);
 
   it.each(['bun', 'uv'] as const)('%s preserves verification ABORT diagnostics and manual remediation with timers disabled', tool => {
     const source = new URL('../src/npx-cli/install/setup-runtime.ts', import.meta.url).href;
