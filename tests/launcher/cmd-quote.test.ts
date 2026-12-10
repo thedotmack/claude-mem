@@ -25,4 +25,16 @@ describe('cmd.exe wrapper invocation for a .cmd/.bat bun shim', () => {
   it('doubles embedded quotes per cmd.exe rules', () => {
     expect(quoteCmdArgument('he said "hi"')).toBe('"he said ""hi"""');
   });
+
+  it('doubles a trailing run of backslashes so the closing quote is not escaped', () => {
+    // The program cmd.exe starts parses its own arguments the way the CRT does:
+    // a backslash immediately before a double quote escapes that quote. Left
+    // undoubled, `C:\work\proj\` reaches the child as `C:\work\proj\"` — the
+    // quote that should have closed the argument is swallowed into it.
+    const bs = '\\';
+    expect(quoteCmdArgument(`C:${bs}work${bs}proj${bs}`)).toBe(`"C:${bs}work${bs}proj${bs}${bs}"`);
+    expect(quoteCmdArgument(`C:${bs}a b${bs}${bs}`)).toBe(`"C:${bs}a b${bs}${bs}${bs}${bs}"`);
+    // A single backslash in the middle of an argument is data, not a prefix.
+    expect(quoteCmdArgument(`C:${bs}work${bs}proj`)).toBe(`"C:${bs}work${bs}proj"`);
+  });
 });

@@ -30,6 +30,11 @@ export function projectScopeSql(
   };
 }
 
+/** SQLite NOCASE folds ASCII only. */
+export function foldSqliteProjectKey(key: string): string {
+  return key.replace(/[A-Z]/g, letter => letter.toLowerCase());
+}
+
 /**
  * Every stored key a read of `projects` has to match: each project and every
  * other spelling of it stored here (SQLite compares project keys
@@ -45,20 +50,23 @@ export function projectScopeSql(
  * (#4782). Each pass uses the v63/v64 covering indexes; nothing loads row
  * bodies. One read transaction keeps every promotion on the same snapshot.
  */
-export function projectReadKeys(db: Database, projects: string[]): string[] {
+export function projectReadKeys(
+  db: Database,
+  projects: string[],
+  { includeStoredSpellings = true }: { includeStoredSpellings?: boolean } = {},
+): string[] {
   const requested = scopedProjects({ projects });
   if (requested.length === 0) return [];
   return db.transaction(() => {
     const keys = new Set(requested);
     // SQLite NOCASE folds ASCII only. Keep every literal spelling for Chroma,
     // but another spelling of an already queried key needs no extra pass.
-    const fold = (key: string) => key.replace(/[A-Z]/g, letter => letter.toLowerCase());
-    const queried = new Set(requested.map(fold));
+    const queried = new Set(requested.map(foldSqliteProjectKey));
     for (;;) {
       let expanded = false;
-      for (const key of readProjectKeyPass(db, [...keys])) {
-        keys.add(key);
-        const folded = fold(key);
+      for (const key of readProjectKeyPass(db, [...keys], includeStoredSpellings)) {
+        const folded = foldSqliteProjectKey(key);
+        if (includeStoredSpellings || !queried.has(folded)) keys.add(key);
         if (!queried.has(folded)) {
           queried.add(folded);
           expanded = true;
@@ -69,20 +77,21 @@ export function projectReadKeys(db: Database, projects: string[]): string[] {
   })();
 }
 
-function readProjectKeyPass(db: Database, requested: string[]): string[] {
+function readProjectKeyPass(db: Database, requested: string[], includeStoredSpellings: boolean): string[] {
   // Every lookup uses the same list; reuse its bind slots across the compound query.
   const placeholders = requested.map((_, i) => `?${i + 1}`).join(',');
-  const lookups = [
+  const lookups = includeStoredSpellings ? [
     `SELECT project AS key FROM sdk_sessions WHERE project COLLATE NOCASE IN (${placeholders})`,
     `SELECT project FROM observations WHERE project COLLATE NOCASE IN (${placeholders})`,
     `SELECT merged_into_project FROM observations WHERE merged_into_project COLLATE NOCASE IN (${placeholders})`,
     `SELECT project FROM session_summaries WHERE project COLLATE NOCASE IN (${placeholders})`,
     `SELECT merged_into_project FROM session_summaries WHERE merged_into_project COLLATE NOCASE IN (${placeholders})`,
-    // Projects whose every stored row is stamped into one of `projects`.
-    // Both sides use covering indexes. The row-id membership check can stop
-    // at the first unadopted row instead of counting every row in a source.
-    // Already-known projects get all their literal spellings from the first
-    // lookups, so they need no whole-merge check on later chain passes.
+  ] : [];
+  // Projects whose every stored row is stamped into one of `projects`.
+  // Both sides use covering indexes. The row-id membership check can stop
+  // at the first unadopted row instead of counting every row in a source.
+  // Already-known projects need no whole-merge check on later chain passes.
+  lookups.push(
     `SELECT candidates.key FROM (
         SELECT project AS key FROM observations WHERE merged_into_project COLLATE NOCASE IN (${placeholders})
         UNION
@@ -99,8 +108,8 @@ function readProjectKeyPass(db: Database, requested: string[]): string[] {
         WHERE project COLLATE NOCASE = candidates.key AND rowid NOT IN (
           SELECT rowid FROM session_summaries WHERE merged_into_project COLLATE NOCASE IN (${placeholders})
         )
-      )`,
-  ];
+      )`
+  );
   const statement = db.prepare(lookups.join(' UNION '));
   try {
     const rows = statement.all(...requested) as Array<{ key: string }>;
