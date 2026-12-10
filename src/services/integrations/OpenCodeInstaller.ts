@@ -255,6 +255,26 @@ function withoutMcp(config: OpenCodeConfig): OpenCodeConfig {
 }
 
 /**
+ * OpenCode 1 turns a server off with `enabled: false`; OpenCode 2 uses
+ * `disabled: true` and has no `enabled` field
+ * (https://opencode.ai/docs/mcp-servers/). Settings carried across a version
+ * switch are rewritten to the target form's flag, so a server the user turned
+ * off stays off.
+ */
+function translateMcpEnableFlag(settings: Record<string, unknown>, targetForm: 'v1' | 'v2'): Record<string, unknown> {
+  const translated: Record<string, unknown> = { ...settings };
+  if (targetForm === 'v2' && 'enabled' in translated) {
+    if (translated.enabled === false) translated.disabled = true;
+    delete translated.enabled;
+  }
+  if (targetForm === 'v1' && 'disabled' in translated) {
+    if (translated.disabled === true) translated.enabled = false;
+    delete translated.disabled;
+  }
+  return translated;
+}
+
+/**
  * Register claude-mem's MCP server in opencode.json as a local MCP server that
  * launches `node <absolute-path-to-mcp-server.cjs>` — OpenCode does NOT do
  * `${CLAUDE_PLUGIN_ROOT}` substitution, so the path must be baked absolute
@@ -329,7 +349,9 @@ export function addOpenCodeMcpReferenceWithStatus(
     // other form carries its extra fields the same way, so a server the user
     // disabled in one form is not silently re-enabled by the version switch;
     // the canonical entry, when present, wins per field.
-    const carriedSettings = removeOther ? (plainObject(slots[otherForm].entry) ?? {}) : {};
+    const carriedSettings = removeOther
+      ? translateMcpEnableFlag(plainObject(slots[otherForm].entry) ?? {}, canonicalForm)
+      : {};
     const entry: Record<string, unknown> = {
       ...carriedSettings,
       ...(plainObject(slots[canonicalForm].entry) ?? {}),

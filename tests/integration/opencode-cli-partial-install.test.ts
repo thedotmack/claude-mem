@@ -6,7 +6,6 @@ import * as realOpenCodeInstallerModule from '../../src/services/integrations/Op
 // the partial code into a blanket "plugin installation failed" — it has to be
 // recorded as a warning so the install still reports success with remediation.
 let installResult = 0;
-let installOutput = '';
 const { OPENCODE_MCP_REGISTRATION_INCOMPLETE } = realOpenCodeInstallerModule;
 
 // bun test runs every file in one process, and mock.restore() does not undo a
@@ -16,19 +15,12 @@ const realOpenCodeInstallerSnapshot = { ...realOpenCodeInstallerModule };
 
 mock.module('../../src/services/integrations/OpenCodeInstaller.js', () => ({
   ...realOpenCodeInstallerSnapshot,
-  installOpenCodeIntegration: async () => {
-    if (installOutput) console.warn(installOutput);
-    return installResult;
-  },
+  installOpenCodeIntegration: async () => installResult,
 }));
 
 // Dynamic imports keep the module mock registered before install.ts (and its
-// lazy OpenCodeInstaller import) is evaluated. install.ts reads isTTY once at
-// load; the buffered-output path only runs interactively, so flip the flag
-// for the import and restore stdin right after.
-process.stdin.isTTY = true;
+// lazy OpenCodeInstaller import) is evaluated.
 const { makeIDETask } = await import('../../src/npx-cli/commands/install.js');
-delete process.stdin.isTTY;
 const { createInstallSummary } = await import('../../src/npx-cli/install/error-reporter.js');
 
 describe('OpenCode CLI install task', () => {
@@ -79,26 +71,6 @@ describe('OpenCode CLI install task', () => {
 
     expect(summary.failedIDEs).toEqual(['opencode']);
     expect(line).toContain('plugin installation failed');
-  });
-
-  it('surfaces duplicate-definition warnings buffered during a successful install', async () => {
-    installResult = 0;
-    installOutput = '  Duplicate MCP server definition: mcp.servers.claude-mem in /tmp/x/opencode.jsonc — remove one of the definitions';
-    try {
-      const summary = createInstallSummary();
-      const descriptor = makeIDETask('opencode', summary);
-      const line = await descriptor!.task(() => {});
-
-      expect(summary.failedIDEs).toEqual([]);
-      expect(summary.warnings).toHaveLength(1);
-      expect(summary.warnings[0]?.component).toBe('opencode');
-      expect(summary.warnings[0]?.message).toContain('duplicate');
-      expect(summary.warnings[0]?.remediation).toContain('Remove the duplicate');
-      expect(line).toContain('OpenCode: plugin installed');
-      expect(line).not.toContain('FAIL');
-    } finally {
-      installOutput = '';
-    }
   });
 
   it('reports a clean success when the MCP entry is registered', async () => {

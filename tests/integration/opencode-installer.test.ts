@@ -195,7 +195,8 @@ describe('OpenCode installer config registration', () => {
     expect(next.mcp.servers).toEqual({ other: keepEntry });
   });
 
-  it('api 2 migration carries extra settings from the V1 entry', () => {
+  // OpenCode 1 disables with `enabled: false`; OpenCode 2 with `disabled: true`.
+  it('api 2 migration carries extra settings from the V1 entry and keeps a disabled server disabled', () => {
     const disabled = { ...pluginEntry, enabled: false, env: { A: '1' } };
     const next = addOpenCodeMcpReference({ mcp: { 'claude-mem': disabled } }, 2) as
       { mcp: Record<string, any> };
@@ -203,13 +204,14 @@ describe('OpenCode installer config registration', () => {
     const entry = next.mcp.servers['claude-mem'];
     expect(entry.type).toBe('local');
     expect(entry.command).toEqual(pluginEntry.command);
-    expect(entry.enabled).toBe(false);
+    expect(entry.disabled).toBe(true);
+    expect('enabled' in entry).toBe(false);
     expect(entry.env).toEqual({ A: '1' });
     expect(next.mcp['claude-mem']).toBeUndefined();
   });
 
-  it('api 1 migration carries extra settings from the V2 entry', () => {
-    const disabled = { ...pluginEntry, enabled: false, env: { A: '1' } };
+  it('api 1 migration carries extra settings from the V2 entry and keeps a disabled server disabled', () => {
+    const disabled = { ...pluginEntry, disabled: true, env: { A: '1' } };
     const next = addOpenCodeMcpReference({ mcp: { servers: { 'claude-mem': disabled } } }, 1) as
       { mcp: Record<string, any> };
 
@@ -217,8 +219,18 @@ describe('OpenCode installer config registration', () => {
     expect(entry.type).toBe('local');
     expect(entry.command).toEqual(pluginEntry.command);
     expect(entry.enabled).toBe(false);
+    expect('disabled' in entry).toBe(false);
     expect(entry.env).toEqual({ A: '1' });
     expect(next.mcp.servers).toBeUndefined();
+  });
+
+  it('a version switch drops the other form\'s enable flag when the server was on', () => {
+    const toV2 = addOpenCodeMcpReference({ mcp: { 'claude-mem': { ...pluginEntry, enabled: true } } }, 2) as
+      { mcp: Record<string, any> };
+    expect(toV2.mcp.servers['claude-mem']).toEqual(pluginEntry);
+    const toV1 = addOpenCodeMcpReference({ mcp: { servers: { 'claude-mem': { ...pluginEntry, disabled: false } } } }, 1) as
+      { mcp: Record<string, any> };
+    expect(toV1.mcp['claude-mem']).toEqual(pluginEntry);
   });
 
   it('a stale-root plugin entry is refreshed with its extra fields preserved', () => {
