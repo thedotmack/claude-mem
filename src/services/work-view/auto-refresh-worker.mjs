@@ -73,7 +73,7 @@ export class AutoRefreshWorker {
   constructor({ dir, openDatabase, runJob, enabled = () => true, setupRunning = () => false, checkMs = TEN_MINUTES_MS, now = Date.now, log = () => {}, localDeviceId, labelWorkState = null, readNeedsOffThread = null }) {
     if (typeof localDeviceId !== 'function') throw new TypeError('AutoRefreshWorker needs localDeviceId, the worker\'s sync device id.');
     Object.assign(this, { dir, openDatabase, runJob, enabled, setupRunning, checkMs, now, log, localDeviceId, labelWorkState, readNeedsOffThread });
-    this.timer = null; this.closed = false; this.busy = false; this.reading = false; this.repairPending = false; this.labeling = null;
+    this.timer = null; this.closed = false; this.busy = false; this.reading = false; this.repairPending = false; this.labeling = null; this.runSeq = 0;
   }
 
   /**
@@ -188,9 +188,17 @@ export class AutoRefreshWorker {
     // second run waiting to happen: the timer tick that lands while this one reads returns here.
     if (this.reading) return 'reading';
     this.reading = true;
+    const runSeqBeforeRead = this.runSeq;
     try {
       const needs = await this.readNeeds();
       if (this.closed) return 'closed';
+      // A Refresh now that landed while this check read (minutes on a large database, #7003) has already dealt with
+      // what was due: a run still in flight keeps this check out ('running'), and a run that finished inside the
+      // read window makes this needs snapshot stale ('superseded') — the next tick re-reads instead of refreshing
+      // the same work a second time. Before the off-thread read these interleavings could not happen: the
+      // synchronous read blocked the event loop, so runNow could not start while a check was reading.
+      if (this.busy) return 'running';
+      if (this.runSeq !== runSeqBeforeRead) return 'superseded';
       if (!needs.needed) {
         // A run this worker never finished was cut off by a restart.
         const interrupted = previous?.state === 'running';
@@ -233,6 +241,7 @@ export class AutoRefreshWorker {
   }
 
   async run(needs, reason) {
+    this.runSeq += 1;
     this.busy = true;
     try {
       // With no logged-in agent yet the job says 'waiting-for-agent', and the next ten-minute check tries again.

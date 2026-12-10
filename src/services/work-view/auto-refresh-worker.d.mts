@@ -60,6 +60,7 @@ export class AutoRefreshWorker {
   repairInterrupted(): void;
   start(): void;
   close(): void;
-  check(): Promise<'closed' | 'disabled' | 'running' | 'reading' | 'backing-off' | 'idle' | RefreshJobOutcome['state']>;
+  /** 'superseded': a Refresh now that finished while this check's (minutes-long, #7003) read was in flight already ran what was due. */
+  check(): Promise<'closed' | 'disabled' | 'running' | 'reading' | 'backing-off' | 'idle' | 'superseded' | RefreshJobOutcome['state']>;
   runNow(options: { reason: string }): Promise<'closed' | 'setup-running' | 'running' | 'idle' | RefreshJobOutcome['state']>;
 }

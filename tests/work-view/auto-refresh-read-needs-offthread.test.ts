@@ -92,6 +92,70 @@ describe('auto refresh reads what is due off the event loop (#7003)', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('a manual run still in flight when the read returns keeps the check out: never two runJob at once', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-offthread-'));
+    try {
+      const jobs: Array<{ needs: any }> = [];
+      let concurrent = 0, maxConcurrent = 0;
+      let openRead: (() => void) | null = null, openJob: (() => void) | null = null, jobEntered: (() => void) | null = null;
+      const readGate = new Promise<void>(resolve => { openRead = resolve; });
+      const jobGate = new Promise<void>(resolve => { openJob = resolve; });
+      const entered = new Promise<void>(resolve => { jobEntered = resolve; });
+      let reads = 0;
+      const worker = new AutoRefreshWorker({
+        localDeviceId: () => '', dir, openDatabase: neverOpen,
+        readNeedsOffThread: () => (++reads === 1 ? readGate.then(() => due(true)) : Promise.resolve(due(true))),
+        now: () => NOW,
+        runJob: async (job: { needs: any }) => {
+          jobs.push(job);
+          maxConcurrent = Math.max(maxConcurrent, ++concurrent);
+          jobEntered!();
+          await jobGate;
+          --concurrent;
+          return { state: 'ok', agent: 'claude-code', result: 'done', error: null };
+        },
+      });
+      const scheduled = worker.check();
+      const manual = worker.runNow({ reason: 'manual' });
+      await entered;
+      openRead!();
+      // Let the check's post-read continuation settle: fixed, it bails at the busy re-check; broken, it starts a
+      // second runJob here and this file fails on the assertions below instead of deadlocking on the gates.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(jobs).toHaveLength(1);
+      expect(maxConcurrent).toBe(1);
+      openJob!();
+      expect(await manual).toBe('ok');
+      expect(await scheduled).toBe('running');
+      expect(maxConcurrent).toBe(1);
+      expect(concurrent).toBe(0);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a manual run that finishes inside the read window supersedes the check: no rerun on stale needs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'auto-refresh-offthread-'));
+    try {
+      const jobs: Array<{ needs: any }> = [];
+      let openRead: (() => void) | null = null;
+      const readGate = new Promise<void>(resolve => { openRead = resolve; });
+      let reads = 0;
+      const worker = new AutoRefreshWorker({
+        localDeviceId: () => '', dir, openDatabase: neverOpen,
+        readNeedsOffThread: () => (++reads === 1 ? readGate.then(() => due(true)) : reads === 2 ? Promise.resolve(due(true)) : Promise.resolve(due(false))),
+        now: () => NOW, runJob: okJob(jobs),
+      });
+      const scheduled = worker.check();
+      expect(await worker.runNow({ reason: 'manual' })).toBe('ok');
+      expect(jobs).toHaveLength(1);
+      openRead!();
+      expect(await scheduled).toBe('superseded');
+      expect(jobs).toHaveLength(1);
+      expect(worker.status()).toMatchObject({ state: 'ok' });
+      expect(await worker.check()).toBe('idle');
+      expect(reads).toBe(3);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('the real reader thread answers refreshNeeds against a fixture database', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'refresh-needs-reader-'));
     try {
