@@ -496,10 +496,15 @@ export function mergeProducts(lists, limit = 60) {
   const recorded = lists.flat();
   const resolveSha = commitShaResolver(recorded.flatMap(product => product.kind === 'commit' && product.sha ? [product.sha] : product.heads ?? []));
   const products = recorded.map(product => product.kind === 'commit' && product.sha ? { ...product, sha: resolveSha(product.sha) ?? product.sha } : product);
+  products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0));
   const pushesByBranch = new Map(), repoByHead = new Map(), repoBySource = new Map();
   for (const product of products) if (product.kind === 'branch' && product.repo) {
-    if (!pushesByBranch.has(product.branch)) pushesByBranch.set(product.branch, []);
-    pushesByBranch.get(product.branch).push(product);
+    // For any commit time, the newest push either qualifies or no push
+    // does. The newest push to a different repo decides whether that match
+    // is ambiguous. Exact heads still need every push, even older ones.
+    const latest = pushesByBranch.get(product.branch);
+    if (!latest) pushesByBranch.set(product.branch, [product]);
+    else if (latest.length === 1 && latest[0].repo !== product.repo) latest.push(product);
     for (const head of product.heads ?? []) {
       const sha = resolveSha(head);
       if (sha === null) continue;
@@ -524,7 +529,7 @@ export function mergeProducts(lists, limit = 60) {
     repoBySource.get(source).add(repo);
   }
   const unique = new Map();
-  for (const product of products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0))) {
+  for (const product of products) {
     const isGit = product.kind === 'commit' || product.kind === 'branch';
     const sourceRepos = repoBySource.get(sourceKey(product));
     const repo = isGit && !product.repo ? repoOf(product) ?? (product.kind === 'commit' && sourceRepos?.size === 1 ? [...sourceRepos][0] : null) : null;
