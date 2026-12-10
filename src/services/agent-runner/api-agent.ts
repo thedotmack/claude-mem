@@ -171,7 +171,9 @@ export interface ApiAskOptions {
  * request would spend provider credit for nothing.
  */
 function isUnsupportedAnswerFormat(text: string): boolean {
-  return /response[_\s-]?format|json[_\s-]?schema|json[_\s-]?object|structured[_\s-]?output|guided[_\s-]?(json|decoding)/i.test(text);
+  // `response_schema` is what a Gemini-backed gateway calls the format it rejected, even though the
+  // request used OpenAI's `response_format`/`json_schema` names.
+  return /response[_\s-]?format|(?:json|response)[_\s-]?schema|json[_\s-]?object|structured[_\s-]?output|guided[_\s-]?(json|decoding)/i.test(text);
 }
 
 /** The answer formats to try, in order. The schema one is strictest. */

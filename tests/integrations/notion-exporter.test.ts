@@ -385,6 +385,26 @@ describe('Notion exporter', () => {
       // The token never reaches the log.
       expect(JSON.stringify([...errorSpy.mock.calls, ...warnSpy.mock.calls])).not.toContain('ntn_test_token');
     });
+
+    it.each([401, 403, 404])('stops queued exports when a body append receives %s', async status => {
+      const ok = healthyNotion();
+      const { exporter, calls } = harness(call => call.url.includes('/blocks/')
+        ? json({ code: 'unavailable' }, status) : ok(call));
+      const long = { ...observation, narrative: Array.from({ length: 101 }, (_, i) => `Paragraph ${i}`).join('\n\n') };
+      exporter.enqueue(record({ observationId: 1, observation: long }));
+      exporter.enqueue(record({ observationId: 2 }));
+      await exporter.idle();
+      exporter.enqueue(record({ observationId: 3 }));
+      await exporter.idle();
+
+      expect(calls.filter(call => call.url.endsWith('/query')).map(call => call.body.filter.rich_text.equals))
+        .toEqual(['source-a:1']);
+      expect(calls.filter(call => call.url.includes('/blocks/'))).toHaveLength(1);
+      expect(errorSpy.mock.calls.find(call => call[1].includes('disabled until settings change'))?.[2])
+        .toMatchObject({ droppedObservationIds: [1, 2] });
+      expect(warnSpy.mock.calls.at(-1)?.[2]).toMatchObject({ observationId: 3 });
+      expect(exporter.pending).toBe(0);
+    });
   });
 
   describe('throttle', () => {

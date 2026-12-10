@@ -632,18 +632,22 @@ function runQuery(queryFile: string, sourceFile: string, grammarPath: string, la
   return result.get(sourceFile) || [];
 }
 
-function execQuery(execArgs: string[], sourceFileCount: number): string | null {
+function execQuery(execArgs: string[], sourceFiles: string[]): string | null {
   // Native capture output can exceed execFileSync's fixed pipe buffer for a
   // language batch. Spool stdout to an owned file so valid matches survive.
   const outputDir = mkdtempSync(join(tmpdir(), "smart-read-query-output-"));
   const outputPath = join(outputDir, "captures.txt");
   let outputFd: number | undefined;
   try {
+    // A byte-bounded source batch can still contain thousands of tiny files.
+    // Keep their owned snapshot paths out of argv (notably limited on Windows).
+    const pathsFile = join(outputDir, "paths.txt");
+    writeFileSync(pathsFile, sourceFiles.join("\n") + "\n");
     outputFd = openSync(outputPath, "w");
-    execFileSync(resolveTreeSitterBinPath(), execArgs, { encoding: "utf-8", timeout: 30000, stdio: ["pipe", outputFd, "pipe"] });
+    execFileSync(resolveTreeSitterBinPath(), [...execArgs, "--paths", pathsFile], { encoding: "utf-8", timeout: 30000, stdio: ["pipe", outputFd, "pipe"] });
     return readFileSync(outputPath, "utf-8");
   } catch (error) {
-    logger.debug('WORKER', `tree-sitter query failed for ${sourceFileCount} file(s)`, undefined, error instanceof Error ? error : undefined);
+    logger.debug('WORKER', `tree-sitter query failed for ${sourceFiles.length} file(s)`, undefined, error instanceof Error ? error : undefined);
     return null;
   } finally {
     if (outputFd !== undefined) closeSync(outputFd);
@@ -657,7 +661,7 @@ function runBatchQuery(queryFile: string, sourceFiles: string[], grammarPath: st
   const libPath = ensureGrammarLib(language, grammarPath);
   if (libPath) {
     const langName = GRAMMAR_LANG_NAME[language] ?? language;
-    const output = execQuery(["query", "-l", libPath, "--lang-name", langName, queryFile, ...sourceFiles], sourceFiles.length);
+    const output = execQuery(["query", "-l", libPath, "--lang-name", langName, queryFile], sourceFiles);
     if (output !== null) return parseMultiFileQueryOutput(output);
 
     // The artifact exists but will not bind — a grammar whose language function
@@ -666,7 +670,7 @@ function runBatchQuery(queryFile: string, sourceFiles: string[], grammarPath: st
     grammarLibOptOut.add(language);
   }
 
-  const output = execQuery(["query", "-p", grammarPath, queryFile, ...sourceFiles], sourceFiles.length);
+  const output = execQuery(["query", "-p", grammarPath, queryFile], sourceFiles);
   return output === null ? new Map() : parseMultiFileQueryOutput(output);
 }
 

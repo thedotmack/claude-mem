@@ -72,8 +72,11 @@ import {
   runAutoUpdateCheck,
   writeClaudeCodeKnownMarketplacesUnlessReadOnly,
   type AutoUpdateCheckDeps,
+  type AutoUpdateDecision,
+  type AutoUpdateDecisionName,
   type AutoUpdateOncePerBootLogKey,
 } from './auto-update/auto-update-check.js';
+import { remainingRetryDelayMs } from './auto-update/auto-update-retry.js';
 import { readAutoUpdateState, resolveAutoUpdateFailuresOnWorkerReady, writeAutoUpdateState } from './auto-update/auto-update-state.js';
 import { productionAutoUpdateSwitchReaders } from './auto-update/auto-update-switch-readers.js';
 import {
@@ -356,6 +359,11 @@ function readAndClearCleanShutdownSentinel(): string | null {
   return contents;
 }
 
+const RETRY_MANAGING_DECISIONS: ReadonlySet<AutoUpdateDecisionName> =
+  new Set(['check-failed', 'not-due', 'deferred-busy', 'attempt-in-flight']);
+/** The shortest re-arm after a healthy tick that did not consume the retry (an attempt still in flight), so it cannot spin. A tick that threw does not re-arm at all; the hourly tick consumes the due retry. */
+const RETRY_MIN_REARM_MS = 60_000;
+
 export class WorkerService implements WorkerRef {
   private readonly deepSearchClient = new DeepSearchClient(DB_PATH);
   private server: Server;
@@ -381,6 +389,9 @@ export class WorkerService implements WorkerRef {
   private pluginCachePruneTimer: ReturnType<typeof setTimeout> | null = null;
   private pluginCachePruneInFlight = false;
   private autoUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoUpdateRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoUpdateTickRunning = false;
+  private autoUpdateTickQueued = false;
   private readonly hookSpool = new HookSpool();
   private readonly hookSpoolDrainer = new HookSpoolDrainer(this.hookSpool);
 
@@ -784,12 +795,68 @@ export class WorkerService implements WorkerRef {
   private startAutoUpdateTimer(): void {
     if (this.autoUpdateTimer != null || this.isShuttingDown) return;
     const oncePerBootLogsWritten = new Set<AutoUpdateOncePerBootLogKey>();
+    // The state file is the source of truth for a pending retry, so every
+    // decision whose path can leave networkRetryAt set re-reads it. A time
+    // already past is re-armed no sooner than RETRY_MIN_REARM_MS: an attempt
+    // still in flight would otherwise call its timer back at once and spin.
+    // A tick that threw (decision null) does not re-arm: the hourly tick
+    // consumes the due retry, so a persistent throw polls hourly at worst,
+    // never every minute. A decision that does not manage the retry clears the
+    // armed timer; after a restart the first tick is still 5 minutes after boot.
+    const armRetry = (decision: AutoUpdateDecision | null, deps: AutoUpdateCheckDeps): void => {
+      if (this.isShuttingDown) return;
+      if (decision === null) {
+        if (this.autoUpdateRetryTimer != null) {
+          clearTimeout(this.autoUpdateRetryTimer);
+          this.autoUpdateRetryTimer = null;
+        }
+        return;
+      }
+      if (decision !== null && !RETRY_MANAGING_DECISIONS.has(decision.decision)) {
+        if (this.autoUpdateRetryTimer != null) {
+          clearTimeout(this.autoUpdateRetryTimer);
+          this.autoUpdateRetryTimer = null;
+        }
+        return;
+      }
+      let retryAt: number | null;
+      try {
+        retryAt = deps.readState().networkRetryAt;
+      } catch {
+        return;
+      }
+      if (this.autoUpdateRetryTimer != null) {
+        clearTimeout(this.autoUpdateRetryTimer);
+        this.autoUpdateRetryTimer = null;
+      }
+      if (retryAt === null) return;
+      this.autoUpdateRetryTimer = setTimeout(() => { this.autoUpdateRetryTimer = null; void tick(); }, Math.max(RETRY_MIN_REARM_MS, remainingRetryDelayMs(retryAt, deps.now())));
+      this.autoUpdateRetryTimer.unref?.();
+    };
     const tick = async (): Promise<void> => {
       if (this.isShuttingDown) return;
+      // The hourly interval and the one-shot retry can meet at the same
+      // wall-clock second: a second tick is queued, not dropped, so two checks
+      // never write the same state file concurrently.
+      if (this.autoUpdateTickRunning) {
+        this.autoUpdateTickQueued = true;
+        return;
+      }
+      this.autoUpdateTickRunning = true;
+      let decision: AutoUpdateDecision | null = null;
+      let deps: AutoUpdateCheckDeps | null = null;
       try {
-        await runAutoUpdateCheck(this.buildAutoUpdateCheckDeps(oncePerBootLogsWritten));
+        deps = this.buildAutoUpdateCheckDeps(oncePerBootLogsWritten);
+        decision = await runAutoUpdateCheck(deps);
       } catch (error) {
         logFailedAutoUpdateTick(error, oncePerBootLogsWritten);
+      } finally {
+        this.autoUpdateTickRunning = false;
+      }
+      if (deps !== null) armRetry(decision, deps);
+      if (this.autoUpdateTickQueued) {
+        this.autoUpdateTickQueued = false;
+        void tick();
       }
     };
     this.autoUpdateTimer = setTimeout(() => {
@@ -933,6 +1000,11 @@ export class WorkerService implements WorkerRef {
   }
 
   private stopAutoUpdateTimer(): void {
+    if (this.autoUpdateRetryTimer != null) {
+      clearTimeout(this.autoUpdateRetryTimer);
+      this.autoUpdateRetryTimer = null;
+    }
+    this.autoUpdateTickQueued = false;
     // `!= null` and both clears: the same reasons as stopDailyRetention.
     if (this.autoUpdateTimer != null) {
       clearTimeout(this.autoUpdateTimer);
