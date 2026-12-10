@@ -140,6 +140,7 @@
           "eve-integration",
           "agrasandhany-integration",
           "notion-export",
+          "hindsight-export",
           "obsidian"
         ]
       },
