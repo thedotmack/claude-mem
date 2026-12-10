@@ -1070,7 +1070,7 @@ export class WorkerService implements WorkerRef {
       next();
     });
 
-    this.server.registerRoutes(new ChromaRoutes());
+    this.server.registerRoutes(new ChromaRoutes(publicViewerUrl));
 
     this.server.app.get('/api/context/inject', async (req, res, next) => {
       if (!this.initializationCompleteFlag || !this.searchRoutes) {
@@ -1125,7 +1125,7 @@ export class WorkerService implements WorkerRef {
     ));
 
     this.server.registerRoutes(new ViewerRoutes(this.sseBroadcaster, this.dbManager, this.sessionManager,
-      () => this.viewerSync.getSnapshot()));
+      () => this.viewerSync.getSnapshot(), publicViewerUrl));
     const sessionRoutes = new SessionRoutes(this.sessionManager, this.dbManager, this.sdkAgent, this.geminiAgent, this.openRouterAgent, this.sessionEventBroadcaster, this, this.completionHandler, this.codexAgent, this.openAICompatAgent);
     this.sessionRoutes = sessionRoutes;
     this.server.registerRoutes(sessionRoutes);
@@ -1142,7 +1142,7 @@ export class WorkerService implements WorkerRef {
     this.server.registerRoutes(new WorkStateRoutes(this.dbManager));
     this.server.registerRoutes(new SettingsRoutes(this.settingsManager, () => this.bootSettings, publicViewerUrl));
     this.server.registerRoutes(new ObserverUsageRoutes(this.dbManager));
-    this.server.registerRoutes(new LogsRoutes());
+    this.server.registerRoutes(new LogsRoutes(publicViewerUrl));
     this.server.registerRoutes(new MessagesTelemetryRoutes());
     this.server.registerRoutes(new MemoryRoutes(this.dbManager, 'claude-mem'));
     this.server.registerRoutes(new MemoryIngestRoutes(this.dbManager));
