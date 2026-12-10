@@ -673,15 +673,25 @@ For a fresh setup, the supported entry point is:
 }
 
 /**
+ * Bound on `codex plugin list` during install verification. The scoped listing
+ * measured about 0.7 s on codex-cli 0.170.0, but the command can also contact
+ * remote marketplaces, and an unbounded call there could hang setup forever.
+ * Ten seconds leaves over 10x headroom on that measurement; a timeout only
+ * makes the state unknown, which warns and continues (see below).
+ */
+const CODEX_PLUGIN_LIST_TIMEOUT_MS = 10_000;
+
+/**
  * Surface a failed install instead of reporting success into a void: a plugin
  * that Codex cannot list will silently never inject context.
  *
  * Returns false only when Codex positively reported the plugin as absent. An
  * unusable `plugin list` (spawn error, non-zero exit) means the state is
- * unknown, not broken; the install steps themselves succeeded, so that warns
+ * unknown, not broken (as are a timeout and output that is not the JSON
+ * listing); the install steps themselves succeeded, so that warns
  * and continues rather than failing a good install on an unrelated CLI hiccup.
  */
-export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(args, 10_000)): boolean {
+export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(args, CODEX_PLUGIN_LIST_TIMEOUT_MS)): boolean {
   const args = ['plugin', 'list', '--marketplace', MARKETPLACE_NAME, '--json'];
   const result = spawn(args);
   let installed: unknown;
