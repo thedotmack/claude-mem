@@ -150,10 +150,12 @@ export class AutoRefreshWorker {
     this.repairPending = false;
     const error = 'The previous refresh stopped before finishing.';
     const counted = previous.reason === 'scheduled';
-    const failures = counted ? Number(previous.failures ?? 0) + 1 : previous.failures;
+    // An uncounted cut-off keeps a count only to hold an open circuit; otherwise it would back off the next check.
+    const { failures: startedWith, ...cutOff } = previous;
+    const failures = counted ? Number(startedWith ?? 0) + 1 : previous.paused ? startedWith : undefined;
     const paused = previous.paused || (counted && failures >= MAX_FAILED_RUNS);
     try {
-      this.write({ ...previous, state: 'failed', error: paused ? `${error} ${PAUSED_AFTER_FAILURES}` : error,
+      this.write({ ...cutOff, state: 'failed', error: paused ? `${error} ${PAUSED_AFTER_FAILURES}` : error,
         finishedAt: this.iso(), nextAt: paused ? null : this.iso(this.now() + (counted ? this.failureWaitMs(failures) : this.checkMs)),
         ...(failures ? { failures } : {}), ...(paused ? { paused: true } : {}) });
     }

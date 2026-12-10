@@ -78,14 +78,19 @@ describe('a scheduled run cut off by a restart counts toward the back-off (#7003
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('an interrupted owner-started run still starts no back-off: no scheduled check restarts it on boot', () => {
+  it('an interrupted owner-started run still starts no back-off: no scheduled check restarts it on boot', async () => {
     const dir = scratchDir('auto-refresh-interrupted');
     try {
-      writeRunning(dir, { reason: OWNER_REFRESH_REASON });
-      const worker = workerIn(dir);
+      // Started after an earlier failed scheduled run: the cut-off must not hold the next scheduled check either.
+      writeRunning(dir, { reason: OWNER_REFRESH_REASON, failures: 1 });
+      let runs = 0;
+      const worker = workerIn(dir, async () => { runs++; return { state: 'ok', agent: 'claude-code', result: 'done', error: null }; });
       worker.repairInterrupted();
       expect(worker.status()).toMatchObject({ state: 'failed', reason: OWNER_REFRESH_REASON, nextAt: new Date(NOW + 10 * MINUTE).toISOString() });
       expect(worker.status().failures).toBeUndefined();
+      (worker as any).readNeeds = async () => ({ due: 1, ungrouped: 0, goalsStale: false, unplaced: 0, needed: true });
+      expect(await worker.check()).toBe('ok');
+      expect(runs).toBe(1);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
