@@ -43,7 +43,7 @@ import { FOCUS_CHANGED_MESSAGE, focusChangeVersion } from '../../../../shared/fo
 import { REFRESH_START_REFUSAL } from '../../../../shared/work-view-refresh-reasons.js';
 import { runAgentTask } from '../../../agent-runner/run.js';
 import { ledgerSignature, readLedger } from '../../../work-view/request-groups.mjs';
-import { configuredJudge, decideSuggestion, jevClientFromSettings } from '../../../work-view/request-judge.mjs';
+import { configuredDecisionClient, configuredJudge, decideSuggestion } from '../../../work-view/request-judge.mjs';
 import { labelOpenWorkState } from '../../../work-view/work-state-labels.mjs';
 import { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
 export { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
@@ -530,12 +530,10 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
         judge: setup ? null : configuredJudge(settingsPath), focusJudge: setup ? null : configuredFocusJudge(settingsPath) });
       return { ...(await runAgentTask(task)), steps: task.steps, groupsLeftWithoutReview: task.groupsLeftWithoutReview };
     },
-    // Jev labels open work-state items on every check; read from settings each time, like the judges.
+    // The decision model (Jev, or Drex when selected) labels open work-state items on every check; read from
+    // settings each time, like the judges.
     labelWorkState: async () => {
-      const client = jevClientFromSettings(
-        SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
-        { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
-      );
+      const client = configuredDecisionClient(settingsPath);
       if (!client) return null;
       const database = openDatabase();
       try { return await labelOpenWorkState({ dir: ledgerDir, database, client, localDeviceId: localDeviceId() }); }
