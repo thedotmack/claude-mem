@@ -352,6 +352,26 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(readSettings().CLAUDE_MEM_MODEL).toBe('my-gateway-model');
   });
 
+  it('keeps the Claude API key and its auth method when At Home is chosen', async () => {
+    writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, CLAUDE_MEM_PROVIDER: 'claude',
+      CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key', CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: 'subscription' }, null, 2));
+    const envPath = process.env.CLAUDE_MEM_ENV_FILE!;
+    writeFileSync(envPath, 'ANTHROPIC_API_KEY=keep-key\n');
+    try {
+      const before = readFileSync(envPath, 'utf8');
+      const installing = runInstallCommand({});
+      const waiting = await waitForInstall('waiting');
+      expect((await browserPost('/api/setup/install', { ...waiting.install.catalog.defaults, agents: ['claude-code'] })).status).toBe(200);
+      await waitForInstall('ready');
+      await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+      await waitForStage('home-ready');
+      await browserPost('/api/setup/complete', {});
+      await installing;
+      expect(readFileSync(envPath, 'utf8')).toBe(before);
+      expect(readSettings()).toMatchObject({ CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'api-key', CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD: 'subscription' });
+    } finally { rmSync(envPath, { force: true }); }
+  });
+
   it('collects the work email and message in the terminal before opening setup', async () => {
     const email = 'person@example.com';
     const note = 'Onboarding a small team';
