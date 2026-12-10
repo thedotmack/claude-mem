@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -120,6 +121,9 @@ interface PrivateRuntime {
   root: string;
   workspace: string;
   codexHome: string;
+  nativeAuth: string;
+  scopedAuth: string;
+  authMode: ScopedAuthMode;
 }
 
 export interface CodexAppServerClientOptions {
@@ -138,6 +142,12 @@ export interface CodexAppServerTurnOptions {
   beforeSend?: () => void;
   /** Publish admission failures before releasing the queue to the next caller. */
   onFailure?: (error: unknown) => void;
+  /**
+   * The turn was refused for credentials that may have gone stale in a copy-mode
+   * private home. When the user's file is newer, refresh the copy and retry once
+   * on a fresh app-server; a refusal spent no paid send.
+   */
+  isAuthFailure?: (error: unknown) => boolean;
 }
 
 export interface CodexAppServerTurnResult {
@@ -367,9 +377,11 @@ const SYMLINK_UNAVAILABLE_CODES = new Set(['EPERM', 'EACCES', 'ENOTSUP']);
  * A symlink is the supported way to share the file: Codex follows it and
  * replaces the real file, so a refresh in either home reaches both. Where the
  * platform cannot create one (Windows without Developer Mode or elevation) the
- * private home gets its own copy instead. That copy is a snapshot, like the
- * login the app-server read at start; `recycle()` starts a fresh app-server that
- * copies the current credentials.
+ * private home gets its own copy instead. A refresh token is single use, so a
+ * private-only copy must be reconciled in both directions: if another Codex
+ * process refreshed first, the user's file is newer and replaces the private
+ * copy; if the observer's Codex refreshed first, the private copy is newer and
+ * is published back atomically so the user's login never keeps a spent token.
  */
 export function provisionScopedAuth(
   nativeAuth: string,
@@ -387,8 +399,81 @@ export function provisionScopedAuth(
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (platform !== 'win32' || code === undefined || !SYMLINK_UNAVAILABLE_CODES.has(code)) throw error;
   }
-  copy(nativeAuth, scopedAuth, fsConstants.COPYFILE_EXCL);
+  if (pathExists(scopedAuth)) {
+    reconcileCopiedScopedAuth(nativeAuth, scopedAuth);
+  } else {
+    copy(nativeAuth, scopedAuth, fsConstants.COPYFILE_EXCL);
+  }
   return 'copy';
+}
+
+function pathExists(path: string): boolean {
+  try {
+    statSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let authReplaceSequence = 0;
+
+/** Codex records the refresh time; fall back to the file's mtime for legacy files. */
+function lastRefreshMs(authPath: string): number | null {
+  try {
+    const auth = JSON.parse(readFileSync(authPath, 'utf8')) as { last_refresh?: unknown };
+    if (typeof auth.last_refresh === 'string') {
+      const parsed = Date.parse(auth.last_refresh);
+      if (Number.isFinite(parsed)) return parsed;
+    }
+  } catch { /* not JSON, or no last_refresh */ }
+  return null;
+}
+
+function replaceFileAtomically(destination: string, content: string, mode: number): void {
+  // Write the replacement beside the destination, then rename it into place:
+  // another Codex process reading the login never observes a partial file.
+  const temporary = `${destination}.claude-mem-${process.pid}-${Date.now()}-${authReplaceSequence++}.tmp`;
+  try {
+    writeFileSync(temporary, content, { mode });
+    renameSync(temporary, destination);
+  } catch (error) {
+    try { rmSync(temporary, { force: true }); } catch { /* best effort */ }
+    throw error;
+  }
+}
+
+/**
+ * Reconcile the two copy-mode credential files, choosing the newer refresh.
+ * Returns the file that was replaced, or null when the copies already agree.
+ */
+function reconcileCopiedScopedAuth(
+  nativeAuth: string,
+  scopedAuth: string,
+): 'native' | 'scoped' | null {
+  const nativeStat = statSync(nativeAuth);
+  const scopedStat = statSync(scopedAuth);
+  const nativeContent = readFileSync(nativeAuth, 'utf8');
+  const scopedContent = readFileSync(scopedAuth, 'utf8');
+  if (nativeContent === scopedContent) return null;
+
+  const nativeRefresh = lastRefreshMs(nativeAuth);
+  const scopedRefresh = lastRefreshMs(scopedAuth);
+  // last_refresh is the credential's own clock; fall back to mtime when either
+  // file lacks it or both report the same refresh.
+  const useRefresh = nativeRefresh !== null && scopedRefresh !== null && nativeRefresh !== scopedRefresh;
+  const nativeIsNewer = useRefresh ? nativeRefresh > scopedRefresh : nativeStat.mtimeMs > scopedStat.mtimeMs;
+  const scopedIsNewer = useRefresh ? scopedRefresh > nativeRefresh : scopedStat.mtimeMs > nativeStat.mtimeMs;
+
+  if (nativeIsNewer) {
+    replaceFileAtomically(scopedAuth, nativeContent, scopedStat.mode & 0o777);
+    return 'scoped';
+  }
+  if (scopedIsNewer) {
+    replaceFileAtomically(nativeAuth, scopedContent, nativeStat.mode & 0o777);
+    return 'native';
+  }
+  return null;
 }
 
 function requireCodexChatGptLogin(nativeCodexHome: string): string {
@@ -455,8 +540,9 @@ function createPrivateRuntime(nativeCodexHome: string): PrivateRuntime {
     }
 
     const nativeAuth = requireCodexChatGptLogin(nativeCodexHome);
-    provisionScopedAuth(nativeAuth, join(codexHome, 'auth.json'));
-    return { root, workspace, codexHome };
+    const scopedAuth = join(codexHome, 'auth.json');
+    const authMode = provisionScopedAuth(nativeAuth, scopedAuth);
+    return { root, workspace, codexHome, nativeAuth, scopedAuth, authMode };
   } catch (error) {
     rmSync(root, { recursive: true, force: true });
     throw error;
@@ -497,6 +583,9 @@ export class CodexAppServerClient {
   private stderrTail = '';
   private privateRoot: string | null = null;
   private workspace: string | null = null;
+  private nativeAuth: string | null = null;
+  private scopedAuth: string | null = null;
+  private scopedAuthMode: ScopedAuthMode | null = null;
   private codexPath = '';
   private binaryFingerprint = '';
   private activeTurn: ActiveTurn | null = null;
@@ -514,10 +603,41 @@ export class CodexAppServerClient {
       try {
         return await this.runTurnExclusive(options);
       } catch (error) {
+        if (!options.signal?.aborted && options.isAuthFailure?.(error)
+          && this.synchronizeCopiedAuth() === 'scoped') {
+          // The refusal did no model work, and the user's file now holds a
+          // newer login: a fresh child reads it, then the same request may
+          // run once. The first refusal is not published as a cooldown.
+          await this.invalidate(error instanceof Error ? error : new Error(String(error)));
+          try {
+            return await this.runTurnExclusive(options);
+          } catch (retryError) {
+            options.onFailure?.(retryError);
+            throw retryError;
+          }
+        }
         options.onFailure?.(error);
         throw error;
       }
     });
+  }
+
+  /**
+   * Reconcile a copy-mode private auth snapshot with the user's file. Returns
+   * 'scoped' when the private copy was refreshed from a newer user file.
+   */
+  private synchronizeCopiedAuth(): 'native' | 'scoped' | null {
+    const nativeAuth = this.nativeAuth;
+    const scopedAuth = this.scopedAuth;
+    if (this.scopedAuthMode !== 'copy' || !nativeAuth || !scopedAuth) return null;
+    try {
+      return reconcileCopiedScopedAuth(nativeAuth, scopedAuth);
+    } catch (error) {
+      logger.debug('SDK', 'Could not reconcile copied Codex auth', {
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
   }
 
   async close(): Promise<void> {
@@ -719,6 +839,10 @@ export class CodexAppServerClient {
         }
       } finally {
         await this.request('thread/unsubscribe', { threadId }, INTERRUPT_TIMEOUT_MS).catch(() => undefined);
+        // Codex may have refreshed the private copy during this turn. Publish
+        // it before another process finds the user's file still on the old,
+        // spent refresh token.
+        this.synchronizeCopiedAuth();
       }
     }
   }
@@ -845,6 +969,9 @@ export class CodexAppServerClient {
     const runtime = createPrivateRuntime(this.nativeCodexHome);
     this.privateRoot = runtime.root;
     this.workspace = runtime.workspace;
+    this.nativeAuth = runtime.nativeAuth;
+    this.scopedAuth = runtime.scopedAuth;
+    this.scopedAuthMode = runtime.authMode;
     this.codexPath = codexPath;
     this.binaryFingerprint = fingerprint;
     this.protocolFragments = [];
@@ -1128,8 +1255,14 @@ export class CodexAppServerClient {
       this.activeTurn.complete();
     }
     const privateRoot = this.privateRoot;
+    // Publish a refresh from this generation before its private home is
+    // removed, so the user's login keeps working after the observer stops.
+    if (privateRoot) this.synchronizeCopiedAuth();
     this.privateRoot = null;
     this.workspace = null;
+    this.nativeAuth = null;
+    this.scopedAuth = null;
+    this.scopedAuthMode = null;
     // Codex can still write state, or hold files open on Windows, until its
     // process tree exits. Capture this generation's root before a new start.
     const cleanup = termination.then(() => {

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { provisionScopedAuth } from '../../src/services/worker/CodexAppServerClient.js';
 
 // Codex replaces a credential file by writing a temporary file and renaming it
@@ -101,5 +103,68 @@ describe('provisionScopedAuth', () => {
       symlink: () => { throw fsError('EPERM'); },
       copy: () => { throw new Error('must not copy off Windows'); },
     })).toThrow('EPERM');
+  });
+
+  function copyMode(): 'copy' {
+    return provisionScopedAuth(nativeAuth, scopedAuth, {
+      platform: 'win32',
+      symlink: () => { throw fsError('EPERM'); },
+    });
+  }
+
+  it('refreshes the private copy when another Codex process refreshed the user file first', () => {
+    expect(copyMode()).toBe('copy');
+
+    const refreshed = JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', access_token: 'new' } });
+    writeFileSync(nativeAuth, refreshed);
+    utimesSync(scopedAuth, new Date(1_000), new Date(1_000));
+    utimesSync(nativeAuth, new Date(2_000), new Date(2_000));
+
+    expect(copyMode()).toBe('copy');
+    expect(readFileSync(scopedAuth, 'utf8')).toBe(refreshed);
+  });
+
+  it('publishes a refresh made in the private copy back to the user file atomically', () => {
+    expect(copyMode()).toBe('copy');
+
+    const refreshed = JSON.stringify({ auth_mode: 'chatgpt', tokens: { account_id: 'acct', access_token: 'new' } });
+    writeFileSync(scopedAuth, refreshed);
+    utimesSync(nativeAuth, new Date(1_000), new Date(1_000));
+    utimesSync(scopedAuth, new Date(2_000), new Date(2_000));
+
+    expect(copyMode()).toBe('copy');
+    expect(readFileSync(nativeAuth, 'utf8')).toBe(refreshed);
+    // A temp file plus rename replaces the file instead of truncating the login
+    // another Codex process may be reading.
+    expect(readdirSync(dirname(nativeAuth))).toEqual(['auth.json']);
+  });
+
+  it('uses last_refresh to decide which copy is newer when their mtimes match', () => {
+    const oldAuth = JSON.stringify({
+      auth_mode: 'chatgpt', tokens: { account_id: 'acct' }, last_refresh: '2026-12-10T00:00:00Z',
+    });
+    writeFileSync(nativeAuth, oldAuth);
+    expect(copyMode()).toBe('copy');
+
+    const refreshed = JSON.stringify({
+      auth_mode: 'chatgpt', tokens: { account_id: 'acct', access_token: 'new' }, last_refresh: '2026-12-10T01:00:00Z',
+    });
+    const sameTime = new Date(2_000);
+    writeFileSync(nativeAuth, refreshed);
+    utimesSync(nativeAuth, sameTime, sameTime);
+    utimesSync(scopedAuth, sameTime, sameTime);
+
+    expect(copyMode()).toBe('copy');
+    expect(readFileSync(scopedAuth, 'utf8')).toBe(refreshed);
+  });
+
+  it('leaves both credential copies alone when their contents already match', () => {
+    expect(copyMode()).toBe('copy');
+    utimesSync(nativeAuth, new Date(1_000), new Date(1_000));
+    utimesSync(scopedAuth, new Date(2_000), new Date(2_000));
+
+    expect(copyMode()).toBe('copy');
+    expect(statSync(nativeAuth).mtimeMs).toBe(1_000);
+    expect(readFileSync(scopedAuth, 'utf8')).toBe(AUTH);
   });
 });
