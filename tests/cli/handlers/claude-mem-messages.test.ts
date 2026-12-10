@@ -10,6 +10,7 @@ import {
 const id = 'holiday-cloud-sync-2026';
 const startup: NormalizedHookInput = { platform: 'claude-code', sessionSource: 'startup', sessionId: 's1', cwd: '/project' };
 const settings = {
+  CLAUDE_MEM_MESSAGES: 'on',
   CLAUDE_MEM_WELCOME_HINT_ENABLED: 'true',
   CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT: 'true',
   CLAUDE_MEM_PRO_PLAN: '',
@@ -63,6 +64,15 @@ describe('Messages from Claude-Mem', () => {
     for (const value of ['TRUE', 'TrUe']) {
       expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_WELCOME_HINT_ENABLED: value }, dataDir, env)?.id).toBe(id);
     }
+  });
+
+  it('ships messages off: only an explicit on turns them on (#6517)', () => {
+    existingInstall();
+    expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_MESSAGES: undefined }, dataDir, env)).toBeUndefined();
+    for (const value of ['off', '', 'false', 'enabled', 'true'])
+      expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_MESSAGES: value }, dataDir, env)).toBeUndefined();
+    for (const value of ['on', 'ON', ' On '])
+      expect(nextClaudeMemMessage(startup, { ...settings, CLAUDE_MEM_MESSAGES: value }, dataDir, env)?.id).toBe(id);
   });
 
   it('honors opt-outs, cloud connection settings, paid plans and trials', () => {

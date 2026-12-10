@@ -7,8 +7,13 @@ import { DB_FILENAME, resolveDataDir } from './paths.js';
 import { isWelcomeHintEnabled } from './welcome-hint-setting.js';
 
 type MessageSettings = Pick<SettingsDefaults,
-  'CLAUDE_MEM_WELCOME_HINT_ENABLED' | 'CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT' | 'CLAUDE_MEM_PRO_PLAN'
+  'CLAUDE_MEM_MESSAGES' | 'CLAUDE_MEM_WELCOME_HINT_ENABLED' | 'CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT' | 'CLAUDE_MEM_PRO_PLAN'
   | 'CLAUDE_MEM_CLOUD_SYNC_HUB_URL' | 'CLAUDE_MEM_CLOUD_SYNC_TOKEN' | 'CLAUDE_MEM_TEAMBRAIN_URL'>;
+
+/** #6517 — in-session messages are opt-in: only an explicit 'on' (any case) enables them. */
+export function isMessagesDeliveryEnabled(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'on';
+}
 
 interface ClaudeMemMessage {
   readonly id: string;
@@ -85,6 +90,7 @@ export function nextClaudeMemMessage(
   if (input.sessionSource !== 'startup' || input.agentId || input.agentType
       || (input.hookEventName && input.hookEventName !== 'SessionStart')) return;
   if (/^(true|1)$/i.test(env.CI ?? '') || env.CLAUDE_CODE_ENTRYPOINT?.startsWith('sdk-')) return;
+  if (!isMessagesDeliveryEnabled(settings.CLAUDE_MEM_MESSAGES)) return;
   if (!isWelcomeHintEnabled(settings.CLAUDE_MEM_WELCOME_HINT_ENABLED) || settings.CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT !== 'true') return;
   const now = Date.now();
   const next = [...catalog].sort((a, b) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt)).find(message => {
