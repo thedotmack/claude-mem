@@ -41,6 +41,7 @@ import {
   type AutoUpdateInFlightAttempt,
   type AutoUpdateState,
 } from './auto-update-state-file.js';
+import { clampRetryAt, isTransientNetworkFailure, planTransientRetry } from './auto-update-retry.js';
 
 /**
  * The owner's release switch on main. It lives here, not in the settings
@@ -231,7 +232,7 @@ export type AutoUpdateDecision =
   | { decision: 'not-a-standard-install'; root: string }
   | { decision: 'unknown-installed-version'; root: string; installedVersion: string | null }
   | { decision: 'attempt-in-flight'; targetVersion: string; previousVersion: string; startedAt: number; supervisorPid: number | null }
-  | { decision: 'not-due'; lastNetworkCheckAt: number }
+  | { decision: 'not-due'; lastNetworkCheckAt: number; retryAt?: number }
   | { decision: 'check-failed'; stage: 'fetch-promoted-release' | 'fetch-npm-metadata'; message: string }
   /** schemaVersion is whatever the file held there, null when it held none. */
   | { decision: 'unknown-schema'; schemaVersion: unknown }
@@ -609,12 +610,23 @@ export async function runAutoUpdateCheck(deps: AutoUpdateCheckDeps): Promise<Aut
   }, claudeMemMarketplaceDeclaration);
   if (backgroundUpdate.stateChanged) saveState();
 
-  // Gate 4 — due. While a busy deferral is pending, every tick looks again,
-  // but the network is only touched once the worker is quiet or the deferral
-  // has seen a full cycle of busy time; the fetch below then confirms the
-  // version is still the promoted one, so a pulled-back release is never applied.
-  if (state.busyDeferralStartedAt === null) {
-    if (state.lastNetworkCheckAt !== null && absoluteMillisecondsBetween(now, state.lastNetworkCheckAt) < AUTO_UPDATE_CHECK_INTERVAL_MS) {
+  // Gate 4 — due. A pending transient retry is a due check even when the
+  // daily interval has not elapsed; while it is still in the future it is the
+  // only reason to touch the network again, so neither a busy deferral nor a
+  // quiet worker can pull the promoted read forward. A due retry bypasses the
+  // busy branch; the fetch below then confirms the version is still the
+  // promoted one, so a pulled-back release is never applied.
+  // A stored time further ahead than the largest policy delay is a clock moved
+  // back or a corrupt file: clamp it rather than clear it, so a real retry is
+  // not lost and a corrupt one cannot poll.
+  const retryAt = state.networkRetryAt === null ? null : clampRetryAt(state.networkRetryAt, now);
+  if (retryAt !== state.networkRetryAt) state.networkRetryAt = retryAt;
+  const retryIsDue = retryAt !== null && now >= retryAt;
+  if (retryAt !== null && !retryIsDue && state.lastNetworkCheckAt !== null) {
+    return decide({ decision: 'not-due', lastNetworkCheckAt: state.lastNetworkCheckAt, retryAt });
+  }
+  if (state.busyDeferralStartedAt === null || retryIsDue) {
+    if (!retryIsDue && state.lastNetworkCheckAt !== null && absoluteMillisecondsBetween(now, state.lastNetworkCheckAt) < AUTO_UPDATE_CHECK_INTERVAL_MS) {
       return decide({ decision: 'not-due', lastNetworkCheckAt: state.lastNetworkCheckAt });
     }
   } else {
@@ -639,12 +651,20 @@ export async function runAutoUpdateCheck(deps: AutoUpdateCheckDeps): Promise<Aut
     }
   }
 
-  // Gate 5 — the promoted file. Any fetch, success or failure, counts as the check.
+  // Gate 5 — the promoted file. A read that fails transiently schedules a
+  // bounded retry; every read still moves lastNetworkCheckAt, so the daily
+  // interval restarts from the last attempt and a non-transient failure keeps
+  // the existing once-a-day path.
   state.lastNetworkCheckAt = now;
   const promoted = await readPromotedRelease(deps, settings);
   if (promoted.kind === 'failed') {
     state.lastCheckError = { at: now, message: promoted.message };
     clearBusyDeferral(state);
+    const retry = promoted.transient
+      ? planTransientRetry(now, state.networkRetryCount)
+      : { retryAt: null, retryCount: 0 };
+    state.networkRetryAt = retry.retryAt;
+    state.networkRetryCount = retry.retryCount;
     return decide({ decision: 'check-failed', stage: 'fetch-promoted-release', message: promoted.message });
   }
   if (promoted.kind === 'unknown-schema') {
@@ -652,12 +672,16 @@ export async function runAutoUpdateCheck(deps: AutoUpdateCheckDeps): Promise<Aut
     // longer reads the owner's switch: a later format, a wrong URL, or a
     // proxy's own JSON page.
     state.lastCheckError = { at: now, message: promoted.message };
+    state.networkRetryAt = null;
+    state.networkRetryCount = 0;
     clearBusyDeferral(state);
     return decide({ decision: 'unknown-schema', schemaVersion: promoted.schemaVersion ?? null });
   }
   state.lastCheckError = null;
   const promotedVersion = promoted.promotedVersion;
   state.lastSeenPromotedVersion = promotedVersion;
+  state.networkRetryAt = null;
+  state.networkRetryCount = 0;
 
   // Gate 6 — forward only. An install that is up to date never reaches gate
   // 7, so while the turn-off waits for proof, npm's metadata for the promoted
@@ -1752,7 +1776,7 @@ export async function fetchJsonWithTimeout(url: string, timeoutMs: number): Prom
 type PromotedReleaseRead =
   | { kind: 'promoted'; promotedVersion: string }
   | { kind: 'unknown-schema'; schemaVersion: unknown; message: string }
-  | { kind: 'failed'; message: string };
+  | { kind: 'failed'; message: string; transient: boolean };
 
 async function readPromotedRelease(deps: AutoUpdateCheckDeps, settings: AutoUpdateSettings): Promise<PromotedReleaseRead> {
   const url = resolvePromotedReleaseUrl(settings.CLAUDE_MEM_AUTO_UPDATE_PROMOTED_RELEASE_URL);
@@ -1760,9 +1784,9 @@ async function readPromotedRelease(deps: AutoUpdateCheckDeps, settings: AutoUpda
   try {
     response = await deps.fetchJson(url, AUTO_UPDATE_FETCH_TIMEOUT_MS);
   } catch (error: unknown) {
-    return { kind: 'failed', message: `${url}: ${errorMessageOf(error)}` };
+    return { kind: 'failed', message: `${url}: ${errorMessageOf(error)}`, transient: isTransientNetworkFailure(error) };
   }
-  if (!response.ok) return { kind: 'failed', message: `${url}: HTTP ${response.status}` };
+  if (!response.ok) return { kind: 'failed', message: `${url}: HTTP ${response.status}`, transient: false };
 
   // Any JSON answer whose schemaVersion is not exactly 1 is a format this
   // client does not read: a later one, a wrong URL, or a proxy's own JSON page.
@@ -1782,7 +1806,7 @@ async function readPromotedRelease(deps: AutoUpdateCheckDeps, settings: AutoUpda
 
   const promotedVersion = (body as Record<string, unknown>).promotedVersion;
   if (typeof promotedVersion !== 'string' || !RELEASE_VERSION_PATTERN.test(promotedVersion)) {
-    return { kind: 'failed', message: `${url}: promotedVersion ${JSON.stringify(promotedVersion)} is not an exact X.Y.Z version` };
+    return { kind: 'failed', message: `${url}: promotedVersion ${JSON.stringify(promotedVersion)} is not an exact X.Y.Z version`, transient: false };
   }
   return { kind: 'promoted', promotedVersion };
 }
@@ -2130,7 +2154,9 @@ export function describeAutoUpdateDecision(decision: AutoUpdateDecision): string
     case 'attempt-in-flight':
     case 'launch-unconfirmed':
       return `updating ${decision.previousVersion} → ${decision.targetVersion}`;
-    case 'not-due': return 'checked less than a day ago, so the next check waits';
+    case 'not-due': return decision.retryAt !== undefined
+      ? 'the last check failed transiently, so a retry is scheduled before the next daily check'
+      : 'checked less than a day ago, so the next check waits';
     case 'check-failed':
       return decision.stage === 'fetch-promoted-release'
         ? 'the last check could not read the promoted release file'
@@ -2167,6 +2193,10 @@ function recordOffDecision(deps: AutoUpdateCheckDeps, decision: AutoUpdateOffDec
   try {
     const state = deps.readState();
     if (state.inFlightAttempt !== null) return;
+    // Off abandons a pending retry: a stale count would otherwise consume
+    // the next streak's retries when the updater is turned back on.
+    state.networkRetryAt = null;
+    state.networkRetryCount = 0;
     recordDecision(state, decision, now);
     deps.writeState(state);
   } catch (error: unknown) {
