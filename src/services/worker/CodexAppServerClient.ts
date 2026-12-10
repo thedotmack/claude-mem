@@ -1243,6 +1243,11 @@ export class CodexAppServerClient {
       this.activeTurn.complete();
     }
     const privateRoot = this.privateRoot;
+    // Publish a refresh from this generation before its private home is
+    // removed, so the user's login keeps working after the observer stops
+    // (#7044). A turn that ends here never reaches its own finally-sync with
+    // the auth paths still set.
+    if (privateRoot) this.syncScopedAuth();
     this.privateRoot = null;
     this.workspace = null;
     this.scopedAuth = null;

@@ -349,6 +349,29 @@ itPosix('syncs the scoped auth copy around every turn (#7044 wiring)', async () 
   }
 });
 
+itPosix('publishes the scoped auth copy before the private home is removed (#7044 teardown)', async () => {
+  const fake = createFakeCodex();
+  const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
+  const syncs: Array<{ native: string; scoped: string; mode: string } | null> = [];
+  (client as unknown as { syncScopedAuth: () => void }).syncScopedAuth = () => {
+    syncs.push((client as unknown as { scopedAuth: { native: string; scoped: string; mode: string } | null }).scopedAuth);
+  };
+  try {
+    await client.runTurn({ codexPath: fake.executable, model: '', reasoningEffort: null,
+      prompt: 'Summarize the supplied text.', timeoutMs: 5000 });
+    expect(syncs).toHaveLength(2);
+    // Tearing the app-server down syncs once more, while the auth paths of
+    // the generation being removed are still known.
+    await client.recycle();
+    expect(syncs).toHaveLength(3);
+    expect(syncs[2]).not.toBeNull();
+    expect(syncs[2]!.native).toBe(join(fake.authHome, 'auth.json'));
+    expect(syncs[2]!.scoped.endsWith(join('codex-home', 'auth.json'))).toBe(true);
+  } finally {
+    await client.close(); rmSync(fake.root, { recursive: true, force: true });
+  }
+});
+
 itPosix('keeps usage-limit details from app-server error notifications', async () => {
   const fake = createFakeCodex({ mode: 'usage-limit' });
   const client = new CodexAppServerClient({ nativeCodexHome: fake.authHome });
