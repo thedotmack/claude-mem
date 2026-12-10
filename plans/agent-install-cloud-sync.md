@@ -64,20 +64,23 @@ Production `GET /api/public/cloud-sync/offer` returned 404 on 2026-12-10 (the ro
 ```json
 {
   "offer_id": "cloud_sync_monthly",
+  "product": "cloud_sync",
+  "summary": "Sync your memories and open your work from anywhere.",
+  "what_it_does": ["Sync saved memory"],
   "trial_days": 30,
   "card_required": false,
-  "price": { "cents": 1200, "currency": "usd", "interval": "month" },
-  "cancel": "Cancel anytime."
+  "price_after_trial": { "amount_cents": 1200, "currency": "usd", "interval": "month", "display": "$12/month" },
+  "how_to_cancel": "The trial is set to end on its own. Nothing is charged unless you choose to continue."
 }
 ```
 
-`trial_days` is an integer 1–365. `price.cents` is an integer 0–1_000_000. `currency` must be `usd`. `interval` must be `month`. `card_required` must be `false` for the no-card sentence. `cancel` is one line, at most 200 characters, with no newlines. `offer_id` must be `cloud_sync_monthly`.
+Extra keys are ignored. The printed price is `price_after_trial.display`. `trial_days` is an integer 1–365. `amount_cents` is an integer 0–1_000_000. `currency` must be `usd`. `interval` must be `month`. `card_required` must be `false`. `product` must be `cloud_sync`. `offer_id` must be `cloud_sync_monthly`. A body that still uses `price.cents` and `cancel` does not parse.
 
 Other endpoints, as specified for this plan:
 
 - `POST /api/agent/signup/email` `{ email, pairing_id? }` → 200 `{ status: 'code_sent' }`. Errors: `invalid_email`, `rate_limited` (429, `Retry-After`), `email_suppressed` (409, `origin`: `bounce` \| `complaint` \| `manual`), `delivery_unknown` (503), `send_failed`.
 - `POST /api/agent/signup/email/verify` `{ email, code, pairing_id, secret }` → `{ status: 'authenticated', user_id, token_type: 'Bearer', access_token, expires_in }`. Errors: `code_invalid`, `wrong_account`, `unknown_pairing`, `pairing_expired`, `rate_limited`.
-- `POST /api/agent/cloud-sync/trial` with `Authorization: Bearer <access_token>` and body exactly `{ pairing_id, secret, user_code }`. Then poll. The poll’s `ready` body may include `cloud_sync: { offer_id, status, trial_ends_at }`. Read `trial_ends_at` into the existing `trialEndsAt` when `trial.ends_at` is absent. Do not store `cloud_sync.status` (nothing reads it).
+- `POST /api/agent/cloud-sync/trial` with `Authorization: Bearer <access_token>` and body exactly `{ pairing_id, secret, user_code }`. HTTP 200 `{ status: 'trial_started' }` and HTTP 409 `{ device: 'approved' }` both mean poll. HTTP 409 `card_not_allowed` stops. The poll’s `ready` body may include `cloud_sync: { offer_id, status, trial_ends_at }`. Read `trial_ends_at` into the existing `trialEndsAt` when `trial.ends_at` is absent. Do not store `cloud_sync.status` (nothing reads it).
 
 ### Exit codes (one definition)
 

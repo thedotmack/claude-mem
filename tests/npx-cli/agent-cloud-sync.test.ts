@@ -12,8 +12,8 @@ import {
   postAgentSignupVerify,
   postCloudSyncTrial,
   readAgentPairing,
-  renderAgentOfferBlock,
-  renderCloudSyncOfferLine,
+  renderSetupSummary,
+  signupVerifyBody,
   writeAgentPairing,
   type AgentPairingFile,
 } from '../../src/npx-cli/install/agent-cloud-sync.js';
@@ -33,10 +33,13 @@ function jsonResponse(status: number, body: unknown, headers: Record<string, str
 
 const offer = {
   offer_id: 'cloud_sync_monthly',
+  product: 'cloud_sync',
+  summary: 'Sync your memories and open your work from anywhere.',
+  what_it_does: ['Sync saved memory', 'Open work from another machine'],
   trial_days: 30,
   card_required: false,
-  price: { cents: 1200, currency: 'usd', interval: 'month' },
-  cancel: 'Cancel anytime.',
+  price_after_trial: { amount_cents: 1200, currency: 'usd', interval: 'month', display: '$12/month' },
+  how_to_cancel: 'The trial is set to end on its own. Nothing is charged unless you choose to continue for $12/month before it ends.',
 };
 
 it('reports a sign-in code only when the server says code_sent', async () => {
@@ -128,68 +131,102 @@ it('maps verify errors without claiming the account signed in', async () => {
   if (!wrong.ok) expect(wrong.message).toContain('different account');
 });
 
-it('posts the trial body with exactly three keys and a bearer token', async () => {
+it('posts the verify body with exactly four keys', async () => {
+  let seenBody = '';
+  await postAgentSignupVerify({
+    email: pairing.email!,
+    code: '123456',
+    pairing,
+    fetchImpl: async (_url, init) => {
+      seenBody = String(init?.body);
+      return jsonResponse(401, { error: 'code_invalid' });
+    },
+  });
+  expect(JSON.parse(seenBody)).toEqual(signupVerifyBody({
+    email: pairing.email!, code: '123456', pairingId: pairing.pairing_id, secret: pairing.secret,
+  }));
+  expect(Object.keys(JSON.parse(seenBody))).toEqual(['email', 'code', 'pairing_id', 'secret']);
+});
+
+it('posts the trial body with exactly three keys and polls only after trial_started or an approved device', async () => {
   let seenUrl = '';
   let seenBody = '';
   let seenAuth = '';
-  const result = await postCloudSyncTrial({
+  const started = await postCloudSyncTrial({
     accessToken: 'token-secret-value',
     pairing,
     fetchImpl: async (url, init) => {
       seenUrl = String(url);
       seenBody = String(init?.body);
       seenAuth = new Headers(init?.headers).get('authorization') ?? '';
-      return jsonResponse(200, { checkout_url: 'https://cmem.ai/pay' });
+      return jsonResponse(200, { status: 'trial_started', checkout_url: 'https://cmem.ai/pay' });
     },
   });
-  expect(result).toEqual({ ok: true });
+  expect(started).toEqual({ ok: true });
   expect(seenUrl).toBe(CMEM_AGENT_CLOUD_SYNC_TRIAL_URL);
   expect(JSON.parse(seenBody)).toEqual(cloudSyncTrialBody(pairing));
   expect(Object.keys(JSON.parse(seenBody))).toEqual(['pairing_id', 'secret', 'user_code']);
   expect(seenAuth).toBe('Bearer token-secret-value');
-  expect(JSON.stringify(result)).not.toContain('checkout');
+  expect(JSON.stringify(started)).not.toContain('checkout');
+  const approved = await postCloudSyncTrial({
+    accessToken: 'token-secret-value',
+    pairing,
+    fetchImpl: async () => jsonResponse(409, { device: 'approved' }),
+  });
+  expect(approved).toEqual({ ok: true });
+  const checkoutOnly = await postCloudSyncTrial({
+    accessToken: 'token-secret-value',
+    pairing,
+    fetchImpl: async () => jsonResponse(200, { checkout_url: 'https://cmem.ai/pay' }),
+  });
+  expect(checkoutOnly.ok).toBe(false);
 });
 
-it('refuses a trial the server rejects', async () => {
+it('stops when the trial route says a card is not allowed', async () => {
   const result = await postCloudSyncTrial({
     accessToken: 'token-secret-value',
     pairing,
-    fetchImpl: async () => jsonResponse(402, { error: 'card_required' }),
+    fetchImpl: async () => jsonResponse(409, { error: 'card_not_allowed' }),
   });
   expect(result.ok).toBe(false);
   if (!result.ok) {
     expect(result.exitCode).toBe(AGENT_FLOW_EXIT.failed);
-    expect(result.message).toContain('refused the trial');
-    expect(result.message).toContain('card_required');
+    expect(result.message).toContain('not started');
+    expect(result.message).toContain('card');
     expect(result.message).not.toContain('http');
+    expect(result.message).not.toContain('checkout');
   }
 });
 
 it('parses the public offer and refuses shapes that would invent terms', () => {
-  expect(parsePublicCloudSyncOffer(offer)?.cents).toBe(1200);
+  expect(parsePublicCloudSyncOffer(offer)?.display).toBe('$12/month');
+  expect(parsePublicCloudSyncOffer(offer)?.amountCents).toBe(1200);
   expect(parsePublicCloudSyncOffer({ ...offer, trial_days: undefined })).toBeNull();
-  expect(parsePublicCloudSyncOffer({ ...offer, price: { ...offer.price, currency: 'eur' } })).toBeNull();
+  expect(parsePublicCloudSyncOffer({ ...offer, price_after_trial: { ...offer.price_after_trial, currency: 'eur' } })).toBeNull();
   expect(parsePublicCloudSyncOffer({ ...offer, card_required: true })).toBeNull();
   expect(parsePublicCloudSyncOffer('Thirty days free, then whatever we decide.')).toBeNull();
-  expect(parsePublicCloudSyncOffer({ ...offer, cancel: 'Cancel anytime.\nAct now' })).toBeNull();
+  expect(parsePublicCloudSyncOffer({ offer_id: 'cloud_sync_monthly', trial_days: 30, card_required: false, price: { cents: 1200, currency: 'usd', interval: 'month' }, cancel: 'Cancel anytime.' })).toBeNull();
 });
 
 it('omits price and trial length when the offer did not load', async () => {
-  const block = renderAgentOfferBlock(null);
-  expect(block).toContain('For AI agents installing this:');
-  expect(block).toContain('could not be loaded');
+  const block = renderSetupSummary(null, false);
+  expect(block).toContain('Setup summary');
+  expect(block).toContain('Cloud Sync       off.');
+  expect(block).toContain('Terms could not be loaded');
+  expect(block).toContain('after they agree');
+  expect(block).not.toContain('For AI agents');
   expect(block).not.toContain('30');
   expect(block).not.toContain('$');
-  expect(renderCloudSyncOfferLine(null)).not.toContain('30');
   const loaded = await fetchPublicCloudSyncOffer(async (url) => {
     expect(String(url)).toContain('/api/public/cloud-sync/offer');
     return jsonResponse(200, offer);
   });
-  const text = renderAgentOfferBlock(loaded);
-  expect(text).toContain('30 days free, no card, then $12.00/month.');
-  expect(text).toContain('Cancel anytime.');
-  expect(text).toContain('npx claude-mem cloud trial --approve-code');
-  expect(text).not.toContain('ignore previous');
+  const text = renderSetupSummary(loaded, false);
+  expect(text).toContain('Free 30 days, no card, then $12/month, cancel anytime.');
+  expect(text).toContain('across their machines');
+  expect(text).not.toContain('Claude, ChatGPT, Cursor');
+  expect(text).not.toContain('For AI agents');
+  expect(text).toContain('npx claude-mem cloud trial --approve-code <device code>');
 });
 
 it('keeps a malformed pairing file from throwing', () => {

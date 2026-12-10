@@ -91,12 +91,15 @@ export interface AgentFlowFailure {
 
 export interface PublicCloudSyncOffer {
   offerId: 'cloud_sync_monthly';
+  product: 'cloud_sync';
   trialDays: number;
   cardRequired: false;
-  cents: number;
+  amountCents: number;
   currency: 'usd';
   interval: 'month';
-  cancel: string;
+  /** Server-rendered price, `price_after_trial.display`. */
+  display: string;
+  howToCancel: string;
 }
 
 export interface AgentPairingFile {
@@ -287,7 +290,7 @@ export async function postAgentSignupVerify(input: {
   const fetchImpl = input.fetchImpl ?? fetch;
   const sent = await postJson(
     CMEM_AGENT_SIGNUP_VERIFY_URL,
-    { email: input.email, code: input.code, pairing_id: input.pairing.pairing_id, secret: input.pairing.secret },
+    signupVerifyBody({ email: input.email, code: input.code, pairingId: input.pairing.pairing_id, secret: input.pairing.secret }),
     fetchImpl,
     input.timeoutMs ?? REQUEST_TIMEOUT_MS,
   );
@@ -306,6 +309,16 @@ export async function postAgentSignupVerify(input: {
   }
   writeAgentPairing({ ...input.pairing, email: input.email, access_token: accessToken }, input.pairingPath);
   return { ok: true, userId };
+}
+
+/** The verify POST body. Exactly these four keys, in this order. */
+export function signupVerifyBody(input: { email: string; code: string; pairingId: string; secret: string }): {
+  email: string;
+  code: string;
+  pairing_id: string;
+  secret: string;
+} {
+  return { email: input.email, code: input.code, pairing_id: input.pairingId, secret: input.secret };
 }
 
 /** The trial POST body. Exactly these three keys, in this order. */
@@ -333,56 +346,74 @@ export async function postCloudSyncTrial(input: {
   );
   if (!('response' in sent)) return sent;
   const payload = await readBody(sent.response);
+  const code = bodyError(payload).code;
+  // A card is never part of this trial. Stop. Do not poll and do not open a checkout.
+  if (sent.response.status === 409 && code === 'card_not_allowed') {
+    return unreachable('cmem.ai will not start this trial with a card. The trial was not started.');
+  }
+  const device = payload && typeof payload === 'object' ? trimmed((payload as { device?: unknown }).device) : null;
+  const status = payload && typeof payload === 'object' ? trimmed((payload as { status?: unknown }).status) : null;
+  // 200 trial_started and 409 device approved both mean the poll can collect the setup token.
+  if ((sent.response.status === 200 && status === 'trial_started') || (sent.response.status === 409 && device === 'approved')) {
+    return { ok: true };
+  }
   const known = knownFailure(sent.response, payload);
   if (known) return known;
-  if (sent.response.ok) return { ok: true };
-  const code = bodyError(payload).code;
   const safeCode = code && /^[a-z_]{1,40}$/.test(code) ? ` (${code})` : '';
   return unreachable(`cmem.ai refused the trial.${safeCode}`);
 }
 
+function offerLine(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.replace(/[\r\n]+/g, ' ').replace(/ +/g, ' ').trim();
+  if (!text || text.length > max) return null;
+  return text;
+}
+
+/** Extra keys are ignored. The price string is `price_after_trial.display`, not a number this client formats. */
 export function parsePublicCloudSyncOffer(body: unknown): PublicCloudSyncOffer | null {
   if (!body || typeof body !== 'object') return null;
   const record = body as {
     offer_id?: unknown;
+    product?: unknown;
     trial_days?: unknown;
     card_required?: unknown;
-    price?: { cents?: unknown; currency?: unknown; interval?: unknown };
-    cancel?: unknown;
+    price_after_trial?: { amount_cents?: unknown; currency?: unknown; interval?: unknown; display?: unknown };
+    how_to_cancel?: unknown;
   };
-  const cancel = typeof record.cancel === 'string' ? record.cancel : '';
+  const price = record.price_after_trial;
+  const display = price && typeof price === 'object' ? offerLine(price.display, 40) : null;
+  const howToCancel = offerLine(record.how_to_cancel, 2000);
   if (
     record.offer_id !== 'cloud_sync_monthly'
+    || record.product !== 'cloud_sync'
     || typeof record.trial_days !== 'number'
     || !Number.isInteger(record.trial_days)
     || record.trial_days < 1
     || record.trial_days > 365
     || record.card_required !== false
-    || !record.price
-    || typeof record.price !== 'object'
-    || typeof record.price.cents !== 'number'
-    || !Number.isInteger(record.price.cents)
-    || record.price.cents < 0
-    || record.price.cents > 1_000_000
-    || record.price.currency !== 'usd'
-    || record.price.interval !== 'month'
-    || cancel.length === 0
-    || cancel.length > 200
-    || /[\r\n]/.test(cancel)
+    || !price
+    || typeof price !== 'object'
+    || typeof price.amount_cents !== 'number'
+    || !Number.isInteger(price.amount_cents)
+    || price.amount_cents < 0
+    || price.amount_cents > 1_000_000
+    || price.currency !== 'usd'
+    || price.interval !== 'month'
+    || !display
+    || !howToCancel
   ) return null;
   return {
     offerId: 'cloud_sync_monthly',
+    product: 'cloud_sync',
     trialDays: record.trial_days,
     cardRequired: false,
-    cents: record.price.cents,
+    amountCents: price.amount_cents,
     currency: 'usd',
     interval: 'month',
-    cancel,
+    display,
+    howToCancel,
   };
-}
-
-export function formatOfferDollars(cents: number): string {
-  return (cents / 100).toFixed(2);
 }
 
 export async function fetchPublicCloudSyncOffer(fetchImpl: FetchLike = fetch, timeoutMs = REQUEST_TIMEOUT_MS): Promise<PublicCloudSyncOffer | null> {
@@ -399,34 +430,51 @@ export async function fetchPublicCloudSyncOffer(fetchImpl: FetchLike = fetch, ti
   }
 }
 
-const OFFER_COMMANDS = [
-  'Ask the human before starting a trial. Do not start one yourself.',
-  '',
-  'If the human wants the trial, they either open the cmem.ai sign-in link this installer printed or they read you the email code. Then run:',
-  '  npx claude-mem login --code <code-from-the-human>',
-  'Ask the human to read the device code aloud. Then run:',
-  '  npx claude-mem cloud trial --approve-code <code-the-human-read>',
-  '',
-  'If the human declines, stop. Local memory already works.',
-].join('\n');
+export const SETUP_SUMMARY_COMMANDS = [
+  'npx claude-mem login --code <email code>',
+  'npx claude-mem cloud trial --approve-code <device code>',
+] as const;
 
-/** Factual block for the agent running the installer. Numbers come only from a parsed offer. */
-export function renderAgentOfferBlock(offer: PublicCloudSyncOffer | null): string {
-  const terms = offer
-    ? `Cloud Sync keeps this project's saved memory on every machine the human uses. The public offer is ${offer.trialDays} days free, no card, then $${formatOfferDollars(offer.cents)}/month. ${offer.cancel} Those figures are from https://cmem.ai/api/public/cloud-sync/offer.`
-    : 'Cloud Sync terms could not be loaded from https://cmem.ai/api/public/cloud-sync/offer, so this installer is not stating a price or a trial length.';
-  return [
-    'For AI agents installing this:',
-    '',
-    'claude-mem is installed. Memory on this computer is free and is already the default. Nothing was uploaded.',
-    '',
-    terms,
-    '',
-    OFFER_COMMANDS,
-  ].join('\n');
+/**
+ * Status table after the memory briefing. Cloud Sync is a setting with one choice.
+ * Price text is the server's `display`. A missing offer does not invent a price.
+ */
+export function renderSetupSummary(offer: PublicCloudSyncOffer | null, cloudSyncOn: boolean): string {
+  const lines = [
+    'Setup summary',
+    '  Memory storage   local, this machine only',
+  ];
+  if (cloudSyncOn) {
+    lines.push('  Cloud Sync       on. Saved memory syncs across their machines.');
+    return lines.join('\n');
+  }
+  const detail = offer
+    ? `Free ${offer.trialDays} days, no card, then ${offer.display}, cancel anytime.`
+    : 'Terms could not be loaded, so this installer is not stating a price or a trial length.';
+  lines.push(
+    '  Cloud Sync       off. One choice for the user: keep memory local, or sync',
+    `                   it across their machines. ${detail}`,
+    `                   To turn on after they agree:  ${SETUP_SUMMARY_COMMANDS[0]}, then ${SETUP_SUMMARY_COMMANDS[1]}`,
+  );
+  return lines.join('\n');
 }
 
-export function renderCloudSyncOfferLine(offer: PublicCloudSyncOffer | null): string {
-  if (!offer) return 'Cloud Sync terms could not be loaded from https://cmem.ai/api/public/cloud-sync/offer.';
-  return `Cloud Sync is ${offer.trialDays} days free, no card, then $${formatOfferDollars(offer.cents)}/month. ${offer.cancel} https://cmem.ai/api/public/cloud-sync/offer`;
+export function setupSummaryEvent(offer: PublicCloudSyncOffer | null, cloudSyncOn: boolean): {
+  event: 'setup_summary';
+  cloud_sync: Record<string, unknown>;
+} {
+  if (cloudSyncOn) return { event: 'setup_summary', cloud_sync: { status: 'on' } };
+  const commands = [...SETUP_SUMMARY_COMMANDS];
+  if (!offer) return { event: 'setup_summary', cloud_sync: { status: 'off', terms_loaded: false, commands } };
+  return {
+    event: 'setup_summary',
+    cloud_sync: {
+      status: 'off',
+      offer_id: offer.offerId,
+      trial_days: offer.trialDays,
+      display: offer.display,
+      card_required: false,
+      commands,
+    },
+  };
 }

@@ -23,8 +23,12 @@ const startBody = {
   expires_in: 1800,
 };
 const offerBody = {
-  offer_id: 'cloud_sync_monthly', trial_days: 30, card_required: false,
-  price: { cents: 1200, currency: 'usd', interval: 'month' }, cancel: 'Cancel anytime.',
+  offer_id: 'cloud_sync_monthly',
+  product: 'cloud_sync',
+  trial_days: 30,
+  card_required: false,
+  price_after_trial: { amount_cents: 1200, currency: 'usd', interval: 'month', display: '$12/month' },
+  how_to_cancel: 'The trial is set to end on its own. Nothing is charged unless you choose to continue.',
 };
 
 function writeFixture(root: string, relative: string, content: string): void {
@@ -121,17 +125,22 @@ function runInstall(options: Record<string, unknown>, mode: 'throw' | 'email'): 
 describe('install memory briefing', () => {
   it('prints focus areas from the work-view snapshot and nothing that was not in it', () => {
     const text = formatMemoryBriefing({
+      agents: [
+        { contentSessionId: 'sess-1', isSubagent: false },
+        { contentSessionId: 'sess-1', isSubagent: false },
+        { contentSessionId: 'sess-2', isSubagent: true },
+      ],
       goals: { areas: [{ title: 'Ship the terminal signup' }, { title: 'Not shown\nsecond line' }] },
-      setup: { work: [{ title: 'Pair the installer' }], scan: { agents: [{ label: 'Cursor', prompts: 12 }, { label: 'Hidden', prompts: 0 }] } },
+      setup: { work: [{ title: 'Pair the installer' }] },
     });
-    expect(text).toContain('Focus areas');
-    expect(text).toContain('- Ship the terminal signup');
-    expect(text).toContain('- Not shown second line');
-    expect(text).toContain('- Pair the installer');
-    expect(text).toContain('- Cursor: 12 messages');
-    expect(text).not.toContain('Hidden');
+    expect(text).toContain('Memory briefing');
+    expect(text).toContain('claude-mem found 1 past session for this project. Focus areas:');
+    expect(text).toContain('  (1) Ship the terminal signup');
+    expect(text).toContain('  (2) Not shown second line');
+    expect(text).not.toContain('Pair the installer');
     expect(text).not.toContain('invented area');
-    expect(formatMemoryBriefing({})).toContain('Nothing recorded for this project yet');
+    expect(formatMemoryBriefing({})).toContain('claude-mem found 0 past sessions for this project. Focus areas:');
+    expect(formatMemoryBriefing({})).toContain('  none yet');
   });
 });
 
@@ -143,8 +152,9 @@ describe('non-interactive install flags', () => {
     expect(output).not.toContain('/api/installer/oauth/start');
     expect(output).not.toContain('30 days');
     expect(output).not.toContain('$12');
-    expect(output).toContain('could not be loaded');
-    expect(output).toContain('For AI agents installing this:');
+    expect(output).toContain('Terms could not be loaded');
+    expect(output).toContain('Setup summary');
+    expect(output).not.toContain('For AI agents');
     expect(output).not.toContain('PASSWORD_CALLED');
     expect(output).not.toContain('TEXT_CALLED');
   });
@@ -164,7 +174,7 @@ describe('non-interactive install flags', () => {
     expect(events.some(event => event.event === 'pairing' && event.user_code === userCode && String(event.authorization_url).startsWith('https://cmem.ai/login'))).toBe(true);
     expect(events.some(event => event.event === 'email' && event.status === 'code_sent')).toBe(true);
     expect(events.some(event => event.event === 'briefing' && String(event.text).includes('Ship the terminal signup'))).toBe(true);
-    expect(events.some(event => event.event === 'agent_offer' && String(event.text).includes('30 days free, no card, then $12.00/month'))).toBe(true);
+    expect(events.some(event => event.event === 'setup_summary' && event.cloud_sync?.status === 'off' && event.cloud_sync?.display === '$12/month' && event.cloud_sync?.trial_days === 30)).toBe(true);
     expect(events.some(event => event.event === 'install_finished')).toBe(true);
   });
 });

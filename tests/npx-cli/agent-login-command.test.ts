@@ -63,7 +63,7 @@ function run(dataDir: string, steps: string): { exitCode: number; output: string
         if (keys.join(',') !== 'pairing_id,secret,user_code') return Response.json({ error: 'bad_body' }, { status: 400 });
         const header = new Headers(init?.headers).get('authorization');
         if (header !== 'Bearer ' + ${JSON.stringify(accessToken)}) return Response.json({ error: 'unauthorized' }, { status: 401 });
-        return Response.json({ ok: true });
+        return Response.json({ status: 'trial_started' });
       }
       if (target.endsWith('/api/pro/trial/poll')) {
         return Response.json(${JSON.stringify(readyBody)});

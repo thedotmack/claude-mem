@@ -4214,11 +4214,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // start working" as a decision the user has to make.
   // Offer numbers come from the public offer endpoint. A failure here still
   // finishes install: the sentence says the terms could not be loaded.
-  const { fetchPublicCloudSyncOffer, renderAgentOfferBlock, renderCloudSyncOfferLine, readAgentPairing } = await import('../install/agent-cloud-sync.js');
+  const { fetchPublicCloudSyncOffer, renderSetupSummary, setupSummaryEvent, readAgentPairing } = await import('../install/agent-cloud-sync.js');
   const { loadMemoryBriefing } = await import('../install/memory-briefing.js');
   const cloudSyncOffer = options.update || cloudSyncConfigured ? null : await fetchPublicCloudSyncOffer();
   const briefing = options.update ? '' : await loadMemoryBriefing(workerBaseUrl);
-  const offerBlock = options.update ? '' : renderAgentOfferBlock(cloudSyncOffer);
+  const setupSummary = options.update ? '' : renderSetupSummary(cloudSyncOffer, cloudSyncConfigured);
   const nextSteps = options.update ? [nextStepsHeadline] : [
     nextStepsHeadline,
     ``,
@@ -4229,13 +4229,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     cloudSyncConfigured
       ? 'Saved memories sync across your connected agents and devices.'
       : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).`,
-    ...(cloudSyncConfigured ? [] : [renderCloudSyncOfferLine(cloudSyncOffer)]),
+    `${styleText('dim', `Optional: ${'/learn-codebase'} ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works`)}`,
     ``,
     briefing,
     ``,
-    offerBlock,
-    ``,
-    `${styleText('dim', `Optional: ${'/learn-codebase'} ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works`)}`,
+    setupSummary,
   ];
 
   if (isInteractive) {
@@ -4286,12 +4284,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   }
   if (!options.update) {
     if (briefing) emitInstallEvent({ event: 'briefing', text: briefing });
-    emitInstallEvent({
-      event: 'cloud_sync_offer',
-      loaded: cloudSyncOffer !== null,
-      ...(cloudSyncOffer ? { trial_days: cloudSyncOffer.trialDays, cents: cloudSyncOffer.cents, cancel: cloudSyncOffer.cancel } : {}),
-    });
-    if (offerBlock) emitInstallEvent({ event: 'agent_offer', text: offerBlock });
+    emitInstallEvent(setupSummaryEvent(cloudSyncOffer, cloudSyncConfigured));
   }
   emitInstallEvent({ event: 'install_finished', exit_code: process.exitCode ?? 0 });
 

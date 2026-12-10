@@ -6,13 +6,6 @@
  * runs on Node and does not import My Work. It does not start a refresh or read the repo.
  */
 
-const EMPTY_BRIEFING = [
-  'Memory briefing',
-  'Nothing recorded for this project yet. Memory builds from the next session. This installer does not read the repo.',
-].join('\n');
-
-const TAIL = 'Nothing else is known about this project yet. Memory builds from the next session. This installer does not read the repo.';
-
 function oneLine(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const text = value.replace(/[\r\n]+/g, ' ').trim();
@@ -28,30 +21,39 @@ function titles(value: unknown): string[] {
     .slice(0, 5);
 }
 
-/** Focus areas, recent work, and conversation counts already on this computer. */
-export function formatMemoryBriefing(snapshot: unknown): string {
-  if (!snapshot || typeof snapshot !== 'object') return EMPTY_BRIEFING;
-  const record = snapshot as {
-    goals?: { areas?: unknown };
-    setup?: { work?: unknown; scan?: { agents?: unknown } | null } | null;
-  };
-  const areas = titles(record.goals?.areas);
-  const work = titles(record.setup?.work);
-  const agents = Array.isArray(record.setup?.scan?.agents) ? record.setup.scan.agents : [];
-  const conversations = agents.map(agent => {
-    if (!agent || typeof agent !== 'object') return null;
-    const label = oneLine((agent as { label?: unknown }).label);
-    const prompts = (agent as { prompts?: unknown }).prompts;
-    const count = typeof prompts === 'number' && Number.isFinite(prompts) ? Math.max(0, Math.floor(prompts)) : 0;
-    return label && count > 0 ? `${label}: ${count} messages` : null;
-  }).filter((item): item is string => item !== null).slice(0, 5);
+function sessionCount(snapshot: unknown): number {
+  if (!snapshot || typeof snapshot !== 'object') return 0;
+  const agents = (snapshot as { agents?: unknown }).agents;
+  if (!Array.isArray(agents)) return 0;
+  const ids = new Set<string>();
+  for (const agent of agents) {
+    if (!agent || typeof agent !== 'object') continue;
+    const record = agent as { isSubagent?: unknown; contentSessionId?: unknown; id?: unknown };
+    if (record.isSubagent === true) continue;
+    const sessionId = oneLine(record.contentSessionId) ?? oneLine(record.id);
+    if (sessionId) ids.add(sessionId);
+  }
+  return ids.size;
+}
 
-  if (areas.length === 0 && work.length === 0 && conversations.length === 0) return EMPTY_BRIEFING;
-  const lines = ['Memory briefing'];
-  if (areas.length > 0) lines.push('Focus areas', ...areas.map(item => `- ${item}`));
-  if (work.length > 0) lines.push('Recent work', ...work.map(item => `- ${item}`));
-  if (conversations.length > 0) lines.push('Conversations already on this computer', ...conversations.map(item => `- ${item}`));
-  lines.push(TAIL);
+function focusTitles(snapshot: unknown): string[] {
+  if (!snapshot || typeof snapshot !== 'object') return [];
+  const record = snapshot as { focusAreas?: unknown; goals?: { areas?: unknown } };
+  const recorded = titles(record.focusAreas);
+  return recorded.length > 0 ? recorded : titles(record.goals?.areas);
+}
+
+/** Sessions and focus areas already on the work-view snapshot. Nothing is invented. */
+export function formatMemoryBriefing(snapshot: unknown): string {
+  const sessions = sessionCount(snapshot);
+  const areas = focusTitles(snapshot);
+  const noun = sessions === 1 ? 'session' : 'sessions';
+  const lines = [
+    'Memory briefing',
+    `claude-mem found ${sessions} past ${noun} for this project. Focus areas:`,
+  ];
+  if (areas.length === 0) lines.push('  none yet');
+  else areas.forEach((title, index) => lines.push(`  (${index + 1}) ${title}`));
   return lines.join('\n');
 }
 
