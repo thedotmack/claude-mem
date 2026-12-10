@@ -331,6 +331,7 @@ export function observerHealthWarning(forHuman: boolean = false): string {
       cooldownAppliesToCurrentAccount({
         provider: hold.provider,
         profile: hold.profile ?? mirrored.profile,
+        accountScoped: hold.accountScoped ?? mirrored.accountScoped,
         scope: hold.scope ?? mirrored.scope,
       })) } }
     : mirrored;

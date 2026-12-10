@@ -2,10 +2,19 @@ import type { LedgerDatabase } from './request-groups.mjs';
 
 export const JOIN_THRESHOLD: number;
 export const SUGGEST_THRESHOLD: number;
+export const DREX_JOIN_THRESHOLD: number;
+export const DREX_SUGGEST_THRESHOLD: number;
+/** A judge's join and suggestion lines for its check score. */
+export interface JudgeThresholds { join: number; suggest: number }
 export const MAX_CANDIDATE_REQUESTS: number;
 export const MAX_DECISION_BODY_BYTES: number;
 export const JEV_MODEL: string;
 export const OPENROUTER_DECISIONS_URL: string;
+export const DREX_BASE_URL: string;
+export const DREX_MODEL: string;
+export const DREX_CLIENT_NAME: string;
+/** This package's version, from the build's define or package.json. */
+export function packageVersion(): string;
 
 /** One conversation as Jev was measured with it: its worktree, start, first prompts and the titles the agent recorded. */
 export interface ConversationContext { worktree: string | null; started: string | null; asks: string[]; agent_recorded: string[] }
@@ -21,18 +30,28 @@ export interface JudgedRequest { groupId: string; title: string; anchor: string;
 export interface JudgePick { requestId: string | null; confidence: number; evidence: string }
 export type JudgeBand = 'join' | 'suggest' | 'new';
 export interface JudgeVerdict extends JudgePick { judge: string; band: JudgeBand; rejected?: string }
-export interface RequestJudge { name: string; judge(conversation: JudgedConversation, openRequests: JudgedRequest[]): Promise<JudgePick | null> }
+export interface RequestJudge { name: string; thresholds?: JudgeThresholds; judge(conversation: JudgedConversation, openRequests: JudgedRequest[]): Promise<JudgePick | null> }
 export interface JevAnswer { answers: Record<string, any>; model?: string; usage?: unknown }
-export interface JevClient { name: 'jev'; url: string; model: string; decide(state: unknown, questions: Record<string, unknown>): Promise<JevAnswer> }
+/** A decision model's client: Jev (CMEM Pro gateway or OpenRouter) or Drex (console.nace.ai); `label` starts its error messages. */
+export interface JevClient { name: 'jev' | 'drex'; label?: 'Jev' | 'Drex'; url: string; model: string; thresholds?: JudgeThresholds; decide(state: unknown, questions: Record<string, unknown>): Promise<JevAnswer> }
+export type DecisionClient = JevClient;
 
-export function answerOf(result: JevAnswer, id: string, type: string): any;
+export function answerOf(result: JevAnswer, id: string, type: string, label?: string): any;
 export const rulesJudge: RequestJudge;
 export function jevJudge(client: JevClient): RequestJudge;
+export function decisionJudge(client: DecisionClient): RequestJudge;
 export function jevClient(options: { url: string; apiKey: string; model?: string | null; fetchImpl?: typeof fetch }): JevClient;
+/** `claude-mem/<version>`, the X-Nace-Client and User-Agent every Drex call carries. */
+export function drexClientHeader(version?: string): string;
+export function drexClient(options: { apiKey: string; baseUrl?: string; model?: string; fetchImpl?: typeof fetch; version?: string }): DecisionClient;
+export function drexClientFromSettings(settings: object | null | undefined, options?: { fetchImpl?: typeof fetch }): DecisionClient | null;
+/** Drex when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is `drex`, else Jev as jevClientFromSettings gives it. */
+export function decisionClientFromSettings(settings: object | null | undefined, options?: { credential?: (name: string) => string | undefined; fetchImpl?: typeof fetch; persistedBaseUrl?: unknown; env?: NodeJS.ProcessEnv }): DecisionClient | null;
+export function configuredDecisionClient(settingsPath?: string): DecisionClient | null;
 export function jevClientFromSettings(settings: object | null | undefined, options?: { credential?: (name: string) => string | undefined; fetchImpl?: typeof fetch; persistedBaseUrl?: unknown; env?: NodeJS.ProcessEnv }): JevClient | null;
 /** The Jev judge this install can use, or null (then only code links route and the grouping agent decides the rest). */
 export function configuredJudge(settingsPath?: string): RequestJudge | null;
-export function bandFor(confidence: number): JudgeBand;
+export function bandFor(confidence: number, thresholds?: Partial<JudgeThresholds>): JudgeBand;
 export function contextReader(database: LedgerDatabase): (conversationKey: string, hints?: { project?: string | null; startedAt?: string | null }) => ConversationContext;
 export function judgeConversation(conversation: JudgedConversation, openRequests: JudgedRequest[], judge: RequestJudge): Promise<JudgeVerdict | null>;
 

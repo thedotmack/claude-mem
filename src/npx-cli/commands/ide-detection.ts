@@ -10,7 +10,7 @@ import { getOpenCodeConfigDirectory } from '../../services/integrations/OpenCode
 import { hermesHome } from '../../services/integrations/HermesInstaller.js';
 import { devinConfigPath } from '../../services/integrations/DevinHooksInstaller.js';
 import { hasAgentsAndTranscripts, wellKnownGrokBotAgentDataDirs } from '../../services/integrations/GrokBotInstaller.js';
-import { getGooseConfigPath, getZedSettingsPath } from '../../services/integrations/McpIntegrations.js';
+import { getAmpSettingsPath, getGooseConfigPath, getZedSettingsPath } from '../../services/integrations/McpIntegrations.js';
 import { lookupWindowsCommandCandidates } from '../../shared/spawn.js';
 
 export interface IDEInfo {
@@ -222,6 +222,13 @@ export function detectInstalledIDEs(): IDEInfo[] {
       label: 'Zed',
       detected:
         existsSync(dirname(getZedSettingsPath())) || isCommandInPath('zed'),
+      hint: 'MCP-based integration',
+    },
+    {
+      id: 'amp',
+      label: 'Amp',
+      detected:
+        existsSync(dirname(getAmpSettingsPath())) || isCommandInPath('amp'),
       hint: 'MCP-based integration',
     },
   ];

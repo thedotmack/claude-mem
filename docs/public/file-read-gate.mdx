@@ -90,21 +90,22 @@ Claude calls Read(file_path="/Users/you/code/acme-api/src/billing/invoice-servic
 
 When a Read isn't blocked but the file has current history, the timeline is added to the Read as context: once per session for each file, and again only after a newer observation of the file lands. Reads that stop earlier in the chart get nothing added.
 
-Every whole-file Read of a gated file is blocked, not only the first one.
+Every whole-file model Read of a gated file is blocked, not only the first one. Tool calls a Code Mode REPL script makes are exempt: their virtual `tool_use` ids start with `repl_`, and helpers such as `edit()` run a whole-file Read before writing that the model never sees, so blocking it would stop the write without saving context.
 
 ---
 
 ## What Claude Sees
 
-When the gate blocks a Read, Claude Code cancels it and gives Claude this message in its place. In the transcript it appears as a `PreToolUse:Read hook error`; that is the gate at work, not a failure.
+When the gate blocks a Read, Claude Code cancels it and gives Claude this message in its place. In the transcript it appears as a `PreToolUse:Read hook error`; that is the gate at work, not a failure. The actionable sentence is the first line, so a host that shows only that line (the REPL tool's own error line, for example) still says what blocked the call.
 
 ```
-Current: 2026-10-05 3:25pm PDT
 Full-file Read blocked by claude-mem: /Users/you/code/acme-api/src/billing/invoice-service.ts has prior observations (listed below). Get what you need without reading the whole file:
 - Current code: call smart_outline(file_path="/Users/you/code/acme-api/src/billing/invoice-service.ts") for its symbols and line numbers, then smart_unfold(file_path="/Users/you/code/acme-api/src/billing/invoice-service.ts", symbol_name="<name>") for the ones you need (MCP tools mcp__plugin_claude-mem_mcp-search__smart_outline / __smart_unfold; load them with ToolSearch if they are deferred).
 - Past work: call get_observations(ids=[41890, 42298, 42301]) for the observations below that matter (~300 tokens each).
-- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. Partial reads are allowed and satisfy Edit's read requirement.
+- Exact lines, e.g. before an Edit: call Read on this file again with offset and limit around the lines smart_outline reported. A bounded Read satisfies the built-in Edit tool's read requirement.
+- To turn the gate off instead, set CLAUDE_MEM_FILE_READ_GATE_ENABLED=false.
 The titles below are history from earlier sessions, not the file's current contents.
+Current: 2026-10-05 3:25pm PDT
 ### Sep 28, 2026
 41890 4:30p 🟣 Added proration for mid-cycle plan changes
 ### Oct 3, 2026
@@ -200,7 +201,7 @@ The smart tool costs come from the [Smart Explore benchmark](/smart-explore-benc
 
 ## Current Date/Time for Temporal Reasoning
 
-The message starts with the current date and time:
+The message carries the current date and time just before the timeline, after the guidance and the history note:
 
 ```
 Current: 2026-10-05 3:25pm PDT

@@ -471,10 +471,6 @@ export class CodexProvider extends OpenAICompatibleProvider<CodexConfig> {
             if (attemptSignal.aborted) return;
             publishCodexFailure(isClassified(error) ? error : classifyCodexError(error));
           },
-          // A Windows copy-mode private home goes stale when another Codex
-          // process refreshes first. The client reconciles it and retries once
-          // before this refusal is published as a cooldown.
-          isAuthFailure: error => (isClassified(error) ? error : classifyCodexError(error)).kind === 'auth_invalid',
         });
       } catch (error) {
         if (attemptSignal.aborted || isClassified(error)) throw error;

@@ -607,6 +607,10 @@ export async function runUninstallCommand(): Promise<void> {
       const { uninstallZedMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
       return uninstallZedMcpIntegration();
     }},
+    { label: 'Amp MCP server', fn: async () => {
+      const { uninstallAmpMcpIntegration } = await import('../../services/integrations/McpIntegrations.js');
+      return uninstallAmpMcpIntegration();
+    }},
     { label: 'OpenCode plugin', fn: async () => {
       const { uninstallOpenCodePlugin } = await import('../../services/integrations/OpenCodeInstaller.js');
       return uninstallOpenCodePlugin();

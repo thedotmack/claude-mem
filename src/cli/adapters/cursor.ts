@@ -2,6 +2,7 @@ import { existsSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
 import type { PlatformAdapter, NormalizedHookInput, HookResult } from '../types.js';
+import { isRecursiveMemoryTool } from '../../shared/memory-retrieval-tools.js';
 import { AdapterRejectedInput, isValidCwd } from './errors.js';
 
 /**
@@ -21,6 +22,8 @@ import { AdapterRejectedInput, isValidCwd } from './errors.js';
 // set so a malicious sessionId from stdin cannot escape ~/.cursor/projects via
 // path separators, '..' segments, or null bytes (security review on PR #2282).
 const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]+$/;
+// MCP keys from the CLI installer and the Cursor marketplace manifests.
+const CLAUDE_MEM_MCP_SERVERS = new Set(['claude-mem', 'claude-mem-local', 'claude-mem-remote', 'Claude-Mem']);
 
 export function deriveCursorTranscriptPath(cwd: string | undefined, sessionId: string | undefined): string | undefined {
   if (!cwd || !sessionId) return undefined;
@@ -49,6 +52,12 @@ export const cursorAdapter: PlatformAdapter = {
       throw new AdapterRejectedInput('invalid_cwd');
     }
     const sessionId = r.conversation_id || r.generation_id || r.id;
+    let toolName = isShellCommand ? 'Bash' : r.tool_name;
+    if (typeof toolName === 'string' && CLAUDE_MEM_MCP_SERVERS.has(r.mcp_server_name)) {
+      // afterMCPExecution sends the server key separately from the tool name.
+      const qualifiedName = `mcp__${r.mcp_server_name}__${toolName}`;
+      if (isRecursiveMemoryTool(qualifiedName)) toolName = qualifiedName;
+    }
     // postToolUse sends tool_output where the per-tool hooks send result_json.
     // postToolUseFailure sends error_message instead of a result: keep it as an
     // is_error response so the attempted paths are not read as completed work.
@@ -61,7 +70,7 @@ export const cursorAdapter: PlatformAdapter = {
       sessionId,
       cwd,
       prompt: r.prompt ?? r.query ?? r.input ?? r.message,
-      toolName: isShellCommand ? 'Bash' : r.tool_name,
+      toolName,
       toolInput: isShellCommand ? { command: r.command } : isMcpEvent ? decodeMcpJson(r.tool_input) : r.tool_input,
       toolResponse,
       toolUseId: typeof r.tool_use_id === 'string' ? r.tool_use_id : (typeof r.tool_call_id === 'string' ? r.tool_call_id : undefined),
