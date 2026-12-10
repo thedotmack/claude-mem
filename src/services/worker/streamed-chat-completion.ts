@@ -37,6 +37,15 @@ import { logger } from '../../utils/logger.js';
 export const DEFAULT_LLM_STREAM_IDLE_TIMEOUT_MS = 90_000;
 
 /**
+ * Ceiling on a non-streamed success body. The reply is one chat completion; a
+ * real one is far under this, and an endpoint that answers 200 with a huge body
+ * must not be buffered whole. The error path already caps at
+ * MAX_ERROR_BODY_BYTES, but that is a head-only classifier bound, too small for
+ * a real completion, so the success path gets its own, larger cap.
+ */
+export const MAX_SUCCESS_BODY_BYTES = 32 * 1024 * 1024;
+
+/**
  * The streamed request's idle window, resolved like every other CLAUDE_MEM_*
  * setting — CLAUDE_MEM_LLM_STREAM_IDLE_TIMEOUT_MS in the environment first,
  * then ~/.claude-mem/settings.json, then the default — and on every call, so a
@@ -271,8 +280,13 @@ async function openExchange(
   }
 }
 
-/** Read a non-streamed body: capped for an error, whole for a JSON reply. */
-async function readBodyText(chunks: AsyncIterable<Uint8Array>, maxBytes: number): Promise<string> {
+/**
+ * Read a non-streamed body, up to `maxBytes`. An error body is a classifier
+ * head, so stopping at the cap is expected. A success body is not: the result
+ * says `truncated` when the cap stopped it before the stream ended, and the
+ * caller refuses that reply instead of parsing a partial JSON document.
+ */
+async function readBodyText(chunks: AsyncIterable<Uint8Array>, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
   const decoder = new TextDecoder();
   let text = '';
   let bytesRead = 0;
@@ -281,9 +295,18 @@ async function readBodyText(chunks: AsyncIterable<Uint8Array>, maxBytes: number)
     const part = chunk.byteLength > remainingBytes ? chunk.subarray(0, remainingBytes) : chunk;
     bytesRead += part.byteLength;
     text += decoder.decode(part, { stream: true });
-    if (bytesRead >= maxBytes) break;
+    if (bytesRead >= maxBytes) {
+      // We are discarding the rest of the body, so a multibyte character split
+      // at the cut is expected; it must not surface as a read error. Only the
+      // success path treats `truncated` as a failure (see sendChatCompletion).
+      try {
+        return { text: text + decoder.decode(), truncated: true };
+      } catch {
+        return { text, truncated: true };
+      }
+    }
   }
-  return text + decoder.decode();
+  return { text: text + decoder.decode(), truncated: false };
 }
 
 /**
@@ -318,8 +341,11 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
     }
 
     let bodyText: string;
+    let successBodyCapped = false;
     try {
-      bodyText = await readBodyText(opened.chunks, opened.ok ? Number.POSITIVE_INFINITY : MAX_ERROR_BODY_BYTES);
+      const read = await readBodyText(opened.chunks, opened.ok ? MAX_SUCCESS_BODY_BYTES : MAX_ERROR_BODY_BYTES);
+      bodyText = read.text;
+      successBodyCapped = opened.ok && read.truncated;
     } catch (readError: unknown) {
       // A successful non-streaming response already establishes the billed
       // call, even if cancellation stops us reading its usage.
@@ -327,6 +353,14 @@ export async function sendChatCompletion(request: ChatCompletionRequest): Promis
       if (request.signal.aborted) throw readError;
       if (!opened.ok) throw classifyHttpError({ status: opened.status, bodyText: '', headers: opened.headers, cause: asError(readError) });
       throw outputFailure(`${request.label} response body could not be read: ${asError(readError).message}`, readError);
+    }
+
+    // readBodyText stops at the cap; a success body at or above it is not a real
+    // completion, so refuse it as an output failure (the send was billed) rather
+    // than let JSON.parse fail on the truncated tail.
+    if (successBodyCapped) {
+      request.onBilledFailure?.();
+      throw outputFailure(`${request.label} response body is too large (over ${MAX_SUCCESS_BODY_BYTES} bytes)`);
     }
 
     if (streamThisSend && isStreamingFieldRefusal(opened.status, bodyText)) {
