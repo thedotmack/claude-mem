@@ -59,7 +59,8 @@ export class AutoRefreshWorker {
   /** True from the moment a run starts until it finishes. */
   readonly busy: boolean;
   status(): RefreshStatus | null;
-  /** At startup: marks a "running" record no live worker owns as failed. A failed write is logged and retried at the next check. */
+  /** At startup: marks a "running" record no live worker owns as failed; a cut-off scheduled run counts as a failed run
+   *  toward the back-off and the circuit (#7003). A failed write is logged and retried at the next check. */
   repairInterrupted(): void;
   start(): void;
   close(): void;
