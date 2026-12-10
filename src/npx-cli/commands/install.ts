@@ -191,13 +191,6 @@ import { canonicalIntegrationId } from '../../shared/integration-id.js';
 import { checkWindowsGitBash } from '../utils/windows-git-bash-preflight.js';
 import { claudeCodeVersionTooOldWarning, detectClaudeCodeVersion } from '../install/claude-code-version.js';
 import { ensureLauncherOnPath, ensureLocalBinOnShellPath } from '../../launcher/install-launcher.js';
-import {
-  applyHooksLauncherSelection,
-  clearRecordedLauncherFallback,
-  readConfiguredLauncherMode,
-  readLauncherMode,
-  recordLauncherFallback,
-} from '../../shared/hooks-launcher-selection.js';
 
 /**
  * Records the thedotmack marketplace in Claude Code's known_marketplaces.json
@@ -3256,14 +3249,6 @@ function placeHookLauncherOnPath(pluginRoot: string, summary: InstallSummary): s
   }, summary);
   const launcherStatusLines: string[] = [];
   try {
-    // An explicit `compiled` choice retries the launcher; otherwise a recorded
-    // App Control block keeps the installed hooks on the Node launcher without
-    // compiling and executing the unsigned .exe again.
-    if (readConfiguredLauncherMode() === 'compiled') clearRecordedLauncherFallback();
-    if (readLauncherMode() === 'node') {
-      applyHooksLauncherSelection(pluginRoot, 'node');
-      return 'claude-mem hooks use the Node launcher (CLAUDE_MEM_LAUNCHER=node); restart Claude Code';
-    }
     const ensureResult = ensureLauncherOnPath({
       pluginRoot,
       // ensureBun ran just before this step and aborts the install without Bun.
@@ -3284,10 +3269,6 @@ function placeHookLauncherOnPath(pluginRoot: string, summary: InstallSummary): s
     } else if (ensureResult.status === 'bun-not-found') {
       warnHookLauncher(new Error('Bun not found, the claude-mem launcher was not compiled'));
       return 'claude-mem launcher not placed (Bun not found)';
-    } else if (ensureResult.status === 'launcher-execution-blocked') {
-      recordLauncherFallback(`the compiled launcher at ${ensureResult.binaryPath} could not be executed`);
-      applyHooksLauncherSelection(pluginRoot, 'node');
-      return `claude-mem hooks use the Node launcher (${ensureResult.binaryPath} cannot run under this Windows app-control policy); restart Claude Code`;
     }
     return launcherStatusLines.join('\n  ');
   } catch (error: unknown) {
