@@ -198,8 +198,16 @@ function probeCompiledLauncher(binaryPath: string, platform: NodeJS.Platform): L
   return probeLauncherVersion(binaryPath, timeoutMs);
 }
 
-/** Windows reports an App Control block as a spawn failure or an NTSTATUS exit code. */
-const WINDOWS_EXECUTION_BLOCK_FAILURE = /could not start|\bspawn\b.*\b(UNKNOWN|EACCES|EPERM)\b|blocked|0xC0000022|0xC0000142|3221225506|3221225794|4551/i;
+/**
+ * Windows reports an App Control block as a spawn failure (`could not start`)
+ * or as the process exiting with an NTSTATUS code in formatExitStatus's
+ * `exited <decimal> (0x<hex>)` shape: STATUS_ACCESS_DENIED (0xC0000022) or
+ * STATUS_INVALID_IMAGE_HASH (0xC0000428, Code Integrity refusing an unsigned
+ * image). Anything else, including a crash such as STATUS_DLL_INIT_FAILED,
+ * stays a launcher failure: the fallback marker is permanent, so a one-off
+ * failure must not pin the machine to Node.
+ */
+const WINDOWS_EXECUTION_BLOCK_FAILURE = /^(could not start\b|exited \d+ \(0x(C0000022|C0000428)\)(:|$))/i;
 
 /**
  * True when the just-compiled launcher could not be executed at all, rather

@@ -12,6 +12,7 @@ import {
   launcherSignatureFixHint,
   ensureLocalBinOnShellPath,
   findExecutableOnPath,
+  isLauncherExecutionBlock,
   launcherFileEmbedsBundle,
   probeLauncherVersion,
   removeInstalledLauncher,
@@ -841,6 +842,24 @@ describe.skipIf(!isPosixHost)('probeLauncherVersion says why no protocol came ba
 
   it('reports a missing file', () => {
     expect(probeLauncherVersion(path.join(makeScratchHome(), 'claude-mem')).failure).toBe('file not found');
+  });
+});
+
+describe('isLauncherExecutionBlock (#7060)', () => {
+  const probe = (failure: string, failedToStart = false) => ({ protocol: null, failure, failedToStart, signal: null });
+
+  it('treats an access-denied or Code Integrity NTSTATUS exit on Windows as an App Control block', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225506 (0xC0000022)'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221226536 (0xC0000428): image hash invalid'))).toBe(true);
+    expect(isLauncherExecutionBlock('win32', probe('could not start: spawn UNKNOWN', true))).toBe(true);
+  });
+
+  it('keeps other failures as launcher failures, so a one-off crash never pins the machine to Node', () => {
+    expect(isLauncherExecutionBlock('win32', probe('exited 1: blocked by nothing'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 4551'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', probe('exited 3221225794 (0xC0000142)'))).toBe(false);
+    expect(isLauncherExecutionBlock('linux', probe('exited 3221225506 (0xC0000022)'))).toBe(false);
+    expect(isLauncherExecutionBlock('win32', { protocol: 7, failure: null, failedToStart: false, signal: null })).toBe(false);
   });
 });
 
