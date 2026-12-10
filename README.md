@@ -120,6 +120,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick Start</a> •
+  <a href="#what-you-get">What You Get</a> •
   <a href="#how-it-works">How It Works</a> •
   <a href="#mcp-search-tools">Search Tools</a> •
   <a href="#documentation">Documentation</a> •
@@ -227,9 +228,24 @@ The installer handles dependencies, plugin setup, AI provider configuration, wor
 
 ## What You Get
 
+### My Work: see what your agents did, and what waits on you
+
+Run `npx claude-mem start`, then `npx claude-mem status` to see the worker's port. **My Work** is the page at `http://localhost:<port>/`. It tells you how many requests are waiting on you, leads with the one you need to act on, and lists what your agents are still working on beside it. Every screen below has its own address on the same worker, so Back and bookmarks land where you left off.
+
+- 🎯 **Focus areas** (`/?view=focus`). Your requests grouped by what you're trying to get done, each with a goal you can edit. **Current** keeps them in your order, **Suggested** offers new areas one at a time to keep or dismiss, and **Past focus** keeps the months behind you. Busy areas split into sub focuses on their own.
+- 📋 **Requests** (`/?view=requests`). Every request on one line, with tabs for **Needs you**, **Working**, **Idle** and **Shipped**, and **By agent** to see who worked on what. Open one to see whose move it is, then its conversation, records and deliverables.
+- 🗂️ **Review Stack** (`/?view=review-stack`). Flip through saved cards in **Browse**, or switch to **Work** to mark each one **Seen**, save it, leave a follow-up or skip it. Your agent can add cards with the `import_review_cards` tool.
+- 📏 **My Rules** (`/?view=rules`). Rules suggested from how you actually work. Approve or reject each suggestion; approved rules go into `MY-RULES.md`, and **Load my rules into Claude Code** makes your agent follow them. Anything you reject waits under **Dismissed** with Undo.
+- 🔎 **Find work** (`/?view=find`, or Cmd K / Ctrl K). Find a focus area by its name or goal, a request by its title, or a rule in use. **Search loaded memories** carries the same words into Memory.
+- ⚙️ **Workspace** (`/?view=workspace`, the **…** in the top bar). Theme, language and focus area artwork, plus Team view, help and developer options.
+- 💻 **Machine and sync** (`/?view=machine`, from Workspace). Where this computer reads your work from, cloud sync, the last focus review, the worker version and the last learning run. When a review fails, the details are here.
+
+Read the [My Work guide](https://docs.claude-mem.ai/usage/my-work) for every screen. Memory, sessions and settings are under **Memory**, at `/viewer`.
+
+### Memory that runs on its own
+
 - 🧠 **The next session starts where the last one left off.** Each session opens with a compact index of past observations, layered so the agent opens full details only when it needs them, and the header can show what each layer costs in tokens.
 - 🔍 **Find anything you worked on.** The mem-search skill searches your project history in three steps (index, timeline, details), so the agent spends tokens only on what it opens.
-- 🖥️ **Watch it work, and keep track of yours.** My Work shows live requests, progress, human handoffs and a saved review queue at the worker URL printed on startup. [Guide](https://docs.claude-mem.ai/usage/my-work). Memory, sessions and settings remain at `/viewer`.
 - 👥 **Share with your team, if you want.** TeamBrain is an optional shared workspace beside My Work, with real team work lists, member attribution and linked findings. Each person chooses what to share; personal requests and review notes stay separate. [Set up a team](https://cmem.ai/teambrain/start).
 - 💻 **Search from Claude Desktop.** Search your memory from Claude Desktop conversations.
 - 🔒 **Keep secrets out of automatic capture.** `<private>` blocks in prompt text, tool inputs and tool results are removed before storage, search and Cloud Sync. On the local worker (the default runtime), explicit saves keep the text as sent.
