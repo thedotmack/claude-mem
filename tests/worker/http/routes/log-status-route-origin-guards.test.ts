@@ -12,7 +12,7 @@
 // probe is also an amplification vector. Hooks, the CLI and the MCP server send
 // no browser headers and keep working. (/api/observer/usage is left alone here:
 // its existing route test deliberately blesses an allowlisted cross-origin read.)
-import { describe, expect, it, mock } from 'bun:test';
+import { afterAll, describe, expect, it, mock } from 'bun:test';
 import type { Application, Request, Response } from 'express';
 
 // The route handlers read a live Chroma sidecar. The guard is decided before it
@@ -20,9 +20,16 @@ import type { Application, Request, Response } from 'express';
 // reaching a real dependency. Spread the real module first: other code in the
 // graph imports its sibling exports, so a wholesale replacement would break it.
 const realChromaMcp = await import('../../../../src/services/sync/ChromaMcpManager.js');
+// mock.module is process-wide and the namespace is a live binding, so snapshot
+// the real exports before mocking and restore them after this file; otherwise
+// the stub leaks into later suites (the Chroma semantic-search tests).
+const realChromaMcpSnapshot = { ...realChromaMcp };
+afterAll(() => {
+  mock.module('../../../../src/services/sync/ChromaMcpManager.js', () => realChromaMcpSnapshot);
+});
 
 mock.module('../../../../src/services/sync/ChromaMcpManager.js', () => ({
-  ...realChromaMcp,
+  ...realChromaMcpSnapshot,
   ChromaMcpManager: {
     getInstance: () => ({
       isHealthy: async () => true,
