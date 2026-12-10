@@ -139,7 +139,11 @@ export class AutoRefreshWorker {
     catch (error) { this.log('warn', 'Work view refresh status could not be read at startup', { error: String(error?.message ?? error) }); return; }
     if (previous?.state !== 'running' || this.otherWorkerIsRunning(previous)) return;
     this.repairPending = false;
-    try { this.write({ ...previous, state: 'failed', error: 'The previous refresh stopped before finishing.', finishedAt: this.iso(), nextAt: this.iso(this.now() + this.checkMs) }); }
+    const error = 'The previous refresh stopped before finishing.';
+    try {
+      this.write({ ...previous, state: 'failed', error: previous.paused ? `${error} ${PAUSED_AFTER_FAILURES}` : error,
+        finishedAt: this.iso(), nextAt: previous.paused ? null : this.iso(this.now() + this.checkMs) });
+    }
     catch (error) {
       this.repairPending = true;
       this.log('warn', 'Work view refresh status could not be repaired at startup; the next check tries again', { error: String(error?.message ?? error) });
@@ -222,18 +226,23 @@ export class AutoRefreshWorker {
     this.busy = true;
     try {
       // With no logged-in agent yet the job says 'waiting-for-agent', and the next ten-minute check tries again.
-      const previousFailures = this.replaceableStatus()?.failures ?? 0;
+      const previous = this.replaceableStatus();
+      const previousFailures = previous?.failures ?? 0;
       const startedAt = this.iso();
-      this.write({ state: 'running', pid: process.pid, reason, startedAt, needs, nextAt: null });
+      // An interrupted on-demand retry must not reopen the circuit to scheduled work after a restart.
+      this.write({ state: 'running', pid: process.pid, reason, startedAt, needs, nextAt: null,
+        ...(previous?.paused ? { paused: true, failures: previousFailures } : {}) });
       this.log('info', `Work view refresh started (${reason})`, { needs });
       let outcome;
       try { outcome = await this.runJob({ needs, reason }); }
       catch (error) { outcome = { state: 'failed', agent: null, result: null, error: String(error?.message ?? error).slice(0, 500) }; }
       const finishedAt = this.iso();
       const leftReviewsDue = outcome.state === 'ok' && outcome.groupsLeftWithoutReview > 0;
-      const failures = outcome.state === 'failed' || leftReviewsDue ? previousFailures + 1 : 0;
-      // Only failed runs open the circuit; a run that saved its work but left groups due keeps the old back-off.
-      const paused = outcome.state === 'failed' && failures >= MAX_FAILED_RUNS;
+      const failed = outcome.state === 'failed';
+      // Only failed runs open the circuit; an on-demand retry that could not run does not close it.
+      const keptPause = previous?.paused && outcome.state !== 'ok';
+      const failures = failed || leftReviewsDue ? previousFailures + 1 : keptPause ? previousFailures : 0;
+      const paused = keptPause || (failed && failures >= MAX_FAILED_RUNS);
       const wait = failures ? this.failureWaitMs(failures) : this.checkMs;
       this.write({
         state: outcome.state, reason, agent: outcome.agent ?? null, startedAt, finishedAt, needs,
