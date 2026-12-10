@@ -99,8 +99,9 @@ export async function exportMemories(query: string, outputFile: string, project?
 
   progress(`🔍 Searching for: "${query}"${project ? ` (project: ${project})` : ' (all projects)'}`);
 
+  const observationType = /^type:([a-z0-9]+(?:[-_][a-z0-9]+)*)$/.exec(query)?.[1];
   const params = new URLSearchParams({
-    query,
+    query: observationType ? '' : query,
     // The explicit export format preserves observation metadata (media refs,
     // line anchors, provenance) for an export/import round-trip; raw tool-error
     // messages are stripped before serialization. Interactive JSON search omits
@@ -111,6 +112,10 @@ export async function exportMemories(query: string, outputFile: string, project?
     // The explicit range also permits the documented empty-query full export.
     dateStart: '1970-01-01T00:00:00.000Z'
   });
+  if (observationType) {
+    params.set('type', 'observations');
+    params.set('obs_type', observationType);
+  }
   if (project) params.set('project', project);
 
   progress('📡 Fetching all memories via hybrid search...');
