@@ -33,6 +33,7 @@ import { OBSERVER_TEXT_RATE_LIMIT_ABORT_REASON } from '../session/abort-reason.j
 import { clearRejectedOutput, recordRejectedOutput } from '../session/OutputRecovery.js';
 import { SettingsDefaultsManager } from '../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../shared/paths.js';
+import { sessionObserverProfileKey } from '../../../shared/observer-account.js';
 import type { ActiveSession, PendingMessage, PendingMessageWithId } from '../../worker-types.js';
 import type { DatabaseManager } from '../DatabaseManager.js';
 import type { SessionManager } from '../SessionManager.js';
@@ -501,7 +502,8 @@ function releaseQuotaBreaker(session: ActiveSession): void {
   if (session.currentProvider === 'codex') {
     syncObserverHealthQuotaCooldown();
   } else if (session.currentProvider && !session.claudeAuthOverride) {
-    const claudeProfile = session.observerProfile;
+    // #6996: undefined unless CLAUDE_MEM_OBSERVER_ACCOUNT=session.
+    const claudeProfile = sessionObserverProfileKey(session);
     clearQuotaCooldown(session.currentProvider, {
       ...(session.observerModel ? { sessionModel: session.observerModel } : {}),
       ...(session.observerProvider ? { sessionProvider: session.observerProvider } : {}),

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync } from 'fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { pathToFileURL } from 'url';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -8,11 +8,17 @@ import { SettingsDefaultsManager } from '../../src/shared/SettingsDefaultsManage
 import { ingestObservation, setIngestContext } from '../../src/services/worker/http/shared.js';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
 import {
+  clearQuotaCooldown,
+  cooldownAppliesToCurrentAccount,
+  getQuotaCooldown,
+  QUOTA_COOLDOWN_FILENAME,
   recordQuotaExhausted,
   resetQuotaCooldownsForTesting,
   setClaudeProfileResolverForTesting,
   tryAdmitQuotaProbe,
 } from '../../src/shared/quota-cooldown.js';
+import { normalizeSessionObserverConfigDir, sessionObserverProfileKey } from '../../src/shared/observer-account.js';
+import { paths } from '../../src/shared/paths.js';
 
 let tempRoot: string | undefined;
 let store: SessionStore | undefined;
@@ -156,5 +162,67 @@ describe('per-session observer account (#6996)', () => {
 
     expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: seatA }).admitted).toBe(false);
     expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: seatB }).admitted).toBe(true);
+  });
+
+  it('keeps each seat\'s pause when another seat is paused or recovers', () => {
+    const seatA = 'seat-a#11111111';
+    const seatB = 'seat-b#22222222';
+    setClaudeProfileResolverForTesting(() => 'worker#00000000');
+    recordQuotaExhausted('claude', 'five hour allowance spent', 'five_hour', undefined, seatA, undefined, undefined, { claudeProfile: seatA });
+    recordQuotaExhausted('claude', 'five hour allowance spent', 'five_hour', undefined, seatB, undefined, undefined, { claudeProfile: seatB });
+
+    // B's hold sits beside A's instead of overwriting it.
+    expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: seatA }).admitted).toBe(false);
+    expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: seatB }).admitted).toBe(false);
+    // A seat that never hit its limit, and the worker-wide account, still run.
+    expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: 'seat-c#33333333' }).admitted).toBe(true);
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(true);
+
+    // A good request on A clears only A.
+    clearQuotaCooldown('claude', { claudeProfile: seatA });
+    expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: seatA }).admitted).toBe(true);
+    expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: seatB }).admitted).toBe(false);
+  });
+
+  it('restores per-seat pauses after a restart', () => {
+    const seatA = 'seat-a#11111111';
+    const seatB = 'seat-b#22222222';
+    recordQuotaExhausted('claude', 'weekly allowance spent', 'seven_day', undefined, seatA, undefined, undefined, { claudeProfile: seatA });
+    recordQuotaExhausted('claude', 'weekly allowance spent', 'seven_day', undefined, seatB, undefined, undefined, { claudeProfile: seatB });
+    const ledgerPath = join(paths.dataDir(), QUOTA_COOLDOWN_FILENAME);
+    const ledger = readFileSync(ledgerPath, 'utf-8');
+    expect(JSON.parse(ledger)).toHaveLength(2);
+
+    resetQuotaCooldownsForTesting();
+    mkdirSync(paths.dataDir(), { recursive: true });
+    writeFileSync(ledgerPath, ledger, 'utf-8');
+
+    expect(getQuotaCooldown('claude', { claudeProfile: seatA })?.profile).toBe(seatA);
+    expect(getQuotaCooldown('claude', { claudeProfile: seatB })?.profile).toBe(seatB);
+    expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: seatA }).admitted).toBe(false);
+    expect(tryAdmitQuotaProbe('claude', Date.now(), { claudeProfile: seatB }).admitted).toBe(false);
+  });
+
+  it('shows a paused seat in account-free readers such as the session-start notice', () => {
+    setClaudeProfileResolverForTesting(() => 'worker#00000000');
+    const held = { provider: 'claude', profile: 'seat-b#22222222', accountScoped: true };
+    expect(cooldownAppliesToCurrentAccount(held)).toBe(true);
+    expect(cooldownAppliesToCurrentAccount(held, { claudeProfile: 'seat-a#11111111' })).toBe(false);
+    expect(cooldownAppliesToCurrentAccount({ provider: 'claude', profile: 'seat-b#22222222' })).toBe(false);
+  });
+
+  it('names no per-session account while the opt-in is off', () => {
+    const session = { observerClaudeConfigDir: join(tempRoot!, 'seat-b') };
+    expect(sessionObserverProfileKey(session, { CLAUDE_MEM_OBSERVER_ACCOUNT: '' })).toBeUndefined();
+    expect(sessionObserverProfileKey(session, { CLAUDE_MEM_OBSERVER_ACCOUNT: 'session' })).toBeDefined();
+  });
+
+  it('accepts only an absolute path as a session account', () => {
+    const seatB = join(tempRoot!, 'seat-b');
+    expect(normalizeSessionObserverConfigDir(seatB)).toBe(seatB);
+    expect(normalizeSessionObserverConfigDir('relative/seat')).toBeUndefined();
+    expect(normalizeSessionObserverConfigDir('  ')).toBeNull();
+    expect(normalizeSessionObserverConfigDir(null)).toBeNull();
+    expect(normalizeSessionObserverConfigDir(undefined)).toBeUndefined();
   });
 });

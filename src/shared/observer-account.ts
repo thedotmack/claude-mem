@@ -1,3 +1,5 @@
+import { isAbsolute } from 'path';
+import { logger } from '../utils/logger.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from './paths.js';
 import { resolveEffectiveClaudeConfigDir } from './oauth-token.js';
@@ -46,12 +48,21 @@ export function sessionObserverConfigDir(
   return session.observerClaudeConfigDir;
 }
 
-/** Normalize a wire value: null/blank = default profile, a path = that profile. */
+/**
+ * Normalize a wire value: null/blank = default profile, an absolute path = that
+ * profile. The hook always sends an absolute path, so anything else is not
+ * ours: it is ignored (the worker-wide account applies) and logged.
+ */
 export function normalizeSessionObserverConfigDir(value: string | null | undefined): string | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
   const trimmed = value.trim();
-  return trimmed ? resolveEffectiveClaudeConfigDir(trimmed) : null;
+  if (!trimmed) return null;
+  if (!isAbsolute(trimmed)) {
+    logger.warn('SESSION', 'Ignoring a per-session observer account that is not an absolute path (CLAUDE_MEM_OBSERVER_ACCOUNT=session)', { length: trimmed.length });
+    return undefined;
+  }
+  return resolveEffectiveClaudeConfigDir(trimmed);
 }
 
 /** The quota/credential key for the account a session must spawn under. */

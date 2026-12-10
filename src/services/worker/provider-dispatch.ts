@@ -522,6 +522,7 @@ const quotaNoticeResolution: QuotaFallbackResolver = (held, nowMs, activeHolds) 
     .map(hold => ({
       provider: hold.provider,
       ...(hold.profile ? { profile: hold.profile } : {}),
+      ...(hold.accountScoped ? { accountScoped: true } : {}),
       ...(hold.scope ? { scope: hold.scope } : {}),
       displayName: displayName(hold.provider, hold.auth ?? mainAuth),
       retryName: retryName(hold.provider, hold.auth ?? mainAuth),

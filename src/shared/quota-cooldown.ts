@@ -89,6 +89,7 @@ interface PersistedQuotaCooldown {
   message: string;
   window?: string;
   profile?: string;
+  accountScoped?: true;
   scope?: string;
   endpointScope?: string;
   armedAtMs: number;
@@ -179,6 +180,17 @@ function storageKeyFor(provider: QuotaProvider, scope?: string): string {
   return isScopedProvider(provider) && scope ? `${provider}::${scope}` : provider;
 }
 
+/** The map key of a per-account Claude hold (QuotaCooldownState.accountScoped). */
+function claudeAccountKey(profile: string): string {
+  return `claude::${profile}`;
+}
+
+function keyOfState(state: { provider: QuotaProvider; scope?: string; profile?: string; accountScoped?: true }): string {
+  return state.provider === 'claude' && state.accountScoped && state.profile
+    ? claudeAccountKey(state.profile)
+    : storageKeyFor(state.provider, state.scope);
+}
+
 function resolveProviderScope(provider: QuotaProvider, ctx?: ProviderScopeContext): ResolvedProviderScope | undefined {
   if (!isScopedProvider(provider)) return undefined;
   return activeProviderScopeResolver()?.(provider, ctx);
@@ -194,6 +206,11 @@ function isEndpointWideHold(state: { scope?: string; endpointScope?: string }): 
 }
 
 function lookupCooldown(provider: QuotaProvider, scopeContext?: ProviderScopeContext): QuotaCooldownState | undefined {
+  if (provider === 'claude' && scopeContext?.claudeProfile !== undefined) {
+    // A session on its own account: its own hold first, then the worker-wide
+    // slot (cooldownAppliesToCurrentAccount decides whether that one is ours).
+    return cooldowns.get(claudeAccountKey(scopeContext.claudeProfile)) ?? cooldowns.get(provider);
+  }
   if (!isScopedProvider(provider)) return cooldowns.get(provider);
   const resolved = resolveProviderScope(provider, scopeContext);
   if (resolved?.scope) {
@@ -234,10 +251,13 @@ function roomForScopedCooldown(provider: QuotaProvider, newKey: string, nowMs: n
 }
 
 export function cooldownAppliesToCurrentAccount(
-  cooldown: { provider: string; profile?: string; scope?: string; endpointScope?: string },
+  cooldown: { provider: string; profile?: string; scope?: string; endpointScope?: string; accountScoped?: boolean },
   scopeContext?: ProviderScopeContext,
 ): boolean {
   if (cooldown.provider === 'claude') {
+    // A per-account hold asked about without naming an account (the
+    // session-start notice, the health mirror): a seat is paused, so it shows.
+    if (cooldown.accountScoped && scopeContext?.claudeProfile === undefined) return true;
     return cooldown.profile === claudeProfileOf(scopeContext);
   }
   if (!cooldown.scope || cooldown.provider === 'cmem-gateway') {
@@ -287,12 +307,13 @@ function hydrateFromDisk(filePath: string = defaultCooldownFilePath()): void {
     if (!Array.isArray(parsed)) return;
     for (const entry of parsed as PersistedQuotaCooldown[]) {
       if (!entry || typeof entry.provider !== 'string' || typeof entry.armedAtMs !== 'number') continue;
-      const key = storageKeyFor(entry.provider, entry.scope);
+      const key = keyOfState(entry);
       cooldowns.set(key, {
         provider: entry.provider,
         message: entry.message ?? 'Provider reported the inference allowance exhausted',
         ...(entry.window ? { window: entry.window } : {}),
         ...(entry.profile ? { profile: entry.profile } : {}),
+        ...(entry.accountScoped ? { accountScoped: true as const } : {}),
         ...(entry.scope ? { scope: entry.scope } : {}),
         ...(entry.endpointScope ? { endpointScope: entry.endpointScope } : {}),
         ...(entry.cause === 'auth' ? { cause: 'auth' as const } : {}),
@@ -327,6 +348,7 @@ function persistToDisk(filePath: string = defaultCooldownFilePath()): void {
         message: sanitizeCooldownMessage(state.message),
         ...(state.window ? { window: state.window } : {}),
         ...(state.profile ? { profile: state.profile } : {}),
+        ...(state.accountScoped ? { accountScoped: true as const } : {}),
         ...(state.scope ? { scope: state.scope } : {}),
         ...(state.endpointScope ? { endpointScope: state.endpointScope } : {}),
         armedAtMs: state.armedAtMs,
@@ -420,6 +442,13 @@ export interface QuotaCooldownState {
   window?: string;
   /** 'claude' only: the config-dir profile whose quota was exhausted. */
   profile?: string;
+  /**
+   * 'claude' only: armed for one session's own account
+   * (CLAUDE_MEM_OBSERVER_ACCOUNT=session, #6996). Stored under
+   * `claude::<profile>` beside the worker-wide 'claude' slot, so one seat's
+   * pause neither overwrites nor is cleared by another seat's.
+   */
+  accountScoped?: true;
   /** Non-Claude only: 16-char lowercase SHA-256 scope hash. */
   scope?: string;
   /** Non-Claude only: 16-char lowercase SHA-256 endpoint-only hash. */
@@ -550,13 +579,14 @@ function armCooldown(
     ...rest,
     message: sanitizeCooldownMessage(message),
     ...(armed.provider === 'claude' ? { profile: profile ?? claudeProfileOf(scopeContext) } : {}),
+    ...(armed.provider === 'claude' && scopeContext?.claudeProfile !== undefined ? { accountScoped: true as const } : {}),
     ...(scope ? { scope } : {}),
     ...(scope && resolvedScope?.endpointScope ? { endpointScope: resolvedScope.endpointScope } : {}),
     // Re-arming ends whatever probe was in flight: this IS that probe failing.
     probeInFlightSinceMs: null,
     probeClaimId: null,
   };
-  cooldowns.set(storageKeyFor(armed.provider, state.scope), state);
+  cooldowns.set(keyOfState(state), state);
   persistToDisk();
   syncObserverHealthQuotaCooldown();
   return state;
@@ -565,11 +595,13 @@ function armCooldown(
 /** Clear the breaker — call on any successful generation for that provider. */
 export function clearQuotaCooldown(provider: QuotaProvider, scopeContext?: ProviderScopeContext): void {
   hydrateFromDisk();
-  if (provider === 'claude') {
-    // A success only clears the breaker of the account that just ran; another
-    // seat's pause must survive this session's good request (#6996).
-    const state = cooldowns.get(provider);
-    if (!state?.profile || state.profile === claudeProfileOf(scopeContext)) {
+  if (provider === 'claude' && scopeContext?.claudeProfile !== undefined) {
+    // A session on its own account clears only that account's pause: its own
+    // hold, and the worker-wide slot when that slot paused the same account.
+    // Another seat's pause survives this session's good request (#6996).
+    cooldowns.delete(claudeAccountKey(scopeContext.claudeProfile));
+    const workerWide = cooldowns.get(provider);
+    if (!workerWide?.profile || workerWide.profile === scopeContext.claudeProfile) {
       cooldowns.delete(provider);
     }
   } else {
@@ -672,11 +704,7 @@ export function tryAdmitQuotaProbe(
       // for when that seat's sessions run again (#6996).
       state = undefined;
     } else {
-      // Worker-wide account switch: the old account's breaker no longer
-      // describes the login now selected, so drop it and its health mirror.
-      cooldowns.delete(provider);
-      persistToDisk();
-      syncObserverHealthQuotaCooldown();
+      clearQuotaCooldown(provider, scopeContext);
       state = undefined;
     }
   }
@@ -892,6 +920,7 @@ export function syncObserverHealthQuotaCooldown(
         active: true,
         provider: state.provider,
         ...(state.profile ? { profile: state.profile } : {}),
+        ...(state.accountScoped ? { accountScoped: true } : {}),
         ...(state.scope ? { scope: state.scope } : {}),
         ...(state.endpointScope ? { endpointScope: state.endpointScope } : {}),
         armedAt: state.armedAtMs,
@@ -919,6 +948,7 @@ export function syncObserverHealthQuotaCooldown(
       // The account it pauses: the SessionStart notice shows it only while
       // that account is selected (cooldownAppliesToCurrentAccount).
       ...(latest.profile ? { profile: latest.profile } : {}),
+      ...(latest.accountScoped ? { accountScoped: true } : {}),
       ...(latest.scope ? { scope: latest.scope } : {}),
       ...(latest.endpointScope ? { endpointScope: latest.endpointScope } : {}),
       ...(sessionScopedHolds.length > 0 ? { sessionScopedHolds } : {}),

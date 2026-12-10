@@ -57,7 +57,7 @@ import {
 import { isClassified, type ClassifiedProviderError } from '../../provider-errors.js';
 import { classifyClaudeError } from '../../ClaudeProvider.js';
 import { isSessionParkedForSlot } from '../../../../supervisor/process-registry.js';
-import { normalizeSessionObserverConfigDir, sessionObserverProfileKey } from '../../../../shared/observer-account.js';
+import { normalizeSessionObserverConfigDir, observerUsesSessionAccount, sessionObserverProfileKey } from '../../../../shared/observer-account.js';
 import {
   canAttemptClaudeCliSelfHeal,
   recordClaudeCliSelfHealAttempt,
@@ -770,19 +770,14 @@ export class SessionRoutes extends BaseRouteHandler {
   }
 
   /**
-   * The per-session account marker (#6996). The canonical key is
-   * observerClaudeConfigDir; the aliases let older/newer HTTP hosts deliver the
-   * same fact without a protocol change. undefined = omitted (keep the
-   * session's current/worker-wide account), null = the default profile.
+   * The per-session account marker (#6996), sent only by our own hooks.
+   * undefined = omitted (keep the session's current/worker-wide account),
+   * null = the default profile.
    */
   private static observerClaudeConfigDirFromBody(body: Record<string, unknown>): string | null | undefined {
-    for (const key of ['observerClaudeConfigDir', 'observerConfigDir', 'claudeConfigDir', 'CLAUDE_CONFIG_DIR']) {
-      if (!Object.prototype.hasOwnProperty.call(body, key)) continue;
-      const value = body[key];
-      if (value === null) return null;
-      if (typeof value === 'string') return value.trim() ? value : null;
-      return undefined;
-    }
+    const value = body.observerClaudeConfigDir;
+    if (value === null) return null;
+    if (typeof value === 'string') return value.trim() ? value : null;
     return undefined;
   }
 
@@ -949,9 +944,10 @@ export class SessionRoutes extends BaseRouteHandler {
     // #6996: remember this session's own account before any prompt gate can
     // return, so its first observation/summary bills the same login. A session
     // that already exists (retry, duplicate) is updated on the live object.
-    const observerClaudeConfigDir = normalizeSessionObserverConfigDir(
-      SessionRoutes.observerClaudeConfigDirFromBody(req.body),
-    );
+    // With the opt-in off the marker is dropped here, as ingest drops it.
+    const observerClaudeConfigDir = observerUsesSessionAccount(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH))
+      ? normalizeSessionObserverConfigDir(SessionRoutes.observerClaudeConfigDirFromBody(req.body))
+      : undefined;
 
     const rawPrompt = typeof req.body.prompt === 'string' ? req.body.prompt : undefined;
     const platformSource = this.getPlatformSourceFromRequest(req);
