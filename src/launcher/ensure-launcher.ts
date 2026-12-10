@@ -81,6 +81,7 @@ import {
   SKIP_SHELL_RC_ENV_VAR,
   findExecutableOnPath,
   isProcessRunning,
+  LAUNCHER_IMAGE_POLICY_EXPLANATION,
   type LauncherEnsureResult,
   type LauncherInstallLogger,
 } from './install-launcher.js';
@@ -222,6 +223,11 @@ function ensureResultFailure(ensureResult: LauncherEnsureResult): EnsureLauncher
       return { reason: 'Bun was not found, so the claude-mem launcher could not be compiled', fix: REINSTALL_FIX };
     case 'foreign-binary-kept':
       return { reason: `${ensureResult.binaryPath} is not the claude-mem hook launcher and was left in place`, fix: REINSTALL_FIX };
+    case 'os-blocked':
+      return {
+        reason: `Windows code-integrity policy (Smart App Control or similar) blocks the claude-mem hook launcher, so the memory hooks cannot run it. ${LAUNCHER_IMAGE_POLICY_EXPLANATION}`,
+        fix: 'Fix: nothing to reinstall — leave the memory hooks off while the policy is on, or reconsider the policy in Windows Security (Windows cannot re-enable Smart App Control after it is turned off). `npx claude-mem doctor` shows the details.',
+      };
     case 'already-current':
     case 'newer-protocol-kept':
     case 'installed':

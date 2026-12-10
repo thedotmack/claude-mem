@@ -469,6 +469,7 @@ describe('npx doctor Windows hook launcher', () => {
       failure: path === launcherPath ? null : 'not a hook launcher',
       failedToStart: false,
       signal: null,
+      exitStatus: null,
     }));
 
     const result = hookLauncherCheck({
