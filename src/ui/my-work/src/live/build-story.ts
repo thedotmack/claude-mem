@@ -2,6 +2,7 @@
 // their headings, the date at the front of a heading, and the three numbers both lead with. Pure, with .ts imports, so
 // `node --test` loads it and the worker's mapper can share the types.
 import { needsYou, type Request } from '../data.ts'
+import { retainTextHeadTail } from '../../../../shared/text-truncation.ts'
 import type { BuildStory, StoryChapter } from './work-data-source.ts'
 
 /**
@@ -95,7 +96,9 @@ export const RECAP_LINE_MAX_CHARACTERS = 75
 export function fitLine(text: string, max = RECAP_LINE_MAX_CHARACTERS): string {
   const trimmed = text.trim()
   if (trimmed.length <= max) return trimmed
-  const cut = trimmed.slice(0, max - 1)
+  // Whole code points only: an emoji straddling the cut would keep a lone
+  // surrogate, which renders as a replacement character.
+  const cut = retainTextHeadTail(trimmed, max - 1, 0).head
   const boundary = cut.lastIndexOf(' ')
   return `${(boundary > 0 ? cut.slice(0, boundary) : cut).replace(/[,:;\-–\s]+$/, '')}…`
 }
