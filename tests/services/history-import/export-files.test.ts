@@ -100,6 +100,38 @@ describe('historical export file selection', () => {
     expect(await read(join(root, 'live.jsonl'))).toEqual([{name: 'live.jsonl', value: [{n: 1}, {n: 2}], skippedLines: 1}]);
   });
 
+  it.each([1, 2, 3])('keeps UTF-8 crossing a read window after %s bytes, from files and deflated entries', async offset => {
+    const prefix = '\uFEFF{"text":"';
+    const text = 'x'.repeat(64 * 1024 - Buffer.byteLength(prefix) - offset) + '😀末尾';
+    const bytes = Buffer.from(prefix + text + '"}\r\n{"n":1,\r"kept":true}\r\n\n{"torn":');
+    const expected = [{name: 'session.jsonl', value: [{text}, {n: 1, kept: true}], skippedLines: 1}];
+    const file = join(root, 'session.jsonl');
+    await writeFile(file, bytes);
+    expect(await read(file)).toEqual(expected);
+    const archive = join(root, 'native.zip');
+    await writeFile(archive, zipOf({'session.jsonl': bytes}, ['session.jsonl']));
+    expect(await read(archive)).toEqual(expected);
+  });
+
+  it('assembles a multi-window JSONL record and an unterminated final record without dropping content', async () => {
+    const rows = [{text: 'begin ' + 'large record '.repeat(180000) + ' 終わり'}, null, {n: 2}];
+    const file = join(root, 'long.jsonl');
+    await writeFile(file, rows.map(row => JSON.stringify(row)).join('\r\n'));
+    expect(await read(file)).toEqual([{name: 'long.jsonl', value: rows}]);
+  });
+
+  it.each(['', '\uFEFF', '\uFEFF\r\n\n \r\n'])('retains empty JSONL behavior for %j', async body => {
+    const file = join(root, 'empty.jsonl');
+    await writeFile(file, body);
+    expect(await read(file)).toEqual([{name: 'empty.jsonl', value: []}]);
+  });
+
+  it('only removes a BOM at the beginning of the input and counts malformed interior lines', async () => {
+    const file = join(root, 'interior.jsonl');
+    await writeFile(file, '\n\uFEFF{"n":1}\r\nprivate invalid line\n{"n":2}');
+    expect(await read(file)).toEqual([{name: 'interior.jsonl', value: [{n: 2}], skippedLines: 2}]);
+  });
+
   it('still refuses a JSONL file with no parseable line', async () => {
     await writeFile(join(root, 'notes.jsonl'), 'DO_NOT_ECHO_PRIVATE_TEXT\n');
     await expect(read(join(root, 'notes.jsonl'))).rejects.toThrow(/^Invalid JSON in notes\.jsonl\.$/);

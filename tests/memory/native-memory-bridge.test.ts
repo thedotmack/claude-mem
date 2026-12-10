@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync, renameSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -55,6 +55,45 @@ describe('native memory lookup recognition', () => {
 });
 
 describe('memory folder watcher', () => {
+  it('reaches stable notes beyond the first 500 Markdown entries and notices later edits', () => {
+    const root = temp();
+    for (let i = 0; i < 501; i++) writeFileSync(path.join(root, `note-${i}.md`), '');
+    // Use the filesystem's enumeration order. Updating the file leaves the directory entries intact.
+    const entries = readdirSync(root, { withFileTypes: true });
+    const last = path.join(root, entries[500].name);
+    writeFileSync(last, 'First revision');
+    const saved: string[] = [];
+    const watcher = new MemoryFileWatcher([{ path: root, project: 'notes' }], note => saved.push(note.text), 10);
+    try {
+      for (let tick = 0; tick < 6; tick++) watcher.scan(tick * 20);
+      expect(saved).toEqual(['First revision']);
+      writeFileSync(last, 'Second revision');
+      for (let tick = 6; tick < 12; tick++) watcher.scan(tick * 20);
+      expect(saved).toEqual(['First revision', 'Second revision']);
+    } finally { watcher.stop(); }
+  });
+
+  it('bounds each poll and keeps a smaller root responsive while the larger root advances', () => {
+    const large = temp(), small = temp();
+    for (let i = 0; i < 501; i++) writeFileSync(path.join(large, `${i}.md`), String(i));
+    writeFileSync(path.join(small, 'small.md'), 'small');
+    const saved: string[] = [];
+    const watcher = new MemoryFileWatcher(
+      [{ path: large, project: 'large' }, { path: small, project: 'small' }],
+      note => saved.push(note.text), 10,
+    );
+    try {
+      for (let tick = 0; tick < 8; tick++) {
+        const before = saved.length;
+        watcher.scan(tick * 20);
+        expect(saved.slice(before).filter(text => text !== 'small').length).toBeLessThanOrEqual(500);
+        if (tick === 1) expect(saved).toContain('small');
+      }
+      expect(saved.length).toBe(502);
+      expect(new Set(saved).size).toBe(502);
+    } finally { watcher.stop(); }
+  });
+
   it('preserves edited note narratives with real title dedup enabled, then deduplicates a restarted watcher', () => {
     const root = temp();
     const previousDedup = process.env.CLAUDE_MEM_DEDUP_ENABLED;
