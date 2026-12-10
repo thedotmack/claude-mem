@@ -3,7 +3,7 @@ import { SessionStore } from '../../sqlite/SessionStore.js';
 import { ChromaSync } from '../../sync/ChromaSync.js';
 
 import { ChromaSearchStrategy } from './strategies/ChromaSearchStrategy.js';
-import { SQLiteSearchStrategy } from './strategies/SQLiteSearchStrategy.js';
+import { SQLiteSearchStrategy, type KeywordSearchReader } from './strategies/SQLiteSearchStrategy.js';
 import { HybridSearchStrategy } from './strategies/HybridSearchStrategy.js';
 
 import type {
@@ -86,9 +86,10 @@ export class SearchOrchestrator {
      * `ignoreDefaultRecencyWindow`.
      */
     private defaultRecencyWindowMs: number = SEARCH_CONSTANTS.RECENCY_WINDOW_MS,
-    maxDistance: number = Infinity
+    maxDistance: number = Infinity,
+    keywordReader: KeywordSearchReader | null = null
   ) {
-    this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch);
+    this.sqliteStrategy = new SQLiteSearchStrategy(sessionSearch, keywordReader);
 
     if (chromaSync) {
       this.chromaStrategy = new ChromaSearchStrategy(chromaSync, sessionStore, defaultRecencyWindowMs, maxDistance);
