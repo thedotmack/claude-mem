@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.3.4] - 2026-12-10
+
+## Critical fix
+
+- **Hooks fall back to Node when Windows 11 Smart App Control blocks the new launcher** (#7063, thanks @xixi-box; reported by @sahajanandp9-code in #7060). claude-mem compiles its hook launcher on your machine, so it is not signed, and Smart App Control (or a WDAC policy) refused to start it. Every claude-mem hook failed, and each session start compiled the launcher again and hit the same block. Now, when the session-start check is blocked while placing a newly compiled launcher, it records the refusal in `~/.claude-mem/launcher-node-fallback.json`, switches the installed Claude Code hooks to run the same launcher through Node (which is signed), and asks you to restart Claude Code. **Restart once after updating** when it asks; the first session may show the block notice one more time. After that, hooks run through Node, the unsigned launcher is not compiled or started again, and `npx claude-mem doctor` shows the Hook launcher row as `ok`. You can keep Smart App Control on.
+  - The new `CLAUDE_MEM_LAUNCHER` setting (`auto`, `node` or `compiled`, in `~/.claude-mem/settings.json` or the environment) lets you choose yourself; `compiled` goes back to the compiled launcher and clears the recorded refusal. See [Windows Smart App Control](https://docs.claude-mem.ai/troubleshooting#windows-smart-app-control-blocks-the-launcher).
+  - **Not every Smart App Control install is covered yet.** The switch runs when the launcher is blocked at placement. If `claude-mem.exe` was already placed before Smart App Control started blocking it, this release treats the blocked file as someone else's program and does not switch to Node. A follow-up for launchers placed before the block is in progress (#7068). Until then, set `CLAUDE_MEM_LAUNCHER` to `node` in `~/.claude-mem/settings.json`: the next session start switches the hooks to Node, and you restart once when it asks.
+  - **Not yet tested on a real Smart App Control machine.** The tests simulate the block on macOS and Linux. If you are on Windows 11 with Smart App Control, please tell us on #7060 whether the switch to Node works after updating.
+
+## Also in this release
+
+### Fixes
+
+- A Claude quota or auth pause is now tied to the credential that hit it. Switching between a subscription and an `ANTHROPIC_API_KEY`, rotating the key, or changing `ANTHROPIC_BASE_URL` in `~/.claude-mem/.env` lets capture resume on the next event instead of waiting out the old pause. Work dropped during the pause stays dropped (#7062, thanks @xixi-box; reported by @ahmed-hassan19 in #7059, who also reviewed it).
+- A page on another localhost port can no longer read the worker's settings, live event stream, log or Chroma status, or trigger the deep Chroma probe. The viewer, hooks, CLI, MCP and `curl` keep working (#7052, #7053, @DeryFerd).
+- A provider reply that is not streamed is refused past 32 MiB as an output failure, so the worker no longer buffers it whole; the send is not retried or replayed (#7055, @DeryFerd).
+- New installs create the `logs` folder owner-only, like the data folder. An existing `logs` folder keeps its current mode (#7057, @DeryFerd).
+
+### Features
+
+- Opt-in Hindsight export: with `CLAUDE_MEM_HINDSIGHT_ENABLED=true`, each new observation is also saved to a Hindsight bank, so pi with Epimetheus can recall work captured in Claude Code. Off by default, and it never slows capture (#7065, @LuckVd; #5938).
+
+Thanks to every contributor in this release.
+
 ## [17.3.3] - 2026-12-10
 
 ## Critical fixes

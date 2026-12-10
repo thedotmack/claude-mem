@@ -1,10 +1,11 @@
-import { describe, it, expect } from "bun:test";
+import { describe, it, expect, spyOn } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import ClaudeMemPlugin from "../../src/integrations/opencode-plugin/index";
 import { parseSearchResponse } from "../../src/integrations/opencode-plugin/contract";
+import { CHROMA_SEARCH_BUDGET_MS } from "../../src/ui/memory-search-contract";
 import { normalizePlatformSource } from "../../src/shared/platform-source";
 import { isConnectionRefusedError } from "../../src/shared/connection-errors";
 import { ingestObservation, setIngestContext } from "../../src/services/worker/http/shared";
@@ -443,6 +444,26 @@ describe("OpenCode plugin event contract", () => {
       globalThis.fetch = originalFetch;
       if (prevPattern === undefined) delete process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS;
       else process.env.CLAUDE_MEM_SKIP_BASH_PATTERNS = prevPattern;
+    }
+  });
+
+  it("allows native search to wait for the worker keyword fallback and reports a real timeout accurately", async () => {
+    const originalFetch = globalThis.fetch;
+    const timeout = spyOn(AbortSignal, "timeout");
+    globalThis.fetch = (async () => {
+      throw new DOMException("Test worker read timed out", "TimeoutError");
+    }) as typeof fetch;
+
+    try {
+      const plugin = await ClaudeMemPlugin.server(pluginCtx);
+      timeout.mockClear();
+      const result = await plugin.tool.claude_mem_search.execute({ query: "auth" });
+      expect(timeout).toHaveBeenCalledWith(CHROMA_SEARCH_BUDGET_MS + 10_000);
+      expect(result).toContain("Memory search did not complete");
+      expect(result).not.toContain("worker is not running");
+    } finally {
+      globalThis.fetch = originalFetch;
+      timeout.mockRestore();
     }
   });
 
