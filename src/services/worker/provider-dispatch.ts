@@ -529,6 +529,7 @@ const quotaNoticeResolution: QuotaFallbackResolver = (held, nowMs, activeHolds) 
       role: hold.provider === main && !(main === 'claude' && hold.auth && hold.auth !== mainAuth) ? 'main' : 'backup',
       until: hold.until,
       ...(hold.auth ? { auth: hold.auth } : {}),
+      ...(hold.credentialKey ? { credentialKey: hold.credentialKey } : {}),
       ...(hold.reason ? { reason: hold.reason } : {}),
     }));
   const selectedProvider = getSelectedProvider();
