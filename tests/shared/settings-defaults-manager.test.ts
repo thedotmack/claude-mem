@@ -122,6 +122,16 @@ describe('SettingsDefaultsManager', () => {
     }
   });
 
+  it('persists the explicit worker port on a fresh install', () => {
+    process.env.CLAUDE_MEM_WORKER_PORT = '43872';
+
+    SettingsDefaultsManager.loadFromFile(settingsPath);
+
+    const saved = JSON.parse(readFileSync(settingsPath, 'utf8'));
+    expect(saved.CLAUDE_MEM_WORKER_PORT).toBe('43872');
+    expect(saved.CLAUDE_MEM_QUEUE_REDIS_PREFIX).toBe('claude_mem_43872');
+  });
+
   describe('loadFromFile', () => {
     describe('file does not exist', () => {
       it('should create file with defaults when file does not exist', () => {

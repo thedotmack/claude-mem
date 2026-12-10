@@ -9,7 +9,7 @@ import { parseJsonWithBom, stripUtf8Bom, writeJsonFileAtomic } from './atomic-js
 import { isOpenRouterApiUrl } from './openrouter-base-url.js';
 import { settingsTarget, withoutStaleRootCopies } from './settings-document.js';
 import { expandHome } from './expand-home.js';
-import { getDefaultServerPort, getDefaultWorkerPort } from './install-port.js';
+import { getDefaultServerPort, getDefaultWorkerPort, parseWorkerPortValue } from './install-port.js';
 
 // A fresh settings.json is seeded with EVERY default (see loadFromFile), and
 // persisted values then win over DEFAULTS. So any install created after the
@@ -984,10 +984,10 @@ export class SettingsDefaultsManager {
   static defaultsForSettingsPath(settingsPath: string): SettingsDefaults {
     const defaults = { ...this.DEFAULTS };
     const dataDir = dirname(settingsPath);
-    const workerPort = String(getDefaultWorkerPort(dataDir));
+    const workerPort = String(parseWorkerPortValue(process.env.CLAUDE_MEM_WORKER_PORT) ?? getDefaultWorkerPort(dataDir));
     const serverPort = process.env.CLAUDE_MEM_SERVER_PORT ?? String(getDefaultServerPort(dataDir));
     defaults.CLAUDE_MEM_WORKER_PORT = workerPort;
-    defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${process.env.CLAUDE_MEM_WORKER_PORT ?? workerPort}`;
+    defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${workerPort}`;
     defaults.CLAUDE_MEM_SERVER_URL = `http://127.0.0.1:${serverPort}`;
     defaults.CLAUDE_MEM_SERVER_BETA_URL = `http://127.0.0.1:${serverPort}`;
     return defaults;

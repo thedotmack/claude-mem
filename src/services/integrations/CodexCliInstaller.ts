@@ -172,11 +172,13 @@ export function resolveCodexSpawnInvocation(
   platform: NodeJS.Platform = process.platform,
   windowsLookup: () => string | null = lookupCodexOnWindows,
   macOSLookup: () => string | null = lookupCodexOnMacOS,
+  timeout?: number,
 ): SpawnSyncInvocation {
   const resolvedCommand = resolveCodexCommand(platform, windowsLookup, macOSLookup);
   return buildSpawnSyncInvocation(resolvedCommand, args, {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
+    timeout,
   }, platform);
 }
 
@@ -188,8 +190,8 @@ export function resolveCodexSpawnInvocation(
  * PATHEXT, so resolve the shim first. Native executables run directly; .cmd
  * and .bat shims use an explicit cmd.exe wrapper without the shell option.
  */
-export function codexSpawn(args: string[]): SpawnSyncReturns<string> {
-  const invocation = resolveCodexSpawnInvocation(args);
+export function codexSpawn(args: string[], timeout?: number): SpawnSyncReturns<string> {
+  const invocation = resolveCodexSpawnInvocation(args, undefined, undefined, undefined, timeout);
   return spawnSync(invocation.command, invocation.args, invocation.options);
 }
 
@@ -679,17 +681,26 @@ For a fresh setup, the supported entry point is:
  * unknown, not broken; the install steps themselves succeeded, so that warns
  * and continues rather than failing a good install on an unrelated CLI hiccup.
  */
-export function verifyCodexPluginLoaded(spawn: CodexSpawn = codexSpawn): boolean {
-  const result = spawn(['plugin', 'list']);
-  const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
+export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(args, 10_000)): boolean {
+  const args = ['plugin', 'list', '--marketplace', MARKETPLACE_NAME, '--json'];
+  const result = spawn(args);
+  let installed: unknown;
+  if (!result.error && result.status === 0) {
+    try {
+      installed = JSON.parse(result.stdout ?? '').installed;
+    } catch {
+      // Older or unavailable Codex builds may not return a structured listing.
+    }
+  }
 
-  if (result.error || result.status !== 0) {
-    console.warn('  Could not verify the Codex plugin list. Check with: codex plugin list');
-    if (output) console.warn(`  ${output.split('\n')[0]}`);
+  if (!Array.isArray(installed)) {
+    console.warn(`  Could not verify the Codex plugin list. Check with: codex ${args.join(' ')}`);
+    const detail = result.error?.message || result.stderr?.trim();
+    if (detail) console.warn(`  ${detail.split('\n')[0]}`);
     return true;
   }
 
-  if (!output.includes(CODEX_PLUGIN_ID)) {
+  if (!installed.some(plugin => plugin?.pluginId === CODEX_PLUGIN_ID && plugin.installed === true)) {
     console.error(`  Codex did not list ${CODEX_PLUGIN_ID} after install.`);
     return false;
   }
