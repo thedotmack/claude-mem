@@ -65,5 +65,7 @@ export interface RoutingPlan {
   routed: RoutedConversation[];
   unplaced: Array<{ conversationKey: string; root: string | null; openingAsk: string | null; reason: string }>;
 }
-export function routeUndecided(options: { dir?: string; database: LedgerDatabase; judge?: RequestJudge | null; now?: number; days?: number; apply?: boolean }): Promise<RoutingPlan>;
+export function routeUndecided(options: { dir?: string; database: LedgerDatabase; judge?: RequestJudge | null; now?: number; days?: number; apply?: boolean;
+  /** Reads each root's grouping input elsewhere (the refresh job's reader thread, #7003); absent: read on this thread. */
+  readGroupingInput?: ((request: { ledger: { groups: Record<string, any>; progress: Record<string, any>; agentWrittenPromptIds?: Set<number> | null }; sinceEpoch: number; skip: string[] }) => Promise<import('./request-groups.mjs').GroupingInput>) | null }): Promise<RoutingPlan>;
 export function decideSuggestion(options: { dir: string; database: LedgerDatabase; conversationKey: string; action: 'join' | 'not-this'; now?: number; writeGroups?: (groups: unknown) => void; ledger?: any; resolution?: { suggestion: any; groupKeys: string[] } }): { status: 'joined' | 'declined'; requestId: string | null } | null;

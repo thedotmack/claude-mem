@@ -95,11 +95,13 @@ const clean = (text) => String(text ?? '').split('# Attached files')[0].replace(
 /** Reads one conversation's context as Jev was measured with it, cached per key for the run. `project`
  * and `startedAt` come from the caller's candidate (readCandidates) so the worktree is the derived one. */
 export function contextReader(database) {
-  const sessions = database.prepare('SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id');
+  // Prepared on first use: a run with nothing to route touches no table here (the statement needs the schema read).
+  let sessions = null;
   const cache = new Map();
   return (conversationKey, { project = null, startedAt = null } = {}) => {
     if (cache.has(conversationKey)) return cache.get(conversationKey);
     const [, platform, sessionId] = JSON.parse(conversationKey);
+    sessions ??= database.prepare('SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id');
     const rows = sessions.all(platform, sessionId);
     const ids = rows.map((row) => row.id);
     const memories = [...new Set(rows.map((row) => row.memory_session_id).filter(Boolean))];
@@ -297,8 +299,9 @@ export async function judgeConversation(conversation, openRequests, judge) {
  * writes its title (request-groups.mjs placeholderTitleFromAsk). A conversation no judge can place (no
  * code link and no Jev, a refused or failed call) stays undecided for the grouping agent. With `apply` the
  * ledger is written after every decision; otherwise this is the plan, decided as if each earlier decision
- * had been written. */
-export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = Date.now(), days = 14, apply = false }) {
+ * had been written. `readGroupingInput` reads each root's grouping input elsewhere (the refresh job's reader thread,
+ * #7003): that walk scans the window's conversations, minutes on a multi-GiB database. Absent: read here. */
+export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = Date.now(), days = 14, apply = false, readGroupingInput = null }) {
   const judges = [rulesJudge, ...(judge ? [judge] : [])];
   const ledger = readLedger(dir);
   const sinceEpoch = now - days * DAY_MS;
@@ -310,7 +313,9 @@ export async function routeUndecided({ dir = LEDGER_DIR, database, judge = null,
   let readHash = readHashOf(ledger, 'request-groups.json');
   const persist = () => { if (apply) writeJsonAtomic(join(dir, 'request-groups.json'), working, { readHash }); };
   for (;;) {
-    const input = groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
+    const input = readGroupingInput
+      ? await readGroupingInput({ ledger: { groups: working, progress: ledger.progress, agentWrittenPromptIds: ledger.agentWrittenPromptIds }, sinceEpoch, skip: [...skip] })
+      : groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
     if (!input.conversations.length) break;
     const { root } = input;
     // The open requests' anchors, read once per root for their worktree and start.

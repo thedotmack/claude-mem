@@ -132,7 +132,11 @@ export class AutoRefreshWorker {
   /**
    * At startup this worker has no run, so a "running" record no other live worker owns was cut off by a restart. Repaired
    * here whether or not scheduled refresh is on: check() stops early when it is off, and My Work would otherwise show that
-   * run, with its Refresh now button disabled, forever. Not counted as a failed run, so it starts no back-off.
+   * run, with its Refresh now button disabled, forever.
+   * A cut-off scheduled run counts as a failed run (#7003): the wedged-worker reclaim killed a worker whose run blocked
+   * /api/health, and the next boot's check started the same run again, every boot. Counting it gives the normal back-off,
+   * and repeated cut-offs open the circuit (MAX_FAILED_RUNS) like any failed run. A cut-off owner-started run is not
+   * counted: no check restarts it on boot, and the owner's own retry decides.
    * This runs inside the worker's startup, so a failed write is logged, never thrown: on 2026-11-11 the shared-ledger
    * write behind it hit SQLITE_BUSY (the cut-off run's agent still held the database) and the throw failed the whole
    * worker's initialization, leaving memory down until the next restart. The record then stays "running" with a dead
@@ -145,9 +149,15 @@ export class AutoRefreshWorker {
     if (previous?.state !== 'running' || this.otherWorkerIsRunning(previous)) return;
     this.repairPending = false;
     const error = 'The previous refresh stopped before finishing.';
+    const counted = previous.reason === 'scheduled';
+    // An uncounted cut-off keeps a count only to hold an open circuit; otherwise it would back off the next check.
+    const { failures: startedWith, ...cutOff } = previous;
+    const failures = counted ? Number(startedWith ?? 0) + 1 : previous.paused ? startedWith : undefined;
+    const paused = previous.paused || (counted && failures >= MAX_FAILED_RUNS);
     try {
-      this.write({ ...previous, state: 'failed', error: previous.paused ? `${error} ${PAUSED_AFTER_FAILURES}` : error,
-        finishedAt: this.iso(), nextAt: previous.paused ? null : this.iso(this.now() + this.checkMs) });
+      this.write({ ...cutOff, state: 'failed', error: paused ? `${error} ${PAUSED_AFTER_FAILURES}` : error,
+        finishedAt: this.iso(), nextAt: paused ? null : this.iso(this.now() + (counted ? this.failureWaitMs(failures) : this.checkMs)),
+        ...(failures ? { failures } : {}), ...(paused ? { paused: true } : {}) });
     }
     catch (error) {
       this.repairPending = true;
@@ -262,9 +272,10 @@ export class AutoRefreshWorker {
       const previous = this.replaceableStatus();
       const previousFailures = previous?.failures ?? 0;
       const startedAt = this.iso();
-      // An interrupted on-demand retry must not reopen the circuit to scheduled work after a restart.
+      // An interrupted on-demand retry must not reopen the circuit to scheduled work after a restart, and a restart that
+      // cuts this run off counts on from the failures it started with (repairInterrupted).
       this.write({ state: 'running', pid: process.pid, reason, startedAt, needs, nextAt: null,
-        ...(previous?.paused ? { paused: true, failures: previousFailures } : {}) });
+        ...(previousFailures ? { failures: previousFailures } : {}), ...(previous?.paused ? { paused: true } : {}) });
       this.log('info', `Work view refresh started (${reason})`, { needs });
       let outcome;
       try { outcome = await this.runJob({ needs, reason }); }

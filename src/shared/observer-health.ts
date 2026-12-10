@@ -93,6 +93,8 @@ export interface ObserverQuotaCooldown {
    * (quota-cooldown's cooldownAppliesToCurrentAccount).
    */
   profile?: string;
+  /** 'claude' only: one session's own account is paused (CLAUDE_MEM_OBSERVER_ACCOUNT=session), shown whichever account is selected. */
+  accountScoped?: boolean;
   /** Non-Claude only: 16-char lowercase SHA-256 scope hash (endpoint|model). */
   scope?: string;
   /** Non-Claude only: 16-char lowercase SHA-256 endpoint-only hash. */
@@ -133,6 +135,8 @@ export interface ObserverQuotaNoticeHold {
   provider: string;
   /** 'claude' only: the account the hold pauses (cooldownAppliesToCurrentAccount). */
   profile?: string;
+  /** See ObserverQuotaCooldown.accountScoped. */
+  accountScoped?: boolean;
   /** Non-Claude only: 16-char lowercase SHA-256 scope hash. */
   scope?: string;
   displayName: string;
@@ -326,6 +330,7 @@ export function recordObserverQuotaCooldown(
         active: true,
         provider: cooldown.provider,
         ...(cooldown.profile ? { profile: cooldown.profile } : {}),
+        ...(cooldown.accountScoped ? { accountScoped: true } : {}),
         ...(cooldown.scope ? { scope: cooldown.scope } : {}),
         ...(cooldown.endpointScope ? { endpointScope: cooldown.endpointScope } : {}),
         ...(cooldown.sessionScopedHolds?.length ? { sessionScopedHolds: cooldown.sessionScopedHolds } : {}),
