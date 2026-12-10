@@ -91,7 +91,8 @@ export class SearchManager {
       sessionStore,
       chromaSync,
       searchRecencyWindowMs,
-      maxDistance
+      maxDistance,
+      contextReader
     );
   }
 
