@@ -24,6 +24,9 @@ export interface RefreshStatus {
   /** Runs in a row that failed or left groups without a review; the next scheduled check waits longer for each.
    * Absent after a run that finishes everything due. */
   failures?: number;
+  /** Set after MAX_FAILED_RUNS failed runs in a row: scheduled checks stop asking an agent until the owner's
+   * explicit Refresh runs (and succeeds). Absent while the circuit is closed. */
+  paused?: boolean;
 }
 
 /** The reason of a run the owner started with My Work's Refresh. */
@@ -56,6 +59,6 @@ export class AutoRefreshWorker {
   repairInterrupted(): void;
   start(): void;
   close(): void;
-  check(): Promise<'closed' | 'disabled' | 'running' | 'backing-off' | 'idle' | RefreshJobOutcome['state']>;
+  check(): Promise<'closed' | 'disabled' | 'running' | 'paused' | 'backing-off' | 'idle' | RefreshJobOutcome['state']>;
   runNow(options: { reason: string }): Promise<'closed' | 'setup-running' | 'running' | 'idle' | RefreshJobOutcome['state']>;
 }
