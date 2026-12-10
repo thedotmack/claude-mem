@@ -1227,18 +1227,19 @@ it('backs off repeated closed streams and resets after a successful snapshot', a
   const stop = local.subscribeToLiveUpdates(() => {}, () => {})
   try {
     const fail = (stream: FakeStream) => { stream.readyState = 2; stream.onerror?.() }
-    fail(streams[0])
-    t.mock.timers.tick(1000)
-    assert.equal(streams.length, 2)
-    fail(streams[1])
-    t.mock.timers.tick(1000)
-    assert.equal(streams.length, 2)
-    t.mock.timers.tick(1000)
-    assert.equal(streams.length, 3)
-    streams[2].emit('work-view-overview', overview())
-    fail(streams[2])
-    t.mock.timers.tick(1000)
-    assert.equal(streams.length, 4)
+    for (const [index, delay] of [1000, 2000, 4000, 8000, 16000, 30000, 30000].entries()) {
+      fail(streams[index])
+      t.mock.timers.tick(delay - 1)
+      assert.equal(streams.length, index + 1)
+      t.mock.timers.tick(1)
+      assert.equal(streams.length, index + 2)
+    }
+    streams[7].emit('work-view-overview', overview())
+    fail(streams[7])
+    t.mock.timers.tick(999)
+    assert.equal(streams.length, 8)
+    t.mock.timers.tick(1)
+    assert.equal(streams.length, 9)
   } finally { stop() }
 })
 
