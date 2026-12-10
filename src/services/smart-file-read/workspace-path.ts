@@ -39,7 +39,9 @@ export async function resolveWithinWorkspace(
     resolved = lexicallyResolved;
   }
 
-  if (resolved !== root && !resolved.startsWith(root + sep)) {
+  // Filesystem roots already end in a separator (e.g. / or C:\\).
+  const rootPrefix = root.endsWith(sep) ? root : root + sep;
+  if (resolved !== root && !resolved.startsWith(rootPrefix)) {
     throw new Error(
       `Access denied: "${filePath}" resolves outside the workspace (${root}). ` +
       'MCP file tools can only read files within the current project.',
