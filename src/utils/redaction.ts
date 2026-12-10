@@ -375,6 +375,43 @@ const GENERIC_COMPILED_PATTERNS: CompiledRedactionPattern[] = GENERIC_REDACTION_
   prefilter: REDACTION_PREFILTERS[pattern.name],
 }));
 
+// Commands that print a credential as a bare value with no key name, so no
+// text pattern above can see it: the output of `gh auth token` is just the
+// token. When a captured shell command matches, the whole tool response is
+// replaced by CREDENTIAL_READER_MARKER (see redactCredentialReaderResponse).
+// Each match is bounded to one command segment (`[^|;&\n]`) and capped, so a
+// chained command line cannot make the scan expensive.
+export const CREDENTIAL_READER_PATTERN_NAME = 'credential_reader_output';
+export const CREDENTIAL_READER_MARKER = `<redacted type='${CREDENTIAL_READER_PATTERN_NAME}'/>`;
+const SEGMENT = String.raw`[^|;&\n]{0,500}`;
+const COMMAND_START = String.raw`(?<![\w.-])`;
+const CREDENTIAL_READER_COMMANDS: RegExp[] = [
+  // `-w` prints only the password, `-g` prints it to stderr.
+  new RegExp(String.raw`${COMMAND_START}security\s+find-(?:generic|internet)-password\b(?=${SEGMENT}\s-[A-Za-z]*[wg]\b)`),
+  new RegExp(String.raw`${COMMAND_START}gh\s+auth\s+token\b`),
+  new RegExp(String.raw`${COMMAND_START}aws\s${SEGMENT}\bsecretsmanager\s+get-secret-value\b`),
+  new RegExp(String.raw`${COMMAND_START}aws\s${SEGMENT}\bssm\s+get-parameters?(?:-by-path)?\b(?=${SEGMENT}--with-decryption\b)`),
+  new RegExp(String.raw`${COMMAND_START}op\s+read\b`),
+  new RegExp(String.raw`${COMMAND_START}vault\s+(?:read|kv\s+get)\b`),
+  new RegExp(String.raw`${COMMAND_START}kubectl\s${SEGMENT}\bget\s${SEGMENT}\bsecrets?\b`),
+  new RegExp(String.raw`${COMMAND_START}pass\s+show\b`),
+];
+
+/** True when the shell command prints a credential that no text pattern can recognize. */
+export function isCredentialReaderCommand(command: string): boolean {
+  return CREDENTIAL_READER_COMMANDS.some((pattern) => pattern.test(command));
+}
+
+/**
+ * The marker standing in for the whole response of a credential-reader
+ * command, or null when the command is not one, redaction is off, or the
+ * `credential_reader_output` built-in is disabled by name.
+ */
+export function redactCredentialReaderResponse(command: string, config: RedactionConfig): string | null {
+  if (!config.enabled || config.disabledBuiltinPatterns?.includes(CREDENTIAL_READER_PATTERN_NAME)) return null;
+  return isCredentialReaderCommand(command) ? CREDENTIAL_READER_MARKER : null;
+}
+
 // Measured in UTF-16 code units (string.length). Bounds the text one regex pass
 // sees: a longer field is scanned in overlapping windows of this size (see the
 // "Limits" section of docs/public/usage/auto-redaction.mdx).
