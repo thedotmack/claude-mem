@@ -331,6 +331,21 @@ My Work can generate readable card wording using the configured OpenRouter or Op
 | `CLAUDE_MEM_WORK_VIEW_COPY_PROVIDER` | empty | Empty uses OpenRouter when `CLAUDE_MEM_PROVIDER` is `openrouter`; otherwise generated wording is off. For `openai-compatible`, the request follows `CLAUDE_MEM_OPENAI_COMPAT_REASONING`. Set `openrouter` or `openai-compatible` to select that endpoint explicitly, or `off` to disable it. |
 | `CLAUDE_MEM_WORK_VIEW_COPY_MODEL` | empty | Optional model id used only for My Work wording. Empty uses the selected endpoint's configured model. |
 
+### My Work Decision Model
+
+Three My Work steps ask a decision model, which returns calibrated probabilities rather than text: the request judge files a new conversation under the open request it continues, the focus judge suggests a focus area for a request, and the work-state labeller labels open work items. By default this is Jev (TypeSafe), reached through the CMEM Pro gateway or, with your own key, OpenRouter's Decisions API; it runs only when `CLAUDE_MEM_PROVIDER` is `openrouter`. Drex (Nace) takes the same questions and works with any observer provider. A failed or refused call is never retried: the conversation goes to the grouping agent instead, as it does with no decision model.
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER` | empty | Empty uses Jev as described above. `drex` uses Drex with `CLAUDE_MEM_DREX_API_KEY`; with no key there is no decision model, and Jev is not used in its place. |
+| `CLAUDE_MEM_DREX_API_KEY` | empty | Drex API key from [console.nace.ai](https://console.nace.ai). Calls are billed by Nace per input token. Masked in the settings API like every other key. |
+| `CLAUDE_MEM_DREX_MODEL` | `drex-latest` | Drex model id. `drex-latest` follows Nace's current release; a pinned id such as `drex-max-v1.2` holds one. |
+| `CLAUDE_MEM_DREX_BASE_URL` | empty | Set in `settings.json` or the worker environment. Empty uses `https://console.nace.ai/v1`; calls go to `<base>/systemone`. |
+
+Every Drex call sends `X-Nace-Client` and `User-Agent` headers of `claude-mem/<version>`, so Nace can tell claude-mem's traffic apart. The request body is the same one Jev receives (`model`, `state`, `questions`). Its state includes the first prompts and recorded titles of the conversations and requests being compared, and the notes of the work item being labelled.
+
+Each model bands the request judge's check score on its own lines, set in `request-judge.mjs`. A conversation joins the picked request at Jev 0.8 (`JOIN_THRESHOLD`) or Drex 0.93 (`DREX_JOIN_THRESHOLD`). Between that line and 0.5 (`SUGGEST_THRESHOLD` and `DREX_SUGGEST_THRESHOLD`) the pick is shown to you as a suggestion; below 0.5 the conversation starts a request of its own. Drex's check scores run higher than Jev's, so its join line is higher. The work-state label line (`LABEL_THRESHOLD`, 0.8) was measured with Jev only and is shared. `scripts/calibrate-focus-routing.mjs` uses the selected decision model, so the focus cutoff can be measured for Drex on your own data.
+
 ### My Work Refresh Models
 
 The My Work refresh (goals, grouping, review, naming, focus and story steps) runs on one agent: Claude Code, Codex, Gemini, or the API provider you selected (see `CLAUDE_MEM_WORK_VIEW_AGENT` below for which one). The naming step gives each request card a short title, about 5 to 7 words, that says what the task is, written from the request's review, in place of the first sentence of its ask. By default the light steps (grouping, naming, focus) use a small model and the others a stronger one: `haiku`/`sonnet` on Claude Code, `flash-lite`/`flash` on Gemini, and Codex's CLI default for the careful steps. On Claude Code the refresh runs on your Claude subscription, so set a model here to cap it, for example `haiku`. Each setting puts every step of that agent on one model and is read at the start of every refresh.
