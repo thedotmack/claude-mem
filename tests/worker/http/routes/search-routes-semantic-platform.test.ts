@@ -150,8 +150,8 @@ describe('/api/context/semantic format', () => {
     created_at: '2026-10-04T00:00:00.000Z',
   };
 
-  async function render(body: Record<string, unknown>): Promise<string> {
-    const routes = new SearchRoutes({ search: mock(async () => ({ observations: [observation] })) } as any);
+  async function render(body: Record<string, unknown>, obs: typeof observation = observation): Promise<string> {
+    const routes = new SearchRoutes({ search: mock(async () => ({ observations: [obs] })) } as any);
     const handler = captureSemanticHandler(routes);
     const response = makeResponse();
     handler(makeRequest({ body: { q: LONG_QUERY, ...body } }), response.res);
@@ -170,6 +170,26 @@ describe('/api/context/semantic format', () => {
     expect(context).toContain('- #4118 Semantic injection renders narratives — Index format is opt-in (2026-10-04)');
     expect(context).toContain('get_observations');
     expect(context).not.toContain('NARRATIVE_BODY');
+  });
+
+  it('strips echoed field labels from stored titles and subtitles for format=index', async () => {
+    const context = await render({ format: 'index' }, {
+      ...observation,
+      title: '**title**: Legacy title',
+      subtitle: '**subtitle**: Legacy subtitle',
+    });
+    expect(context).toContain('- #4118 Legacy title — Legacy subtitle (2026-10-04)');
+    expect(context).not.toContain('**title**:');
+    expect(context).not.toContain('**subtitle**:');
+  });
+
+  it('falls back to Observation for a null stored title in format=index', async () => {
+    const context = await render({ format: 'index' }, {
+      ...observation,
+      title: null,
+      subtitle: null,
+    } as any);
+    expect(context).toContain('- #4118 Observation (2026-10-04)');
   });
 });
 
@@ -538,5 +558,58 @@ describe('/api/context/semantic keyword leg', () => {
     } finally {
       mainThreadRead.mockRestore();
     }
+  });
+});
+
+describe('/api/context/semantic legacy stored label echo', () => {
+  const query = 'legacylabelquery find the stored legacy title';
+  let store: SessionStore;
+  let handler: SemanticHandler;
+  let storedId: number;
+
+  beforeEach(() => {
+    store = new SessionStore(':memory:');
+    const now = Date.now();
+    const session = store.createSDKSession('legacy-label-content', 'legacy-label-project', 'test');
+    store.ensureMemorySessionIdRegistered(session, 'legacy-label-memory');
+    storedId = store.storeObservation('legacy-label-memory', 'legacy-label-project', {
+      type: 'discovery', title: '**title**: legacylabelquery legacy title',
+      subtitle: '**subtitle**: Legacy subtitle', narrative: 'Legacy narrative body',
+      facts: [], concepts: [], files_read: [], files_modified: [],
+    }, 1, 0, now, undefined, { skipTitleDedup: true }).id;
+    const chroma = {
+      async queryChroma(_query: string, _limit: number) {
+        return {
+          ids: [storedId], distances: [0.1],
+          metadatas: [{ sqlite_id: storedId, doc_type: 'observation', project: 'legacy-label-project', created_at_epoch: now }],
+        };
+      },
+    };
+    const manager = new SearchManager(new SessionSearch(store.db), store, chroma as any, {} as any, {} as any);
+    handler = captureSemanticHandler(new SearchRoutes(manager));
+  });
+
+  afterEach(() => store.close());
+
+  async function renderLegacy(format?: string): Promise<string> {
+    const response = makeResponse();
+    handler(makeRequest({ body: { q: query, project: 'legacy-label-project', ...(format ? { format } : {}) } }), response.res);
+    await flushAsyncHandlers();
+    expect(response.json).toHaveBeenCalledTimes(1);
+    return ((response.json as any).mock.calls[0][0] as { context: string }).context;
+  }
+
+  it('renders a pre-fix stored title clean in index format', async () => {
+    const context = await renderLegacy('index');
+    expect(context).toContain(`- #${storedId} legacylabelquery legacy title — Legacy subtitle (`);
+    expect(context).not.toContain('**title**:');
+    expect(context).not.toContain('**subtitle**:');
+  });
+
+  it('renders a pre-fix stored title clean in narrative format', async () => {
+    const context = await renderLegacy();
+    expect(context).toContain('### legacylabelquery legacy title (');
+    expect(context).not.toContain('**title**:');
+    expect(context).toContain('Legacy narrative body');
   });
 });

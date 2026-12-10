@@ -1,6 +1,7 @@
 
 import { logger } from '../utils/logger.js';
 import { ModeManager } from '../services/domain/ModeManager.js';
+import { unwrapLeadingFieldLabel } from '../shared/semantic-context.js';
 
 // TODO(#2233): migrate to Anthropic tool-use API for deterministic JSON output. This text-XML path is the bridge.
 // Only strip fences when the entire payload is a single fenced block. Stripping
@@ -253,9 +254,9 @@ function parseObservationBlocks(
     const obsContent = originalElementBody(text, match);
 
     const type = extractTypeField(obsContent);
-    const title = unwrapLabelWrappedTitle(extractField(obsContent, 'title'));
-    const subtitle = extractField(obsContent, 'subtitle');
-    const narrative = extractField(obsContent, 'narrative');
+    const title = unwrapEchoedFieldLabel(extractField(obsContent, 'title'), 'title', true);
+    const subtitle = unwrapEchoedFieldLabel(extractField(obsContent, 'subtitle'), 'subtitle', false);
+    const narrative = unwrapEchoedFieldLabel(extractField(obsContent, 'narrative'), 'narrative', false);
     const facts = extractArrayElements(obsContent, 'facts', 'fact');
     const concepts = extractArrayElements(obsContent, 'concepts', 'concept');
     const files_read = extractArrayElements(obsContent, 'files_read', 'file');
@@ -342,12 +343,12 @@ function parseSummaryBlock(text: string, correlationId?: string | number): Parse
 
   const summaryContent = originalElementBody(text, summaryMatch);
 
-  const request = extractField(summaryContent, 'request');
-  const investigated = extractField(summaryContent, 'investigated');
-  const learned = extractField(summaryContent, 'learned');
-  const completed = extractField(summaryContent, 'completed');
-  const next_steps = extractField(summaryContent, 'next_steps');
-  const notes = extractField(summaryContent, 'notes'); 
+  const request = unwrapEchoedFieldLabel(extractField(summaryContent, 'request'), 'request', false);
+  const investigated = unwrapEchoedFieldLabel(extractField(summaryContent, 'investigated'), 'investigated', false);
+  const learned = unwrapEchoedFieldLabel(extractField(summaryContent, 'learned'), 'learned', false);
+  const completed = unwrapEchoedFieldLabel(extractField(summaryContent, 'completed'), 'completed', false);
+  const next_steps = unwrapEchoedFieldLabel(extractField(summaryContent, 'next_steps'), 'next_steps', false);
+  const notes = unwrapEchoedFieldLabel(extractField(summaryContent, 'notes'), 'notes', false); 
 
   if (!request && !investigated && !learned && !completed && !next_steps && !notes) {
     logger.warn('PARSER', 'Summary block has no sub-tags — rejecting false positive', { correlationId });
@@ -364,18 +365,22 @@ function parseSummaryBlock(text: string, correlationId?: string | number): Parse
   };
 }
 
-// Some local observers echo the field label into the value, producing
-// `<title>[**title**: Example observation]</title>`. Only this complete,
-// unambiguous wrapper is unwrapped; partial forms and legitimately bracketed
-// titles are stored as-is (#3907).
-const LABEL_WRAPPED_TITLE = /^\[\*\*title\*\*:\s*([\s\S]+?)\s*\]$/;
-
-function unwrapLabelWrappedTitle(title: string | null): string | null {
-  if (title === null) return null;
-  const match = LABEL_WRAPPED_TITLE.exec(title);
-  if (!match) return title;
-  const inner = match[1].trim();
-  return inner === '' ? title : inner;
+// Some local observers echo the emitting field's label into the value:
+// `<title>[**title**: Example observation]</title>` (complete wrapper,
+// unwrapped since #3907, generalized from title to every scalar field and
+// array element following the #3947 precedent) or the partial form
+// `<title>**title**: Example observation</title>`. The partial form is
+// unwrapped only for `title`, whose own label at the head of its value is
+// the documented echo signature; partial echoes on other fields are stored
+// as-is and healed at render time. Legitimately bracketed titles and
+// wrappers naming another field are stored as-is. Known limitation: a
+// legitimate title that itself starts with its own field label is rewritten
+// by the unwrap. The recurring producer in the observer output path remains
+// the deferred root-cause item noted when #3907 closed. `type` is excluded:
+// extractTypeField already settles it by last-closed-tag + mode validation.
+// The shared helper returns '' for nullish input; parsed fields keep null.
+function unwrapEchoedFieldLabel(value: string | null, field: string, allowPartial: boolean): string | null {
+  return value === null ? null : unwrapLeadingFieldLabel(value, field, allowPartial);
 }
 
 // Decode only after extracting markup: an escaped tag is character data, not
@@ -447,7 +452,7 @@ function extractArrayElements(content: string, arrayName: string, elementName: s
   while ((elementMatch = elementRegex.exec(arrayMarkup)) !== null) {
     const trimmed = decodeXmlReferences(originalElementBody(arrayContent, elementMatch).trim());
     if (trimmed.trim()) {
-      elements.push(trimmed);
+      elements.push(unwrapLeadingFieldLabel(trimmed, elementName, false));
     }
   }
 

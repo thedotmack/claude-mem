@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RecordRow, observationText } from '../../src/ui/viewer/components/RecordRow';
+import { RecordRow, observationText, recordTitle } from '../../src/ui/viewer/components/RecordRow';
 import { KIND_LOOK } from '../../src/ui/viewer/components/RecordKind';
 import type { FeedItem, Observation, UserPrompt } from '../../src/ui/viewer/types';
 
@@ -65,5 +65,23 @@ describe('a record row says its kind under its title', () => {
     const html = meta(renderToStaticMarkup(<RecordRow item={observation('pattern')} open={false} onToggle={() => {}} />));
     expect(html).toContain('>pattern<');
     expect(html).not.toContain(`>${KIND_LOOK.other.words(english => english)}<`);
+  });
+});
+
+describe('recordTitle unwraps an echoed title label (#3907 follow-up)', () => {
+  const observationItem = (title: string | null) => ({
+    id: 7, project: 'p', platform_source: 'claude', type: 'discovery', title, subtitle: null, narrative: null, text: null,
+    facts: '[]', concepts: '[]', files_read: '[]', files_modified: '[]', prompt_number: 1, memory_session_id: 'm',
+    content_session_id: 's', created_at: '', created_at_epoch: 1, itemType: 'observation' as const,
+  }) as unknown as FeedItem;
+  const english = (words: string): string => words;
+
+  it('falls back to Untitled for a null title', () => {
+    expect(recordTitle(observationItem(null), english)).toBe('Untitled');
+  });
+
+  it('strips partial and complete echoed labels from stored titles', () => {
+    expect(recordTitle(observationItem('**title**: Legacy'), english)).toBe('Legacy');
+    expect(recordTitle(observationItem('[**title**: Legacy]'), english)).toBe('Legacy');
   });
 });
