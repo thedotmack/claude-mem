@@ -198,6 +198,31 @@ function probeCompiledLauncher(binaryPath: string, platform: NodeJS.Platform): L
   return probeLauncherVersion(binaryPath, timeoutMs);
 }
 
+/**
+ * Windows reports an App Control block as a spawn failure (`could not start`)
+ * or as the process exiting with an NTSTATUS code in formatExitStatus's
+ * `exited <decimal> (0x<hex>)` shape: STATUS_ACCESS_DENIED (0xC0000022) or
+ * STATUS_INVALID_IMAGE_HASH (0xC0000428, Code Integrity refusing an unsigned
+ * image). Anything else, including a crash such as STATUS_DLL_INIT_FAILED,
+ * stays a launcher failure: the fallback marker is permanent, so a one-off
+ * failure must not pin the machine to Node.
+ */
+const WINDOWS_EXECUTION_BLOCK_FAILURE = /^(could not start\b|exited \d+ \(0x(C0000022|C0000428)\)(:|$))/i;
+
+/**
+ * True when the just-compiled launcher could not be executed at all, rather
+ * than answering with the wrong protocol. A compiled launcher that the OS or
+ * an App Control policy refuses to start is exactly the case a Node fallback
+ * can serve, so the installer hands the decision to the caller instead of
+ * failing the whole install. `failedToStart` also covers a plain permission
+ * error on POSIX, where the same fallback is useful.
+ */
+export function isLauncherExecutionBlock(platform: NodeJS.Platform, probe: LauncherVersionProbe): boolean {
+  if (probe.protocol !== null) return false;
+  if (probe.failedToStart) return true;
+  return platform === 'win32' && probe.failure !== null && WINDOWS_EXECUTION_BLOCK_FAILURE.test(probe.failure);
+}
+
 const DEFAULT_WINDOWS_PATH_EXTENSIONS = '.COM;.EXE;.BAT;.CMD';
 
 /** Returns the directory represented by one PATH entry. */
@@ -232,6 +257,26 @@ export function findExecutableOnPath(
     }
   }
   return null;
+}
+
+/**
+ * Whether a Windows session-start self-heal whose launcher is already placed
+ * still edits the user Path. While this session can resolve `claude-mem` on
+ * PATH at all, there is nothing to repair — and a shadowing copy is not a
+ * Path problem — so no hidden PowerShell runs (#5835). When `claude-mem` is
+ * nowhere on the session's PATH, no restart of Claude Code can fix the
+ * session, and the persistent user Path may be the thing that is broken: an
+ * install-time write that failed, or a directory later removed from the user
+ * Path, would otherwise warn on every session and never heal. That repair
+ * runs here, at most once per version folder, gated by `claimSelfHealAttempt`
+ * (#6499).
+ */
+export function windowsSelfHealEditsUserPath(options: {
+  claudeMemFoundOnPath: string | null;
+  claimSelfHealAttempt: () => boolean;
+}): boolean {
+  if (options.claudeMemFoundOnPath !== null) return false;
+  return options.claimSelfHealAttempt();
 }
 
 // ---------------------------------------------------------------------------
@@ -666,10 +711,12 @@ const runAdhocCodesign = createAdhocCodesigner(runCodesignCommand);
 
 /**
  * Who runs the ensure flow. The SessionStart self-heal never downgrades (an
- * installed protocol >= ours is current) and skips the Windows registry
- * check (a PowerShell spawn) when nothing was placed, to keep session start
- * cheap. The npx installer wants an exact protocol match, warns on a newer
- * one, and always re-checks the user Path.
+ * installed protocol >= ours is current) and keeps session start cheap by
+ * skipping the Windows registry check (a PowerShell spawn) unless nothing
+ * was placed and `claude-mem` is nowhere on the session PATH — the one
+ * repair a version folder then makes so a lost user Path entry heals itself
+ * (#6499, windowsSelfHealEditsUserPath). The npx installer wants an exact
+ * protocol match, warns on a newer one, and always re-checks the user Path.
  */
 export type LauncherEnsureInvocationContext = 'npx-installer' | 'session-start-self-heal';
 
@@ -678,7 +725,8 @@ export type LauncherEnsureStatus =
   | 'newer-protocol-kept'
   | 'installed'
   | 'bun-not-found'
-  | 'foreign-binary-kept';
+  | 'foreign-binary-kept'
+  | 'launcher-execution-blocked';
 
 export interface LauncherEnsureResult {
   status: LauncherEnsureStatus;
@@ -911,6 +959,14 @@ export function ensureLauncherOnPath(options: {
   readBunVersion?: LauncherBunVersionReader;
   runCodesign?: LauncherCodesignRunner;
   runPowerShell?: PowerShellRunner;
+  /**
+   * Gates the one Windows user-Path repair a session-start self-heal makes
+   * when `claude-mem` is nowhere on the session PATH
+   * (windowsSelfHealEditsUserPath). The bundled ensure-launcher claims a
+   * marker in the version folder, so at most one repair runs per version; a
+   * caller without a gate always attempts the (idempotent) repair.
+   */
+  claimWindowsUserPathSelfHealAttempt?: () => boolean;
   placementFileOperations?: LauncherPlacementFileOperations;
 }): LauncherEnsureResult {
   const { logger, invocationContext } = options;
@@ -921,7 +977,18 @@ export function ensureLauncherOnPath(options: {
 
   const runPathSetup = (binaryWasJustPlaced: boolean) => {
     if (host.platform !== 'win32') return ensureLocalBinOnShellPath({ purposeLabel: 'claude-mem', logger, host });
-    if (!binaryWasJustPlaced && invocationContext === 'session-start-self-heal') return null;
+    if (!binaryWasJustPlaced && invocationContext === 'session-start-self-heal') {
+      const claudeMemFoundOnPath = findExecutableOnPath(
+        'claude-mem',
+        host.environmentVariables.PATH ?? '',
+        host.platform,
+        host.environmentVariables.PATHEXT,
+      );
+      if (!windowsSelfHealEditsUserPath({
+        claudeMemFoundOnPath,
+        claimSelfHealAttempt: options.claimWindowsUserPathSelfHealAttempt ?? (() => true),
+      })) return null;
+    }
     return ensureDirectoryOnWindowsUserPath({ directory: binDirectory, logger, host, runPowerShell: options.runPowerShell });
   };
 
@@ -1006,6 +1073,14 @@ export function ensureLauncherOnPath(options: {
     // have renamed its own build over the target.
     const compiledProbe = probeCompiledLauncher(temporaryOutfilePath, host.platform);
     if (compiledProbe.protocol !== LAUNCHER_PROTOCOL) {
+      if (isLauncherExecutionBlock(host.platform, compiledProbe)) {
+        // Windows Smart App Control / WDAC (and some antivirus sandboxes)
+        // refuse to start the freshly compiled, unsigned .exe. Executing the
+        // temporary probe is what triggers the block; the caller switches the
+        // installed hooks to the signed Node launcher instead.
+        logger.warn(`${binaryPath} cannot be executed (--version ${compiledProbe.failure ?? 'printed no protocol'}); Windows App Control may be blocking the unsigned launcher`);
+        return { status: 'launcher-execution-blocked', binaryPath, pathSetupOutcome: null };
+      }
       const probeFailure = compiledProbe.failure ? ` (--version ${compiledProbe.failure})` : '';
       // An unusable signature is the usual reason the probe cannot run the
       // binary (macOS SIGKILLs it on exec), and its stderr is the actionable

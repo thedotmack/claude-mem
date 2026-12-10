@@ -45,6 +45,8 @@ Do not clone this repository to install. Clone is for people changing the code.
 3. **Next chat** gets relevant past notes.
 4. **Viewer** at the worker URL shows the knowledge base.
 
+Claude-Mem's own `search`, `timeline`, `get_observations` and `get_tool_uses` calls through its installed MCP servers are not recorded as new observations.
+
 Never restart a healthy worker. The note queue sits in memory; a restart drops it.
 
 ## Gemini or OpenRouter instead of CMEM Pro

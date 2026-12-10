@@ -20,6 +20,8 @@ Claude-mem uses an **MCP-based search architecture** that provides intelligent m
 6. **Chroma Vector DB** - Semantic search with hybrid retrieval
 
 SQLite holds the current memory content; Chroma holds its search projection.
+The SQLite worker indexes accepted prompts as they are saved, including Cursor
+prompts that wait until the first tool event to start an observer.
 Live indexing and startup backfill share a writer per collection, record type,
 and SQLite ID. That writer covers obsolete-fragment cleanup, every document
 batch, and the sync checkpoint. Backfill and cloud-sync forwards re-read the

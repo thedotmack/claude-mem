@@ -421,6 +421,14 @@ function getInstallPortOffset(dataDir = defaultDataDir(), options = {}) {
 function getDefaultWorkerPort(dataDir, options) {
   return WORKER_PORT_BASE + getInstallPortOffset(dataDir, options);
 }
+function parseWorkerPortValue(raw) {
+  if (typeof raw !== "string" && typeof raw !== "number") return null;
+  const text6 = String(raw).trim();
+  if (!/^\d+$/.test(text6)) return null;
+  const port = Number(text6);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  return port;
+}
 function getDefaultServerPort(dataDir = defaultDataDir(), options = {}) {
   const platform = options.platform ?? process.platform;
   const uid = options.uid === void 0 ? typeof process.getuid === "function" ? process.getuid() : null : options.uid;
@@ -1107,6 +1115,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_PROVIDER_BY_SOURCE: "",
         CLAUDE_MEM_OBSERVER_ENABLED: "true",
         // 'false' disables new observation and session-summary capture calls
+        CLAUDE_MEM_OBSERVER_ACCOUNT: "",
+        // '' = one worker-wide Claude account; 'session' = each session's own CLAUDE_CONFIG_DIR account
         // Image capture is on: the viewer's "Keep images" switch turns it off.
         // No total local cap, by the owner's call (2026-11-05): each image is
         // bounded (MEDIA_LIMITS in media-contract.ts: 3 MiB canonical, 256 KiB
@@ -1471,6 +1481,14 @@ var init_SettingsDefaultsManager = __esm({
         // '' uses OpenRouter only when it is the primary provider; openrouter/openai-compatible explicitly select that provider; off disables generated My Work copy
         CLAUDE_MEM_WORK_VIEW_COPY_MODEL: "",
         // Optional model override for generated My Work copy; empty uses the selected provider's configured model
+        CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER: "",
+        // My Work's decision model (request and focus judges, work-state labels): '' = Jev on a CMEM Pro or OpenRouter install, as before; 'drex' = Drex with CLAUDE_MEM_DREX_API_KEY
+        CLAUDE_MEM_DREX_API_KEY: "",
+        // Drex key from console.nace.ai; used only when CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER is 'drex'
+        CLAUDE_MEM_DREX_MODEL: "drex-latest",
+        // Drex model id: drex-latest follows Nace's current release, a pinned id (e.g. drex-max-v1.2) holds one
+        CLAUDE_MEM_DREX_BASE_URL: "",
+        // Empty = https://console.nace.ai/v1
         CLAUDE_MEM_WORK_VIEW_AGENT: "",
         // Which agent runs the My Work refresh: '' follows CLAUDE_MEM_PROVIDER and stays on one agent; claude-code/codex/gemini/opencode pick one; off runs none; all falls through every logged-in agent (#5189)
         CLAUDE_MEM_WORK_VIEW_CLAUDE_MODEL: "",
@@ -1606,10 +1624,10 @@ var init_SettingsDefaultsManager = __esm({
       static defaultsForSettingsPath(settingsPath) {
         const defaults = { ...this.DEFAULTS };
         const dataDir = dirname4(settingsPath);
-        const workerPort = String(getDefaultWorkerPort(dataDir));
+        const workerPort = String(parseWorkerPortValue(process.env.CLAUDE_MEM_WORKER_PORT) ?? getDefaultWorkerPort(dataDir));
         const serverPort = process.env.CLAUDE_MEM_SERVER_PORT ?? String(getDefaultServerPort(dataDir));
         defaults.CLAUDE_MEM_WORKER_PORT = workerPort;
-        defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${process.env.CLAUDE_MEM_WORKER_PORT ?? workerPort}`;
+        defaults.CLAUDE_MEM_QUEUE_REDIS_PREFIX = `claude_mem_${workerPort}`;
         defaults.CLAUDE_MEM_SERVER_URL = `http://127.0.0.1:${serverPort}`;
         defaults.CLAUDE_MEM_SERVER_BETA_URL = `http://127.0.0.1:${serverPort}`;
         return defaults;
@@ -2861,10 +2879,12 @@ function mergeProducts(lists, limit = 60) {
   const recorded = lists.flat();
   const resolveSha = commitShaResolver(recorded.flatMap((product) => product.kind === "commit" && product.sha ? [product.sha] : product.heads ?? []));
   const products = recorded.map((product) => product.kind === "commit" && product.sha ? { ...product, sha: resolveSha(product.sha) ?? product.sha } : product);
+  products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0));
   const pushesByBranch = /* @__PURE__ */ new Map(), repoByHead = /* @__PURE__ */ new Map(), repoBySource = /* @__PURE__ */ new Map();
   for (const product of products) if (product.kind === "branch" && product.repo) {
-    if (!pushesByBranch.has(product.branch)) pushesByBranch.set(product.branch, []);
-    pushesByBranch.get(product.branch).push(product);
+    const latest = pushesByBranch.get(product.branch);
+    if (!latest) pushesByBranch.set(product.branch, [product]);
+    else if (latest.length === 1 && latest[0].repo !== product.repo) latest.push(product);
     for (const head of product.heads ?? []) {
       const sha = resolveSha(head);
       if (sha === null) continue;
@@ -2888,7 +2908,7 @@ function mergeProducts(lists, limit = 60) {
     repoBySource.get(source).add(repo);
   }
   const unique = /* @__PURE__ */ new Map();
-  for (const product of products.sort((a, b) => (b.atEpoch ?? 0) - (a.atEpoch ?? 0))) {
+  for (const product of products) {
     const isGit = product.kind === "commit" || product.kind === "branch";
     const sourceRepos = repoBySource.get(sourceKey(product));
     const repo = isGit && !product.repo ? repoOf(product) ?? (product.kind === "commit" && sourceRepos?.size === 1 ? [...sourceRepos][0] : null) : null;
@@ -3837,10 +3857,20 @@ function buildHumanRequests(view, records2 = {}, { titleCache = {}, ledger = nul
     const key = conversationKey(session);
     if (key && !sessionsByKey.has(key)) sessionsByKey.set(key, session);
   }
+  let projectsByGroup;
   const rootFromMembers = (groupId, group) => {
     const anchorRoot = getProjectRoot(sessionsByKey.get(group.anchor)?.project);
     if (anchorRoot) return anchorRoot;
-    const memberRoots = new Set(Object.entries(ledger.groups.conversations).filter(([, id]) => id === groupId).map(([key]) => getProjectRoot(sessionsByKey.get(key)?.project)).filter(Boolean));
+    if (!projectsByGroup) {
+      projectsByGroup = /* @__PURE__ */ new Map();
+      for (const [key, session] of sessionsByKey) {
+        const id = ledger.groups.conversations[key];
+        if (!id) continue;
+        if (!projectsByGroup.has(id)) projectsByGroup.set(id, []);
+        projectsByGroup.get(id).push(session.project);
+      }
+    }
+    const memberRoots = new Set((projectsByGroup.get(groupId) ?? []).map((project) => getProjectRoot(project)).filter(Boolean));
     return memberRoots.size === 1 ? [...memberRoots][0] : NO_PROJECT;
   };
   const derivedRoots = /* @__PURE__ */ new Map();
@@ -4119,19 +4149,23 @@ function createSharedBatch(entries, { batchId, writer }) {
   if (!Array.isArray(entries) || !entries.length || entries.length > SHARED_WORK_MAX_UPDATES) fail("invalid batch size");
   const identities = /* @__PURE__ */ new Set();
   const groups = [[]];
+  let groupBytes = 2;
   for (const entry of entries) {
     if (entry.batch !== batchId || entry.writer !== writer) fail("entry belongs to another batch");
     const identity = sharedIdentity(entry.kind, entry.key);
     if (identities.has(identity)) fail("duplicate logical object in batch");
     identities.add(identity);
     const ref = sharedEntryRef(entry);
+    const refBytes = bytes(canonicalJson(ref));
+    if (refBytes + 2 > SHARED_WORK_MAX_MANIFEST_BYTES) fail("manifest reference exceeds byte limit");
     let group = groups.at(-1);
-    if (bytes(canonicalJson([...group, ref])) > SHARED_WORK_MAX_MANIFEST_BYTES) {
+    if (group.length && groupBytes + 1 + refBytes > SHARED_WORK_MAX_MANIFEST_BYTES) {
       group = [];
       groups.push(group);
+      groupBytes = 2;
     }
+    groupBytes += (group.length ? 1 : 0) + refBytes;
     group.push(ref);
-    if (bytes(canonicalJson(group)) > SHARED_WORK_MAX_MANIFEST_BYTES) fail("manifest reference exceeds byte limit");
   }
   if (groups.length > SHARED_WORK_MAX_PARTS) fail("too many manifest parts");
   const manifests = groups.map((refs, part) => {
@@ -5099,6 +5133,11 @@ var init_openrouter_endpoint = __esm({
 // src/services/work-view/request-judge.mjs
 var request_judge_exports = {};
 __export(request_judge_exports, {
+  DREX_BASE_URL: () => DREX_BASE_URL,
+  DREX_CLIENT_NAME: () => DREX_CLIENT_NAME,
+  DREX_JOIN_THRESHOLD: () => DREX_JOIN_THRESHOLD,
+  DREX_MODEL: () => DREX_MODEL,
+  DREX_SUGGEST_THRESHOLD: () => DREX_SUGGEST_THRESHOLD,
   JEV_MODEL: () => JEV_MODEL,
   JOIN_THRESHOLD: () => JOIN_THRESHOLD,
   MAX_CANDIDATE_REQUESTS: () => MAX_CANDIDATE_REQUESTS,
@@ -5107,27 +5146,44 @@ __export(request_judge_exports, {
   SUGGEST_THRESHOLD: () => SUGGEST_THRESHOLD,
   answerOf: () => answerOf,
   bandFor: () => bandFor,
+  configuredDecisionClient: () => configuredDecisionClient,
   configuredJudge: () => configuredJudge,
   contextReader: () => contextReader,
   decideSuggestion: () => decideSuggestion,
+  decisionClientFromSettings: () => decisionClientFromSettings,
+  decisionJudge: () => decisionJudge,
+  drexClient: () => drexClient,
+  drexClientFromSettings: () => drexClientFromSettings,
+  drexClientHeader: () => drexClientHeader,
   jevClient: () => jevClient,
   jevClientFromSettings: () => jevClientFromSettings,
   jevJudge: () => jevJudge,
   judgeConversation: () => judgeConversation,
+  packageVersion: () => packageVersion,
   routeUndecided: () => routeUndecided,
   rulesJudge: () => rulesJudge
 });
+import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
-function bandFor(confidence) {
+function packageVersion() {
+  if (true) return "17.3.3";
+  try {
+    return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
+  } catch {
+    return "0.0.0-dev";
+  }
+}
+function bandFor(confidence, { join: join14 = JOIN_THRESHOLD, suggest = SUGGEST_THRESHOLD } = {}) {
   if (!Number.isFinite(confidence)) throw new TypeError(`A judge's confidence must be a number, got ${confidence}.`);
-  return confidence >= JOIN_THRESHOLD ? "join" : confidence >= SUGGEST_THRESHOLD ? "suggest" : "new";
+  return confidence >= join14 ? "join" : confidence >= suggest ? "suggest" : "new";
 }
 function contextReader(database) {
-  const sessions = database.prepare("SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id");
+  let sessions = null;
   const cache = /* @__PURE__ */ new Map();
   return (conversationKey2, { project = null, startedAt = null } = {}) => {
     if (cache.has(conversationKey2)) return cache.get(conversationKey2);
     const [, platform, sessionId] = JSON.parse(conversationKey2);
+    sessions ??= database.prepare("SELECT id, memory_session_id FROM sdk_sessions WHERE platform_source = ? AND content_session_id = ? ORDER BY id");
     const rows = sessions.all(platform, sessionId);
     const ids = rows.map((row) => row.id);
     const memories = [...new Set(rows.map((row) => row.memory_session_id).filter(Boolean))];
@@ -5144,55 +5200,58 @@ function contextReader(database) {
     return context;
   };
 }
-function answerOf(result, id, type) {
+function answerOf(result, id, type, label = "Jev") {
   const answer = result?.answers?.[id];
-  if (!answer || answer.type !== type) throw new Error(`Jev answered without a ${type} answer for "${id}".`);
+  if (!answer || answer.type !== type) throw new Error(`${label} answered without a ${type} answer for "${id}".`);
   return answer;
 }
-function jevJudge(client) {
+function decisionJudge(client) {
+  const name = client.name ?? "jev", label = client.label ?? "Jev";
   return {
-    name: "jev",
+    name,
+    thresholds: client.thresholds ?? { join: JOIN_THRESHOLD, suggest: SUGGEST_THRESHOLD },
     async judge(conversation2, openRequests) {
-      if (!openRequests.length) return { requestId: null, confidence: 1, evidence: "Judge jev: no open request in this project root to continue." };
+      if (!openRequests.length) return { requestId: null, confidence: 1, evidence: `Judge ${name}: no open request in this project root to continue.` };
       const candidates = openRequests.slice(0, MAX_CANDIDATE_REQUESTS);
       const considered = candidates.length === openRequests.length ? `${openRequests.length} open request${openRequests.length === 1 ? "" : "s"}` : `the ${candidates.length} most recently active of ${openRequests.length} open requests`;
       const picked = await client.decide(
         { conversation: conversation2.context, requests: Object.fromEntries(candidates.map((request2) => [request2.groupId, request2.context])) },
         { pick: { type: "choice", instructions: PICK_INSTRUCTIONS, criteria: { ...Object.fromEntries(candidates.map((request2) => [request2.groupId, `\`requests.${request2.groupId}\`: ${request2.title}`])), none: "None of these: a separate ask of its own" } } }
       );
-      const pick3 = answerOf(picked, "pick", "choice");
+      const pick3 = answerOf(picked, "pick", "choice", label);
       const model = typeof picked.model === "string" && picked.model ? picked.model : client.model;
       const probability = (choice) => {
         const value = pick3.probabilities?.[choice];
-        if (!Number.isFinite(value)) throw new Error(`Jev gave no probability for "${choice}".`);
+        if (!Number.isFinite(value)) throw new Error(`${label} gave no probability for "${choice}".`);
         return value;
       };
-      if (pick3.choice === "none") return { requestId: null, confidence: probability("none"), evidence: `Judge jev (${model}): none of ${considered} is continued (p ${probability("none").toFixed(2)}).` };
+      if (pick3.choice === "none") return { requestId: null, confidence: probability("none"), evidence: `Judge ${name} (${model}): none of ${considered} is continued (p ${probability("none").toFixed(2)}).` };
       const request = candidates.find((candidate) => candidate.groupId === pick3.choice);
-      if (!request) throw new Error(`Jev picked "${pick3.choice}", which was not offered.`);
+      if (!request) throw new Error(`${label} picked "${pick3.choice}", which was not offered.`);
       const checked = await client.decide({ request: request.context, conversation: conversation2.context }, { same: { type: "noul", instructions: CHECK_INSTRUCTIONS, criteria: CHECK_CRITERIA } });
-      const score = answerOf(checked, "same", "noul").noul;
-      if (!Number.isFinite(score)) throw new Error("Jev's check gave no score.");
-      return { requestId: request.groupId, confidence: score, evidence: `Judge jev (${model}): picked "${request.title}" over ${considered} (p ${probability(pick3.choice).toFixed(2)}); the check "continues that request" scored ${score.toFixed(2)}.` };
+      const score = answerOf(checked, "same", "noul", label).noul;
+      if (!Number.isFinite(score)) throw new Error(`${label}'s check gave no score.`);
+      return { requestId: request.groupId, confidence: score, evidence: `Judge ${name} (${model}): picked "${request.title}" over ${considered} (p ${probability(pick3.choice).toFixed(2)}); the check "continues that request" scored ${score.toFixed(2)}.` };
     }
   };
 }
-function jevClient({ url: url3, apiKey, model = null, fetchImpl = fetch }) {
-  if (typeof url3 !== "string" || !url3 || typeof apiKey !== "string" || !apiKey) throw new TypeError("A Jev client needs a url and an apiKey.");
+function decisionClient({ name, label, url: url3, apiKey, model, sendModel, thresholds, headers = {}, fetchImpl = fetch }) {
   return {
-    name: "jev",
+    name,
+    label,
     url: url3,
-    model: model ?? JEV_MODEL,
+    model,
+    thresholds,
     async decide(state, questions) {
-      const body = JSON.stringify(model ? { model, state, questions } : { state, questions });
+      const body = JSON.stringify(sendModel ? { model, state, questions } : { state, questions });
       const bytes2 = Buffer.byteLength(body, "utf8");
-      if (bytes2 > MAX_DECISION_BODY_BYTES) throw new Error(`Jev request is ${bytes2} bytes; the decisions gateway takes at most ${MAX_DECISION_BODY_BYTES}. It is not trimmed: this conversation goes to the grouping agent instead.`);
+      if (bytes2 > MAX_DECISION_BODY_BYTES) throw new Error(`${label} request is ${bytes2} bytes; the decisions gateway takes at most ${MAX_DECISION_BODY_BYTES}. It is not trimmed: this conversation goes to the grouping agent instead.`);
       let response, text6;
       try {
-        response = await fetchImpl(url3, { method: "POST", headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(DECISION_TIMEOUT_MS) });
+        response = await fetchImpl(url3, { method: "POST", headers: { ...headers, Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" }, body, signal: AbortSignal.timeout(DECISION_TIMEOUT_MS) });
         text6 = await response.text();
       } catch (error62) {
-        throw new Error(`Jev request failed: ${error62 instanceof Error ? error62.message : String(error62)}`);
+        throw new Error(`${label} request failed: ${error62 instanceof Error ? error62.message : String(error62)}`);
       }
       let parsed = null;
       try {
@@ -5201,12 +5260,41 @@ function jevClient({ url: url3, apiKey, model = null, fetchImpl = fetch }) {
       }
       if (!response.ok) {
         const failure2 = parsed?.error && typeof parsed.error === "object" ? parsed.error : {};
-        throw new Error(`Jev answered ${response.status}${failure2.code ? ` ${failure2.code}` : ""}: ${failure2.message ?? text6.slice(0, 200) ?? "no body"}${failure2.request_id ? ` (request ${failure2.request_id})` : ""}`);
+        throw new Error(`${label} answered ${response.status}${failure2.code ? ` ${failure2.code}` : ""}: ${failure2.message ?? text6.slice(0, 200) ?? "no body"}${failure2.request_id ? ` (request ${failure2.request_id})` : ""}`);
       }
-      if (!parsed?.answers || typeof parsed.answers !== "object") throw new Error("Jev answered without answers.");
+      if (!parsed?.answers || typeof parsed.answers !== "object") throw new Error(`${label} answered without answers.`);
       return parsed;
     }
   };
+}
+function jevClient({ url: url3, apiKey, model = null, fetchImpl = fetch }) {
+  if (typeof url3 !== "string" || !url3 || typeof apiKey !== "string" || !apiKey) throw new TypeError("A Jev client needs a url and an apiKey.");
+  return decisionClient({
+    name: "jev",
+    label: "Jev",
+    url: url3,
+    apiKey,
+    model: model ?? JEV_MODEL,
+    sendModel: Boolean(model),
+    thresholds: { join: JOIN_THRESHOLD, suggest: SUGGEST_THRESHOLD },
+    fetchImpl
+  });
+}
+function drexClient({ apiKey, baseUrl = DREX_BASE_URL, model = DREX_MODEL, fetchImpl = fetch, version: version2 = packageVersion() }) {
+  if (typeof apiKey !== "string" || !apiKey) throw new TypeError("A Drex client needs an apiKey.");
+  const url3 = `${String(baseUrl || DREX_BASE_URL).replace(/\/+$/, "")}/systemone`;
+  const client = drexClientHeader(version2);
+  return decisionClient({
+    name: "drex",
+    label: "Drex",
+    url: url3,
+    apiKey,
+    model: model || DREX_MODEL,
+    sendModel: true,
+    thresholds: { join: DREX_JOIN_THRESHOLD, suggest: DREX_SUGGEST_THRESHOLD },
+    headers: { "X-Nace-Client": client, "User-Agent": client },
+    fetchImpl
+  });
 }
 function jevClientFromSettings(settings2, { credential = (name) => getCredential(name), fetchImpl, persistedBaseUrl, env } = {}) {
   if (settings2?.CLAUDE_MEM_PROVIDER !== "openrouter") return null;
@@ -5221,18 +5309,33 @@ function jevClientFromSettings(settings2, { credential = (name) => getCredential
   const key = pool.find((candidate) => isKeyAllowedForEndpoint(OPENROUTER_DECISIONS_URL, candidate));
   return key ? jevClient({ url: OPENROUTER_DECISIONS_URL, apiKey: key, model: JEV_MODEL, fetchImpl }) : null;
 }
-function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
-  const client = jevClientFromSettings(
+function drexClientFromSettings(settings2, { fetchImpl } = {}) {
+  const apiKey = String(settings2?.CLAUDE_MEM_DREX_API_KEY ?? "").trim();
+  if (!apiKey) return null;
+  const model = String(settings2?.CLAUDE_MEM_DREX_MODEL ?? "").trim() || DREX_MODEL;
+  const baseUrl = String(settings2?.CLAUDE_MEM_DREX_BASE_URL ?? "").trim() || DREX_BASE_URL;
+  return drexClient({ apiKey, baseUrl, model, ...fetchImpl ? { fetchImpl } : {} });
+}
+function decisionClientFromSettings(settings2, options = {}) {
+  const provider = String(settings2?.CLAUDE_MEM_WORK_VIEW_DECISIONS_PROVIDER ?? "").trim().toLowerCase();
+  if (provider === "drex") return drexClientFromSettings(settings2, options);
+  return jevClientFromSettings(settings2, options);
+}
+function configuredDecisionClient(settingsPath = USER_SETTINGS_PATH) {
+  return decisionClientFromSettings(
     SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
     { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL }
   );
-  return client ? jevJudge(client) : null;
+}
+function configuredJudge(settingsPath = USER_SETTINGS_PATH) {
+  const client = configuredDecisionClient(settingsPath);
+  return client ? decisionJudge(client) : null;
 }
 async function judgeConversation(conversation2, openRequests, judge) {
   const pick3 = await judge.judge(conversation2, openRequests);
   if (!pick3) return null;
   if (pick3.requestId != null && !openRequests.some((request) => request.groupId === pick3.requestId)) throw new Error(`Judge ${judge.name} picked ${pick3.requestId}, which is not an open request.`);
-  const band = pick3.requestId == null ? "new" : bandFor(pick3.confidence);
+  const band = pick3.requestId == null ? "new" : bandFor(pick3.confidence, judge.thresholds);
   return {
     requestId: band === "new" ? null : pick3.requestId,
     confidence: pick3.confidence,
@@ -5242,7 +5345,7 @@ async function judgeConversation(conversation2, openRequests, judge) {
     ...band === "new" && pick3.requestId != null ? { rejected: pick3.requestId } : {}
   };
 }
-async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = Date.now(), days = 14, apply = false }) {
+async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = Date.now(), days = 14, apply = false, readGroupingInput = null }) {
   const judges = [rulesJudge, ...judge ? [judge] : []];
   const ledger = readLedger(dir);
   const sinceEpoch = now - days * DAY_MS;
@@ -5255,7 +5358,7 @@ async function routeUndecided({ dir = LEDGER_DIR, database, judge = null, now = 
     if (apply) writeJsonAtomic(join10(dir, "request-groups.json"), working, { readHash });
   };
   for (; ; ) {
-    const input2 = groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
+    const input2 = readGroupingInput ? await readGroupingInput({ ledger: { groups: working, progress: ledger.progress, agentWrittenPromptIds: ledger.agentWrittenPromptIds }, sinceEpoch, skip: [...skip] }) : groupingInput({ ...ledger, groups: working }, database, { sinceEpoch, limit: Infinity, skip });
     if (!input2.conversations.length) break;
     const { root } = input2;
     const anchors = new Map(readCandidates(database, { conversationKeys: input2.openRequests.map((request) => request.anchor), excludedPromptIds: ledger.agentWrittenPromptIds }).map((candidate) => [candidate.conversationKey, candidate]));
@@ -5376,7 +5479,7 @@ function decideSuggestion({ dir, database, conversationKey: conversationKey2, ac
   else writeJsonAtomic(join10(dir, "request-groups.json"), next);
   return { status: next.suggestions[conversationKey2].status, requestId: next.conversations[conversationKey2] ?? null };
 }
-var DAY_MS, iso2, JOIN_THRESHOLD, SUGGEST_THRESHOLD, MAX_CANDIDATE_REQUESTS, MAX_DECISION_BODY_BYTES, DECISION_TIMEOUT_MS, JEV_MODEL, OPENROUTER_DECISIONS_URL, CONTEXT_PROMPTS, CONTEXT_PROMPT_CHARS, CONTEXT_RECORDED_TITLES, CONTEXT_TITLE_CHARS, PICK_INSTRUCTIONS, CHECK_INSTRUCTIONS, CHECK_CRITERIA, clean, rulesJudge;
+var DAY_MS, iso2, JOIN_THRESHOLD, SUGGEST_THRESHOLD, DREX_JOIN_THRESHOLD, DREX_SUGGEST_THRESHOLD, MAX_CANDIDATE_REQUESTS, MAX_DECISION_BODY_BYTES, DECISION_TIMEOUT_MS, JEV_MODEL, OPENROUTER_DECISIONS_URL, DREX_BASE_URL, DREX_MODEL, DREX_CLIENT_NAME, CONTEXT_PROMPTS, CONTEXT_PROMPT_CHARS, CONTEXT_RECORDED_TITLES, CONTEXT_TITLE_CHARS, PICK_INSTRUCTIONS, CHECK_INSTRUCTIONS, CHECK_CRITERIA, clean, rulesJudge, jevJudge, drexClientHeader;
 var init_request_judge = __esm({
   "src/services/work-view/request-judge.mjs"() {
     "use strict";
@@ -5392,11 +5495,16 @@ var init_request_judge = __esm({
     iso2 = (epoch2) => new Date(epoch2).toISOString();
     JOIN_THRESHOLD = 0.8;
     SUGGEST_THRESHOLD = 0.5;
+    DREX_JOIN_THRESHOLD = 0.93;
+    DREX_SUGGEST_THRESHOLD = 0.5;
     MAX_CANDIDATE_REQUESTS = 19;
     MAX_DECISION_BODY_BYTES = 64 * 1024;
     DECISION_TIMEOUT_MS = 6e4;
     JEV_MODEL = "typesafe/jev-1.14";
     OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions";
+    DREX_BASE_URL = "https://console.nace.ai/v1";
+    DREX_MODEL = "drex-latest";
+    DREX_CLIENT_NAME = "claude-mem";
     CONTEXT_PROMPTS = 3;
     CONTEXT_PROMPT_CHARS = 250;
     CONTEXT_RECORDED_TITLES = 8;
@@ -5416,13 +5524,15 @@ var init_request_judge = __esm({
         return { requestId: groupId, confidence: 1, evidence: `Judge rules: ${link.kind} ${link.evidence}` };
       }
     };
+    jevJudge = decisionJudge;
+    drexClientHeader = (version2 = packageVersion()) => `${DREX_CLIENT_NAME}/${version2}`;
   }
 });
 
 // src/services/work-view/request-groups.mjs
 import { createRequire } from "node:module";
 import { createHash as createHash6 } from "node:crypto";
-import { readFileSync as readFileSync9, readdirSync, statSync as statSync6 } from "node:fs";
+import { readFileSync as readFileSync10, readdirSync, statSync as statSync6 } from "node:fs";
 import { join as join11 } from "node:path";
 function placeholders(values2) {
   return values2.map(() => "?").join(",");
@@ -5607,7 +5717,7 @@ function readGoals(database) {
 }
 function readBytes(path4) {
   try {
-    return readFileSync9(path4);
+    return readFileSync10(path4);
   } catch (error62) {
     if (error62.code === "ENOENT") return null;
     throw error62;
@@ -6357,7 +6467,7 @@ function refreshNeeds({ dir = LEDGER_DIR, database, now = Date.now(), days = 14,
   };
 }
 function readInput(source) {
-  return JSON.parse(readFileSync9(source === "-" ? 0 : source, "utf8"));
+  return JSON.parse(readFileSync10(source === "-" ? 0 : source, "utf8"));
 }
 function textOption(args, name) {
   const index = args.indexOf(`--${name}`);
@@ -6576,7 +6686,7 @@ function runCli(argv, { dir = LEDGER_DIR, database = null, now = Date.now(), pri
   if (command2 === "refresh-needs") return print2(refreshNeeds({ dir, database: db(), now, days: option(args, "days", 14), localDeviceId: localDeviceId2 }));
   throw new TypeError("Usage: request-groups.mjs candidates|grouping-input|judge|apply|pending|show|record-progress|title-input|record-titles|story-input|record-story|dismissed-rules|focus-input|record-focus|sub-focus-input|record-sub-focus|refresh-needs (see file header).");
 }
-var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH;
+var DATA_DIR2, LEDGER_DIR, AGENT_WRITTEN_PROMPTS_FILE, DAY_MS2, GOALS_STALE_MS, MAX_CONVERSATIONS_PER_LINKING_LIST, CLOSED_STATES, PREFERENCE_KINDS, USAGE_LEVELS, VALUE_LEVELS, LINK_KINDS, MAX_READINGS, iso3, groupIdFor, SESSION_COLUMNS, bytesHash, ledgerFileHash, emptyGroups, isIsoOrNull, textTarget, evidenceList, STORY_NARRATIVE_MAX, STORY_PREFERENCES_MAX, STORY_NARRATIVE_TARGET, STORY_RECAP_BUDGET, STORY_CHAPTER_MIN_BUDGET, STORY_CHARS_PER_WORD, STORY_REFUSAL_PARTS, readHashOf, CONVERSATIONS_PER_QUERY, records, otherPassHash, focusAreaRecord, AREA_NAME_MAX, AREA_SENTENCE_MAX, SUB_FOCUS_AREA_MIN_REQUESTS, subFocusPassHash, subFocusNameKey, requireDeviceId, GROUPING_BATCH, FOCUS_BATCH, TITLE_BATCH, REFRESH_CLI_READ_COMMANDS;
 var init_request_groups = __esm({
   "src/services/work-view/request-groups.mjs"() {
     "use strict";
@@ -6641,6 +6751,7 @@ var init_request_groups = __esm({
     GROUPING_BATCH = 20;
     FOCUS_BATCH = GROUPING_BATCH;
     TITLE_BATCH = GROUPING_BATCH;
+    REFRESH_CLI_READ_COMMANDS = Object.freeze(["grouping-input", "pending", "show", "title-input", "focus-input", "sub-focus-input", "story-input"]);
   }
 });
 
@@ -6809,7 +6920,7 @@ import { existsSync as existsSync13 } from "node:fs";
 
 // src/services/work-view/shared-ledger-adapter.mjs
 init_request_groups();
-import { readFileSync as readFileSync10, readdirSync as readdirSync2, mkdirSync as mkdirSync4, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
+import { readFileSync as readFileSync11, readdirSync as readdirSync2, mkdirSync as mkdirSync4, renameSync as renameSync3, writeFileSync as writeFileSync3, unlinkSync as unlinkSync2, statSync as statSync7 } from "node:fs";
 import { join as join12 } from "node:path";
 import { createHash as createHash9, randomUUID as randomUUID3 } from "node:crypto";
 
@@ -6977,7 +7088,9 @@ function safeRead(database, sql, params = []) {
 }
 function activitySignature(database) {
   const heads = ["observations", "session_summaries", "tool_uses", "user_prompts"].map((table) => {
-    const row = safeRead(database, `SELECT MAX(id) AS id, COUNT(*) AS count FROM ${table}`)[0];
+    const row = safeRead(database, `SELECT
+      (SELECT MAX(id) FROM ${table}) AS id,
+      (SELECT COUNT(*) FROM ${table}) AS count`)[0];
     return `${table}:${row?.id ?? 0}:${row?.count ?? 0}`;
   });
   const sessions = safeRead(database, `SELECT MAX(id) AS id, COUNT(*) AS count, MAX(completed_at_epoch) AS completed,
@@ -28319,9 +28432,12 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
         valueHash: sharedValueHash(entry.kind, entry.key, entry.value, entry.deleted)
       };
     };
-    const current = recordOf(latest);
-    heads.set(identity, sameRevision.map(recordOf));
-    if (history && latest.kind === "group") history.set(identity, entries.map(recordOf));
+    const currentHeads = sameRevision.map(recordOf);
+    heads.set(identity, currentHeads);
+    if (history && latest.kind === "group") {
+      const earlier = entries.slice(0, -currentHeads.length).map(recordOf);
+      history.set(identity, earlier.concat(currentHeads.map((head) => ({ ...head }))));
+    }
     if (new Set(sameRevision.map((entry) => entry.hash)).size > 1 && !sharedKindResolvesConflict(latest.kind)) {
       diagnostics.conflicts.push({
         kind: latest.kind,
@@ -28330,7 +28446,7 @@ function foldSharedRows(items, context, includeHistory, values2, previousValues 
         writers: [...new Set(sameRevision.map((entry) => entry.writer))].sort()
       });
     }
-    records2.set(identity, current);
+    records2.set(identity, { ...currentHeads.at(-1) });
   }
   diagnostics.conflicts.sort((a, b) => compareText(sharedRecordKey(a.kind, a.key), sharedRecordKey(b.kind, b.key)));
   const revision = sha256Base64Url(canonicalJson([...records2].sort(([a], [b]) => compareText(a, b)).map(([key, record2]) => [
@@ -28498,7 +28614,7 @@ var fixedFiles = ["request-groups.json", "story.json", "refresh.json", "agent-wr
 var fileKinds = (name) => name === "request-groups.json" ? ["group", "ignored"] : name === "story.json" ? ["story"] : name === "refresh.json" ? ["refresh"] : name === "agent-written-prompts.json" ? ["exclusion"] : /^progress\/g_[a-f0-9]{12}\.json$/.test(name) ? ["progress"] : [];
 function load(path4) {
   try {
-    const raw = readFileSync10(path4);
+    const raw = readFileSync11(path4);
     if (raw.byteLength > MAX_FILE_BYTES) throw new RangeError("Shared My Work file is over the local import limit");
     return JSON.parse(raw.toString("utf8"));
   } catch (error62) {
@@ -28511,7 +28627,7 @@ function observedFileHash(path4) {
     return digest2(load(path4));
   } catch (error62) {
     if (!(error62 instanceof SyntaxError)) throw error62;
-    return `unparsed:${createHash9("sha256").update(readFileSync10(path4)).digest("hex")}`;
+    return `unparsed:${createHash9("sha256").update(readFileSync11(path4)).digest("hex")}`;
   }
 }
 function writeTemporary(path4, value) {

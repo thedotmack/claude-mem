@@ -42,6 +42,7 @@ import {
   type AutoUpdateStateFileRead,
 } from '../../services/auto-update/auto-update-state.js';
 import { productionAutoUpdateSwitchReaders } from '../../services/auto-update/auto-update-switch-readers.js';
+import { clampRetryAt } from '../../services/auto-update/auto-update-retry.js';
 import { InvalidWorkerUrlError } from '../../shared/worker-url.js';
 import { InvalidWorkerPortError } from '../../shared/install-port.js';
 import { DEPENDENCY_STATUS_LABELS, dependencyStatusLabels } from '../../shared/dependency-health.js';
@@ -96,6 +97,7 @@ import {
   MINIMUM_BUN_VERSION_FOR_SIGNED_LAUNCHER_ON_DARWIN,
 } from '../../launcher/bun-be-bun-support.js';
 import { LAUNCHER_PROTOCOL } from '../../launcher/launcher-protocol.js';
+import { readLauncherMode } from '../../shared/hooks-launcher-selection.js';
 
 type CheckStatus = 'ok' | 'warn' | 'fail';
 
@@ -612,9 +614,25 @@ export function hookLauncherCheck(
   runningCliPath: string | undefined = process.argv[1],
   verifySignature: LauncherCodesignRunner = verifyLauncherSignature,
   bunVersion: string | null = null,
+  launcherMode: () => 'node' | 'compiled' = readLauncherMode,
 ): CheckResult {
   const name = 'Hook launcher';
   const reinstallHint = 'run `npx claude-mem install`';
+  let activeLauncherMode: 'node' | 'compiled' = 'compiled';
+  try {
+    activeLauncherMode = launcherMode();
+  } catch {
+    // An unreadable launcher setting does not answer this row; keep checking
+    // the launcher itself.
+  }
+  if (activeLauncherMode === 'node') {
+    return {
+      name,
+      status: 'ok',
+      detail: 'hooks run through the Node launcher (CLAUDE_MEM_LAUNCHER=node or a Windows App Control fallback); the compiled launcher is not used',
+      required: true,
+    };
+  }
   const searchPath = pathWithoutRunningCli(host.environmentVariables.PATH ?? '', host.platform, runningCliPath);
   const launcherOnPath = findExecutableOnPath('claude-mem', searchPath, host.platform);
   if (!launcherOnPath) {
@@ -836,9 +854,16 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
     if (shape.kind === 'registration-unreadable') unreadable.push(`Cannot check the install for an interrupted update: ${shape.problem}`);
     return shape;
   });
+  // A future retry is a scheduled action, not an unexplained failure: the
+  // warning says when it runs, and a due retry (or an updater that is off)
+  // shows no stale time.
+  const rawRetryAt = state?.networkRetryAt ?? null;
+  const retryAt = rawRetryAt === null ? null : clampRetryAt(rawRetryAt, sources.now);
+  const retryIsAhead = retryAt !== null && retryAt > sources.now;
+  const retrySuffix = retryIsAhead ? ` Retrying at ${time(retryAt)}.` : '';
   const warnings: string[] = [];
   if (broken !== null) warnings.push(`claude-mem may not work: ${describeAutoUpdateBrokenInstall(broken)}`);
-  if (status.updaterOn && state?.lastCheckError) warnings.push(`The last update check failed: ${state.lastCheckError.message}`);
+  if (status.updaterOn && state?.lastCheckError) warnings.push(`The last update check failed: ${state.lastCheckError.message}${retrySuffix}`);
 
   const lines = [...warnings, status.line, ...unreadable, `Installed: ${sources.installedVersion ?? 'none found'}`];
   if (stateFile !== null && !stateFile.exists) {
@@ -846,6 +871,9 @@ export function autoUpdateCheck(sources: AutoUpdateDoctorSources): CheckResult {
   } else if (state !== null) {
     lines.push(`Promoted: ${state.lastSeenPromotedVersion ?? 'not seen yet'}`);
     lines.push(`Last check: ${state.lastNetworkCheckAt === null ? 'never' : time(state.lastNetworkCheckAt)}`);
+    if (status.updaterOn && retryAt !== null && retryAt > sources.now) {
+      lines.push(`Next retry: ${time(retryAt)}`);
+    }
     lines.push(state.lastAttemptOutcome === null ? 'Last update: none yet' : `Last update: ${describeLastAttempt(state.lastAttemptOutcome, time)}`);
     if (state.inFlightAttempt !== null) lines.push(describeAttemptInFlight(state.inFlightAttempt, sources));
   }
@@ -1323,8 +1351,11 @@ const DATABASE_WAL_WARN_BYTES = 64 * DATABASE_WAL_STEADY_STATE_BYTES;
 
 function readableBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
+  // The unit was chosen from the raw byte count before the figure was rounded, so a database or WAL just
+  // under a mebibyte read "1024.0 KiB" while the next single byte read "1.0 MiB". Step up when the rounded
+  // figure reaches the next unit, the rule formatTokenCount follows for 999,999 -> "1000K".
+  if (Number((bytes / 1024).toFixed(1)) < 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (Number((bytes / (1024 * 1024)).toFixed(1)) < 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 

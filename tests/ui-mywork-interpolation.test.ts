@@ -197,6 +197,7 @@ test('rules preview matches renderRulesFile with whole-day recency, English head
   });
   const before = JSON.stringify({ rules, scopes });
   const lines = rulesFileLines(rules, scopes);
+  assert.doesNotMatch(lines[2].text, /localhost:\d+/);
   assert.equal(lines.map(line => line.text).join('\n') + '\n', renderRulesFile(saved, now).markdown);
   assert.deepEqual(lines.flatMap(line => line.ruleId ? [line.ruleId] : []), ['global', 'alpha', 'recent', 'old', 'approved', 'situation']);
   assert.equal(JSON.stringify({ rules, scopes }), before, 'preview must not reorder the shared model');

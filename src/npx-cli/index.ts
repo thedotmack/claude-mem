@@ -51,7 +51,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem update')}               Update while keeping your setup; asks only for missing configuration
   ${styleText('cyan', 'npx claude-mem uninstall')}            Remove plugin, configs and the hook launcher
   ${styleText('cyan', 'npx claude-mem version')}              Print version
-  ${styleText('cyan', 'claude-mem messages acknowledge <message-id>')}   Record a local acknowledgment for a dispatched message
+  ${styleText('cyan', 'claude-mem messages status|enable|disable')}   Show or change the "Messages from Claude-Mem" note (on by default)
 
 ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed plugin):
   ${styleText('cyan', 'npx claude-mem sync setup')}           Connect your existing Cloud Sync account and import this workspace's last 30 days of prompts
@@ -116,7 +116,7 @@ ${styleText('bold', 'Claude Code Hooks')}:
 ${styleText('bold', 'Agent IDs')} (for --ide):
   claude-code, cursor, grok-bot, opencode, openclaw, omp, hermes, pi, dsh,
   windsurf, codex-cli, t3code (aliases: t3, t3-code), kimi, devin, copilot-cli, copilot-vscode, antigravity, goose,
-  roo-code, warp, zed, zcode, kiro, mcode, muse-code, atomcode
+  roo-code, warp, zed, amp, zcode, kiro, mcode, muse-code, atomcode
 `);
 }
 

@@ -93,6 +93,8 @@ export interface ObserverQuotaCooldown {
    * (quota-cooldown's cooldownAppliesToCurrentAccount).
    */
   profile?: string;
+  /** 'claude' only: one session's own account is paused (CLAUDE_MEM_OBSERVER_ACCOUNT=session), shown whichever account is selected. */
+  accountScoped?: boolean;
   /** Non-Claude only: 16-char lowercase SHA-256 scope hash (endpoint|model). */
   scope?: string;
   /** Non-Claude only: 16-char lowercase SHA-256 endpoint-only hash. */
@@ -116,6 +118,8 @@ export interface ObserverQuotaCooldown {
   servingProvider?: string;
   /** 'claude' only: the credential that is held ('api-key' | 'subscription'), when one is. */
   auth?: string;
+  /** 'claude' only: non-reversible identity of the credential that armed the hold. */
+  credentialKey?: string;
   /** Facts recorded when the hold was booked, independent of its log message. */
   reason?: ObserverQuotaReason;
   /** Worker-resolved roles and names; absent in ledgers written by older builds. */
@@ -133,6 +137,8 @@ export interface ObserverQuotaNoticeHold {
   provider: string;
   /** 'claude' only: the account the hold pauses (cooldownAppliesToCurrentAccount). */
   profile?: string;
+  /** See ObserverQuotaCooldown.accountScoped. */
+  accountScoped?: boolean;
   /** Non-Claude only: 16-char lowercase SHA-256 scope hash. */
   scope?: string;
   displayName: string;
@@ -140,6 +146,8 @@ export interface ObserverQuotaNoticeHold {
   role: 'main' | 'backup';
   until: number;
   auth?: string;
+  /** 'claude' only: non-reversible identity of the credential the hold pauses. */
+  credentialKey?: string;
   reason?: ObserverQuotaReason;
 }
 
@@ -326,6 +334,7 @@ export function recordObserverQuotaCooldown(
         active: true,
         provider: cooldown.provider,
         ...(cooldown.profile ? { profile: cooldown.profile } : {}),
+        ...(cooldown.accountScoped ? { accountScoped: true } : {}),
         ...(cooldown.scope ? { scope: cooldown.scope } : {}),
         ...(cooldown.endpointScope ? { endpointScope: cooldown.endpointScope } : {}),
         ...(cooldown.sessionScopedHolds?.length ? { sessionScopedHolds: cooldown.sessionScopedHolds } : {}),
@@ -335,6 +344,7 @@ export function recordObserverQuotaCooldown(
         ...(cooldown.message ? { message: scrubErrorMessage(cooldown.message) } : {}),
         ...(cooldown.servingProvider ? { servingProvider: cooldown.servingProvider } : {}),
         ...(cooldown.auth ? { auth: cooldown.auth } : {}),
+        ...(cooldown.credentialKey ? { credentialKey: cooldown.credentialKey } : {}),
         ...(cooldown.reason ? { reason: cooldown.reason } : {}),
         ...(cooldown.notice ? { notice: cooldown.notice } : {}),
       },

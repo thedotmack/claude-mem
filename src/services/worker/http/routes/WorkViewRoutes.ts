@@ -33,6 +33,7 @@ import { resolveOpenRouterConfig } from '../../OpenRouterProvider.js';
 import { resolveOpenAICompatConfig } from '../../OpenAICompatProvider.js';
 import { resolveOpenAICompatReasoning } from '../../reasoning-budget.js';
 import { AutoRefreshWorker, OWNER_REFRESH_REASON, refreshIntervalMs } from '../../../work-view/auto-refresh-worker.mjs';
+import { readNeedsOffThread, readRefreshOffThread, type RefreshReadRequest } from '../../../work-view/refresh-needs-reader.mjs';
 import { buildRefreshTask } from '../../../work-view/refresh-task.js';
 import { HostedIntent } from '../../../work-view/hosted-intent.js';
 import { FocusShareError, FocusShares } from '../../../work-view/focus-share.js';
@@ -43,7 +44,7 @@ import { FOCUS_CHANGED_MESSAGE, focusChangeVersion } from '../../../../shared/fo
 import { REFRESH_START_REFUSAL } from '../../../../shared/work-view-refresh-reasons.js';
 import { runAgentTask } from '../../../agent-runner/run.js';
 import { ledgerSignature, readLedger } from '../../../work-view/request-groups.mjs';
-import { configuredJudge, decideSuggestion, jevClientFromSettings } from '../../../work-view/request-judge.mjs';
+import { configuredDecisionClient, configuredJudge, decideSuggestion } from '../../../work-view/request-judge.mjs';
 import { labelOpenWorkState } from '../../../work-view/work-state-labels.mjs';
 import { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
 export { isReportedReadyForCheck } from '../../../work-view/review-readiness.js';
@@ -519,6 +520,10 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
   return new AutoRefreshWorker({
     dir: ledgerDir,
     openDatabase,
+    // readNeeds off the HTTP event loop (#7003): on a multi-GiB database the scheduled check's refreshNeeds walk
+    // blocks the worker for minutes, /api/health times out, and the wedged-worker reclaim restarts the worker
+    // into the same walk. A reader that cannot start falls back to the synchronous read inside the worker.
+    readNeedsOffThread: () => readNeedsOffThread({ databasePath: DB_PATH, dir: ledgerDir, localDeviceId: localDeviceId() }),
     setupRunning,
     checkMs: refreshIntervalMs(SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_WORK_VIEW_REFRESH_INTERVAL_MIN),
     enabled: () => !setupRunning()
@@ -526,16 +531,16 @@ export function defaultAutoRefresh(ledgerDir: string, settingsPath = USER_SETTIN
     runJob: async ({ needs, reason }) => {
       // The judges are read from settings per run, so a provider change applies to the next refresh.
       const setup = reason === 'setup-scan';
-      const task = buildRefreshTask({ needs, reason, dataDir: DATA_DIR, ledgerDir, pluginRoot: getPackageRoot(), openDatabase, localDeviceId, saveFocus,
+      // The job's reads between agent questions run off the event loop too (#7003): the same walks, minutes on a large database.
+      const readOffThread = (request: RefreshReadRequest) => readRefreshOffThread({ databasePath: DB_PATH, dir: ledgerDir, localDeviceId: localDeviceId(), request });
+      const task = buildRefreshTask({ needs, reason, dataDir: DATA_DIR, ledgerDir, pluginRoot: getPackageRoot(), openDatabase, readOffThread, localDeviceId, saveFocus,
         judge: setup ? null : configuredJudge(settingsPath), focusJudge: setup ? null : configuredFocusJudge(settingsPath) });
       return { ...(await runAgentTask(task)), steps: task.steps, groupsLeftWithoutReview: task.groupsLeftWithoutReview };
     },
-    // Jev labels open work-state items on every check; read from settings each time, like the judges.
+    // The decision model (Jev, or Drex when selected) labels open work-state items on every check; read from
+    // settings each time, like the judges.
     labelWorkState: async () => {
-      const client = jevClientFromSettings(
-        SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }),
-        { persistedBaseUrl: SettingsDefaultsManager.loadFromFile(settingsPath, false, { readOnly: true }).CLAUDE_MEM_OPENROUTER_BASE_URL },
-      );
+      const client = configuredDecisionClient(settingsPath);
       if (!client) return null;
       const database = openDatabase();
       try { return await labelOpenWorkState({ dir: ledgerDir, database, client, localDeviceId: localDeviceId() }); }

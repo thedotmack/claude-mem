@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, opendirSync, openSync, readSync, realpathSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { isWithinMemoryRoot, type MemoryWatchRoot } from './config.js';
 import type { SaveMemoryInput } from './save-memory.js';
@@ -7,10 +7,13 @@ import { logger } from '../../utils/logger.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 
 const MAX_FILE_BYTES = 64 * 1024;
-const MAX_FILES_PER_ROOT = 500;
+// scan() runs synchronously on the worker's event loop once per poll, so this
+// bounds the stat/read work each root adds to one poll. Unvisited files are
+// picked up on later polls, not dropped.
+const MAX_FILES_PER_ROOT_PER_POLL = 500;
 const SELF_BLOCK = /<!-- claude-mem-memory-instructions:start -->[\s\S]*?<!-- claude-mem-memory-instructions:end -->/g;
 
-interface Candidate { hash: string; firstSeen: number; saved: boolean; signature: string; }
+interface Candidate { hash: string; firstSeen: number; saved: boolean; signature: string; seenIn: number; }
 const sameSnapshot = (left: BigIntStats, right: BigIntStats): boolean => left.dev === right.dev && left.ino === right.ino
   && left.size === right.size && left.mtimeNs === right.mtimeNs && left.ctimeNs === right.ctimeNs;
 
@@ -23,6 +26,9 @@ const sameSnapshot = (left: BigIntStats, right: BigIntStats): boolean => left.de
 export class MemoryFileWatcher {
   private timer: ReturnType<typeof setInterval> | null = null;
   private candidates = new Map<string, Candidate>();
+  private readonly walks = new Map<MemoryWatchRoot, Generator<string>>();
+  private readonly completedRoots = new Set<MemoryWatchRoot>();
+  private pass = 0;
   private stopped = false;
 
   constructor(
@@ -44,32 +50,51 @@ export class MemoryFileWatcher {
     this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    this.closeWalks();
+    this.completedRoots.clear();
+  }
+
+  private closeWalks(): void {
+    for (const walk of this.walks.values()) walk.return(undefined);
+    this.walks.clear();
   }
 
   scan(now = Date.now()): void {
     if (this.stopped) return;
-    const seen = new Set<string>();
     for (const root of this.roots) {
-      let canonicalRoot: string;
+      let canonicalRoot: string | undefined;
       try {
-        if (lstatSync(root.path).isSymbolicLink()) continue;
-        canonicalRoot = realpathSync(root.path);
-      } catch { continue; }
-      const files = this.listMarkdown(root.path);
-      for (const file of files) {
+        if (!lstatSync(root.path).isSymbolicLink()) canonicalRoot = realpathSync(root.path);
+      } catch { /* The root may not exist yet. */ }
+      if (!canonicalRoot) {
+        this.walks.get(root)?.return(undefined);
+        this.walks.delete(root);
+        this.completedRoots.add(root);
+        continue;
+      }
+      const walk = this.walks.get(root) ?? this.listMarkdown(root.path, canonicalRoot);
+      this.walks.set(root, walk);
+      for (let count = 0; count < MAX_FILES_PER_ROOT_PER_POLL; count++) {
+        const entry = walk.next();
+        if (entry.done) {
+          this.walks.delete(root);
+          this.completedRoots.add(root);
+          break;
+        }
+        const file = entry.value;
         const key = `${root.project}\0${normalizePlatformSource(root.platformSource)}\0${file}`;
-        seen.add(key);
+        const prior = this.candidates.get(key);
+        if (prior) prior.seenIn = this.pass;
         try {
           const stat = lstatSync(file);
           if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_FILE_BYTES || !isWithinMemoryRoot(realpathSync(file), canonicalRoot)) continue;
           const signature = `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
-          const prior = this.candidates.get(key);
           if (prior?.saved && prior.signature === signature) continue;
           const text = this.readMarkdown(file, canonicalRoot).replace(SELF_BLOCK, '').trim();
           if (!text) continue;
           const hash = createHash('sha256').update(text).digest('hex');
           if (!prior || prior.hash !== hash) {
-            this.candidates.set(key, { hash, firstSeen: now, saved: false, signature });
+            this.candidates.set(key, { hash, firstSeen: now, saved: false, signature, seenIn: this.pass });
             continue;
           }
           prior.signature = signature;
@@ -85,7 +110,16 @@ export class MemoryFileWatcher {
         }
       }
     }
-    for (const key of this.candidates.keys()) if (!seen.has(key)) this.candidates.delete(key);
+    // A missing path is meaningful only after every root has been visited in full.
+    // Small roots can start a fresh walk on every poll while a larger root continues.
+    if (this.roots.every(root => this.completedRoots.has(root))) {
+      for (const [key, candidate] of this.candidates) {
+        if (candidate.seenIn !== this.pass) this.candidates.delete(key);
+      }
+      this.pass++;
+      this.closeWalks();
+      this.completedRoots.clear();
+    }
   }
 
   private readMarkdown(file: string, root: string): string {
@@ -121,21 +155,22 @@ export class MemoryFileWatcher {
     } finally { closeSync(fd); }
   }
 
-  private listMarkdown(root: string): string[] {
-    const result: string[] = [];
-    const visit = (directory: string, depth: number) => {
-      if (depth > 8 || result.length >= MAX_FILES_PER_ROOT) return;
-      let entries;
-      try { entries = readdirSync(directory, { withFileTypes: true }); } catch { return; }
-      for (const entry of entries) {
-        if (result.length >= MAX_FILES_PER_ROOT) break;
+  private *listMarkdown(directory: string, root: string, depth = 0): Generator<string> {
+    if (depth > 8) return;
+    let dir;
+    try {
+      if (lstatSync(directory).isSymbolicLink() || !isWithinMemoryRoot(realpathSync(directory), root)) return;
+      dir = opendirSync(directory);
+    } catch { return; }
+    try {
+      let entry;
+      while ((entry = dir.readSync()) !== null) {
         if (entry.isSymbolicLink() || entry.name.startsWith('.')) continue;
         const file = path.join(directory, entry.name);
-        if (entry.isDirectory()) visit(file, depth + 1);
-        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) result.push(file);
+        if (entry.isDirectory()) yield* this.listMarkdown(file, root, depth + 1);
+        else if (entry.isFile() && entry.name.toLowerCase().endsWith('.md')) yield file;
       }
-    };
-    visit(root, 0);
-    return result;
+    } catch { /* A watched directory may disappear mid-walk. */ }
+    finally { dir.closeSync(); }
   }
 }

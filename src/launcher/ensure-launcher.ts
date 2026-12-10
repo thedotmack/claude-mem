@@ -54,8 +54,10 @@
  *   is gone), one settings.json read for the skill selection (the install
  *   checks and the lock run only when a skill is or was disabled), one
  *   settings.json and one hooks.json read for the hooks module selection (the
- *   install checks run only when hooks.json must change), no Bun lookup and no
- *   PowerShell spawn.
+ *   install checks run only when hooks.json must change), no Bun lookup and —
+ *   unless this Windows version folder has not yet spent its one user-Path
+ *   repair with `claude-mem` nowhere on the session PATH
+ *   (WINDOWS_PATH_SELF_HEAL_MARKER, #6499) — no PowerShell spawn.
  * - Runs under plain `node`, so it imports only the light launcher modules,
  *   the installer's Bun discovery (tool-path.ts), the data-dir rule
  *   (data-dir.ts), Claude Code's install locations
@@ -71,6 +73,12 @@ import {
   HOOKS_MODULE_SELECTION_RESTART_NOTICE,
   hooksModuleSelectionFailureMessage,
 } from '../shared/hooks-module-selection.js';
+import {
+  applyConfiguredHooksLauncherSelection,
+  applyHooksLauncherSelection,
+  readLauncherMode,
+  recordLauncherFallback,
+} from '../shared/hooks-launcher-selection.js';
 import { spawnSync } from 'child_process';
 import { closeSync, existsSync, openSync, readFileSync, realpathSync, writeSync } from 'fs';
 import { dirname, join } from 'path';
@@ -110,6 +118,10 @@ const DEPENDENCY_SELF_HEAL_TIMEOUT_MS = 130_000;
 // removed, so a failing or hanging install blocks session start once, not on
 // every session, and two sessions starting together never run two installs.
 const DEPENDENCY_SELF_HEAL_MARKER = '.dependency-self-heal-attempted';
+// Created before the one Windows user-Path repair attempt a version folder
+// gets and never removed, so a failing repair delays the fix by one version,
+// not one session, and two sessions starting together never run two repairs.
+const WINDOWS_PATH_SELF_HEAL_MARKER = '.windows-path-self-heal-attempted';
 
 interface EnsureLauncherFailure {
   reason: string;
@@ -184,6 +196,12 @@ function launcherPathLookupFailure(ensureResult: LauncherEnsureResult): EnsureLa
         fix: RESTART_FIX,
       };
     }
+    if (ensureResult.pathSetupOutcome === 'already-on-user-path') {
+      return {
+        reason: `the launcher is at ${placedLauncherBinaryPath} and its directory is already on your user Path, but this Claude Code session started without it`,
+        fix: RESTART_FIX,
+      };
+    }
     if (ensureResult.pathSetupOutcome === 'rc-file-skipped') {
       return {
         reason: `the launcher was installed at ${placedLauncherBinaryPath}, and ${SKIP_SHELL_RC_ENV_VAR} stopped the installer from adding ${dirname(placedLauncherBinaryPath)} to your PATH`,
@@ -210,6 +228,8 @@ function ensureResultFailure(ensureResult: LauncherEnsureResult): EnsureLauncher
       return { reason: 'Bun was not found, so the claude-mem launcher could not be compiled', fix: REINSTALL_FIX };
     case 'foreign-binary-kept':
       return { reason: `${ensureResult.binaryPath} is not the claude-mem hook launcher and was left in place`, fix: REINSTALL_FIX };
+    case 'launcher-execution-blocked':
+      return { reason: `the compiled launcher at ${ensureResult.binaryPath} cannot run under this Windows app-control policy`, fix: 'Fix: restart Claude Code so its hooks run through Node.' };
     case 'already-current':
     case 'newer-protocol-kept':
     case 'installed':
@@ -251,6 +271,27 @@ function claimDependencySelfHealAttempt(pluginRoot: string): boolean {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'EEXIST') {
       writeStderrLine(`skipped the plugin dependency self-heal: could not create ${markerPath} (${error instanceof Error ? error.message : String(error)})`);
+    }
+    return false;
+  }
+}
+
+/**
+ * Claim this version folder's single Windows user-Path repair by creating the
+ * marker exclusively, the way claimDependencySelfHealAttempt bounds the
+ * dependency self-heal. False when an earlier or concurrent session already
+ * claimed it, or when the marker cannot be written (then the repair waits for
+ * the next version folder instead of spawning PowerShell on every session).
+ */
+function claimWindowsUserPathSelfHealAttempt(pluginRoot: string): boolean {
+  const markerPath = join(pluginRoot, WINDOWS_PATH_SELF_HEAL_MARKER);
+  try {
+    closeSync(openSync(markerPath, 'wx'));
+    return true;
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EEXIST') {
+      writeStderrLine(`skipped the Windows user Path self-heal: could not create ${markerPath} (${error instanceof Error ? error.message : String(error)})`);
     }
     return false;
   }
@@ -302,12 +343,33 @@ function missingDependenciesFailure(pluginRoot: string): EnsureLauncherFailure |
 function runEnsureLauncher(): EnsureLauncherFailure | null {
   const pluginRoot = process.env.CLAUDE_PLUGIN_ROOT;
   if (!pluginRoot) return { reason: 'CLAUDE_PLUGIN_ROOT is not set', fix: REINSTALL_FIX };
+  // The Node launcher is selected explicitly or after a blocked probe: do not
+  // compile and execute the unsigned launcher again on every session. The
+  // plugin-dependency self-heal still runs, because a marketplace update
+  // leaves the new version folder without node_modules in either mode.
+  if (readLauncherMode() === 'node') return missingDependenciesFailure(pluginRoot);
   const ensureResult = ensureLauncherOnPath({
     pluginRoot,
     resolveBunPath: findBunExecutablePath,
     logger: stderrLogger,
     invocationContext: 'session-start-self-heal',
+    claimWindowsUserPathSelfHealAttempt: () => claimWindowsUserPathSelfHealAttempt(pluginRoot),
   });
+  if (ensureResult.status === 'launcher-execution-blocked') {
+    // Smart App Control / WDAC refuses the locally compiled, unsigned .exe.
+    // Signed Node can run the same launcher bundle, so keep the hooks working
+    // without asking the person to weaken the policy.
+    recordLauncherFallback(`the compiled launcher at ${ensureResult.binaryPath} could not be executed`);
+    try {
+      applyHooksLauncherSelection(pluginRoot, 'node');
+    } catch (error: unknown) {
+      writeStderrLine(`could not switch the hooks to the Node launcher: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return missingDependenciesFailure(pluginRoot) ?? {
+      reason: `the compiled claude-mem launcher at ${ensureResult.binaryPath} cannot run on this Windows app-control policy`,
+      fix: 'Fix: restart Claude Code so its hooks run through the signed Node launcher.',
+    };
+  }
   return ensureResultFailure(ensureResult) ?? missingDependenciesFailure(pluginRoot);
 }
 
@@ -341,6 +403,23 @@ try {
   hooksModuleSelectionNotice = hooksModuleSelectionFailureMessage(error);
 }
 
+// A marketplace update also brings back the compiled-launcher hook entries.
+// Keep the installed hooks on the mode this machine can run; the fallback
+// marker is written when a Windows app-control policy refused the probe.
+let launcherSelectionNotice: string | null = null;
+try {
+  if (process.env.CLAUDE_PLUGIN_ROOT) {
+    const selection = applyConfiguredHooksLauncherSelection(process.env.CLAUDE_PLUGIN_ROOT);
+    if (selection.changed) {
+      launcherSelectionNotice = selection.mode === 'node'
+        ? 'claude-mem: hooks are configured to run through the Node launcher. Restart Claude Code to apply it.'
+        : 'claude-mem: hooks are configured to use the compiled launcher. Restart Claude Code to apply it.';
+    }
+  }
+} catch (error) {
+  launcherSelectionNotice = `claude-mem: could not apply the launcher selection: ${error instanceof Error ? error.message : String(error)}`;
+}
+
 let failure: EnsureLauncherFailure | null;
 try {
   failure = runEnsureLauncher();
@@ -361,6 +440,6 @@ try {
 }
 if (failure !== null) writeStderrLine(failure.reason);
 const systemMessage = autoUpdateNotice ?? (failure === null ? null : launcherFailureMessage(failure));
-const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice].filter(Boolean);
+const notices = [systemMessage, skillSelectionNotice, hooksModuleSelectionNotice, launcherSelectionNotice].filter(Boolean);
 if (notices.length) printUserVisibleSystemMessage(notices.join('\n'));
 process.exit(0);
