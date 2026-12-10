@@ -267,7 +267,6 @@ export const TITLE_ANSWER_SCHEMA: AnswerSchema = strictObject({
 
 /** The answer `record-focus` takes: every request placed by area id (or "other"), and areas proposed from Other.
  * sameAs is the model's judgment of which saved area (dismissed ones included) a proposal already is, or null.
- * Nullability is OpenAPI's `nullable` rather than a `type` array, which Gemini's `response_schema` rejects.
  * A request the model cannot decide goes in `ignored` with its reason and is recorded in Other
  * (validateFocusAnswer) — the focus counterpart of grouping's `ignored`. */
 export const FOCUS_ANSWER_SCHEMA: AnswerSchema = strictObject({
@@ -276,7 +275,7 @@ export const FOCUS_ANSWER_SCHEMA: AnswerSchema = strictObject({
     kind: { type: 'string', enum: [...PROPOSAL_KINDS] },
     name: { type: 'string' }, goal: { type: 'string' }, about: { type: 'string' },
     anchors: stringArray,
-    sameAs: { type: 'string', nullable: true },
+    sameAs: { type: ['string', 'null'] },
     evidence: { type: 'string' },
   }) },
   ignored: { type: 'array', items: strictObject({ anchor: { type: 'string' }, reason: { type: 'string' } }) },

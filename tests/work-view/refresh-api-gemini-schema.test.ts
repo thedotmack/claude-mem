@@ -24,22 +24,22 @@ const geminiGateway: ApiTarget = {
 };
 
 describe('the focus answer on a Gemini-backed OpenAI-compatible provider', () => {
-  it('describes a nullable sameAs without a type array, which response_schema rejects', () => {
-    const typeArrays: string[] = [];
-    const walk = (node: unknown, path: string) => {
-      if (!node || typeof node !== 'object') return;
-      const record = node as Record<string, unknown>;
-      if (Array.isArray(record.type)) typeArrays.push(path);
-      for (const [key, value] of Object.entries(record)) walk(value, `${path}.${key}`);
+  it('keeps sameAs a required string or null in the shared JSON Schema', () => {
+    const { properties: { proposals: { items } } } = FOCUS_ANSWER_SCHEMA as {
+      properties: { proposals: { items: { required: string[]; properties: { sameAs: unknown } } } };
     };
-    walk(FOCUS_ANSWER_SCHEMA, 'schema');
-    expect(typeArrays).toEqual([]);
-    expect((FOCUS_ANSWER_SCHEMA as any).properties.proposals.items.properties.sameAs)
-      .toEqual({ type: 'string', nullable: true });
+    expect(items.required).toContain('sameAs');
+    expect(items.properties.sameAs).toEqual({ type: ['string', 'null'] });
   });
 
   it('resends the focus question as json_object when the gateway rejects response_schema', async () => {
     const savedFetch = globalThis.fetch;
+    const answer = {
+      placements: [],
+      proposals: [{ kind: 'new', name: 'Release cards', goal: 'Ship the cards', about: 'Release prep',
+        anchors: ['request-1'], sameAs: null, evidence: 'The owner asked to ship the cards.' }],
+      ignored: [],
+    };
     const { calls } = fakeFetch([
       {
         status: 400,
@@ -50,13 +50,16 @@ describe('the focus answer on a Gemini-backed OpenAI-compatible provider', () =>
           },
         }),
       },
-      {},
+      { text: JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }) },
     ]);
     try {
-      await askApiTarget(geminiGateway, 'the focus question', { answerSchema: FOCUS_ANSWER_SCHEMA });
+      const actual = await askApiTarget(geminiGateway, 'the focus question', { answerSchema: FOCUS_ANSWER_SCHEMA });
       expect(calls).toHaveLength(2);
-      expect(calls[0].body.response_format).toEqual(expect.objectContaining({ type: 'json_schema' }));
+      expect(calls[0].body.response_format).toEqual({
+        type: 'json_schema', json_schema: { name: 'answer', schema: FOCUS_ANSWER_SCHEMA, strict: false },
+      });
       expect(calls[1].body.response_format).toEqual({ type: 'json_object' });
+      expect(JSON.parse(actual)).toEqual(answer);
     } finally {
       globalThis.fetch = savedFetch;
     }
