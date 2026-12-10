@@ -24,12 +24,13 @@ import { DEFAULT_API_AGENT_LIMITS, type ApiAgentLimits } from '../../shared/api-
 import { SettingsDefaultsManager, type SettingsDefaults } from '../../shared/SettingsDefaultsManager.js';
 import { logger } from '../../utils/logger.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
-import { FOCUS_BATCH, readGoals, readLedger, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
+import { FOCUS_BATCH, groupingInput, readGoals, readLedger, REFRESH_CLI_READ_COMMANDS, runCli, storyInput as buildStoryInput, subFocusAnswerCounts, TITLE_BATCH, validateFocusAnswer, validateGroupingAnswer, validateStory, validateSubFocusAnswer, trimStoryPreferences, validateTitleAnswer, type FocusInput, type FocusRequestRecord, type LedgerDatabase, type RefreshNeeds, type SubFocusAreaListing, type SubFocusInput } from './request-groups.mjs';
 import { OWNER_REFRESH_REASON } from './auto-refresh-worker.mjs';
 import { FOCUS_AUTO_PLACE_THRESHOLD, judgeFocusBatch, placesAlone, type FocusJudge, type FocusJudgement } from './focus-judge.mjs';
 import { isWithdrawnArea, OTHER_FOCUS_AREA_ID, ownerGoalsAreaRows, ownerGoalsSaveKey, PROPOSAL_KINDS, readFocusAreas, routerFocusRows, type FocusArea, type RouterFocusBody } from './my-focus.mjs';
 import { NAV_LABELS } from './nav-words.mjs';
 import { routeUndecided, type RequestJudge } from './request-judge.mjs';
+import type { RefreshReadRequest } from './refresh-needs-reader.mjs';
 import { RUNTIME_SKILLS } from '../../shared/runtime-skills.js';
 import { batchFailure, checkedGoalsQuoteBoundary, nextOwnerGoalsBatch, OWNER_GOALS_BATCH_BYTES, OWNER_GOALS_QUESTION_BYTES, ownerGoalsCheckpointPath, readOwnerGoalsCheckpoint, renderOwnerGoalsBatch, writeOwnerGoalsCheckpoint, type OwnerGoalsCheckpoint } from './owner-goals-batches.js';
 
@@ -302,6 +303,12 @@ export interface RefreshTaskOptions {
   /** The installed plugin folder holding skills/ and .mcp.json. */
   pluginRoot: string;
   openDatabase: () => LedgerDatabase & { close(): void };
+  /** Runs one of the job's reads in the worker's reader thread (refresh-needs-reader.mjs readRefreshOffThread, #7003):
+   * the read-only request-groups commands and the judge's grouping input walk the window's conversations, minutes on a
+   * multi-GiB database, and on the worker's event loop that walk took /api/health down. A reader that cannot start
+   * (REFRESH_NEEDS_SPAWN_FAILED) falls back to reading here for the rest of the run; any other failure fails the read.
+   * Writes stay on this thread. Null or absent: every read runs here, as before. */
+  readOffThread?: ((request: RefreshReadRequest) => Promise<any>) | null;
   /** Files each new conversation under the request it continues before the grouping agent sees it (Jev on
    * a CMEM Pro or OpenRouter install, request-judge.mjs). Null or absent: code links alone route, and the
    * agent decides the rest as before. */
@@ -497,6 +504,26 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       try { runCli(input === undefined ? argv : [...argv, writeInput(argv[0], input)], { dir: ledgerDir, database, now: now(), print: value => { output = value; }, localDeviceId, ...cliOptions }); }
       finally { database.close(); }
       return output;
+    };
+    /** Set when the reader thread could not start: the rest of this run reads here, warned once. */
+    let readerUnavailable = false;
+    /** One read in the reader thread when the worker wired one (options.readOffThread), else `readHere`. */
+    const offThread = async <T>(request: RefreshReadRequest, readHere: () => T): Promise<T> => {
+      if (options.readOffThread && !readerUnavailable) {
+        try { return await options.readOffThread(request); }
+        catch (error) {
+          if ((error as { code?: unknown })?.code !== 'REFRESH_NEEDS_SPAWN_FAILED') throw error;
+          readerUnavailable = true;
+          logger.warn('WORKER', 'Work view refresh reader unavailable; this refresh reads the database on the worker thread', { error: error instanceof Error ? error.message : String(error) });
+        }
+      }
+      return readHere();
+    };
+    /** A read-only request-groups command (REFRESH_CLI_READ_COMMANDS), off the worker's event loop when it can be. */
+    const readCli = (argv: string[]): Promise<any> => {
+      if (!REFRESH_CLI_READ_COMMANDS.includes(argv[0])) throw new Error(`readCli runs only read-only request-groups commands, not ${argv[0]}.`);
+      const readAt = now();
+      return offThread({ kind: 'cli', argv, now: readAt }, () => cli(argv, undefined, { now: readAt }));
     };
     /** record-focus: checked against the database, then written by the worker. The worker checks the whole answer before
      * its first write, so its refusal (a TypeError) is re-asked; any other failure is not, since a retry would not help. */
@@ -864,7 +891,11 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       const judgeStartedAt = new Date(now()).toISOString();
       const judgeDatabase = openDatabase();
       let routing: Awaited<ReturnType<typeof routeUndecided>>;
-      try { routing = await routeUndecided({ dir: ledgerDir, database: judgeDatabase, judge: options.judge ?? null, now: now(), days: 14, apply: true }); }
+      try {
+        routing = await routeUndecided({ dir: ledgerDir, database: judgeDatabase, judge: options.judge ?? null, now: now(), days: 14, apply: true,
+          readGroupingInput: request => offThread({ kind: 'grouping-input', ...request },
+            () => groupingInput(request.ledger, judgeDatabase, { sinceEpoch: request.sinceEpoch, limit: Infinity, skip: new Set(request.skip) })) });
+      }
       finally { judgeDatabase.close(); }
       if (routing.routed.length || routing.unplaced.length) steps.push({ step: 'judge', agent, startedAt: judgeStartedAt, finishedAt: new Date(now()).toISOString(), groups: routing.routed.length });
       if (routing.routed.length) done.push(`${routing.routed.length} new conversations judged (${routing.counts.joined} joined, ${routing.counts.suggested} suggested, ${routing.counts.new} new)`);
@@ -872,7 +903,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       // that root's open requests. Every batch is saved before the next is read, so a later batch
       // sees the requests an earlier one started.
       let grouped = 0, repairedDecisions = 0;
-      for (let input = cli(['grouping-input', '--days', '14']); input.conversations.length; input = cli(['grouping-input', '--days', '14'])) {
+      for (let input = await readCli(['grouping-input', '--days', '14']); input.conversations.length; input = await readCli(['grouping-input', '--days', '14'])) {
         await step('grouping', [
           requestProgress, '---', readOnly,
           // The batch is inline, with its keys named: on a file path alone Codex's light model sometimes
@@ -893,7 +924,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       }
       if (grouped) done.push(`${grouped} new conversations grouped${repairedDecisions ? ` (${repairedDecisions} decisions repaired after retry)` : ''}`);
 
-      const due: Array<{ groupId: string }> = cli(['pending', '--days', '14', '--limit', '1000000']).groups;
+      const due: Array<{ groupId: string }> = (await readCli(['pending', '--days', '14', '--limit', '1000000'])).groups;
       let reviewed = 0;
       const coercedReviewFields = new Set<string>(), droppedPreferences = new Set<string>();
       /** One batch of reviews. Like step(), but a refusal re-asks only for the groups that were refused.
@@ -1000,11 +1031,13 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       let nextDue = 0;
       /** A show read for a batch it did not fit; it opens the next batch. */
       let carried: any = null;
-      const nextReviewBatch = () => {
+      /** Cuts the next batch, or null when another lane took the last groups while this one waited. */
+      const cutReviewBatch = async () => {
+        if (!carried && nextDue >= due.length) return null;
         const showPath = writeInput('show', '');
         const batch: any[] = [];
         while (batch.length < maxBatch && (carried || nextDue < due.length)) {
-          const show = carried ?? cli(['show', due[nextDue++].groupId]);
+          const show = carried ?? await readCli(['show', due[nextDue++].groupId]);
           carried = null;
           if (batch.length && measuredQuestionBytes(showPath, JSON.stringify([...batch, show], null, 2), reviewQuestion(showPath)) > OWNER_GOALS_QUESTION_BYTES) { carried = show; break; }
           batch.push(show);
@@ -1014,12 +1047,21 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         if (bytes > OWNER_GOALS_QUESTION_BYTES) logger.warn('WORKER', 'A review question for one group exceeds the input budget; it is sent alone', { groupId: batch[0]?.groupId, bytes, budget: OWNER_GOALS_QUESTION_BYTES });
         return { batch, showPath };
       };
+      // A show is read off the event loop (#7003), so cutting a batch now waits. Batches are still cut one at a time and in
+      // order, so no other lane takes a group or the carried show while a cut waits.
+      let batchCutting: Promise<unknown> = Promise.resolve();
+      const nextReviewBatch = () => {
+        const cut = batchCutting.then(cutReviewBatch);
+        batchCutting = cut.catch(() => {});
+        return cut;
+      };
       const outcomes: PromiseSettledResult<void>[] = [];
       const lane = async () => {
         while (carried || nextDue < due.length) {
           outcomes.push(...await Promise.allSettled([(async () => {
-            const { batch, showPath } = nextReviewBatch();
-            await timed('review', () => reviewBatch(batch, showPath, languageRule()), { groups: batch.length });
+            const next = await nextReviewBatch();
+            if (!next) return;
+            await timed('review', () => reviewBatch(next.batch, next.showPath, languageRule()), { groups: next.batch.length });
           })()]));
         }
       };
@@ -1040,7 +1082,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       // reported after they have run.
       let namingError: unknown = null;
       try {
-        const owedTitles: FocusRequestRecord[] = cli(['title-input', '--limit', '1000000']).requests;
+        const owedTitles: FocusRequestRecord[] = (await readCli(['title-input', '--limit', '1000000'])).requests;
         let named = 0, unnamed = 0;
         for (let index = 0; index < owedTitles.length; index += TITLE_BATCH) {
           const input = { requests: owedTitles.slice(index, index + TITLE_BATCH) };
@@ -1071,7 +1113,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         // The focus judge (Jev) asks once per request per run: a request it judged stays judged when a later batch lists it again.
         const focusJudge = options.focusJudge ?? null, threshold = options.focusAutoPlaceThreshold === undefined ? FOCUS_AUTO_PLACE_THRESHOLD : options.focusAutoPlaceThreshold;
         const judged = new Map<string, FocusJudgement>(), placedAlone = new Set<string>();
-        for (let input: FocusInput = cli(['focus-input', '--limit', String(FOCUS_BATCH)]); input.requests.length; input = cli(['focus-input', '--limit', String(FOCUS_BATCH)])) {
+        for (let input: FocusInput = await readCli(['focus-input', '--limit', String(FOCUS_BATCH)]); input.requests.length; input = await readCli(['focus-input', '--limit', String(FOCUS_BATCH)])) {
           if (focusJudge) {
             const fresh = input.requests.filter(request => !judged.has(request.anchor));
             if (fresh.length) await timed('focus-judge', async () => {
@@ -1114,7 +1156,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
           const none = results.filter(result => result.focusAreaId === 'other').length, unjudged = results.length - picked - none;
           done.push(`${results.length} requests judged for focus (${picked} picked an area, ${none} none, ${unjudged} unjudged${placedAlone.size ? `, ${placedAlone.size} placed without the agent` : ''})`);
         }
-        const other = cli(['focus-input', '--other']);
+        const other = await readCli(['focus-input', '--other']);
         if (other.due) {
           const saved = await step('focus', sorting(
             `Do only section 4, step 3 (propose focus areas from Other) for the \`focus-input --other\` output (also saved in ${writeInput('focus-input-other', other)}):\n\n\`\`\`json\n${JSON.stringify(other, null, 2)}\n\`\`\`\n\nPlace nothing ("placements": []). Reply with only the JSON that \`record-focus --other\` takes ({"placements": [], "proposals": [...]}), proposing nothing when nothing qualifies.`,
@@ -1168,8 +1210,8 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
         /** New groups the retry dropped (their name or some of their requests refused), reported like the focus step's. */
         let droppedNewGroups = 0;
         const groupArea = async (focusAreaId: string) => {
-          const read = (): SubFocusInput => cli(['sub-focus-input', '--area', focusAreaId]);
-          let current = read();
+          const read = (): Promise<SubFocusInput> => readCli(['sub-focus-input', '--area', focusAreaId]);
+          let current = await read();
           // The requests this pass looks at: the first read's. A part re-reads the sub focuses an earlier part made, never
           // the set the pass is recorded on.
           const { passHash } = current;
@@ -1196,7 +1238,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
                 const counts = subFocusAnswerCounts(body);
                 totals.asked = true; totals.grouped += counts.grouped; totals.newSubFocuses += counts.newSubFocuses;
               } finally { questionBudget = null; }
-              if (rest.length) current = read();
+              if (rest.length) current = await read();
             }
             return totals;
           } catch (failure) {
@@ -1207,7 +1249,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
             throw failure;
           }
         };
-        const subFocusAreas: SubFocusAreaListing = cli(['sub-focus-input']);
+        const subFocusAreas: SubFocusAreaListing = await readCli(['sub-focus-input']);
         const askFailedAgain = reason === OWNER_REFRESH_REASON;
         const areaFailures: unknown[] = [];
         let areasAsked = 0, inSubFocuses = 0, newSubFocuses = 0;
@@ -1231,7 +1273,7 @@ export function buildRefreshTask(options: RefreshTaskOptions): AgentTask & {
       // A story written in parts takes several calls, so a review can move while it is being written. The story is
       // recorded as of this read, so a review that moves after it still counts as news for the next refresh.
       const storyReadAt = now();
-      const storyInput = cli(['story-input']);
+      const storyInput = await readCli(['story-input']);
       if (storyInput.reviews.length) {
         // One question held every moved review with no cap, so once enough reviews piled up the question
         // outgrew the model's window and every later refresh failed the same way (#6226). The reviews are
