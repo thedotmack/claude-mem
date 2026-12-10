@@ -7,6 +7,9 @@ import { logger } from '../../utils/logger.js';
 import { normalizePlatformSource } from '../../shared/platform-source.js';
 
 const MAX_FILE_BYTES = 64 * 1024;
+// scan() runs synchronously on the worker's event loop once per poll, so this
+// bounds the stat/read work each root adds to one poll. Unvisited files are
+// picked up on later polls, not dropped.
 const MAX_FILES_PER_ROOT_PER_POLL = 500;
 const SELF_BLOCK = /<!-- claude-mem-memory-instructions:start -->[\s\S]*?<!-- claude-mem-memory-instructions:end -->/g;
 
