@@ -4215,9 +4215,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // Offer numbers come from the public offer endpoint. A failure here still
   // finishes install: the sentence says the terms could not be loaded.
   const { fetchPublicCloudSyncOffer, renderSetupSummary, setupSummaryEvent, readAgentPairing } = await import('../install/agent-cloud-sync.js');
-  const { loadMemoryBriefing } = await import('../install/memory-briefing.js');
+  const { formatMemoryBriefing, loadMemoryBriefing } = await import('../install/memory-briefing.js');
   const cloudSyncOffer = options.update || cloudSyncConfigured ? null : await fetchPublicCloudSyncOffer();
-  const briefing = options.update ? '' : await loadMemoryBriefing(workerBaseUrl);
+  // A worker that was not started has nothing to read. Skip the request so an
+  // install that must not touch the network still prints an empty briefing.
+  const briefing = options.update ? '' : autoStartSkipped ? formatMemoryBriefing(null) : await loadMemoryBriefing(workerBaseUrl);
   const setupSummary = options.update ? '' : renderSetupSummary(cloudSyncOffer, cloudSyncConfigured);
   const nextSteps = options.update ? [nextStepsHeadline] : [
     nextStepsHeadline,
