@@ -1,5 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { WorkStateSource } from './data-source.mjs';
+import { refreshNeeds } from './request-groups.mjs';
 import { boundedDurationMs, type WorkViewReaderMessage, type WorkViewReadResponse, type WorkViewReadStarted } from './WorkViewReadProtocol.js';
 import { readHistoricalSyncScope } from '../sync/read-history-scope.js';
 import { Database } from 'bun:sqlite';
@@ -63,6 +64,20 @@ if (workerData.kind === 'shared-work-sync') {
     let count: number | null = null;
     try { count = readHistoricalSyncScope(workerData.databasePath); } catch { /* Scope is unknown on read failure. */ }
     parentPort!.postMessage(count);
+  });
+} else if (workerData.kind === 'refresh-needs') {
+  // The My Work auto-refresh's readNeeds (#7003): refreshNeeds walks most of a large database, so it runs in this
+  // dedicated instance — never on the HTTP event loop and never in the projection reader's queue, where a
+  // multi-minute read would sit ahead of every requested snapshot.
+  const db = new Database(workerData.databasePath, { readonly: true, create: false });
+  db.exec('PRAGMA busy_timeout = 1500');
+  parentPort.on('message', (request: { now: number | null; localDeviceId: string }) => {
+    try {
+      const result = refreshNeeds({ dir: workerData.dir, database: db, now: request.now ?? Date.now(), localDeviceId: request.localDeviceId });
+      parentPort!.postMessage({ ok: true, result });
+    } catch (error) {
+      parentPort!.postMessage({ ok: false, error: error instanceof Error ? error.message : String(error) });
+    }
   });
 } else {
   const source = new WorkStateSource(workerData);
