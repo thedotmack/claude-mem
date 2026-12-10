@@ -521,7 +521,8 @@ Smart App Control refuses unsigned programs.
 records it, switches the installed hooks to run the same launcher through Node (which is signed),
 and asks you to restart Claude Code. Restart once; after that, hooks run through Node and
 `npx claude-mem doctor` shows the **Hook launcher** row as `ok`. The first session may show the
-block notice one more time.
+block notice one more time. This also covers a launcher placed before Smart App Control started
+enforcing: session start removes the blocked `claude-mem.exe` and switches to Node the same way.
 
 To go back to the compiled launcher later (for example after turning Smart App Control off), set
 `CLAUDE_MEM_LAUNCHER` to `compiled` in `~/.claude-mem/settings.json` and restart Claude Code. See
