@@ -174,7 +174,7 @@ describe('non-interactive install flags', () => {
     expect(events.some(event => event.event === 'pairing' && event.user_code === userCode && String(event.authorization_url).startsWith('https://cmem.ai/login'))).toBe(true);
     expect(events.some(event => event.event === 'email' && event.status === 'code_sent')).toBe(true);
     expect(events.some(event => event.event === 'briefing' && String(event.text).includes('Ship the terminal signup'))).toBe(true);
-    expect(events.some(event => event.event === 'setup_summary' && event.cloud_sync?.status === 'off' && event.cloud_sync?.display === '$12/month' && event.cloud_sync?.trial_days === 30)).toBe(true);
+    expect(events.some(event => event.event === 'setup_summary' && event.cloud_sync?.status === 'off' && event.cloud_sync?.display === '$12/month' && event.cloud_sync?.trial_days === 30 && event.cloud_sync?.card_required === false && event.cloud_sync?.ends_automatically === true)).toBe(true);
     expect(events.some(event => event.event === 'install_finished')).toBe(true);
   });
 });

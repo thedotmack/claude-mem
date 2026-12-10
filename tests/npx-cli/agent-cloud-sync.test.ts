@@ -222,7 +222,8 @@ it('omits price and trial length when the offer did not load', async () => {
     return jsonResponse(200, offer);
   });
   const text = renderSetupSummary(loaded, false);
-  expect(text).toContain('Free 30 days, no card, then $12/month, cancel anytime.');
+  expect(text).toContain('Free for 30 days, no card. The trial ends on its own unless they choose to continue at $12/month.');
+  expect(text).not.toContain('cancel anytime');
   expect(text).toContain('across their machines');
   expect(text).not.toContain('Claude, ChatGPT, Cursor');
   expect(text).not.toContain('For AI agents');

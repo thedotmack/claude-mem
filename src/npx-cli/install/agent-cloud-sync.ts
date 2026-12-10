@@ -449,7 +449,7 @@ export function renderSetupSummary(offer: PublicCloudSyncOffer | null, cloudSync
     return lines.join('\n');
   }
   const detail = offer
-    ? `Free ${offer.trialDays} days, no card, then ${offer.display}, cancel anytime.`
+    ? `Free for ${offer.trialDays} days, no card. The trial ends on its own unless they choose to continue at ${offer.display}.`
     : 'Terms could not be loaded, so this installer is not stating a price or a trial length.';
   lines.push(
     '  Cloud Sync       off. One choice for the user: keep memory local, or sync',
@@ -474,6 +474,7 @@ export function setupSummaryEvent(offer: PublicCloudSyncOffer | null, cloudSyncO
       trial_days: offer.trialDays,
       display: offer.display,
       card_required: false,
+      ends_automatically: true,
       commands,
     },
   };
