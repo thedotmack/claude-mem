@@ -185,33 +185,42 @@ function sleepSync(milliseconds: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
 
+/** Runs one `--version` probe, so tests can stand in for the OS's verdict. */
+export type LauncherVersionProbeRunner = (binaryPath: string, timeoutMs?: number) => LauncherVersionProbe;
+
 /**
  * Probes a just-compiled launcher. On Windows, antivirus can hold a new .exe
  * open while it scans it, so the first launch fails to start; that case gets
  * one retry after a pause.
  */
-function probeCompiledLauncher(binaryPath: string, platform: NodeJS.Platform): LauncherVersionProbe {
+function probeCompiledLauncher(
+  binaryPath: string,
+  platform: NodeJS.Platform,
+  probeLauncher: LauncherVersionProbeRunner,
+): LauncherVersionProbe {
   const timeoutMs = platform === 'win32' ? WINDOWS_LAUNCHER_VERSION_PROBE_TIMEOUT_MS : LAUNCHER_VERSION_PROBE_TIMEOUT_MS;
-  const firstProbe = probeLauncherVersion(binaryPath, timeoutMs);
+  const firstProbe = probeLauncher(binaryPath, timeoutMs);
   if (platform !== 'win32' || !firstProbe.failedToStart) return firstProbe;
   sleepSync(WINDOWS_COMPILED_PROBE_RETRY_DELAY_MS);
-  return probeLauncherVersion(binaryPath, timeoutMs);
+  return probeLauncher(binaryPath, timeoutMs);
 }
 
 /**
  * Windows reports an App Control block as a spawn failure (`could not start`)
  * or as the process exiting with an NTSTATUS code in formatExitStatus's
- * `exited <decimal> (0x<hex>)` shape: STATUS_ACCESS_DENIED (0xC0000022) or
+ * `exited <decimal> (0x<hex>)` shape: STATUS_ACCESS_DENIED (0xC0000022),
  * STATUS_INVALID_IMAGE_HASH (0xC0000428, Code Integrity refusing an unsigned
- * image). Anything else, including a crash such as STATUS_DLL_INIT_FAILED,
- * stays a launcher failure: the fallback marker is permanent, so a one-off
- * failure must not pin the machine to Node.
+ * image), or STATUS_IMAGE_CERT_EXPIRED / STATUS_IMAGE_CERT_REVOKED
+ * (0xC0000605 / 0xC0000606). The decimal may be signed when the runtime
+ * reports the status as an int32. Anything else, including a crash such as
+ * STATUS_DLL_INIT_FAILED, stays a launcher failure: the fallback marker is
+ * permanent, so a one-off failure must not pin the machine to Node.
  */
-const WINDOWS_EXECUTION_BLOCK_FAILURE = /^(could not start\b|exited \d+ \(0x(C0000022|C0000428)\)(:|$))/i;
+const WINDOWS_EXECUTION_BLOCK_FAILURE = /^(could not start\b|exited -?\d+ \(0x(C0000022|C0000428|C0000605|C0000606)\)(:|$))/i;
 
 /**
- * True when the just-compiled launcher could not be executed at all, rather
- * than answering with the wrong protocol. A compiled launcher that the OS or
+ * True when the launcher could not be executed at all, rather than answering
+ * with the wrong protocol. A compiled launcher that the OS or
  * an App Control policy refuses to start is exactly the case a Node fallback
  * can serve, so the installer hands the decision to the caller instead of
  * failing the whole install. `failedToStart` also covers a plain permission
@@ -739,7 +748,8 @@ type ExistingLauncherBinary =
   | { kind: 'dangling-symlink' }
   | { kind: 'foreign'; reason: string }
   | { kind: 'launcher'; protocol: number }
-  | { kind: 'killed-launcher'; signal: NodeJS.Signals };
+  | { kind: 'killed-launcher'; signal: NodeJS.Signals }
+  | { kind: 'blocked-launcher'; failure: string };
 
 /**
  * The strings that `bun build --compile` embeds from claude-mem-launcher.ts:
@@ -795,21 +805,32 @@ export function launcherFileEmbedsBundle(filePath: string): boolean {
  * What sits at the launcher path. A symlink, or anything whose `--version` is
  * not a bare integer, is someone else's `claude-mem` (e.g. the npm CLI) and is
  * never overwritten. A dangling symlink (an old plugin-cache link whose target
- * is gone) is dead weight and may be replaced. The exception is a file that
- * embeds the launcher bundle and whose probe was killed by a signal: macOS 27
- * SIGKILLs a launcher whose code signature it rejects (#5247), and that copy is
- * ours to rebuild.
+ * is gone) is dead weight and may be replaced. Two exceptions are files that
+ * embed the launcher bundle, so they are ours:
+ * - a probe killed by a signal: macOS 27 SIGKILLs a launcher whose code
+ *   signature it rejects (#5247), and that copy is rebuilt;
+ * - on Windows, a probe that Smart App Control / WDAC refused
+ *   (isLauncherExecutionBlock): a launcher placed before the policy started
+ *   enforcing is blocked on every hook exec (#5451), and that copy can never
+ *   run under the policy, so the caller switches the hooks to Node (#7060).
  */
-function inspectExistingLauncherBinary(binaryPath: string): ExistingLauncherBinary {
+export function inspectExistingLauncherBinary(
+  binaryPath: string,
+  platform: NodeJS.Platform,
+  probeLauncher: LauncherVersionProbeRunner = probeLauncherVersion,
+): ExistingLauncherBinary {
   const linkStats = lstatSync(binaryPath, { throwIfNoEntry: false });
   if (!linkStats) return { kind: 'absent' };
   if (linkStats.isSymbolicLink()) {
     return existsSync(binaryPath) ? { kind: 'foreign', reason: 'it is a symlink' } : { kind: 'dangling-symlink' };
   }
-  const versionProbe = probeLauncherVersion(binaryPath);
+  const versionProbe = probeLauncher(binaryPath);
   if (versionProbe.protocol !== null) return { kind: 'launcher', protocol: versionProbe.protocol };
   if (versionProbe.signal !== null && launcherFileEmbedsBundle(binaryPath)) {
     return { kind: 'killed-launcher', signal: versionProbe.signal };
+  }
+  if (platform === 'win32' && isLauncherExecutionBlock(platform, versionProbe) && launcherFileEmbedsBundle(binaryPath)) {
+    return { kind: 'blocked-launcher', failure: versionProbe.failure ?? 'the start was refused' };
   }
   return { kind: 'foreign', reason: `--version ${versionProbe.failure}` };
 }
@@ -943,7 +964,9 @@ function moveCompiledLauncherIntoPlace(
  * LauncherEnsureInvocationContext) nothing is compiled, but the cheap PATH
  * step still runs. `resolveBunPath` runs only when a compile is needed.
  * A foreign `claude-mem` at the launcher path is never replaced; a launcher of
- * ours that a signal killed on exec is rebuilt (#5247).
+ * ours that a signal killed on exec is rebuilt (#5247), and one a Windows
+ * app-control policy refuses is removed and reported as
+ * `launcher-execution-blocked`, the same as a refused fresh compile (#7060).
  * Throws on a missing bundle, a Bun older than 1.2.16 (#4933), a Windows Bun
  * path with no ASCII form (#5038), a failed compile or an unusable result,
  * and on macOS when signing fails while an older launcher of ours still runs
@@ -968,8 +991,11 @@ export function ensureLauncherOnPath(options: {
    */
   claimWindowsUserPathSelfHealAttempt?: () => boolean;
   placementFileOperations?: LauncherPlacementFileOperations;
+  /** Stands in for the `--version` probes of the existing and the compiled binary. */
+  probeLauncher?: LauncherVersionProbeRunner;
 }): LauncherEnsureResult {
   const { logger, invocationContext } = options;
+  const probeLauncher = options.probeLauncher ?? probeLauncherVersion;
   const host = options.host ?? currentLauncherHostEnvironment();
   const platformPath = pathModuleFor(host.platform);
   const binDirectory = resolveLauncherBinDirectory(host);
@@ -992,10 +1018,26 @@ export function ensureLauncherOnPath(options: {
     return ensureDirectoryOnWindowsUserPath({ directory: binDirectory, logger, host, runPowerShell: options.runPowerShell });
   };
 
-  const existingBinary = inspectExistingLauncherBinary(binaryPath);
+  const existingBinary = inspectExistingLauncherBinary(binaryPath, host.platform, probeLauncher);
   if (existingBinary.kind === 'foreign') {
     logger.warn(`${binaryPath} exists and is not the claude-mem hook launcher (${existingBinary.reason}); not replacing`);
     return { status: 'foreign-binary-kept', binaryPath, pathSetupOutcome: null };
+  }
+  if (existingBinary.kind === 'blocked-launcher') {
+    // Our launcher, placed before Smart App Control / WDAC started enforcing
+    // (#5451). It can never run under the policy, and left in place every
+    // `claude-mem` exec keeps raising a Windows Security notice, so it is
+    // removed. Recompiling would only build another blocked copy; the caller
+    // switches the hooks to the signed Node launcher instead.
+    logger.warn(`${binaryPath} is the claude-mem launcher, but it cannot be executed (--version ${existingBinary.failure}); Windows App Control may be blocking the unsigned launcher, so it is being removed`);
+    try {
+      rmSync(binaryPath, { force: true });
+    } catch (removalError: unknown) {
+      // [ANTI-PATTERN IGNORED]: the Node fallback works whether or not the
+      // blocked copy is gone; the warning names the file to delete by hand.
+      logger.warn(`Could not remove ${binaryPath}: ${removalError instanceof Error ? removalError.message : String(removalError)}`);
+    }
+    return { status: 'launcher-execution-blocked', binaryPath, pathSetupOutcome: null };
   }
   if (existingBinary.kind === 'killed-launcher') {
     // The file is our launcher, but the OS killed it before it could answer
@@ -1071,7 +1113,7 @@ export function ensureLauncherOnPath(options: {
     }
     // Verified before the move: after it, a concurrent session may already
     // have renamed its own build over the target.
-    const compiledProbe = probeCompiledLauncher(temporaryOutfilePath, host.platform);
+    const compiledProbe = probeCompiledLauncher(temporaryOutfilePath, host.platform, probeLauncher);
     if (compiledProbe.protocol !== LAUNCHER_PROTOCOL) {
       if (isLauncherExecutionBlock(host.platform, compiledProbe)) {
         // Windows Smart App Control / WDAC (and some antivirus sandboxes)
