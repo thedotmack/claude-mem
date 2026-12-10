@@ -118,6 +118,8 @@ export interface ObserverQuotaCooldown {
   servingProvider?: string;
   /** 'claude' only: the credential that is held ('api-key' | 'subscription'), when one is. */
   auth?: string;
+  /** 'claude' only: non-reversible identity of the credential that armed the hold. */
+  credentialKey?: string;
   /** Facts recorded when the hold was booked, independent of its log message. */
   reason?: ObserverQuotaReason;
   /** Worker-resolved roles and names; absent in ledgers written by older builds. */
@@ -144,6 +146,8 @@ export interface ObserverQuotaNoticeHold {
   role: 'main' | 'backup';
   until: number;
   auth?: string;
+  /** 'claude' only: non-reversible identity of the credential the hold pauses. */
+  credentialKey?: string;
   reason?: ObserverQuotaReason;
 }
 
@@ -340,6 +344,7 @@ export function recordObserverQuotaCooldown(
         ...(cooldown.message ? { message: scrubErrorMessage(cooldown.message) } : {}),
         ...(cooldown.servingProvider ? { servingProvider: cooldown.servingProvider } : {}),
         ...(cooldown.auth ? { auth: cooldown.auth } : {}),
+        ...(cooldown.credentialKey ? { credentialKey: cooldown.credentialKey } : {}),
         ...(cooldown.reason ? { reason: cooldown.reason } : {}),
         ...(cooldown.notice ? { notice: cooldown.notice } : {}),
       },

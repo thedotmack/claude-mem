@@ -50,6 +50,44 @@ export function resolveConfigDirProfileKey(): string {
   return credentialProfileKey(resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR));
 }
 
+/**
+ * Non-reversible identity of the credential the next Claude spawn would bill.
+ * The config-dir profile alone cannot tell a subscription login from an API
+ * key, nor two keys in ~/.claude-mem/.env apart, so a quota breaker armed on
+ * one credential must also be scoped by this. The same 8-hex sha256 prefix as
+ * credentialProfileKey keeps the secret out of quota-cooldown.json and
+ * /api/health.
+ */
+export interface ClaudeCredentialIdentity {
+  /** The primary credential a normal Claude run bills. */
+  key: string;
+  /** The configured quota-fallback credential (ANTHROPIC_FALLBACK_API_KEY), when set. */
+  fallbackKey: string | null;
+}
+
+function fingerprintCredential(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 8);
+}
+
+export function resolveClaudeCredentialIdentity(): ClaudeCredentialIdentity {
+  const env = loadClaudeMemEnv();
+  const apiKey = env.ANTHROPIC_API_KEY?.trim();
+  const authToken = env.ANTHROPIC_AUTH_TOKEN?.trim();
+  const baseUrl = env.ANTHROPIC_BASE_URL?.trim();
+  const fallbackKey = env.ANTHROPIC_FALLBACK_API_KEY?.trim();
+  const oauthToken = env.CLAUDE_CODE_OAUTH_TOKEN?.trim();
+  let key: string;
+  if (apiKey) key = `api-key#${fingerprintCredential(apiKey)}`;
+  else if (authToken) key = `auth-token#${fingerprintCredential(authToken)}`;
+  else if (baseUrl) key = `gateway#${fingerprintCredential(`${baseUrl}\0${authToken ?? ''}`)}`;
+  else if (oauthToken) key = `subscription#${fingerprintCredential(oauthToken)}`;
+  else key = 'subscription';
+  return {
+    key,
+    fallbackKey: fallbackKey ? `api-key#${fingerprintCredential(fallbackKey)}` : null,
+  };
+}
+
 /** The quota key for a session-scoped observer account (null = default profile). */
 export function resolveSessionConfigDirProfileKey(configDir: string | null): string {
   return credentialProfileKey(resolveSessionClaudeCredentialProfile(configDir));

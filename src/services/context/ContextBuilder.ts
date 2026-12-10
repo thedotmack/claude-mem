@@ -333,6 +333,8 @@ export function observerHealthWarning(forHuman: boolean = false): string {
         profile: hold.profile ?? mirrored.profile,
         accountScoped: hold.accountScoped ?? mirrored.accountScoped,
         scope: hold.scope ?? mirrored.scope,
+        auth: hold.auth ?? mirrored.auth,
+        credentialKey: hold.credentialKey ?? mirrored.credentialKey,
       })) } }
     : mirrored;
   let notice: string | null = null;
