@@ -36,7 +36,8 @@ function resolveConfigDirProfileLabel(): string {
  * basename plus the 8-hex sha256 suffix Claude Code gives that profile's
  * keychain entry (see deriveMacKeychainServiceName). Two dirs that share a
  * basename stay apart, and no path (or username) reaches /api/health or
- * quota-cooldown.json.
+ * quota-cooldown.json. The quota key composes this with the credential the
+ * spawn bills (resolveClaudeCredentialIdentity) — see profileKeyWithCredential.
  */
 export function credentialProfileKey(profile: ClaudeCredentialProfile): string {
   if (!profile.explicitConfigDir) return 'default';
@@ -44,15 +45,60 @@ export function credentialProfileKey(profile: ClaudeCredentialProfile): string {
   return `${basename(profile.configDir)}#${suffix}`;
 }
 
+/**
+ * A non-reversible identity tag for a credential value: the same 8-hex sha256
+ * truncation credentialProfileKey uses for config dirs, so quota state can
+ * tell two API keys (or auth tokens) apart without any secret reaching
+ * quota-cooldown.json or /api/health.
+ */
+function credentialFingerprint(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 8);
+}
+
+/**
+ * The credential (within a config-dir profile) the next Claude spawn bills:
+ *   - 'api-key#<8hex>' — ANTHROPIC_API_KEY from ~/.claude-mem/.env, keyed by
+ *     the hash above so rotating the key changes the identity;
+ *   - 'auth-token#<8hex>' — ANTHROPIC_AUTH_TOKEN from ~/.claude-mem/.env;
+ *   - 'gateway' — ANTHROPIC_BASE_URL (the endpoint, not a Claude credential,
+ *     carries the account);
+ *   - 'subscription' — the Claude Code login (keychain entry or a long-lived
+ *     CLAUDE_CODE_OAUTH_TOKEN; both bill the same login).
+ *
+ * The precedence mirrors observerCredentialOf (ClaudeProvider) over the env a
+ * spawn is built from, read from the same ~/.claude-mem/.env buildIsolatedEnv
+ * injects. Quota state keys this identity (#7059): the .env file is re-read on
+ * every spawn, so a breaker armed by one credential must not withhold requests
+ * from another — switching subscription↔API key, or rotating the key, drops it
+ * at the next admission exactly as switching CLAUDE_MEM_CLAUDE_CONFIG_DIR does
+ * (#4271).
+ */
+export function resolveClaudeCredentialIdentity(): string {
+  const env = loadClaudeMemEnv();
+  if (env.ANTHROPIC_API_KEY) return `api-key#${credentialFingerprint(env.ANTHROPIC_API_KEY)}`;
+  if (env.ANTHROPIC_AUTH_TOKEN) return `auth-token#${credentialFingerprint(env.ANTHROPIC_AUTH_TOKEN)}`;
+  if (env.ANTHROPIC_BASE_URL) return 'gateway';
+  return 'subscription';
+}
+
+/** The config-dir identity plus the credential billing it: one account per quota key (#7059). */
+function profileKeyWithCredential(configDirKey: string): string {
+  return `${configDirKey}@${resolveClaudeCredentialIdentity()}`;
+}
+
 /** The quota key for the credential the next Claude spawn will use. */
 export function resolveConfigDirProfileKey(): string {
   const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
-  return credentialProfileKey(resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR));
+  return profileKeyWithCredential(credentialProfileKey(resolveClaudeCredentialProfile(settings.CLAUDE_MEM_CLAUDE_CONFIG_DIR)));
 }
 
-/** The quota key for a session-scoped observer account (null = default profile). */
+/**
+ * The quota key for a session-scoped observer account (null = default
+ * profile). The config dir is the session's own; the ~/.claude-mem/.env
+ * credential stays worker-wide, so it is part of this key too.
+ */
 export function resolveSessionConfigDirProfileKey(configDir: string | null): string {
-  return credentialProfileKey(resolveSessionClaudeCredentialProfile(configDir));
+  return profileKeyWithCredential(credentialProfileKey(resolveSessionClaudeCredentialProfile(configDir)));
 }
 
 // Resolved lazily so tests (and any rare runtime path-overrides) can target a

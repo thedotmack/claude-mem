@@ -231,7 +231,10 @@ describe('#4689 — transcript-only CLAUDE_CONFIG_DIR for the SDK child', () => 
   it('keeps the quota/profile key on the default credential identity while transcripts are redirected', () => {
     stubSettingsFile({ CLAUDE_MEM_CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: TRANSCRIPT_DIR });
 
-    expect(resolveConfigDirProfileKey()).toBe('default');
+    // Default config-dir profile (@default) billing the subscription login
+    // (the stubbed .env path holds nothing): the transcript-only setting
+    // moves neither.
+    expect(resolveConfigDirProfileKey()).toBe('default@subscription');
   });
 
   it('does not let the transcript-only dir shadow a deleted child CLAUDE_CONFIG_DIR when the credential profile is explicit via process.env', () => {

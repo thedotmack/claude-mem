@@ -64,6 +64,11 @@ function setFallbackKey(): void {
   writeFileSync(join(tempDir, '.env'), 'ANTHROPIC_FALLBACK_API_KEY=sk-ant-fallback\n', { mode: 0o600 });
 }
 
+/** The primary credential is an ANTHROPIC_API_KEY: put it in the .env the spawn env is built from. */
+function setPrimaryKey(key: string = 'sk-ant-primary'): void {
+  writeFileSync(join(tempDir, '.env'), `ANTHROPIC_API_KEY=${key}\n`, { mode: 0o600 });
+}
+
 function setUp(): void {
   savedEnv = {};
   for (const key of ENV_KEYS) {
@@ -200,6 +205,7 @@ describe('Claude credential fallback: admission', () => {
 
   it("runs on the subscription login while the API key's breaker holds", async () => {
     signIn();
+    setPrimaryKey();
     recordQuotaExhausted('claude', SPENT_KEY, undefined, undefined, undefined, 'api-key');
 
     expect(await startOnce(makeSession())).toEqual(['subscription']);
@@ -216,8 +222,36 @@ describe('Claude credential fallback: admission', () => {
     expect(getQuotaCooldown('claude')?.auth).toBe('subscription');
   });
 
+  it("drops the spent key's breaker when the key is rotated, and probes the new key (#7059)", async () => {
+    setPrimaryKey('sk-ant-spent');
+    recordQuotaExhausted('claude', SPENT_KEY, undefined, undefined, undefined, 'api-key');
+    setPrimaryKey('sk-ant-rotated');
+
+    expect(await startOnce(makeSession())).toEqual([null]);
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it("drops the spent key's breaker when the primary moves back to the login (#7059)", async () => {
+    setPrimaryKey();
+    recordQuotaExhausted('claude', SPENT_KEY, undefined, undefined, undefined, 'api-key');
+    rmSync(join(tempDir, '.env'));
+
+    expect(await startOnce(makeSession())).toEqual([null]);
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it("drops the login's breaker when an API key takes over as the primary (#7059)", async () => {
+    signIn();
+    recordQuotaExhausted('claude', SPENT_LOGIN, undefined, undefined, undefined, 'subscription');
+    setPrimaryKey();
+
+    expect(await startOnce(makeSession())).toEqual([null]);
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
   it('goes back to the primary once its window elapses, taking the probe without the override', async () => {
     signIn();
+    setPrimaryKey();
     recordQuotaExhausted('claude', SPENT_KEY, undefined, Date.now() - QUOTA_EXHAUSTED_RECHECK_COOLDOWN_MS - 1, undefined, 'api-key');
     const session = makeSession();
     session.claudeAuthOverride = 'subscription';
@@ -227,8 +261,8 @@ describe('Claude credential fallback: admission', () => {
   });
 
   it.each([
-    ['the setting is off', () => { process.env.CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD = ''; signIn(); }, 'api-key'],
-    ['there is no Claude Code login', () => {}, 'api-key'],
+    ['the setting is off', () => { process.env.CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD = ''; signIn(); setPrimaryKey(); }, 'api-key'],
+    ['there is no Claude Code login', () => { setPrimaryKey(); }, 'api-key'],
     ['the breaker was not armed by the primary credential', () => { signIn(); }, undefined],
     ['the setting names the held credential itself', () => { signIn(); }, 'subscription'],
     ['there is no fallback API key', () => { process.env.CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD = 'api-key'; }, 'subscription'],
@@ -270,7 +304,7 @@ describe('Claude credential fallback: order and booking', () => {
     ['api-key', 'auth:auth_invalid'],
   ] as const)('discards the work of a refused %s fallback (%s) and probes the primary with fresh work', async (target, reason) => {
     process.env.CLAUDE_MEM_QUOTA_FALLBACK_AUTH_METHOD = target;
-    if (target === 'subscription') signIn();
+    if (target === 'subscription') { signIn(); setPrimaryKey(); }
     else setFallbackKey();
     recordQuotaExhausted('claude', SPENT_KEY, undefined, undefined, undefined,
       target === 'subscription' ? 'api-key' : 'subscription');
@@ -321,6 +355,7 @@ describe('Claude credential fallback: order and booking', () => {
 
   it('tries the other credential before the provider fallback, and the provider fallback once both are held', () => {
     signIn();
+    setPrimaryKey();
     process.env.CLAUDE_MEM_QUOTA_FALLBACK_PROVIDER = 'gemini';
     process.env.CLAUDE_MEM_GEMINI_API_KEY = 'gemini-key';
     recordQuotaExhausted('claude', SPENT_KEY, undefined, undefined, undefined, 'api-key');
@@ -409,6 +444,7 @@ describe('Claude credential fallback: readiness', () => {
 
   it('counts a headless login (CLAUDE_CODE_OAUTH_TOKEN, no login files) as a subscription that can stand in', () => {
     process.env.CLAUDE_CODE_OAUTH_TOKEN = 'oauth-from-env';
+    setPrimaryKey();
     recordQuotaExhausted('claude', SPENT_KEY, undefined, undefined, undefined, 'api-key');
     expect(claudeQuotaStandIn()).toBe('subscription');
   });
@@ -429,6 +465,7 @@ describe('Claude credential fallback: a running stand-in hands back to the prima
   /** A stand-in run on the subscription login, one batch answered, one more queued. */
   async function standInBetweenBatches(sessionDbId: number) {
     signIn();
+    setPrimaryKey();
     recordQuotaExhausted('claude', SPENT_KEY, undefined, undefined, undefined, 'api-key');
     const sm = makeSessionManager();
     const session = sm.initializeSession(sessionDbId, 'prompt', 1);

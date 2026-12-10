@@ -26,7 +26,7 @@ import {
   type ObserverHealthState,
 } from '../src/shared/observer-health.ts';
 import { QUOTA_EXHAUSTED_RECHECK_COOLDOWN_MS } from '../src/shared/quota-cooldown.ts';
-import { credentialProfileKey } from '../src/shared/EnvManager.ts';
+import { credentialProfileKey, resolveClaudeCredentialIdentity } from '../src/shared/EnvManager.ts';
 import { QUOTA_NOTICE_CASES, QUOTA_NOTICE_MODEL_LINE, QUOTA_NOTICE_NOW, QUOTA_NOTICE_TIME_ZONE } from './fixtures/quota-notice-states.ts';
 
 const repoRoot = process.cwd();
@@ -1135,8 +1135,8 @@ describe('ContextBuilder observer-health injection', () => {
     return JSON.parse(new TextDecoder().decode(result.stdout).trim());
   }
 
-  /** The Claude account the child bills: its CLAUDE_CONFIG_DIR is the data dir. */
-  const childProfile = () => credentialProfileKey({ configDir: dataDir, explicitConfigDir: true });
+  /** The Claude account the child bills: its CLAUDE_CONFIG_DIR is the data dir, and its .env (like the fixture's) holds no credential, so the login bills. */
+  const childProfile = () => `${credentialProfileKey({ configDir: dataDir, explicitConfigDir: true })}@${resolveClaudeCredentialIdentity()}`;
 
   it('shows the outage warning below the context and paints only the terminal warning', () => {
     writeFileSync(join(dataDir, 'observer-health.json'), JSON.stringify(unhealthyState()));

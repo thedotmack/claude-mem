@@ -1,9 +1,11 @@
-import { describe, it, expect, beforeEach, afterAll, mock, spyOn } from 'bun:test';
-import { mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { describe, it, expect, beforeEach, afterEach, afterAll, mock, spyOn } from 'bun:test';
+import { createHash } from 'crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import type { ActiveSession } from '../../src/services/worker-types.js';
 import * as providerDispatch from '../../src/services/worker/provider-dispatch.js';
-import { credentialProfileKey } from '../../src/shared/EnvManager.js';
+import { credentialProfileKey, resolveConfigDirProfileKey, resolveSessionConfigDirProfileKey } from '../../src/shared/EnvManager.js';
 import { deriveMacKeychainServiceName } from '../../src/shared/oauth-token.js';
 import { ClassifiedProviderError } from '../../src/services/worker/provider-errors.js';
 import {
@@ -186,5 +188,143 @@ describe('credentialProfileKey', () => {
     const profile = explicit('/home/alice/accounts/work');
     const keychainSuffix = deriveMacKeychainServiceName(profile).split('-').pop();
     expect(credentialProfileKey(profile)).toBe(`work#${keychainSuffix}`);
+  });
+});
+
+// The account quota state is keyed by also carries the credential the next
+// spawn bills (#7059): ~/.claude-mem/.env is re-read on every spawn, so
+// switching subscription↔ANTHROPIC_API_KEY — or rotating the key — is an
+// account switch, and a breaker armed by the previous credential must drop at
+// the next admission instead of pausing capture for a whole window. These
+// tests drive the REAL profile resolution (env file + config dir), not the
+// testing resolver override.
+describe('quota cooldown breaker — the .env credential within a profile', () => {
+  let tempDir: string;
+  let savedEnv: Record<string, string | undefined>;
+  const MANAGED_KEYS = ['CLAUDE_MEM_ENV_FILE', 'CLAUDE_MEM_CLAUDE_CONFIG_DIR'] as const;
+  const dirKey = () => credentialProfileKey({ configDir: tempDir, explicitConfigDir: true });
+  const setEnvFile = (content: string) => writeFileSync(join(tempDir, '.env'), content, { mode: 0o600 });
+  const fingerprintOf = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 8);
+
+  beforeEach(() => {
+    resetQuotaCooldownsForTesting();
+    resetDependencyStatusesForTesting();
+    savedEnv = {};
+    for (const key of MANAGED_KEYS) {
+      savedEnv[key] = process.env[key];
+    }
+    tempDir = mkdtempSync(join(tmpdir(), 'claude-mem-credential-identity-'));
+    process.env.CLAUDE_MEM_ENV_FILE = join(tempDir, '.env');
+    process.env.CLAUDE_MEM_CLAUDE_CONFIG_DIR = tempDir;
+  });
+
+  afterEach(() => {
+    for (const key of MANAGED_KEYS) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+    resetQuotaCooldownsForTesting();
+  });
+
+  afterAll(() => resetQuotaCooldownsForTesting());
+
+  it('arms under a profile that names the API key billing it, and no secret', () => {
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\n');
+    recordQuotaExhausted('claude', 'Credit balance is too low');
+
+    expect(getQuotaCooldown('claude')?.profile).toBe(`${dirKey()}@api-key#${fingerprintOf('sk-ant-key-one')}`);
+    expect(getQuotaCooldown('claude')?.profile).not.toContain('sk-ant-key-one');
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(false);
+  });
+
+  it('drops a spent key\'s breaker when the key is rotated', () => {
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\n');
+    recordQuotaExhausted('claude', 'Credit balance is too low');
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-two\n');
+
+    expect(tryAdmitQuotaProbe('claude')).toEqual({ admitted: true, claimId: null });
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it("drops a spent key's breaker when the primary moves back to the login", () => {
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\n');
+    recordQuotaExhausted('claude', 'Credit balance is too low');
+    rmSync(join(tempDir, '.env'));
+
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(true);
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it("drops the login's breaker when an API key takes over as the primary", () => {
+    recordQuotaExhausted('claude', 'Memory capture paused by the Claude usage reserve guard.');
+    expect(getQuotaCooldown('claude')?.profile).toBe(`${dirKey()}@subscription`);
+
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\n');
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(true);
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it('keeps holding while the .env credential is unchanged', () => {
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\n');
+    recordQuotaExhausted('claude', 'Credit balance is too low');
+
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(false);
+    expect(getQuotaCooldown('claude')).not.toBeNull();
+  });
+
+  it('keeps holding when an unrelated .env key changes', () => {
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\n');
+    recordQuotaExhausted('claude', 'Credit balance is too low');
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\nGEMINI_API_KEY=gemini-key\n');
+
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(false);
+    expect(getQuotaCooldown('claude')).not.toBeNull();
+  });
+
+  it('drops an auth-token breaker when the token is rotated', () => {
+    setEnvFile('ANTHROPIC_AUTH_TOKEN=tok-one\n');
+    recordQuotaExhausted('claude', 'Refused');
+    expect(getQuotaCooldown('claude')?.profile).toBe(`${dirKey()}@auth-token#${fingerprintOf('tok-one')}`);
+
+    setEnvFile('ANTHROPIC_AUTH_TOKEN=tok-two\n');
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(true);
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it('reads the credential the spawn env is built from: the key wins over a gateway URL', () => {
+    setEnvFile('ANTHROPIC_BASE_URL=https://gateway.example\nANTHROPIC_API_KEY=sk-ant-key-one\n');
+    recordQuotaExhausted('claude', 'Credit balance is too low');
+
+    expect(getQuotaCooldown('claude')?.profile).toBe(`${dirKey()}@api-key#${fingerprintOf('sk-ant-key-one')}`);
+  });
+
+  it('drops the login\'s breaker when a gateway takes over', () => {
+    recordQuotaExhausted('claude', 'Memory capture paused by the Claude usage reserve guard.');
+    setEnvFile('ANTHROPIC_BASE_URL=https://gateway.example\n');
+
+    // Armed by the login, which no longer bills: the next admission drops it.
+    expect(getQuotaCooldown('claude')?.profile).toBe(`${dirKey()}@subscription`);
+    expect(tryAdmitQuotaProbe('claude').admitted).toBe(true);
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it('drops a persisted breaker armed before the credential joined the key (one re-probe on upgrade)', () => {
+    mkdirSync(paths.dataDir(), { recursive: true });
+    writeFileSync(join(paths.dataDir(), QUOTA_COOLDOWN_FILENAME), JSON.stringify([
+      { provider: 'claude', profile: dirKey(), message: 'Credit balance is too low', armedAtMs: Date.now() },
+    ]), 'utf-8');
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\n');
+
+    expect(getQuotaCooldown('claude')?.profile).toBe(dirKey());
+    expect(tryAdmitQuotaProbe('claude')).toEqual({ admitted: true, claimId: null });
+    expect(getQuotaCooldown('claude')).toBeNull();
+  });
+
+  it('keys a session-scoped observer account by the same worker-wide credential', () => {
+    setEnvFile('ANTHROPIC_API_KEY=sk-ant-key-one\n');
+
+    expect(resolveSessionConfigDirProfileKey(tempDir)).toBe(resolveConfigDirProfileKey());
+    expect(resolveSessionConfigDirProfileKey(tempDir)).toBe(`${dirKey()}@api-key#${fingerprintOf('sk-ant-key-one')}`);
   });
 });
