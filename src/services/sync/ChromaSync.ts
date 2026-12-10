@@ -1,6 +1,7 @@
 
 import { ChromaMcpManager } from './ChromaMcpManager.js';
 import { withinSearchBudget } from './chroma-search-budget.js';
+import { estimateBacklogRemaining, orderByBacklogRemaining, runBackfillSweep } from './backfill-scheduler.js';
 import {
   CHROMA_FACT_MODES,
   ChromaSyncState,
@@ -2929,48 +2930,116 @@ export class ChromaSync {
     ChromaSync.pendingDeleteDrainRequested = false;
     await ChromaSync.runPendingRowDeleteDrain(store);
 
-    // Process projects in chunks of BACKFILL_CONCURRENCY_LIMIT to bound
-    // CPU/memory pressure from concurrent Chroma embedding operations.
-    // Each chunk runs its projects in parallel; we wait for the entire chunk
-    // before starting the next one. Simple and predictable — no semaphore
-    // overhead, no unbounded fan-out.
-    const concurrency = ChromaSync.BACKFILL_CONCURRENCY_LIMIT;
-    for (let i = 0; i < projects.length; i += concurrency) {
-      if (shutdownBegan()) {
-        logger.info('CHROMA_SYNC', 'Backfill sweep stopped: worker shutdown began', {
-          remainingProjects: projects.length - i
-        });
-        return false;
+    // Order projects by exact remaining backlog so a small project is not
+    // starved behind the largest one. The counts are computed once, before
+    // the pool starts; a project whose estimate fails is ordered last
+    // instead of blocking the sweep. Each count reuses the same project
+    // predicate as the corresponding backfill SELECT, plus `id > watermark`.
+    // A store that rejects the count statements makes estimation unavailable
+    // for every project; that must degrade to unordered planning, never to
+    // aborting the sweep.
+    const countStatements = (() => {
+      try {
+        return {
+          observations: store.db.prepare('SELECT COUNT(*) as count FROM observations WHERE project = ? AND id > ?'),
+          summaries: store.db.prepare('SELECT COUNT(*) as count FROM session_summaries WHERE project = ? AND id > ?'),
+          prompts: store.db.prepare(
+            'SELECT COUNT(*) as count FROM user_prompts up JOIN sdk_sessions s ON s.id = up.session_db_id WHERE s.project = ? AND up.id > ?',
+          ),
+        };
+      } catch (error) {
+        logger.warn('CHROMA_SYNC', 'Backfill order estimate failed; ordering projects last', {},
+          error instanceof Error ? error : new Error(String(error)));
+        return null;
       }
-      if (ChromaSync.collectionGeneration !== generation) {
-        return false;
-      }
-
-      const chunk = projects.slice(i, i + concurrency);
-      const chunkResults = await Promise.allSettled(
-        chunk.map(({ project }) => sync.ensureBackfilled(project, store))
-      );
-
-      for (let j = 0; j < chunkResults.length; j++) {
-        const project = chunk[j].project;
-        const result = chunkResults[j];
-        if (result.status === 'rejected') {
-          incomplete.push(project);
-          const error = result.reason;
-          if (error instanceof Error) {
-            logger.error('CHROMA_SYNC', `Backfill failed for project: ${project}`, {}, error);
-          } else {
-            logger.error('CHROMA_SYNC', `Backfill failed for project: ${project}`, { error: String(error) });
-          }
-          // Continue to next chunk — don't let one failure stop others
-        } else if (result.value !== 'completed') {
-          // backfillKind already logged why it stopped; record the project
-          // so the sweep does not claim it finished (#4069).
-          incomplete.push(project);
-        } else {
-          completed.push(project);
+    })();
+    // Pending ids only count when their row still exists for this project;
+    // the backfill drops missing or moved rows without writing them.
+    const pendingExistingSql = {
+      observations: 'SELECT id FROM observations WHERE project = ? AND id IN',
+      summaries: 'SELECT id FROM session_summaries WHERE project = ? AND id IN',
+      prompts: 'SELECT up.id FROM user_prompts up JOIN sdk_sessions s ON s.id = up.session_db_id WHERE s.project = ? AND up.id IN',
+    };
+    const remaining = new Map<string, number>();
+    try {
+      for (const { project } of projects) {
+        if (!countStatements) {
+          remaining.set(project, Number.MAX_SAFE_INTEGER);
+          continue;
+        }
+        try {
+          remaining.set(project, estimateBacklogRemaining(ChromaSyncState.get(project), (kind, watermark) => {
+            const row = countStatements[kind].get(project, watermark) as { count: number };
+            return row.count;
+          }, (kind, ids) => selectRowsByIdChunks([...ids], (placeholders, chunk) =>
+            store.db.prepare(`${pendingExistingSql[kind]} (${placeholders})`).all(project, ...chunk) as Array<{ id: number }>).length));
+        } catch (error) {
+          logger.warn('CHROMA_SYNC', 'Backfill order estimate failed; ordering project last', { project },
+            error instanceof Error ? error : new Error(String(error)));
+          remaining.set(project, Number.MAX_SAFE_INTEGER);
         }
       }
+    } finally {
+      countStatements?.observations.finalize();
+      countStatements?.summaries.finalize();
+      countStatements?.prompts.finalize();
+    }
+    const ordered = orderByBacklogRemaining(projects, p => remaining.get(p.project)!, p => p.project);
+    logger.info('CHROMA_SYNC', 'Backfill order', {
+      projects: ordered.map(p => ({ project: p.project, remaining: remaining.get(p.project) })),
+    });
+
+    // Sliding window: a freed slot immediately pulls the next project in
+    // backlog order instead of waiting for the whole chunk. The bound stays
+    // BACKFILL_CONCURRENCY_LIMIT and the shared pacing turn still bounds
+    // CPU/memory pressure from concurrent Chroma embedding operations.
+    let stopReason: 'shutdown' | 'generation' | 'guard-error' | null = null;
+    let guardError: unknown = null;
+    const result = await runBackfillSweep(
+      ordered,
+      ChromaSync.BACKFILL_CONCURRENCY_LIMIT,
+      async ({ project }) => (await sync.ensureBackfilled(project, store)) === 'completed' ? 'completed' : 'incomplete',
+      () => {
+        // Capture the stop reason at the moment of stopping; never re-read
+        // it after the in-flight projects drain.
+        try {
+          if (shutdownBegan()) { stopReason ??= 'shutdown'; return false; }
+          if (ChromaSync.collectionGeneration !== generation) { stopReason ??= 'generation'; return false; }
+          return true;
+        } catch (error) {
+          // The scheduler swallows a throwing shouldContinue without setting
+          // the caller's stop reason; capture it here so the stop branch can
+          // name the remaining projects instead of returning silently.
+          stopReason ??= 'guard-error';
+          guardError = error;
+          return false;
+        }
+      },
+      ({ project }, error) => {
+        if (error instanceof Error) {
+          logger.error('CHROMA_SYNC', `Backfill failed for project: ${project}`, {}, error);
+        } else {
+          logger.error('CHROMA_SYNC', `Backfill failed for project: ${project}`, { error: String(error) });
+        }
+      },
+    );
+    completed.push(...result.completed.map(p => p.project));
+    incomplete.push(...result.incomplete.map(p => p.project));
+    if (result.stoppedEarly) {
+      // Same distinction as the chunk loop: shutdown (and a throwing guard)
+      // logged with the remaining projects; a generation mismatch returns
+      // silently (the rebuild log is emitted by the caller).
+      if (stopReason === 'guard-error') {
+        logger.warn('CHROMA_SYNC', 'Backfill sweep stopped: shouldContinue guard threw', {
+          remainingProjects: result.notStarted.map(p => p.project),
+          error: guardError instanceof Error ? guardError.message : String(guardError),
+        });
+      } else if (stopReason === 'shutdown') {
+        logger.info('CHROMA_SYNC', 'Backfill sweep stopped: worker shutdown began', {
+          remainingProjects: result.notStarted.map(p => p.project),
+        });
+      }
+      return false;
     }
 
     if (incomplete.length > 0) {
