@@ -311,10 +311,22 @@ export function detectShellConfigFile(
   return { path: posixPath.join(homeDirectory, '.bashrc'), shell: 'bash' };
 }
 
+/**
+ * The directory as one single-quoted fish word. fish splits a bare word on
+ * whitespace and expands `$` and `(...)` inside double quotes too, so a home
+ * directory with a space wrote two PATH entries and a name with metacharacters
+ * made this line run something else at every shell start. Inside single quotes
+ * fish treats only `\'` and `\\` as escapes, which is what the two replacements
+ * keep intact.
+ */
+function fishQuotedWord(value: string): string {
+  return `'${value.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+}
+
 /** The PATH line the installer writes for this shell (and that uninstall names). */
 function shellPathExportLine(shell: 'zsh' | 'bash' | 'fish', localBinDirectory: string): string {
   return shell === 'fish'
-    ? `set -gx PATH ${localBinDirectory} $PATH`
+    ? `set -gx PATH ${fishQuotedWord(localBinDirectory)} $PATH`
     : 'export PATH="$HOME/.local/bin:$PATH"';
 }
 
@@ -392,7 +404,11 @@ export function ensureLocalBinOnShellPath(options: {
   }
 
   let outcome: ShellPathSetupOutcome;
-  if (binPathLiterals.some((literal) => existingContent.includes(literal))) {
+  // The exact line this installer writes counts as configured too. A directory that
+  // needs shell quoting (an apostrophe, a backslash) is escaped in the rc, so its raw
+  // spelling is no longer a substring and a second run would append a duplicate block.
+  if (binPathLiterals.some((literal) => existingContent.includes(literal))
+    || existingContent.includes(exportLine)) {
     logger.info(`${purposeLabel} PATH already configured in ${configFile}`);
     outcome = 'rc-file-already-configured';
   } else {
@@ -407,7 +423,11 @@ export function ensureLocalBinOnShellPath(options: {
     } catch (error: unknown) {
       // [ANTI-PATTERN IGNORED]: surfaced through the caller's logger together with the manual remediation command.
       logger.warn(`Could not update ${configFile}: ${error instanceof Error ? error.message : String(error)}`);
-      logger.info(`Run manually: echo '${exportLine}' >> ${configFile}`);
+      // The hint is meant to be copied into the user's own shell, and the fish line
+      // carries single quotes of its own: escaped the POSIX and fish way (close the
+      // quote, escape one, reopen it) so the copied command cannot end the quote early
+      // and drop the directory's protection.
+      logger.info(`Run manually: echo '${exportLine.replace(/'/g, "'\\''")}' >> ${configFile}`);
       return 'rc-file-update-failed';
     }
   }
