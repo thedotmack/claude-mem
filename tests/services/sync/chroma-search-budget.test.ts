@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'bun:test';
-import { withinSearchBudget } from '../../../src/services/sync/chroma-search-budget.js';
+import {
+  CHROMA_SEARCH_BUDGET_MS,
+  resolveChromaSearchBudgetMs,
+  withinSearchBudget,
+} from '../../../src/services/sync/chroma-search-budget.js';
+import {
+  CHROMA_SEARCH_BUDGET_BOUNDS,
+  MEMORY_SEARCH_CALLER_TIMEOUT_MS,
+} from '../../../src/ui/memory-search-contract.js';
+import { SettingsDefaultsManager } from '../../../src/shared/SettingsDefaultsManager.js';
 import { ChromaUnavailableError } from '../../../src/services/worker/search/errors.js';
 
 // #6323: a search stops waiting on Chroma at its shared deadline and falls back
@@ -41,5 +50,38 @@ describe('withinSearchBudget', () => {
     await expect(withinSearchBudget(() => read, Date.now() + 20)).rejects.toBeInstanceOf(ChromaUnavailableError);
     failRead(new Error('chroma-mcp restarted'));
     await new Promise(resolve => setTimeout(resolve, 10));
+  });
+});
+
+describe('resolveChromaSearchBudgetMs', () => {
+  it('defaults to 20 s in settings and when unset', () => {
+    expect(SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS).toBe('20000');
+    expect(CHROMA_SEARCH_BUDGET_MS).toBe(20_000);
+    expect(resolveChromaSearchBudgetMs(undefined)).toBe(20_000);
+    expect(resolveChromaSearchBudgetMs('20000')).toBe(20_000);
+  });
+
+  it('accepts a value inside the bounds', () => {
+    expect(resolveChromaSearchBudgetMs('12000')).toBe(12_000);
+    expect(resolveChromaSearchBudgetMs('5000')).toBe(5_000);
+    expect(resolveChromaSearchBudgetMs('25000')).toBe(25_000);
+  });
+
+  it('clamps an integer outside 5000..25000', () => {
+    expect(resolveChromaSearchBudgetMs('100')).toBe(5_000);
+    expect(resolveChromaSearchBudgetMs('120000')).toBe(25_000);
+    expect(resolveChromaSearchBudgetMs('-1')).toBe(5_000);
+  });
+
+  it('falls back to the default for anything that is not an integer', () => {
+    for (const raw of ['', 'abc', 'NaN', 'Infinity']) {
+      expect(resolveChromaSearchBudgetMs(raw)).toBe(20_000);
+    }
+  });
+
+  it('keeps the largest budget below the time the viewer and other callers wait', () => {
+    expect(CHROMA_SEARCH_BUDGET_BOUNDS).toEqual({ min: 5_000, max: 25_000 });
+    expect(MEMORY_SEARCH_CALLER_TIMEOUT_MS).toBe(30_000);
+    expect(CHROMA_SEARCH_BUDGET_BOUNDS.max).toBeLessThan(MEMORY_SEARCH_CALLER_TIMEOUT_MS);
   });
 });

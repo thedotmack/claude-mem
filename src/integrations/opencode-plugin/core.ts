@@ -15,7 +15,7 @@ import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
-import { CHROMA_SEARCH_BUDGET_MS } from "../../ui/memory-search-contract.js";
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from "../../ui/memory-search-contract.js";
 import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
@@ -154,7 +154,7 @@ const JSON_HEADERS: Record<string, string> = { "Content-Type": "application/json
 const WORKER_REQUEST_TIMEOUT_MS = 5_000;
 // An explicit observation search must allow the full Chroma read budget plus
 // time for the worker's keyword fallback, like the MCP search tool.
-const WORKER_SEARCH_TIMEOUT_MS = CHROMA_SEARCH_BUDGET_MS + 10_000;
+const WORKER_SEARCH_TIMEOUT_MS = MEMORY_SEARCH_CALLER_TIMEOUT_MS;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
