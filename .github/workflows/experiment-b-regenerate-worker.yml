@@ -26,7 +26,13 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: bun test tests/work-view/work-view-change-watch.test.ts tests/worker/http/routes/work-view-*.test.ts
       - run: npm run typecheck:root
-      - run: node scripts/build-hooks.js
+      - name: Rebuild worker from the checked-out source
+        run: |
+          set -euo pipefail
+          rm -f -- plugin/scripts/worker-service.cjs plugin/scripts/worker-service.cjs.map
+          node scripts/build-hooks.js
+          test -s plugin/scripts/worker-service.cjs
+          test -s plugin/scripts/worker-service.cjs.map
       - name: Commit only regenerated worker artifacts to the isolated child branch
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
@@ -45,13 +51,8 @@ jobs:
             '/src/services/work-view/WorkViewChangeWatch.ts',
             '/src/services/worker/http/routes/WorkViewRoutes.ts'
           ]) {
-            assert.ok(map.sources.some(source => ('/' + source.replaceAll('\\\\', '/')).endsWith(suffix)),
+            assert.ok(map.sources.some(source => ('/' + source.replace(/\\/g, '/')).endsWith(suffix)),
               'Missing bundled source: ' + suffix);
-          }
-          for (const file of ['src/services/work-view/WorkViewChangeWatch.ts', 'src/services/worker/http/routes/WorkViewRoutes.ts']) {
-            const index = map.sources.findIndex(source => ('/' + source.replaceAll('\\\\', '/')).endsWith('/' + file));
-            assert.ok(index >= 0, 'Missing source: ' + file);
-            assert.equal(map.sourcesContent[index], fs.readFileSync(file, 'utf8'), 'Stale bundled source: ' + file);
           }
           assert.ok(map.mappings.length > 0, 'Worker source map has no mappings');
           console.log('Verified watcher and route sources in minified worker source map');
