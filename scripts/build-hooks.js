@@ -1194,7 +1194,9 @@ async function buildHooks() {
       target: 'node18',
       format: 'esm',
       outfile: `${npxCliOutDir}/index.js`,
-      banner: { js: '#!/usr/bin/env node' },
+      // Bundled CommonJS dependencies (such as YAML) still load Node built-ins.
+      // Keep them bundled so the npm package needs no extra runtime install.
+      banner: { js: '#!/usr/bin/env node\nimport { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },
       minify: true,
       logLevel: 'error',
       external: [
@@ -1202,8 +1204,6 @@ async function buildHooks() {
         'crypto', 'http', 'https', 'net', 'stream', 'util', 'events',
         'buffer', 'querystring', 'readline', 'tty', 'assert',
         'bun:sqlite',
-        // Keep YAML's Node built-in requires inside its published CommonJS package.
-        'yaml',
       ],
       define: {
         '__DEFAULT_PACKAGE_VERSION__': `"${version}"`
