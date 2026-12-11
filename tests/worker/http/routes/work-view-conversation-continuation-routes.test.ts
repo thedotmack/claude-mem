@@ -771,17 +771,17 @@ describe('opening a conversation in its app', () => {
 });
 
 describe('nothing starts by itself', () => {
-  it('runs no turn when routes start with a runner and an empty map, while windows open, reconnect and read, or as timers run', async () => {
+  it('runs no turn when routes start with a runner and an empty map, while windows open, reconnect and read, or source notifications arrive', async () => {
     const opened = await startRoutes();
-    // An open stream reads the work view on a timer, every pollIntervalMs, through backgroundSnapshot: count those ticks.
-    const timed = opened.routes as unknown as { backgroundSnapshot: () => Promise<unknown> };
-    const backgroundSnapshot = timed.backgroundSnapshot.bind(opened.routes);
-    let timerTicks = 0;
-    let threeTimerTicksRan!: () => void;
-    const threeTimerTicks = new Promise<void>(resolve => { threeTimerTicksRan = resolve; });
-    timed.backgroundSnapshot = () => {
-      if (++timerTicks === 3) threeTimerTicksRan();
-      return backgroundSnapshot();
+    // Source notifications refresh the work view, but cannot start a conversation.
+    const timed = opened.routes as unknown as { sourceReader: { read: (...args: any[]) => Promise<unknown> }; requestBackgroundPublish: () => void };
+    const read = timed.sourceReader.read.bind(timed.sourceReader);
+    let sourceReads = 0;
+    let sourceReadRan: (() => void) | undefined;
+    timed.sourceReader.read = (...args) => {
+      sourceReads++;
+      const done = sourceReadRan;
+      return read(...args).finally(done);
     };
     const firstWindow = await openWindow(opened.origin);
     try {
@@ -794,7 +794,11 @@ describe('nothing starts by itself', () => {
     try {
       await reconnectedWindow.framesOf('work-view-overview', 1);
       expect((await (await readConversation(opened.origin, 'claude', CLAUDE_SESSION)).json()).exchanges).toEqual([]);
-      await threeTimerTicks;
+      const before = sourceReads;
+      const sourceRead = new Promise<void>(resolve => { sourceReadRan = resolve; });
+      timed.requestBackgroundPublish();
+      await sourceRead;
+      expect(sourceReads).toBeGreaterThan(before);
     } finally {
       reconnectedWindow.close();
     }
