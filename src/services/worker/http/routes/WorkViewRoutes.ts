@@ -16,6 +16,7 @@ import { logger } from '../../../../utils/logger.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { WorkStateSource, type WorkViewSnapshot } from '../../../work-view/data-source.mjs';
 import { WorkViewReadWorkerClient } from '../../../work-view/WorkViewReadWorkerClient.js';
+import { WorkViewSourceWatch } from '../../../work-view/WorkViewSourceWatch.js';
 import { boundedDurationMs, type WorkViewReadPurpose } from '../../../work-view/WorkViewReadProtocol.js';
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
 import { workViewOverview, workViewRequestDetail } from '../../../work-view/overview.js';
@@ -296,6 +297,7 @@ interface WorkViewOptions {
   updateViewerActivity?: (viewerId: string, visible: boolean, sequence: number) => boolean;
   databasePath?: string;
   reviewPath?: string;
+  /** Reconciliation interval; defaults to the heartbeat cadence. */
   pollIntervalMs?: number;
   /** Transport heartbeat cadence; defaults to 15 seconds. */
   heartbeatIntervalMs?: number;
@@ -573,12 +575,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private readonly updateViewerActivity: WorkViewOptions['updateViewerActivity'];
   private source: WorkStateSource;
   private sourceReader: WorkViewReadWorkerClient;
+  private readonly sourceWatch: WorkViewSourceWatch;
   private lastSnapshotDiagnostic: { purpose: WorkViewReadPurpose; postprocessMs: number } | null = null;
   private lastResponseDiagnostic: { transport: 'http' | 'sse'; writeMs: number; bytes: number } | null = null;
   private pendingBackgroundSnapshot: Promise<WorkViewSnapshot> | null = null;
   private ownerEditsDone: Promise<unknown> = Promise.resolve();
   private freshPublishReading = false;
   private freshPublishWanted = false;
+  private streamGeneration = 0;
   private reviews: LocalReviewStore;
   private clients = new Set<Response>();
   private overviewClients = new Set<Response>();
@@ -627,12 +631,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.getSyncStatus = options.getSyncStatus;
     this.updateViewerActivity = options.updateViewerActivity;
     this.conversationContinuationRunner = options.conversationContinuationRunner ?? null;
-    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15000;
+    this.pollIntervalMs = options.pollIntervalMs ?? this.heartbeatIntervalMs;
     this.getLocalDeviceId = options.getLocalDeviceId ?? (() => '');
     const ledgerDir = options.ledgerDir === undefined ? join(DATA_DIR, 'work-view') : options.ledgerDir;
     this.ledgerDir = ledgerDir;
     this.databasePath = options.databasePath ?? DB_PATH;
+    this.sourceWatch = new WorkViewSourceWatch(this.databasePath, ledgerDir, () => this.publish());
     this.source = new WorkStateSource({
       databasePath: options.databasePath ?? DB_PATH,
       pollIntervalMs: this.pollIntervalMs,
@@ -2034,6 +2039,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     res.flushHeaders();
     res.write('retry: 1000\n\n');
     this.clients.add(res);
+    if (this.clients.size === 1) this.sourceWatch.start();
     const overview = req.query.view === 'overview';
     if (overview) this.overviewClients.add(res);
     const socket = res.socket;
@@ -2070,13 +2076,14 @@ export class WorkViewRoutes extends BaseRouteHandler {
     } catch (error) {
       logger.error('HTTP', 'Setup state could not be read for a new event stream', {}, error as Error);
     }
-    // Activity can change on every observer write. Until all external writers
-    // emit reliable invalidations, retain the background catch-up cadence.
-    // Heartbeats piggyback on those completed reads: they must never enqueue
-    // a separate projection or manufacture a new source-inspection timestamp.
+    // External writes now trigger fresh publications. Retain one source
+    // reconciliation at heartbeat cadence for missed notifications, health,
+    // clock-driven labels and files outside the watched directories. Do not
+    // manufacture a new source-inspection timestamp from transport liveness.
     if (!this.poll) {
       this.nextHeartbeatAt = performance.now() + this.heartbeatIntervalMs;
       const timer = setInterval(() => {
+        this.sourceWatch.reconcile();
         if (this.pendingBackgroundSnapshot) return;
         void this.backgroundSnapshot().then(snapshot => {
           if (this.poll !== timer || !this.clients.size || this.closed) return;
@@ -2140,7 +2147,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private publishFreshRead(): void {
     if (this.freshPublishReading) { this.freshPublishWanted = true; return; }
     this.freshPublishReading = true;
-    void this.snapshot(0, 'publish').then(snapshot => this.publish(snapshot))
+    const generation = this.streamGeneration;
+    void this.snapshot(0, 'publish').then(snapshot => {
+      if (generation === this.streamGeneration) this.publish(snapshot);
+    })
       .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }))
       .finally(() => {
         this.freshPublishReading = false;
@@ -2151,6 +2161,9 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   private stopTimers(): void {
+    this.streamGeneration++;
+    this.freshPublishWanted = false;
+    this.sourceWatch.stop();
     if (this.poll) clearInterval(this.poll);
     this.poll = null;
     this.nextHeartbeatAt = 0;

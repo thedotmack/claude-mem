@@ -941,7 +941,8 @@ describe('local work view', () => {
     const liveSource = (routes as any).source;
     const initialRevision = liveSource.agentRevision;
     source.prepare('UPDATE observations SET narrative=? WHERE id=1').run('Corrected full evidence.');
-    // Several real 20 ms polls must not rebuild for this activity-only commit.
+    // The short background cadence may reuse the view until the coalesced
+    // filesystem invalidation. Explicit reviews still require fresh evidence.
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(liveSource.agentRevision).toBe(initialRevision);
     expect((await review(request)).status).toBe(409);
@@ -1052,7 +1053,9 @@ describe('local work view', () => {
     }
   });
 
-  it('streams genuine external source changes and releases disconnected clients', async () => {
+  it('streams genuine external source changes before reconciliation and releases disconnected clients', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
     const controller = new AbortController(); controllers.push(controller);
     const response = await fetch(`${origin}/api/work-view/events`, { signal: controller.signal });
     const reader = response.body!.getReader();
@@ -1074,6 +1077,10 @@ describe('local work view', () => {
     };
     const first = await nextSnapshot();
     expect(routes.getClientCount()).toBe(1);
+    const diagnostics = (routes as any).sourceReader;
+    const reads = diagnostics.getDiagnostics().completedReads;
+    await Bun.sleep(1200);
+    expect(diagnostics.getDiagnostics().completedReads).toBe(reads);
     append({ task: 'Build the local viewer', progress: 'An external write arrived over the live stream.' });
     let changed = await nextSnapshot();
     while (changed.revision === first.revision) changed = await nextSnapshot();
