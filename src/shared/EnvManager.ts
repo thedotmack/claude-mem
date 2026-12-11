@@ -410,7 +410,9 @@ export function buildIsolatedEnv(
     // while the credential profile stays DEFAULT: readClaudeOAuthToken
     // resolves CLAUDE_MEM_CLAUDE_CONFIG_DIR independently below and injects
     // CLAUDE_CODE_OAUTH_TOKEN at spawn time, so the child never needs the
-    // (nonexistent) login of the stamped dir. An explicit
+    // (nonexistent) login of the stamped dir (#7098 keeps that true across
+    // the #6650 near-expiry window: the store skip only applies to children
+    // that can reach the store themselves). An explicit
     // CLAUDE_MEM_CLAUDE_CONFIG_DIR profile keeps its own stamp above — its
     // credential identity and transcript store are one dir by design
     // (#2753), and the transcript-only setting never overrides it.
@@ -490,7 +492,9 @@ export function buildOpenCodeEnv(): NodeJS.ProcessEnv {
  *
  * Behavior per OAuthTokenResult:
  *   - present: inject as CLAUDE_CODE_OAUTH_TOKEN env var, clear stale marker.
- *     A stored login close to expiry is left to the CLI instead (#6650).
+ *     A stored login close to expiry is left to the CLI instead (#6650) —
+ *     unless the child cannot reach the credential store (transcript-only
+ *     CLAUDE_CONFIG_DIR stamp, #7098), which gets the still-valid token.
  *   - expired: do NOT inject. Log re-login message. Write stale marker so
  *     the session-start hook can surface the message to the user.
  *   - absent: proceed without the token. Worker may fall back to
@@ -616,6 +620,17 @@ export async function buildIsolatedEnvWithFreshOAuth(
         SettingsDefaultsManager.loadFromFile(paths.settings()).CLAUDE_MEM_CLAUDE_CONFIG_DIR,
       );
 
+  // #7098 — whether the spawned child can reach this profile's credential
+  // store itself. buildIsolatedEnv either stamps the profile dir onto the
+  // child (explicit profile) or leaves CLAUDE_CONFIG_DIR unset (default
+  // profile: the child falls back to the same dir the profile resolved to,
+  // both sides through resolveEffectiveClaudeConfigDir). The one mismatch is
+  // the transcript-only stamp (#4689): the child's CLAUDE_CONFIG_DIR then
+  // points at a dir that holds no login, so the #6650 near-expiry skip below
+  // would leave the child with no credential at all.
+  const childCanSelfRefresh =
+    (isolatedEnv.CLAUDE_CONFIG_DIR ?? resolveEffectiveClaudeConfigDir()) === credentialProfile.configDir;
+
   let result: OAuthTokenResult;
   try {
     result = await readClaudeOAuthToken(undefined, credentialProfile);
@@ -633,12 +648,27 @@ export async function buildIsolatedEnvWithFreshOAuth(
       // minutes and revokes the old token, so near expiry the child reads
       // the store itself, as it does once the login has lapsed.
       if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
-        logger.info('OAUTH', 'Stored Claude Code login is about to be refreshed; leaving it to the CLI', {
+        if (childCanSelfRefresh) {
+          logger.info('OAUTH', 'Stored Claude Code login is about to be refreshed; leaving it to the CLI', {
+            source: result.source,
+            expiresAt: result.expiresAt,
+          });
+          clearStaleMarker();
+          break;
+        }
+        // #7098: the skip above assumes the child can see the store. The
+        // transcript-only stamp (#4689) points the child's CLAUDE_CONFIG_DIR
+        // at a dir that holds no login, so "leaving it to the CLI" strands
+        // every spawn in the window with no credential at all — "Not logged
+        // in" until some unrelated session refreshes the token. The token
+        // read here is still valid and is the only credential that child can
+        // run on: a rotation mid-run costs one short batch, the skip cost
+        // the whole window.
+        logger.info('OAUTH', 'Stored Claude Code login is near expiry, but the child cannot reach its credential store; injecting the still-valid token', {
           source: result.source,
           expiresAt: result.expiresAt,
+          childConfigDir: isolatedEnv.CLAUDE_CONFIG_DIR,
         });
-        clearStaleMarker();
-        break;
       }
       isolatedEnv.CLAUDE_CODE_OAUTH_TOKEN = result.token;
       logger.info('OAUTH', 'Injected fresh CLAUDE_CODE_OAUTH_TOKEN at spawn-time', {
