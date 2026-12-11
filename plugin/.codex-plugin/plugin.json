@@ -37,10 +37,13 @@
     ],
     "websiteURL": "https://github.com/thedotmack/claude-mem",
     "defaultPrompt": [
+      "Verify Claude-Mem capture and fresh-session recall in this Codex checkout.",
       "Find what I already learned about this codebase before I start a new task.",
-      "Show recent observations related to the files I am editing right now.",
-      "Summarize the last session and inject the most relevant context into this one."
+      "Show recent observations related to the files I am editing right now."
     ],
-    "brandColor": "#1F6FEB"
-  }
+    "brandColor": "#1F6FEB",
+    "composerIcon": "./ui/claude-mem-logo-stylized.png",
+    "logo": "./ui/claude-mem-logo-stylized.png"
+  },
+  "onboardingSkill": "./skills/codex-memory-setup/SKILL.md"
 }

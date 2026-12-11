@@ -1330,6 +1330,8 @@ async function buildHooks() {
     ]);
     const requiredDistributionFiles = [
       'plugin/skills/mem-search/SKILL.md',
+      'plugin/skills/codex-memory-setup/SKILL.md',
+      'plugin/ui/claude-mem-logo-stylized.png',
       'plugin/skills/mode-creator/SKILL.md',
       'plugin/skills/mode-creator/scripts/install-mode.mjs',
       'plugin/skills/mode-creator/scripts/configure-telegram.mjs',

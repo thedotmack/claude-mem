@@ -104,6 +104,21 @@ This exec form (`"command": "claude-mem", "args": [...]`) needs **Claude Code 2.
 - `npx claude-mem doctor` shows a **Hook launcher** row with where `claude-mem` resolves on PATH and whether it is the launcher. See [claude-mem: command not found in hooks](/troubleshooting#claude-mem-command-not-found-in-hooks).
 - `npx claude-mem uninstall` removes the launcher binary. It leaves your shell rc file and user Path alone and prints the line to remove.
 
+## Use Claude-Mem in Codex
+
+After installing the Codex integration, launch the terminal with
+`npx claude-mem codex`. The launcher shows the Claude-Mem mark before
+handing your terminal to Codex. Use `npx claude-mem codex desktop .` to open
+the current workspace in Codex Desktop. Both commands use the installed Codex
+client and its existing account and settings.
+
+In a local Desktop chat, choose the Claude-Mem plugin's **Verify Claude-Mem
+capture and fresh-session recall** prompt or invoke the `codex-memory-setup`
+skill. It walks through a disposable edit, checks the local worker's capture
+receipt, then gives you a prompt for a separate fresh chat to verify automatic
+recall. If Codex asks you to review the Claude-Mem hooks, do that in Codex
+and start a new chat after approval.
+
 ## Verify a harness connection
 
 In the checkout you want to test, start a new agent session. Ask it to perform
