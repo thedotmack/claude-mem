@@ -8,7 +8,7 @@ on:
       - '.agents/plugins/marketplace.json'
       - '.codex-plugin/plugin.json'
       - 'plugin/.codex-plugin/plugin.json'
-      - 'plugin/skills/codex-memory-setup/**'
+      - 'plugin/skills/codex-mem-setup/**'
       - 'plugin/ui/claude-mem-logo-stylized.png'
       - 'scripts/smoke-codex-experience.py'
       - 'scripts/build-hooks.js'

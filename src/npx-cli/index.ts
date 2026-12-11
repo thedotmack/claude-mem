@@ -60,7 +60,7 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem restart')}              Restart worker service
   ${styleText('cyan', 'npx claude-mem status')}               Show worker status
   ${styleText('cyan', 'npx claude-mem doctor')}               Diagnose install/runtime health (bun, uv, hook launcher, worker)
-  ${styleText('cyan', 'npx claude-mem codex')}                Launch Codex with the Claude-Mem terminal brand
+  ${styleText('cyan', 'npx claude-mem codex')}                Launch Codex with the Codex-MEM banner
   ${styleText('cyan', 'npx claude-mem codex desktop [path]')} Launch the Codex Desktop workspace
   ${styleText('cyan', 'npx claude-mem connection <platform>')}  Check recent local capture receipts in the current project
   ${styleText('cyan', 'npx claude-mem telemetry status|enable|disable')}   Manage anonymous telemetry (on by default, opt-out)

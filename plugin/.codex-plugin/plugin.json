@@ -26,9 +26,9 @@
   "mcpServers": "./.mcp.json",
   "hooks": "./hooks/codex-no-bundled-hooks.json",
   "interface": {
-    "displayName": "claude-mem",
-    "shortDescription": "Persistent memory: the next session starts where the last one left off.",
-    "longDescription": "While you work, an observer watches what Codex reads, edits and runs, and writes short notes called observations. The next session starts with a compact index of the ones that matter, so you stop re-explaining the codebase and re-discovering decisions.",
+    "displayName": "Codex-MEM",
+    "shortDescription": "Codex-MEM carries project memory across Codex chats.",
+    "longDescription": "Codex-MEM observes what Codex reads, edits and runs, and writes short notes called observations. The next session starts with a compact index of the ones that matter, so you stop re-explaining the codebase and re-discovering decisions.",
     "developerName": "Alex Newman",
     "category": "Productivity",
     "capabilities": [
@@ -37,7 +37,7 @@
     ],
     "websiteURL": "https://github.com/thedotmack/claude-mem",
     "defaultPrompt": [
-      "Verify Claude-Mem capture and fresh-session recall in this Codex checkout.",
+      "Verify Codex-MEM capture and fresh-session recall in this Codex checkout.",
       "Find what I already learned about this codebase before I start a new task.",
       "Show recent observations related to the files I am editing right now."
     ],
@@ -47,7 +47,7 @@
   },
   "extensions": {
     "com.openai": {
-      "onboardingSkill": "./skills/codex-memory-setup/SKILL.md"
+      "onboardingSkill": "./skills/codex-mem-setup/SKILL.md"
     }
   }
 }

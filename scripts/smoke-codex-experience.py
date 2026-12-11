@@ -62,11 +62,11 @@ def run_terminal(cwd, env):
         finally:
             stop_child(child)
             os.close(master)
-    if b"Claude-Mem for Codex" not in output or b"\x1b[38;2;216;100;65m" not in output:
-        raise RuntimeError("Claude-Mem did not render the shared brand mark in an interactive terminal")
+    if b"Codex-MEM" not in output or b"\x1b[38;2;216;100;65m" not in output:
+        raise RuntimeError("Codex-MEM did not render the shared brand mark in an interactive terminal")
     if not any(marker in output for marker in ready_markers):
         raise RuntimeError("The actual Codex terminal did not open after the startup card")
-    print("PASS: Claude-Mem brand mark and Codex rendered in the same terminal")
+    print("PASS: Codex-MEM banner and Codex rendered in the same terminal")
 
 
 def read_onboarding(binary, env):
@@ -146,9 +146,11 @@ def main():
             raise RuntimeError(f"The installed plugin could not run its receipt checker: {invalid_request.stderr}")
         plugin = read_onboarding(binary, env)
         onboarding = plugin.get("onboardingSkill") or {}
-        if not onboarding.get("enabled") or not onboarding.get("name", "").endswith(":codex-memory-setup"):
+        if not onboarding.get("enabled") or not onboarding.get("name", "").endswith(":codex-mem-setup"):
             raise RuntimeError("Codex did not resolve the Desktop onboarding entry point")
         interface = plugin["summary"]["interface"]
+        if interface.get("displayName") != "Codex-MEM":
+            raise RuntimeError("Codex did not resolve the Codex-MEM display name")
         if not all(pathlib.Path(interface.get(field) or "").name == "claude-mem-logo-stylized.png"
                    for field in ("logo", "composerIcon")):
             raise RuntimeError("Codex did not resolve the branded plugin assets")
