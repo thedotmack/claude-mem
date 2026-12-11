@@ -80,13 +80,11 @@ export function projectReadKeys(
 function readProjectKeyPass(db: Database, requested: string[], includeStoredSpellings: boolean): string[] {
   // Every lookup uses the same list; reuse its bind slots across the compound query.
   const placeholders = requested.map((_, i) => `?${i + 1}`).join(',');
-  // Each arm dedups itself before the UNION merge (#7090). The merge needs
-  // sorted arm output, and a raw arm sorts every row of the project to hand
-  // back a handful of distinct spellings — on a large database those per-arm
-  // sorts spilled multi-MB temp files per pass (~230 GB/day of etilqs_*
-  // writes on one worker). A per-arm DISTINCT dedups into a temp B-tree that
-  // only ever holds distinct keys, so the merge is fed a few rows and no
-  // pass spills, and every lookup still answers from the covering indexes.
+  // DISTINCT in every arm: the compound UNION is evaluated by merge, which
+  // sorts each arm's output first. Without it every arm hands the merge one
+  // row per observation or summary of the project, and on a large project
+  // those sorts spill to SQLite temp files on every call (#7090). A DISTINCT
+  // arm keeps only the handful of spellings in its temp b-tree.
   const lookups = includeStoredSpellings ? [
     `SELECT DISTINCT project AS key FROM sdk_sessions WHERE project COLLATE NOCASE IN (${placeholders})`,
     `SELECT DISTINCT project FROM observations WHERE project COLLATE NOCASE IN (${placeholders})`,
@@ -98,13 +96,10 @@ function readProjectKeyPass(db: Database, requested: string[], includeStoredSpel
   // Both sides use covering indexes. The row-id membership check can stop
   // at the first unadopted row instead of counting every row in a source.
   // Already-known projects need no whole-merge check on later chain passes.
-  // The candidate arms dedup themselves too (UNION ALL over DISTINCT arms);
-  // the compound UNION still dedups, and a repeated candidate only re-runs
-  // its EXISTS checks — candidates are a handful of keys, not rows.
   lookups.push(
     `SELECT candidates.key FROM (
         SELECT DISTINCT project AS key FROM observations WHERE merged_into_project COLLATE NOCASE IN (${placeholders})
-        UNION ALL
+        UNION
         SELECT DISTINCT project AS key FROM session_summaries WHERE merged_into_project COLLATE NOCASE IN (${placeholders})
       ) candidates
       WHERE candidates.key COLLATE NOCASE NOT IN (${placeholders})

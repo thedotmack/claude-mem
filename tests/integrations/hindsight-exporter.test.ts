@@ -280,6 +280,122 @@ describe('hindsight exporter', () => {
     expect(errorSpy).not.toHaveBeenCalled();
   });
 
+  for (const failure of ['503', '429', 'network'] as const) {
+    it(`retries transient ${failure} bank creation failures before retaining the observation`, async () => {
+      let bankExists = false;
+      let creates = 0;
+      const { exporter, calls, sleeps } = harness(call => {
+        if (call.method !== 'PUT') return json({}, bankExists ? 200 : 404);
+        if (++creates === 1) {
+          if (failure === 'network') throw new TypeError('fetch failed');
+          return json({}, Number(failure), failure === '429' ? { 'retry-after': '7' } : {});
+        }
+        bankExists = true;
+        return json({});
+      });
+      exporter.enqueue(record());
+      await exporter.idle();
+
+      expect(creates).toBe(2);
+      expect(sleeps).toEqual([failure === '429' ? 7000 : 1000]);
+      expect(calls.map(call => call.method)).toEqual(['POST', 'PUT', 'POST', 'PUT', 'POST']);
+      expect(calls.filter(call => call.method === 'POST').map(call => call.body.items[0].document_id))
+        .toEqual(Array(3).fill(hindsightDocumentId(SOURCE_ID, 42)));
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(exporter.pending).toBe(0);
+    });
+  }
+
+  it('bounds bank creation retries and continues with the next queued observation', async () => {
+    let creates = 0;
+    const { exporter, calls, sleeps } = harness(call => {
+      if (call.method === 'PUT') { creates++; return json({}, 503); }
+      return json({}, call.body.items[0].document_id.endsWith('-obs-42') ? 404 : 200);
+    }, { maxRetries: 2 });
+    exporter.enqueue(record());
+    exporter.enqueue(record({ observationId: 43 }));
+    await exporter.idle();
+
+    expect(creates).toBe(3);
+    expect(sleeps).toEqual([1000, 2000]);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls[0][2]).toMatchObject({ observationId: 42, reason: 'HTTP 503' });
+    expect(calls.at(-1)?.body.items[0].document_id).toBe(hindsightDocumentId(SOURCE_ID, 43));
+    expect(exporter.pending).toBe(0);
+  });
+
+  it('recovers a lost bank creation response by retaining before creating again', async () => {
+    let bankExists = false;
+    const { exporter, calls, sleeps } = harness(call => {
+      if (call.method === 'PUT') {
+        bankExists = true;
+        throw new TypeError('fetch failed');
+      }
+      return json({}, bankExists ? 200 : 404);
+    });
+    exporter.enqueue(record());
+    await exporter.idle();
+
+    expect(calls.map(call => call.method)).toEqual(['POST', 'PUT', 'POST']);
+    expect(calls[2].body.items[0].document_id).toBe(calls[0].body.items[0].document_id);
+    expect(sleeps).toEqual([1000]);
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(exporter.pending).toBe(0);
+  });
+
+  it('does not retry a failed bank creation when the retry budget is zero', async () => {
+    const { exporter, calls, sleeps } = harness(call => json({}, call.method === 'PUT' ? 503 : 404), { maxRetries: 0 });
+    exporter.enqueue(record());
+    await exporter.idle();
+
+    expect(calls.map(call => call.method)).toEqual(['POST', 'PUT']);
+    expect(sleeps).toEqual([]);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy.mock.calls[0][2]).toMatchObject({ observationId: 42, reason: 'HTTP 503' });
+    expect(exporter.pending).toBe(0);
+  });
+
+  it('does not spend a retry on successful bank creation', async () => {
+    let bankExists = false;
+    const { exporter, calls, sleeps } = harness(call => {
+      if (call.method === 'PUT') { bankExists = true; return json({}); }
+      return json({}, bankExists ? 200 : 404);
+    }, { maxRetries: 0 });
+    exporter.enqueue(record());
+    await exporter.idle();
+
+    expect(calls.map(call => call.method)).toEqual(['POST', 'PUT', 'POST']);
+    expect(sleeps).toEqual([]);
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('skips a second 404 after bank creation without creating again', async () => {
+    const { exporter, calls, sleeps } = harness(call => json({}, call.method === 'PUT' ? 200 : 404));
+    exporter.enqueue(record());
+    await exporter.idle();
+
+    expect(calls.map(call => call.method)).toEqual(['POST', 'PUT', 'POST']);
+    expect(sleeps).toEqual([]);
+    expect(errorSpy.mock.calls[0][2]).toMatchObject({ observationId: 42, reason: 'HTTP 404' });
+  });
+
+  for (const status of [401, 403]) {
+    it(`disables exports after a ${status} bank creation response without retries`, async () => {
+      const { exporter, calls, sleeps } = harness(call => json({}, call.method === 'PUT' ? status : 404));
+      exporter.enqueue(record());
+      exporter.enqueue(record({ observationId: 43 }));
+      await exporter.idle();
+      exporter.enqueue(record({ observationId: 44 }));
+      await exporter.idle();
+
+      expect(calls.map(call => call.method)).toEqual(['POST', 'PUT']);
+      expect(sleeps).toEqual([]);
+      expect(errorSpy.mock.calls[0][2]).toMatchObject({ droppedObservationIds: [42, 43] });
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(exporter.pending).toBe(0);
+    });
+  }
+
   it('disables itself on 401, drops the queue, and warns instead of exporting afterwards', async () => {
     const { exporter, calls } = harness(() => json({ detail: 'unauthorized' }, 401));
     exporter.enqueue(record({ observationId: 1 }));
