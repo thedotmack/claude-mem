@@ -1202,6 +1202,8 @@ async function buildHooks() {
         'crypto', 'http', 'https', 'net', 'stream', 'util', 'events',
         'buffer', 'querystring', 'readline', 'tty', 'assert',
         'bun:sqlite',
+        // Keep YAML's Node built-in requires inside its published CommonJS package.
+        'yaml',
       ],
       define: {
         '__DEFAULT_PACKAGE_VERSION__': `"${version}"`
