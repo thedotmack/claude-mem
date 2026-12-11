@@ -16,6 +16,9 @@ failOnCiWithoutChrome('CI requires Chrome for processing-status recovery tests')
     const streams=[], intervals=[];
     const capabilities = {liveProcessingStatus:true};
     let reads=0;
+    let holdRead=false;
+    let releaseRead;
+    let completedReads=0;
     window.EventSource=class { constructor(){streams.push(this);} close(){} };
     const originalInterval=window.setInterval.bind(window);
     window.setInterval=(callback,delay,...args)=>{
@@ -26,6 +29,8 @@ failOnCiWithoutChrome('CI requires Chrome for processing-status recovery tests')
     window.fetch=async (url,options)=>{
       if(url!='/api/processing-status')return originalFetch(url,options);
       reads++;
+      if(holdRead)await new Promise(resolve=>{releaseRead=resolve;});
+      completedReads++;
       return new Response(JSON.stringify({isProcessing:true,queueDepth:399}));
     };
     function Fixture(){
@@ -70,14 +75,29 @@ failOnCiWithoutChrome('CI requires Chrome for processing-status recovery tests')
       if(!legacyTick)throw Error('legacy status reconciliation not started');
       legacyTick.callback(...legacyTick.args);
       await wait(()=>reads===1 && current().processing);
-      // Upgrade back to a live producer. Even invoking the retired callback
-      // must not send a request or replace the new snapshot.
+      // An in-flight legacy response must not overwrite a newer frame, even
+      // if the underlying fetch ignores abort signals.
+      holdRead=true;
+      legacyTick.callback(...legacyTick.args);
+      await wait(()=>reads===2 && typeof releaseRead==='function');
+      emit(legacy,false);
+      await wait(()=>!current().processing);
+      releaseRead();releaseRead=undefined;
+      await wait(()=>completedReads===2);
+      await new Promise(resolve=>setTimeout(resolve,50));
+      if(current().processing)throw Error('late HTTP response overwrote newer frame');
+      // Also hold a legacy read across reconnect to a live producer.
+      legacyTick.callback(...legacyTick.args);
+      await wait(()=>reads===3 && typeof releaseRead==='function');
       legacy.onerror(new Error('live restart'));
       await wait(()=>streams[3]?.onmessage);
       const live=streams[3];live.onopen();initial(live,capabilities);emit(live,false);
       await wait(()=>current().connected && !current().processing);
+      releaseRead();releaseRead=undefined;
+      await wait(()=>completedReads===3);
       legacyTick.callback(...legacyTick.args);
       await new Promise(resolve=>setTimeout(resolve,50));
+      if(current().processing)throw Error('late legacy response overwrote live snapshot');
       await originalFetch('/result',{method:'POST',body:JSON.stringify({status:current(),reads,liveReads})});
     }
     run().catch(error=>originalFetch('/result',{method:'POST',body:JSON.stringify({error:String(error)})}));
@@ -95,7 +115,7 @@ failOnCiWithoutChrome('CI requires Chrome for processing-status recovery tests')
     expect(actual.error).toBeUndefined();
     expect(actual.status).toEqual({ processing: false, connected: true });
     expect(actual.liveReads).toBe(0);
-    expect(actual.reads).toBe(1);
+    expect(actual.reads).toBe(3);
   } finally {
     await chrome?.close();
     server.stop(true);
