@@ -44,6 +44,7 @@ import { query, type CanUseTool, type Options, type SdkPluginConfig } from '@ant
 import { buildIsolatedEnvWithFreshOAuth, buildOpenCodeEnv } from '../../shared/EnvManager.js';
 import { readOpenCodeHostConfig } from '../../shared/opencode-host-config.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
+import { getProcessRegistry } from '../../supervisor/process-registry.js';
 import { logger } from '../../utils/logger.js';
 import { runtimeReadRoots } from './runtime-read-roots.js';
 import { cutOutputText, detectUsableAgents, GEMINI_NO_MCP_SERVERS, MAX_STREAM_CHARS, runCommand, type CommandResult, type UsableAgent, type UsableAgentId } from './detect.js';
@@ -131,7 +132,12 @@ export interface AgentRunResult {
 }
 
 export interface AgentRunnerDependencies {
-  detect: () => Promise<UsableAgent[]>;
+  /**
+   * Which agents are installed and logged in. `only` names the local agents the task may run (runAgentTask passes
+   * its allowed ones): only those checks start, so a refresh pinned to one agent does not probe another CLI it
+   * will never use (#7111: the Gemini account check could hang the whole refresh). Absent: every agent.
+   */
+  detect: (only?: readonly UsableAgentId[]) => Promise<UsableAgent[]>;
   query: typeof query;
   /** Environment for the agent process: the worker's isolated credentials, never tracked by claude-mem's own hooks.
    * Built fresh for every step: a run can outlive the OAuth access token it started with (Oct 22: the Mac slept
@@ -151,7 +157,9 @@ async function defaultEnv(agent: TaskAgentId): Promise<NodeJS.ProcessEnv> {
 }
 
 const defaultDependencies: AgentRunnerDependencies = {
-  detect: () => detectUsableAgents(),
+  // The worker's process registry, so a running Gemini account check is stopped at a shutdown instead of being
+  // orphaned (#7111). In tests, which build their own dependencies, no probe registers anywhere.
+  detect: only => detectUsableAgents({ processRegistry: getProcessRegistry() }, only),
   query,
   buildEnv: defaultEnv,
   platform: () => process.platform,
@@ -622,8 +630,9 @@ export async function runAgentTask(task: AgentTask, overrides: Partial<AgentRunn
   // The API agent is not a local CLI. Detecting one probes this machine's Claude Code, Codex and
   // Gemini installs, which an API-only task has no use for.
   const wantsApi = task.allowedAgents?.includes('api') ?? false;
-  const localAllowed = task.allowedAgents ? task.allowedAgents.filter(agent => agent !== 'api') : undefined;
-  const detected = localAllowed?.length === 0 ? [] : (await dependencies.detect())
+  const localAllowed = task.allowedAgents?.filter((agent): agent is UsableAgentId => agent !== 'api');
+  // Only the allowed local agents are checked: no CLI is started that this task could never run (#7111).
+  const detected = localAllowed?.length === 0 ? [] : (await dependencies.detect(localAllowed))
     .filter(agent => agent.authenticated && agent.path)
     .filter(agent => !localAllowed || localAllowed.includes(agent.id));
   // The API provider is usable only when it is configured. When it is not, the agent is left out
