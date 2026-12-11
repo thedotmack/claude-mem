@@ -180,6 +180,14 @@ export interface TeamBrainBoard {
   findings: TeamBrainBoardFinding[];
 }
 
+export interface TeamBrainBackfill {
+  runId: number;
+  copied: number;
+  truncated: boolean;
+  since: string;
+  until: string;
+}
+
 type JsonObject = Record<string, unknown>;
 
 /** A request's answer, with the host it was sent to. */
@@ -203,14 +211,21 @@ function errorDetail(error: Error): string {
 }
 
 function httpFailure(host: string, status: number, body: unknown): TeamBrainFailure {
-  const code = isJsonObject(body) && typeof body.error === 'string' ? body.error : '';
+  const error = isJsonObject(body) && typeof body.error === 'string' ? body.error : '';
+  const code = isJsonObject(body) && typeof body.code === 'string' ? body.code : error;
   const message = isJsonObject(body) && typeof body.message === 'string' ? body.message : '';
-  const detail = relayedLine(message || code);
+  const detail = relayedLine(message || error || code);
   if (status === 404 && code === 'not_a_member') {
     return failure('not_a_member', 'this account is not in an active TeamBrain team', status);
   }
   if (status === 403 && code === 'team_inactive') {
     return failure('refused', 'this TeamBrain team is not active', status);
+  }
+  if (status === 409 && code === 'not_sharing') {
+    return failure('refused', 'turn on sharing for this team before backfilling recent work', status);
+  }
+  if (status === 429 && code === 'rate_limited') {
+    return failure('http_error', 'a backfill for this team ran in the last 30 seconds; try again shortly', status);
   }
   if (status === 401 || status === 403) {
     return failure('refused', `${host} refused this install's sync credentials (HTTP ${status}${detail ? `: ${detail}` : ''})`, status);
@@ -464,6 +479,37 @@ export function leaveTeamBrainTeam(
   timeoutMs: number,
 ): Promise<TeamBrainResult<null>> {
   return postExpectingOk(connection, '/api/teambrain/cli/leave', 'leave', { team_id: teamId }, timeoutMs);
+}
+
+/**
+ * POST /api/teambrain/cli/backfill: copy a bounded window of observations the
+ * member already shares into the team feed. The server re-checks consent at copy time.
+ */
+export async function backfillTeamBrain(
+  connection: TeamBrainConnection,
+  change: { teamId: string; days: number },
+  timeoutMs: number,
+): Promise<TeamBrainResult<TeamBrainBackfill>> {
+  const result = await callTeamBrain(connection, {
+    method: 'POST',
+    path: '/api/teambrain/cli/backfill',
+    body: { team_id: change.teamId, days: change.days },
+  }, timeoutMs);
+  if (!result.ok) return result;
+  if (result.value.ok !== true) return unexpected(result.host, 'backfill');
+
+  const runId = result.value.run_id;
+  const copied = result.value.copied;
+  const truncated = result.value.truncated;
+  const since = result.value.since;
+  const until = result.value.until;
+  const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+  if (!isCount(runId) || !isCount(copied)) return unexpected(result.host, 'backfill');
+  if (runId < 1) return unexpected(result.host, 'backfill');
+  if (typeof truncated !== 'boolean' || typeof since !== 'string' || typeof until !== 'string') {
+    return unexpected(result.host, 'backfill');
+  }
+  return { ok: true, value: { runId, copied, truncated, since, until } };
 }
 
 /** Where `npx claude-mem teambrain start` sends someone to create a team. */

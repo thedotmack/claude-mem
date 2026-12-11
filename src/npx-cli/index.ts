@@ -105,6 +105,7 @@ ${styleText('bold', 'TeamBrain')} (one shared brain for your team; your own memo
   ${styleText('cyan', 'npx claude-mem teambrain start')}                Create a team on cmem.ai
   ${styleText('cyan', 'npx claude-mem teambrain join <invite-link>')}   Join a team, then choose which projects to share
   ${styleText('cyan', 'npx claude-mem teambrain status|share|leave')}   Check your teams, change what you share, or leave
+  ${styleText('cyan', 'npx claude-mem teambrain backfill --days 30')}   Copy recent shared observations into the team feed (1–90 days)
 
 ${styleText('bold', 'Claude Code Hooks')}:
   Each hook runs ${styleText('cyan', 'claude-mem hook claude-code <event>')} directly, with no shell.
