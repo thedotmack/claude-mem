@@ -686,10 +686,38 @@ describe('ChromaMcpManager singleton enforcement (#2313)', () => {
     expect(transportInstances.length).toBe(1);
   });
 
-  it('restarts a hung chroma-mcp when a read outlives its deadline and no write is in flight', async () => {
+  it('restarts a hung chroma-mcp when the read at the head of the queue outlives its deadline and the liveness probe fails', async () => {
     const mgr = ChromaMcpManager.getInstance();
     await mgr.callTool('chroma_list_collections', { limit: 1 });
     expect(transportInstances.length).toBe(1);
+
+    const probes: Array<number | undefined> = [];
+    callToolImpl = async (request, options) => {
+      if (request?.name === 'chroma_list_collections') {
+        probes.push(options?.timeout);
+      }
+      throw new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60000 });
+    };
+
+    await expect(mgr.callTool('chroma_query_documents', { query_texts: ['hung'] })).rejects.toBeInstanceOf(ChromaUnavailableError);
+
+    expect(probes.length).toBe(1);
+    expect(probes[0]).toBeGreaterThan(0);
+    expect(probes[0]).toBeLessThanOrEqual(10_000);
+    // The probe failed too, so the subprocess is hung: it is taken down...
+    expect(transportInstances[0].closed).toBe(true);
+    // ...and the next read reconnects to a fresh one instead of waiting out the same deadline.
+    callToolImpl = async () => ({ content: [{ type: 'text', text: '{}' }] });
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    expect(transportInstances.length).toBe(2);
+    // A restart we chose is not a crash.
+    expect(mgr.getCrashState().count).toBe(0);
+  });
+
+  it('does not restart chroma-mcp when a head-of-queue read times out but the liveness probe answers', async () => {
+    const mgr = ChromaMcpManager.getInstance();
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    killProcessTreeCalls.length = 0;
 
     callToolImpl = async request => {
       if (request?.name === 'chroma_query_documents') {
@@ -698,15 +726,47 @@ describe('ChromaMcpManager singleton enforcement (#2313)', () => {
       return { content: [{ type: 'text', text: '{}' }] };
     };
 
-    await expect(mgr.callTool('chroma_query_documents', { query_texts: ['hung'] })).rejects.toBeInstanceOf(ChromaUnavailableError);
+    await expect(mgr.callTool('chroma_query_documents', { query_texts: ['slow'] })).rejects.toBeInstanceOf(ChromaUnavailableError);
 
-    // Reads are short, so the subprocess is hung: it is taken down...
-    expect(transportInstances[0].closed).toBe(true);
-    // ...and the next read reconnects to a fresh one instead of waiting out the same deadline.
+    expect(transportInstances[0].closed).toBe(false);
+    expect(killProcessTreeCalls).toEqual([]);
     await mgr.callTool('chroma_list_collections', { limit: 1 });
-    expect(transportInstances.length).toBe(2);
-    // A restart we chose is not a crash.
-    expect(mgr.getCrashState().count).toBe(0);
+    expect(transportInstances.length).toBe(1);
+  });
+
+  it('does not restart chroma-mcp when a read times out behind an earlier read that is still unsettled', async () => {
+    const mgr = ChromaMcpManager.getInstance();
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    killProcessTreeCalls.length = 0;
+
+    const earlierReleases: Array<() => void> = [];
+    const calls: string[] = [];
+    callToolImpl = async request => {
+      calls.push(request?.name ?? '');
+      if (request?.name === 'chroma_get_documents') {
+        await new Promise<void>(resolve => earlierReleases.push(resolve));
+        return { content: [{ type: 'text', text: '{}' }] };
+      }
+      if (request?.name === 'chroma_query_documents') {
+        throw new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60000 });
+      }
+      return { content: [{ type: 'text', text: '{}' }] };
+    };
+
+    const earlier = mgr.callTool('chroma_get_documents', { ids: ['abandoned-by-search'] });
+    await waitForCondition(() => earlierReleases.length === 1);
+    calls.length = 0;
+    await expect(mgr.callTool('chroma_query_documents', { query_texts: ['queued'] })).rejects.toBeInstanceOf(ChromaUnavailableError);
+
+    expect(transportInstances[0].closed).toBe(false);
+    expect(killProcessTreeCalls).toEqual([]);
+    expect(calls).toEqual(['chroma_query_documents']);
+
+    earlierReleases[0]();
+    await expect(earlier).resolves.toEqual({});
+    expect(transportInstances[0].closed).toBe(false);
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    expect(transportInstances.length).toBe(1);
   });
 
   it('never restarts chroma-mcp on a read timeout while a local write is in flight', async () => {
@@ -1128,6 +1188,8 @@ describe('ChromaMcpManager singleton enforcement (#2313)', () => {
     };
 
     let pendingReadAttempts = 0;
+    let timeOutHungRead: (() => void) | null = null;
+    let probesFail = false;
     callToolImpl = async request => {
       if (request?.name === 'chroma_get_documents') {
         pendingReadAttempts += 1;
@@ -1137,14 +1199,24 @@ describe('ChromaMcpManager singleton enforcement (#2313)', () => {
         return { content: [{ type: 'text', text: '{"ids":["retried"]}' }] };
       }
       if (request?.name === 'chroma_query_documents') {
-        throw new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60000 });
+        return new Promise((_, reject) => {
+          timeOutHungRead = () => reject(new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60000 }));
+        });
+      }
+      if (request?.name === 'chroma_list_collections' && probesFail) {
+        throw new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 5000 });
       }
       return { content: [{ type: 'text', text: '{}' }] };
     };
 
+    const hungRead = mgr.callTool('chroma_query_documents', { query_texts: ['hung'] });
+    await waitForCondition(() => timeOutHungRead !== null);
     const cutOffRead = mgr.callTool('chroma_get_documents', { ids: ['a'] });
     await waitForCondition(() => rejectPendingRead !== null);
-    await expect(mgr.callTool('chroma_query_documents', { query_texts: ['hung'] })).rejects.toBeInstanceOf(ChromaUnavailableError);
+    probesFail = true;
+    timeOutHungRead!();
+    await expect(hungRead).rejects.toBeInstanceOf(ChromaUnavailableError);
+    probesFail = false;
 
     // Bounded: without the restart nothing ever settles the cut-off read.
     const outcome = await Promise.race([
