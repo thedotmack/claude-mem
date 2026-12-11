@@ -134,11 +134,16 @@ def main():
             env.pop(name, None)
         run_terminal(root, env)
 
-        for arguments in (
-            ["plugin", "marketplace", "add", str(REPO), "--json"],
-            ["plugin", "add", "claude-mem@claude-mem-local", "--json"],
-        ):
-            subprocess.run([binary, *arguments], env=env, check=True, stdout=subprocess.DEVNULL, timeout=45)
+        subprocess.run([binary, "plugin", "marketplace", "add", str(REPO), "--json"],
+                       env=env, check=True, stdout=subprocess.DEVNULL, timeout=45)
+        installation = subprocess.run([binary, "plugin", "add", "claude-mem@claude-mem-local", "--json"],
+                                      env=env, check=True, capture_output=True, text=True, timeout=45)
+        checker = pathlib.Path(json.loads(installation.stdout)["installedPath"]) / "scripts/codex-capture.cjs"
+        # Exercise the installed checker before any request to the worker.
+        invalid_request = subprocess.run(["node", str(checker), "--file", "fixture.md"], env=env,
+                                         capture_output=True, text=True, timeout=10)
+        if invalid_request.returncode != 1 or "Use --file and --fact" not in invalid_request.stderr:
+            raise RuntimeError(f"The installed plugin could not run its receipt checker: {invalid_request.stderr}")
         plugin = read_onboarding(binary, env)
         onboarding = plugin.get("onboardingSkill") or {}
         if not onboarding.get("enabled") or not onboarding.get("name", "").endswith(":codex-memory-setup"):

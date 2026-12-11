@@ -14,6 +14,8 @@ on:
       - 'scripts/build-hooks.js'
       - 'src/mods/session-start-card/brand-mark.ts'
       - 'src/npx-cli/commands/codex.ts'
+      - 'src/npx-cli/codex-capture.ts'
+      - 'plugin/scripts/codex-capture.cjs'
       - 'src/npx-cli/commands/connection.ts'
       - 'src/npx-cli/index.ts'
       - 'src/services/integrations/CodexCliInstaller.ts'

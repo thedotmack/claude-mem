@@ -116,7 +116,12 @@ In a local Desktop chat, choose the Claude-Mem plugin's **Verify Claude-Mem
 capture and fresh-session recall** prompt or invoke the `codex-memory-setup`
 skill. It walks through a disposable edit, checks the local worker's capture
 receipt, then gives you a prompt for a separate fresh chat to verify automatic
-recall. If Codex asks you to review the Claude-Mem hooks, do that in Codex
+recall. Capture can finish before the worker writes the detailed summary.
+The skill provides a readiness check for the fresh chat. The plugin ships
+the receipt checker, so this flow needs no npm
+download. If Codex asks you to approve local worker access, the checker reads
+only the capture evidence for the current checkout. If Codex asks you to
+review the Claude-Mem hooks, do that in Codex
 and start a new chat after approval. The check can read scoped Codex capture records from older workers that expose them. Pending work counts require the current worker.
 
 For release verification on macOS or Linux, run

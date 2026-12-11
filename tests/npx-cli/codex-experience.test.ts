@@ -27,7 +27,8 @@ describe('Codex Desktop onboarding package', () => {
       const onboardingSkill = manifest.extensions['com.openai'].onboardingSkill;
       expect(onboardingSkill).toEndWith('/codex-memory-setup/SKILL.md');
       const skill = readFileSync(path.resolve(pluginRoot, onboardingSkill), 'utf8');
-      expect(skill).toContain('claude-mem connection codex --json');
+      expect(skill).toContain('scripts/codex-capture.cjs');
+      expect(existsSync(path.resolve(pluginRoot, path.dirname(onboardingSkill), '../../scripts/codex-capture.cjs'))).toBe(true);
       expect(skill).toContain('new local Codex chat');
       expect(manifest.interface.defaultPrompt[0]).toContain('fresh-session recall');
       for (const asset of [manifest.interface.logo, manifest.interface.composerIcon]) {

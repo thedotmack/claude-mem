@@ -23,7 +23,14 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
             { ...record, id: 10 },
           ] });
         case '/api/observations':
-          return Response.json({ items: [{ ...record, id: 11, content_session_id: 'other-turn' }] });
+          return Response.json({ items: [
+            { ...record, id: 11, content_session_id: 'other-turn', files_modified: '["fixture.md"]', facts: '["MARZIPAN-6419"]' },
+            { ...record, id: 12, files_modified: '["another.md"]', facts: '["MARZIPAN-6419"]' },
+            { ...record, id: 13, files_modified: '["fixture.md"]', title: 'Read the fixture' },
+            { ...record, id: 14, files_modified: '["fixture.md"]', title: 'Set the test label', facts: '["MARZIPAN-6419"]' },
+          ] });
+        case '/api/context/inject':
+          return new Response('Started with the observation title only');
         default:
           return new Response(null, { status: 404 });
       }
@@ -33,7 +40,8 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
   try {
     const child = Bun.spawn([
       process.execPath, '-e', `const {runConnectionCommand} = await import(${JSON.stringify(entry)});
-      await runConnectionCommand(['codex', '--project', 'fixture', '--since', '100', '--json']);`,
+      await runConnectionCommand(['codex', '--project', 'fixture', '--since', '100', '--session', 'test-turn',
+        '--file', 'fixture.md', '--fact', 'MARZIPAN-6419', '--startup', '--json']);`,
     ], {
       env: { ...process.env, CLAUDE_MEM_DATA_DIR: dir, CLAUDE_MEM_WORKER_HOST: '127.0.0.1',
         CLAUDE_MEM_WORKER_PORT: String(server.port), CLAUDE_MEM_AUTO_UPDATE: 'false', DO_NOT_TRACK: '1' },
@@ -48,8 +56,10 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
       session: { id: null, contentSessionId: 'test-turn', startedAtEpoch: null },
       prompt: { id: 7, createdAtEpoch: 500 },
       tool: { id: 10, createdAtEpoch: 500 },
-      observation: null,
+      observation: { id: 12, createdAtEpoch: 500 },
       pendingMessages: null,
+      fileObservation: { id: 14, title: 'Set the test label', narrative: null, facts: ['MARZIPAN-6419'] },
+      startupPreview: 'detail-missing',
     });
     for (const path of ['/api/tool-uses', '/api/observations']) {
       const query = requests.find(url => url.pathname === path)!.searchParams;
@@ -57,6 +67,10 @@ test('Codex legacy receipts require matching source, checkout, session and fresh
       expect(query.get('platformSource')).toBe('codex');
       expect(query.get('contentSessionId')).toBe('test-turn');
     }
+    const startup = requests.find(url => url.pathname === '/api/context/inject')!.searchParams;
+    expect(startup.get('platformSource')).toBe('codex');
+    expect(startup.get('projects')).toBe('fixture');
+    expect(startup.toString()).not.toContain('MARZIPAN-6419');
   } finally {
     server.stop(true);
     rmSync(dir, { force: true, recursive: true });
