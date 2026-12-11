@@ -1,7 +1,7 @@
 {
   "name": "claude-mem-local",
   "interface": {
-    "displayName": "Codex-MEM"
+    "displayName": "Codex-Mem"
   },
   "plugins": [
     {

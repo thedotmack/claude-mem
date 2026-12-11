@@ -578,7 +578,7 @@ function registerCodexHooksForHome(
 }
 
 export async function installCodexCli(marketplaceRootOverride?: string): Promise<number> {
-  console.log('\nInstalling Codex-MEM (native hooks)...\n');
+  console.log('\nInstalling Codex-Mem (native hooks)...\n');
 
   if (!commandExists(resolveCodexCommand())) {
     console.error('Codex CLI was not found on PATH.');
@@ -729,7 +729,7 @@ export function verifyCodexPluginLoaded(spawn: CodexSpawn = args => codexSpawn(a
 }
 
 export function uninstallCodexCli(): number {
-  console.log('\nUninstalling Codex-MEM...\n');
+  console.log('\nUninstalling Codex-Mem...\n');
 
   let failed = false;
 

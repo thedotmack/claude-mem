@@ -1,15 +1,15 @@
 ---
 name: codex-mem-setup
-description: Verify Codex-MEM in Codex Desktop after installation or when the user asks whether this Codex checkout captures and recalls memory. Run a synthetic capture check and guide a separate fresh-chat recall check.
+description: Verify Codex-Mem in Codex Desktop after installation or when the user asks whether this Codex checkout captures and recalls memory. Run a synthetic capture check and guide a separate fresh-chat recall check.
 ---
 
-# Verify Codex-MEM in Codex Desktop
+# Verify Codex-Mem in Codex Desktop
 
 Use a local Codex chat in the user's checkout or a disposable checkout they choose. If the chat is hosted or there is no checkout, explain that this check requires a local Codex checkout with the local memory worker available. Keep this exercise to one disposable file, one capture turn, and one fresh recall turn.
 
 ## Capture
 
-1. From the checkout, run `node "<plugin root>/scripts/codex-capture.cjs" --json`. Resolve the plugin root two directories above the directory containing this loaded SKILL.md. This checker ships with the plugin and needs no npm download. If the shell cannot reach the local worker because loopback is restricted, request normal approval to retry that read-only check. An empty receipt can be normal before a test. If the check is unavailable, give the specific error. Some older workers support capture checks through their scoped records, so a missing pending count can be normal. If no hooks run, ask the user to review the Codex-MEM hooks through Codex and start a new chat after approval. Do not change trust settings.
+1. From the checkout, run `node "<plugin root>/scripts/codex-capture.cjs" --json`. Resolve the plugin root two directories above the directory containing this loaded SKILL.md. This checker ships with the plugin and needs no npm download. If the shell cannot reach the local worker because loopback is restricted, request normal approval to retry that read-only check. An empty receipt can be normal before a test. If the check is unavailable, give the specific error. Some older workers support capture checks through their scoped records, so a missing pending count can be normal. If no hooks run, ask the user to review the Codex-Mem hooks through Codex and start a new chat after approval. Do not change trust settings.
 2. Use a uniquely named temporary file in the selected checkout. Use an innocuous test decision with a distinctive project label and an arbitrary exact detail. Create a new file with the native edit tool. Never overwrite an existing file, include unrelated project content, or use the memory save tool. Give the normal observer a chance to process the edit. Use the project-level receipt for evidence.
 3. Report separate evidence for the prompt, the native file action, and the observation. Re-run the packaged checker with `--json --session "<capture session ID>" --file "<temporary filename>" --fact "<exact synthetic detail>"`. The `fileObservation` field identifies an observation for that edit that contains the exact detail. A generic tool or observation receipt can describe a different action, so it does not verify the edit. If evidence is pending, report that and recheck after the turn ends in a separate chat. Avoid an unbounded wait.
 
