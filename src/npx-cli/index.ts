@@ -13,6 +13,7 @@ import { resolveInstallerProviderChoice } from './installer-provider-choice.js';
 import { parseWebRef } from './install/web-ref.js';
 import { SETUP_MODES, type SetupMode } from '../shared/setup-install.js';
 import { captureCliEvent } from '../services/telemetry/cli-telemetry.js';
+import { commandRequestsHelp } from './help-gate.js';
 import { cliCommandFeature } from '../services/telemetry/usage.js';
 
 const args = process.argv.slice(2);
@@ -42,6 +43,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem install --ide dsh --dsh-profile <name>')}   Install DeepSeek Harness (default profile: web)
   ${styleText('cyan', 'npx claude-mem install --provider claude|codex|gemini|openrouter|host')}   Set LLM provider explicitly. Without install flags, agent shells save setup for the web GUI. codex, gemini and openrouter need a cmem.ai sign-in in a browser; claude and host need no claude-mem account
   ${styleText('cyan', 'npx claude-mem install --model <id>')}   Set Claude or Codex model (when provider=claude|codex)
+  ${styleText('cyan', 'npx claude-mem install --yes --email <address> --json')}   Non-interactive install. --yes skips prompts. --email sends a sign-in code. --json prints one event per line
   ${styleText('cyan', 'npx claude-mem install --no-auto-start')}   Skip worker auto-start at the end
   ${styleText('cyan', 'npx claude-mem install --disable-auto-memory')}   Explicitly disable Claude Code native auto-memory
   ${styleText('cyan', 'npx claude-mem install --runtime worker|server')}   Select runtime non-interactively (server prints the docker compose command for pg+redis without running it, and provisions a hook API key only when CLAUDE_MEM_SERVER_DATABASE_URL is set; otherwise set CLAUDE_MEM_SERVER_DATABASE_URL before running npx claude-mem server keys rotate once Postgres is up)
@@ -101,6 +103,11 @@ ${styleText('bold', 'Runtime Commands')} (requires Bun, delegates to installed p
   ${styleText('cyan', 'npx claude-mem pi install|status|uninstall')}   Manage the native Pi extension
   ${styleText('cyan', 'npx claude-mem grok install|status|uninstall')}   Load recalled memory into Grok Build sessions (current folder)
 
+${styleText('bold', 'Account')} (cmem.ai sign-in and the no-card Cloud Sync trial):
+  ${styleText('cyan', 'npx claude-mem login --email <address>')}   Send a sign-in code and print the cmem.ai link
+  ${styleText('cyan', 'npx claude-mem login --code <code>')}   Exchange the code the human reads back
+  ${styleText('cyan', 'npx claude-mem cloud trial --approve-code <device-code>')}   Start the trial after the human reads the device code
+
 ${styleText('bold', 'TeamBrain')} (one shared brain for your team; your own memory stays private):
   ${styleText('cyan', 'npx claude-mem teambrain start')}                Create a team on cmem.ai
   ${styleText('cyan', 'npx claude-mem teambrain join <invite-link>')}   Join a team, then choose which projects to share
@@ -134,6 +141,10 @@ function parseInstallOptions(argv: string[]): InstallOptions {
       ref: { type: 'string' },
       'no-auto-start': { type: 'boolean' },
       'disable-auto-memory': { type: 'boolean' },
+      yes: { type: 'boolean' },
+      'non-interactive': { type: 'boolean' },
+      json: { type: 'boolean' },
+      email: { type: 'string' },
     },
     strict: false,
     allowPositionals: true,
@@ -185,6 +196,10 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     serverUrl: flag('server-url'),
     dshProfile: flag('dsh-profile'),
     webRef: parseWebRef(flag('ref')),
+    yes: values.yes === true,
+    nonInteractive: values['non-interactive'] === true,
+    json: values.json === true,
+    email: flag('email'),
   };
 }
 
@@ -196,6 +211,7 @@ const HELP_AWARE_COMMANDS = new Set([
   'start', 'stop', 'restart', 'status', 'doctor', 'mcp', 'hook',
   'adopt', 'cleanup', 'work-state',
   'memory', 'import', 'telemetry', 'project', 'backup', 'restore', 'server', 'worker', 'transcript',
+  'login', 'cloud',
   'gemini', 'kimi', 'hermes', 'imessage', 'aider', 'devin', 'zcode', 'kiro', 'mcode', 'muse-code', 'atomcode', 'antigravity-cli', 'pi', 't3code', 't3-code', 't3', 'grok',
 ]);
 
@@ -207,7 +223,7 @@ async function main(): Promise<void> {
   // call. Install, update, uninstall, hook and start already have their own
   // events and are not counted here.
   const feature = cliCommandFeature(command);
-  const cliCommandCapture = feature && !(HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h'))
+  const cliCommandCapture = feature && !commandRequestsHelp(command, args, HELP_AWARE_COMMANDS)
     ? captureCliEvent('cli_command', { feature })
     : undefined;
   try {
@@ -219,7 +235,7 @@ async function main(): Promise<void> {
 
 async function runCommand(): Promise<void> {
   // `uninstall --help` must show help, not run the uninstall.
-  if (HELP_AWARE_COMMANDS.has(command) && args.slice(1).some((arg) => arg === '--help' || arg === '-h')) {
+  if (commandRequestsHelp(command, args, HELP_AWARE_COMMANDS) && command !== '--help' && command !== '-h' && command !== 'help') {
     if (command === 'devin' && args[1]?.toLowerCase() === 'connect') {
       const { DEVIN_CONNECT_HELP } = await import('./commands/devin-connect.js');
       console.log(DEVIN_CONNECT_HELP);
@@ -345,6 +361,18 @@ async function runCommand(): Promise<void> {
     case 'teambrain': {
       const { runTeamBrainCommand } = await import('./commands/teambrain.js');
       process.exitCode = await runTeamBrainCommand(args.slice(1));
+      break;
+    }
+
+    case 'login': {
+      const { runLoginCommand } = await import('./commands/login.js');
+      process.exitCode = await runLoginCommand(args.slice(1));
+      break;
+    }
+
+    case 'cloud': {
+      const { runCloudCommand } = await import('./commands/cloud.js');
+      process.exitCode = await runCloudCommand(args.slice(1));
       break;
     }
 

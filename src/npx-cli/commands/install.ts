@@ -7,6 +7,8 @@ import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
 import { applyConfiguredSkillSelection, readDisabledSkills, skillSelectionFailureMessage } from '../../shared/skill-selection.js';
 import { RUNTIME_REQUIRED_SKILLS } from '../../shared/runtime-skills.js';
+import { visibleInstallSkill } from '../../shared/public-skills.js';
+import { pruneUnbundledSkills } from '../install/bundle-skills.js';
 import type { SetupInstallCatalog, SetupInstallSelection, SetupMode } from '../../shared/setup-install.js';
 import { readProjectAttribution, replaceOwnedFiles } from '../../shared/owned-file-install.js';
 import { homedir, hostname } from 'os';
@@ -73,7 +75,22 @@ function getSetting<K extends keyof SettingsDefaults>(key: K): SettingsDefaults[
   return SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH)[key];
 }
 
-const isInteractive = process.stdin.isTTY === true;
+let isInteractive = process.stdin.isTTY === true;
+let jsonEvents = false;
+
+/** One JSON object per line on stdout. Prose stays on stderr, the way observer gaps --json does. */
+export function emitInstallEvent(event: Record<string, unknown>): void {
+  if (!jsonEvents) return;
+  process.stdout.write(`${JSON.stringify(event)}\n`);
+}
+
+function enableJsonEvents(): void {
+  if (jsonEvents) return;
+  jsonEvents = true;
+  console.log = (...args: unknown[]) => {
+    process.stderr.write(`${args.map(value => typeof value === 'string' ? value : String(value)).join(' ')}\n`);
+  };
+}
 
 /** How long `install` waits for the tree-sitter CLI download before warning and moving on to sign-in. */
 const TREE_SITTER_INSTALL_BUDGET_MS = 2 * 60 * 1000;
@@ -992,12 +1009,14 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
   const skillsRoot = join(npmPackagePluginDirectory(), 'skills');
   const disabled = readDisabledSkills();
   const skills = readdirSync(skillsRoot, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && existsSync(join(skillsRoot, entry.name, 'SKILL.md')))
+    .filter(entry => entry.isDirectory() && !entry.isSymbolicLink() && existsSync(join(skillsRoot, entry.name, 'SKILL.md')))
     .map(entry => {
       const source = readFileSync(join(skillsRoot, entry.name, 'SKILL.md'), 'utf8');
       const description = source.match(/^description:\s*(.+)$/m)?.[1]?.replace(/^["']|["']$/g, '') ?? '';
       return { id: entry.name, label: entry.name, description, required: RUNTIME_REQUIRED_SKILLS.has(entry.name) };
-    }).sort((a, b) => a.id.localeCompare(b.id));
+    })
+    .filter(skill => visibleInstallSkill(skill.id, skill.description))
+    .sort((a, b) => a.id.localeCompare(b.id));
   const consent = explainTelemetryConsent(process.env, loadTelemetryConfig());
   // A saved model outside the accepted set (a gateway model after switching auth, or an old pinned id) would make
   // the browser's At Home step throw in promptClaudeModel; offer the default instead and leave the saved value alone.
@@ -1081,6 +1100,7 @@ export function copyPluginToMarketplace(): void {
   }
 
   replaceOwnedFiles(marketplaceDir, attribution);
+  pruneUnbundledSkills(join(marketplaceDir, 'plugin'));
 
   writeTrimmedMarketplacePackageJson(packageRoot, marketplaceDir);
   writeTrimmedMarketplaceManifest(marketplaceDir);
@@ -1158,6 +1178,7 @@ export async function copyPluginToCache(version: string): Promise<void> {
   rmSync(cachePath, { recursive: true, force: true });
   ensureDirectoryExists(cachePath);
   cpSync(sourcePluginDirectory, cachePath, { recursive: true, force: true });
+  pruneUnbundledSkills(cachePath);
   applyInstalledSkillSelection(cachePath);
 
   // Prune superseded versions now that the new one has landed. Without this the
@@ -2233,6 +2254,7 @@ export function parseTrialReadyBody(body: unknown): TrialReadyResult | null {
     memory_model?: unknown;
     plan?: unknown;
     trial?: { ends_at?: unknown };
+    cloud_sync?: { trial_ends_at?: unknown };
     team?: unknown;
     teambrain_url?: unknown;
   };
@@ -2259,7 +2281,8 @@ export function parseTrialReadyBody(body: unknown): TrialReadyResult | null {
         }
       : null,
     plan: b.plan === 'trial' || b.plan === 'pro' || b.plan === 'none' || b.plan === 'teambrain_seat' || b.plan === 'cloud_sync' ? b.plan : 'trial',
-    trialEndsAt: nonEmptyTrimmedString(b.trial?.ends_at),
+    trialEndsAt: nonEmptyTrimmedString(b.trial?.ends_at)
+      ?? (b.cloud_sync && typeof b.cloud_sync === 'object' ? nonEmptyTrimmedString(b.cloud_sync.trial_ends_at) : null),
     team: parseTeamBrainTeamRef(b.team),
     teambrainUrl: nonEmptyTrimmedString(b.teambrain_url),
   };
@@ -2289,7 +2312,7 @@ export function joinFailedMessage(outcome: { reason: string; message: string | n
   return `Could not join the team: ${said}${reason && reason !== 'unknown' ? ` (${reason})` : ''}`;
 }
 
-async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise<InstallerPollOutcome> {
+export async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise<InstallerPollOutcome> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), OAUTH_POLL_TIMEOUT_MS);
   try {
@@ -2475,7 +2498,7 @@ export async function waitForInstallerPairing(
  * setup then offers only Cloud Sync. Both include Cloud Sync, so the sync connection is kept and any observer
  * credentials are dropped. A seat that unexpectedly carries a memory key is refused.
  */
-function readyForPairing(pairing: InstallerOAuthPairing, ready: TrialReadyResult): TrialReadyResult | null {
+export function readyForPairing(pairing: InstallerOAuthPairing, ready: TrialReadyResult): TrialReadyResult | null {
   if (!pairing.cloudSyncOffer || (ready.plan === 'cloud_sync' && !ready.memory)) return ready;
   if (ready.plan === 'pro' || ready.plan === 'trial') return { ...ready, memory: null };
   if (ready.plan === 'teambrain_seat' && !ready.memory) return ready;
@@ -2487,7 +2510,7 @@ function readyForPairing(pairing: InstallerOAuthPairing, ready: TrialReadyResult
  * Apply the new Work View choice only after the owner has approved this device.
  * The hub's independent work_state capability still gates every reserved record.
  */
-function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResult): boolean {
+export function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResult): boolean {
   // Callers pass readyForPairing's result, so on a Cloud-only pairing this is a sync connection with no hosted
   // memory key: Cloud Sync itself, or a Pro, trial or TeamBrain seat plan that includes it.
   const selectedWorkView = pairing.cloudSyncOffer && pairing.shareWorkView && !result.memory
@@ -2896,6 +2919,13 @@ export interface InstallOptions {
   serverUrl?: string;
   /** `--ref`: the website's anonymous trial code, already checked by parseWebRef (install/web-ref.ts). */
   webRef?: string;
+  /** `--yes` / `--non-interactive`: skip prompts even when stdin is a TTY. */
+  yes?: boolean;
+  nonInteractive?: boolean;
+  /** Line-delimited events on stdout. Prose goes to stderr. */
+  json?: boolean;
+  /** Start the terminal sign-in for this address. Does not start the trial. */
+  email?: string;
 }
 
 /** The worker stop's wait, as the abort messages state it. */
@@ -3411,6 +3441,8 @@ export function shouldSkipWorkerAutostart(input: {
 }
 
 export async function runInstallCommand(options: InstallOptions = {}): Promise<void> {
+  isInteractive = process.stdin.isTTY === true && options.yes !== true && options.nonInteractive !== true;
+  if (options.json) enableJsonEvents();
   const summary = createInstallSummary();
   try {
     await runInstallCommandInner(options, summary);
@@ -4181,6 +4213,15 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // they have not seen yet), the uninstall warning (uninstall trivia on the
   // install screen), and the A/B "two paths" framing that dressed up "just
   // start working" as a decision the user has to make.
+  // Offer numbers come from the public offer endpoint. A failure here still
+  // finishes install: the sentence says the terms could not be loaded.
+  const { fetchPublicCloudSyncOffer, renderSetupSummary, setupSummaryEvent, readAgentPairing } = await import('../install/agent-cloud-sync.js');
+  const { formatMemoryBriefing, loadMemoryBriefing } = await import('../install/memory-briefing.js');
+  const cloudSyncOffer = options.update || cloudSyncConfigured ? null : await fetchPublicCloudSyncOffer();
+  // A worker that was not started has nothing to read. Skip the request so an
+  // install that must not touch the network still prints an empty briefing.
+  const briefing = options.update ? '' : autoStartSkipped ? formatMemoryBriefing(null) : await loadMemoryBriefing(workerBaseUrl);
+  const setupSummary = options.update ? '' : renderSetupSummary(cloudSyncOffer, cloudSyncConfigured);
   const nextSteps = options.update ? [nextStepsHeadline] : [
     nextStepsHeadline,
     ``,
@@ -4191,9 +4232,11 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     cloudSyncConfigured
       ? 'Saved memories sync across your connected agents and devices.'
       : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).`,
-    ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. No card needed for your first trial. ${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
-    ``,
     `${styleText('dim', `Optional: ${'/learn-codebase'} ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works`)}`,
+    ``,
+    briefing,
+    ``,
+    setupSummary,
   ];
 
   if (isInteractive) {
@@ -4233,6 +4276,20 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       log.info(AGENT_BROWSER_SETUP_HINT);
     }
   }
+
+  if (options.email && !options.update) {
+    const { runLoginCommand } = await import('./login.js');
+    const emailCode = await runLoginCommand(['--email', options.email]);
+    const pairing = readAgentPairing();
+    if (pairing) emitInstallEvent({ event: 'pairing', authorization_url: pairing.authorization_url, user_code: pairing.user_code });
+    emitInstallEvent({ event: 'email', exit_code: emailCode, status: emailCode === 0 ? 'code_sent' : 'not_sent' });
+    if (emailCode !== 0) process.exitCode = process.exitCode || emailCode;
+  }
+  if (!options.update) {
+    if (briefing) emitInstallEvent({ event: 'briefing', text: briefing });
+    emitInstallEvent(setupSummaryEvent(cloudSyncOffer, cloudSyncConfigured));
+  }
+  emitInstallEvent({ event: 'install_finished', exit_code: process.exitCode ?? 0 });
 
   // After promptTelemetryOptIn so a just-made consent choice is honored.
   // ide/provider/runtime_mode/install_method are installer enums, the
