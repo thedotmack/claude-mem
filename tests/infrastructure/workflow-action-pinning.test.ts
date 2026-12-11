@@ -21,7 +21,7 @@ interface WorkflowStep {
 }
 
 interface Workflow {
-  jobs?: Record<string, { steps?: WorkflowStep[] }>;
+  jobs?: Record<string, { uses?: unknown; steps?: WorkflowStep[] }>;
 }
 
 function workflowFiles(): string[] {
@@ -38,6 +38,8 @@ function readWorkflow(file: string): Workflow {
 function usesIn(document: Workflow): string[] {
   const found: string[] = [];
   for (const job of Object.values(document.jobs ?? {})) {
+    // A job that calls a reusable workflow names it at the job level, not in a step.
+    if (typeof job.uses === 'string') found.push(job.uses);
     for (const step of job.steps ?? []) {
       if (typeof step.uses === 'string') found.push(step.uses);
     }
@@ -82,6 +84,19 @@ describe('every workflow action is pinned to a commit', () => {
       'actions/checkout@11d5960a326750d5838078e36cf38b85af677262',
     ]);
     expect(unpinned(usesIn(document))).toEqual(['actions/checkout@v4']);
+  });
+
+  it('checks a reusable workflow called at the job level, not only step actions', () => {
+    const document = Bun.YAML.parse([
+      'jobs:',
+      '  local:',
+      '    uses: ./.github/workflows/imessage-mac-app.yml',
+      '  remote:',
+      '    uses: some-owner/some-repo/.github/workflows/release.yml@v1',
+      '',
+    ].join('\n')) as Workflow;
+
+    expect(unpinned(usesIn(document))).toEqual(['some-owner/some-repo/.github/workflows/release.yml@v1']);
   });
 
   it('names the version a pinned commit came from', () => {
