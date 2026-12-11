@@ -19,7 +19,7 @@ const watches = new Map();
 let directory;
 let closed = false;
 function notify() {
-  if (!closed) process.stdout.write('change\\n');
+  if (!closed) process.stdout.write('change\n');
 }
 function refresh() {
   if (closed) return;
@@ -162,7 +162,7 @@ export class WorkViewChangeWatch {
       return;
     }
     if (Date.now() < this.macRetryAt) return;
-    const child = spawn('node', ['-e', MACOS_SQLITE_WATCH, this.databasePath], {
+    const child = spawn('node', ['-e', MACOS_SQLITE_WATCH, '--', this.databasePath], {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     this.macWatcher = child;
