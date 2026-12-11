@@ -1053,6 +1053,85 @@ describe('local work view', () => {
     }
   });
 
+  it('drops a held fresh publication across reconnect and delivers the newly requested read', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
+    const live = routes as any;
+    const read = live.snapshot.bind(routes);
+    const publish = live.publish.bind(routes);
+    const sample = await read(0, 'overview');
+    const pending: Array<{ sample: any; release: () => void }> = [];
+    const published: any[] = [];
+    live.snapshot = (...args: any[]) => {
+      if (args[1] !== 'publish') return read(...args);
+      const value = { ...sample, revision: `fresh-${pending.length}` };
+      return new Promise(resolve => pending.push({ sample: value, release: () => resolve(value) }));
+    };
+    live.publish = (value?: any) => {
+      if (value) published.push(value);
+      publish(value);
+    };
+    const waitFor = async (condition: () => boolean) => {
+      const deadline = Date.now() + 3000;
+      while (!condition()) {
+        if (Date.now() >= deadline) throw new Error('timed out waiting for fresh publication');
+        await Bun.sleep(5);
+      }
+    };
+    const connect = async () => {
+      const controller = new AbortController(); controllers.push(controller);
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const nextView = async () => {
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        try {
+          for (;;) {
+            const end = buffer.indexOf('\n\n');
+            if (end >= 0) {
+              const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+              if (frame.startsWith('event: work-view\n')) {
+                return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+              }
+            } else {
+              const part = await reader.read();
+              if (part.done) throw new Error('stream ended before work view');
+              buffer += decoder.decode(part.value, { stream: true });
+            }
+          }
+        } finally { clearTimeout(timeout); }
+      };
+      await nextView();
+      return { controller, nextView };
+    };
+    try {
+      const first = await connect();
+      live.publish();
+      await waitFor(() => pending.length === 1);
+      // This queued request belongs to the old stream generation.
+      live.publish();
+      first.controller.abort();
+      await waitFor(() => routes.getClientCount() === 0);
+      const second = await connect();
+      // Requests in the new generation must survive the old in-flight read.
+      live.publish();
+      live.publish();
+      expect(pending).toHaveLength(1);
+      pending[0].release();
+      await waitFor(() => pending.length === 2);
+      expect(published).not.toContain(pending[0].sample);
+      pending[1].release();
+      expect((await second.nextView()).revision).toBe(pending[1].sample.revision);
+      expect(published.filter(value => value === pending[1].sample)).toHaveLength(1);
+      expect(pending).toHaveLength(2);
+      second.controller.abort();
+      await waitFor(() => routes.getClientCount() === 0);
+    } finally {
+      controllers.forEach(controller => controller.abort());
+      pending.forEach(item => item.release());
+    }
+  });
+
   it('streams genuine external source changes before reconciliation and releases disconnected clients', async () => {
     await stop();
     await start(null, null, { pollIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
