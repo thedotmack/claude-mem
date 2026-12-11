@@ -28,3 +28,20 @@ it('reports success when the worker creates a snapshot', () => {
   expect(result.status).toBe(0);
   expect(result.stdout).toContain('Snapshot created');
 });
+
+// The size on this line is what a user reads to judge a snapshot. The formatter divided by 1024 but
+// labelled the result KB / MB, which in SI mean 1,000 bytes, and it chose the unit before rounding, so
+// the last tenth of a KiB under a mebibyte printed "1024.0 KB". Every other size in the CLI says KiB.
+it('names a binary size in KiB, and steps up when rounding reaches the next unit', () => {
+  const result = runBackup(200, { success: true, snapshot: { path: '/fixture/snapshot.db', bytes: 1024 * 1024 - 1 } });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain('1.0 MiB');
+  expect(result.stdout).not.toContain('1024.0');
+  expect(result.stdout).not.toContain(' KB');
+  expect(result.stdout).not.toContain(' MB');
+});
+
+it('leaves a plain KiB reading alone', () => {
+  const result = runBackup(200, { success: true, snapshot: { path: '/fixture/snapshot.db', bytes: 1536 } });
+  expect(result.stdout).toContain('1.5 KiB');
+});
