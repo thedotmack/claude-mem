@@ -18,6 +18,8 @@ import * as realCrypto from 'crypto';
 // itself, so reading `crypto.timingSafeEqual` from inside the replacement would call
 // the replacement again.
 const nativeTimingSafeEqual = realCrypto.timingSafeEqual.bind(realCrypto);
+// The same goes for the whole module: a copy taken now is what `afterAll` puts back.
+const unpatchedCryptoExports = { ...realCrypto };
 
 const digestLengths: number[] = [];
 let installed = false;
@@ -35,6 +37,9 @@ function installTimingSafeEqualSpy(): void {
 }
 
 afterAll(() => {
+  // `mock.restore()` does not undo `mock.module`, and the fast lane runs many files in
+  // one `bun test` process, so without this every later file would import the counter.
+  mock.module('crypto', () => unpatchedCryptoExports);
   mock.restore();
 });
 
