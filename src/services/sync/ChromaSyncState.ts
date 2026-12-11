@@ -82,6 +82,44 @@ export interface ProjectWatermarks {
   mergedPatchVerified?: string;
 }
 
+/**
+ * Per-project index lag: rows the next backfill sweep would write for one
+ * project, so `doctor` can show an unindexed backlog instead of a green lie
+ * (#3610 plan-22 step 2). `kinds` carries only kinds with a nonzero count and
+ * `behind` is their sum; the aggregate lists the largest lags first.
+ */
+export interface ChromaIndexLagProject {
+  project: string;
+  behind: number;
+  kinds: Partial<Record<DocKind, number>>;
+}
+
+export interface ChromaIndexLag {
+  totalBehind: number;
+  projectCount: number;
+  projects: ChromaIndexLagProject[];
+  truncatedProjectCount: number;
+}
+
+/**
+ * Most lagging projects listed in one lag payload. Bounds the payload (and the
+ * doctor output built from it) to a readable size; projects past the cap are
+ * not hidden — their count rides along as truncatedProjectCount and
+ * totalBehind stays exact.
+ */
+export const CHROMA_INDEX_LAG_MAX_PROJECTS = 10;
+
+/**
+ * Inter-project deadline for one lag computation, in milliseconds. The lag
+ * rides the same admin fetch as the crash-state and dependency blocks under
+ * the doctor CLI's 3 s timeout, so the budget stays well under it: past the
+ * deadline the whole lag is dropped (null, no partial figures) instead of
+ * starving those blocks. The deadline is checked only between projects —
+ * discovery and each project's counts are synchronous and non-interruptible,
+ * bounded in practice by the project indexes rather than by this budget.
+ */
+export const CHROMA_INDEX_LAG_DEADLINE_MS = 1_000;
+
 const ZERO: ProjectWatermarks = { observations: 0, summaries: 0, prompts: 0 };
 
 function statePath(): string {
