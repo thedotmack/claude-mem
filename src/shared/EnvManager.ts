@@ -5,7 +5,7 @@ import { parseEnv } from 'util';
 import { basename, join } from 'path';
 import { ENV_PROXY_VARS, sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { logger } from '../utils/logger.js';
-import { paths } from './paths.js';
+import { paths, DEFAULT_CLAUDE_CONFIG_DIR } from './paths.js';
 import { readJsonFileWithBom, stripUtf8Bom } from './atomic-json.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import type { ClaudeCredential } from './quota-cooldown.js';
@@ -626,19 +626,37 @@ export async function buildIsolatedEnvWithFreshOAuth(
     return restoreExplicitCredentials('token read failed');
   }
 
+  // #7098 — the #6650 handoff only works when the child reads the same
+  // credential store the worker just read. A transcript-only
+  // CLAUDE_CONFIG_DIR redirects the child elsewhere (buildIsolatedEnv), and
+  // that directory has no .credentials.json, so leaving the refresh to the CLI
+  // there produces "Not logged in" until an interactive session refreshes the
+  // default profile. An unset child dir means the default profile.
+  const childConfigDir = isolatedEnv.CLAUDE_CONFIG_DIR
+    ? resolveEffectiveClaudeConfigDir(isolatedEnv.CLAUDE_CONFIG_DIR)
+    : DEFAULT_CLAUDE_CONFIG_DIR;
+  const childCanRefreshStoredLogin = childConfigDir === credentialProfile.configDir;
+
   switch (result.kind) {
     case 'present':
       // #6650: a child given the token by env keeps it for its whole run and
       // cannot refresh it. Claude Code refreshes a stored login in its last
       // minutes and revokes the old token, so near expiry the child reads
       // the store itself, as it does once the login has lapsed.
-      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
+      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt) && childCanRefreshStoredLogin) {
         logger.info('OAUTH', 'Stored Claude Code login is about to be refreshed; leaving it to the CLI', {
           source: result.source,
           expiresAt: result.expiresAt,
         });
         clearStaleMarker();
         break;
+      }
+      if (result.source !== 'env-fallback' && isNearExpiry(result.expiresAt)) {
+        logger.info('OAUTH', 'Injecting stored Claude Code login close to expiry; the child cannot reach the credential store', {
+          source: result.source,
+          expiresAt: result.expiresAt,
+          configDir: childConfigDir,
+        });
       }
       isolatedEnv.CLAUDE_CODE_OAUTH_TOKEN = result.token;
       logger.info('OAUTH', 'Injected fresh CLAUDE_CODE_OAUTH_TOKEN at spawn-time', {
