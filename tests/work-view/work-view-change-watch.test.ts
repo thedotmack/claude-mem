@@ -1,3 +1,4 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, expect, it } from 'bun:test';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,4 +51,26 @@ it('binds newly created ledger and progress directories and sees atomic replacem
   writeFileSync(join(dir, 'state.db'), 'after close');
   await Bun.sleep(100);
   expect(changes).toBe(stopped);
+});
+
+it('notifies on an external SQLite commit to an existing WAL, not merely WAL creation', async () => {
+  const dbPath = join(dir, 'state.db');
+  const reader = new Database(dbPath);
+  let writer: Database | undefined;
+  try {
+    reader.exec('PRAGMA journal_mode=WAL; CREATE TABLE evidence (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO evidence VALUES (1, \'before\');');
+    writer = new Database(dbPath);
+    writer.exec('PRAGMA wal_autocheckpoint=0;');
+    await waitForChange(0);
+    // Keep both connections open so the WAL stays in place. Drain creation
+    // events before taking the baseline; the next UPDATE is not a rename.
+    await Bun.sleep(150);
+    const before = changes;
+    writer.exec("UPDATE evidence SET value='after' WHERE id=1");
+    await waitForChange(before);
+    expect(reader.query('SELECT value FROM evidence WHERE id=1').get()).toEqual({ value: 'after' });
+  } finally {
+    writer?.close();
+    reader.close();
+  }
 });
