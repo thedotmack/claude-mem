@@ -1157,6 +1157,16 @@ describe('local work view', () => {
     const first = await nextSnapshot();
     expect(routes.getClientCount()).toBe(1);
     const diagnostics = (routes as any).sourceReader;
+    // The macOS helper issues a one-shot catch-up when its subscription is ready.
+    // Wait for it before measuring quiet time; no fallback reconciliation is due.
+    if (process.platform === 'darwin') {
+      const initialReads = diagnostics.getDiagnostics().completedReads;
+      const deadline = Date.now() + 5000;
+      while (diagnostics.getDiagnostics().completedReads <= initialReads) {
+        if (Date.now() >= deadline) throw new Error('Native watch startup catch-up did not complete');
+        await Bun.sleep(20);
+      }
+    }
     const reads = diagnostics.getDiagnostics().completedReads;
     await Bun.sleep(1200);
     expect(diagnostics.getDiagnostics().completedReads).toBe(reads);
@@ -1168,7 +1178,7 @@ describe('local work view', () => {
     controller.abort();
     await new Promise(resolve => setTimeout(resolve, 50));
     expect(routes.getClientCount()).toBe(0);
-  });
+  }, 12000);
 });
 
 describe('review content versions', () => {

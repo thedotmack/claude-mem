@@ -24,6 +24,11 @@ it('ignores unrelated files, coalesces WAL notifications and stops with the last
   source.start();
   // Registering a watch may be asynchronous on some Bun platforms.
   await Bun.sleep(100);
+  // Darwin's native subscription performs one catch-up on readiness.
+  if (process.platform === 'darwin') {
+    await until(() => notifications === 1);
+    notifications = 0;
+  }
   writeFileSync(join(directory, 'source.db-shm'), 'unrelated read lock');
   writeFileSync(join(directory, 'other.db-wal'), 'unrelated database');
   await Bun.sleep(1200);
@@ -36,7 +41,7 @@ it('ignores unrelated files, coalesces WAL notifications and stops with the last
   source.stop();
   await Bun.sleep(1200);
   expect(notifications).toBe(1);
-}, 8000);
+}, 12000);
 
 it('detects atomic ledger replacement and newly created progress directories', async () => {
   let notifications = 0;
@@ -45,6 +50,10 @@ it('detects atomic ledger replacement and newly created progress directories', a
   source = new WorkViewSourceWatch(join(directory, 'source.db'), ledger, () => { notifications++; });
   source.start();
   await Bun.sleep(100);
+  if (process.platform === 'darwin') {
+    await until(() => notifications === 1);
+    notifications = 0;
+  }
   writeFileSync(join(ledger, 'temp.json'), '{}');
   renameSync(join(ledger, 'temp.json'), join(ledger, 'story.json'));
   await until(() => notifications === 1);
@@ -54,7 +63,7 @@ it('detects atomic ledger replacement and newly created progress directories', a
   await Bun.sleep(100);
   writeFileSync(join(progress, 'g_123456abcdef.json'), '{}');
   await until(() => notifications === 3);
-}, 10000);
+}, 14000);
 
 it('detects committed writes to an already-open SQLite WAL without a directory entry change', async () => {
   const dbPath = join(directory, 'source.db');
@@ -66,6 +75,10 @@ it('detects committed writes to an already-open SQLite WAL without a directory e
     let notifications = 0;
     source = new WorkViewSourceWatch(dbPath, null, () => { notifications++; });
     source.start();
+    if (process.platform === 'darwin') {
+      await until(() => notifications === 1);
+      notifications = 0;
+    }
     await Bun.sleep(1200);
     expect(notifications).toBe(0);
     writer.exec('INSERT INTO items VALUES (2)');
@@ -78,7 +91,7 @@ it('detects committed writes to an already-open SQLite WAL without a directory e
     source?.stop();
     writer.close();
   }
-}, 8000);
+}, 12000);
 
 // Exercise the actual native helper even on Linux CI. The macOS route and
 // source-watch tests above prove it is wired into the real publication path.
@@ -115,7 +128,7 @@ it.skipIf(process.platform === 'win32')('native helper observes an open WAL, rea
     helper.stop();
     writer.close();
   }
-}, 10000);
+}, 14000);
 
 it.skipIf(process.platform === 'win32')('missing native helper is nonfatal and stop permits a new generation', async () => {
   const helper = new NodeDatabaseWatch([join(directory, 'db')], () => {
@@ -132,3 +145,30 @@ it.skipIf(process.platform === 'win32')('missing native helper is nonfatal and s
     helper.stop();
   }
 });
+
+it.skipIf(process.platform === 'win32')('native helper receives multiple commits from a separate process while WAL stays open', async () => {
+  const dbPath = join(directory, 'external.db');
+  const writer = new Database(dbPath);
+  let ready = false;
+  let notifications = 0;
+  const helper = new NodeDatabaseWatch([dbPath, dbPath + '-wal', dbPath + '-journal'],
+    () => { notifications++; }, () => { ready = true; });
+  try {
+    writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1)');
+    const inode = statSync(dbPath + '-wal').ino;
+    helper.start();
+    await until(() => ready);
+    for (let id = 2; id <= 4; id++) {
+      const before = notifications;
+      const child = Bun.spawn([process.execPath, '-e', "import { Database } from 'bun:sqlite'; const db = new Database(process.argv[1]); db.exec('PRAGMA wal_autocheckpoint=0'); db.prepare('INSERT INTO items VALUES (?)').run(Number(process.argv[2])); db.close();", dbPath, String(id)], { stdout: 'ignore', stderr: 'inherit' });
+      expect(await child.exited).toBe(0);
+      expect(statSync(dbPath + '-wal').ino).toBe(inode);
+      await until(() => notifications > before);
+      await Bun.sleep(200);
+    }
+    expect(writer.query('SELECT count(*) AS n FROM items').get()).toEqual({ n: 4 });
+  } finally {
+    helper.stop();
+    writer.close();
+  }
+}, 18000);

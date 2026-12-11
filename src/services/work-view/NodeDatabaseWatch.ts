@@ -53,7 +53,9 @@ function reconcile() {
     }
   }
 }
-const directory = watch(parent, (_event, name) => {
+// macOS directory watches use FSEvents; file watches use kqueue.
+// Request recursive FSEvents explicitly (only direct target names are accepted).
+const directory = watch(parent, { recursive: process.platform === 'darwin' }, (_event, name) => {
   if (name != null && !names.has(name.toString())) return;
   reconcile();
   notify();
@@ -63,7 +65,11 @@ process.stdin.resume();
 process.stdin.on('end', () => process.exit(0));
 process.stdout.on('error', () => process.exit(0));
 reconcile();
-process.stdout.write('ready\n');
+// fs.watch has no OS-registration-ready event. On Darwin allow FSEvents
+// to settle before declaring readiness, then the parent catches up once.
+// This is a subscription-start barrier, never a recurring data check.
+if (process.platform === 'darwin') setTimeout(() => process.stdout.write('ready\n'), 1000);
+else process.stdout.write('ready\n');
 `;
 
 export class NodeDatabaseWatch {

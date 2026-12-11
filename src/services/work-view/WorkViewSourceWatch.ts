@@ -24,7 +24,11 @@ export class WorkViewSourceWatch {
   constructor(databasePath: string, ledgerDir: string | null, private readonly changed: () => void) {
     const db = basename(databasePath);
     this.nativeDatabaseWatch = process.platform === 'darwin'
-      ? new NodeDatabaseWatch([databasePath, databasePath + '-wal', databasePath + '-journal'], () => this.schedule())
+      ? new NodeDatabaseWatch(
+          [databasePath, databasePath + '-wal', databasePath + '-journal'],
+          () => this.schedule(),
+          () => this.schedule(), // One catch-up after the asynchronous native subscription starts.
+        )
       : null;
     this.targets.set(dirname(databasePath), new Set([db, db + '-wal', db + '-journal']));
     if (ledgerDir) {
