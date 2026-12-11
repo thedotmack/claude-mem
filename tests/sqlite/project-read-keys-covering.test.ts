@@ -34,6 +34,18 @@ describe('projectReadKeys index use (v64)', () => {
         for (const access of tableAccesses) {
           expect(access).toContain('USING COVERING INDEX');
         }
+        // #7090 regression: no arm may sort raw rows to feed the UNION
+        // merge. A sorter directly after an index search sorts every row
+        // the project matches and spilled multi-MB temp files per pass on
+        // large databases; after the per-arm DISTINCT fix the sorter only
+        // ever receives the arm's distinct keys, so a DISTINCT b-tree sits
+        // between the search and the sorter.
+        for (let i = 0; i < plan.length - 1; i++) {
+          const next = plan[i + 1];
+          if (/\b(SCAN|SEARCH)\s+(observations|session_summaries|sdk_sessions)\b/.test(plan[i])) {
+            expect(next.includes('USE TEMP B-TREE FOR ORDER BY')).toBe(false);
+          }
+        }
       }
     } finally {
       store.close();
