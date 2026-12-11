@@ -1,5 +1,6 @@
+import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, expect, it } from 'bun:test';
-import { mkdtempSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkViewSourceWatch } from '../../../src/services/work-view/WorkViewSourceWatch.js';
@@ -53,3 +54,27 @@ it('detects atomic ledger replacement and newly created progress directories', a
   writeFileSync(join(progress, 'g_123456abcdef.json'), '{}');
   await until(() => notifications === 3);
 }, 10000);
+
+it('detects committed writes to an already-open SQLite WAL without a directory entry change', async () => {
+  const dbPath = join(directory, 'source.db');
+  const writer = new Database(dbPath);
+  try {
+    writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1)');
+    const wal = dbPath + '-wal';
+    const before = statSync(wal);
+    let notifications = 0;
+    source = new WorkViewSourceWatch(dbPath, null, () => { notifications++; });
+    source.start();
+    await Bun.sleep(1200);
+    expect(notifications).toBe(0);
+    writer.exec('INSERT INTO items VALUES (2)');
+    const after = statSync(wal);
+    expect(after.ino).toBe(before.ino);
+    expect(after.size).toBeGreaterThan(before.size);
+    await until(() => notifications === 1);
+    expect(notifications).toBe(1);
+  } finally {
+    source?.stop();
+    writer.close();
+  }
+}, 8000);
