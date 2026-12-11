@@ -4,6 +4,7 @@ import { mkdtempSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkViewSourceWatch } from '../../../src/services/work-view/WorkViewSourceWatch.js';
+import { NodeDatabaseWatch } from '../../../src/services/work-view/NodeDatabaseWatch.js';
 
 let directory: string;
 let source: WorkViewSourceWatch | undefined;
@@ -78,3 +79,56 @@ it('detects committed writes to an already-open SQLite WAL without a directory e
     writer.close();
   }
 }, 8000);
+
+// Exercise the actual native helper even on Linux CI. The macOS route and
+// source-watch tests above prove it is wired into the real publication path.
+it.skipIf(process.platform === 'win32')('native helper observes an open WAL, reattaches on replacement and stops', async () => {
+  const dbPath = join(directory, 'native.db');
+  const writer = new Database(dbPath);
+  let ready = false;
+  let notifications = 0;
+  const helper = new NodeDatabaseWatch([dbPath, dbPath + '-wal', dbPath + '-journal'],
+    () => { notifications++; }, () => { ready = true; });
+  try {
+    writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1)');
+    helper.start();
+    await until(() => ready);
+    expect(notifications).toBe(0);
+    writer.exec('INSERT INTO items VALUES (2)');
+    await until(() => notifications > 0);
+    const journal = dbPath + '-journal';
+    writeFileSync(journal, 'one');
+    await Bun.sleep(150);
+    const replacement = join(directory, 'replacement');
+    writeFileSync(replacement, 'two');
+    renameSync(replacement, journal);
+    await Bun.sleep(150);
+    const before = notifications;
+    writeFileSync(journal, 'three');
+    await until(() => notifications > before);
+    helper.stop();
+    const stopped = notifications;
+    writer.exec('INSERT INTO items VALUES (3)');
+    await Bun.sleep(200);
+    expect(notifications).toBe(stopped);
+  } finally {
+    helper.stop();
+    writer.close();
+  }
+}, 10000);
+
+it.skipIf(process.platform === 'win32')('missing native helper is nonfatal and stop permits a new generation', async () => {
+  const helper = new NodeDatabaseWatch([join(directory, 'db')], () => {
+    throw new Error('unexpected notification');
+  }, () => {}, join(directory, 'missing-node'));
+  try {
+    helper.start();
+    await Bun.sleep(100);
+    helper.start();
+    helper.stop();
+    helper.start();
+    await Bun.sleep(100);
+  } finally {
+    helper.stop();
+  }
+});

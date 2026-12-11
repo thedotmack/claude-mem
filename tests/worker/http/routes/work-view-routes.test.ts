@@ -41,7 +41,7 @@ async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string
 
 async function stop() {
   controllers.forEach(controller => controller.abort());
-  routes.close();
+  await routes.close();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
 

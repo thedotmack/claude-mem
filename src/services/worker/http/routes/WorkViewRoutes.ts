@@ -2191,7 +2191,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.broadcast('conversation-continuation', notice);
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.closed = true;
     // Stops every turn and open started from My Work, and refuses new ones (ConversationContinuationRunner.close).
     this.conversationContinuationRunner?.close();
@@ -2204,9 +2204,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.clients.clear();
     this.overviewClients.clear();
     this.source.close();
-    void this.sourceReader.close();
+    const readerClosed = this.sourceReader.close();
     this.reviews.close();
     this.humanCopy?.close();
     this.autoRefresh?.close();
+    return readerClosed;
   }
 }
