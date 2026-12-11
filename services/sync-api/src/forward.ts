@@ -27,7 +27,7 @@ const FORWARDED_REQUEST_HEADERS = [
 	"Accept",
 ] as const;
 
-const PUSH_OPS_PATH = "/v1/sync/ops";
+const PUSH_OPS_PATHS = new Set(["/v1/sync/ops", "/v1/sync/history/ops"]);
 
 /**
  * Not copied from the upstream response. Hop-by-hop headers are per
@@ -115,7 +115,7 @@ function upstreamRequestBody(
 	guard: BodyCapGuard,
 ): ReadableStream<Uint8Array> | undefined {
 	if (request.method === "GET" || request.method === "HEAD" || request.body === null) return undefined;
-	if (request.method !== "POST" || url.pathname !== PUSH_OPS_PATH) {
+	if (request.method !== "POST" || !PUSH_OPS_PATHS.has(url.pathname)) {
 		return request.body;
 	}
 	const capped = capForwardRequestBody(request.body, MAX_PUSH_BODY_BYTES, guard);
@@ -126,7 +126,7 @@ function upstreamRequestBody(
 
 async function forwardToUpstream(request: Request, url: URL, forwardOrigin: string): Promise<Response> {
 	const headers = forwardedRequestHeaders(request);
-	const isPush = request.method === "POST" && url.pathname === PUSH_OPS_PATH;
+	const isPush = request.method === "POST" && PUSH_OPS_PATHS.has(url.pathname);
 	const declaredLength = request.headers.get("content-length");
 	if (isPush && declaredLength !== null && Number(declaredLength) > MAX_PUSH_BODY_BYTES) {
 		return errorResponse(413, `request body exceeds ${MAX_PUSH_BODY_BYTES} bytes — split the batch`);

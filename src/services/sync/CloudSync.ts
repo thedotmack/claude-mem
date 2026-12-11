@@ -208,6 +208,7 @@ type OpBody = Record<string, unknown>;
 type RowKind = ContentKind;
 
 type WireOp = CanonicalWireOp;
+type FrozenContentOp = CanonicalWireOp & { history_epoch?: string | null };
 
 interface MutationOutboxRow {
   id: string;
@@ -1416,7 +1417,7 @@ export class CloudSync {
     return `'${this.deviceId.replace(/'/g, "''")}'`;
   }
 
-  private frozenPage(kind: RowKind): CanonicalWireOp[] {
+  private frozenPage(kind: RowKind): FrozenContentOp[] {
     const device = this.deviceSql();
     // A later snapshot of a repaired entity waits for the mutation; only
     // older frozen prerequisites may pass it. Other entities remain eligible.
@@ -1428,7 +1429,7 @@ export class CloudSync {
       ? `CASE WHEN EXISTS (SELECT 1 FROM (SELECT ? AS mutation, ? AS rev) m
           WHERE ${mutationPrerequisiteSql(FROZEN_SCOPE, device)}) THEN 0 ELSE 1 END,` : '';
     return this.db.prepare(`
-      SELECT o.body, o.operation_sha256 FROM sync_content_outbox o
+      SELECT o.body, o.operation_sha256, o.history_epoch FROM sync_content_outbox o
       WHERE o.kind = ? AND ${eligible}
         ${kind === 'prompt' ? `AND (o.deleted = 1 OR EXISTS (SELECT 1 FROM user_prompts p WHERE p.id = o.origin_local_id
           AND p.origin_device_id IS NULL AND ${syncablePromptSql('p.native_prompt_id', this.accountSql)}))` : ''}
@@ -1436,27 +1437,31 @@ export class CloudSync {
       ORDER BY o.deleted DESC, ${prerequisite} o.id LIMIT ?
     `).all(kind, ...(this.blockedMutationScope
       ? [JSON.stringify(this.blockedMutationScope.mutation), this.blockedMutationScope.rev] : []),
-    this.contentBatchSize) as CanonicalWireOp[];
+    this.contentBatchSize) as FrozenContentOp[];
   }
 
-  private async sendContentPage(rows: CanonicalWireOp[]): Promise<void> {
+  private async sendContentPage(rows: FrozenContentOp[]): Promise<void> {
     let batch: WireOp[] = [];
     let bytes = 0;
+    let epoch: string | undefined;
     for (const row of rows) {
-      const size = Buffer.byteLength(JSON.stringify(row), 'utf8');
+      const rowEpoch = row.history_epoch ?? undefined;
+      const wire = {body: row.body, operation_sha256: row.operation_sha256};
+      const size = Buffer.byteLength(JSON.stringify(wire), 'utf8');
       if (batch.length > 0 && (
-        batch.length >= MAX_OPS_PER_PUSH
-        || pushRequestBytes(bytes + size, batch.length + 1) > MAX_BODY_BYTES
+        rowEpoch !== epoch || batch.length >= MAX_OPS_PER_PUSH
+        || pushRequestBytes(bytes + size, batch.length + 1) + (rowEpoch ? 128 : 0) > MAX_BODY_BYTES
       )) {
-        await this.sendOps(batch);
+        await this.sendOps(batch, epoch);
         if (this.stopped) return;
         batch = [];
         bytes = 0;
       }
-      batch.push(row);
+      epoch = rowEpoch;
+      batch.push(wire);
       bytes += size;
     }
-    if (batch.length > 0) await this.sendOps(batch);
+    if (batch.length > 0) await this.sendOps(batch, epoch);
   }
 
   /**
@@ -1669,7 +1674,9 @@ export class CloudSync {
         }
         // Enqueue and manifest receipt are one commit. A crash cannot leave
         // admitted bytes without the selected revision's durable linkage.
-        const snapshot = this.snapshotContentRow(kind, row);
+        const snapshot = 'historyEpoch' in selection && (selection as RecoveryItem).historyEpoch
+          ? this.snapshotMissingHistoryRow(kind, row, selection as RecoveryItem)
+          : this.snapshotContentRow(kind, row);
         if (snapshot) {
           if ('revision' in selection) this.recovery.recordSnapshot(selection as RecoveryItem, snapshot.revision, snapshot.hash);
           selected++;
@@ -1681,6 +1688,33 @@ export class CloudSync {
     }
     this.backfillSelected += selected;
     return { selected, settled };
+  }
+
+  private snapshotMissingHistoryRow(kind: KindSpec, row: LocalRow, item: RecoveryItem): { revision: string; hash: string } | null {
+    const epoch = item.historyEpoch;
+    if (!epoch || epoch !== this.recovery.currentEpoch()) return null;
+    const native = this.db.prepare(`SELECT 1 FROM ${kind.localTable} WHERE id=? AND origin_device_id IS NULL AND synced_at > 0`).get(item.originLocalId);
+    if (!native) return null;
+    const head = this.db.prepare('SELECT entity_rev,operation_sha256,deleted FROM sync_entity_heads WHERE entity_id=?').get(item.entityId) as
+      {entity_rev:string; operation_sha256:string; deleted:number} | undefined;
+    if (head && (head.deleted || head.entity_rev !== item.revision || head.operation_sha256 !== item.operationSha256)) return null;
+    const pending = this.db.prepare('SELECT entity_rev,operation_sha256,history_epoch FROM sync_content_outbox WHERE entity_id=?').all(item.entityId) as
+      {entity_rev:string;operation_sha256:string;history_epoch:string|null}[];
+    if (pending.length) {
+      return pending.length === 1 && pending[0].entity_rev === item.revision
+        && pending[0].operation_sha256 === item.operationSha256 && pending[0].history_epoch === epoch
+        ? {revision:item.revision,hash:item.operationSha256} : null;
+    }
+    // Never overtake a reserved conditional conflict repair.
+    if (reservedRepair(this.db,item.entityId)) return null;
+    const op = buildContentOperation({kind:kind.kind,originDeviceId:this.deviceId,
+      originLocalId:item.originLocalId,entityRev:item.revision,payload:kind.toBody(row)});
+    if (op.operation_sha256 !== item.operationSha256) return null;
+    this.db.prepare(`INSERT INTO sync_content_outbox
+      (entity_id,kind,origin_local_id,entity_rev,body,operation_sha256,deleted,created_at_epoch,history_epoch)
+      VALUES (?,?,?,?,?,?,0,?,?)`).run(item.entityId,kind.kind,item.originLocalId,item.revision,
+      op.body,op.operation_sha256,Date.now(),epoch);
+    return {revision:item.revision,hash:op.operation_sha256};
   }
 
   private snapshotContentRow(kind: KindSpec, row: LocalRow): { revision: string; hash: string } | null {
@@ -1759,12 +1793,16 @@ export class CloudSync {
   }
 
   /** POST one batch to the hub and stamp/delete on ack. */
-  private async sendOps(ops: WireOp[]): Promise<void> {
+  private async sendOps(ops: WireOp[], historyEpoch?: string): Promise<void> {
     let remaining = ops;
+    if (historyEpoch && historyEpoch !== this.recovery.currentEpoch()) {
+      for (const op of remaining) if (!this.quarantineRejectedOp(op,'historical recovery epoch changed; audit again')) throw new Error('history_guard_unresolved');
+      return;
+    }
     for (;;) {
       try {
-        const acknowledgementEpoch = this.recovery.currentEpoch();
-        const response = await this.pushOps(remaining);
+        const acknowledgementEpoch = historyEpoch ?? this.recovery.currentEpoch();
+        const response = await this.pushOps(remaining,historyEpoch);
         // stop() while the POST was in flight: the DB may already be closing, so
         // skip the stamp. The hub dedupes on (origin_device, kind, origin_id,
         // rev), so re-pushing these ops on next start is harmless.
@@ -1781,6 +1819,10 @@ export class CloudSync {
           return;
         }
         this.validatePushResponse(response, remaining);
+        if (historyEpoch && historyEpoch !== this.recovery.currentEpoch()) {
+          for (const op of remaining) if (!this.quarantineRejectedOp(op,'historical acknowledgement epoch changed; audit again')) throw new Error('history_guard_unresolved');
+          return;
+        }
         this.stampAcked(response.acked, remaining, acknowledgementEpoch);
         this.ackedOpsThisFlush += response.acked.length;
         const acknowledgedAt = Date.now();
@@ -1813,7 +1855,8 @@ export class CloudSync {
         // A rejected POST can settle after shutdown just like an accepted
         // one. The stopped drain no longer owns SQLite or its outbox.
         if (this.stopped) return;
-        const next = this.dropStaleOriginDeviceIdOps(remaining, error)
+        const next = (historyEpoch ? this.dropHistoryGuardReject(remaining,error) : null)
+          ?? this.dropStaleOriginDeviceIdOps(remaining, error)
           ?? this.dropPoisonOp(remaining, error);
         if (next === null) throw error;
         if (next.length === 0 || this.stopped) return;
@@ -1830,6 +1873,16 @@ export class CloudSync {
    * return the rest of the batch so the queue keeps draining. Returns null
    * when the error names no single op in this batch.
    */
+  private dropHistoryGuardReject(ops: WireOp[], error: unknown): WireOp[] | null {
+    if (!(error instanceof HubHttpError) || error.status !== 400) return null;
+    if (!/invalid_ops:\s*ops\[\d+\] history_(identity_present|possible_alias|epoch_changed|duplicate_identity|live_native_only)/.test(error.rawBody)) return null;
+    const index = identifyRejectedOp(error.rawBody,ops);
+    if (index === null) return null;
+    const rejected = error.rawBody.includes('history_epoch_changed') ? ops : [ops[index]];
+    for (const op of rejected) if (!this.quarantineRejectedOp(op,'historical guard refused; audit again')) return null;
+    return ops.filter(op => !rejected.includes(op));
+  }
+
   private dropPoisonOp(ops: WireOp[], error: unknown): WireOp[] | null {
     if (!(error instanceof HubHttpError) || error.status !== 400) return null;
     const index = identifyRejectedOp(error.rawBody, ops);
@@ -2065,12 +2118,12 @@ export class CloudSync {
     });
   }
 
-  private async pushOps(ops: WireOp[]): Promise<PushResponse> {
-    const requestBody = JSON.stringify({ protocol_version: 2, ops });
+  private async pushOps(ops: WireOp[], historyEpoch?: string): Promise<PushResponse> {
+    const requestBody = JSON.stringify({ protocol_version: 2, ops, ...(historyEpoch ? {expected_epoch:historyEpoch} : {}) });
     if (Buffer.byteLength(requestBody, 'utf8') > MAX_BODY_BYTES) {
       throw new Error(`sync hub push invariant: request exceeds ${MAX_BODY_BYTES} encoded bytes`);
     }
-    const res = await this.fetchImpl(`${this.hubUrl}/v1/sync/ops`, {
+    const res = await this.fetchImpl(`${this.hubUrl}/v1/sync/${historyEpoch ? 'history/ops' : 'ops'}`, {
       method: 'POST',
       redirect: 'error',
       headers: {

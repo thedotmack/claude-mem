@@ -110,6 +110,7 @@ const SYNC_CONTENT_OUTBOX_DDL = `
     operation_sha256 TEXT NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0 CHECK (deleted IN (0, 1)),
     created_at_epoch INTEGER NOT NULL,
+    history_epoch TEXT,
     UNIQUE(entity_id, entity_rev)
   )`;
 const SYNC_LAUNCH_EXCLUSIONS_DDL = `
@@ -1182,6 +1183,8 @@ export class SessionStore {
         SET deleted = CASE WHEN json_extract(body, '$.deleted') = 1 THEN 1 ELSE 0 END
       `);
     }
+    if (!contentColumns.has('history_epoch')) this.db.run('ALTER TABLE sync_content_outbox ADD COLUMN history_epoch TEXT');
+    this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(81, new Date().toISOString());
     this.widenSyncKindCheck('sync_content_outbox', SYNC_CONTENT_OUTBOX_DDL);
     // Per-kind fair pages must not sort/scan the other kinds' frozen backlog.
     this.db.run('CREATE INDEX IF NOT EXISTS idx_sync_content_outbox_kind_pending ON sync_content_outbox(kind, deleted DESC, id)');

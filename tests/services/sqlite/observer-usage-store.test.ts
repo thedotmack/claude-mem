@@ -17,7 +17,7 @@ it('creates the ledger in one migration and keeps its entries on reopen', async 
     new SessionStore(db);
     dropObserverUsageSchema(db);
     new SessionStore(db);
-    expect(db.query('SELECT MAX(version) AS version FROM schema_versions').get()).toEqual({ version: OBSERVER_USAGE_SCHEMA_VERSION });
+    expect(db.query('SELECT version FROM schema_versions WHERE version = ?').get(OBSERVER_USAGE_SCHEMA_VERSION)).toEqual({ version: OBSERVER_USAGE_SCHEMA_VERSION });
 
     const { insertObserverCallUsage } = await import('../../../src/services/sqlite/observer-usage-store.js');
     const row = {

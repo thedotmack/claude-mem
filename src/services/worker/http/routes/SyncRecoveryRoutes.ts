@@ -14,6 +14,7 @@ const scope = z.object({
   project: z.string().min(1).max(512), from: z.string().datetime({ offset: true }), to: z.string().datetime({ offset: true }),
   kinds: z.array(kind).min(1).max(4).refine(values => new Set(values).size === values.length),
   maxItems: z.number().int().min(1).max(1000).optional(),
+  missingOnlyIds: z.array(decimal).min(1).max(1000).optional(),
 }).strict().refine(value => Date.parse(value.from) < Date.parse(value.to));
 const create = z.object({ scope, previewToken: z.string().min(1).max(100) }).strict();
 const transition = z.object({ action: z.enum(['resume', 'pause', 'cancel']), expectedEpoch: decimal.nullable().optional() }).strict()
