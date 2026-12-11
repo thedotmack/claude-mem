@@ -44,6 +44,7 @@ ${styleText('bold', 'Install Commands')} (no Bun required):
   ${styleText('cyan', 'npx claude-mem install --model <id>')}   Set Claude or Codex model (when provider=claude|codex)
   ${styleText('cyan', 'npx claude-mem install --no-auto-start')}   Skip worker auto-start at the end
   ${styleText('cyan', 'npx claude-mem install --disable-auto-memory')}   Explicitly disable Claude Code native auto-memory
+  ${styleText('cyan', 'npx claude-mem install --quick [--choose-agents]')}   Install with fewer questions: connect detected agents, keep defaults (or CLAUDE_MEM_QUICK_INSTALL=1)
   ${styleText('cyan', 'npx claude-mem install --runtime worker|server')}   Select runtime non-interactively (server prints the docker compose command for pg+redis without running it, and provisions a hook API key only when CLAUDE_MEM_SERVER_DATABASE_URL is set; otherwise set CLAUDE_MEM_SERVER_DATABASE_URL before running npx claude-mem server keys rotate once Postgres is up)
   ${styleText('cyan', 'npx claude-mem install --runtime server --server-url <url>')}   Point the server runtime at a specific base URL
   ${styleText('cyan', 'npx claude-mem repair')}                Repair runtime (re-runs Bun/uv setup and bun install in plugin cache)
@@ -134,6 +135,8 @@ function parseInstallOptions(argv: string[]): InstallOptions {
       ref: { type: 'string' },
       'no-auto-start': { type: 'boolean' },
       'disable-auto-memory': { type: 'boolean' },
+      quick: { type: 'boolean' },
+      'choose-agents': { type: 'boolean' },
     },
     strict: false,
     allowPositionals: true,
@@ -180,6 +183,8 @@ function parseInstallOptions(argv: string[]): InstallOptions {
     model: flag('model'),
     noAutoStart: values['no-auto-start'] === true,
     disableAutoMemory: values['disable-auto-memory'] === true,
+    quick: values.quick === true,
+    chooseAgents: values['choose-agents'] === true,
     runtime: runtime as InstallOptions['runtime'],
     setup: setup as InstallOptions['setup'],
     serverUrl: flag('server-url'),

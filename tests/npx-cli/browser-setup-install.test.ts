@@ -64,6 +64,8 @@ const settingsPath = join(data, 'settings.json');
 const statePath = join(data, 'setup-state.json');
 const sessionPath = join(data, 'setup-session.json');
 const intentCredentialsPath = join(data, 'intent-install.json');
+const providerMarkerPath = join(data, 'installer-provider.json');
+const agentRecordPath = join(data, 'installed-agents.json');
 const intentCredentials = { install_id: '1'.repeat(32), intent_token: '2'.repeat(64) };
 // The worker is managed "externally" so the installer never tries to stop it: the fixture owns its lifecycle.
 const baseSettings = { CLAUDE_MEM_WORKER_PORT: String(port), CLAUDE_MEM_WORKER_AUTOSTART: 'false' };
@@ -259,6 +261,9 @@ beforeEach(async () => {
   rmSync(statePath, { force: true });
   rmSync(sessionPath, { force: true });
   rmSync(intentCredentialsPath, { force: true });
+  rmSync(providerMarkerPath, { force: true });
+  // Each case starts with no agent record; a full install in an earlier case writes one.
+  rmSync(agentRecordPath, { force: true });
   writeFileSync(settingsPath, JSON.stringify(baseSettings, null, 2));
   lines.length = 0; questions.length = 0; ranTasks.length = 0; offeredTasks.length = 0; opened.length = 0;
   textAnswers.length = 0; questionsAtOpen.length = 0; signupRequests.length = 0;
@@ -471,6 +476,74 @@ describe('install in GUI mode (interactive TTY, no --provider)', () => {
     expect(existsSync(sessionPath)).toBe(false);
     expect(ranTasks).toContain('Claude Code: registering plugin');
     expect(unexpected).toEqual([]);
+    // The At Home branch set the provider, so it is recorded as chosen.
+    expect(JSON.parse(readFileSync(providerMarkerPath, 'utf8'))).toEqual({ provider: 'claude' });
+  });
+
+  it('keeps a recorded agent the setup page could not show as installed connected, not turned off', async () => {
+    // Cursor is detected by ~/.cursor, which this machine no longer has.
+    writeFileSync(agentRecordPath, JSON.stringify({ connected: ['claude-code', 'cursor'], detected: ['claude-code', 'cursor'] }));
+    try {
+      const install = runInstallCommand({});
+      await waitForStage('waiting-for-choice');
+      await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+      await waitForStage('home-ready');
+      await browserPost('/api/setup/complete', {});
+      await install;
+      expect(JSON.parse(readFileSync(agentRecordPath, 'utf8')).connected).toEqual(['claude-code', 'cursor']);
+    } finally { rmSync(agentRecordPath, { force: true }); }
+  });
+
+  it('records an agent the setup page showed ticked and the person unticked as off', async () => {
+    // Cursor is installed (~/.cursor), so the page ticks it; waitForStage submits Claude Code alone.
+    const cursorDir = join(hostHome, '.cursor');
+    mkdirSync(cursorDir, { recursive: true });
+    try {
+      const install = runInstallCommand({});
+      const waiting = await waitForInstall('waiting');
+      expect(waiting.install.catalog.defaults.agents).toContain('cursor');
+      await waitForStage('waiting-for-choice');
+      await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+      await waitForStage('home-ready');
+      await browserPost('/api/setup/complete', {});
+      await install;
+      const record = JSON.parse(readFileSync(agentRecordPath, 'utf8'));
+      expect(record.connected).not.toContain('cursor');
+      expect(record.off).toEqual(['cursor']);
+    } finally { rmSync(cursorDir, { recursive: true, force: true }); rmSync(agentRecordPath, { force: true }); }
+  });
+
+  it('never records a guessed Claude Code default the person unticked on the setup page as off', async () => {
+    const install = runInstallCommand({});
+    const waiting = await waitForInstall('waiting');
+    // Nothing is detected here, so the page ticks Claude Code only as a guess.
+    expect(waiting.install.catalog.agents.find((agent: { id: string }) => agent.id === 'claude-code')?.detected).toBe(false);
+    expect(waiting.install.catalog.defaults.agents).toEqual(['claude-code']);
+    expect((await browserPost('/api/setup/install', { ...waiting.install.catalog.defaults, agents: ['codex-cli'] })).status).toBe(200);
+    await waitForStage('waiting-for-choice');
+    await browserPost('/api/setup/choice', { branch: 'home', memoryBilling: 'existing' });
+    await waitForStage('home-ready');
+    await browserPost('/api/setup/complete', {});
+    await install;
+    const record = JSON.parse(readFileSync(agentRecordPath, 'utf8'));
+    expect(record.connected).toEqual(['codex-cli']);
+    expect(record.off).toBeUndefined();
+    rmSync(agentRecordPath, { force: true });
+  });
+
+  it('On The Go: a run that ends with the checkout abandoned does not record the provider as chosen', async () => {
+    // A settings file whose provider is the default one, as a defaults file has.
+    writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, CLAUDE_MEM_PROVIDER: 'claude' }, null, 2));
+    writeFileSync(intentCredentialsPath, JSON.stringify(intentCredentials), { mode: 0o600 });
+    const install = runInstallCommand({});
+    await waitForStage('waiting-for-choice');
+    await browserPost('/api/setup/choice', { branch: 'go', memoryBilling: 'hosted' });
+    await waitForStage('go-awaiting-checkout');
+    // The checkout is never paid; setup is marked finished elsewhere (another run, or by hand), ending this one.
+    writeFileSync(statePath, JSON.stringify({ ...JSON.parse(readFileSync(statePath, 'utf8')), status: 'complete', completedAt: 'later' }));
+    await install;
+    expect(readSettings().CLAUDE_MEM_PROVIDER).toBe('claude');
+    expect(existsSync(providerMarkerPath)).toBe(false);
   });
 
   it('clears an interrupted GUI hand-off before the worker starts', async () => {
@@ -697,6 +770,8 @@ describe('update keeps completed setup and asks only for missing requirements', 
   const account = { CLAUDE_MEM_CLOUD_SYNC_TOKEN: 'keep-sync', CLAUDE_MEM_CLOUD_SYNC_USER_ID: 'keep-user',
     CLAUDE_MEM_CLOUD_SYNC_HUB_URL: 'https://sync.example.test', CLAUDE_MEM_CLOUD_SYNC_DEVICE_ID: 'keep-device' };
   const provision = (settings: Record<string, string>, state: unknown = complete) => {
+    // Each case describes its own machine: drop the agent record an earlier case's install wrote.
+    rmSync(join(data, 'installed-agents.json'), { force: true });
     writeFileSync(settingsPath, JSON.stringify({ ...baseSettings, ...settings }));
     if (state) writeFileSync(statePath, JSON.stringify(state));
   };
@@ -780,16 +855,39 @@ describe('update keeps completed setup and asks only for missing requirements', 
     });
   }
 
+  // Update refreshes saved agents that are still installed (Cursor and Codex are detected by their home folders).
+  const withInstalledAgents = async (agents: Array<'cursor' | 'codex'>, run: () => Promise<void>) => {
+    const priorCodexHome = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = join(hostHome, '.codex');
+    const dirs = { cursor: join(hostHome, '.cursor'), codex: join(hostHome, '.codex') };
+    for (const agent of agents) mkdirSync(dirs[agent], { recursive: true });
+    try { await run(); } finally {
+      for (const dir of Object.values(dirs)) rmSync(dir, { recursive: true, force: true });
+      if (priorCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = priorCodexHome;
+    }
+  };
+
   it('refreshes the saved agent selection and preserves unfinished browser progress', async () => {
     const state = { ...complete, status: 'pending', completedAt: null,
       install: { status: 'ready', selection: { agents: ['cursor'], dshProfile: 'saved-profile' } }, tools: ['codex'] };
     provision({ CLAUDE_MEM_PROVIDER: 'claude' }, state);
-    await runInstallCommand({ update: true });
+    await withInstalledAgents(['cursor', 'codex'], () => runInstallCommand({ update: true }));
     expectPureUpdate();
     expect(offeredTasks).toContain('Cursor: installing hooks + MCP');
     expect(offeredTasks.some(title => title.startsWith('Codex'))).toBe(true);
     expect(questions).not.toContain('Which agents do you use?');
     expect(JSON.parse(readFileSync(statePath, 'utf8'))).toEqual(state);
+  });
+
+  it('skips a saved agent that is no longer installed and names it', async () => {
+    // The saved setup's catalog saw Cursor installed; only an agent a detection once saw can be counted as gone.
+    const state = { ...complete, status: 'pending', completedAt: null,
+      install: { status: 'ready', catalog: { agents: [{ id: 'cursor', detected: true }] }, selection: { agents: ['cursor'], dshProfile: 'saved-profile' } }, tools: ['codex'] };
+    provision({ CLAUDE_MEM_PROVIDER: 'claude' }, state);
+    await withInstalledAgents(['codex'], () => runInstallCommand({ update: true }));
+    expect(offeredTasks).not.toContain('Cursor: installing hooks + MCP');
+    expect(offeredTasks.some(title => title.startsWith('Codex'))).toBe(true);
+    expect(lines.join('\n')).toContain('Skipping Cursor: no longer installed');
   });
 
   it('asks only for the missing Gemini key and keeps the rest of the configuration', async () => {
