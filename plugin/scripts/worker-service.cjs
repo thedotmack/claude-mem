@@ -2669,6 +2669,8 @@ ${Fr(t,"spatial_awareness")}
 
 ${Fr(t,"recording_focus")}
 
+When the work records a decision or handoff, copy its exact non-secret identifiers, values and filename into <facts> when visible. A sentence saying the value is stored elsewhere does not preserve it. Do not copy credentials, redacted text, or entire files.
+
 ${Fr(t,"skip_guidance")}
 
 ${Gzr}
@@ -2704,7 +2706,6 @@ If a <parameters> or <outcome> block above contains an "<elided chars=... />" ma
 ${o}
 Return either one or more <observation>...</observation> blocks, or <skip_summary reason="noise" /> if this tool use should be skipped.
 Concrete debugging findings from logs, queue state, database rows, session routing, or code-path inspection count as durable discoveries and should be recorded.
-When the work records a decision or handoff, copy its exact non-secret identifiers, values and filename into <facts> when visible. A sentence saying the value is stored elsewhere does not preserve it. Do not copy credentials, redacted text, or entire files.
 Never reply with an empty response, or with prose such as "Skipping", "No substantive tool executions", or any explanation outside XML. Only <observation> blocks or the <skip_summary /> sentinel complete this tool use; anything else is asked again once, then discarded.${n?`
 ${eqr}`:""}`}function iZ(t,e){let r=t.last_assistant_message||(y.error("SDK","Missing last_assistant_message in session for summary prompt",{sessionId:t.id}),"");return`--- ${qzr} ---
 \u26A0\uFE0F CRITICAL TAG REQUIREMENT \u2014 READ CAREFULLY:
