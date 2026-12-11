@@ -163,10 +163,8 @@ export async function installCursorHooks(target: CursorInstallTarget): Promise<n
   const hooksJson: CursorHooksJson = {
     version: 1,
     hooks: {
-      beforeSubmitPrompt: [
-        { command: makeHookCommand('session-init') },
-        { command: makeHookCommand('context') }
-      ],
+      sessionStart: [{ command: makeHookCommand('context') }],
+      beforeSubmitPrompt: [{ command: makeHookCommand('session-init') }],
       afterMCPExecution: [
         { command: makeHookCommand('observation') }
       ],
