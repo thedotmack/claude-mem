@@ -46,6 +46,10 @@ describe('parseJsonArray', () => {
   it('still filters non-string entries out of JSON arrays', () => {
     expect(parseJsonArray('[null,17,{},"src/app.ts"]')).toEqual(['src/app.ts']);
   });
+
+  it('drops blank entries inside JSON arrays, matching the viewer parser', () => {
+    expect(parseJsonArray('["   ","src/a.ts",""]')).toEqual(['src/a.ts']);
+  });
 });
 
 describe('toRelativePath', () => {
