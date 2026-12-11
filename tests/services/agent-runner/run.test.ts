@@ -804,6 +804,21 @@ describe('agent runner', () => {
     expect(requested).toEqual([['claude-code']]);
   });
 
+  it('the default detector, given allowedAgents, never starts a Gemini check that would hold up a Claude Code run (#7111)', async () => {
+    const calls: SpawnCall[] = [];
+    const query = (() => (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' }; })()) as never;
+    const result = await runTask({ ...task('/data'), allowedAgents: ['claude-code'], preferredAgent: 'claude-code', stayOnFirstUsableAgent: true }, {
+      query, buildEnv: env,
+      spawn: fakeSpawn(calls, call => {
+        // gemini-cli waiting on its re-auth `[Y/n]` prompt: anything touching Gemini never ends.
+        if ([call.command, ...call.args].some(part => part.includes('gemini'))) return;
+        call.child.emit('close', 1);
+      }),
+    });
+    expect(['ok', 'waiting-for-agent']).toContain(result.state);
+    expect(calls.filter(call => [call.command, ...call.args].some(part => part.includes('gemini')))).toEqual([]);
+  });
+
   it('stayOnFirstUsableAgent: a Claude Code session limit is not handed to Codex (#5189)', async () => {
     const query = (() => (async function* () { yield { type: 'result', subtype: 'error_during_execution', is_error: true, result: "You've hit your session limit" }; })()) as never;
     const calls: SpawnCall[] = [];
