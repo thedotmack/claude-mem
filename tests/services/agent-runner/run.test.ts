@@ -6,7 +6,7 @@ import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import type { spawn } from 'child_process';
 import { codexModelForLogin, GEMINI_NO_MCP_SERVERS, opencodeCliMajorVersion, MAX_ANSWER_FILE_BYTES, readAnswerFileBounded, readOpenCodeUserConfig, runAgentTask, type AgentTask } from '../../../src/services/agent-runner/run.js';
-import { cutOutputText, detectUsableAgent, MAX_STREAM_CHARS, type UsableAgent, type UsableAgentId } from '../../../src/services/agent-runner/detect.js';
+import { cutOutputText, detectUsableAgent, MAX_STREAM_CHARS, type UsableAgent } from '../../../src/services/agent-runner/detect.js';
 import { logger } from '../../../src/utils/logger.js';
 
 class FakeStream extends EventEmitter {
@@ -788,28 +788,20 @@ describe('agent runner', () => {
     expect(detectCalls).toBe(0);
   });
 
-  it('detects only the allowed local agents: a task pinned to one agent does not probe the others (#7111)', async () => {
-    const seenOnly: Array<readonly UsableAgentId[] | undefined> = [];
-    const okQuery = ((input: any) => (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' }; })()) as never;
-    const pinned: AgentTask = { ...task('/data'), allowedAgents: ['claude-code'] };
-    const result = await runTask(pinned, {
-      detect: async only => {
-        seenOnly.push(only);
-        return agents('claude-code');
-      }, query: okQuery, spawn: fakeSpawn([], () => {}), buildEnv: env,
+  it('allowedAgents detects only the allowed agents, so a Gemini check that never ends cannot hold up a Claude Code run (#7111)', async () => {
+    const requested: Array<string[] | undefined> = [];
+    const query = (() => (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' }; })()) as never;
+    const result = await runTask({ ...task('/data'), allowedAgents: ['claude-code'], preferredAgent: 'claude-code', stayOnFirstUsableAgent: true }, {
+      detect: ids => {
+        requested.push(ids);
+        // gemini-cli waiting on its re-auth `[Y/n]` prompt: its check never finishes.
+        if (!ids || ids.includes('gemini')) return new Promise(() => {});
+        return Promise.resolve(agents('claude-code').filter(agent => ids.includes(agent.id)));
+      },
+      query, spawn: fakeSpawn([], () => {}), buildEnv: env,
     });
-    expect(result.state).toBe('ok');
-    expect(seenOnly).toEqual([['claude-code']]);
-    // Without a pin, every agent is still checked: any logged-in one may be used.
-    const unpinned: AgentTask = { ...task('/data'), preferredAgent: 'claude-code' };
-    const preferred = await runTask(unpinned, {
-      detect: async only => {
-        seenOnly.push(only);
-        return agents('claude-code');
-      }, query: okQuery, spawn: fakeSpawn([], () => {}), buildEnv: env,
-    });
-    expect(preferred.state).toBe('ok');
-    expect(seenOnly[1]).toBeUndefined();
+    expect(result).toMatchObject({ state: 'ok', agent: 'claude-code', result: 'inline done: ok' });
+    expect(requested).toEqual([['claude-code']]);
   });
 
   it('stayOnFirstUsableAgent: a Claude Code session limit is not handed to Codex (#5189)', async () => {

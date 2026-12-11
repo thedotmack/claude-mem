@@ -1078,7 +1078,7 @@ describe.skipIf(!isPosixHost)('removeInstalledLauncher (uninstall)', () => {
     writeFakeLauncher(resolveLauncherBinaryPath(host), String(LAUNCHER_PROTOCOL));
     ensureLocalBinOnShellPath({ purposeLabel: 'claude-mem', logger: recordingLogger(), host: posixHost(scratchHome, { SHELL: '/usr/local/bin/fish' }) });
     const configFish = path.join(scratchHome, '.config', 'fish', 'config.fish');
-    const fishLine = `set -gx PATH ${path.join(scratchHome, '.local', 'bin')} $PATH`;
+    const fishLine = `set -gx PATH '${path.posix.join(scratchHome, '.local', 'bin')}' $PATH`;
     expect(readFileSync(configFish, 'utf-8')).toContain(fishLine);
 
     const removal = removeInstalledLauncher(host);
