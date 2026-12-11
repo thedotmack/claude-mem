@@ -245,11 +245,39 @@ export function parseRuntimeChecksum(checksums: string, assetName: string): stri
   return matches[0];
 }
 
-async function downloadRuntimeAsset(url: string, timeoutMs: number): Promise<Buffer> {
+/**
+ * Ceiling on a runtime download: a Bun/uv archive, or its few-line checksums
+ * file, is far under this. A redirected or hostile answer past it is refused
+ * rather than buffered whole; that keeps the same rule the rest of the install
+ * path follows (#6797 answer-file cap, #7029 tree-sitter asset cap).
+ */
+export const MAX_RUNTIME_ASSET_BYTES = 256 * 1024 * 1024;
+/** Checksums are a handful of short lines; this catches a redirected HTML page. */
+export const MAX_RUNTIME_CHECKSUMS_BYTES = 1024 * 1024;
+
+export async function downloadRuntimeAsset(url: string, timeoutMs: number, maxBytes = MAX_RUNTIME_ASSET_BYTES): Promise<Buffer> {
   const signal = timeoutMs === 0 ? undefined : AbortSignal.timeout(timeoutMs);
   const response = await fetch(url, { signal, redirect: 'follow' });
   if (!response.ok) throw new Error(`GET ${url} answered HTTP ${response.status}`);
-  return Buffer.from(await response.arrayBuffer());
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`GET ${url} answered more than ${maxBytes} bytes; it was not read`);
+      }
+      parts.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(parts.map(part => Buffer.from(part)));
 }
 
 /** Read selected regular files only; archive paths are never used as disk paths. */
@@ -368,7 +396,11 @@ export async function installRuntimeRelease(
   const download = (name: string): Promise<Buffer> => {
     const remainingMs = deadline === undefined ? 0 : deadline - Date.now();
     if (deadline !== undefined && remainingMs <= 0) throw new Error(`${tool} release download timed out`);
-    return downloadReleaseAsset(`${baseUrl}/${name}`, remainingMs);
+    // A caller-supplied download keeps whatever bound it applies; the default
+    // reader bounds the checksums file far tighter than the archive.
+    if (downloadReleaseAsset !== downloadRuntimeAsset) return downloadReleaseAsset(`${baseUrl}/${name}`, remainingMs);
+    const cap = name === 'SHASUMS256.txt' || name.endsWith('.sha256') ? MAX_RUNTIME_CHECKSUMS_BYTES : MAX_RUNTIME_ASSET_BYTES;
+    return downloadRuntimeAsset(`${baseUrl}/${name}`, remainingMs, cap);
   };
   const checksums = (await download(tool === 'bun' ? 'SHASUMS256.txt' : `${assetName}.sha256`)).toString('utf8');
   const suffix = platform === 'win32' ? '.exe' : '';
