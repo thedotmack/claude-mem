@@ -15,6 +15,7 @@ import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsMana
 import { logger } from '../../../../utils/logger.js';
 import { hasForwardedClientHeaders, hasLoopbackHostHeader, isLocalhost } from '../../../../server/middleware/request-auth-helpers.js';
 import { WorkStateSource, type WorkViewSnapshot } from '../../../work-view/data-source.mjs';
+import { WorkViewChangeWatch } from '../../../work-view/WorkViewChangeWatch.js';
 import { WorkViewReadWorkerClient } from '../../../work-view/WorkViewReadWorkerClient.js';
 import { boundedDurationMs, type WorkViewReadPurpose } from '../../../work-view/WorkViewReadProtocol.js';
 import type { ViewerSyncStatus } from '../../../../shared/viewer-sync-status.js';
@@ -584,7 +585,10 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private ownerReadFence = 0;
   private ownerEditActive = false;
   private overviewSignature = '';
-  private poll: ReturnType<typeof setInterval> | null = null;
+  private changeWatch: WorkViewChangeWatch | null = null;
+  private changeTimer: ReturnType<typeof setTimeout> | null = null;
+  private changeReading = false;
+  private changeWanted = false;
   private heartbeat: ReturnType<typeof setInterval> | null = null;
   private signature = '';
   private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
@@ -2030,6 +2034,12 @@ export class WorkViewRoutes extends BaseRouteHandler {
     res.flushHeaders();
     res.write('retry: 1000\n\n');
     this.clients.add(res);
+    // Subscribe before the initial read so a commit during bootstrap is not missed.
+    if (!this.changeWatch) {
+      this.changeWatch = new WorkViewChangeWatch(this.databasePath, this.ledgerDir, this.setupStatePath,
+        () => this.requestBackgroundPublish());
+      this.changeWatch.refresh();
+    }
     const overview = req.query.view === 'overview';
     if (overview) this.overviewClients.add(res);
     const socket = res.socket;
@@ -2066,19 +2076,43 @@ export class WorkViewRoutes extends BaseRouteHandler {
     } catch (error) {
       logger.error('HTTP', 'Setup state could not be read for a new event stream', {}, error as Error);
     }
-    // Activity can change on every observer write. Coalesce these rebuilds;
-    // work-state, title-cache and ledger changes still appear on the next tick.
-    if (!this.poll) this.poll = setInterval(() => {
-      void this.backgroundSnapshot().then(snapshot => this.publish(snapshot))
-        .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
-    }, this.pollIntervalMs);
+    // Watch notifications deliver SQLite and ledger changes without a one-second
+    // database tick. The existing health heartbeat also reconciles untracked
+    // inputs (for example an externally edited deliverable) and watcher errors.
     if (!this.heartbeat) this.heartbeat = setInterval(() => {
+      this.changeWatch?.refresh();
       void this.backgroundSnapshot().then(snapshot => {
+        this.publish(snapshot);
         for (const client of this.clients) this.send(client, 'heartbeat', { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) });
       }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
     }, 15000);
-    this.poll?.unref(); this.heartbeat?.unref();
-  };
+    this.heartbeat?.unref();
+  }
+
+  /** Coalesce bursts without starving continuous writes. A notification during
+   * a read requests a trailing read that starts after the write. */
+  private requestBackgroundPublish(): void {
+    if (this.closed || !this.clients.size) return;
+    this.changeWanted = true;
+    if (this.changeReading || this.changeTimer) return;
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = null;
+      if (this.closed || !this.clients.size) return;
+      this.changeWanted = false;
+      this.changeReading = true;
+      // A heartbeat may have started before this notification: do not reuse it.
+      const prior = this.pendingBackgroundSnapshot;
+      void (prior ? prior.catch(() => undefined) : Promise.resolve())
+        .then(() => this.closed || !this.clients.size ? undefined : this.backgroundSnapshot())
+        .then(snapshot => { if (snapshot) this.publish(snapshot); })
+        .catch(error => logger.warn('HTTP', 'Could not read work view for source change', { error: error instanceof Error ? error.message : String(error) }))
+        .finally(() => {
+          this.changeReading = false;
+          if (this.changeWanted) this.requestBackgroundPublish();
+        });
+    }, Math.min(100, this.pollIntervalMs));
+    this.changeTimer.unref?.();
+  }
 
   private send(res: Response, event: string, value: unknown): void {
     if (res.destroyed || res.writableEnded || res.writableLength > 4 * 1024 * 1024) {
@@ -2137,9 +2171,13 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   private stopTimers(): void {
-    if (this.poll) clearInterval(this.poll);
+    this.changeWatch?.close();
+    this.changeWatch = null;
+    if (this.changeTimer) clearTimeout(this.changeTimer);
+    this.changeTimer = null;
+    this.changeWanted = false;
     if (this.heartbeat) clearInterval(this.heartbeat);
-    this.poll = null; this.heartbeat = null;
+    this.heartbeat = null;
   }
 
   getClientCount(): number { return this.clients.size; }

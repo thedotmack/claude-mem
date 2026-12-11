@@ -252,7 +252,8 @@ describe('local work view', () => {
     while (!views().length) await Bun.sleep(5);
     lock.exec('BEGIN EXCLUSIVE');
     try {
-      await Bun.sleep(60); // Ticks every 20 ms, so a background read is now held at the lock.
+      (routes as any).requestBackgroundPublish(); // Model a source notification while the database is locked.
+      await Bun.sleep(60);
       (routes as any).publish();
       lock.exec('ROLLBACK');
       append({ task: 'Keep the newest view', status: 'done', request_id: 'newest-request', human_request: 'Keep the newest view' });
@@ -261,7 +262,7 @@ describe('local work view', () => {
       lock.close();
     }
     while (!views().some(view => view.includes('Keep the newest view'))) await Bun.sleep(5);
-    await Bun.sleep(200); // Ten more ticks.
+    await Bun.sleep(200); // Let queued notifications drain.
     const all = views();
     const firstWithRow = all.findIndex(view => view.includes('Keep the newest view'));
     expect(all.slice(firstWithRow).every(view => view.includes('Keep the newest view'))).toBe(true);
@@ -269,7 +270,7 @@ describe('local work view', () => {
     await collect;
   });
 
-  it('collapses reads while one is held, however often a publish or tick asks', async () => {
+  it('collapses reads while one is held, however often a publish or source change asks', async () => {
     const lock = await restartOnLockableDatabase();
     const controller = new AbortController(); controllers.push(controller);
     const stream = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
@@ -282,8 +283,8 @@ describe('local work view', () => {
     sourceReader.read = (...args: [number, string]) => { reads++; return realRead(...args); };
     lock.exec('BEGIN EXCLUSIVE');
     try {
-      for (let ask = 0; ask < 20; ask++) { (routes as any).publish(); await Bun.sleep(5); }
-      expect(reads).toBeLessThanOrEqual(2); // One tick's read and one publish's read, with 20 ticks and 20 asks waiting on them.
+      for (let ask = 0; ask < 20; ask++) { (routes as any).publish(); (routes as any).requestBackgroundPublish(); await Bun.sleep(5); }
+      expect(reads).toBeLessThanOrEqual(2); // One change read and one publish read, with additional notifications coalesced.
     } finally {
       lock.exec('ROLLBACK');
       lock.close();
@@ -941,7 +942,7 @@ describe('local work view', () => {
     const liveSource = (routes as any).source;
     const initialRevision = liveSource.agentRevision;
     source.prepare('UPDATE observations SET narrative=? WHERE id=1').run('Corrected full evidence.');
-    // Several real 20 ms polls must not rebuild for this activity-only commit.
+    // A WAL notification must not bypass the activity coalescing window.
     await new Promise(resolve => setTimeout(resolve, 100));
     expect(liveSource.agentRevision).toBe(initialRevision);
     expect((await review(request)).status).toBe(409);
@@ -971,6 +972,11 @@ describe('local work view', () => {
     };
     const first = await nextSnapshot();
     expect(routes.getClientCount()).toBe(1);
+    // The prior 20ms polling loop would do many reads in this quiet period.
+    await Bun.sleep(100);
+    const readCount = (routes as any).sourceReader.getDiagnostics().completedReads;
+    await Bun.sleep(200);
+    expect((routes as any).sourceReader.getDiagnostics().completedReads).toBe(readCount);
     append({ task: 'Build the local viewer', progress: 'An external write arrived over the live stream.' });
     let changed = await nextSnapshot();
     while (changed.revision === first.revision) changed = await nextSnapshot();
