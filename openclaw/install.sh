@@ -1177,7 +1177,7 @@ write_settings() {
       CLAUDE_MEM_PROVIDER: 'claude',
       CLAUDE_MEM_CLAUDE_AUTH_METHOD: 'cli',
       CLAUDE_MEM_GEMINI_API_KEY: '',
-      CLAUDE_MEM_GEMINI_MODEL: 'gemini-2.5-flash-lite',
+      CLAUDE_MEM_GEMINI_MODEL: 'gemini-flash-latest',
       CLAUDE_MEM_GEMINI_RATE_LIMITING_ENABLED: 'true',
       CLAUDE_MEM_OPENROUTER_API_KEY: '',
       CLAUDE_MEM_OPENROUTER_MODEL: 'cohere/north-mini-code:free',
@@ -1208,7 +1208,7 @@ write_settings() {
       overrides.CLAUDE_MEM_CLAUDE_AUTH_METHOD = 'cli';
     } else if (provider === 'gemini') {
       overrides.CLAUDE_MEM_GEMINI_API_KEY = apiKey;
-      overrides.CLAUDE_MEM_GEMINI_MODEL = 'gemini-2.5-flash-lite';
+      overrides.CLAUDE_MEM_GEMINI_MODEL = 'gemini-flash-latest';
     } else if (provider === 'openrouter') {
       overrides.CLAUDE_MEM_OPENROUTER_API_KEY = apiKey;
       overrides.CLAUDE_MEM_OPENROUTER_MODEL = 'cohere/north-mini-code:free';
@@ -1629,7 +1629,7 @@ print_completion_summary() {
   local provider_display=""
   case "$AI_PROVIDER" in
     claude)    provider_display="Claude Max Plan (CLI authentication)" ;;
-    gemini)    provider_display="Gemini (gemini-2.5-flash-lite)" ;;
+    gemini)    provider_display="Gemini (gemini-flash-latest)" ;;
     openrouter) provider_display="OpenRouter (cohere/north-mini-code:free)" ;;
     *)         provider_display="$AI_PROVIDER" ;;
   esac
