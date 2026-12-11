@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.3.6] - 2026-12-11
+
+## Critical fixes
+
+- **Observer capture no longer fails with "Not logged in" before each OAuth refresh when `CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR` is set** (#7099, thanks @xixi-box, co-authored by @LuckVd and qac; reported by @victor-ferreira-fai-ufscar in #7098). With that setting, the observer and Work View run with a transcript-only Claude config folder that holds no login. In the 15 minutes before the stored OAuth login expired, claude-mem stopped passing the login to the observer and left the refresh to the Claude CLI, which could not reach the login from that folder. Every observation and summary in that window failed with `Not logged in` until an interactive Claude Code session refreshed the login. Now claude-mem only leaves the refresh to the CLI when the CLI can actually reach the stored login; otherwise it keeps passing the still-valid login. Default and explicit credential profiles behave as before.
+- **The worker no longer writes hundreds of GB a day of SQLite temp files on large databases** (#7091, thanks @shu-chen-dot-ca; reported by @chris-yyau in #7090). The lookup that finds every spelling of a project's name sorted every observation, summary and session row of the project on each call, which spilled to `etilqs_*` temp files once a project was large (the report measured about 230 GB a day; a reproduction measured about 31 MB per observation batch). Each part of that lookup now keeps only distinct names before sorting, so it sorts a few rows. Results are unchanged.
+
+## Also in this release
+
+### Fixes
+
+- SessionStart context and the Grok Bot newest-memory feed now pick the newest memories correctly on databases that store some dates in seconds and others in milliseconds. Before, a newer memory stored in seconds could be dropped in favour of an older one stored in milliseconds. Stored records are unchanged (#7085, thanks @Afloat16).
+- A slow Chroma search no longer restarts chroma-mcp when the delay is only other reads queued ahead of it; it restarts only when chroma-mcp has answered nothing since the read was sent. The time a search waits on Chroma before falling back to keyword search is now the `CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS` setting (default 20000, from 5000 to 25000 milliseconds) (#7083, thanks @joeblackwaslike).
+- Telegram: a flood-control refusal (HTTP 429 with a retry delay) is retried up to twice within the original 15-second send deadline, so a short refusal no longer drops an observation alert or a session wrap-up. Network errors and other failures are still never repeated (#7089, thanks @Afloat16).
+- Hindsight: a temporary failure while creating a missing bank now uses the observation's normal retry budget instead of dropping the observation (#7088, thanks @Afloat16).
+- Titles and other fields that some local observer models wrap in their own label (`[**title**: X]` or `**title**: X`) are now unwrapped when parsed, and older stored titles are shown without the label in injected context and the viewer (#7075, thanks @maxmad64bis).
+- Sizes now use binary unit names and step up instead of showing `1024`: `claude-mem backup` (#7101), captured-file cards in My Work (#7102), and the `claude-mem memory --dry-run` report, which now goes up to MiB and GiB (#7103) (thanks @shuhuNB515).
+
+### Features
+
+- `claude-mem doctor` shows a `Chroma index lag` warning row when rows are still waiting to be added to the Chroma index, naming how many rows are behind, across how many projects, and which project lags most (#7078, thanks @maxmad64bis).
+
+### Tests
+
+- Context timeout route cache fixtures are isolated (#7087, thanks @Afloat16), and the Windows Cowork port parity test uses a folder whose hash moves the port (#7105, thanks @shuhuNB515).
+
+Thanks to every contributor in this release: @xixi-box, @LuckVd, qac, @shu-chen-dot-ca, @Afloat16, @joeblackwaslike, @maxmad64bis and @shuhuNB515, and to @victor-ferreira-fai-ufscar and @chris-yyau for the reports.
+
 ## [17.3.5] - 2026-12-11
 
 ## Critical fix
