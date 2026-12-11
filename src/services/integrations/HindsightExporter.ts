@@ -336,8 +336,9 @@ export class HindsightExporter {
    *
    * On the first 404, creates the bank (`PUT /v1/default/banks/{bank_id}`,
    * the SDK's createOrUpdateBank route — some servers don't auto-create) and
-   * retries the retain within this same attempt, so the retry counter is
-   * spent on retain calls. A 401/403 rethrows into the drain's disable path;
+   * retries the retain within this same attempt. Retryable bank-creation
+   * failures share the same budget and backoff. A 401/403 rethrows into the
+   * drain's disable path;
    * a 404 after the create attempt is not retryable and lands in the skip
    * path with a logged reason.
    */
@@ -345,14 +346,17 @@ export class HindsightExporter {
     let bankCreated = false;
     for (let attempt = 0; ; attempt++) {
       try {
-        await this.retainOnce(record);
+        try {
+          await this.retainOnce(record);
+        } catch (error) {
+          if (!(error instanceof HindsightHttpError && error.status === 404 && !bankCreated)) throw error;
+          // Bank creation shares the observation's bounded retry budget.
+          await this.request('PUT', `/v1/default/banks/${encodeURIComponent(this.bankId)}`, {});
+          bankCreated = true;
+          await this.retainOnce(record);
+        }
         return;
       } catch (error) {
-        if (error instanceof HindsightHttpError && error.status === 404 && !bankCreated) {
-          bankCreated = true;
-          await this.request('PUT', `/v1/default/banks/${encodeURIComponent(this.bankId)}`, {});
-          continue;
-        }
         if (error instanceof HindsightHttpError && !isRetryableStatus(error.status)) throw error;
         if (attempt >= this.maxRetries) throw error;
         const backoffMs = Math.min(this.baseBackoffMs * 2 ** attempt, this.maxBackoffMs);

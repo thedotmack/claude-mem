@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import express from 'express';
+import { mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ContextReadTimeoutError } from '../../src/services/context/ContextReadWorkerClient.js';
 import { SearchRoutes } from '../../src/services/worker/http/routes/SearchRoutes.js';
 import { ContextCacheService } from '../../src/services/worker/ContextCacheService.js';
@@ -30,10 +33,23 @@ function readerThatFails(error: Error): unknown {
 
 describe('context injection when a context read runs past the deadline', () => {
   const sunk: unknown[] = [];
+  let dataDir: string;
+  let previousDataDir: string | undefined;
+
+  beforeEach(() => {
+    dataDir = mkdtempSync(join(tmpdir(), 'context-read-timeout-'));
+    previousDataDir = process.env.CLAUDE_MEM_DATA_DIR;
+    // recordLiveRender persists the variant even when its body is uncacheable.
+    // Keep it out of the data root shared with other test files.
+    process.env.CLAUDE_MEM_DATA_DIR = dataDir;
+  });
 
   afterEach(() => {
     logger.setErrorSink(null);
     sunk.length = 0;
+    if (previousDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR;
+    else process.env.CLAUDE_MEM_DATA_DIR = previousDataDir;
+    rmSync(dataDir, { recursive: true, force: true });
   });
 
   it.each([

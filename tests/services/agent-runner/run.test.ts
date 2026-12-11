@@ -788,6 +788,22 @@ describe('agent runner', () => {
     expect(detectCalls).toBe(0);
   });
 
+  it('allowedAgents detects only the allowed agents, so a Gemini check that never ends cannot hold up a Claude Code run (#7111)', async () => {
+    const requested: Array<string[] | undefined> = [];
+    const query = (() => (async function* () { yield { type: 'result', subtype: 'success', is_error: false, result: 'ok' }; })()) as never;
+    const result = await runTask({ ...task('/data'), allowedAgents: ['claude-code'], preferredAgent: 'claude-code', stayOnFirstUsableAgent: true }, {
+      detect: ids => {
+        requested.push(ids);
+        // gemini-cli waiting on its re-auth `[Y/n]` prompt: its check never finishes.
+        if (!ids || ids.includes('gemini')) return new Promise(() => {});
+        return Promise.resolve(agents('claude-code').filter(agent => ids.includes(agent.id)));
+      },
+      query, spawn: fakeSpawn([], () => {}), buildEnv: env,
+    });
+    expect(result).toMatchObject({ state: 'ok', agent: 'claude-code', result: 'inline done: ok' });
+    expect(requested).toEqual([['claude-code']]);
+  });
+
   it('stayOnFirstUsableAgent: a Claude Code session limit is not handed to Codex (#5189)', async () => {
     const query = (() => (async function* () { yield { type: 'result', subtype: 'error_during_execution', is_error: true, result: "You've hit your session limit" }; })()) as never;
     const calls: SpawnCall[] = [];

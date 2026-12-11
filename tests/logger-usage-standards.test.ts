@@ -13,6 +13,7 @@ const EXCLUDED_PATTERNS = [
   /logger\.ts$/,         // Logger itself
   /worker-service\.ts$/, // CLI entry point with interactive setup wizard (console.log for user prompts)
   /integrations\/.*Installer\.ts$/, // CLI installer commands (console.log for interactive installation output)
+  /integrations\/GrokBotStatus\.ts$/, // Grok Bot status prints user-visible CLI diagnostics.
   /SettingsDefaultsManager\.ts$/,  // Must use console.log to avoid circular dependency with logger
   /cli\/run-hook-subcommand\.ts$/,  // `claude-mem hook` usage text on missing args, printed before the hook IO window opens (moved from worker-service.ts)
   /shared\/hook-io\.ts$/,  // Canonical hook-protocol IO module: console.log emits MODEL_CONTEXT JSON to stdout (plan 01 / #2292)
