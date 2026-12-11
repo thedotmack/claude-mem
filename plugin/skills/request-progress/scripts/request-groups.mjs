@@ -1358,6 +1358,8 @@ var init_SettingsDefaultsManager = __esm({
         CLAUDE_MEM_CHROMA_TENANT: "default_tenant",
         CLAUDE_MEM_CHROMA_DATABASE: "default_database",
         CLAUDE_MEM_CHROMA_PREWARM_TIMEOUT_MS: "120000",
+        CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS: "20000",
+        // Callers wait 30s for a search, so the budget stays in 5000-25000
         CLAUDE_MEM_CHROMA_MUTATION_TIMEOUT_MS: "600000",
         // Chroma embedding/index writes can exceed the MCP SDK's 60s default
         CLAUDE_MEM_CHROMA_MAX_PENDING_MUTATIONS: "5000",
@@ -5188,7 +5190,7 @@ __export(request_judge_exports, {
 import { readFileSync as readFileSync9 } from "node:fs";
 import { join as join10 } from "node:path";
 function packageVersion() {
-  if (true) return "17.3.5";
+  if (true) return "17.3.6";
   try {
     return JSON.parse(readFileSync9(new URL("../../../package.json", import.meta.url), "utf8")).version || "0.0.0-dev";
   } catch {
