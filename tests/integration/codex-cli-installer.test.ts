@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import {
+  hasDeprecatedCodexHooksFlag,
   isStaleLocalMarketplace,
   readAndStripContextTags,
   readRegisteredMarketplace,
@@ -10,6 +11,23 @@ import {
   setTomlFeatureEnabled,
   setTomlPluginEnabled,
 } from '../../src/services/integrations/CodexCliInstaller.js';
+
+describe('Codex hook flag migration notice', () => {
+  it('detects the deprecated feature assignment without rewriting the config', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'codex-old-hooks-flag-'));
+    try {
+      const config = join(directory, 'config.toml');
+      const oldFlag = 'features.codex_hooks = false # kept until migration';
+      writeFileSync(config, oldFlag);
+      expect(hasDeprecatedCodexHooksFlag(config)).toBe(true);
+      expect(readFileSync(config, 'utf8')).toBe(oldFlag);
+      writeFileSync(config, '[features]\n# codex_hooks = true\nhooks = true');
+      expect(hasDeprecatedCodexHooksFlag(config)).toBe(false);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+});
 
 describe('Codex legacy AGENTS.md context cleanup', () => {
   it('strips only the old block when the user text mentions a closing tag before it', () => {

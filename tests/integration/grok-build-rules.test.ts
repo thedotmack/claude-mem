@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { execFileSync } from 'child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { getProjectContext } from '../../src/utils/project-name.js';
@@ -267,4 +267,35 @@ describe('refresh', () => {
     await updateGrokContextForProject('my project', async () => 'new');
     expect(existsSync(grokRulesFile(workspace))).toBe(false);
   });
+});
+
+test('status distinguishes stored Grok Build capture from project rules freshness', async () => {
+  const folder = realpathSync(workspace);
+  installGrokBuildContext(folder);
+  const status = grokBuildContextStatus(folder);
+  const cwd = process.cwd();
+  const log = spyOn(console, 'log').mockImplementation(() => {});
+  const fetchStub = spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const url = new URL(String(input));
+    expect(url.searchParams.get('project')).toBe(status.project);
+    if (url.pathname === '/api/prompts') {
+      expect(url.searchParams.get('platformSource')).toBe('grok-build');
+      return Response.json({ items: [{ id: 17, created_at_epoch: status.rulesWrittenAt }] });
+    }
+    expect(url.pathname).toBe('/api/summaries');
+    return Response.json({ items: [{ id: 18, created_at_epoch: status.rulesWrittenAt! + 1000 }] });
+  });
+  try {
+    process.chdir(workspace);
+    expect(await handleGrokCommand('status')).toBe(0);
+    expect(fetchStub).toHaveBeenCalledTimes(2);
+    const output = log.mock.calls.flat().join('\n');
+    expect(output).toContain('Latest Grok Build prompt in this project: #17');
+    expect(output).toContain('Session summary #18 is newer');
+    expect(output).toContain('grok inspect');
+  } finally {
+    process.chdir(cwd);
+    fetchStub.mockRestore();
+    log.mockRestore();
+  }
 });

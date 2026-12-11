@@ -36,5 +36,6 @@ describe('Codex CLI install task', () => {
     expect(line).toContain('OK');
     expect(line).toContain('/hooks');
     expect(line).toContain('codex exec skips untrusted hooks');
+    expect(line).toContain('first capture');
   });
 });

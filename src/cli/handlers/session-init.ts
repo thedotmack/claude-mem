@@ -139,8 +139,13 @@ export const isQwenCodeHookEvent = (
 
 const sessionInit = {
   async run(input: NormalizedHookInput, requireRecordedPrompt: boolean): Promise<HookResult> {
-    // The transcript anchor has no original event time. A real hook does.
-    const telemetryPromptEpochMs = requireRecordedPrompt ? undefined : Date.now();
+    // Count recent Grok Bot lines using their original timestamps. Imports
+    // and older transcript replays are not evidence of a live connection.
+    const now = Date.now();
+    const transcriptTime = input.eventOccurredAtEpochMs;
+    const telemetryPromptEpochMs = !requireRecordedPrompt ? now
+      : input.platform === 'grok-bot' && typeof transcriptTime === 'number'
+        && transcriptTime <= now && transcriptTime > now - 5 * 60_000 ? transcriptTime : undefined;
     // Separate from telemetry: the transcript anchor passes its line's own
     // timestamp, so a deleted session takes only prompts made after deletion.
     const eventOccurredAtEpochMs = input.eventOccurredAtEpochMs === undefined ? Date.now() : input.eventOccurredAtEpochMs;

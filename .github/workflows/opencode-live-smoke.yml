@@ -1,0 +1,47 @@
+name: OpenCode live harness smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/opencode-live-smoke.yml'
+      - 'scripts/smoke-opencode-live.py'
+      - 'scripts/*opencode*'
+      - 'src/integrations/opencode-plugin/**'
+      - 'src/services/integrations/OpenCodeInstaller.ts'
+      - 'src/services/sqlite/harness-capture-receipt.ts'
+      - 'src/services/worker/http/routes/HarnessCaptureRoutes.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  capture-and-recall:
+    name: OpenCode ${{ matrix.version }} capture and recall
+    runs-on: macos-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: opencode-ai
+            version: 1.19.5
+          - package: '@opencode/cli'
+            version: 2.3.2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --no-audit --no-fund
+      - run: npm run build
+      - name: Install the pinned OpenCode client
+        env:
+          OPENCODE_PACKAGE: ${{ matrix.package }}
+          OPENCODE_VERSION: ${{ matrix.version }}
+        run: npm install --no-audit --no-fund --prefix "$RUNNER_TEMP/cmem-opencode" "$OPENCODE_PACKAGE@$OPENCODE_VERSION"
+      - name: Check capture, recall and isolation with a local fixture
+        run: python3 scripts/smoke-opencode-live.py "$RUNNER_TEMP/cmem-opencode/node_modules/.bin/opencode"

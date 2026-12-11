@@ -36,6 +36,10 @@ interface BufferedMessage {
   bufferedAt: number;
 }
 
+function isLiveMessage(message: BufferedMessage, cutoff: number): boolean {
+  return message.claimed || message.bufferedAt > cutoff;
+}
+
 export interface DrainOptions {
   sessionDbId: number;
   signal: AbortSignal;
@@ -316,6 +320,13 @@ export class SessionMessageBuffer {
     return (this.buffers.get(sessionDbId) ?? []).filter(m => !m.parked).length;
   }
 
+  /** Read connection evidence without pruning or mutating live work. */
+  peekPendingCount(sessionDbId: number): number {
+    const cutoff = Date.now() - LIVE_OBSERVER_MAX_AGE_MS;
+    return (this.buffers.get(sessionDbId) ?? [])
+      .filter(message => !message.parked && isLiveMessage(message, cutoff)).length;
+  }
+
   getTotalDepth(): number {
     this.pruneExpired();
     let total = 0;
@@ -488,7 +499,7 @@ export class SessionMessageBuffer {
     const cutoff = Date.now() - LIVE_OBSERVER_MAX_AGE_MS;
     let skipped = 0;
     for (const [sessionDbId, list] of this.buffers) {
-      const live = list.filter(message => message.claimed || message.bufferedAt > cutoff);
+      const live = list.filter(message => isLiveMessage(message, cutoff));
       skipped += list.length - live.length;
       if (live.length !== list.length) this.buffers.set(sessionDbId, live);
     }

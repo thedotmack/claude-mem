@@ -641,6 +641,7 @@ export async function setupV2(
             ? errorMessage(event.error ?? "")
             : extractResultText(result);
         await core.captureTool({ tool, sessionID, args, output, failed: event.status === "error",
+          toolUseId: event.id,
           ...(tool !== event.tool ? { nativeToolName: event.tool } : {}),
         });
         // The observation above holds the host's original result or error.

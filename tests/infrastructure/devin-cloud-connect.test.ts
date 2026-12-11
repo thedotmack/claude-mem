@@ -122,6 +122,17 @@ describe('Devin cloud connect', () => {
     expect(requests.find(r => r.method === 'PUT')!.body.revision_token).toBe('rev-1');
   });
 
+  test('checks an existing snapshot without provisioning resources or crossing organizations', async () => {
+    const { requests, provisioner } = apiFixture();
+    expect(await provisioner.checkBuild('build-1', 'org-test')).toEqual({ build_id: 'build-1', status: 'succeeded' });
+    expect(requests.map(r => [r.method, r.path])).toEqual([
+      ['GET', '/v3/self'],
+      ['GET', ORG + '/snapshot-setup/builds/build-1'],
+    ]);
+    await expect(provisioner.checkBuild('build-1', 'org-other')).rejects.toThrow('different organization');
+    expect(requests.slice(2).map(r => r.path)).toEqual(['/v3/self']);
+  });
+
   test('invalid account, mismatched org, and concurrent blueprint edit stop before writes', async () => {
     const invalid = apiFixture({ invalidKey: true });
     const plan = await invalid.provisioner.plan(plugin);

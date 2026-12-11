@@ -412,7 +412,7 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
           message('Configuring Cursor MCP…');
           const { result: mcpResult } = await bufferConsole(async () => configureCursorMcp('user'));
           if (mcpResult === 0) {
-            return `Cursor: hooks + MCP installed ${styleText('green', 'OK')}`;
+            return `Cursor: hooks + MCP installed ${styleText('green', 'OK')}. For automatic recall, run \`npx claude-mem cursor install\` inside each checkout.`;
           }
           return `Cursor: hooks installed; MCP setup failed — run \`npx claude-mem mcp\` ${styleText('yellow', '!')}`;
         },
@@ -430,7 +430,7 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
             recordFailure('Grok Bot: transcript watch installation failed', output);
             return `Grok Bot: transcript watch installation failed ${styleText('red', 'FAIL')}`;
           }
-          return `Grok Bot: transcript watch installed ${styleText('green', 'OK')}`;
+          return `Grok Bot: watch configured ${styleText('green', 'OK')}. Send a turn, then run \`npx claude-mem grok bot-status\` to verify capture.`;
         },
       };
     }
@@ -773,7 +773,7 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
         title: 'Codex CLI: registering hooks marketplace',
         task: async (message) => {
           message('Loading Codex CLI installer…');
-          const { installCodexCli } = await import('../../services/integrations/CodexCliInstaller.js');
+          const { hasDeprecatedCodexHooksFlag, installCodexCli } = await import('../../services/integrations/CodexCliInstaller.js');
           message('Registering native Codex hooks…');
           const { result, output } = await bufferConsole(() => installCodexCli(marketplaceDirectory()));
           if (result !== 0) {
@@ -782,7 +782,10 @@ export function makeIDETask(ideId: string, summary: InstallSummary, dshProfile?:
           }
           // The installer's own text with this step is buffered away on success, and Codex
           // skips an untrusted hook without saying so (#6419).
-          return `Codex CLI: hooks registered ${styleText('green', 'OK')} — trust them once in interactive ${styleText('bold', 'codex')} when it asks, or with ${styleText('bold', '/hooks')} (${styleText('bold', 'codex exec')} skips untrusted hooks)`;
+          const migration = hasDeprecatedCodexHooksFlag()
+            ? ' Codex config still uses the deprecated features.codex_hooks key. Migrate it to features.hooks.'
+            : '';
+          return `Codex CLI: hooks registered ${styleText('green', 'OK')}. Review trust in interactive codex with /hooks (codex exec skips untrusted hooks). Then send a turn in a fresh session and run \`npx claude-mem connection codex\` from the checkout to check the first capture.${migration}`;
         },
       };
     }

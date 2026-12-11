@@ -4,7 +4,7 @@ import { settleHookSpoolNudges } from '../../src/cli/spool-hook-event';
 import { useTempHookSpoolDataDir, spooledEntries } from '../helpers/temp-hook-spool';
 import { workStateOutcome } from '../../src/shared/work-state-telemetry';
 import { observationHandler } from '../../src/cli/handlers/observation';
-import { sessionInitHandler, setSessionInitDependenciesForTesting } from '../../src/cli/handlers/session-init';
+import { recordSessionPrompt, sessionInitHandler, setSessionInitDependenciesForTesting } from '../../src/cli/handlers/session-init';
 
 let temporary: ReturnType<typeof useTempHookSpoolDataDir>;
 let oldConsent: string | undefined;
@@ -47,6 +47,29 @@ describe('work-state hook receipts', () => {
       expect(request).toMatchObject({ agentId: 'agent-1', agentType: 'Explore', telemetryPlatformSource: 'codex' });
       expect(request.telemetryPromptEpochMs).toBeGreaterThan(0);
       expect(request.telemetryPromptEpochMs).toBeLessThanOrEqual(Date.now());
+    } finally { setSessionInitDependenciesForTesting(); }
+  });
+
+  it('counts recent Grok Bot transcript prompts without counting older replay', async () => {
+    const requests: Array<{ telemetryPlatformSource: string; telemetryPromptEpochMs?: number }> = [];
+    setSessionInitDependenciesForTesting({
+      shouldTrackProject: () => true,
+      loadFromFileOnce: () => ({ CLAUDE_MEM_SEMANTIC_INJECT: 'false' }),
+      resolveRuntimeContext: () => ({ runtime: 'worker' }),
+      isWorkerFallback: () => false,
+      executeWithWorkerFallback: async (_path: string, _method: string, body: unknown) => {
+        requests.push(body as typeof requests[number]);
+        return { sessionDbId: 1, promptNumber: 1 };
+      },
+    });
+    try {
+      const now = Date.now();
+      const grok = { ...input, platform: 'grok-bot', prompt: 'Synthetic Grok Bot prompt' };
+      await recordSessionPrompt({ ...grok, eventOccurredAtEpochMs: now });
+      await recordSessionPrompt({ ...grok, eventOccurredAtEpochMs: now - 6 * 60_000 });
+      await recordSessionPrompt({ ...grok, eventOccurredAtEpochMs: null });
+      expect(requests.map(request => request.telemetryPlatformSource)).toEqual(['grok-bot', 'grok-bot', 'grok-bot']);
+      expect(requests.map(request => request.telemetryPromptEpochMs)).toEqual([now, undefined, undefined]);
     } finally { setSessionInitDependenciesForTesting(); }
   });
 
