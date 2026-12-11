@@ -3472,9 +3472,9 @@ export class SessionStore {
       ...(includeCheckoutPaths && {
         checkoutPathsByProject: Object.fromEntries([...checkoutPaths].map(([key, paths]) => [key, [...paths]])),
         // A single adopted observation or summary is enough to read its source through the target.
-        // Per-arm DISTINCT (#7090): each arm dedups into a temp B-tree of
-        // distinct pairs before the UNION merge instead of sorting every
-        // merged row of the database to feed the merge.
+        // DISTINCT in each arm: the UNION merge sorts each arm's output, so
+        // reduce it to distinct (source, target) pairs first instead of
+        // sorting one row per merged observation or summary.
         projectMerges: this.db.query<ProjectExclusionCatalog['projectMerges'][number], []>(`
           SELECT DISTINCT project AS source, merged_into_project AS target FROM observations
           WHERE merged_into_project COLLATE NOCASE IS NOT NULL
