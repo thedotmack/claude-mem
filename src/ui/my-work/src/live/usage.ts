@@ -1,5 +1,5 @@
 // Usage counts for the viewer: which page it opened on and which page it switched to. They go to the worker's
-// POST /api/work-view/usage (WorkViewRoutes.ts), which counts them through claude-mem's anonymous telemetry —
+// POST /api/work-view/usage (WorkViewRoutes.ts), which counts them through claude-mem's usage telemetry —
 // the same consent gate and property whitelist as every other event (opt out with `npx claude-mem telemetry
 // disable`, CLAUDE_MEM_TELEMETRY=0 or DO_NOT_TRACK). Only the page id travels: never a request, prompt,
 // observation, file path or search text. The page itself loads no analytics SDK.

@@ -1,6 +1,6 @@
 ---
 title: "Telemetry"
-description: "Anonymous usage analytics — on by default, fully documented, one command to opt out"
+description: "Usage analytics — on by default, fully documented, one command to opt out"
 ---
 
 # Telemetry
@@ -10,15 +10,15 @@ with the collected data categories, opt-out controls, and a link to this page.
 It is a user-visible notice, not model context or a consent decision. Installs
 with an explicit telemetry choice in the environment or config do not repeat it.
 
-Claude-mem includes anonymous usage analytics (via PostHog) to help prioritize fixes and features.
+Claude-mem includes usage analytics (via PostHog) to help prioritize fixes and features.
 
-**It is on by default (opt-out).** Events are anonymous, identified only by a random install UUID, and every analytics property passes a strict whitelist — see [What is collected](#what-is-collected) and [What is NEVER collected](#what-is-never-collected) below. Turning it off is one command:
+**It is on by default (opt-out).** Events are identified by a random install UUID, not by your name or email. That UUID is sent to cmem.ai and linked to your account at sign-in only after an explicit yes to linking (see [Linking to your cmem.ai account](#linking-to-your-cmemai-account)), and every analytics property passes a strict whitelist — see [What is collected](#what-is-collected) and [What is NEVER collected](#what-is-never-collected) below. Turning it off is one command:
 
 ```bash
 npx claude-mem telemetry disable
 ```
 
-The standard [`DO_NOT_TRACK`](https://consoledonottrack.com) environment variable is also honored and overrides everything. The installer asks once at the end of `npx claude-mem install` so the default is never silent for new installs — your answer (either way) is remembered and never re-asked, and the prompt is skipped entirely when `DO_NOT_TRACK` is set or in CI/non-interactive installs.
+The standard [`DO_NOT_TRACK`](https://consoledonottrack.com) environment variable is also honored and overrides everything. The installer asks once — before you sign in to cmem.ai, or at the end of `npx claude-mem install` if you don't sign in (never during `update`) — so the default is never silent for new installs. Your answer (either way) is remembered and never re-asked, and the prompt is skipped entirely when `DO_NOT_TRACK` or `CLAUDE_MEM_TELEMETRY=0` is set or in CI/non-interactive installs. With `CLAUDE_MEM_TELEMETRY=1` sharing is already on, so only the link question is asked, once, before sign-in; your answer is remembered. Pressing Ctrl-C or Esc at the question asked before sign-in is no answer: nothing is saved, the install ID is not sent, and sign-in continues. Browser setup saves its **Share usage data** value as your answer, so you aren't asked again.
 
 ## How instrumentation works
 
@@ -33,9 +33,15 @@ So a single source of truth produces both the rich local log and the minimal, pr
 
 ## What is collected
 
-When enabled, events are anonymous and identified only by a random install UUID (`crypto.randomUUID()`, generated locally on first use).
+When enabled, events are identified by a random install UUID (`crypto.randomUUID()`, generated locally on first use).
 
-Low-volume lifecycle events (`install_*`, `uninstall_completed`, `worker_started`) build an analytics profile keyed to that random UUID so aggregate retention and cohort statistics are computable — the profile contains nothing beyond the whitelisted fields below (platform, version, IDE/provider choice). It is not, and cannot be, connected to you: there is no name, email, IP, hardware ID, or any other identifier. All high-volume activity is sent with `$process_person_profile: false` and builds no profile at all.
+### Linking to your cmem.ai account
+
+If you agree to link this install and then sign in to cmem.ai from the installer (or `sync setup` / `teambrain join`), the installer sends the install UUID in the sign-in request body (never a URL). cmem.ai stores it with that sign-in and links it to your account in its analytics, so the install's events (install, setup, usage counts) can be joined to your account's sign-in, device approval, first memory use and billing events. See your UUID, and whether linking is allowed, with `npx claude-mem telemetry status`.
+
+The link needs its own explicit yes, recorded as `accountLink` in `telemetry.json`. Only these answers record it: yes to the installer's separate link question ("Also link your install ID to your cmem.ai account when you sign in?", default no, asked only before sign-in and only after a yes to sharing), yes to the same second question in `npx claude-mem telemetry enable`, or ticking the browser setup's separate **Link my install ID to my cmem.ai account when I sign in** box yourself (it starts unchecked until you have agreed, and needs **Share usage data** on; it is locked only by `DO_NOT_TRACK`, CI or telemetry being off, so `CLAUDE_MEM_TELEMETRY=1` leaves it a choice). Without it — the unasked default, a yes to sharing alone, a no or cancel at the link question, a box left as it was, or a yes given to older wording — the UUID is not sent at sign-in and setup events don't carry it, so nothing is linked. `npx claude-mem telemetry disable` (or turning **Share usage data** off, or unticking the link box) clears it. `DO_NOT_TRACK` and `CLAUDE_MEM_TELEMETRY=0` only pause it: while either is set nothing is sent or linked, but the saved `accountLink` is kept and applies again once you unset them.
+
+Low-volume lifecycle events (`install_*`, `uninstall_completed`, `worker_started`) build an analytics profile keyed to that random UUID so aggregate retention and cohort statistics are computable — the profile contains nothing beyond the whitelisted fields below (platform, version, IDE/provider choice). The profile itself holds no name, email, IP, hardware ID, or any other identifier; the only link to you is the account link above, made only if you agreed to it and then sign in. All high-volume activity is sent with `$process_person_profile: false` and builds no profile at all.
 
 About the observed IDE session's identity, claude-mem collects only its model id (`observed_model`) and a billing tier (`observed_billing`) — never account ids, emails, or tokens.
 
@@ -53,7 +59,8 @@ Every event property passes through a strict whitelist scrubber — any key not 
 | Field | Example | Description |
 |---|---|---|
 | event name | `observer_turn_rollup` | Which of the events below occurred |
-| `distinct_id` | `7f3c…` (random UUID) | Anonymous install ID — not derived from you or your machine |
+| `distinct_id` | `7f3c…` (random UUID) | Install ID (or a second random ID for profile-less events) — not derived from you or your machine |
+| `install_id` | `7f3c…` (random UUID) | Your install UUID, on every event (including error events; autocaptured errors carry it only once an ID exists, since autocapture never creates one) except setup events (`setup_*`), which carry it only if you agreed to link it to your account. Not derived from you or your machine, and linked to your cmem.ai account only if you agreed to link it and then sign in ([details](#linking-to-your-cmemai-account)) |
 | `version` | `13.4.2` | claude-mem version |
 | `os` | `darwin` | Operating system platform |
 | `os_version` | `10.0.22631` | OS kernel release string — distinguishes e.g. Windows 10 from 11 |
@@ -287,14 +294,14 @@ The redaction pipeline is **pure and never throws** — hostile input (null, cir
 
 ## Historical backfill
 
-Telemetry shipped later than claude-mem itself, so installs that predate it have activity the live events never saw. On the first worker start after upgrading, claude-mem performs a **one-time** backfill of that pre-telemetry history — anonymized counts only, passed through the same whitelist scrubber as everything else:
+Telemetry shipped later than claude-mem itself, so installs that predate it have activity the live events never saw. On the first worker start after upgrading, claude-mem performs a **one-time** backfill of that pre-telemetry history — counts only, passed through the same whitelist scrubber as everything else:
 
 | Event | When (timestamp) | What it carries |
 |---|---|---|
 | `historical_activity` | One per day the install was active, stamped on that historical day | Daily activity counts only: observations, sessions, summaries, prompts, distinct-project **count**, observation-type buckets (`obs_type_*`), session outcomes (`session_completed_count` / `session_failed_count`), per-platform session counts (`sessions_claude_count` etc.), `subagent_obs_count`, `discovery_tokens`, plus `backfilled: true`. Profile-less (`$process_person_profile: false`), like all high-volume events |
 | `install_inferred` | Once, stamped on the install's first recorded activity day | `first_active_date` (a date string, e.g. `2025-10-19`) and `backfilled: true` |
 
-Like everything else, these are counts and closed-set values only — **never titles, prompts, file contents, or project names**. The same anonymous install UUID identifies them, and every property passes the whitelist scrubber.
+Like everything else, these are counts and closed-set values only — **never titles, prompts, file contents, or project names**. The same random install UUID identifies them, and every property passes the whitelist scrubber.
 
 A few things worth knowing:
 
@@ -481,13 +488,13 @@ Any one of these keeps telemetry off — they are checked in this order, first m
 
 ### Error tracking opt-out (independent)
 
-[Error tracking](#error-tracking) (`$exception` events with redacted message/stack) can be disabled **on its own**, without turning off anonymous analytics:
+[Error tracking](#error-tracking) (`$exception` events with redacted message/stack) can be disabled **on its own**, without turning off usage analytics:
 
 ```bash
 CLAUDE_MEM_TELEMETRY_ERRORS=0   # also accepts 'false' / 'off'
 ```
 
-This is the one telemetry path that carries free-form (redacted) text and is a [one-way door](#error-tracking) once ingested, so it has its own kill-switch for operators who are fine with anonymous counters but not error text. It defaults on whenever telemetry consent is on; any of the four opt-outs above also disables it implicitly (no consent ⇒ no errors).
+This is the one telemetry path that carries free-form (redacted) text and is a [one-way door](#error-tracking) once ingested, so it has its own kill-switch for operators who are fine with usage counters but not error text. It defaults on whenever telemetry consent is on; any of the four opt-outs above also disables it implicitly (no consent ⇒ no errors).
 
 Check the current state — and which of the four layers decided it — anytime:
 
@@ -507,7 +514,7 @@ With debug mode on (and telemetry enabled), every would-be event payload is prin
 
 ## Where the config lives
 
-Consent and the anonymous install ID are stored in `telemetry.json` inside the claude-mem data directory:
+Consent and the random install ID are stored in `telemetry.json` inside the claude-mem data directory:
 
 - Default: `~/.claude-mem/telemetry.json`
 - Or `$CLAUDE_MEM_DATA_DIR/telemetry.json` if you've overridden the data dir

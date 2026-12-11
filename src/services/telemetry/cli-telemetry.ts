@@ -4,11 +4,11 @@
  * The worker uses the posthog-node SDK with background batching; a CLI process
  * exits seconds after the event, so instead of bundling the SDK into the npx
  * binary this posts one event directly to the public ingestion endpoint with a
- * hard 2s timeout. Same consent gate, same whitelist scrubber, same anonymous
+ * hard 2s timeout. Same consent gate, same whitelist scrubber, same random
  * install ID as the worker transport (telemetry.ts).
  */
 
-import { resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId } from './consent.js';
+import { resolveTelemetryConsent, loadTelemetryConfig, getOrCreateInstallId, getOrCreateAnonymousDistinctId, installIdForEvents } from './consent.js';
 import { scrubProperties } from './scrub.js';
 import { getTelemetryApiKey, getTelemetryHost, buildBaseProperties, buildPersonSet } from './common.js';
 import { observeTelemetryVolume } from './daily-volume.js';
@@ -39,11 +39,19 @@ export async function captureCliEvent(
     // feature and tool) still finishes within CAPTURE_TIMEOUT_MS.
     const signal = AbortSignal.timeout(CAPTURE_TIMEOUT_MS);
     const posts: Promise<void>[] = [];
+    // The random install id rides on every event as a plain property, so the
+    // onboarding funnel (install → sign-in → approval → connected → paid) can
+    // be joined per install without giving profile-less events a person.
+    // Read once per event and reused as the person distinct_id below, so the
+    // two always match; null (left out) if telemetry.json is locked or read-only.
+    const installId = installIdForEvents();
+    const installIdProps = installId ? { install_id: installId } : {};
     if (!opts?.bypassVolume) {
       const decision = observeTelemetryVolume(event, properties);
       for (const closed of decision.closed) {
         posts.push(postCaptureEvent(getTelemetryApiKey(), closed.event, {
           ...closed.properties,
+          ...installIdProps,
           $process_person_profile: false,
         }, signal, getOrCreateAnonymousDistinctId()));
       }
@@ -52,10 +60,11 @@ export async function captureCliEvent(
         return;
       }
     }
-    // Install / uninstall events build the anonymous person profile that
+    // Install / uninstall events build the install-keyed person profile that
     // powers retention and cohort insights. Worker and plugin events do not:
     // `$set` on the install id makes every later event for that id bill as
     // identified. See telemetry.ts.
+    Object.assign(properties, installIdProps);
     if (opts?.person) {
       properties.$set = buildPersonSet(properties);
     } else {
@@ -70,7 +79,7 @@ export async function captureCliEvent(
         event,
         properties,
         signal,
-        opts?.person ? getOrCreateInstallId() : getOrCreateAnonymousDistinctId(),
+        opts?.person ? (installId ?? getOrCreateInstallId()) : getOrCreateAnonymousDistinctId(),
       ));
     }
     await Promise.allSettled(posts);

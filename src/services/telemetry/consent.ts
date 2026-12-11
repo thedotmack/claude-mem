@@ -19,7 +19,23 @@ export type TelemetryConfig = {
   decidedAt: string;
   /** First-session disclosure only; displaying it is not a consent decision. */
   noticeShownAt?: string;
+  /**
+   * The person said yes to wording that names account linking (version 2+),
+   * so the install id may be sent at sign-in and linked to their cmem.ai
+   * account. Absent for the unasked default and for decisions saved under
+   * older wording. See installIdLinkAllowed.
+   */
+  accountLink?: { version: number; at: string };
+  /**
+   * When the person said no to the link question while the environment
+   * decides sharing (CLAUDE_MEM_TELEMETRY=1). Marks the question answered so
+   * it isn't asked again; never clears an existing accountLink.
+   */
+  linkDeclinedAt?: string;
 };
+
+/** The consent wording version that names account linking. */
+export const ACCOUNT_LINK_VERSION = 2;
 
 const TELEMETRY_CONFIG_FILENAME = 'telemetry.json';
 
@@ -49,13 +65,16 @@ export type TelemetryConsentExplanation = {
  * 1. DO_NOT_TRACK set (truthy) -> always off
  * 2. CLAUDE_MEM_TELEMETRY env: '0'/'false'/'off' -> off, '1'/'true'/'on' -> on
  * 3. telemetry.json config: enabled === true -> on, enabled === false -> off
- * 4. Default: on (opt-out — anonymous events only; see docs.claude-mem.ai/telemetry)
+ * 4. Default: on (opt-out; events carry a random install ID, linked to the
+ *    cmem.ai account at sign-in; see docs.claude-mem.ai/telemetry)
  */
 export function explainTelemetryConsent(
   env: NodeJS.ProcessEnv,
   config: TelemetryConfig | null
 ): TelemetryConsentExplanation {
   if (isDoNotTrackSet(env)) return { enabled: false, source: 'DO_NOT_TRACK' };
+  // A No this process could not save still holds for the rest of the process.
+  if (telemetryOffForThisProcess) return { enabled: false, source: 'config' };
 
   const override = env.CLAUDE_MEM_TELEMETRY?.toLowerCase();
   if (override === '0' || override === 'false' || override === 'off') {
@@ -87,7 +106,7 @@ export function resolveTelemetryConsent(
  *
  * `CLAUDE_MEM_TELEMETRY_ERRORS=0` (or 'false'/'off') disables real exception
  * capture ($exception with redacted message/stack) WITHOUT touching analytics:
- * an operator who is fine with anonymous counters but not error text can opt out
+ * an operator who is fine with usage counters but not error text can opt out
  * of just the error path. Defaults ON whenever telemetry consent is on — error
  * capture is always additionally gated by the normal consent chain upstream, so
  * "consent off" already implies "no errors". Pure — no I/O.
@@ -128,7 +147,22 @@ export function loadTelemetryConfig(): TelemetryConfig | null {
     ...(typeof raw.anonymousId === 'string' && raw.anonymousId ? { anonymousId: raw.anonymousId } : {}),
     decidedAt: typeof raw.decidedAt === 'string' ? raw.decidedAt : '',
     ...(typeof raw.noticeShownAt === 'string' && raw.noticeShownAt ? { noticeShownAt: raw.noticeShownAt } : {}),
+    ...(raw.accountLink && typeof raw.accountLink === 'object'
+      && Number.isInteger(raw.accountLink.version) && typeof raw.accountLink.at === 'string'
+      ? { accountLink: { version: raw.accountLink.version, at: raw.accountLink.at } } : {}),
+    ...(typeof raw.linkDeclinedAt === 'string' && raw.linkDeclinedAt ? { linkDeclinedAt: raw.linkDeclinedAt } : {}),
   };
+}
+
+/**
+ * Whether the install id may be sent at sign-in and linked to the cmem.ai
+ * account: telemetry is on AND the person said yes to wording that names the
+ * link (accountLink version 2+). The unasked default, decisions saved under
+ * older wording, and a browser checkbox left at its starting value never
+ * qualify. Pure — no I/O.
+ */
+export function installIdLinkAllowed(env: NodeJS.ProcessEnv, config: TelemetryConfig | null): boolean {
+  return resolveTelemetryConsent(env, config) && (config?.accountLink?.version ?? 0) >= ACCOUNT_LINK_VERSION;
 }
 
 /** Serialize the entire read/modify/write, including explicit consent changes. */
@@ -189,29 +223,97 @@ export function consumeTelemetryNotice(): string | null {
       error instanceof Error ? error : new Error(String(error)));
     if (!eligible(loadTelemetryConfig())) return null;
   }
-  return '[claude-mem] Telemetry is on by default: anonymous feature-usage, performance and token-count statistics, plus redacted error messages and stack traces. '
+  return '[claude-mem] Telemetry is on by default: feature-usage, performance and token-count statistics, plus redacted error messages and stack traces, tagged with a random install ID. '
+    + 'That ID is sent to cmem.ai and linked to your account at sign-in only after an explicit yes to linking. '
     + 'Turn it off: npx claude-mem telemetry disable, DO_NOT_TRACK=1, or CLAUDE_MEM_TELEMETRY=0. '
     + 'Details: https://docs.claude-mem.ai/telemetry';
 }
 
+let telemetryOffForThisProcess = false;
+
 /**
- * Records an explicit opt-in or opt-out and keeps every ID already saved.
- * Enabling creates an install ID when none exists; disabling never does.
+ * Keep telemetry off for the rest of this process, whatever telemetry.json
+ * says: used when a No could not be saved (a held lock, a read-only data
+ * dir), so the person's answer still stops this process's events.
+ * explainTelemetryConsent (and so resolveTelemetryConsent) respects it, after
+ * DO_NOT_TRACK.
  */
-export function recordTelemetryDecision(enabled: boolean): void {
+export function keepTelemetryOffForThisProcess(): void {
+  telemetryOffForThisProcess = true;
+}
+
+/** Tests only: forget the in-process override. */
+export function __resetTelemetryOverrideForTests(): void {
+  telemetryOffForThisProcess = false;
+}
+
+/**
+ * Records or clears only the account link (accountLink), leaving the saved
+ * telemetry decision alone. For a link answer given while the environment
+ * decides sharing (CLAUDE_MEM_TELEMETRY=1), where writing `enabled` would
+ * record a sharing choice the person did not make.
+ */
+export function recordAccountLink(link: boolean): void {
   withTelemetryConfigLock(() => {
     const existing = loadTelemetryConfig();
+    const { accountLink: _previous, ...rest } = existing ?? { installId: '', decidedAt: '' };
     writeTelemetryConfig({
-      ...existing,
-      enabled,
-      installId: existing?.installId || (enabled ? randomUUID() : ''),
-      decidedAt: new Date().toISOString(),
+      ...rest,
+      installId: existing?.installId || randomUUID(),
+      decidedAt: existing?.decidedAt ?? '',
+      ...(link ? { accountLink: { version: ACCOUNT_LINK_VERSION, at: new Date().toISOString() } } : {}),
     });
   });
 }
 
 /**
- * Returns the stable anonymous install ID, generating and persisting one on
+ * Records a no to the link question (linkDeclinedAt) so it is not asked
+ * again. Leaves everything else as it is: an existing link is never cleared
+ * by accepting the default.
+ */
+export function recordLinkDeclined(): void {
+  withTelemetryConfigLock(() => {
+    const existing = loadTelemetryConfig();
+    if (existing?.accountLink) return;
+    writeTelemetryConfig({
+      ...(existing ?? {}),
+      installId: existing?.installId || randomUUID(),
+      decidedAt: existing?.decidedAt ?? '',
+      linkDeclinedAt: new Date().toISOString(),
+    });
+  });
+}
+
+/**
+ * Records an explicit opt-in or opt-out and keeps every ID already saved.
+ * Enabling creates an install ID when none exists; disabling never does.
+ *
+ * `accountLink: true` records a yes to the separate link question (the
+ * installer's second question before sign-in, `telemetry enable`'s second
+ * question, the browser's "Link my install ID" box ticked). Only those pass it.
+ * `accountLink: false` clears it (that box unticked); omitted keeps it.
+ * Disabling clears it, so turning telemetry back on must agree again.
+ */
+export function recordTelemetryDecision(enabled: boolean, opts: { accountLink?: boolean } = {}): void {
+  withTelemetryConfigLock(() => {
+    const existing = loadTelemetryConfig();
+    const { accountLink: previousLink, ...rest } = existing ?? { installId: '', decidedAt: '' };
+    const now = new Date().toISOString();
+    const accountLink = !enabled ? undefined
+      : opts.accountLink === true ? { version: ACCOUNT_LINK_VERSION, at: now }
+      : opts.accountLink === false ? undefined : previousLink;
+    writeTelemetryConfig({
+      ...rest,
+      enabled,
+      installId: existing?.installId || (enabled ? randomUUID() : ''),
+      decidedAt: now,
+      ...(accountLink ? { accountLink } : {}),
+    });
+  });
+}
+
+/**
+ * Returns the stable random install ID, generating and persisting one on
  * first use. Records ONLY the ID — never a consent decision — so the opt-out
  * default (and any future default change) still applies to this install.
  */
@@ -225,6 +327,53 @@ export function getOrCreateInstallId(): string {
     writeTelemetryConfig({ ...current, installId, decidedAt: current?.decidedAt ?? '' });
     return installId;
   });
+}
+
+/**
+ * The install id to stamp on events and send at sign-in. Read from
+ * telemetry.json every time (not cached), so it always matches the person
+ * distinct_id, which getOrCreateInstallId also reads, and deleting
+ * telemetry.json still gives a fresh id. Returns null instead of throwing
+ * when the file cannot be read or written (a held or stale lock, EACCES,
+ * EROFS): telemetry must never fail an install or a sign-in.
+ */
+export function installIdForEvents(): string | null {
+  try {
+    return getOrCreateInstallId() || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The install id to put in a sign-in request body, or null. Only with
+ * account-link consent (installIdLinkAllowed); never throws. Every sign-in
+ * body that can link the install to a cmem.ai account must get the id here.
+ *
+ * Call site today: startInstallerOAuthPairing in
+ * src/npx-cli/commands/install.ts (the POST /api/installer/oauth/start body,
+ * `installId: installIdForSignIn() ?? undefined`). The web-first token
+ * exchange added by #6921 should call it too, once both PRs are merged.
+ */
+export function installIdForSignIn(env: NodeJS.ProcessEnv = process.env): string | null {
+  try {
+    if (!installIdLinkAllowed(env, loadTelemetryConfig())) return null;
+  } catch {
+    return null;
+  }
+  return installIdForEvents();
+}
+
+/**
+ * The saved install id, or null. Read-only: never creates an id or writes
+ * telemetry.json, for paths that must not (exception autocapture).
+ */
+export function readInstallId(): string | null {
+  try {
+    return loadTelemetryConfig()?.installId || null;
+  } catch {
+    return null;
+  }
 }
 
 /**

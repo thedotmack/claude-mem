@@ -1,7 +1,8 @@
 /**
- * `npx claude-mem telemetry [status|enable|disable]` — manage anonymous usage
- * analytics. Telemetry is ON by default (opt-out): anonymous events only,
- * identified by a random install UUID. Turn it off anytime with
+ * `npx claude-mem telemetry [status|enable|disable]` — manage usage analytics.
+ * Telemetry is ON by default (opt-out): events are identified by a random
+ * install UUID, which is sent to cmem.ai and linked to your account at sign-in
+ * only after an explicit yes to linking (when asked, or via `telemetry enable`). Turn it off anytime with
  * `telemetry disable`, CLAUDE_MEM_TELEMETRY=0, or DO_NOT_TRACK=1.
  *
  * Full privacy documentation: https://docs.claude-mem.ai/telemetry
@@ -12,14 +13,17 @@ import { styleText } from 'node:util';
 import {
   explainTelemetryConsent,
   loadTelemetryConfig,
+  installIdLinkAllowed,
   recordTelemetryDecision,
   getTelemetryConfigPath,
+  type TelemetryConfig,
   type TelemetryConsentSource,
 } from '../../services/telemetry/consent.js';
 
 const DOCS_URL = 'https://docs.claude-mem.ai/telemetry';
 
 const COLLECTED_FIELDS = [
+  'install_id       your random install UUID (see npx claude-mem telemetry status); sent and linked to your cmem.ai account at sign-in only after an explicit yes to linking',
   'version          claude-mem version (e.g. 13.4.2)',
   'os               platform (darwin / linux / win32)',
   'os_version       OS kernel release (e.g. 10.0.22631)',
@@ -154,9 +158,28 @@ const SOURCE_LABELS: Record<TelemetryConsentSource, string> = {
 function printTelemetryUsage(): void {
   console.error(`Usage: ${styleText('bold', 'npx claude-mem telemetry [status|enable|disable]')}`);
   console.error('  status   Show whether telemetry is on and which setting decided it (default)');
-  console.error('  enable   Turn anonymous usage analytics back on (interactive)');
+  console.error('  enable   Turn usage analytics back on (interactive)');
   console.error('  disable  Opt out of telemetry');
   console.error(`Docs: ${DOCS_URL}`);
+}
+
+/**
+ * The status line for the account link. When DO_NOT_TRACK or
+ * CLAUDE_MEM_TELEMETRY turns telemetry off, it names that setting: running
+ * `telemetry enable` would not help while it is set.
+ */
+export function accountLinkStatus(env: NodeJS.ProcessEnv, config: TelemetryConfig | null): string {
+  if (installIdLinkAllowed(env, config)) {
+    return `allowed (you agreed ${config?.accountLink?.at ?? ''}); the install ID is sent when you sign in`;
+  }
+  const { enabled, source } = explainTelemetryConsent(env, config);
+  if (!enabled && source === 'DO_NOT_TRACK') {
+    return 'not allowed; DO_NOT_TRACK is set, so telemetry is off and the install ID is not sent when you sign in';
+  }
+  if (!enabled && source === 'env') {
+    return 'not allowed; CLAUDE_MEM_TELEMETRY turns telemetry off, so the install ID is not sent when you sign in';
+  }
+  return 'not allowed; the install ID is not sent when you sign in (run telemetry enable to agree)';
 }
 
 function runTelemetryStatus(): void {
@@ -168,12 +191,13 @@ function runTelemetryStatus(): void {
   console.log(`${styleText('bold', 'Telemetry:')} ${state}`);
   console.log(`${styleText('bold', 'Decided by:')} ${SOURCE_LABELS[source]}`);
   if (config?.installId) {
-    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID, not tied to you)')}`);
+    console.log(`${styleText('bold', 'Install ID:')} ${config.installId} ${styleText('dim', '(random UUID; sent and linked to your cmem.ai account at sign-in only after an explicit yes to linking)')}`);
   } else if (config) {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none recorded')}`);
   } else {
     console.log(`${styleText('bold', 'Install ID:')} ${styleText('dim', 'none (no telemetry config has been written)')}`);
   }
+  console.log(`${styleText('bold', 'Account link:')} ${accountLinkStatus(process.env, config)}`);
   console.log(`${styleText('bold', 'Config file:')} ${getTelemetryConfigPath()}`);
   console.log(`${styleText('bold', 'Docs:')} ${DOCS_URL}`);
 }
@@ -189,7 +213,9 @@ async function runTelemetryEnable(): Promise<void> {
 
   p.note(
     [
-      'Anonymous events only, identified by a random install UUID:',
+      'Events identified by a random install UUID, not by your name or email.',
+      'Linking it to your cmem.ai account is a separate question below (default',
+      'no); only a yes there sends the UUID at sign-in. Events sent:',
       ...EVENT_NAMES.map((name) => `  ${name}`),
       '',
       'Each event carries ONLY these fields:',
@@ -215,7 +241,7 @@ async function runTelemetryEnable(): Promise<void> {
   }
 
   const shouldEnable = await p.confirm({
-    message: 'Enable anonymous usage telemetry?',
+    message: 'Enable usage telemetry?',
     initialValue: true,
   });
 
@@ -224,9 +250,17 @@ async function runTelemetryEnable(): Promise<void> {
     return;
   }
 
-  recordTelemetryDecision(true);
+  // The link is its own explicit yes (default no). A cancel here enables
+  // telemetry and leaves the saved link unchanged.
+  const link = await p.confirm({
+    message: 'Also link your install ID to your cmem.ai account when you sign in?',
+    initialValue: false,
+  });
+  // Ctrl-C or Esc at the link question: enable, and leave any saved link as it was.
+  const linkCancelled = p.isCancel(link);
+  recordTelemetryDecision(true, linkCancelled ? {} : { accountLink: link === true });
 
-  p.log.success(`Telemetry enabled. Config: ${getTelemetryConfigPath()}`);
+  p.log.success(`Telemetry enabled${linkCancelled ? '. Linking was left unchanged' : link === true ? ', and linked at sign-in' : ' (not linked to your account)'}. Config: ${getTelemetryConfigPath()}`);
   p.outro(`Change your mind anytime: ${styleText('cyan', 'npx claude-mem telemetry disable')}`);
 }
 

@@ -110,7 +110,7 @@ function sampleData(newInstall: boolean, waitingForAgent: boolean, fail: SampleF
           { id: 'do', label: 'Execute a plan', description: 'Carry out an implementation plan with agents.' },
           { id: 'mem-search', label: 'Memory search', description: 'Recall decisions from previous sessions.' },
         ],
-        defaults: { agents: ['claude-code', 'codex-cli', 'cursor'], skills: ['how-it-works', 'make-plan', 'do', 'mem-search'], installClaudeCode: false, disableAutoMemory: false, telemetryEnabled: true, claudeModel: 'haiku' },
+        defaults: { agents: ['claude-code', 'codex-cli', 'cursor'], skills: ['how-it-works', 'make-plan', 'do', 'mem-search'], installClaudeCode: false, disableAutoMemory: false, telemetryEnabled: true, linkInstallId: false, claudeModel: 'haiku' },
         reinstall: !newInstall,
       },
     },

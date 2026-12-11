@@ -273,6 +273,27 @@ describe('setup state endpoints', () => {
     expect((await post('/api/setup/install', catalog.defaults)).status).toBe(200);
   });
 
+  it('accepts the account link only with usage sharing on, and locks it with a locked preference', async () => {
+    await start();
+    await post('/api/setup/install/installer', { status: 'waiting', catalog });
+    const noSharing = await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: false, linkInstallId: true });
+    expect(noSharing.status).toBe(400);
+    expect((await noSharing.json()).error).toBe('Linking your install ID needs usage sharing on.');
+    expect((await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: true, linkInstallId: true })).status).toBe(200);
+    // An older installer (no linkLocked): a locked preference locks the link, with its own message.
+    await post('/api/setup/install/installer', { status: 'waiting', catalog: { ...catalog, telemetryLocked: true, defaults: { ...catalog.defaults, telemetryEnabled: true, linkInstallId: false } } });
+    const locked = await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: true, linkInstallId: true });
+    expect(locked.status).toBe(400);
+    expect((await locked.json()).error).toBe('Linking your install ID is controlled by your environment (DO_NOT_TRACK, CI, or telemetry turned off).');
+    // CLAUDE_MEM_TELEMETRY=1: sharing locked on, the link still a choice.
+    await post('/api/setup/install/installer', { status: 'waiting', catalog: { ...catalog, telemetryLocked: true, linkLocked: false, defaults: { ...catalog.defaults, telemetryEnabled: true, linkInstallId: false } } });
+    // Sharing locked: its own message, separate from the link's.
+    const sharing = await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: false });
+    expect(sharing.status).toBe(400);
+    expect((await sharing.json()).error).toBe('Usage sharing is controlled by your existing preference.');
+    expect((await post('/api/setup/install', { ...catalog.defaults, telemetryEnabled: true, linkInstallId: true })).status).toBe(200);
+  });
+
   it('starts a manual refresh through the origin-guarded endpoint', async () => {
     const reasons: string[] = [];
     await start({ start() {}, close() {}, status: () => null, async runNow({ reason }: { reason: string }) { reasons.push(reason); return 'running'; } });

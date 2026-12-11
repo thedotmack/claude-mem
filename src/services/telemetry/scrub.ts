@@ -146,7 +146,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   'overage_status',
   'is_using_overage',
   'resets_in_minutes',
-  // Historical backfill (backfill.ts) — anonymous per-day rollup counters,
+  // Historical backfill (backfill.ts) — per-day rollup counters,
   // the backfilled:true flag, and the single inferred-install date string
   // (YYYY-MM-DD). Counts/sums and closed-enum buckets only — never project
   // names, prompt text, or any raw string column. observation_count,

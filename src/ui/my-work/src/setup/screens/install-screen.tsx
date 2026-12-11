@@ -79,10 +79,12 @@ function InstallOptions({ install, onInstall }: { install: SetupInstallState; on
   // The folded row says what is inside (E2): the skills agents can find, the model, and whether usage data is shared.
   const skillCount = catalog.skills.filter(skill => skill.required || selection.skills.includes(skill.id)).length
   const model = selection.claudeModel ?? 'haiku'
+  // The account link is its own choice and only exists while usage data is shared.
+  const linkInstallId = selection.telemetryEnabled && (selection.linkInstallId ?? catalog.defaults.linkInstallId ?? false)
   const summary = [
     interpolate(skillCount === 1 ? t('{count} skill') : t('{count} skills'), { count: skillCount }),
     MODEL_NAMES[model] ?? model,
-    selection.telemetryEnabled ? t('usage data shared') : t('usage data not shared'),
+    !selection.telemetryEnabled ? t('usage data not shared') : linkInstallId ? t('usage data shared, linked to your account') : t('usage data shared, not linked to your account'),
   ].join(' · ')
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -139,7 +141,8 @@ function InstallOptions({ install, onInstall }: { install: SetupInstallState; on
               <legend>{t('Memory preferences')}</legend>
               <label className="install-model"><span>{t('Claude model')}</span><select value={model} onChange={event => change({ claudeModel: event.target.value })}>{models.map(option => <option key={option} value={option}>{option === 'haiku' ? t('Haiku — fast and economical') : option === 'sonnet' ? t('Sonnet — balanced') : option === 'opus' ? t('Opus — highest quality') : option}</option>)}</select><small>{t('Used if you choose your existing Claude plan for local memory.')}</small></label>
               {claudeSelected && <label className="install-option"><input type="checkbox" checked={selection.disableAutoMemory} onChange={event => change({ disableAutoMemory: event.target.checked })} /><span><strong>{t('Turn off Claude Code’s built-in auto-memory')}</strong><small>{t('Use claude-mem for cross-session memory. Leave unchecked to keep both.')}</small></span></label>}
-              <label className="install-option"><input type="checkbox" checked={selection.telemetryEnabled} disabled={sending || catalog.telemetryLocked} onChange={event => change({ telemetryEnabled: event.target.checked })} /><span><strong>{t('Share anonymized usage data')}</strong><small>{t('Helps improve claude-mem. No prompts, code, or memory content are included.')}</small></span></label>
+              <label className="install-option"><input type="checkbox" checked={selection.telemetryEnabled} disabled={sending || catalog.telemetryLocked} onChange={event => change({ telemetryEnabled: event.target.checked, ...(event.target.checked ? {} : { linkInstallId: false }) })} /><span><strong>{t('Share usage data')}</strong><small>{t('Helps improve claude-mem. Tagged with a random install ID that stays unlinked from your account unless you tick the next box. No prompts, code, or memory content.')}</small></span></label>
+              <label className="install-option"><input type="checkbox" checked={linkInstallId} disabled={sending || (catalog.linkLocked ?? catalog.telemetryLocked) || !selection.telemetryEnabled} onChange={event => change({ linkInstallId: event.target.checked })} /><span><strong>{t('Link my install ID to my cmem.ai account when I sign in')}</strong><small>{t('Lets cmem.ai join this install’s usage data to your account. Needs usage data sharing on.')}</small></span></label>
             </fieldset>
           </CollapsibleContent>
         </Collapsible>

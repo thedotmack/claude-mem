@@ -1,7 +1,7 @@
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
-import { explainTelemetryConsent, loadTelemetryConfig, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
+import { explainTelemetryConsent, installIdForSignIn, installIdLinkAllowed, keepTelemetryOffForThisProcess, loadTelemetryConfig, recordAccountLink, recordLinkDeclined, recordTelemetryDecision, resolveTelemetryConsent } from '../../services/telemetry/consent.js';
 import { captureCliEvent } from '../../services/telemetry/cli-telemetry.js';
 import { spawnHidden } from '../../shared/spawn.js';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'fs';
@@ -998,7 +998,12 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
       const description = source.match(/^description:\s*(.+)$/m)?.[1]?.replace(/^["']|["']$/g, '') ?? '';
       return { id: entry.name, label: entry.name, description, required: RUNTIME_REQUIRED_SKILLS.has(entry.name) };
     }).sort((a, b) => a.id.localeCompare(b.id));
-  const consent = explainTelemetryConsent(process.env, loadTelemetryConfig());
+  const telemetryConfig = loadTelemetryConfig();
+  const consent = explainTelemetryConsent(process.env, telemetryConfig);
+  const telemetryLocked = !!process.env.CI || consent.source === 'DO_NOT_TRACK' || consent.source === 'env';
+  // The link box is locked only by DO_NOT_TRACK, CI or sharing forced off;
+  // CLAUDE_MEM_TELEMETRY=1 forces sharing on but leaves the link a choice.
+  const linkLocked = !!process.env.CI || consent.source === 'DO_NOT_TRACK' || (telemetryLocked && !consent.enabled);
   // A saved model outside the accepted set (a gateway model after switching auth, or an old pinned id) would make
   // the browser's At Home step throw in promptClaudeModel; offer the default instead and leave the saved value alone.
   const savedModel = options.model ?? String(getSetting('CLAUDE_MEM_MODEL') || 'haiku');
@@ -1011,11 +1016,16 @@ export function browserInstallCatalog(options: InstallOptions, reinstall: boolea
       installClaudeCode: false,
       disableAutoMemory: options.disableAutoMemory === true
         || readJsonSafe<Record<string, any>>(claudeSettingsPath(), {}).env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY === '1',
+      // Two controls: usage sharing shows the real consent; the account link has
+      // its own box, checked only when the link was already agreed, so ticking it
+      // is an explicit yes (browserTelemetryDecision).
       telemetryEnabled: consent.enabled,
+      linkInstallId: installIdLinkAllowed(process.env, telemetryConfig),
       claudeModel,
       ...(options.dshProfile ? { dshProfile: options.dshProfile } : {}),
     },
-    telemetryLocked: !!process.env.CI || consent.source === 'DO_NOT_TRACK' || consent.source === 'env',
+    telemetryLocked,
+    linkLocked,
     skillsLocked: process.env.CLAUDE_MEM_SKILLS_DISABLED !== undefined,
     // Older setup pages also honor this flag. The terminal owns the signup.
     emailEnabled: false,
@@ -2056,7 +2066,7 @@ export function setInstallerSignupContext(ctx: { installState?: InstallState; us
 export function buildInstallerOAuthStartBody(
   source: string,
   deviceName: string,
-  ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; setupFlowId?: string; webRef?: string } = {},
+  ctx: { installState?: InstallState; usageSummary?: UsageSummary | null; setupFlowId?: string; webRef?: string; installId?: string } = {},
   teamInvite?: string,
 ): Record<string, unknown> {
   const webRef = parseWebRef(ctx.webRef);
@@ -2067,8 +2077,68 @@ export function buildInstallerOAuthStartBody(
     ...(ctx.usageSummary ? { usage_summary: ctx.usageSummary } : {}),
     ...(isSetupId(ctx.setupFlowId) ? { setup_flow_id: ctx.setupFlowId } : {}),
     ...(webRef ? { web_ref: webRef } : {}),
+    // The random telemetry install id, so cmem.ai can join its sign-in,
+    // approval and conversion events to this install. Body only, never a URL.
+    ...(isSetupId(ctx.installId) ? { install_id: ctx.installId } : {}),
     ...(teamInvite ? { team_invite: teamInvite } : {}),
   };
+}
+
+/**
+ * What the browser setup's two telemetry checkboxes decided, or null for
+ * nothing to save.
+ *
+ * `enabled`: the "Share usage data" value, always saved as the answer when
+ * sharing isn't locked (changed or not), so the first-session notice and the
+ * terminal question don't come back. Absent when DO_NOT_TRACK, env or CI
+ * decides sharing.
+ *
+ * `accountLink`: only when the separate "Link my install ID…" box changed
+ * (true records, false clears). The box is locked only by DO_NOT_TRACK, CI or
+ * sharing being off (linkLocked), so under CLAUDE_MEM_TELEMETRY=1 it is
+ * still a choice. Turning sharing off clears the link anyway. An older page
+ * without linkInstallId never changes the link.
+ */
+export function browserTelemetryDecision(
+  selected: { telemetryEnabled: boolean; linkInstallId?: boolean },
+  catalog: { telemetryLocked?: boolean; linkLocked?: boolean; defaults: { telemetryEnabled: boolean; linkInstallId?: boolean } },
+): { enabled?: boolean; accountLink?: boolean } | null {
+  const sharingLocked = catalog.telemetryLocked === true;
+  const linkLocked = catalog.linkLocked ?? sharingLocked;
+  const sharing = sharingLocked ? catalog.defaults.telemetryEnabled : selected.telemetryEnabled;
+  const hadLink = catalog.defaults.linkInstallId === true;
+  const linkChanged = !linkLocked && sharing && selected.linkInstallId !== undefined && selected.linkInstallId !== hadLink;
+  const decision = {
+    ...(sharingLocked ? {} : { enabled: sharing }),
+    ...(linkChanged ? { accountLink: selected.linkInstallId } : {}),
+  };
+  return Object.keys(decision).length > 0 ? decision : null;
+}
+
+/**
+ * Save a telemetry answer; never throws. If the save fails (a held lock, a
+ * read-only data dir), a No still holds for the rest of this process
+ * (keepTelemetryOffForThisProcess), and the save is retried once. Returns
+ * whether it was saved. A link-only answer (sharing decided by the
+ * environment) goes through recordAccountLink instead.
+ */
+export function saveTelemetryAnswer(answer: { enabled?: boolean; accountLink?: boolean; linkDeclined?: boolean }): boolean {
+  if (answer.enabled === false) keepTelemetryOffForThisProcess();
+  const save = () => answer.enabled === undefined
+    ? (answer.linkDeclined ? recordLinkDeclined()
+      : answer.accountLink === undefined ? undefined : recordAccountLink(answer.accountLink))
+    : recordTelemetryDecision(answer.enabled, { accountLink: answer.accountLink });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      save();
+      return true;
+    } catch (error) {
+      if (attempt === 1) {
+        log.warn(`Could not save your telemetry choice (${error instanceof Error ? error.message : String(error)}); continuing without it.${answer.enabled === false ? ' Telemetry stays off for this run.' : ''}`);
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -2100,6 +2170,10 @@ export async function startInstallerOAuthPairing(
     ...(isSetupId(opts.setupFlowId) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { setupFlowId: opts.setupFlowId } : {}),
     // The website's trial code follows the same consent rule as the setup id.
     ...(parseWebRef(webRef) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { webRef } : {}),
+    // The install id is stricter: cmem.ai links it to the account, so it is
+    // sent only with the explicit account-link consent. installIdForSignIn
+    // never throws: a locked or read-only telemetry.json leaves it out.
+    installId: installIdForSignIn() ?? undefined,
   }, opts.teamInvite);
   if (opts.cloudSyncOffer) {
     startBody.cloud_sync_contract = CLOUD_SYNC_SETUP_CONTRACT;
@@ -2555,7 +2629,21 @@ export async function waitForReturnToOpenBrowser(message: string): Promise<void>
   });
 }
 
-async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAuthPairing | null> {
+async function requireInstallerOAuthLogin(
+  version: string,
+  opts: { askTelemetry?: boolean } = {},
+): Promise<InstallerOAuthPairing | null> {
+  // Ask the telemetry question before the first sign-in: the answer decides
+  // whether the install id is sent and linked to the account. Asked once ever;
+  // `update` passes askTelemetry: false and never asks.
+  //
+  // Deliberate, and final: Esc or Ctrl-C here means "no answer". Nothing is
+  // saved, no install id is sent (installIdForSignIn needs a saved yes), and
+  // sign-in CONTINUES. The question is optional, so cancelling it must never
+  // abort an install: no exit, and no null returned to the sign-in callers.
+  if (opts.askTelemetry !== false && await promptTelemetryOptIn({ beforeSignIn: true }) === 'cancelled') {
+    log.info('No telemetry answer saved; continuing to sign in without linking this install.');
+  }
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Starting secure OAuth login…');
   const pairing = await startInstallerOAuthPairing();
@@ -2820,34 +2908,70 @@ export async function promptEmailOptIn(version: string): Promise<void> {
   }
 }
 
+/** Set once the telemetry question has been shown in this run, saved or not. */
+let telemetryQuestionAsked = false;
+
 /**
- * Final step of the install flow: tell the user telemetry is on by default
- * (opt-out) and let them decide. Asked ONCE — a telemetry.json with a recorded
- * enabled decision means the user already chose, and we never re-nag. An
- * installId-only config (written by the worker's ID bootstrap) does NOT count
- * as a decision. Respects DO_NOT_TRACK (skip entirely: they already answered),
- * CI, and non-TTY. See docs/public/telemetry.mdx for what is/isn't collected.
+ * The installer's telemetry questions. First "Share usage data with CMEM?"
+ * (on by default, opt-out). Then, only before sign-in and only after a yes,
+ * a separate "Also link your install ID…?" (default no): only a yes to that
+ * records the account link. Asked right before the first sign-in
+ * (requireInstallerOAuthLogin) or, for installs that don't sign in, at the
+ * end of the install, where only the sharing question is asked.
+ *
+ * Asked at most once per run, even if saving the answer failed, and once
+ * ever: a telemetry.json with a recorded enabled decision means the user
+ * already chose. An installId-only config (the worker's ID bootstrap) is not
+ * a decision. Skipped for DO_NOT_TRACK, CLAUDE_MEM_TELEMETRY=0, CI and
+ * non-TTY. Under CLAUDE_MEM_TELEMETRY=1 sharing is decided, so only the link
+ * question is asked (before sign-in). Returns 'cancelled' on Ctrl-C or Esc at
+ * the sharing question, with nothing saved; a cancel at the link question is
+ * no link. Saving never throws (saveTelemetryAnswer).
  */
-async function promptTelemetryOptIn(): Promise<void> {
-  if (!isInteractive) return;
-  if (process.env.CI) return;
-  const dnt = process.env.DO_NOT_TRACK;
-  if (dnt !== undefined && dnt !== '' && dnt !== '0' && dnt !== 'false') return;
+async function promptTelemetryOptIn(opts: { beforeSignIn?: boolean } = {}): Promise<'asked' | 'skipped' | 'cancelled'> {
+  if (!isInteractive || telemetryQuestionAsked) return 'skipped';
+  if (process.env.CI) return 'skipped';
   const existing = loadTelemetryConfig();
-  if (existing?.enabled !== undefined) return;
+  const { source, enabled } = explainTelemetryConsent(process.env, existing);
+  if (source === 'DO_NOT_TRACK' || (source === 'env' && !enabled)) return 'skipped';
+  const sharingForced = source === 'env';
+  // Under CLAUDE_MEM_TELEMETRY=1 the link question is answered once: a yes
+  // (accountLink) or a no (linkDeclinedAt) means it is never asked again.
+  if (sharingForced && (existing?.accountLink || existing?.linkDeclinedAt)) return 'skipped';
+  if (existing?.enabled !== undefined) return 'skipped';
+  if (sharingForced && !opts.beforeSignIn) return 'skipped';
+  telemetryQuestionAsked = true;
 
   p.log.message(styleText('dim', 
-    'Anonymous install ID only — no prompts, file paths, code, or project names, ever.\n'
+    'Usage stats tagged with a random install ID. Never prompts, file paths, code, or project names.\n'
     + 'Details: https://docs.claude-mem.ai/telemetry · Change anytime: claude-mem telemetry disable',
   ));
-  const consent = await p.confirm({
-    message: 'Share anonymized usage data with CMEM? It is on by default and helps us make the product better.',
-    initialValue: true,
-  });
-  if (p.isCancel(consent)) return;
+  let consent: boolean = true;
+  if (!sharingForced) {
+    const answer = await p.confirm({
+      message: 'Share usage data with CMEM?',
+      initialValue: true,
+    });
+    if (p.isCancel(answer)) return 'cancelled';
+    consent = answer === true;
+  }
 
-  recordTelemetryDecision(consent === true);
-  log.success(consent ? 'Thanks! Anonymized usage sharing is on.' : 'No problem — telemetry is off.');
+  // The link is its own explicit yes, asked only before sign-in and only
+  // after a yes to sharing. Default no; a cancel here is no link.
+  let link = false;
+  if (consent && opts.beforeSignIn) {
+    const linkAnswer = await p.confirm({
+      message: 'Also link your install ID to your cmem.ai account when you sign in?',
+      initialValue: false,
+    });
+    link = linkAnswer === true;
+  }
+
+  saveTelemetryAnswer(sharingForced ? (link ? { accountLink: true } : { linkDeclined: true }) : { enabled: consent, ...(link ? { accountLink: true } : {}) });
+  log.success(!consent ? 'No problem — telemetry is off.'
+    : link ? 'Thanks! Usage sharing is on, and this install will be linked when you sign in.'
+      : 'Thanks! Usage sharing is on. This install is not linked to your account.');
+  return 'asked';
 }
 
 /**
@@ -3143,7 +3267,7 @@ async function completeUpdateProviderSetup(options: InstallOptions, version: str
   if (!isInteractive) throw new Error('Provider credentials are missing. Run npx claude-mem update in an interactive terminal to finish setup.');
   log.info(`The configured ${options.provider} provider needs its missing API key to finish setup.`);
   if (missing.cmemGateway) {
-    const pairing = await requireInstallerOAuthLogin(version);
+    const pairing = await requireInstallerOAuthLogin(version, { askTelemetry: false });
     const enrollment = pairing && await completeCmemTrialPairing(pairing, version);
     if (!enrollment || !enrollment.memory || !activateBrowserEnrollment(enrollment)) {
       throw new Error('CMEM Pro credentials are still missing. Run npx claude-mem install to finish account setup.');
@@ -3874,7 +3998,9 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
                   : 'left-enabled';
                 if (!selection.disableAutoMemory) enableClaudeAutoMemory();
               }
-              if (!installCatalog!.telemetryLocked) recordTelemetryDecision(selection.telemetryEnabled);
+              const telemetryChoice = browserTelemetryDecision(selection, installCatalog!);
+              // Never throws; a No that can't be saved still stops this process's events.
+              if (telemetryChoice) saveTelemetryAnswer(telemetryChoice);
               if (resumedState?.install?.catalog.emailEnabled) await applyLegacyBrowserEmail(selection, version);
             },
           },
@@ -3955,7 +4081,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     } else if (isInteractive && !options.provider) {
       // Sign-in waits for the provider prompt (CMEM Pro only).
     } else if (providerNeedsAccount(options.provider)) {
-      oauthPairing = await requireInstallerOAuthLogin(version);
+      oauthPairing = await requireInstallerOAuthLogin(version, { askTelemetry: !options.update });
       if (!oauthPairing) {
         if (isInteractive) p.cancel('OAuth login is required to finish installation.');
         else console.error('OAuth login is required to finish installation.');
@@ -3970,7 +4096,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       log.info(`Skipping claude-mem login: ${skipReason}`);
     }
     const signInForCmem = async (): Promise<InstallerOAuthPairing | null> => {
-      oauthPairing = await requireInstallerOAuthLogin(version);
+      oauthPairing = await requireInstallerOAuthLogin(version, { askTelemetry: !options.update });
       return oauthPairing;
     };
     const selectedProvider = await promptProvider(options, oauthPairing, version, signInForCmem);
@@ -4190,7 +4316,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     `Memory injection starts on your second session in a project.`,
     cloudSyncConfigured
       ? 'Saved memories sync across your connected agents and devices.'
-      : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link; nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup (telemetry is separate: npx claude-mem telemetry).`,
+      : `Everything stays in ${styleText('cyan', '~/.claude-mem')} on this machine. cmem.ai gets only your email and optional note (with the claude-mem version and OS) if you share them when an interactive terminal install asks, and a numbers-only usage summary (observation counts and token totals, no prompts, paths, or project names) when setup creates a sign-in link, plus your random telemetry install ID, sent and linked to your account only after an explicit yes to linking (when asked, or via npx claude-mem telemetry enable); nothing else is sent to cmem.ai unless you choose to upload your prompts during browser setup.`,
     ...(cloudSyncConfigured ? [] : [`Try Cloud Sync and private Work View free for 30 days. No card needed for your first trial. ${styleText('underline', 'https://cmem.ai/cloud-sync/start?trial_entry=installer_terminal&utm_source=installer_terminal')}`]),
     ``,
     `${styleText('dim', `Optional: ${'/learn-codebase'} ingests a whole repo up front (~5 min)   ·   How it works: /how-it-works`)}`,
@@ -4198,8 +4324,8 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
 
   if (isInteractive) {
     p.note(nextSteps.join('\n'), 'Next Steps');
-    // Deliberately the last interaction of the flow: consent is asked after
-    // the product is installed and working, never as a gate in front of it.
+    // Installs that signed in were already asked, before sign-in
+    // (requireInstallerOAuthLogin); this asks the rest, once, at the end.
     if (!browserSetup && !options.update) await promptTelemetryOptIn();
     if (workerFailedToStart) {
       p.outro(styleText('red', 'claude-mem installed, but the worker did not start.'));

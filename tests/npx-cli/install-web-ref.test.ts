@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { readFileSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
 import { parseWebRef } from '../../src/npx-cli/install/web-ref.js';
 import {
@@ -94,7 +95,18 @@ describe('web_ref in the sign-in start request', () => {
     delete process.env.DO_NOT_TRACK;
     process.env.CLAUDE_MEM_TELEMETRY = 'on';
     setInstallerSignupContext({ installState: 'update' });
-    await startInstallerOAuthPairing();
+    // A fresh data dir: no telemetry.json, so no account-link consent.
+    const previousDataDir = process.env.CLAUDE_MEM_DATA_DIR;
+    const dataDir = mkdtempSync(join(tmpdir(), 'cmem-web-ref-'));
+    process.env.CLAUDE_MEM_DATA_DIR = dataDir;
+    try {
+      await startInstallerOAuthPairing();
+    } finally {
+      if (previousDataDir === undefined) delete process.env.CLAUDE_MEM_DATA_DIR; else process.env.CLAUDE_MEM_DATA_DIR = previousDataDir;
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+    // No install_id: telemetry on by env alone is not account-link consent
+    // (tests/telemetry/install-id.test.ts covers when it is sent).
     expect(Object.keys(bodies[0]).sort()).toEqual(['device_name', 'install_state', 'source']);
   });
 });

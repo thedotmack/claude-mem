@@ -4,6 +4,9 @@ import {
   loadTelemetryConfig,
   getOrCreateInstallId,
   getOrCreateAnonymousDistinctId,
+  installIdForEvents,
+  installIdLinkAllowed,
+  readInstallId,
   isErrorTelemetryEnabled,
 } from './consent.js';
 import { observeTelemetryVolume, telemetryVolumeIsImmediate, __resetTelemetryVolumeForTests, type PendingTelemetryEvent } from './daily-volume.js';
@@ -36,9 +39,14 @@ export function hasTelemetryConsent(): boolean { return hasConsent(); }
 export function captureSetupEvent(value: SetupEvent): void {
   try {
     const safe = parseSetupEvent(value);
-    if (!safe || isShutdown || !resolveTelemetryConsent(process.env, loadTelemetryConfig())) return;
+    const config = loadTelemetryConfig();
+    if (!safe || isShutdown || !resolveTelemetryConsent(process.env, config)) return;
     const { event, occurred_at, ...fields } = safe;
-    const properties = { ...scrubProperties(buildBaseProperties()), ...fields, $process_person_profile: false };
+    // cmem.ai aliases this setup_flow_id to the account at sign-in, so a setup
+    // event's install_id would link the install to the account. Carry it only
+    // with the explicit account-link consent (installIdLinkAllowed).
+    const linkable = installIdLinkAllowed(process.env, config) ? installIdProperty() : {};
+    const properties = { ...scrubProperties(buildBaseProperties()), ...fields, ...linkable, $process_person_profile: false };
     if (process.env.CLAUDE_MEM_TELEMETRY_DEBUG === '1') {
       process.stderr.write('[telemetry] ' + JSON.stringify({ event, properties }) + '\n');
       return;
@@ -371,7 +379,12 @@ function errorBeforeSend(event: EventMessage | null): EventMessage | null {
     // AUTOCAPTURE path (no sentinel): redact the raw source/message the SDK
     // attached BEFORE anything else, so even an early return can't leak.
     redactAutocapturedExceptionList(props);
+    // Consent can be withdrawn after the client started: send nothing then.
+    if (!hasConsent()) return null;
     props.$process_person_profile = false;
+    // Read-only: autocapture never creates or saves an install id.
+    const autoInstallId = readInstallId();
+    if (autoInstallId) props.install_id = autoInstallId;
     ev.properties = props;
 
     // Derive a fingerprint from the (now-redacted) attached data. posthog-node's
@@ -505,6 +518,7 @@ function captureExceptionInner(
     // No person profile for exceptions (anti-pattern guard) — same directive
     // as high-volume operational events in captureEvent.
     $process_person_profile: false,
+    ...installIdProperty(),
     // Redacted free-form error fields. These are NOT user-identifying and
     // bypass the property whitelist by design (error-scrub already redacted
     // home dir, paths, URLs, emails, keys, tokens).
@@ -551,7 +565,7 @@ function captureExceptionInner(
  *
  * Two event classes (opts.person):
  *   - Install / auth / trial / checkout / subscription events pass person: true.
- *     They are low-volume and build an anonymous person profile keyed to the
+ *     They are low-volume and build a person profile keyed to the random
  *     install UUID. Person properties are restricted to PERSON_PROPERTY_KEYS.
  *   - Every worker and plugin event stays profile-less: no `$set`, and a
  *     distinct id that has never been identified. `$process_person_profile:
@@ -588,7 +602,11 @@ function captureEventInner(
   // Once shutdown has flushed the client, late events (e.g. a request that
   // raced graceful stop) are dropped rather than queued in a new client
   // that would never be flushed.
-  if (isShutdown || !hasConsent()) {
+  // One telemetry.json read per capture: consent, the install id and the
+  // profile-less distinct id all come from it. Only a missing id is created
+  // (once per install, under the lock); an existing one needs no lock or write.
+  const config = loadTelemetryConfig();
+  if (isShutdown || !resolveTelemetryConsent(process.env, config)) {
     return;
   }
 
@@ -606,6 +624,10 @@ function captureEventInner(
   // $-prefixed PostHog directives are not user data and bypass the whitelist;
   // they are added AFTER scrubbing. Profile-less events never carry `$set`:
   // that property is what creates the person later events get billed against.
+  // install_id is the same random install id the installer sends at sign-in,
+  // carried as a property so events can be joined per install.
+  const installId = config?.installId || installIdForEvents();
+  if (installId) properties.install_id = installId;
   if (opts?.person) {
     properties.$set = buildPersonSet(properties);
   } else {
@@ -621,7 +643,10 @@ function captureEventInner(
   }
 
   getClient().capture({
-    distinctId: opts?.person ? getOrCreateInstallId() : getOrCreateAnonymousDistinctId(),
+    // The same id as the install_id property: one read, so they always match.
+    distinctId: opts?.person
+      ? (installId || getOrCreateInstallId())
+      : (config?.anonymousId && config.anonymousId !== config.installId ? config.anonymousId : getOrCreateAnonymousDistinctId()),
     event,
     properties,
   });
@@ -635,6 +660,12 @@ function emitClosedTelemetry(closed: PendingTelemetryEvent[]): void {
   }
 }
 
+/** `{ install_id }` for an exception payload, or nothing when the id is unavailable. */
+function installIdProperty(): { install_id?: string } {
+  const installId = installIdForEvents();
+  return installId ? { install_id: installId } : {};
+}
+
 function emitStoredException(props: Record<string, unknown>): void {
   const message = typeof props.error_message === 'string' ? props.error_message : 'Error';
   const type = typeof props.error_type === 'string' ? props.error_type : 'Error';
@@ -643,8 +674,11 @@ function emitStoredException(props: Record<string, unknown>): void {
   safeError.name = type;
   safeError.stack = stack || `${type}: ${message}`;
   const count = typeof props.count === 'number' ? props.count : 1;
+  // Autocapture path: read the id, never create one.
+  const installId = readInstallId();
   getClient().captureException(safeError, getOrCreateAnonymousDistinctId(), {
     $process_person_profile: false,
+    ...(installId ? { install_id: installId } : {}),
     error_type: type,
     error_message: message,
     error_stack: safeError.stack,

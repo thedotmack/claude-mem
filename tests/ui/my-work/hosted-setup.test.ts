@@ -94,6 +94,35 @@ describe('browser installation', () => {
     expect(html).not.toContain('Install Claude Code too');
   });
 
+  it('shows usage sharing and the account link as two controls, and the folded row says both', () => {
+    const app = fixture();
+    const linkBox = (html: string) => html.match(/<label class="install-option"><input type="checkbox"([^>]*)\/><span><strong>Link my install ID to my cmem.ai account when I sign in<\/strong>/)?.[1] ?? null;
+    const shareBox = (html: string) => html.match(/<label class="install-option"><input type="checkbox"([^>]*)\/><span><strong>Share usage data<\/strong>/)?.[1] ?? null;
+    // Sharing on (the real consent), no agreed link: the link box starts unchecked.
+    let html = app.renderInstall(installState());
+    expect(shareBox(html)).toContain('checked=""');
+    expect(linkBox(html)).not.toBeNull();
+    expect(linkBox(html)).not.toContain('checked=""');
+    expect(linkBox(html)).not.toContain('disabled=""');
+    expect(html).toContain('usage data shared, not linked to your account');
+    expect(html).toContain('stays unlinked from your account unless you tick the next box');
+    // An agreed link starts checked, and the row says so.
+    const linked = installState();
+    Object.assign(linked.catalog.defaults, { linkInstallId: true });
+    html = app.renderInstall(linked);
+    expect(linkBox(html)).toContain('checked=""');
+    expect(html).toContain('usage data shared, linked to your account');
+    // Sharing off: the link box is unchecked and disabled, whatever was saved.
+    const off = installState();
+    Object.assign(off.catalog.defaults, { telemetryEnabled: false, linkInstallId: true });
+    html = app.renderInstall(off);
+    expect(shareBox(html)).not.toContain('checked=""');
+    expect(linkBox(html)).toContain('disabled=""');
+    expect(linkBox(html)).not.toContain('checked=""');
+    expect(html).toContain('usage data not shared');
+    expect(html).not.toContain('linked to your account</');
+  });
+
   it('keeps configured integration ids and marks every installed agent connected', () => {
     const app = fixture();
     const state = installState('ready');

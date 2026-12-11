@@ -177,7 +177,7 @@ function writeBackfillMarker(marker: BackfillMarker): void {
 }
 
 /**
- * Per-day anonymous activity rollups, bucketed by UTC day. Only whole UTC
+ * Per-day activity rollups, bucketed by UTC day. Only whole UTC
  * days inside `installDay <= day <= lastFullDay` are included, comparing
  * day strings (YYYY-MM-DD compares lexicographically) — never raw epochs, so
  * no partial day can ever ship. Rows below PROJECT_EPOCH_FLOOR are ignored.
