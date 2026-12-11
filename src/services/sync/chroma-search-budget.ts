@@ -1,7 +1,24 @@
 import { ChromaUnavailableError } from '../worker/search/errors.js';
-import { CHROMA_SEARCH_BUDGET_MS } from '../../ui/memory-search-contract.js';
+import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { USER_SETTINGS_PATH } from '../../shared/paths.js';
+import { CHROMA_SEARCH_BUDGET_BOUNDS, CHROMA_SEARCH_BUDGET_MS } from '../../ui/memory-search-contract.js';
 
 export { CHROMA_SEARCH_BUDGET_MS };
+
+/** Clamp a whole-number setting into the bounds; anything else is the default. */
+export function resolveChromaSearchBudgetMs(raw: string | undefined): number {
+  const text = String(raw ?? '').trim();
+  if (!/^[+-]?\d+$/.test(text)) return CHROMA_SEARCH_BUDGET_MS;
+  const configured = Number(text);
+  return Math.min(CHROMA_SEARCH_BUDGET_BOUNDS.max, Math.max(CHROMA_SEARCH_BUDGET_BOUNDS.min, configured));
+}
+
+/** Read-only: a search never writes or migrates the settings file. */
+export function getChromaSearchBudgetMs(settingsPath: string = USER_SETTINGS_PATH): number {
+  return resolveChromaSearchBudgetMs(
+    SettingsDefaultsManager.loadFromFile(settingsPath, true, { readOnly: true }).CLAUDE_MEM_CHROMA_SEARCH_BUDGET_MS,
+  );
+}
 
 /**
  * Wait for `read` until the search's deadline, then stop waiting.

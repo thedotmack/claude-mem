@@ -109,8 +109,8 @@ describe('context query statement ownership', () => {
       const projects = ['app', ...Array.from({ length: 250 }, (_, index) => `other-${index}`)];
       expect(queryObservationsMulti(store, projects, config).map(row => row.title)).toEqual(['Context record']);
       expect(querySummariesMulti(store, projects, config).map(row => row.request)).toEqual(['Context summary']);
-      expect(captured.statements).toHaveLength(4);
-      expect(captured.statements.map(statement => statement.toString() === '')).toEqual([true, true, true, true]);
+      expect(captured.statements).toHaveLength(6);
+      expect(captured.statements.every(statement => statement.toString() === '')).toBe(true);
       store.db.exec('SELECT 1');
     } finally {
       captured.cleanup();

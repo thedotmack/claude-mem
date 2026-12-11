@@ -161,7 +161,15 @@ def worker_json(base, route):
 
 
 def run_checked(args, cwd, env, timeout=90):
-    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    try:
+        result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        # Python exposes partially captured output as bytes even with text=True.
+        stdout = (error.stdout or b"").decode(errors="replace")
+        stderr = (error.stderr or b"").decode(errors="replace")
+        raise RuntimeError(
+            f"{Path(args[0]).name} timed out after {timeout}s:\n{stdout[-3000:]}\n{stderr[-3000:]}"
+        ) from error
     if result.returncode != 0:
         raise RuntimeError(f"{Path(args[0]).name} exited {result.returncode}:\n{result.stdout[-3000:]}\n{result.stderr[-3000:]}")
     return result.stdout
@@ -224,10 +232,12 @@ def run_smoke(binary, root):
                     eventually(lambda: boot_ready(base, worker), "worker readiness")
                     standalone = ["--standalone", "--auto"] if major == 2 else []
 
-                    def turn(prompt, checkout=project):
-                        return run_checked([binary, "run", *standalone, "--model", MODEL, prompt], checkout, env)
+                    def turn(prompt, checkout=project, timeout=90):
+                        return run_checked([binary, "run", *standalone, "--model", MODEL, prompt], checkout, env, timeout)
 
-                    turn(f"{CAPTURE} {identifier} and read README.md.")
+                    # The first v1 turn resolves the provider and plugin packages into its
+                    # intentionally empty profile. Warm turns retain the normal deadline.
+                    turn(f"{CAPTURE} {identifier} and read README.md.", timeout=180 if major == 1 else 90)
                     captured = eventually(lambda: [
                         row for row in worker_json(base, "/api/prompts?limit=40")["items"]
                         if identifier in row["prompt_text"] and row["platform_source"] == "opencode"

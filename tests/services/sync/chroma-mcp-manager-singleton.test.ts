@@ -709,6 +709,116 @@ describe('ChromaMcpManager singleton enforcement (#2313)', () => {
     expect(mgr.getCrashState().count).toBe(0);
   });
 
+  it('does not restart chroma-mcp when a read times out after another call answered since it was sent', async () => {
+    const mgr = ChromaMcpManager.getInstance();
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    killProcessTreeCalls.length = 0;
+
+    let timeOutQueuedRead: (() => void) | null = null;
+    callToolImpl = async request => {
+      if (request?.name === 'chroma_query_documents') {
+        return new Promise((_, reject) => {
+          timeOutQueuedRead = () => reject(new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60000 }));
+        });
+      }
+      return { content: [{ type: 'text', text: '{}' }] };
+    };
+
+    const queued = mgr.callTool('chroma_query_documents', { query_texts: ['queued'] });
+    await waitForCondition(() => timeOutQueuedRead !== null);
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    timeOutQueuedRead!();
+    await expect(queued).rejects.toBeInstanceOf(ChromaUnavailableError);
+
+    expect(transportInstances[0].closed).toBe(false);
+    expect(killProcessTreeCalls).toEqual([]);
+    expect(logEntries.some(entry => entry.level === 'warn' && String(entry.message).includes('answered another call since this read was sent'))).toBe(true);
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    expect(transportInstances.length).toBe(1);
+    expect(transportInstances[0].closed).toBe(false);
+  });
+
+  it('does not let an answer from an old transport suppress a restart on the new one', async () => {
+    const mgr = ChromaMcpManager.getInstance();
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    const first = transportInstances[0];
+
+    let releaseOldCall: (() => void) | null = null;
+    let timeOutRead: (() => void) | null = null;
+    let holdList = true;
+    callToolImpl = async request => {
+      if (request?.name === 'chroma_list_collections' && holdList) {
+        holdList = false;
+        await new Promise<void>(resolve => { releaseOldCall = resolve; });
+        return { content: [{ type: 'text', text: '[]' }] };
+      }
+      if (request?.name === 'chroma_query_documents') {
+        return new Promise((_, reject) => {
+          timeOutRead = () => reject(new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60000 }));
+        });
+      }
+      return { content: [{ type: 'text', text: '{}' }] };
+    };
+
+    const oldCall = mgr.callTool('chroma_list_collections', { limit: 1 });
+    await waitForCondition(() => releaseOldCall !== null);
+    await (mgr as unknown as { disposeCurrentSubprocess(): Promise<void> }).disposeCurrentSubprocess();
+    await mgr.callTool('chroma_get_documents', { ids: ['reconnect'] });
+    expect(transportInstances.length).toBe(2);
+    expect(first.closed).toBe(true);
+
+    const hung = mgr.callTool('chroma_query_documents', { query_texts: ['hung'] });
+    await waitForCondition(() => timeOutRead !== null);
+    releaseOldCall!();
+    await oldCall;
+    timeOutRead!();
+    await expect(hung).rejects.toBeInstanceOf(ChromaUnavailableError);
+
+    expect(transportInstances[1].closed).toBe(true);
+  });
+
+  it('credits a successful retry after a transport error to the new transport', async () => {
+    const mgr = ChromaMcpManager.getInstance();
+    await mgr.callTool('chroma_list_collections', { limit: 1 });
+    killProcessTreeCalls.length = 0;
+
+    let failFirst = true;
+    let releaseRetry: (() => void) | null = null;
+    let timeOutRead: (() => void) | null = null;
+    callToolImpl = async request => {
+      if (request?.name === 'chroma_get_documents') {
+        if (failFirst) {
+          failFirst = false;
+          throw new Error('transport broke');
+        }
+        await new Promise<void>(resolve => { releaseRetry = resolve; });
+        return { content: [{ type: 'text', text: '{}' }] };
+      }
+      if (request?.name === 'chroma_query_documents') {
+        return new Promise((_, reject) => {
+          timeOutRead = () => reject(new McpError(ErrorCode.RequestTimeout, 'Request timed out', { timeout: 60000 }));
+        });
+      }
+      return { content: [{ type: 'text', text: '{}' }] };
+    };
+
+    const retried = mgr.callTool('chroma_get_documents', { ids: ['a'] });
+    for (let attempt = 0; attempt < 200 && releaseRetry === null; attempt += 1) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    expect(releaseRetry).not.toBeNull();
+    expect(transportInstances.length).toBe(2);
+
+    const queued = mgr.callTool('chroma_query_documents', { query_texts: ['queued'] });
+    await waitForCondition(() => timeOutRead !== null);
+    releaseRetry!();
+    await retried;
+    timeOutRead!();
+    await expect(queued).rejects.toBeInstanceOf(ChromaUnavailableError);
+
+    expect(transportInstances[1].closed).toBe(false);
+  });
+
   it('never restarts chroma-mcp on a read timeout while a local write is in flight', async () => {
     const mgr = ChromaMcpManager.getInstance();
     await mgr.callTool('chroma_list_collections', { limit: 1 });

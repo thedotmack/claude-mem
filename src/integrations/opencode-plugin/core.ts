@@ -15,7 +15,7 @@ import { canonicalCaptureToolName } from "../../shared/capture-tool-names.js";
 import { SettingsDefaultsManager } from "../../shared/SettingsDefaultsManager.js";
 import { formatWorkerMcpResponse } from '../../servers/mcp-text-format.js';
 import { parseSearchResponse } from "./contract.js";
-import { CHROMA_SEARCH_BUDGET_MS } from "../../ui/memory-search-contract.js";
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from "../../ui/memory-search-contract.js";
 import { normalizePlatformSource } from "../../shared/platform-source.js";
 import { isConnectionRefusedError } from "../../shared/connection-errors.js";
 import { formatHostForUrl, normalizeWorkerBaseUrl } from "../../shared/worker-url.js";
@@ -153,8 +153,10 @@ const JSON_HEADERS: Record<string, string> = { "Content-Type": "application/json
 // open nor pile up pending requests inside OpenCode's process (plan-23 step 2).
 const WORKER_REQUEST_TIMEOUT_MS = 5_000;
 // An explicit observation search must allow the full Chroma read budget plus
-// time for the worker's keyword fallback, like the MCP search tool.
-const WORKER_SEARCH_TIMEOUT_MS = CHROMA_SEARCH_BUDGET_MS + 10_000;
+// time for the worker's keyword fallback, like the MCP search tool. Like the
+// viewer, this caller cannot read worker settings: it assumes the default
+// budget and waits 30 s, so a configured budget must stay at or below 25 s.
+const WORKER_SEARCH_TIMEOUT_MS = MEMORY_SEARCH_CALLER_TIMEOUT_MS;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
