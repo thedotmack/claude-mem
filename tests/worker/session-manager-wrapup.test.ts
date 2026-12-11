@@ -109,7 +109,10 @@ describe('SessionManager SessionEnd wrap-up requests', () => {
     await manager.queueSummarize(10, 'Stop summary');
     manager.deliverRequestedSessionWrapup(10);
     expect(session.telegramWrapupRequestedAt).toBeUndefined();
-    expect(setTimeoutSpy).not.toHaveBeenCalled();
+    // The queue now has its own expiry deadline. A Stop must not arm the
+    // separate Telegram wrap-up grace timer.
+    expect(session.telegramWrapupTimer).toBeUndefined();
+    expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), SESSION_END_WRAPUP_GRACE_MS);
     manager.removeSessionImmediate(10);
     manager.deliverRequestedSessionWrapup(10);
 
