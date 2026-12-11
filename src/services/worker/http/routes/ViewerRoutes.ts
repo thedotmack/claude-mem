@@ -353,20 +353,21 @@ export class ViewerRoutes extends BaseRouteHandler {
       timestamp: Date.now()
     });
 
-    void (async () => {
-      try {
-        const isProcessing = await this.sessionManager.isAnySessionProcessing();
-        const queueDepth = await this.sessionManager.getTotalActiveWork();
-        this.sseBroadcaster.sendToClient(res, {
-          type: 'processing_status',
-          isProcessing,
-          queueDepth
-        });
-      } catch (error) {
-        logger.warn('HTTP', 'Failed to broadcast initial processing status', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    })();
+    try {
+      // One synchronous sample, identical to the live mutation broadcaster.
+      // Two awaited reads could send stale processing state after a live event.
+      const queueDepth = this.sessionManager.getTotalQueueDepth();
+      this.sseBroadcaster.sendToClient(res, {
+        type: 'processing_status',
+        isProcessing: queueDepth > 0,
+        queueDepth
+      });
+    } catch (error) {
+      logger.warn('HTTP', 'Failed to broadcast initial processing status', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      // Without an initial status the stream cannot recover until reconnect.
+      res.destroy();
+    }
   });
 }

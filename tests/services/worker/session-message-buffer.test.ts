@@ -366,6 +366,40 @@ describe('SessionMessageBuffer (in-RAM observation buffer)', () => {
       expect(buffer.getExpiredInputCount()).toBe(1);
     });
 
+    test('publishes quiet expiry at each deadline without a status read', () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(START_MS);
+      const depths: number[] = [];
+      const buffer = new SessionMessageBuffer(() => depths.push(buffer.getTotalDepth()));
+      buffer.enqueue(1, obs('Read'));
+      jest.advanceTimersByTime(60_000);
+      buffer.enqueue(2, obs('Write'));
+      jest.advanceTimersByTime(239_999);
+      expect(depths).toEqual([1, 2]);
+      jest.advanceTimersByTime(1);
+      expect(depths).toEqual([1, 2, 1]);
+      jest.advanceTimersByTime(60_000);
+      expect(depths).toEqual([1, 2, 1, 0]);
+      jest.advanceTimersByTime(600_000);
+      expect(depths).toEqual([1, 2, 1, 0]);
+      expect(buffer.getExpiredInputCount()).toBe(2);
+    });
+
+    test('claim cancels expiry; reset of aged work publishes its removal', () => {
+      jest.useFakeTimers();
+      jest.setSystemTime(START_MS);
+      const depths: number[] = [];
+      const buffer = new SessionMessageBuffer(() => depths.push(buffer.getTotalDepth()));
+      buffer.enqueue(1, obs('Read'));
+      buffer.claimNextMatching(1, () => true);
+      jest.advanceTimersByTime(600_000);
+      expect(depths).toEqual([1, 1]);
+      expect(buffer.getExpiredInputCount()).toBe(0);
+      buffer.resetClaimed(1);
+      expect(depths.at(-1)).toBe(0);
+      expect(buffer.getExpiredInputCount()).toBe(1);
+    });
+
     test('never expires claimed work: an in-flight paid request may finish', () => {
       const now = startClock();
       const buffer = new SessionMessageBuffer();
