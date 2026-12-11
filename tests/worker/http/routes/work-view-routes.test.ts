@@ -27,8 +27,8 @@ function append(fields: Record<string, unknown>) {
     .run(nextId++, 'example-project', 'example-work', JSON.stringify(fields), Date.now());
 }
 
-async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null) {
-  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs: 20, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
+async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, cadence: { pollIntervalMs?: number; heartbeatIntervalMs?: number } = {}) {
+  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs: 20, ...cadence, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
@@ -947,6 +947,109 @@ describe('local work view', () => {
     expect((await review(request)).status).toBe(409);
     expect(liveSource.agentRevision).toBeGreaterThan(initialRevision);
     controller.abort();
+  });
+
+  it('publishes each heartbeat from the same completed background read, even at a slow projection cadence', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 2000, heartbeatIntervalMs: 40 });
+    const live = routes as any;
+    const publish = live.publish.bind(routes);
+    const published: any[] = [];
+    live.publish = (sample: any) => { published.push(sample); publish(sample); };
+    const controller = new AbortController(); controllers.push(controller);
+    const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      while (!buffer.includes('event: heartbeat\n')) {
+        const part = await reader.read();
+        if (part.done) throw new Error('stream ended before heartbeat');
+        buffer += decoder.decode(part.value, { stream: true });
+      }
+      const frame = buffer.split('\n\n').find(frame => frame.startsWith('event: heartbeat\n'))!;
+      const beat = JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+      expect(beat.source.connected).toBe(true);
+      expect(published.some(sample => sample.source.lastCheckedAt === beat.source.lastCheckedAt)).toBe(true);
+      // One bootstrap plus one background read for each publication: the heartbeat
+      // cannot enqueue a separate completed projection that is never published.
+      expect(live.sourceReader.getDiagnostics().completedReads).toBe(1 + published.length);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(routes.getClientCount()).toBe(0);
+    const reads = live.sourceReader.getDiagnostics().completedReads;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(live.sourceReader.getDiagnostics().completedReads).toBe(reads);
+  });
+
+  it('publishes a held background read once and fences it across reconnect', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 20, heartbeatIntervalMs: 1000 });
+    const live = routes as any;
+    const read = live.snapshot.bind(routes);
+    const publish = live.publish.bind(routes);
+    const sample = await read(0, 'overview');
+    const pending: Array<{ sample: any; release: () => void }> = [];
+    const published: any[] = [];
+    live.snapshot = (...args: any[]) => {
+      if (args[1] !== 'background') return read(...args);
+      const value = { ...sample };
+      return new Promise(resolve => pending.push({ sample: value, release: () => resolve(value) }));
+    };
+    live.publish = (value: any) => { published.push(value); publish(value); };
+    const waitFor = async (condition: () => boolean) => {
+      const deadline = Date.now() + 3000;
+      while (!condition()) {
+        if (Date.now() >= deadline) throw new Error('timed out waiting for stream state');
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+    };
+    const connect = async () => {
+      const controller = new AbortController(); controllers.push(controller);
+      const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      const timeout = setTimeout(() => controller.abort(), 3000);
+      try {
+        while (!buffer.includes('event: work-view\n')) {
+          const part = await reader.read();
+          if (part.done) throw new Error('stream ended before initial view');
+          buffer += decoder.decode(part.value, { stream: true });
+        }
+      } finally { clearTimeout(timeout); }
+      return controller;
+    };
+    try {
+      const firstClient = await connect();
+      await waitFor(() => pending.length === 1);
+      // The same read stays pending over multiple real timer callbacks.
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(pending.length).toBe(1);
+      pending[0].release();
+      await waitFor(() => pending.length === 2);
+      expect(published.filter(value => value === pending[0].sample)).toHaveLength(1);
+
+      firstClient.abort();
+      await waitFor(() => routes.getClientCount() === 0);
+      const secondClient = await connect();
+      expect(routes.getClientCount()).toBe(1);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      pending[1].release();
+      await waitFor(() => pending.length === 3);
+      expect(published.filter(value => value === pending[1].sample)).toHaveLength(0);
+      // The replacement connection resumes publishing its own reads.
+      pending[2].release();
+      await waitFor(() => published.includes(pending[2].sample));
+      expect(published.filter(value => value === pending[2].sample)).toHaveLength(1);
+      secondClient.abort();
+      await waitFor(() => routes.getClientCount() === 0);
+    } finally {
+      controllers.forEach(controller => controller.abort());
+      pending.forEach(item => item.release());
+    }
   });
 
   it('streams genuine external source changes and releases disconnected clients', async () => {
