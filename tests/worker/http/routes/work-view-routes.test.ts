@@ -1236,6 +1236,52 @@ describe('review content versions', () => {
     expect(contentFingerprint({ ...request, items: [{ outcome: { text: 'New result' } }] })).not.toBe(contentFingerprint(request));
   });
 
+  it('pushes completed human copy without waiting for filesystem events or reconciliation', async () => {
+    await stop();
+    let finish!: () => void;
+    const gate = new Promise<void>(resolve => { finish = resolve; });
+    const copy = new HumanCopyWorker({ cachePath: null, quietMs: 0, minIntervalMs: 0, provider: async (input: any) => {
+      await gate;
+      return { output: { title: 'Build a local work viewer', summary: 'The viewer is ready to use.', next: '',
+        workstreams: input.workstreams.map((stream: { id: string }) => ({ id: stream.id, title: 'Viewer', summary: 'Ready.' })) } };
+    } });
+    await start(copy, null, { pollIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });
+    const live = routes as any;
+    live.sourceWatch.start = () => {};
+    live.sourceWatch.reconcile = () => {};
+    const controller = new AbortController(); controllers.push(controller);
+    const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const nextSnapshot = async (): Promise<any> => {
+      for (;;) {
+        const end = buffer.indexOf('\n\n');
+        if (end >= 0) {
+          const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+          if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+        } else {
+          const part = await reader.read();
+          if (part.done) throw new Error('stream ended');
+          buffer += decoder.decode(part.value, { stream: true });
+        }
+      }
+    };
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    try {
+      const first = await nextSnapshot();
+      expect(first.humanRequests[0].humanCopy.state).toBe('pending');
+      finish();
+      const changed = await nextSnapshot();
+      expect(changed.humanRequests[0].humanCopy.state).toBe('current');
+      expect(changed.humanRequests[0].humanCopy.summary).toBe('The viewer is ready to use.');
+      expect(changed.humanRequests[0].contentFingerprint).toBe(first.humanRequests[0].contentFingerprint);
+    } finally {
+      clearTimeout(timeout);
+      finish();
+      controller.abort();
+    }
+  }, 6000);
+
   it('attaches readable summaries without changing the reviewed fingerprint', async () => {
     const before = (await (await fetch(`${origin}/api/work-view`)).json()).humanRequests[0];
     await stop();

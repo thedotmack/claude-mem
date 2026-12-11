@@ -615,6 +615,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private setupWorkCache: { signature: string; work: SetupWorkItem[] | null } | null = null;
   private historyImport: HistoryImport | null;
   private unsubscribeHistoryImport: (() => void) | null = null;
+  private unsubscribeHumanCopy: (() => void) | null = null;
   private hostedIntent: Pick<HostedIntent, 'run' | 'state'> | null;
   private focusShares: NonNullable<WorkViewOptions['focusShares']> | null;
   private focusSharePublisher: FocusSharePublisher | null;
@@ -650,6 +651,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
         warn: message => logger.warn('WORKER', message) })
       : options.humanCopy;
     this.humanCopy?.pauseWhile(() => this.setupIsActive());
+    this.unsubscribeHumanCopy = this.humanCopy?.subscribe(() => this.publish()) ?? null;
     if (this.humanCopy) void this.humanCopy.load().then(() => this.humanCopy?.start());
     // A test or demo with its own ledger never starts an agent unless it passes one in.
     this.autoRefresh = options.autoRefresh === undefined
@@ -2197,6 +2199,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.conversationContinuationRunner?.close();
     this.unsubscribeSetupScan?.();
     this.unsubscribeHistoryImport?.();
+    this.unsubscribeHumanCopy?.();
     this.stopRulesSync();
     this.stopTimers();
     this.focusSharePublisher?.close();
