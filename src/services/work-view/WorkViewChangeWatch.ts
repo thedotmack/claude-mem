@@ -1,4 +1,4 @@
-import { watch, type FSWatcher } from 'node:fs';
+import { statSync, watch, type FSWatcher } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
 
 /**
@@ -9,6 +9,9 @@ import { basename, dirname, join, sep } from 'node:path';
  */
 export class WorkViewChangeWatch {
   private readonly watches = new Map<string, FSWatcher>();
+  // macOS directory notifications can omit writes to an existing WAL. Keep
+  // inode-scoped file subscriptions as well, without relying on SHM activity.
+  private readonly databaseFiles = new Map<string, { watcher: FSWatcher; dev: number; ino: number }>();
   private closed = false;
 
   constructor(
@@ -52,6 +55,9 @@ export class WorkViewChangeWatch {
               }
             }
             this.refresh();
+          } else if (process.platform === 'darwin' && dir === dirname(this.databasePath)) {
+            // Creation is not guaranteed to be reported as a rename.
+            this.refreshDatabaseFiles();
           }
           this.changed();
         });
@@ -66,11 +72,55 @@ export class WorkViewChangeWatch {
         // Missing/unwatchable directories are retried at the existing heartbeat.
       }
     }
+    this.refreshDatabaseFiles();
+  }
+
+  private refreshDatabaseFiles(): void {
+    if (this.closed || process.platform !== 'darwin') return;
+    for (const path of [this.databasePath, this.databasePath + '-wal', this.databasePath + '-journal']) {
+      const current = this.databaseFiles.get(path);
+      let identity: { dev: number; ino: number } | undefined;
+      try {
+        const stat = statSync(path);
+        if (stat.isFile()) identity = { dev: stat.dev, ino: stat.ino };
+      } catch {
+        // SQLite creates and removes sidecars; the directory watch discovers them.
+      }
+      if (current && identity && current.dev === identity.dev && current.ino === identity.ino) continue;
+      if (current) {
+        this.databaseFiles.delete(path);
+        current.watcher.close();
+      }
+      if (!identity) continue;
+      try {
+        const watcher = watch(path, { persistent: false }, event => {
+          if (this.closed || this.databaseFiles.get(path)?.watcher !== watcher) return;
+          if (event === 'rename') {
+            this.databaseFiles.delete(path);
+            watcher.close();
+            this.refreshDatabaseFiles();
+          }
+          this.changed();
+        });
+        this.databaseFiles.set(path, { watcher, ...identity });
+        watcher.on('error', () => {
+          if (this.databaseFiles.get(path)?.watcher !== watcher) return;
+          this.databaseFiles.delete(path);
+          watcher.close();
+          if (!this.closed) this.changed();
+        });
+      } catch {
+        // A concurrent removal can race with watch(); the directory watcher
+        // or existing recovery heartbeat will retry on the next notification.
+      }
+    }
   }
 
   close(): void {
     this.closed = true;
     for (const watcher of this.watches.values()) watcher.close();
     this.watches.clear();
+    for (const { watcher } of this.databaseFiles.values()) watcher.close();
+    this.databaseFiles.clear();
   }
 }
