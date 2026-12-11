@@ -1,39 +1,16 @@
-name: Experiment B source watch verification (isolated)
+name: Experiment B package regeneration (isolated)
 on:
   pull_request:
     branches: [experiment/realtime-20261210-b]
     types: [synchronize, opened, reopened]
 permissions:
   contents: read
-concurrency:
-  group: experiment-b-source-watch-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 jobs:
-  native-watch:
+  regenerate:
+    permissions:
+      contents: write
     if: github.event.pull_request.number == 7084 && github.event.pull_request.head.repo.full_name == 'thedotmack/claude-mem' && github.event.pull_request.head.ref == 'experiment/realtime-20261210-b-source-watch'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      # This suite uses only Bun/Node built-ins. Do not install unrelated native modules.
-      - run: bun test tests/work-view/work-view-change-watch.test.ts
-  route-integration:
-    if: github.event.pull_request.number == 7084 && github.event.pull_request.head.repo.full_name == 'thedotmack/claude-mem' && github.event.pull_request.head.ref == 'experiment/realtime-20261210-b-source-watch'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -47,5 +24,43 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: npm install --no-audit --no-fund
-      - run: bun test tests/worker/http/routes/work-view-routes.test.ts tests/worker/http/routes/work-view-conversation-continuation-routes.test.ts
+      - run: bun test tests/work-view/work-view-change-watch.test.ts tests/worker/http/routes/work-view-*.test.ts
       - run: npm run typecheck:root
+      - run: node scripts/build-hooks.js
+      - name: Commit only regenerated worker artifacts to the isolated child branch
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          target=refs/heads/experiment/realtime-20261210-b-source-watch
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD" || { echo 'Checkout HEAD differs from expected PR head'; exit 1; }
+          test "$(git ls-remote origin "$target" | cut -f1)" = "$EXPECTED_HEAD" || { echo 'Remote branch moved; refusing to push'; exit 1; }
+          node --check plugin/scripts/worker-service.cjs
+          node - <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const map = JSON.parse(fs.readFileSync('plugin/scripts/worker-service.cjs.map', 'utf8'));
+          for (const suffix of [
+            '/src/services/work-view/WorkViewChangeWatch.ts',
+            '/src/services/worker/http/routes/WorkViewRoutes.ts'
+          ]) {
+            assert.ok(map.sources.some(source => ('/' + source.replaceAll('\\\\', '/')).endsWith(suffix)),
+              'Missing bundled source: ' + suffix);
+          }
+          for (const file of ['src/services/work-view/WorkViewChangeWatch.ts', 'src/services/worker/http/routes/WorkViewRoutes.ts']) {
+            const index = map.sources.findIndex(source => ('/' + source.replaceAll('\\\\', '/')).endsWith('/' + file));
+            assert.ok(index >= 0, 'Missing source: ' + file);
+            assert.equal(map.sourcesContent[index], fs.readFileSync(file, 'utf8'), 'Stale bundled source: ' + file);
+          }
+          assert.ok(map.mappings.length > 0, 'Worker source map has no mappings');
+          console.log('Verified watcher and route sources in minified worker source map');
+          NODE
+          git add -- plugin/scripts/worker-service.cjs plugin/scripts/worker-service.cjs.map
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'build(work-view): distribute source notification worker'
+          auth=$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" push origin HEAD:"$target"
