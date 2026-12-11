@@ -1252,10 +1252,10 @@ END;`;var hi=require("bun:sqlite"),Jn=require("node:crypto");var zn=["title","su
       GROUP BY COALESCE(platform_source, '${S}'), project${e?", cwd":""}
       ORDER BY latest_epoch DESC
     `).all(ee),s=[],r=new Set,o=new Map,i=new Map;for(let _ of t){let d=O(_.platform_source),c=o.get(d);if(c||o.set(d,c=new Set),c.add(_.project),_.cwd){let E=i.get(_.project);E||i.set(_.project,E=new Set),E.add(_.cwd)}r.has(_.project)||(r.add(_.project),s.push(_.project))}let a=Ns([...o.keys()]);return{projects:s,sources:a,...e&&{checkoutPathsByProject:Object.fromEntries([...i].map(([_,d])=>[_,[...d]])),projectMerges:this.db.query(`
-          SELECT project AS source, merged_into_project AS target FROM observations
+          SELECT DISTINCT project AS source, merged_into_project AS target FROM observations
           WHERE merged_into_project COLLATE NOCASE IS NOT NULL
           UNION
-          SELECT project, merged_into_project FROM session_summaries
+          SELECT DISTINCT project, merged_into_project FROM session_summaries
           WHERE merged_into_project COLLATE NOCASE IS NOT NULL
         `).all()},projectsBySource:Object.fromEntries(a.map(_=>[_,[...o.get(_)??[]]]))}}getSessionCatalog(e={}){let t=Math.min(Math.max(Math.trunc(e.limit??Ui),1),wi),s=Math.max(Math.trunc(e.offset??0),0),r=`
       SELECT
