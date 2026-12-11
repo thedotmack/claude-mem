@@ -16,11 +16,15 @@ const waitForChange = async (before: number) => {
   await Bun.sleep(80); // Drain the notifications from this operation.
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'work-view-watch-'));
   changes = 0;
   watcher = new WorkViewChangeWatch(join(dir, 'state.db'), join(dir, 'ledger'), join(dir, 'setup.json'), () => changes++);
   watcher.refresh();
+  if (process.platform === 'darwin') {
+    await waitForChange(0); // The helper's subscription-ready invalidation.
+    changes = 0;
+  }
 });
 
 afterEach(() => { watcher.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -82,6 +86,7 @@ it('observes writes to a WAL already present at subscription and after atomic re
   writeFileSync(wal, 'existing');
   watcher = new WorkViewChangeWatch(join(dir, 'state.db'), null, join(dir, 'setup.json'), () => changes++);
   watcher.refresh();
+  if (process.platform === 'darwin') await waitForChange(changes);
   const before = changes;
   appendFileSync(wal, ' first write');
   await waitForChange(before);
