@@ -56,6 +56,7 @@ export interface TeamBrainMockState {
   brief: MockReply;
   search: MockReply;
   board: MockReply;
+  memories: MockReply;
   membership: MockReply;
   leave: MockReply;
   projects: string[];
@@ -149,6 +150,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
           return json({ error: 'unauthorized' }, 401);
         }
         if (route === 'GET /api/teambrain/cli/status') return state.status ? reply(state.status, {}) : json({ teams: state.teams });
+        if (route === 'GET /api/teambrain/cli/memories') return reply(state.memories, { scopes: [], memories: [], next: null });
         if (route === 'GET /api/teambrain/cli/board') return reply(state.board, { lists: [], findings: [] });
         if (route === 'POST /api/teambrain/cli/membership') return reply(state.membership, { ok: true });
         if (route === 'POST /api/teambrain/cli/leave') {
@@ -213,6 +215,7 @@ export async function startTeamBrainMock(overrides: Partial<TeamBrainMockState> 
     brief: {},
     search: {},
     board: {},
+    memories: {},
     membership: {},
     leave: {},
     projects: ['proj-a', 'proj-b'],

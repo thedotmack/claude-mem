@@ -7,6 +7,7 @@ import {
   fetchTeamBrief,
   fetchTeamBrainBoard,
   fetchTeamBrainStatus,
+  fetchTeamBrainMemories,
   formatTeamBrief,
   searchTeamBrain,
   teamBrainConnection,
@@ -57,6 +58,7 @@ export class TeamBrainRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     app.get('/api/teambrain/status', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleStatus.bind(this));
+    app.get('/api/teambrain/memories', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleMemories.bind(this));
     app.get('/api/teambrain/board', requireTeamBrainOrigin, workViewLoopbackOnly, this.handleBoard.bind(this));
     app.get('/api/teambrain/brief', requireTeamBrainOrigin, this.handleBrief.bind(this));
     // The origin check runs before validation, so a foreign page gets 403, not 400.
@@ -84,6 +86,23 @@ export class TeamBrainRoutes extends BaseRouteHandler {
     const result = await fetchTeamBrainBoard(connection, teamId, this.upstreamTimeoutMs);
     if (!result.ok) { this.sendUpstreamFailure(res, 'board', result); return; }
     res.json({ teamId, ...result.value });
+  });
+
+  private handleMemories = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
+    res.setHeader('Cache-Control', 'no-store');
+    const query = new URLSearchParams();
+    for (const key of ['team_id', 'author', 'project', 'query', 'id', 'before']) {
+      const value = BaseRouteHandler.firstString(req.query[key]);
+      if (value) query.set(key, value);
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query.get('team_id') ?? '')) {
+      this.badRequest(res, 'A valid team_id is required.'); return;
+    }
+    const connection = this.connectionOrRefuse(res);
+    if (!connection) return;
+    const result = await fetchTeamBrainMemories(connection, query, this.upstreamTimeoutMs);
+    if (!result.ok) { this.sendUpstreamFailure(res, 'memories', result); return; }
+    res.json(result.value);
   });
 
   private handleBrief = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -130,10 +149,10 @@ export class TeamBrainRoutes extends BaseRouteHandler {
   }
 
   /** 504 for a timeout, 404 for no team, 502 for anything else the upstream did. */
-  private sendUpstreamFailure(res: Response, what: 'brief' | 'search' | 'status' | 'board', failure: TeamBrainFailure): void {
+  private sendUpstreamFailure(res: Response, what: 'brief' | 'search' | 'status' | 'board' | 'memories', failure: TeamBrainFailure): void {
     logger.warn('HTTP', `TeamBrain ${what} failed`, { kind: failure.kind, status: failure.status });
     const status = failure.kind === 'timeout' ? 504 : failure.kind === 'not_a_member' ? 404
-      : failure.kind === 'refused' && ['status', 'board'].includes(what) ? (failure.status ?? 403) : 502;
+      : failure.kind === 'refused' && ['status', 'board', 'memories'].includes(what) ? (failure.status ?? 403) : 502;
     res.status(status).json({
       error: `TeamBrain ${what} unavailable: ${failure.reason}`,
       ...(failure.kind === 'not_a_member' || failure.kind === 'no_credentials'
