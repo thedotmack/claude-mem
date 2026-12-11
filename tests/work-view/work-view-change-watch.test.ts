@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite';
+import { spawn } from 'node:child_process';
 import { afterEach, beforeEach, expect, it } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, statSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkViewChangeWatch } from '../../src/services/work-view/WorkViewChangeWatch.js';
@@ -97,3 +98,61 @@ it('observes writes to a WAL already present at subscription and after atomic re
   await Bun.sleep(100);
   expect(changes).toBe(afterClose);
 });
+
+/**
+ * Compare the actual SQLite commit against an independent Node/libuv watcher.
+ * Diagnostic only: a Node event does not by itself prove the shipped worker is
+ * fixed. Keep this separate from the unchanged Bun and SSE assertions.
+ */
+it.skipIf(process.platform !== 'darwin')('diagnoses macOS existing WAL notifications across runtimes', async () => {
+  const path = join(dir, 'diagnostic.db');
+  const reader = new Database(path);
+  let writer: Database | undefined;
+  let child: ReturnType<typeof spawn> | undefined;
+  let output = '';
+  try {
+    reader.exec("PRAGMA journal_mode=WAL; CREATE TABLE sample (id INTEGER PRIMARY KEY, value TEXT); INSERT INTO sample VALUES (1, 'before');");
+    writer = new Database(path);
+    writer.exec('PRAGMA wal_autocheckpoint=0;');
+    const wal = path + '-wal';
+    const source = `
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const wal = process.argv[1];
+      const watches = [
+        fs.watch(wal, (event, name) => console.log('file', event, name)),
+        fs.watch(path.dirname(wal), (event, name) => {
+          if (name === path.basename(wal)) console.log('directory', event, name);
+        }),
+      ];
+      console.log('ready');
+      process.stdin.resume();
+      process.stdin.on('end', () => watches.forEach(w => w.close()));
+    `;
+    child = spawn('node', ['-e', source, wal], { stdio: ['pipe', 'pipe', 'pipe'] });
+    const exit = new Promise<void>(resolve => child!.once('close', () => resolve()));
+    child.stdout!.on('data', chunk => { output += chunk.toString(); });
+    child.stderr!.on('data', chunk => { output += chunk.toString(); });
+    child.on('error', err => { output += String(err); });
+    const deadline = Date.now() + 2000;
+    while (!output.includes('ready') && Date.now() < deadline) await Bun.sleep(20);
+    expect(output).toContain('ready');
+    const before = statSync(wal);
+    const marker = output.length;
+    writer.exec("UPDATE sample SET value='after' WHERE id=1");
+    const after = statSync(wal);
+    expect(reader.query('SELECT value FROM sample WHERE id=1').get()).toEqual({ value: 'after' });
+    await Bun.sleep(1800);
+    console.log('macOS WAL diagnostic', JSON.stringify({
+      before: { size: before.size, mtimeMs: before.mtimeMs },
+      after: { size: after.size, mtimeMs: after.mtimeMs },
+      nodeEvents: output.slice(marker),
+    }));
+    child.stdin!.end();
+    await exit;
+  } finally {
+    child?.kill();
+    writer?.close();
+    reader.close();
+  }
+}, 8000);
