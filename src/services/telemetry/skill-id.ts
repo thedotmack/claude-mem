@@ -18,6 +18,7 @@ export const FIRST_PARTY_SKILL_IDS = [
   'ccs-align',
   'childhood',
   'cloud-sync',
+  'codex-mem-setup',
   'design-is',
   'do',
   'handoff',
