@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { SessionStore } from '../../src/services/sqlite/SessionStore.js';
-import { queryObservationsMulti, querySummariesMulti } from '../../src/services/context/ObservationCompiler.js';
+import { queryObservationsMulti, queryObservationsNewest, querySummariesMulti } from '../../src/services/context/ObservationCompiler.js';
 import type { ContextConfig } from '../../src/services/context/types.js';
 
 // SessionStart reads the newest N rows per project key from the v63
@@ -123,5 +123,19 @@ describe('SessionStart newest rows per project key (v63)', () => {
     expect(plans[0]).toContain('idx_observations_merged_into_nocase_recent');
     expect(plans[1]).toContain('idx_summaries_project_nocase_recent');
     expect(plans[1]).toContain('idx_summaries_merged_into_nocase_recent');
+  });
+
+  it('seeks both bounded epoch ranges for the house feed before hydrating the winners', () => {
+    const store = setup();
+    try {
+      const captured = capturePrepared(store.db);
+      expect(queryObservationsNewest(store, config, { limit: 2 }).map(row => row.title))
+        .toEqual(['other-newest', 'here-newest']);
+      const { sql, params } = captured[0];
+      const plan = (store.db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...(params as [])) as Array<{ detail: string }>)
+        .map(row => row.detail).join('\n');
+      expect(plan).toContain('SEARCH o USING INDEX idx_observations_created (created_at_epoch>?)');
+      expect(plan).toContain('SEARCH o USING INDEX idx_observations_created (created_at_epoch<?)');
+    } finally { store.close(); }
   });
 });
