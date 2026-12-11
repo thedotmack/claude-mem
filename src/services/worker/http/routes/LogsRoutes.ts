@@ -1,9 +1,9 @@
 
 import express, { Request, Response } from 'express';
-import { openSync, fstatSync, readSync, closeSync, existsSync, writeFileSync } from 'fs';
-import { join } from 'path';
+import { openSync, fstatSync, readSync, closeSync, existsSync, writeFileSync, watch, type FSWatcher } from 'fs';
+import { basename, join } from 'path';
 import { logger } from '../../../../utils/logger.js';
-import { paths } from '../../../../shared/paths.js';
+import { ensurePrivateDir, paths } from '../../../../shared/paths.js';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { isForeignBrowserRead, isForeignLoopbackBrowserWrite, isOwnViewerOrigin } from './SettingsRoutes.js';
 
@@ -84,6 +84,7 @@ export class LogsRoutes extends BaseRouteHandler {
 
   setupRoutes(app: express.Application): void {
     app.get('/api/logs', this.handleGetLogs.bind(this));
+    app.get('/api/logs/events', this.handleLogEvents);
     app.post('/api/logs/clear', this.handleClearLogs.bind(this));
   }
 
@@ -126,6 +127,81 @@ export class LogsRoutes extends BaseRouteHandler {
       totalLines: totalEstimate,
       returnedLines,
     });
+  });
+
+  // Send invalidations, not log contents. The viewer reads the same guarded
+  // snapshot endpoint on connection/reconnection and after actual changes.
+  private handleLogEvents = this.wrapHandler((req: Request, res: Response): void => {
+    if (isForeignBrowserRead(req, origin => isOwnViewerOrigin(req, origin, this.publicViewerUrl))) {
+      res.status(403).json({ error: 'Logs are only available to the worker\'s own viewer' });
+      return;
+    }
+    const directory = paths.logsDir();
+    ensurePrivateDir(directory);
+    let watcher: FSWatcher | undefined;
+    let pending: ReturnType<typeof setTimeout> | undefined;
+    let rollover: ReturnType<typeof setTimeout> | undefined;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let closed = false;
+    const clientSocket = req.socket;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      res.off('close', close);
+      res.off('error', close);
+      clientSocket.off('close', close);
+      watcher?.close();
+      clearTimeout(pending);
+      clearTimeout(rollover);
+      clearInterval(heartbeat);
+    };
+    const send = (message: string) => {
+      if (closed) return;
+      // Do not queue indefinitely behind a slow or disconnected viewer.
+      if (res.destroyed || res.writableEnded || !res.write(message)) {
+        close();
+        res.end();
+      }
+    };
+    const changed = () => {
+      if (closed || pending) return;
+      pending = setTimeout(() => {
+        pending = undefined;
+        send('event: changed\ndata: {}\n\n');
+      }, 250);
+      pending.unref?.();
+    };
+    const scheduleRollover = () => {
+      const next = new Date();
+      next.setUTCHours(24, 0, 0, 0);
+      rollover = setTimeout(() => {
+        if (closed) return;
+        changed();
+        scheduleRollover();
+      }, Math.max(1, next.getTime() - Date.now()));
+      rollover.unref?.();
+    };
+    // Watch the directory, not the current file's inode: creation, truncation,
+    // replacement and UTC rollover must all be visible. Subscribe before open.
+    watcher = watch(directory, { persistent: false }, (_event, filename) => {
+      if (!filename || filename.toString() === basename(this.getLogFilePath())) changed();
+    });
+    watcher.on('error', () => { close(); res.end(); });
+    // Bun may report disconnects on the socket rather than the response.
+    res.on('close', close);
+    res.on('error', close);
+    clientSocket.on('close', close);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+    send('retry: 1000\n\n');
+    if (closed) return;
+    scheduleRollover();
+    // Transport keepalive only; no filesystem or HTTP reads.
+    heartbeat = setInterval(() => send(': heartbeat\n\n'), 15000);
+    heartbeat.unref?.();
   });
 
   private handleClearLogs = this.wrapHandler((req: Request, res: Response): void => {
