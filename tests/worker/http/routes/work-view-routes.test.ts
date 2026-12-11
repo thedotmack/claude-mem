@@ -27,8 +27,8 @@ function append(fields: Record<string, unknown>) {
     .run(nextId++, 'example-project', 'example-work', JSON.stringify(fields), Date.now());
 }
 
-async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null) {
-  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs: 20, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
+async function start(humanCopy: HumanCopyWorker | null = null, ledgerDir: string | null = null, cadence: { pollIntervalMs?: number; heartbeatIntervalMs?: number } = {}) {
+  routes = new WorkViewRoutes({ databasePath, reviewPath, pollIntervalMs: 20, ...cadence, humanCopy, ledgerDir, autoRefresh: null, setupStatePath: join(directory, 'setup-state.json') });
   const app = express();
   app.use(express.json());
   routes.setupRoutes(app);
@@ -947,6 +947,42 @@ describe('local work view', () => {
     expect((await review(request)).status).toBe(409);
     expect(liveSource.agentRevision).toBeGreaterThan(initialRevision);
     controller.abort();
+  });
+
+  it('publishes each heartbeat from the same completed background read, even at a slow projection cadence', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 2000, heartbeatIntervalMs: 40 });
+    const live = routes as any;
+    const publish = live.publish.bind(routes);
+    const published: any[] = [];
+    live.publish = (sample: any) => { published.push(sample); publish(sample); };
+    const controller = new AbortController(); controllers.push(controller);
+    const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    try {
+      while (!buffer.includes('event: heartbeat\n')) {
+        const part = await reader.read();
+        if (part.done) throw new Error('stream ended before heartbeat');
+        buffer += decoder.decode(part.value, { stream: true });
+      }
+      const frame = buffer.split('\n\n').find(frame => frame.startsWith('event: heartbeat\n'))!;
+      const beat = JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+      expect(beat.source.connected).toBe(true);
+      expect(published.some(sample => sample.source.lastCheckedAt === beat.source.lastCheckedAt)).toBe(true);
+      // One bootstrap plus one background read for each publication: the heartbeat
+      // cannot enqueue a separate completed projection that is never published.
+      expect(live.sourceReader.getDiagnostics().completedReads).toBe(1 + published.length);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(routes.getClientCount()).toBe(0);
+    const reads = live.sourceReader.getDiagnostics().completedReads;
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(live.sourceReader.getDiagnostics().completedReads).toBe(reads);
   });
 
   it('streams genuine external source changes and releases disconnected clients', async () => {

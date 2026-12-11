@@ -297,6 +297,8 @@ interface WorkViewOptions {
   databasePath?: string;
   reviewPath?: string;
   pollIntervalMs?: number;
+  /** Transport heartbeat cadence; defaults to 15 seconds. */
+  heartbeatIntervalMs?: number;
   getLocalDeviceId?: () => string;
   humanCopy?: HumanCopyWorker | null;
   /** Runs owner-goals and request-progress when something is due. Omitted: on for the default ledger only. */
@@ -585,7 +587,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
   private ownerEditActive = false;
   private overviewSignature = '';
   private poll: ReturnType<typeof setInterval> | null = null;
-  private heartbeat: ReturnType<typeof setInterval> | null = null;
+  private nextHeartbeatAt = 0;
+  private readonly heartbeatIntervalMs: number;
   private signature = '';
   private reviewStackWorkRevision?: WorkViewSnapshot['revision'];
   private closed = false;
@@ -625,6 +628,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     this.updateViewerActivity = options.updateViewerActivity;
     this.conversationContinuationRunner = options.conversationContinuationRunner ?? null;
     this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? 15000;
     this.getLocalDeviceId = options.getLocalDeviceId ?? (() => '');
     const ledgerDir = options.ledgerDir === undefined ? join(DATA_DIR, 'work-view') : options.ledgerDir;
     this.ledgerDir = ledgerDir;
@@ -1273,7 +1277,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
   }
 
   /**
-   * The event stream's tick and heartbeat, the only reads that may share a result: nothing they send promises to show
+   * Only the event stream's background reads may share a result: nothing they send promises to show
    * a write. Every other read posts its own request, so it starts after any write that came before it (the reader
    * answers strictly in order). That order also means a tick's older read can never arrive after a newer publish.
    */
@@ -2066,18 +2070,28 @@ export class WorkViewRoutes extends BaseRouteHandler {
     } catch (error) {
       logger.error('HTTP', 'Setup state could not be read for a new event stream', {}, error as Error);
     }
-    // Activity can change on every observer write. Coalesce these rebuilds;
-    // work-state, title-cache and ledger changes still appear on the next tick.
-    if (!this.poll) this.poll = setInterval(() => {
-      void this.backgroundSnapshot().then(snapshot => this.publish(snapshot))
-        .catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
-    }, this.pollIntervalMs);
-    if (!this.heartbeat) this.heartbeat = setInterval(() => {
-      void this.backgroundSnapshot().then(snapshot => {
-        for (const client of this.clients) this.send(client, 'heartbeat', { at: new Date().toISOString(), source: snapshot.source, ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) });
-      }).catch(error => logger.warn('HTTP', 'Could not read work view for heartbeat', { error: error instanceof Error ? error.message : String(error) }));
-    }, 15000);
-    this.poll?.unref(); this.heartbeat?.unref();
+    // Activity can change on every observer write. Until all external writers
+    // emit reliable invalidations, retain the background catch-up cadence.
+    // Heartbeats piggyback on those completed reads: they must never enqueue
+    // a separate projection or manufacture a new source-inspection timestamp.
+    if (!this.poll) {
+      this.nextHeartbeatAt = performance.now() + this.heartbeatIntervalMs;
+      const timer = setInterval(() => {
+        if (this.pendingBackgroundSnapshot) return;
+        void this.backgroundSnapshot().then(snapshot => {
+          if (this.poll !== timer || !this.clients.size || this.closed) return;
+          this.publish(snapshot);
+          const now = performance.now();
+          if (now < this.nextHeartbeatAt) return;
+          this.nextHeartbeatAt = now + this.heartbeatIntervalMs;
+          const heartbeat = { at: new Date().toISOString(), source: snapshot.source,
+            ...(this.getSyncStatus ? { sync: this.getSyncStatus() } : {}) };
+          for (const client of this.clients) this.send(client, 'heartbeat', heartbeat);
+        }).catch(error => logger.warn('HTTP', 'Could not read work view for event stream', { error: error instanceof Error ? error.message : String(error) }));
+      }, Math.min(this.pollIntervalMs, this.heartbeatIntervalMs));
+      this.poll = timer;
+      timer.unref();
+    }
   };
 
   private send(res: Response, event: string, value: unknown): void {
@@ -2138,8 +2152,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   private stopTimers(): void {
     if (this.poll) clearInterval(this.poll);
-    if (this.heartbeat) clearInterval(this.heartbeat);
-    this.poll = null; this.heartbeat = null;
+    this.poll = null;
+    this.nextHeartbeatAt = 0;
   }
 
   getClientCount(): number { return this.clients.size; }
