@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { MAX_LISTING_OFFSET } from '../../listing-offset-limit';
-import { CHROMA_SEARCH_BUDGET_MS } from '../../memory-search-contract';
+import { MEMORY_SEARCH_CALLER_TIMEOUT_MS } from '../../memory-search-contract';
 import type { MeaningSearchState } from '../../meaning-search-state';
 import { feedItemKey } from '../utils/feed-display';
 import { fetchMemorySearchPage, MEMORY_SEARCH_PAGE_SIZE, type MemorySearchRow } from '../utils/memory-search';
 
 const SEARCH_DELAY_MS = 300;
-const SEARCH_TIMEOUT_MS = CHROMA_SEARCH_BUDGET_MS + 10_000;
+const SEARCH_TIMEOUT_MS = MEMORY_SEARCH_CALLER_TIMEOUT_MS;
 
 export function useMemorySearchCapability(): boolean {
   const [supported, setSupported] = useState(false);
