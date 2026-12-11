@@ -1,0 +1,72 @@
+name: Experiment B processing-status verification
+on:
+  push:
+    branches: [experiment/realtime-20261210-b-processing-status]
+permissions:
+  contents: read
+concurrency:
+  group: experiment-b-processing-status
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.repository == 'thedotmack/claude-mem' && github.ref == 'refs/heads/experiment/realtime-20261210-b-processing-status'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: npm install --no-audit --no-fund
+      - run: npm run typecheck
+      - name: Targeted queue and viewer regressions
+        run: |
+          bun test tests/server/server-viewer-routes.test.ts tests/services/worker-processing-status-broadcast.test.ts tests/services/worker/session-message-buffer.test.ts tests/worker/http/routes/read-route-origin-guards-settings-stream.test.ts tests/worker/http/routes/data-routes-processing-status.test.ts tests/worker/http/routes/sse-initial-client.test.ts
+      - name: Native Chrome push and compatibility regression
+        run: |
+          google-chrome --headless --no-sandbox --disable-gpu --dump-dom about:blank
+          bun test tests/ui/viewer/processing-status-recovery.browser.test.ts
+      - run: npm run build
+      - name: Capture relevant distribution outputs
+        run: |
+          git diff --binary --full-index HEAD -- plugin/scripts/worker-service.cjs plugin/scripts/worker-service.cjs.map plugin/ui/viewer-bundle.js > "$RUNNER_TEMP/processing-bundles.patch"
+          test -s "$RUNNER_TEMP/processing-bundles.patch"
+          node --check plugin/scripts/worker-service.cjs
+          node --check plugin/ui/viewer-bundle.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: processing-bundles
+          path: ${{ runner.temp }}/processing-bundles.patch
+          retention-days: 3
+          if-no-files-found: error
+  attach:
+    needs: verify
+    if: github.repository == 'thedotmack/claude-mem' && github.ref == 'refs/heads/experiment/realtime-20261210-b-processing-status'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: processing-bundles
+          path: ${{ runner.temp }}/processing-artifact
+      - name: Attach verified bundles to the exact source branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git apply --cached --whitespace=nowarn "$RUNNER_TEMP/processing-artifact/processing-bundles.patch"
+          git diff --cached --quiet -- . ':(exclude)plugin/scripts/worker-service.cjs' ':(exclude)plugin/scripts/worker-service.cjs.map' ':(exclude)plugin/ui/viewer-bundle.js'
+          git diff --cached --raw | awk '$2 != "100644" && $2 != "100755" { exit 1 }'
+          git fetch --no-tags origin "$GITHUB_REF"
+          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'build(viewer): distribute live processing status'
+          git push --force-with-lease="$GITHUB_REF:$GITHUB_SHA" origin "HEAD:$GITHUB_REF"
