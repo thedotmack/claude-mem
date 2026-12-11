@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorkViewChangeWatch } from '../../src/services/work-view/WorkViewChangeWatch.js';
@@ -73,4 +73,27 @@ it('notifies on an external SQLite commit to an existing WAL, not merely WAL cre
     writer?.close();
     reader.close();
   }
+});
+
+it('observes writes to a WAL already present at subscription and after atomic replacement', async () => {
+  watcher.close();
+  const wal = join(dir, 'state.db-wal');
+  writeFileSync(wal, 'existing');
+  watcher = new WorkViewChangeWatch(join(dir, 'state.db'), null, join(dir, 'setup.json'), () => changes++);
+  watcher.refresh();
+  const before = changes;
+  appendFileSync(wal, ' first write');
+  await waitForChange(before);
+  const beforeReplace = changes;
+  writeFileSync(wal + '.tmp', 'replacement');
+  renameSync(wal + '.tmp', wal);
+  await waitForChange(beforeReplace);
+  const afterReplace = changes;
+  appendFileSync(wal, ' second write');
+  await waitForChange(afterReplace);
+  watcher.close();
+  const afterClose = changes;
+  appendFileSync(wal, ' closed');
+  await Bun.sleep(100);
+  expect(changes).toBe(afterClose);
 });
