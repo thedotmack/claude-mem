@@ -3,6 +3,7 @@ import path from 'node:path';
 
 import {
   extractFirstFile,
+  parseJsonArray,
   toRelativePath,
   groupByDate,
   formatDate,
@@ -11,6 +12,41 @@ import {
   formatHeaderDateTime,
   formatSystemLocaleDateTime,
 } from '../../src/shared/timeline-formatting.js';
+
+describe('parseJsonArray', () => {
+  it('keeps a plain-string stored value as a single entry', () => {
+    expect(parseJsonArray('用户身份定位')).toEqual(['用户身份定位']);
+  });
+
+  it('keeps a plain-string file path as a single entry', () => {
+    expect(parseJsonArray('src/plain.ts')).toEqual(['src/plain.ts']);
+  });
+
+  it('keeps a JSON string scalar as a single entry', () => {
+    expect(parseJsonArray('"plain concept"')).toEqual(['plain concept']);
+  });
+
+  it('still returns [] for null, empty and blank input', () => {
+    expect(parseJsonArray(null)).toEqual([]);
+    expect(parseJsonArray('')).toEqual([]);
+    expect(parseJsonArray('   ')).toEqual([]);
+  });
+
+  it('still returns [] for a blank JSON string scalar', () => {
+    expect(parseJsonArray('"   "')).toEqual([]);
+  });
+
+  it('still returns [] for non-string JSON scalars', () => {
+    expect(parseJsonArray('42')).toEqual([]);
+    expect(parseJsonArray('true')).toEqual([]);
+    expect(parseJsonArray('{"a":1}')).toEqual([]);
+    expect(parseJsonArray('null')).toEqual([]);
+  });
+
+  it('still filters non-string entries out of JSON arrays', () => {
+    expect(parseJsonArray('[null,17,{},"src/app.ts"]')).toEqual(['src/app.ts']);
+  });
+});
 
 describe('toRelativePath', () => {
   const home = '/Users/test';
@@ -87,13 +123,30 @@ describe('extractFirstFile', () => {
     expect(result).toBe('General');
   });
 
-  it('should handle invalid JSON in modified and fall back to read', () => {
-    const filesModified = 'invalid json {]';
+  it('should return the plain-string modified file instead of General', () => {
+    const result = extractFirstFile('src/plain.ts', cwd);
+
+    expect(result).toBe('src/plain.ts');
+  });
+
+  it('should fall back to a plain-string files_read value when modified is empty', () => {
+    const filesModified = JSON.stringify([]);
+    const filesRead = 'src/read.ts';
+
+    const result = extractFirstFile(filesModified, cwd, filesRead);
+
+    expect(result).toBe('src/read.ts');
+  });
+
+  it('should treat a non-JSON modified value as a single plain path instead of falling back to read', () => {
+    // A non-JSON column value is a plain stored string (#3423), not garbage to
+    // skip: the sync and viewer parsers already keep it as one entry.
+    const filesModified = 'src/plain.ts';
     const filesRead = JSON.stringify(['/Users/test/project/config.json']);
 
     const result = extractFirstFile(filesModified, cwd, filesRead);
 
-    expect(result).toBe('config.json');
+    expect(result).toBe('src/plain.ts');
   });
 });
 

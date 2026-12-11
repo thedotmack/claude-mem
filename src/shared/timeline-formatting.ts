@@ -3,16 +3,31 @@ import os from 'os';
 import path from 'path';
 import { logger } from '../utils/logger.js';
 
+/**
+ * Parse a stored observation list column (`facts`, `concepts`, `files_read`,
+ * `files_modified`) into its string entries. Columns outside the JSON-array
+ * contract (#3423: a plain string such as a CJK fact or a single file path
+ * stored verbatim) become one entry instead of being dropped, matching the
+ * sibling parsers in `src/services/sync/string-list-field.ts` and
+ * `src/ui/viewer/utils/stored-string-list.ts` — the timeline was the only
+ * copy still discarding them.
+ */
 export function parseJsonArray(json: string | null): string[] {
   if (!json) return [];
   try {
     const parsed = JSON.parse(json);
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+    if (Array.isArray(parsed)) {
+      return parsed.filter((item): item is string => typeof item === 'string');
+    }
+    if (typeof parsed === 'string') {
+      return parsed.trim() ? [parsed] : [];
+    }
+    return [];
   } catch (err: unknown) {
-    logger.debug('PARSER', 'Failed to parse JSON array, using empty fallback', {
+    logger.debug('PARSER', 'Failed to parse JSON array, using plain string fallback', {
       preview: json?.substring(0, 50)
     }, err instanceof Error ? err : new Error(String(err)));
-    return [];
+    return json.trim() ? [json] : [];
   }
 }
 
