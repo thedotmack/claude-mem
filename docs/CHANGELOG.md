@@ -4,6 +4,31 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.3.5] - 2026-12-11
+
+## Critical fix
+
+- **Windows: a launcher that was already in place before Smart App Control blocked it now switches the hooks to Node too** (#7068, thanks @LuckVd; reported by @sahajanandp9-code in #7060 and @naveaalfredo-cell in #5451). This finishes the Smart App Control fix from 17.3.4 (#7063). In 17.3.4, if `claude-mem.exe` had been placed before Smart App Control (or a WDAC / App Control policy) started refusing it, claude-mem treated the blocked file as someone else's program and left it alone. Every hook kept running into the block, and Windows Security kept showing a notice for each one (#5451 counted 152 in one hour). Now session start recognises the blocked file as ours (it carries the claude-mem launcher bundle), removes it, switches the installed Claude Code hooks to run the same launcher through Node (which is signed), and asks you to restart Claude Code. **Restart Claude Code once** when it asks. After that, hooks run through Node and `npx claude-mem doctor` shows the Hook launcher row as `ok`. You can keep Smart App Control on.
+  - A blocked file that does not carry the claude-mem launcher bundle is still left alone.
+  - Expired and revoked image certificates (`0xC0000605`, `0xC0000606`) now count as a block too, alongside `0xC0000428`.
+  - If you set `CLAUDE_MEM_LAUNCHER` to `node` as a workaround on 17.3.4, you can leave it set; hooks keep running through Node.
+  - **Not yet tested on a real machine with Smart App Control enforcing.** The tests simulate the block, including on the Windows CI runner. If you are on Windows 11 with Smart App Control, please tell us on #7060 whether the switch to Node works after updating. See [Windows Smart App Control](https://docs.claude-mem.ai/troubleshooting#windows-smart-app-control-blocks-the-launcher).
+
+## Also in this release
+
+### Fixes
+
+- With `CLAUDE_MEM_REDACT_ENABLED=true`, notes saved through `save_memory` and the Markdown note bridge are now redacted before they are stored, so cloud sync, Chroma, Notion and the other exports only see the cleaned copy. A note too large to scan is refused instead of stored unscanned. With redaction off (the default), notes are stored exactly as before (#7072, thanks @maxmad64bis).
+- OpenCode's native memory search now waits as long as the MCP search tool does, so a slow search falls back to keyword results instead of wrongly saying the worker is offline (#7070, thanks @ajsai47).
+- After a restart, the Chroma backfill now starts with the projects that have the least left to index and keeps three projects going at once, so small projects become searchable by meaning without waiting behind the biggest one. The startup log lists each project's remaining count (#7071, thanks @maxmad64bis).
+- Shared Work state now updates as soon as a prompt, observation, summary or work-state change is saved, or a synced change arrives, even with no Work view open. The periodic sweep stays as a backup (#7069).
+
+### Features
+
+- OpenCode: claude-mem's MCP server is now registered in the form your OpenCode version reads (`mcp.servers` on OpenCode 2, `mcp` on OpenCode 1). A hand-written or custom entry is kept and reported instead of overwritten, duplicate definitions (including in `opencode.jsonc`) are named with their file path, uninstall removes our entry in either form, and a server you disabled stays disabled (#7073, thanks @maxmad64bis).
+
+Thanks to every contributor in this release.
+
 ## [17.3.4] - 2026-12-10
 
 ## Critical fix
