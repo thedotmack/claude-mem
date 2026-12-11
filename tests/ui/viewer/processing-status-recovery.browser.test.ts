@@ -6,7 +6,7 @@ import {
 
 failOnCiWithoutChrome('CI requires Chrome for processing-status recovery tests');
 
-for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
+for (const scenario of ['focus', 'reconnect', 'stale-response', 'push'] as const) {
   (chromeExecutablePath ? it : it.skip)(`viewer reconciles processing status: ${scenario}`, async () => {
     let finish!: (result: any) => void;
     const result = new Promise<any>(resolve => { finish = resolve; });
@@ -14,7 +14,12 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
       import React from 'react';
       import {createRoot} from 'react-dom/client';
       import {useSSE} from './src/ui/viewer/hooks/useSSE';
-      let stream, release, requested=false, settled=false, reads=0;
+      let stream, release, requested=false, settled=false, reads=0, pollTimers=0;
+      const originalInterval=window.setInterval.bind(window);
+      window.setInterval=(fn,ms,...args)=>{
+        if(ms===15000)pollTimers++;
+        return originalInterval(fn,ms,...args);
+      };
       window.EventSource=class { constructor(){stream=this;} close(){} };
       const originalFetch=window.fetch.bind(window);
       window.fetch=async (url,options)=>{
@@ -35,8 +40,21 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
         if(Date.now()>end)throw Error('Status fixture timed out');await new Promise(resolve=>setTimeout(resolve,10));}};
       const current=()=>JSON.parse(document.getElementById('status').textContent);
       const emit=isProcessing=>stream.onmessage({data:JSON.stringify({type:'processing_status',isProcessing})});
+      const initial=push=>stream.onmessage({data:JSON.stringify({type:'initial_load',capabilities:{memorySearch:true,processingStatusPush:push}})});
       async function run(){
-        await wait(()=>stream?.onmessage && requested);
+        await wait(()=>stream?.onmessage);
+        stream.onopen();
+        initial(${JSON.stringify(scenario)}==='push');
+        if(${JSON.stringify(scenario)}==='push'){
+          emit(true);await wait(()=>current().processing===true);
+          window.dispatchEvent(new Event('focus'));
+          document.dispatchEvent(new Event('visibilitychange'));
+          stream.onopen();initial(true);emit(false);
+          await wait(()=>current().processing===false);
+          await originalFetch('/result',{method:'POST',body:JSON.stringify({status:current(),reads,pollTimers})});
+          return;
+        }
+        await wait(()=>requested);
         if(${JSON.stringify(scenario)}==='stale-response'){
           emit(false);release();await wait(()=>settled);
           await new Promise(resolve=>setTimeout(resolve,50));
@@ -44,7 +62,7 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
           await wait(()=>current().processing===false);
           emit(true);await wait(()=>current().processing===true);
           if(${JSON.stringify(scenario)}==='focus')window.dispatchEvent(new Event('focus'));
-          else stream.onopen();
+          else {stream.onopen();initial(false);}
           await wait(()=>reads>1 && current().processing===false);
         }
         await originalFetch('/result',{method:'POST',body:JSON.stringify({status:current(),reads})});
@@ -63,7 +81,10 @@ for (const scenario of ['focus', 'reconnect', 'stale-response'] as const) {
       const actual = await withTimeout(result, 30000, 'Processing-status browser did not finish');
       expect(actual.error).toBeUndefined();
       expect(actual.status).toEqual({ processing: false });
-      if (scenario !== 'stale-response') expect(actual.reads).toBeGreaterThan(1);
+      if (scenario === 'push') {
+        expect(actual.reads).toBe(0);
+        expect(actual.pollTimers).toBe(0);
+      } else if (scenario !== 'stale-response') expect(actual.reads).toBeGreaterThan(1);
     } finally {
       await chrome?.close();
       server.stop(true);

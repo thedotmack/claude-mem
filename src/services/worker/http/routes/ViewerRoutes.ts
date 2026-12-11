@@ -343,9 +343,19 @@ export class ViewerRoutes extends BaseRouteHandler {
         error: error instanceof Error ? error.message : String(error),
       });
     }
+    // A synchronous queue snapshot cannot race a newer mutation frame
+    // across awaits. Advertise push support only after the snapshot succeeds.
+    let queueDepth: number | undefined;
+    try {
+      queueDepth = this.sessionManager.getTotalQueueDepth();
+    } catch (error) {
+      logger.warn('HTTP', 'Failed to read initial processing status', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
     this.sseBroadcaster.sendToClient(res, {
       type: 'initial_load',
-      capabilities: MEMORY_SEARCH_CAPABILITY,
+      capabilities: { ...MEMORY_SEARCH_CAPABILITY, processingStatusPush: queueDepth !== undefined },
       sync,
       projects: projectCatalog.projects,
       sources: projectCatalog.sources,
@@ -353,20 +363,12 @@ export class ViewerRoutes extends BaseRouteHandler {
       timestamp: Date.now()
     });
 
-    void (async () => {
-      try {
-        const isProcessing = await this.sessionManager.isAnySessionProcessing();
-        const queueDepth = await this.sessionManager.getTotalActiveWork();
-        this.sseBroadcaster.sendToClient(res, {
-          type: 'processing_status',
-          isProcessing,
-          queueDepth
-        });
-      } catch (error) {
-        logger.warn('HTTP', 'Failed to broadcast initial processing status', {
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
-    })();
+    if (queueDepth !== undefined) {
+      this.sseBroadcaster.sendToClient(res, {
+        type: 'processing_status',
+        isProcessing: queueDepth > 0,
+        queueDepth
+      });
+    }
   });
 }

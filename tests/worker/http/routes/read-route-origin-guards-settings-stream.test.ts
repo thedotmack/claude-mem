@@ -115,8 +115,7 @@ describe('GET /stream origin guard', () => {
     const routes = new ViewerRoutes(broadcaster, {
       getSessionStore: () => ({ getProjectCatalog: () => ({ projects: ['project'], sources: ['claude-code'], projectsBySource: {} }) }),
     } as unknown as DatabaseManager, {
-      isAnySessionProcessing: async () => false,
-      getTotalActiveWork: async () => 0,
+      getTotalQueueDepth: () => 0,
     } as unknown as SessionManager);
     routes.setupRoutes({
       use() {},

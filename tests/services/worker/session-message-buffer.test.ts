@@ -1,7 +1,7 @@
 import { afterEach, describe, test, expect, jest } from 'bun:test';
 import { SessionMessageBuffer } from '../../../src/services/worker/SessionMessageBuffer.js';
 import type { PendingMessage, PendingMessageWithId } from '../../../src/services/worker-types.js';
-import { LIVE_OBSERVER_MAX_SESSION_MESSAGES, LIVE_OBSERVER_MAX_TOTAL_MESSAGES } from '../../../src/shared/observer-work-policy.js';
+import { LIVE_OBSERVER_MAX_AGE_MS, LIVE_OBSERVER_MAX_SESSION_MESSAGES, LIVE_OBSERVER_MAX_TOTAL_MESSAGES } from '../../../src/shared/observer-work-policy.js';
 
 function obs(toolName: string, toolUseId?: string): PendingMessage {
   return { type: 'observation', tool_name: toolName, tool_input: {}, tool_response: {}, toolUseId };
@@ -364,6 +364,31 @@ describe('SessionMessageBuffer (in-RAM observation buffer)', () => {
       // the one that triggered the prune stay buffered.
       expect(buffer.getPendingCount(1)).toBe(2);
       expect(buffer.getExpiredInputCount()).toBe(1);
+    });
+
+    test('publishes queue expiry at its deadline without a status read', () => {
+      jest.useFakeTimers();
+      const depths: number[] = [];
+      const buffer = new SessionMessageBuffer(() => depths.push(buffer.getTotalDepth()));
+      buffer.enqueue(1, obs('Read'));
+      jest.advanceTimersByTime(LIVE_OBSERVER_MAX_AGE_MS - 1);
+      expect(depths).toEqual([1]);
+      jest.advanceTimersByTime(1);
+      expect(depths).toEqual([1, 0]);
+      expect(buffer.getExpiredInputCount()).toBe(1);
+    });
+
+    test('does not expire claimed inputs and re-arms when they become unclaimed', () => {
+      jest.useFakeTimers();
+      const depths: number[] = [];
+      const buffer = new SessionMessageBuffer(() => depths.push(buffer.getTotalDepth()));
+      buffer.enqueue(1, obs('Read'));
+      buffer.claimNextMatching(1, () => true);
+      jest.advanceTimersByTime(LIVE_OBSERVER_MAX_AGE_MS + 1);
+      expect(buffer.getExpiredInputCount()).toBe(0);
+      buffer.resetClaimed(1);
+      expect(buffer.getExpiredInputCount()).toBe(1);
+      expect(depths.at(-1)).toBe(0);
     });
 
     test('never expires claimed work: an in-flight paid request may finish', () => {
