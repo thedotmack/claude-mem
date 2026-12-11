@@ -53,6 +53,54 @@ export function setupCloudSyncOffer(choice: { branch: SetupBranch; memoryBilling
 }
 
 /**
+ * "Keep Cloud Sync on?": asked when someone whose Cloud Sync is on picks memory on this computer (At Home on the
+ * setup page, or the Claude plan in the terminal). Which AI writes memory and whether it syncs are separate choices,
+ * and memory leaving the machine must never change silently, so the page and the terminal ask in the same words.
+ */
+export const CLOUD_SYNC_KEEP_DECISIONS = ['keep', 'turn-off'] as const;
+export type CloudSyncKeepDecision = (typeof CLOUD_SYNC_KEEP_DECISIONS)[number];
+export const CLOUD_SYNC_KEEP_QUESTION = {
+  title: 'Keep Cloud Sync on?',
+  detail: 'Your memory runs on this computer either way. Cloud Sync copies it to your other machines.',
+} as const;
+export const CLOUD_SYNC_KEEP_LABELS: Record<CloudSyncKeepDecision, string> = {
+  keep: 'Keep syncing',
+  'turn-off': 'Turn off Cloud Sync',
+};
+/** Where Cloud Sync comes from (cloudSyncSource in setup-state.ts says how it is worked out). */
+export const CLOUD_SYNC_SOURCES = ['off', 'settings', 'env'] as const;
+export type CloudSyncSource = (typeof CLOUD_SYNC_SOURCES)[number];
+export function isCloudSyncSource(value: unknown): value is CloudSyncSource {
+  return (CLOUD_SYNC_SOURCES as readonly unknown[]).includes(value);
+}
+
+/**
+ * Printed instead of turning sync off when settings.json cannot: 'kept' and 'turn-off' when environment variables
+ * supply Cloud Sync (cloudSyncSource 'env'); 'worker-env' when the setup page saw sync on but this installer's own
+ * environment and settings do not, so it is most likely set in the worker's environment. One definition per case.
+ */
+export const CLOUD_SYNC_ENV_CASES = ['kept', 'turn-off', 'worker-env'] as const;
+export type CloudSyncEnvCase = (typeof CLOUD_SYNC_ENV_CASES)[number];
+const CLOUD_SYNC_ENV_VARS = 'CLAUDE_MEM_CLOUD_SYNC_TOKEN, CLAUDE_MEM_CLOUD_SYNC_USER_ID, CLAUDE_MEM_CLOUD_SYNC_HUB_URL';
+export const CLOUD_SYNC_ENV_NOTES: Record<CloudSyncEnvCase, string> = {
+  kept: `Cloud Sync stays on; it comes from environment variables (${CLOUD_SYNC_ENV_VARS}). To turn it off, unset them where they are set, then run npx claude-mem restart.`,
+  'turn-off': `Cloud Sync is still on: it comes from environment variables (${CLOUD_SYNC_ENV_VARS}). To turn it off, unset them where they are set, then run npx claude-mem restart.`,
+  'worker-env': `Cloud Sync may still be on: the setup page saw it on, but this installer does not, so it is probably set in the worker's environment (${CLOUD_SYNC_ENV_VARS}). To turn it off, unset them where the worker is started (its shell profile or service definition), then run npx claude-mem restart.`,
+};
+/** `turnOffAsked`: the person chose "Turn off Cloud Sync". */
+export function cloudSyncEnvNote(turnOffAsked: boolean): string {
+  return CLOUD_SYNC_ENV_NOTES[turnOffAsked ? 'turn-off' : 'kept'];
+}
+
+/**
+ * Printed when a run cannot ask (no terminal, an agent shell, an older setup page): sync stays on. `settingsPath` is
+ * the real settings file (USER_SETTINGS_PATH), which CLAUDE_MEM_DATA_DIR can move away from ~/.claude-mem.
+ */
+export function cloudSyncKeptNote(settingsPath: string): string {
+  return `Cloud Sync stays on; turn it off any time by setting CLAUDE_MEM_CLOUD_SYNC_TOKEN to "" in ${settingsPath}, then running npx claude-mem restart.`;
+}
+
+/**
  * What the installer has done with the browser's choice. Phase 8 (checkout) picks up from `go-awaiting-checkout`:
  * the installer holds the started pairing in memory and waits for the checkout request.
  */

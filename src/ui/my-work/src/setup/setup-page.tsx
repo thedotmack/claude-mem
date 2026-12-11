@@ -259,7 +259,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     if (step !== 'workspace') main.current?.querySelector<HTMLElement>('h1')?.focus({ preventScroll: true })
   }, [step])
 
-  const submitChoice = async (branch: SetupChoice['branch'], cloudSyncOffer: SetupFlowState['cloudSyncOffer']): Promise<void> => {
+  const submitChoice = async (branch: SetupChoice['branch'], cloudSyncOffer: SetupFlowState['cloudSyncOffer'], cloudSync?: SetupChoice['cloudSync']): Promise<void> => {
     if (!source || choicePending.current) return
     choicePending.current = true
     choiceEdited.current = true
@@ -279,7 +279,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
         // case, the local choice still succeeds and shows the direct link.
         try { window.open(independentCloudSyncTrialUrl(setupFlowId), '_blank', 'noopener,noreferrer') } catch { /* use the link on checkout */ }
       }
-      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(next === 'checkout' ? { shareWorkView: true } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer))
+      const success = await handOff(() => source.choose({ branch, memoryBilling: 'existing', ...(offer ? { cloudSyncOffer: offer } : {}), ...(next === 'checkout' ? { shareWorkView: true } : {}), ...(cloudSync ? { cloudSync, ...(data.cloudSyncSource ? { cloudSyncSource: data.cloudSyncSource } : {}) } : {}) }, open), 'choice_failed', 'Couldn’t save your storage choice.', () => submitChoice(branch, cloudSyncOffer, cloudSync))
       if (!success) return
       const committed = { branch, branch_confirmed: true }
       setBranchConfirmed(true)
@@ -337,7 +337,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
     await handOff(async () => {
       await source.resume()
       const offer = setupCloudSyncOffer(flow)
-      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}) }, !!offer && !flow.alreadyPro && (offer !== 'cloud_sync_monthly' || source.kind !== 'local'))
+      await source.choose({ branch: flow.branch, memoryBilling: flow.memoryBilling, ...(offer ? { cloudSyncOffer: offer } : {}), ...(data.choice?.shareWorkView ? { shareWorkView: true } : {}), ...(data.choice?.cloudSync ? { cloudSync: data.choice.cloudSync, ...(data.choice.cloudSyncSource ? { cloudSyncSource: data.choice.cloudSyncSource } : {}) } : {}) }, !!offer && !flow.alreadyPro && (offer !== 'cloud_sync_monthly' || source.kind !== 'local'))
     }, 'choice_failed', 'Couldn’t restart setup.')
     setRetryingSetup(false)
   }
@@ -369,7 +369,7 @@ export default function SetupPage({ onComplete }: { onComplete: () => void }) {
       skipped={flow.scanSkipped && !scanComplete} back={savingChoice ? null : back} busy={savingChoice}
       onStartTrial={!flow.alreadyPro && !data.choice ? () => void submitChoice('go', DEFAULT_CLOUD_SYNC_OFFER) : undefined}
       onContinue={() => update({ revealContinued: true }, 'choice')} />,
-    choice: () => <ChoiceScreen branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} saving={savingChoice} back={back} onChoose={(branch, offer) => void submitChoice(branch, offer)} />,
+    choice: () => <ChoiceScreen branch={flow.branch} cloudSyncOffer={flow.cloudSyncOffer} alreadyPro={flow.alreadyPro} cloudSyncOn={data.cloudSyncOn === true} savedCloudSync={data.choice?.cloudSync} saving={savingChoice} back={back} onChoose={(branch, offer, cloudSync) => void submitChoice(branch, offer, cloudSync)} />,
     // A paid checkout reached by Back goes on to Finish Setup without asking for checkout again.
     checkout: () => <CheckoutScreen checkout={data.checkout} cloudSyncOffer={flow.cloudSyncOffer} legacyHosted={flow.memoryBilling === 'hosted'} setupFlowId={setupFlowId} asked={checkoutAsked} installerStopped={installerFailed} back={back}
       onOpen={() => void openCheckout()} onContinue={() => setRequested('finish-setup')} />,

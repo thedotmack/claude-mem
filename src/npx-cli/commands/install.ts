@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as p from '@clack/prompts';
 import { styleText } from 'node:util';
 import { spawnSync } from 'child_process';
@@ -29,6 +30,7 @@ import {
 } from '../install/setup-runtime.js';
 import { formatUsageSummaryLines, readUsageSummary, type UsageSummary } from '../install/usage-summary.js';
 import { parseWebRef } from '../install/web-ref.js';
+import { ACCOUNT_DECISIONS, ACCOUNT_DECISION_LABELS, NON_INTERACTIVE_ACCOUNT_HELP, SWITCH_ACCOUNT_HELP, addInstallTokenOffer, confirmInstallToken, describeInstallerAccount, installTokenConfirmStep, installTokenLinkedHelp, INSTALL_TOKEN_NOT_USED, SIGN_IN_FINISH_MESSAGES, signInPathOf, type InstallTokenConfirmedBy, exchangeInstallToken, parseInstallerAccount, type AccountDecision, type InstallerAccount } from '../install/install-token.js';
 import { playBanner } from '../banner.js';
 import { normalizeRuntimeFlag } from './server-runtime-setup.js';
 import { ErrorSeverity } from '../install/error-taxonomy.js';
@@ -54,6 +56,7 @@ import { isPersistedCmemTupleLocked } from '../../shared/openrouter-endpoint.js'
 import { PRO_TRIAL_LABEL, proTrialUrl } from '../../shared/pro-promo.js';
 import {
   buildAnthropicMaxLocalSettings,
+  CLOUD_SYNC_OFF_SETTINGS,
   buildCmemActivationSettings,
   buildHostObserverSettings,
   buildNonInteractiveOpenRouterSettings,
@@ -63,8 +66,8 @@ import {
 } from '../cmem-memory-credentials.js';
 import { parseTeamBrainTeamRef, type TeamBrainTeamRef } from '../../shared/teambrain.js';
 import { relayedLine } from '../../shared/relayed-text.js';
-import { endSetupSession, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
-import { CLOUD_SYNC_SETUP_CONTRACT, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
+import { cloudSyncSource, cloudSyncTurnOffSource, type CloudSyncSource, endSetupSession, hasHostedObserver, hasProConfiguration, INITIAL_SETUP_STATE, readSetupState, readSetupTelemetryContext, startSetupSession, writeSetupState } from '../../shared/setup-state.js';
+import { CLOUD_SYNC_KEEP_DECISIONS, CLOUD_SYNC_KEEP_LABELS, CLOUD_SYNC_KEEP_QUESTION, CLOUD_SYNC_SETUP_CONTRACT, CLOUD_SYNC_ENV_NOTES, cloudSyncEnvNote, cloudSyncKeptNote, type CloudSyncKeepDecision, PRIVATE_WORK_VIEW_URL, SETUP_DEVICE_CODE_PATTERN, independentCloudSyncTrialUrl, isSetupId, setupCloudSyncOffer, type SetupCloudSyncOffer } from '../../shared/setup-funnel.js';
 import { intentCredentialHeaders, readIntentCredentials } from '../../shared/intent-credentials.js';
 import { restartWorkerToPickUpCloudSync, workerSyncStatus } from '../install/worker-sync-restart.js';
 import { AGENT_BROWSER_SETUP_HINT, createPairingCheckout, runBrowserSetup, settingsChangesNeedingRestart, shouldPrintAgentBrowserSetupHint, shouldUseBrowserSetup, waitForBackgroundWorkToFinish, type BrowserSetupOutcome } from '../install/browser-setup.js';
@@ -1503,6 +1506,98 @@ export function openBrowser(url: string): void {
   }
 }
 
+/** At Home's answer to "Keep Cloud Sync on?" from the setup page; null when the page did not ask (sync off, older page). */
+let browserCloudSyncDecision: CloudSyncKeepDecision | null = null;
+/** Where the setup page saw Cloud Sync coming from when it asked (the worker's cloudSyncSource); older pages send none. */
+let browserCloudSyncSource: CloudSyncSource | undefined;
+
+/** What On The Go does on a machine that may already be set up (onTheGoWithExistingSetup). */
+export const ON_THE_GO_EXISTING_SETUP = ['keep', 'activate-token', 'pair'] as const;
+export type OnTheGoExistingSetup = (typeof ON_THE_GO_EXISTING_SETUP)[number];
+
+/**
+ * On The Go on a machine that may already be set up.
+ * - 'activate-token': this run's install command delivered CMEM Pro memory and no hosted observer was active before
+ *   this run: switch it on, with no checkout. The page sends a Cloud Sync offer with every On The Go choice (the
+ *   'existing' billing default), so the offer alone does not decide this.
+ * - 'pair': the usual checkout, when the person picked a paid Cloud Sync purchase. The page shows one only when it
+ *   reports no existing plan (alreadyPro false); with alreadyPro it shows "Keep your existing plan" and opens no
+ *   checkout, so its offer is only the default.
+ * - 'keep': a hosted observer was active before this run, or an existing plan (alreadyPro) with no token memory.
+ */
+export function onTheGoWithExistingSetup(input: {
+  hostedObserverBeforeRun: boolean;
+  alreadyPro: boolean;
+  tokenMemoryDelivered: boolean;
+  cloudSyncOffer?: SetupCloudSyncOffer;
+}): OnTheGoExistingSetup {
+  if (input.hostedObserverBeforeRun) return 'keep';
+  const pickedPurchase = Boolean(input.cloudSyncOffer) && !input.alreadyPro;
+  if (input.tokenMemoryDelivered && !pickedPurchase) return 'activate-token';
+  return input.alreadyPro ? 'keep' : 'pair';
+}
+/**
+ * This install run saved a sync connection (saveReadyPairing: `--token`, or a sign-in that delivered sync). The
+ * person just chose sync, so "Keep Cloud Sync on?" is not asked again in the same run.
+ */
+let cloudSyncConnectedThisRun = false;
+
+let cloudSyncKeepPrompt: () => Promise<CloudSyncKeepDecision> = async () => {
+  const choice = await p.select<CloudSyncKeepDecision>({
+    message: `${CLOUD_SYNC_KEEP_QUESTION.title} ${CLOUD_SYNC_KEEP_QUESTION.detail}`,
+    options: CLOUD_SYNC_KEEP_DECISIONS.map(value => ({ value, label: CLOUD_SYNC_KEEP_LABELS[value] })),
+    initialValue: 'keep',
+  });
+  // Escaping the question changes nothing: sync stays as it was.
+  return p.isCancel(choice) ? 'keep' : choice;
+};
+let terminalCanAsk = (): boolean => isInteractive;
+/** Tests: the setup page's At Home answer and the Cloud Sync source it saw, as applyChoice records them. */
+export function setBrowserCloudSyncAnswerForTests(decision: CloudSyncKeepDecision | null, source?: CloudSyncSource): void {
+  browserCloudSyncDecision = decision;
+  browserCloudSyncSource = source;
+}
+/** Tests: answer "Keep Cloud Sync on?" as an interactive terminal would. */
+export function setCloudSyncKeepPromptForTests(prompt: () => Promise<CloudSyncKeepDecision>): void {
+  cloudSyncKeepPrompt = prompt;
+  terminalCanAsk = () => true;
+}
+
+/**
+ * Memory now runs on this computer (the Claude plan, or At Home). When Cloud Sync is on, the person decides whether
+ * it stays on: the setup page asked for At Home, an interactive terminal asks here. A run that cannot ask keeps sync
+ * and says how to turn it off. Sync connected earlier in this same run is kept without asking. Turning it off blanks the same sync settings the Claude plan used to clear
+ * (CLOUD_SYNC_OFF_SETTINGS); nothing else changes.
+ */
+async function settleCloudSyncForLocalMemory(options: InstallOptions, settings: Record<string, unknown>): Promise<void> {
+  // The same answer the worker gives the setup page: the file with environment variables on top.
+  const installerSource = cloudSyncSource(settings);
+  const fromPage = options.providerSource === 'browser';
+  // The page asked only because the worker saw sync on: a "turn off" then needs an answer even when this installer
+  // sees none (the worker's own environment may hold it).
+  if (installerSource === 'off' && !(fromPage && browserCloudSyncDecision === 'turn-off')) return;
+  // An answer the page gave is the person's own; otherwise sync connected in this same run is kept without asking.
+  const decision = fromPage
+    ? browserCloudSyncDecision ?? (cloudSyncConnectedThisRun ? 'keep' : null)
+    : cloudSyncConnectedThisRun ? 'keep' : terminalCanAsk() ? await cloudSyncKeepPrompt() : null;
+  // The page's reading of the worker wins when it differs: the worker is the process that syncs.
+  const source = decision === 'turn-off' ? cloudSyncTurnOffSource(installerSource, fromPage ? browserCloudSyncSource : undefined) : installerSource;
+  if (decision === 'turn-off' && source !== 'settings') {
+    // settings.json cannot turn off what an environment sets: say what to change, and never claim it is off.
+    log.warn(CLOUD_SYNC_ENV_NOTES[source === 'env' ? 'turn-off' : 'worker-env']);
+    return;
+  }
+  if (decision === 'turn-off') {
+    if (!mergeSettings(CLOUD_SYNC_OFF_SETTINGS)) {
+      p.cancel('Could not turn off Cloud Sync.');
+      process.exit(1);
+    }
+    log.info('Cloud Sync is off. Memory stays on this computer.');
+    return;
+  }
+  log.info(decision === 'keep' ? 'Cloud Sync stays on.' : source === 'env' ? cloudSyncEnvNote(false) : cloudSyncKeptNote(USER_SETTINGS_PATH));
+}
+
 /** Exported for tests: the provider step of `install` and `update`. */
 export async function promptProvider(
   options: InstallOptions,
@@ -1530,13 +1625,13 @@ export async function promptProvider(
       ANTHROPIC_BASE_URL: '',
       ANTHROPIC_AUTH_TOKEN: '',
     });
-    log.info('Disabled cloud sync and saved local Anthropic Max configuration.');
+    log.info('Saved local Anthropic Max configuration.');
     log.info('Configured claude-mem to use your logged-in Claude SDK account.');
   };
 
   // A provider reused from settings on an update or non-interactive run is already
   // configured. Re-running the claude branch would call useSubscriptionAuth(),
-  // which blanks cloud-sync and the Pro memory key — a persisted Pro config
+  // which blanks the Pro memory key — a persisted Pro config
   // must survive a non-TTY `npx claude-mem update` untouched.
   if (options.providerSource === 'persisted' && options.provider) {
     return options.provider;
@@ -1638,6 +1733,7 @@ export async function promptProvider(
 
   if (selectedProvider === 'claude') {
     useSubscriptionAuth();
+    await settleCloudSyncForLocalMemory(options, persistedSettings);
     return 'claude';
   }
 
@@ -1869,6 +1965,13 @@ export interface InstallerOAuthPairing {
   expiresAt?: number;
   /** Defensive compatibility for a server that returns ready during login. */
   delivered?: TrialReadyResult;
+  /**
+   * Set for a pairing made from `install --token`: cmem.ai bound and approved
+   * it when the token was exchanged, so there is no device code to type.
+   */
+  preApproved?: true;
+  /** The signed-in account, once cmem.ai has said which one (token exchange, or the login poll). */
+  account?: InstallerAccount;
 }
 
 function parseBrowserUrl(value: unknown, expectedPath: string): URL | null {
@@ -1939,7 +2042,17 @@ function withoutEchoedSetupFlowId(url: URL, sentSetupFlowId: string | undefined)
  * Pure parser used by the mock-server contract tests. `sentSetupFlowId` is
  * the `setup_flow_id` this installer put in the start request, if any.
  */
-export function parseInstallerOAuthStartBody(body: unknown, sentSetupFlowId?: string, cloudSyncOffer?: SetupCloudSyncOffer): InstallerOAuthPairing | null {
+export function parseInstallerOAuthStartBody(
+  body: unknown,
+  sentSetupFlowId?: string,
+  cloudSyncOffer?: SetupCloudSyncOffer,
+  /**
+   * `preApproved`: an `install --token` pairing (exchange plus confirm answers), which has no device code.
+   * `answeredAt`: when the answer that carried `expires_in` arrived (default now), so a pairing parsed later (after
+   * the confirm and its question) does not count its expiry from too late.
+   */
+  { preApproved, answeredAt }: { preApproved?: true; answeredAt?: number } = {},
+): InstallerOAuthPairing | null {
   if (!body || typeof body !== 'object') return null;
   const b = body as {
     pairing_id?: unknown;
@@ -1962,8 +2075,7 @@ export function parseInstallerOAuthStartBody(body: unknown, sentSetupFlowId?: st
     || !/^[0-9a-f]{32}$/.test(pairingId)
     || !secret
     || !/^[0-9a-f]{48}$/.test(secret)
-    || !userCode
-    || !SETUP_DEVICE_CODE_PATTERN.test(userCode)
+    || (preApproved ? b.user_code !== undefined : !userCode || !SETUP_DEVICE_CODE_PATTERN.test(userCode))
     || !authorizationUrl
     || !checkoutUrl
   ) return null;
@@ -2005,13 +2117,14 @@ export function parseInstallerOAuthStartBody(body: unknown, sentSetupFlowId?: st
 
   const expiresAt =
     typeof b.expires_in === 'number' && Number.isFinite(b.expires_in) && b.expires_in > 0
-      ? Date.now() + Math.min(b.expires_in * 1000, OAUTH_POLL_BUDGET_MAX_MS)
+      ? (answeredAt ?? Date.now()) + Math.min(b.expires_in * 1000, OAUTH_POLL_BUDGET_MAX_MS)
       : undefined;
 
   return {
     pairingId,
     secret,
-    userCode,
+    userCode: userCode ?? '',
+    ...(preApproved ? { preApproved } : {}),
     authorizationUrl: authorizationUrl.toString(),
     checkoutUrl: checkoutUrl.toString(),
     ...(cloudSyncOffer ? { cloudSyncOffer } : {}),
@@ -2266,9 +2379,10 @@ export function parseTrialReadyBody(body: unknown): TrialReadyResult | null {
 }
 
 export type InstallerPollOutcome =
-  | { kind: 'authenticated'; userId: string }
+  | { kind: 'authenticated'; userId: string; email?: string }
   | { kind: 'pending'; stage: InstallerPollStage }
-  | ({ kind: 'ready' } & TrialReadyResult)
+  /** `email`: the signed-in account, which newer servers name on a ready answer too (after approval). */
+  | ({ kind: 'ready'; email?: string } & TrialReadyResult)
   /** The server refused a TeamBrain join (team full, invite no longer valid, ...): final. */
   | { kind: 'join_failed'; reason: string; message: string | null }
   | { kind: 'gone' }
@@ -2304,6 +2418,7 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise
       status?: unknown;
       stage?: unknown;
       user_id?: unknown;
+      email?: unknown;
       reason?: unknown;
       error?: unknown;
     };
@@ -2325,13 +2440,15 @@ async function pollInstallerPairingOnce(pairing: InstallerOAuthPairing): Promise
           : 'awaiting_login';
       return { kind: 'pending', stage };
     }
+    // Newer servers also name the verified email, so the installer can say who signed in before it saves anything.
+    const email = response.ok ? nonEmptyTrimmedString(body.email) : null;
     if (response.ok && body.status === 'authenticated') {
       const userId = nonEmptyTrimmedString(body.user_id);
-      return userId ? { kind: 'authenticated', userId } : { kind: 'unreachable' };
+      return userId ? { kind: 'authenticated', userId, ...(email ? { email } : {}) } : { kind: 'unreachable' };
     }
     if (response.ok) {
       const ready = parseTrialReadyBody(body);
-      return ready ? { kind: 'ready', ...ready } : { kind: 'unreachable' };
+      return ready ? { kind: 'ready', ...ready, ...(email ? { email } : {}) } : { kind: 'unreachable' };
     }
     return { kind: 'unreachable' };
   } catch {
@@ -2352,6 +2469,9 @@ function sleepUnlessCancelled(ms: number, isCancelled: () => boolean): Promise<v
     }, 250);
   });
 }
+
+/** True when the last waitForInstallerPairing ended on Ctrl-C, so a caller can tell a cancel from a failure. */
+let lastPairingWaitCancelled = false;
 
 export async function waitForInstallerPairing(
   pairing: InstallerOAuthPairing,
@@ -2376,21 +2496,25 @@ export async function waitForInstallerPairing(
   const stageMessages: Record<InstallerPollStage, string> = {
     awaiting_login: phase === 'teambrain_join'
       ? 'Waiting for you to sign in in the browser…'
-      : 'Waiting for OAuth login in the browser…',
+      : pairing.preApproved ? 'Connecting your account…' : 'Waiting for OAuth login in the browser…',
     awaiting_checkout: phase === 'login'
-      ? 'Waiting for the browser to finish signing you in…'
+      ? pairing.preApproved ? 'Connecting your account…' : 'Waiting for the browser to finish signing you in…'
       : phase === 'teambrain_join'
         ? 'Waiting for the browser to finish joining the team…'
         : pairing.cloudSyncOffer ? 'Waiting for Cloud Sync setup in the browser…' : 'Waiting for CMEM Pro setup in the browser…',
-    // A join's invite is redeemed at device approval, on a page that names the team.
-    awaiting_approval: phase === 'teambrain_join'
-      ? `Approve this device on the page (code ${pairing.userCode}) to join the team…`
-      : `Enter code ${pairing.userCode} in the browser to approve this device…`,
+    // A join's invite is redeemed at device approval, on a page that names the team. A pre-approved (install token)
+    // pairing has no code to enter: cmem.ai approved it when the account was confirmed.
+    awaiting_approval: pairing.preApproved
+      ? 'Finishing the connection to your account…'
+      : phase === 'teambrain_join'
+        ? `Approve this device on the page (code ${pairing.userCode}) to join the team…`
+        : `Enter code ${pairing.userCode} in the browser to approve this device…`,
   };
   let stage: InstallerPollStage = phase === 'enrollment' ? 'awaiting_checkout' : 'awaiting_login';
   log.info(stageMessages[stage]);
 
   let cancelled = false;
+  lastPairingWaitCancelled = false;
   const onStdinData = (chunk: Buffer | string): void => {
     if (typeof chunk === 'string' ? chunk.includes('\x03') : chunk.includes(0x03)) cancelled = true;
   };
@@ -2456,9 +2580,10 @@ export async function waitForInstallerPairing(
         duration_ms: Date.now() - startedAt,
       });
     }
-    log.error(`Browser authorization timed out. ${rerun}.`);
+    log.error(`${SIGN_IN_FINISH_MESSAGES[signInPathOf(pairing)].timedOut}. ${rerun}.`);
     return null;
   } finally {
+    lastPairingWaitCancelled = cancelled;
     process.off('SIGINT', onSigint);
     if (useRawInput) {
       process.stdin.off('data', onStdinData);
@@ -2487,38 +2612,63 @@ function readyForPairing(pairing: InstallerOAuthPairing, ready: TrialReadyResult
  * Apply the new Work View choice only after the owner has approved this device.
  * The hub's independent work_state capability still gates every reserved record.
  */
-function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResult): boolean {
+function saveReadyPairing(pairing: InstallerOAuthPairing, result: TrialReadyResult, { syncOnly = false }: { syncOnly?: boolean } = {}): boolean {
+  // `syncOnly`: the token sign-in, before anything is chosen. The memory key stays in memory (pairing.delivered) and
+  // is written only when CMEM Pro or On The Go is chosen (completeCmemTrialPairing); At Home and Cloud Sync never write it.
+  const saved = mergeSettings(buildTrialReadySettings(syncOnly ? { ...result, memory: null } : result), USER_SETTINGS_PATH, workViewChoice(pairing, result));
+  if (saved) cloudSyncConnectedThisRun = true;
+  return saved;
+}
+
+/** The Work View setting the pairing's choice writes alongside a ready delivery (saveReadyPairing's mutator). */
+function workViewChoice(pairing: InstallerOAuthPairing, result: TrialReadyResult): (target: Record<string, unknown>) => void {
   // Callers pass readyForPairing's result, so on a Cloud-only pairing this is a sync connection with no hosted
   // memory key: Cloud Sync itself, or a Pro, trial or TeamBrain seat plan that includes it.
   const selectedWorkView = pairing.cloudSyncOffer && pairing.shareWorkView && !result.memory
     && (result.plan === 'cloud_sync' || result.plan === 'pro' || result.plan === 'trial' || result.plan === 'teambrain_seat');
   const canonicalHub = result.hubUrl.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL;
   const configuredHub = process.env.CLAUDE_MEM_CLOUD_SYNC_HUB_URL;
-  return mergeSettings(buildTrialReadySettings(result), USER_SETTINGS_PATH, target => {
+  return target => {
     if (selectedWorkView && canonicalHub && (configuredHub === undefined || configuredHub.replace(/\/+$/, '') === CANONICAL_CLOUD_SYNC_HUB_URL)
       && process.env.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined
       && (target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === undefined || target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE === '')) {
       target.CLAUDE_MEM_WORK_VIEW_SHARED_STATE = 'true';
     }
-  });
+  };
 }
 
-/** Required account step. OAuth completes before provider choice and never chooses a paid provider. */
+/**
+ * Required account step. OAuth completes before provider choice and never chooses a paid provider.
+ *
+ * `confirmAccount` asks about the account the poll named, before anything is saved: an account that already has
+ * sync answers 'ready' with its credentials, and those are written only after a yes. A no returns false with nothing
+ * saved (the caller's callback knows it said no). The token path asked before its confirm step and passes none.
+ * An answer with no readable email asks nothing.
+ */
 export async function completeInstallerOAuthLogin(
   pairing: InstallerOAuthPairing,
   version: string,
+  confirmAccount?: (account: InstallerAccount) => Promise<boolean>,
+  /** The token path: save only the sync part of a ready delivery (saveReadyPairing's `syncOnly`). */
+  { syncOnly = false }: { syncOnly?: boolean } = {},
 ): Promise<boolean> {
   const result = await waitForInstallerPairing(pairing, 'login', version);
-  if (!result) return false;
+  if (!result || (result.kind !== 'authenticated' && result.kind !== 'ready')) return false;
+  if (!pairing.account) {
+    const account = parseInstallerAccount({ email: result.email });
+    if (account) pairing.account = account;
+  }
+  if (confirmAccount && pairing.account && !await confirmAccount(pairing.account)) return false;
   if (result.kind === 'ready') {
     const accepted = readyForPairing(pairing, result);
     if (!accepted) return false;
-    if (!saveReadyPairing(pairing, accepted)) return false;
+    if (!saveReadyPairing(pairing, accepted, { syncOnly })) return false;
     pairing.delivered = accepted;
   }
-  log.success('OAuth login complete.');
-  await captureCliEvent('installer_oauth_completed', { version });
-  return result.kind === 'authenticated' || result.kind === 'ready';
+  log.success(SIGN_IN_FINISH_MESSAGES[signInPathOf(pairing)].connected);
+  // cmem.ai already captured installer_token_confirmed for an install-command pairing; no OAuth ran here.
+  if (!pairing.preApproved) await captureCliEvent('installer_oauth_completed', { version });
+  return true;
 }
 
 /**
@@ -2555,7 +2705,18 @@ export async function waitForReturnToOpenBrowser(message: string): Promise<void>
   });
 }
 
-async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAuthPairing | null> {
+/**
+ * The sign-in the install needs. null: it could not finish (the reason is already printed). 'cancelled': the person
+ * said no to the account the browser signed in; the caller stops the install with status 0 (exitCancelledSignIn).
+ */
+async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAuthPairing | null | 'cancelled'> {
+  // `install --token` already signed in up front (connectWithInstallToken): use that pairing once, unless it expired.
+  const tokenPairing = heldInstallTokenPairing();
+  if (tokenPairing) {
+    installTokenPairing = null;
+    return tokenPairing;
+  }
+  noteInstallTokenAccountBeforeBrowserSignIn();
   const spinner = isInteractive ? p.spinner() : null;
   spinner?.start('Starting secure OAuth login…');
   const pairing = await startInstallerOAuthPairing();
@@ -2582,8 +2743,330 @@ async function requireInstallerOAuthLogin(version: string): Promise<InstallerOAu
   openBrowser(pairing.authorizationUrl);
   await captureCliEvent('installer_oauth_started', { version });
 
-  const completed = await completeInstallerOAuthLogin(pairing, version);
+  // The browser may already have been signed in to another account. Say which
+  // one it was before anything is connected to it (or saved from it).
+  let declined = false;
+  const completed = await completeInstallerOAuthLogin(pairing, version, async (account) => {
+    declined = await confirmInstallerAccount(account, false) !== 'connect';
+    return !declined;
+  });
+  if (declined) {
+    log.info(SWITCH_ACCOUNT_HELP.browser);
+    return 'cancelled';
+  }
   return completed ? pairing : null;
+}
+
+/** The person said no to the signed-in account: stop with status 0, not as a failure. */
+function exitCancelledSignIn(): never {
+  if (isInteractive) p.cancel('Installation cancelled.');
+  else console.log('Installation cancelled.');
+  process.exit(0);
+}
+
+/** Overridable in tests; the interactive question otherwise. */
+let accountDecisionPrompt: (account: InstallerAccount, canSwitch: boolean) => Promise<AccountDecision> = async (account, canSwitch) => {
+  const choice = await p.select<AccountDecision>({
+    message: `Connect claude-mem as ${describeInstallerAccount(account)}?`,
+    options: ACCOUNT_DECISIONS.filter(value => canSwitch || value !== 'switch')
+      .map(value => ({ value, label: ACCOUNT_DECISION_LABELS[value] })),
+    initialValue: 'connect',
+  });
+  return p.isCancel(choice) ? 'cancel' : choice;
+};
+export function setAccountDecisionPromptForTests(prompt: typeof accountDecisionPrompt): void {
+  accountDecisionPrompt = prompt;
+}
+
+/**
+ * Shows which account the install is about to connect, and in a terminal asks
+ * to go on. A non-interactive run cannot ask, so it only says it. `canSwitch`
+ * offers the browser sign-in instead (the token path, where nothing has been
+ * signed in through the browser yet).
+ */
+async function confirmInstallerAccount(account: InstallerAccount, canSwitch: boolean): Promise<AccountDecision> {
+  if (!isInteractive) {
+    log.info(`Connecting as ${describeInstallerAccount(account)}.`);
+    return 'connect';
+  }
+  return accountDecisionPrompt(account, canSwitch);
+}
+
+/** The pairing `install --token` made up front, handed once to the next sign-in step. */
+let installTokenPairing: InstallerOAuthPairing | null = null;
+/** The account this run's `install --token` connected, kept after its pairing is used or dropped. */
+let installTokenAccount: InstallerAccount | null = null;
+
+/**
+ * Before a browser sign-in in a run whose install command already connected this computer: say which account that
+ * was, since the browser must sign in with that same one (cmem.ai refuses another account for a linked install).
+ */
+function noteInstallTokenAccountBeforeBrowserSignIn(): void {
+  if (installTokenAccount) log.warn(installTokenLinkedHelp(describeInstallerAccount(installTokenAccount)));
+}
+
+/** Why On The Go could not switch on the CMEM Pro memory the install command delivered; the existing setup stays. */
+export const ON_THE_GO_TOKEN_FAILURE_KINDS = ['expired', 'not-delivered', 'not-saved'] as const;
+export type OnTheGoTokenFailure = (typeof ON_THE_GO_TOKEN_FAILURE_KINDS)[number];
+export const ON_THE_GO_TOKEN_FAILURES: Record<OnTheGoTokenFailure, string> = {
+  expired: 'On The Go: the install command\'s connection expired before CMEM Pro memory could be switched on. Your existing setup is unchanged; run the install command again from https://cmem.ai/connect.',
+  'not-delivered': 'On The Go: cmem.ai did not deliver CMEM Pro memory for this computer. Your existing setup is unchanged; run npx claude-mem install again to retry.',
+  'not-saved': 'On The Go: CMEM Pro memory could not be saved on this computer. Your existing setup is unchanged; run npx claude-mem install again to retry.',
+};
+
+/** What a non-interactive `install --token` with no `--provider` does with the account the token connected. */
+export const TOKEN_DEFAULT_PROVIDER_CASES = ['pro-memory', 'own-plan'] as const;
+export type TokenDefaultProviderCase = (typeof TOKEN_DEFAULT_PROVIDER_CASES)[number];
+export const TOKEN_DEFAULT_PROVIDER_NOTES: Record<TokenDefaultProviderCase, (account: string) => string> = {
+  'pro-memory': (account) => `${account} has CMEM Pro memory: using it (no --provider was given).`,
+  'own-plan': (account) => `Connected ${account}. Memory runs on your own Anthropic plan; pass --provider <name>, or run the install in a terminal, to pick another.`,
+};
+
+/**
+ * A non-interactive `install --token` with no `--provider` defaults to claude before the token step runs. When the
+ * held token pairing delivered CMEM Pro memory, that default would drop it: switch to cmem instead, the way On The Go
+ * applies it (promptProvider's cmem branch writes the memory key from the held pairing). A free account keeps the
+ * default, with one line naming the account and how to pick a provider.
+ */
+export function applyInstallTokenToDefaultProvider(options: InstallOptions): void {
+  if (options.providerSource !== 'default' || options.provider !== 'claude' || !installTokenAccount) return;
+  const account = describeInstallerAccount(installTokenAccount);
+  if (heldInstallTokenPairing()?.delivered?.memory) {
+    // The prompt-only 'cmem' sentinel, as index.ts sets it for grok-bot: promptProvider's cmem branch maps it to the
+    // CMEM observer settings, and it never reaches settings.json.
+    options.provider = 'cmem' as InstallOptions['provider'];
+    log.info(TOKEN_DEFAULT_PROVIDER_NOTES['pro-memory'](account));
+    return;
+  }
+  log.info(TOKEN_DEFAULT_PROVIDER_NOTES['own-plan'](account));
+}
+
+/** A held token pairing this close to its expiry is not handed out: the sign-in after it needs time to finish. */
+const INSTALL_TOKEN_PAIRING_MARGIN_MS = 60_000;
+
+/**
+ * The held token pairing, or null once it has expired (it is dropped then, and the caller starts a fresh pairing).
+ * A pairing that already delivered its account's connection needs no more polling, so its expiry does not matter.
+ */
+function heldInstallTokenPairing(): InstallerOAuthPairing | null {
+  const pairing = installTokenPairing;
+  if (pairing && !pairing.delivered && pairing.expiresAt !== undefined
+    && Date.now() >= pairing.expiresAt - INSTALL_TOKEN_PAIRING_MARGIN_MS) {
+    installTokenPairing = null;
+    return null;
+  }
+  return pairing;
+}
+
+/**
+ * The token pairing for an On The Go sign-in, once, so a token install never starts a second browser sign-in. It
+ * serves as it is when the token already delivered the account's sync (or Pro) connection, or when it carries the
+ * offer asked for (none for the CMEM Pro checkout). A free account's pairing has no offer yet (the exchange runs
+ * before the setup page picks one), so a Cloud Sync offer is added to it on cmem.ai first (POST
+ * /api/installer/token/offer), and its new checkout URL is checked like a sign-in start's. Null when none is held, it
+ * expired, or the offer could not be added: the caller then starts a fresh pairing.
+ */
+async function takeInstallTokenPairing(cloudSyncOffer?: SetupCloudSyncOffer): Promise<InstallerOAuthPairing | null> {
+  const pairing = heldInstallTokenPairing();
+  if (!pairing) return null;
+  // Every way out that does not use it drops it too: it is handed out once, and never half-used later.
+  const drop = (): null => {
+    installTokenPairing = null;
+    return null;
+  };
+  if (!pairing.delivered && pairing.cloudSyncOffer !== cloudSyncOffer) {
+    // An offer can be added once, never changed or taken away.
+    if (!cloudSyncOffer || pairing.cloudSyncOffer) return drop();
+    const sentSetupFlowId = installTokenSetupFlowId();
+    let headers: Record<string, string>;
+    try {
+      headers = intentCredentialHeaders(readIntentCredentials());
+    } catch {
+      return drop();
+    }
+    const added = await addInstallTokenOffer({
+      pairingId: pairing.pairingId,
+      secret: pairing.secret,
+      offer: cloudSyncOffer,
+      contract: CLOUD_SYNC_SETUP_CONTRACT,
+      ...(sentSetupFlowId ? { setupFlowId: sentSetupFlowId } : {}),
+      headers,
+    });
+    const withOffer = added.ok ? parseInstallerOAuthStartBody({
+      pairing_id: pairing.pairingId,
+      secret: pairing.secret,
+      authorization_url: pairing.authorizationUrl,
+      checkout_url: added.body.checkout_url,
+      cloud_sync_offer: added.body.cloud_sync_offer,
+      cloud_sync_contract: added.body.cloud_sync_contract,
+    }, sentSetupFlowId, cloudSyncOffer, { preApproved: true }) : null;
+    if (!withOffer) {
+      log.warn(`${added.ok ? 'cmem.ai sent an answer this installer does not understand.' : added.message} Cloud Sync starts its own sign-in.`);
+      return drop();
+    }
+    pairing.checkoutUrl = withOffer.checkoutUrl;
+  }
+  installTokenPairing = null;
+  // A Pro account that picks Cloud Sync keeps sync and drops the hosted observer, as a browser pairing does.
+  if (cloudSyncOffer) pairing.cloudSyncOffer = cloudSyncOffer;
+  return pairing;
+}
+
+/**
+ * The setup id made before the token step when this run goes on to browser setup: the exchange sends it (under
+ * consent) and startSetupSession later reuses it, so the funnel, the exchange, the confirm and the offer share one id.
+ */
+let preparedSetupFlowId: string | undefined;
+export function prepareInstallTokenSetupFlowId(): string {
+  preparedSetupFlowId ??= randomUUID();
+  return preparedSetupFlowId;
+}
+
+/** The setup id the token exchange actually sent, stored then and reused for the confirm and the offer. */
+let installTokenSentSetupFlowId: string | undefined;
+
+/** The setup id the token exchange sent (under consent), so an echo of it is recognised on every answer. */
+function installTokenSetupFlowId(): string | undefined {
+  return installTokenSentSetupFlowId;
+}
+
+/**
+ * The sign-in start's install facts: install state, usage summary, and the setup id under consent. The exchange gets
+ * only the setup id; cmem.ai records the install facts at the confirm, so an unconfirmed pairing is not a bound install.
+ */
+function installTokenExchangeFields(): Record<string, unknown> {
+  // TODO: send install_id from installIdForSignIn() (src/services/telemetry/consent.ts, PR #6920) once that lands.
+  const { webRef: _webRef, ...installFacts } = signupContext;
+  const setupFlowId = preparedSetupFlowId ?? readSetupTelemetryContext()?.setup_flow_id;
+  const { source: _source, device_name: _deviceName, ...fields } = buildInstallerOAuthStartBody('npx-installer-token', hostname(), {
+    ...installFacts,
+    ...(isSetupId(setupFlowId) && resolveTelemetryConsent(process.env, loadTelemetryConfig()) ? { setupFlowId } : {}),
+  });
+  return fields;
+}
+
+export const INSTALL_TOKEN_OUTCOMES = ['connected', 'browser', 'cancelled', 'refused'] as const;
+export type InstallTokenOutcome = (typeof INSTALL_TOKEN_OUTCOMES)[number];
+
+/**
+ * `npx claude-mem install --token <token>`: trade the one-time token for a
+ * pairing that is not yet approved, show the account, and only after a yes
+ * (said, not asked, in an agent shell) confirm it on cmem.ai, which approves
+ * it. The sign-in then finishes with no browser and no device code. An account
+ * that already has sync gets its credentials here (saved exactly as a browser
+ * sign-in's ready delivery is); nothing is delivered before the confirm.
+ *
+ * 'browser': the token could not be used, or the person wants another account;
+ * the install goes on and signs in through the browser wherever it would have.
+ * 'cancelled': the person stopped the install. 'refused': a run that cannot ask
+ * had no matching `--account`; nothing was connected and the install stops with status 1.
+ */
+export async function connectWithInstallToken(
+  token: string,
+  version: string,
+  /** `--account`: the account the command is for. Required (and checked) when the run cannot ask. */
+  account?: string,
+): Promise<InstallTokenOutcome> {
+  const spinner = isInteractive ? p.spinner() : null;
+  spinner?.start('Connecting with your install command…');
+  let headers: Record<string, string>;
+  try {
+    headers = intentCredentialHeaders(readIntentCredentials());
+  } catch (error: unknown) {
+    spinner?.stop(styleText('red', 'Could not use the install command.'));
+    log.warn(`${error instanceof Error ? error.message : String(error)} ${INSTALL_TOKEN_NOT_USED}`);
+    return 'browser';
+  }
+  const { install_state: installState, usage_summary: usageSummary, ...fields } = installTokenExchangeFields();
+  installTokenSentSetupFlowId = typeof fields.setup_flow_id === 'string' ? fields.setup_flow_id : undefined;
+  const exchanged = await exchangeInstallToken({ token, deviceName: hostname(), headers, fields });
+  // The pairing's expiry counts from the exchange's answer, not from after the confirm and its question.
+  const exchangedAt = Date.now();
+  if (!exchanged.ok) {
+    spinner?.stop(styleText('red', 'Could not use the install command.'));
+    log.warn(`${exchanged.message} ${INSTALL_TOKEN_NOT_USED}`);
+    return 'browser';
+  }
+  // The exchange hands out the pairing's id and secret only: the browser links come with the confirm.
+  const pairingId = typeof exchanged.body.pairing_id === 'string' && /^[0-9a-f]{32}$/.test(exchanged.body.pairing_id) ? exchanged.body.pairing_id : null;
+  const secret = typeof exchanged.body.secret === 'string' && /^[0-9a-f]{48}$/.test(exchanged.body.secret) ? exchanged.body.secret : null;
+  if (!pairingId || !secret) {
+    spinner?.stop(styleText('red', 'Could not use the install command.'));
+    log.warn(`cmem.ai sent an answer this installer does not understand. ${INSTALL_TOKEN_NOT_USED}`);
+    return 'browser';
+  }
+  spinner?.stop('Install command accepted.');
+
+  // The exchange connected nothing: cmem.ai approves the pairing only after the person running the command confirms
+  // the account it named, so a command copied from someone else's account cannot quietly link this computer to it.
+  // In a terminal they are asked (a matching --account skips the question). A run that cannot ask (an agent shell)
+  // connects only with an --account that matches; otherwise it names the account and stops. With no account to
+  // show, nothing is confirmed.
+  const shown = describeInstallerAccount(exchanged.account);
+  if (!exchanged.account.email || !shown) {
+    log.warn(`cmem.ai did not say which account this install command is for, so nothing was connected. ${INSTALL_TOKEN_NOT_USED}`);
+    return 'browser';
+  }
+  let confirmedBy: InstallTokenConfirmedBy;
+  const step = installTokenConfirmStep(account, exchanged.account, isInteractive);
+  if (step === 'flag') {
+    log.info(`Connecting as ${shown} (--account matches).`);
+    confirmedBy = 'flag';
+  } else if (step !== 'ask') {
+    log.error(NON_INTERACTIVE_ACCOUNT_HELP[step](shown, exchanged.account.email));
+    return 'refused';
+  } else {
+    if (account?.trim()) log.warn(`--account does not match: this install command is for ${shown}.`);
+    const decision = await confirmInstallerAccount(exchanged.account, true);
+    if (decision === 'cancel') {
+      log.info(SWITCH_ACCOUNT_HELP.token);
+      return 'cancelled';
+    }
+    if (decision === 'switch') {
+      log.info('Nothing was connected. If your memory provider needs an account, you will sign in through the browser; pick the account you want there.');
+      return 'browser';
+    }
+    confirmedBy = 'interactive';
+  }
+  const setupFlowId = installTokenSetupFlowId();
+  const confirmed = await confirmInstallToken({
+    pairingId,
+    secret,
+    confirmedBy,
+    fields: { ...(installState !== undefined ? { install_state: installState } : {}), ...(usageSummary !== undefined ? { usage_summary: usageSummary } : {}) },
+    ...(confirmedBy === 'flag' && account ? { account: account.trim() } : {}),
+    ...(setupFlowId ? { setupFlowId } : {}),
+    headers,
+  });
+  if (!confirmed.ok) {
+    log.warn(`${confirmed.message} ${INSTALL_TOKEN_NOT_USED}`);
+    return 'browser';
+  }
+  // The pairing as a browser sign-in's: the exchange's id, secret and expiry, the confirm's links. cmem.ai may echo
+  // the setup id it was sent on its URLs; recognise it, as startInstallerOAuthPairing does. Approved by the confirm,
+  // so there is no device code to type.
+  const pairing = parseInstallerOAuthStartBody({
+    ...exchanged.body,
+    authorization_url: confirmed.body.authorization_url,
+    checkout_url: confirmed.body.checkout_url,
+    cloud_sync_offer: confirmed.body.cloud_sync_offer,
+    cloud_sync_contract: confirmed.body.cloud_sync_contract,
+  }, installTokenSentSetupFlowId, undefined, { preApproved: true, answeredAt: exchangedAt });
+  if (!pairing) {
+    log.warn(`cmem.ai sent an answer this installer does not understand. ${INSTALL_TOKEN_NOT_USED}`);
+    return 'browser';
+  }
+  pairing.account = exchanged.account;
+  // Only the sync part is saved now; a Pro or trial memory key waits for the CMEM Pro or On The Go choice.
+  if (!await completeInstallerOAuthLogin(pairing, version, undefined, { syncOnly: true })) return lastPairingWaitCancelled ? 'cancelled' : 'browser';
+  // Only once connected: a run whose token step failed names no "already linked" account before a browser sign-in.
+  installTokenAccount = exchanged.account;
+  // No provider changes here. A Pro (or trial) account's hosted observer is written and switched on only when the
+  // setup choice is CMEM Pro or On The Go (completeCmemTrialPairing and its callers); Cloud Sync and At Home keep the
+  // provider and never write the memory key. The sync connection stays whichever provider the rest of the install picks.
+  if (pairing.delivered) log.success(`Connected as ${shown}.`);
+  installTokenPairing = pairing;
+  return 'connected';
 }
 
 export function noteDeviceCode(
@@ -2621,10 +3104,23 @@ export async function completeCmemTrialPairing(
    */
   { opened = false, superseded }: { opened?: boolean; superseded?: () => Promise<boolean> } = {},
 ): Promise<TrialReadyResult | null> {
-  if (pairing.delivered) return readyForPairing(pairing, pairing.delivered);
+  if (pairing.delivered) {
+    // Delivered at the token sign-in, before the setup page chose Cloud Sync and Work View: apply that choice now.
+    // The sign-in saved only the sync part; CMEM Pro (or On The Go) is chosen now, so its memory key is written now.
+    const accepted = readyForPairing(pairing, pairing.delivered);
+    if (accepted?.memory && !mergeSettings(buildTrialReadySettings(accepted), USER_SETTINGS_PATH, workViewChoice(pairing, accepted))) {
+      log.error('Could not save the one-time CMEM Pro credentials.');
+      return null;
+    }
+    if (accepted && !accepted.memory && pairing.shareWorkView && !mergeSettings({}, USER_SETTINGS_PATH, workViewChoice(pairing, accepted))) {
+      log.warn('Could not save the Work View setting. Turn it on from My Work.');
+    }
+    return accepted;
+  }
 
   if (!opened) {
-    noteDeviceCode(pairing);
+    // A token pairing was approved when it was made: there is no code to type.
+    if (!pairing.preApproved) noteDeviceCode(pairing);
     // Deliberately NO return-wait here, unlike the login hand-off.
     //
     // A second wait at this point stalled the install: stdin has already been
@@ -2868,6 +3364,10 @@ export function providerNeedsAccount(provider: InstallOptions['provider']): bool
 export interface InstallOptions {
   /** Agent shells can open human setup now, or leave it pending for the first GUI visit. */
   setup?: SetupMode;
+  /** `--token`: the one-time install token from cmem.ai/connect, already checked by parseInstallToken (install/install-token.ts). */
+  installToken?: string;
+  /** `--account`: the account the --token command is for (an agent shell connects only when it matches). */
+  installAccount?: string;
   /** Internal command purpose: updates keep configured choices and ask only for missing requirements. */
   update?: boolean;
   ide?: string;
@@ -3144,6 +3644,7 @@ async function completeUpdateProviderSetup(options: InstallOptions, version: str
   log.info(`The configured ${options.provider} provider needs its missing API key to finish setup.`);
   if (missing.cmemGateway) {
     const pairing = await requireInstallerOAuthLogin(version);
+    if (pairing === 'cancelled') exitCancelledSignIn();
     const enrollment = pairing && await completeCmemTrialPairing(pairing, version);
     if (!enrollment || !enrollment.memory || !activateBrowserEnrollment(enrollment)) {
       throw new Error('CMEM Pro credentials are still missing. Run npx claude-mem install to finish account setup.');
@@ -3179,7 +3680,8 @@ export function validateNonInteractiveProvider(
     //
     // A persisted provider wins: `npx claude-mem update` calls this path with no
     // options, and defaulting an existing Pro (openrouter) config to claude would
-    // run useSubscriptionAuth() and wipe cloud sync. A persisted personal
+    // run useSubscriptionAuth(), which blanks the Pro memory key. Cloud Sync is
+    // kept either way: it is asked about separately. A persisted personal
     // provider still needs a non-empty key, or the install would report success
     // with a worker that cannot talk to its provider. Unlike the explicit-flag
     // check below, a cmem gateway URL is accepted here: a persisted Pro config
@@ -3359,7 +3861,15 @@ function readSettingsSnapshot(): string {
  * earlier hosted-intent installation identity. The checkout that completes it is the
  * funnel's next step (completeCmemTrialPairing, funnel Phase 8).
  */
-async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudSyncOffer, shareWorkView?: true): Promise<InstallerOAuthPairing> {
+/** Exported for tests. */
+export async function startOnTheGoPairing(version: string, cloudSyncOffer?: SetupCloudSyncOffer, shareWorkView?: true): Promise<InstallerOAuthPairing> {
+  // `install --token` already signed in: use that pairing rather than a second browser sign-in when it can serve.
+  const tokenPairing = await takeInstallTokenPairing(cloudSyncOffer);
+  if (tokenPairing) {
+    tokenPairing.shareWorkView = shareWorkView;
+    return tokenPairing;
+  }
+  noteInstallTokenAccountBeforeBrowserSignIn();
   const spinner = isInteractive ? p.spinner() : null;
   const product = cloudSyncOffer ? 'Cloud Sync' : 'CMEM Pro';
   spinner?.start(`Starting ${product} sign-in…`);
@@ -3469,7 +3979,10 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     }
   }
   const resumeSetup = options.setup === 'resume';
+  // A --token run is not deferred by default: deferring returns before the sign-in the token made is used, and a later
+  // resumed run would have to sign in again.
   const defaultDeferredSetup = !isInteractive && !options.update && !options.provider && !options.ide && !options.noAutoStart
+    && !options.installToken
     && (!options.runtime || options.runtime === 'worker') && !isInstallRunByAutoUpdate();
   const deferSetup = options.setup === 'defer' || (!options.setup && defaultDeferredSetup);
   if (!deferSetup && options.setup !== 'browser' && !resumeSetup) validateNonInteractiveProvider(options, summary);
@@ -3508,8 +4021,9 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   }
   log.info(segments.join(` ${dot} `));
 
-  // Numbers-only local usage summary for the sign-in start request (and the
-  // block below). Read before the worker is restarted; any failure omits it.
+  // Numbers-only local usage summary for the sign-in start request, the token
+  // exchange and the block below. Read before the worker is restarted; any
+  // failure omits it.
   const usageSummary = await readUsageSummary({ dbPath: resolveDbPath(), bunPath: getBunPath() })
     .catch(() => null);
   setInstallerSignupContext({ installState: alreadyInstalled ? 'update' : 'fresh', usageSummary, webRef: options.webRef });
@@ -3556,6 +4070,29 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
         process.exit(0);
       }
     }
+  }
+
+  // An unknown --ide stops the run below; check it now so the token is not spent first.
+  if (options.installToken && options.ide && !detectInstalledIDEs().some((i) => i.id === canonicalIntegrationId(options.ide!))) {
+    log.error(`Unknown agent for --ide: ${options.ide}`);
+    process.exit(1);
+  }
+  // `--token`: sign in from the one-time command after the intro and every check
+  // that can still stop the run (provider validation, --ide, the overwrite
+  // question), so a stopped run never spends the token. It still comes before
+  // any provider or setup decision, so an account that already has sync
+  // arrives configured and the steps below see it as an existing account. It
+  // changes no provider: that waits for the setup choice.
+  // What this machine had before this run, so the token sign-in's own sync connection does not count as an existing
+  // CMEM Pro setup (On The Go would otherwise keep it and never switch the delivered hosted observer on).
+  const settingsBeforeRun = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }) as unknown as Record<string, unknown>;
+  const setupBeforeRun = { hostedObserver: hasHostedObserver(settingsBeforeRun), proConfiguration: hasProConfiguration(settingsBeforeRun) };
+  if (options.installToken) {
+    // Made now when browser setup follows, so the exchange, confirm, offer and setup funnel share one setup id.
+    if (browserSetup) prepareInstallTokenSetupFlowId();
+    const outcome = await connectWithInstallToken(options.installToken, version, options.installAccount);
+    if (outcome === 'cancelled') exitCancelledSignIn();
+    if (outcome === 'refused') process.exit(1);
   }
 
   // A pre-12.4.7 `alias claude-mem=` in the shell rc beats PATH, so it shadows
@@ -3812,7 +4349,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   let browserOutcome: BrowserSetupOutcome | null = null;
   let settingsBeforeBrowserSetup: string | null = null;
   if (browserSetup) {
-    startSetupSession(undefined, hasProConfiguration(SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH, true, { readOnly: true }) as unknown as Record<string, unknown>));
+    startSetupSession(undefined, setupBeforeRun.proConfiguration, preparedSetupFlowId);
     const setupStateBeforeBrowser = readSetupState();
     try {
       // Mark this GUI setup before the worker's first refresh tick: its scan uses hosted extraction,
@@ -3883,13 +4420,41 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
             shareWorkView = choice.shareWorkView;
             if (choice.branch === 'home') {
               // At Home: the existing local branch (logged-in Claude SDK account, no claude-mem login).
+              browserCloudSyncDecision = choice.cloudSync ?? null;
+              browserCloudSyncSource = choice.cloudSyncSource;
               options.provider = 'claude';
               options.providerSource = 'browser';
               browserProvider = await promptProvider(options, null, version);
               await promptClaudeModel(options, false);
               return 'home-ready';
             }
-            if (state.alreadyPro) {
+            const onTheGo = onTheGoWithExistingSetup({
+              hostedObserverBeforeRun: setupBeforeRun.hostedObserver,
+              alreadyPro: state.alreadyPro,
+              tokenMemoryDelivered: Boolean(heldInstallTokenPairing()?.delivered?.memory),
+              cloudSyncOffer: browserCloudSyncOffer,
+            });
+            if (onTheGo === 'activate-token') {
+              // This run's install command delivered CMEM Pro memory: On The Go switches it on, with no checkout.
+              const tokenPairing = await takeInstallTokenPairing();
+              const delivered = tokenPairing && await completeCmemTrialPairing(tokenPairing, version);
+              let activated: ProviderId | null = null;
+              let saveFailed = false;
+              try {
+                activated = delivered ? activateBrowserEnrollment(delivered) : null;
+              } catch {
+                saveFailed = true;
+              }
+              if (activated) {
+                browserProvider = activated;
+                log.info('On The Go: CMEM Pro memory from your install command is on.');
+                return 'go-kept-existing-pro';
+              }
+              // Never falls through to a new pairing or checkout: the account already has Pro, and this machine's
+              // setup still works as it was.
+              log.warn(ON_THE_GO_TOKEN_FAILURES[!tokenPairing ? 'expired' : saveFailed ? 'not-saved' : 'not-delivered']);
+              return 'go-kept-existing-pro';
+            } else if (onTheGo === 'keep') {
               log.info('On The Go: keeping your existing Cloud Sync and memory configuration.');
               return 'go-kept-existing-pro';
             }
@@ -3930,6 +4495,7 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
   // the server runtime, and machines that already finished the funnel.
   const terminalAccountAndProvider = async (): Promise<ProviderId> => {
     oauthPairing = await completeUpdateProviderSetup(options, version);
+    applyInstallTokenToDefaultProvider(options);
     // Login runs up front for an install that named an account-backed provider.
     // An install that named a provider needing no claude-mem account skips it.
     // `--provider claude` (or the non-interactive default to claude) runs memory on the user's own Anthropic
@@ -3955,7 +4521,9 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
     } else if (isInteractive && !options.provider) {
       // Sign-in waits for the provider prompt (CMEM Pro only).
     } else if (providerNeedsAccount(options.provider)) {
-      oauthPairing = await requireInstallerOAuthLogin(version);
+      const signedIn = await requireInstallerOAuthLogin(version);
+      if (signedIn === 'cancelled') exitCancelledSignIn();
+      oauthPairing = signedIn;
       if (!oauthPairing) {
         if (isInteractive) p.cancel('OAuth login is required to finish installation.');
         else console.error('OAuth login is required to finish installation.');
@@ -3970,7 +4538,9 @@ async function runInstallCommandInner(options: InstallOptions, summary: InstallS
       log.info(`Skipping claude-mem login: ${skipReason}`);
     }
     const signInForCmem = async (): Promise<InstallerOAuthPairing | null> => {
-      oauthPairing = await requireInstallerOAuthLogin(version);
+      const signedIn = await requireInstallerOAuthLogin(version);
+      if (signedIn === 'cancelled') exitCancelledSignIn();
+      oauthPairing = signedIn;
       return oauthPairing;
     };
     const selectedProvider = await promptProvider(options, oauthPairing, version, signInForCmem);

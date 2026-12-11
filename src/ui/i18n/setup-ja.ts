@@ -414,4 +414,9 @@ export const setupJa: Record<string, string> = {
   'Start your free trial': '無料体験を始める',
   'Start Cloud Sync in the new tab. Connect this computer after your trial is active.': '新しいタブで Cloud Sync を始めてください。無料体験が有効になってから、この端末を接続してください。',
   'Start your trial without connecting this computer': 'この端末を接続せずに無料体験を始める',
+  'Keep Cloud Sync on?': 'Cloud Sync をオンのままにしますか？',
+  'Your memory runs on this computer either way. Cloud Sync copies it to your other machines.': 'どちらを選んでも、記憶はこの端末で動きます。Cloud Sync はそれをほかの端末にコピーします。',
+  'Keep syncing': '同期を続ける',
+  'Turn off Cloud Sync': 'Cloud Sync をオフにする',
+  'Memory runs on this computer': '記憶はこの端末で動きます',
 };

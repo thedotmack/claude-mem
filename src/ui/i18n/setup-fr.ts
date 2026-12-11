@@ -447,4 +447,9 @@ export const setupFr: Record<string, string> = {
   "Work & evidence": "Travail et éléments à l’appui",
   "Find a focus area…": "Rechercher un domaine…",
   "No focus areas match your search.": "Aucun domaine ne correspond à votre recherche.",
+  "Keep Cloud Sync on?": "Garder Cloud Sync activé ?",
+  "Your memory runs on this computer either way. Cloud Sync copies it to your other machines.": "Votre mémoire fonctionne sur cet ordinateur dans les deux cas. Cloud Sync la copie sur vos autres machines.",
+  "Keep syncing": "Continuer la synchronisation",
+  "Turn off Cloud Sync": "Désactiver Cloud Sync",
+  "Memory runs on this computer": "La mémoire fonctionne sur cet ordinateur",
 };

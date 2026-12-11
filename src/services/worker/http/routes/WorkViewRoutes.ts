@@ -58,8 +58,8 @@ import type { SetupScan, SetupScanState } from '../../../prompt-import/setup-sca
 import { readHistoryCounts, type HistoryImport } from '../../../setup/history-import.js';
 import { createSetupTelemetry } from '../../../setup/telemetry.js';
 import { createSetupInstallerResumer } from '../../../setup/resume-installer.js';
-import { hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
-import { historyImportRunning, SETUP_BRANCHES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
+import { CLOUD_SYNC_SOURCES, cloudSyncSource, hasActiveSetupSession, hasHostedObserver, hasProConfiguration, readSetupState, setupStatePath, writeSetupState, type SetupCheckout, type SetupCheckoutServed, type SetupStateFile, type SetupStateView } from '../../../../shared/setup-state.js';
+import { CLOUD_SYNC_KEEP_DECISIONS, historyImportRunning, SETUP_BRANCHES, SETUP_CLOUD_SYNC_OFFERS, SETUP_DEVICE_CODE_PATTERN, SETUP_INSTALLER_STAGES, SETUP_MEMORY_BILLINGS, setupCloudSyncOffer } from '../../../../shared/setup-funnel.js';
 import { hasPendingInstallSetup, SETUP_DSH_PROFILE_MAX_CHARACTERS, SETUP_INSTALL_NOTE_MAX_CHARACTERS, SETUP_INSTALL_STATUSES } from '../../../../shared/setup-install.js';
 import {
   CONTINUABLE_PLATFORMS, CONVERSATION_SESSION_UUID_PATTERN, OPEN_IN_APP_CLICK_ID_PATTERN, type ConversationContinuation, type ConversationContinuationNotice,
@@ -403,7 +403,13 @@ const setupChoiceBody = z.object({
   cloudSyncOffer: z.enum(SETUP_CLOUD_SYNC_OFFERS).optional(),
   shareWorkView: z.literal(true).optional(),
   openCheckout: z.literal(true).optional(),
-}).strict().refine(choice => !choice.cloudSyncOffer || (choice.branch === 'go' && choice.memoryBilling === 'existing'), {
+  cloudSync: z.enum(CLOUD_SYNC_KEEP_DECISIONS).optional(),
+  cloudSyncSource: z.enum(CLOUD_SYNC_SOURCES).optional(),
+}).strict().refine(choice => !choice.cloudSync || choice.branch === 'home', {
+  message: 'Only At Home asks whether to keep Cloud Sync on.',
+}).refine(choice => !choice.cloudSyncSource || !!choice.cloudSync, {
+  message: 'cloudSyncSource goes with the answer to "Keep Cloud Sync on?".',
+}).refine(choice => !choice.cloudSyncOffer || (choice.branch === 'go' && choice.memoryBilling === 'existing'), {
   message: 'A Cloud Sync offer requires On The Go with your existing memory provider.',
 }).refine(choice => !choice.shareWorkView || !!choice.cloudSyncOffer, {
   message: 'Work View sharing requires an explicit standalone Cloud Sync offer.',
@@ -1034,7 +1040,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
     const settings = SettingsDefaultsManager.loadFromFile(this.settingsPath, true, { readOnly: true }) as unknown as Record<string, unknown>;
     const historyImport = this.historyImport?.state() ?? null;
     const { history, memorySynced } = this.localMemoryFacts();
-    return { ...state, install: redactSetupInstall(state.install), checkout: redactSetupCheckout(state.checkout), alreadyPro: hasProConfiguration(settings), hostedObserver: hasHostedObserver(settings), history, memorySynced, historyImport, backgroundWorkRunning: this.backgroundWorkRunning({ countScanWaitingForUploadAnswer: true, failOnUnreadableRefresh: false }) };
+    return { ...state, install: redactSetupInstall(state.install), checkout: redactSetupCheckout(state.checkout), alreadyPro: hasProConfiguration(settings), cloudSyncOn: cloudSyncSource(settings) !== 'off', cloudSyncSource: cloudSyncSource(settings), hostedObserver: hasHostedObserver(settings), history, memorySynced, historyImport, backgroundWorkRunning: this.backgroundWorkRunning({ countScanWaitingForUploadAnswer: true, failOnUnreadableRefresh: false }) };
   }
 
   /**
@@ -1179,7 +1185,7 @@ export class WorkViewRoutes extends BaseRouteHandler {
 
   /** The choice can change until the installer acts on it; after that the installer holds the result. */
   private saveSetupChoice = (req: Request, res: Response): void => {
-    const { branch, memoryBilling, cloudSyncOffer, shareWorkView, openCheckout } = req.body as z.infer<typeof setupChoiceBody>;
+    const { branch, memoryBilling, cloudSyncOffer, shareWorkView, openCheckout, cloudSync, cloudSyncSource: seenSource } = req.body as z.infer<typeof setupChoiceBody>;
     const offer = setupCloudSyncOffer({ branch, memoryBilling, cloudSyncOffer });
     const state = readSetupState(this.setupStatePath);
     if (state.status === 'complete') { res.status(409).json({ error: 'Setup is already complete.', state: this.setupStateView(state) }); return; }
@@ -1188,7 +1194,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
     // The first checkout request belongs to the plan saved in this same write. A repeat
     // or a second browser tab cannot replace that plan while the terminal sets up pairing.
     const sameChoice = state.choice?.branch === branch && state.choice.memoryBilling === memoryBilling
-      && setupCloudSyncOffer(state.choice) === offer && state.choice.shareWorkView === shareWorkView;
+      && setupCloudSyncOffer(state.choice) === offer && state.choice.shareWorkView === shareWorkView
+      && state.choice.cloudSync === cloudSync;
     const locked = applied || (!!state.checkout && state.installer?.stage !== 'failed');
     if (locked && !sameChoice) {
       res.status(409).json({ error: 'The installer already applied the earlier choice.', state: this.setupStateView(state) });
@@ -1205,6 +1212,8 @@ export class WorkViewRoutes extends BaseRouteHandler {
       branch, memoryBilling, chosenAt: now,
       ...(shareWorkView ? { shareWorkView } : {}),
       ...(offer ? { cloudSyncOffer: offer } : {}),
+      ...(cloudSync ? { cloudSync } : {}),
+      ...(cloudSync && seenSource ? { cloudSyncSource: seenSource } : {}),
     };
     this.saveSetupState({ ...state, choice, checkout }, res);
   };
