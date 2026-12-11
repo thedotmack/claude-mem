@@ -18,6 +18,7 @@ export class WorkViewSourceWatch {
   private readonly watchers = new Map<string, WatchedPath>();
   private readonly nativeDatabaseWatch: NodeDatabaseWatch | null;
   private readonly targets = new Map<string, Set<string> | null>();
+  private readonly topology = new Map<string, Set<string>>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private active = false;
 
@@ -36,6 +37,19 @@ export class WorkViewSourceWatch {
       for (const name of ['request-groups.json', 'progress', 'story.json', 'refresh.json', 'agent-written-prompts.json', 'work-state-labels.json', 'human-copy.json']) names.add(name);
       this.targets.set(ledgerDir, names);
       this.targets.set(join(ledgerDir, 'progress'), null);
+      // The ledger may not exist at subscription time, or may be replaced.
+      // Its parent must announce creation/replacement rather than waiting for reconciliation.
+      const parent = dirname(ledgerDir);
+      const name = basename(ledgerDir);
+      if (parent !== ledgerDir) {
+        const names = this.targets.has(parent) ? this.targets.get(parent) : new Set<string>();
+        names?.add(name);
+        this.targets.set(parent, names ?? null);
+        this.topology.set(parent, new Set([name]));
+      }
+      const children = this.topology.get(ledgerDir) ?? new Set<string>();
+      children.add('progress');
+      this.topology.set(ledgerDir, children);
     }
   }
 
@@ -60,8 +74,9 @@ export class WorkViewSourceWatch {
         const watcher = watch(directory, { persistent: false }, (_event, filename) => {
           if (!this.active || this.watchers.get(directory)?.watcher !== watcher) return;
           if (names && filename != null && !names.has(filename.toString())) return;
-          // A ledger directory may now contain a newly created progress dir.
-          if (filename?.toString() === 'progress') this.reconcile();
+          // Reattach immediately on directory creation/replacement; unknown
+          // filenames are also topology hints. Ordinary WAL writes need no stat walk.
+          if (filename == null || this.topology.get(directory)?.has(filename.toString())) this.reconcile();
           this.schedule();
         });
         this.watchers.set(directory, { watcher, identity });
@@ -75,6 +90,11 @@ export class WorkViewSourceWatch {
           if (this.watchers.get(directory)?.watcher === watcher) this.watchers.delete(directory);
         });
       } catch (error) {
+        const previous = this.watchers.get(directory);
+        if (previous) {
+          this.watchers.delete(directory);
+          previous.watcher.close();
+        }
         logger.debug('WORKER', 'Work view source watch unavailable; heartbeat will reconcile', {
           directory, error: error instanceof Error ? error.message : String(error),
         });
