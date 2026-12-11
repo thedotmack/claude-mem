@@ -389,4 +389,28 @@ describe('#4689 — buildIsolatedEnvWithFreshOAuth injects a usable credential i
       oauthSpy.mockRestore();
     }
   });
+
+  it('still injects a near-expiry stored login when the transcript-only dir names the default profile dir (#7098, #4149)', async () => {
+    // Same path, different keychain identity: on macOS Claude Code picks the
+    // suffixed keychain entry whenever CLAUDE_CONFIG_DIR is SET, whatever its
+    // value, while the worker read the bare default entry. Matching paths
+    // must not let the #6650 skip strand the child without a credential.
+    const nearExpiryToken = 'sk-ant-oat01-4689-same-path-near-expiry';
+    const defaultDir = defaultProfileConfigDir();
+    stubSettingsFile({ CLAUDE_MEM_CLAUDE_CONFIG_DIR: '', CLAUDE_MEM_OBSERVER_CLAUDE_CONFIG_DIR: defaultDir });
+    const oauthSpy = spyOn(oauthToken, 'readClaudeOAuthToken').mockResolvedValue({
+      kind: 'present',
+      token: nearExpiryToken,
+      source: 'keychain',
+      expiresAt: Date.now() + 10 * 60 * 1000,
+    });
+    try {
+      const result = await buildIsolatedEnvWithFreshOAuth();
+
+      expect(result.CLAUDE_CONFIG_DIR).toBe(defaultDir);
+      expect(result.CLAUDE_CODE_OAUTH_TOKEN).toBe(nearExpiryToken);
+    } finally {
+      oauthSpy.mockRestore();
+    }
+  });
 });

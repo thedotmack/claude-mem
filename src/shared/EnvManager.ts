@@ -5,7 +5,7 @@ import { parseEnv } from 'util';
 import { basename, join } from 'path';
 import { ENV_PROXY_VARS, sanitizeEnv } from '../supervisor/env-sanitizer.js';
 import { logger } from '../utils/logger.js';
-import { paths, DEFAULT_CLAUDE_CONFIG_DIR } from './paths.js';
+import { paths } from './paths.js';
 import { readJsonFileWithBom, stripUtf8Bom } from './atomic-json.js';
 import { SettingsDefaultsManager } from './SettingsDefaultsManager.js';
 import type { ClaudeCredential } from './quota-cooldown.js';
@@ -410,7 +410,9 @@ export function buildIsolatedEnv(
     // while the credential profile stays DEFAULT: readClaudeOAuthToken
     // resolves CLAUDE_MEM_CLAUDE_CONFIG_DIR independently below and injects
     // CLAUDE_CODE_OAUTH_TOKEN at spawn time, so the child never needs the
-    // (nonexistent) login of the stamped dir. An explicit
+    // (nonexistent) login of the stamped dir (#7098 keeps that true across
+    // the #6650 near-expiry window: the store skip only applies to children
+    // that can reach the store themselves). An explicit
     // CLAUDE_MEM_CLAUDE_CONFIG_DIR profile keeps its own stamp above — its
     // credential identity and transcript store are one dir by design
     // (#2753), and the transcript-only setting never overrides it.
@@ -490,7 +492,9 @@ export function buildOpenCodeEnv(): NodeJS.ProcessEnv {
  *
  * Behavior per OAuthTokenResult:
  *   - present: inject as CLAUDE_CODE_OAUTH_TOKEN env var, clear stale marker.
- *     A stored login close to expiry is left to the CLI instead (#6650).
+ *     A stored login close to expiry is left to the CLI instead (#6650),
+ *     unless the child cannot reach the credential store (transcript-only
+ *     CLAUDE_CONFIG_DIR stamp, #7098), which gets the still-valid token.
  *   - expired: do NOT inject. Log re-login message. Write stale marker so
  *     the session-start hook can surface the message to the user.
  *   - absent: proceed without the token. Worker may fall back to
@@ -629,13 +633,18 @@ export async function buildIsolatedEnvWithFreshOAuth(
   // #7098 — the #6650 handoff only works when the child reads the same
   // credential store the worker just read. A transcript-only
   // CLAUDE_CONFIG_DIR redirects the child elsewhere (buildIsolatedEnv), and
-  // that directory has no .credentials.json, so leaving the refresh to the CLI
-  // there produces "Not logged in" until an interactive session refreshes the
-  // default profile. An unset child dir means the default profile.
-  const childConfigDir = isolatedEnv.CLAUDE_CONFIG_DIR
-    ? resolveEffectiveClaudeConfigDir(isolatedEnv.CLAUDE_CONFIG_DIR)
-    : DEFAULT_CLAUDE_CONFIG_DIR;
-  const childCanRefreshStoredLogin = childConfigDir === credentialProfile.configDir;
+  // that directory has no login, so leaving the refresh to the CLI there
+  // produces "Not logged in" until an interactive session refreshes the
+  // default profile. Compare the CLAUDE_CONFIG_DIR stamp the child got with
+  // the one this profile implies, not the paths: on macOS Claude Code picks
+  // its keychain entry from whether CLAUDE_CONFIG_DIR is SET (#4149), so a
+  // transcript dir that names ~/.claude still sends the child to a suffixed
+  // entry the worker never read. Explicit profile: stamped with exactly its
+  // configDir. Default profile: left unset.
+  const childConfigDir = isolatedEnv.CLAUDE_CONFIG_DIR;
+  const childCanRefreshStoredLogin = credentialProfile.explicitConfigDir
+    ? childConfigDir === credentialProfile.configDir
+    : childConfigDir === undefined;
 
   switch (result.kind) {
     case 'present':
