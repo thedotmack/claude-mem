@@ -30,10 +30,23 @@ jobs:
         run: |
           set -euo pipefail
           target=refs/heads/experiment/realtime-20261210-b-source-watch
-          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git ls-remote origin "$target" | cut -f1)" = "$EXPECTED_HEAD"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD" || { echo 'Checkout HEAD differs from expected PR head'; exit 1; }
+          test "$(git ls-remote origin "$target" | cut -f1)" = "$EXPECTED_HEAD" || { echo 'Remote branch moved; refusing to push'; exit 1; }
           node --check plugin/scripts/worker-service.cjs
-          grep -q 'WorkViewChangeWatch' plugin/scripts/worker-service.cjs
+          node - <<'NODE'
+          const assert = require('node:assert/strict');
+          const fs = require('node:fs');
+          const map = JSON.parse(fs.readFileSync('plugin/scripts/worker-service.cjs.map', 'utf8'));
+          for (const suffix of [
+            '/src/services/work-view/WorkViewChangeWatch.ts',
+            '/src/services/worker/http/routes/WorkViewRoutes.ts'
+          ]) {
+            assert.ok(map.sources.some(source => ('/' + source.replaceAll('\\\\', '/')).endsWith(suffix)),
+              'Missing bundled source: ' + suffix);
+          }
+          assert.ok(map.mappings.length > 0, 'Worker source map has no mappings');
+          console.log('Verified watcher and route sources in minified worker source map');
+          NODE
           git add -- plugin/scripts/worker-service.cjs plugin/scripts/worker-service.cjs.map
           if git diff --cached --quiet; then exit 0; fi
           git config user.name 'github-actions[bot]'
