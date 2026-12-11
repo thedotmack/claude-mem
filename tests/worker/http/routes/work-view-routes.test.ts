@@ -1132,6 +1132,45 @@ describe('local work view', () => {
     }
   });
 
+  it('recovers a missed filesystem event through the retained reconciliation path', async () => {
+    await stop();
+    await start(null, null, { pollIntervalMs: 250, heartbeatIntervalMs: 250 });
+    const live = routes as any;
+    // Simulate an unavailable OS watcher without relying on platform-specific
+    // failure timing. The real SQLite writer, reader and SSE route remain active.
+    live.sourceWatch.start = () => {};
+    live.sourceWatch.reconcile = () => {};
+    const controller = new AbortController(); controllers.push(controller);
+    const reader = (await fetch(`${origin}/api/work-view/events`, { signal: controller.signal })).body!.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const nextSnapshot = async (): Promise<any> => {
+      for (;;) {
+        const end = buffer.indexOf('\n\n');
+        if (end >= 0) {
+          const frame = buffer.slice(0, end); buffer = buffer.slice(end + 2);
+          if (frame.startsWith('event: work-view\n')) return JSON.parse(frame.split('\n').find(line => line.startsWith('data: '))!.slice(6));
+        } else {
+          const part = await reader.read();
+          if (part.done) throw new Error('stream ended');
+          buffer += decoder.decode(part.value, { stream: true });
+        }
+      }
+    };
+    const timeout = setTimeout(() => controller.abort(), 4000);
+    try {
+      const first = await nextSnapshot();
+      append({ task: 'Build the local viewer', progress: 'Recovered a missed notification.' });
+      let changed = await nextSnapshot();
+      while (changed.revision === first.revision) changed = await nextSnapshot();
+      expect(changed.humanRequests[0].contentFingerprint).not.toBe(first.humanRequests[0].contentFingerprint);
+      expect(changed.source.connected).toBe(true);
+    } finally {
+      clearTimeout(timeout);
+      controller.abort();
+    }
+  }, 6000);
+
   it('streams genuine external source changes before reconciliation and releases disconnected clients', async () => {
     await stop();
     await start(null, null, { pollIntervalMs: 60_000, heartbeatIntervalMs: 60_000 });

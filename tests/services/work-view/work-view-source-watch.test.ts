@@ -172,3 +172,34 @@ it.skipIf(process.platform === 'win32')('native helper receives multiple commits
     writer.close();
   }
 }, 18000);
+
+it('publishes during sustained WAL writes rather than waiting for a quiet period', async () => {
+  const dbPath = join(directory, 'busy.db');
+  const writer = new Database(dbPath);
+  let notifications = 0;
+  let interval: ReturnType<typeof setInterval> | undefined;
+  try {
+    writer.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE items (id INTEGER PRIMARY KEY)');
+    writer.exec('INSERT INTO items DEFAULT VALUES');
+    source = new WorkViewSourceWatch(dbPath, null, () => { notifications++; });
+    source.start();
+    if (process.platform === 'darwin') await until(() => notifications > 0);
+    await Bun.sleep(1200);
+    const before = notifications;
+    let writes = 0;
+    interval = setInterval(() => {
+      writer.exec('INSERT INTO items DEFAULT VALUES');
+      writes++;
+    }, 40);
+    await Bun.sleep(3500);
+    // Continuous activity must not starve publication, and it must not
+    // trigger a projection for every single transaction.
+    expect(writes).toBeGreaterThan(40);
+    expect(notifications - before).toBeGreaterThanOrEqual(2);
+    expect(notifications - before).toBeLessThanOrEqual(4);
+  } finally {
+    if (interval) clearInterval(interval);
+    source?.stop();
+    writer.close();
+  }
+}, 15000);
