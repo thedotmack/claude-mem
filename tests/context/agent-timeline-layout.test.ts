@@ -107,6 +107,23 @@ describe('agent SessionStart block layout', () => {
     expect(text).toEndWith('**Next Steps**: SUMMARY_NEXT_STEPS');
   });
 
+  it('retains exact Codex summary details inline when a newer observation arrives', () => {
+    store.storeSummary(memorySessionId, PROJECT, {
+      request: 'HANDOFF_FILE.md', investigated: null, learned: 'EXACT_HANDOFF_CODE',
+      completed: null, next_steps: null, notes: null,
+    }, 1, 0, NOW - 20 * 60_000);
+    observe('NEWER_STATUS_CHECK', 10);
+
+    expect(render()).not.toContain('EXACT_HANDOFF_CODE');
+    for (const forHuman of [false, true]) {
+      const text = render({ platformSource: 'codex' }, forHuman);
+      expect(text).toContain('HANDOFF_FILE.md');
+      expect(text).toContain('EXACT_HANDOFF_CODE');
+      expect(text.indexOf('HANDOFF_FILE.md')).toBeLessThan(text.indexOf('EXACT_HANDOFF_CODE'));
+      expect(text.indexOf('EXACT_HANDOFF_CODE')).toBeLessThan(text.indexOf('NEWER_STATUS_CHECK'));
+    }
+  });
+
   it('puts an unhealthy observer warning under the header, above the timeline', () => {
     const healthPath = join(paths.dataDir(), OBSERVER_HEALTH_FILENAME);
     mkdirSync(paths.dataDir(), { recursive: true });
