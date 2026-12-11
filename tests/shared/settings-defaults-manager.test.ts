@@ -1316,6 +1316,16 @@ describe('SettingsDefaultsManager', () => {
       for (const key of SETTING_KEYS) expect(typeof defaults[key]).toBe('string');
     });
 
+    it('keeps the openclaw installer copies of the Gemini default in sync', () => {
+      const installer = readFileSync(new URL('../../openclaw/install.sh', import.meta.url), 'utf-8');
+      const installerModels = [
+        ...installer.matchAll(/CLAUDE_MEM_GEMINI_MODEL(?::| =) '([^']+)'/g),
+        ...installer.matchAll(/provider_display="Gemini \(([^)]+)\)"/g),
+      ].map((match) => match[1]);
+      const current = SettingsDefaultsManager.getAllDefaults().CLAUDE_MEM_GEMINI_MODEL;
+      expect(installerModels).toEqual([current, current, current]);
+    });
+
     // #2753 — new key: empty by default (fall through to
     // process.env.CLAUDE_CONFIG_DIR/default in oauth-token.ts's
     // resolveEffectiveClaudeConfigDir), overridable via file or env like any

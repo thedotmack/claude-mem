@@ -4,6 +4,30 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [17.3.7] - 2026-12-11
+
+## Critical fix
+
+- **My Work refresh no longer hangs forever when gemini-cli is installed with an expired Google sign-in** (#7112, thanks @ryrenz; #7117, thanks @LuckVd, co-authored by qac; reported by @voxxit in #7111). The refresh checked every installed agent before it started, including Gemini, even when it was only allowed to run on Claude Code. With an expired Google sign-in, gemini-cli 0.60.0 stopped at its `[Y/n]` re-authentication prompt and never exited, so the refresh stayed `running` and each worker restart left another stuck `gemini` process behind. Now:
+  - A refresh checks only the agents it may use, so a refresh pinned to Claude Code (`CLAUDE_MEM_PROVIDER=claude` or `CLAUDE_MEM_WORK_VIEW_AGENT=claude-code`) never starts gemini-cli.
+  - The Gemini account check runs with `NO_BROWSER=true`, so an expired sign-in makes gemini-cli exit with an authentication error instead of waiting at the prompt. The check reports "Gemini is installed, but its Google sign-in has expired; run `gemini` in a terminal to sign in again", never opens a browser login, and logs when it starts and how it ended.
+
+## Also in this release
+
+### Fixes
+
+- The timeline and `CLAUDE.md` folder headings keep `facts` and `files` values that were stored as a plain string (a single file path or a CJK fact) instead of dropping them, so such an observation is no longer filed under `General` (#7080, thanks @rtmalikian, who also reported it in #7079).
+- The project merge-map lookup keeps only distinct names before its `UNION`, so it no longer sorts every merged row of the database. This finishes the SQLite temp-file fix from 17.3.6 (#7092, thanks @LuckVd, co-authored by qac; reported by @chris-yyau in #7090).
+- The worker's MCP loopback self-check now closes the MCP server process it started when the check times out, instead of leaving it running for the life of the worker (#7114, thanks @DeryFerd).
+- On fish, the installer now writes the `~/.local/bin` PATH line as one quoted word, so a home folder with a space or a `$` or `(` in its name is added to PATH correctly and nothing in the name runs at shell start (#7113, thanks @DeryFerd).
+
+### Security and tests
+
+- Every GitHub Actions step in the CI, Windows and release-bundle workflows is pinned to a commit instead of a movable tag, and a test keeps new steps pinned (#7116, thanks @DeryFerd).
+- One test suite pins the worker's guard rules: the local API token policy, Host and origin checks, the listing offset cap and `<private>` tag stripping (#7115, thanks @DeryFerd).
+
+Thanks to every contributor in this release: @ryrenz, @LuckVd, qac, @rtmalikian and @DeryFerd, and to @voxxit and @chris-yyau for the reports.
+
 ## [17.3.6] - 2026-12-11
 
 ## Critical fixes

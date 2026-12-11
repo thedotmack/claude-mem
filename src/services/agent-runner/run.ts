@@ -46,7 +46,7 @@ import { readOpenCodeHostConfig } from '../../shared/opencode-host-config.js';
 import { sanitizeEnv } from '../../supervisor/env-sanitizer.js';
 import { logger } from '../../utils/logger.js';
 import { runtimeReadRoots } from './runtime-read-roots.js';
-import { cutOutputText, detectUsableAgent, detectUsableAgents, GEMINI_NO_MCP_SERVERS, MAX_STREAM_CHARS, runCommand, type CommandResult, type UsableAgent, type UsableAgentId } from './detect.js';
+import { cutOutputText, detectUsableAgents, GEMINI_NO_MCP_SERVERS, MAX_STREAM_CHARS, runCommand, type CommandResult, type UsableAgent, type UsableAgentId } from './detect.js';
 import { isCmemGatewayUrl } from '../../shared/cmem-gateway.js';
 import type { ApiAgentLimits } from '../../shared/api-agent-limits.js';
 import { ApiProviderError, askApiTarget, resolveApiTarget } from './api-agent.js';
@@ -152,7 +152,7 @@ async function defaultEnv(agent: TaskAgentId): Promise<NodeJS.ProcessEnv> {
 }
 
 const defaultDependencies: AgentRunnerDependencies = {
-  detect: ids => (ids ? Promise.all(ids.map(id => detectUsableAgent(id))) : detectUsableAgents()),
+  detect: ids => detectUsableAgents({}, ids),
   query,
   buildEnv: defaultEnv,
   platform: () => process.platform,
