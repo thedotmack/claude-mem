@@ -345,7 +345,7 @@ export class ViewerRoutes extends BaseRouteHandler {
     }
     this.sseBroadcaster.sendToClient(res, {
       type: 'initial_load',
-      capabilities: MEMORY_SEARCH_CAPABILITY,
+      capabilities: { ...MEMORY_SEARCH_CAPABILITY, liveProcessingStatus: true },
       sync,
       projects: projectCatalog.projects,
       sources: projectCatalog.sources,

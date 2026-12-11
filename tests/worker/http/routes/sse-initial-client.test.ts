@@ -79,7 +79,7 @@ describe('viewer connection snapshots', () => {
     const h = harness();
     try {
       const viewer = h.connect(); await settled();
-      expect(viewer.frames[1].capabilities).toEqual({ memorySearch: true });
+      expect(viewer.frames[1].capabilities).toEqual({ memorySearch: true, liveProcessingStatus: true });
     } finally { h.close(); }
   });
 

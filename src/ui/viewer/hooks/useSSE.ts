@@ -122,6 +122,10 @@ export function useSSE(handlers: StreamHandlers) {
   useEffect(() => {
     mountedRef.current = true;
     let closed = false;
+    let legacyStatus = false;
+    let processingVersion = 0;
+    let statusRequest: AbortController | null = null;
+    let statusInterval: ReturnType<typeof setInterval> | undefined;
     const syncEvidence: { value: SyncStatusForDisplay | null; receivedAt: number | null } = { value: null, receivedAt: null };
     const refreshSync = () => {
       const next = presentSync(syncEvidence.value, syncEvidence.receivedAt, performance.now());
@@ -136,8 +140,43 @@ export function useSSE(handlers: StreamHandlers) {
     const host = window.location.hostname;
     const stopActivity = startViewerActivity({ enabled: host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1' });
 
+    // Older workers and the standalone server send only a snapshot. Keep their
+    // previous compatibility behavior until they advertise live queue events.
+    const refreshLegacyStatus = async () => {
+      if (closed || !legacyStatus || document.visibilityState === 'hidden' || statusRequest) return;
+      const controller = new AbortController();
+      statusRequest = controller;
+      const version = processingVersion;
+      const timeout = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const response = await fetch('/api/processing-status', { cache: 'no-store', signal: controller.signal });
+        if (!response.ok) return;
+        const status = await response.json();
+        if (!closed && legacyStatus && !controller.signal.aborted && version === processingVersion
+          && typeof status.isProcessing === 'boolean') setIsProcessing(status.isProcessing);
+      } catch { /* Keep the last known status. */ }
+      finally {
+        clearTimeout(timeout);
+        if (statusRequest === controller) statusRequest = null;
+      }
+    };
+    const stopLegacyStatus = () => {
+      legacyStatus = false;
+      processingVersion++;
+      statusRequest?.abort();
+      statusRequest = null;
+      if (statusInterval !== undefined) clearInterval(statusInterval);
+      statusInterval = undefined;
+    };
+    const enableLegacyStatus = () => {
+      if (legacyStatus) return;
+      legacyStatus = true;
+      statusInterval = setInterval(refreshLegacyStatus, 15_000);
+    };
+
     const connect = () => {
       if (closed) return;
+      stopLegacyStatus();
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
       }
@@ -188,6 +227,8 @@ export function useSSE(handlers: StreamHandlers) {
             setProjects(data.projects || []);
             setStreamSupportsMemorySearch(data.capabilities?.memorySearch === true);
             acceptSync(data.sync);
+            if (data.capabilities?.liveProcessingStatus === true) stopLegacyStatus();
+            else enableLegacyStatus();
             break;
 
           case 'sync_status':
@@ -244,6 +285,7 @@ export function useSSE(handlers: StreamHandlers) {
 
           case 'processing_status':
             if (typeof data.isProcessing === 'boolean') {
+              processingVersion++;
               console.log('[SSE] Processing status:', data.isProcessing);
               setIsProcessing(data.isProcessing);
             }
@@ -252,16 +294,21 @@ export function useSSE(handlers: StreamHandlers) {
       };
     };
 
-    // The worker sends the current queue depth on every connection, then
-    // publishes buffer mutations (including expiration). No HTTP status poll.
+    // Live-capable workers publish queue mutations including expiry; only
+    // snapshot-only runtimes retain the compatibility status reads.
     connect();
     const syncClock = setInterval(refreshSync, 1000);
+    window.addEventListener('focus', refreshLegacyStatus);
+    document.addEventListener('visibilitychange', refreshLegacyStatus);
 
     return () => {
       closed = true;
       mountedRef.current = false;
       projectRequestRef.current?.abort();
       clearInterval(syncClock);
+      stopLegacyStatus();
+      window.removeEventListener('focus', refreshLegacyStatus);
+      document.removeEventListener('visibilitychange', refreshLegacyStatus);
       stopActivity();
       if (eventSourceRef.current) {
         eventSourceRef.current.close();
